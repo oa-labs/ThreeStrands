@@ -151,38 +151,7 @@ impl EntityType {
                         .map_err(display)?;
                 report.validate()?;
             }
-            Self::Task => {
-                required_string(object, "title", 240)?;
-                enum_string(object, "kind", &["action", "follow_up", "waiting_for"])?;
-                enum_string(object, "dueKind", &["none", "date", "datetime"])?;
-                enum_string(
-                    object,
-                    "status",
-                    &["open", "in_progress", "completed", "cancelled"],
-                )?;
-                optional_string(object, "notes", 8_000)?;
-                optional_string(object, "evidenceText", 4_000)?;
-                optional_string(object, "goalId", 128)?;
-                // The task's place in its board column: a number, or null
-                // for unplaced; absent from tasks written before it existed.
-                if object
-                    .get("boardRank")
-                    .is_some_and(|rank| !rank.is_null() && !rank.is_number())
-                {
-                    return Err("boardRank is invalid".into());
-                }
-                // A record of the message that finished the task (its subject and up to
-                // twenty recipients): bounded, and
-                // absent from tasks written before it existed.
-                if let Some(record) = object
-                    .get("completedByEmail")
-                    .filter(|value| !value.is_null())
-                {
-                    if !record.is_object() || record.to_string().len() > 8_000 {
-                        return Err("completedByEmail must be a small object".into());
-                    }
-                }
-            }
+            Self::Task => validate_task(object)?,
             Self::Note => validate_note(object)?,
             Self::NoteAttachment => validate_note_attachment(object)?,
             Self::Snippet => {
@@ -203,155 +172,12 @@ impl EntityType {
                     return Err("Signature content is too large or empty".into());
                 }
             }
-            Self::SignatureDefaults => {
-                if object.keys().any(|key| {
-                    ![
-                        "id",
-                        "account",
-                        "address",
-                        "newSignatureId",
-                        "replySignatureId",
-                    ]
-                    .contains(&key.as_str())
-                }) {
-                    return Err("Unknown signature defaults field".into());
-                }
-                let id = required_string(object, "id", 320)?;
-                if !id.strip_prefix("signature-default:").is_some_and(|hash| {
-                    hash.len() == 64 && hash.bytes().all(|ch| ch.is_ascii_hexdigit())
-                }) {
-                    return Err("Invalid signature defaults identity".into());
-                }
-                let account = required_string(object, "account", 320)?;
-                let address = object
-                    .get("address")
-                    .and_then(Value::as_str)
-                    .ok_or("Signature address must be a string")?;
-                if !account.contains('@')
-                    || account.chars().any(char::is_control)
-                    || address.len() > 320
-                    || (!address.is_empty()
-                        && (!address.contains('@') || address.chars().any(char::is_control)))
-                {
-                    return Err("Invalid signature address".into());
-                }
-                for field in ["newSignatureId", "replySignatureId"] {
-                    // A cleared replica field projects as absence. Both it
-                    // and an explicit JSON null mean No Signature.
-                    if !matches!(object.get(field), None | Some(Value::Null)) {
-                        required_string(object, field, 128)?;
-                    }
-                }
-            }
+            Self::SignatureDefaults => validate_signature_defaults(object)?,
             Self::Draft => {
                 draft_content(payload)?;
             }
-            Self::SenderConfirmation => {
-                // One atomic field prevents concurrent confirmations from
-                // combining authentication evidence with another pattern.
-                if object.len() != 1 {
-                    return Err("Unknown sender confirmation field".into());
-                }
-                let pattern = object
-                    .get("pattern")
-                    .and_then(Value::as_object)
-                    .ok_or("Missing sender confirmation")?;
-                if pattern.keys().any(|key| {
-                    ![
-                        "id",
-                        "accountId",
-                        "requester",
-                        "senderEmail",
-                        "replyTo",
-                        "linkOrigins",
-                        "authenticated",
-                        "sourceMessageId",
-                        "confirmedAt",
-                    ]
-                    .contains(&key.as_str())
-                }) {
-                    return Err("Unknown sender confirmation detail".into());
-                }
-                for field in [
-                    "id",
-                    "accountId",
-                    "requester",
-                    "senderEmail",
-                    "sourceMessageId",
-                    "confirmedAt",
-                ] {
-                    required_string(pattern, field, 2048)?;
-                }
-                if !matches!(
-                    pattern.get("replyTo"),
-                    Some(Value::Null) | Some(Value::String(_))
-                ) || !pattern.get("authenticated").is_some_and(Value::is_boolean)
-                {
-                    return Err("Invalid sender confirmation evidence".into());
-                }
-                let origins = pattern
-                    .get("linkOrigins")
-                    .and_then(Value::as_array)
-                    .ok_or("Missing link origins")?;
-                if origins.len() > MAX_SENDER_CONFIRMATION_ORIGINS
-                    || origins.iter().any(|origin| !origin.is_string())
-                {
-                    return Err("Invalid link origins".into());
-                }
-            }
-            Self::ConversationSnooze => {
-                if object.len() != 1 {
-                    return Err("A snooze contains only a schedule".into());
-                }
-                let schedule = object
-                    .get("schedule")
-                    .and_then(Value::as_object)
-                    .ok_or("Missing snooze schedule")?;
-                if schedule.keys().any(|key| {
-                    ![
-                        "id",
-                        "accountId",
-                        "providerThreadId",
-                        "until",
-                        "state",
-                        "messageIds",
-                        "references",
-                    ]
-                    .contains(&key.as_str())
-                }) {
-                    return Err("Unknown snooze detail".into());
-                }
-                for field in ["id", "accountId", "providerThreadId"] {
-                    required_string(schedule, field, 2048)?;
-                }
-                enum_string(schedule, "state", &["active", "returned", "cancelled"])?;
-                match schedule.get("until") {
-                    Some(Value::String(value)) if value.len() <= 64 => {}
-                    _ => return Err("Invalid snooze return time".into()),
-                }
-                if let Some(references) = schedule.get("references") {
-                    let references = references.as_array().ok_or("Invalid snooze references")?;
-                    if references.iter().any(|reference| {
-                        reference.as_str().is_none_or(|value| {
-                            value.len() > 2048
-                                || !value.is_ascii()
-                                || value.chars().any(char::is_control)
-                        })
-                    }) {
-                        return Err("Invalid snooze reference".into());
-                    }
-                }
-                let ids = schedule
-                    .get("messageIds")
-                    .and_then(Value::as_array)
-                    .ok_or("Missing snooze message references")?;
-                if ids.iter().any(|id| {
-                    id.as_str()
-                        .is_none_or(|id| id.is_empty() || id.len() > 2048)
-                }) {
-                    return Err("Invalid snooze message reference".into());
-                }
-            }
+            Self::SenderConfirmation => validate_sender_confirmation(object)?,
+            Self::ConversationSnooze => validate_conversation_snooze(object)?,
             Self::OfferedTimeHold => validate_offered_time_hold(object)?,
             Self::SenderRule => {
                 required_string(object, "id", 128)?;
@@ -389,25 +215,7 @@ impl EntityType {
             Self::CalendarAccount => {
                 required_string(object, "email", 320)?;
             }
-            Self::CalendarSelection => {
-                required_string(object, "accountId", 320)?;
-                for field in ["calendarIds", "availabilityCalendarIds"] {
-                    if field == "availabilityCalendarIds" && !object.contains_key(field) {
-                        continue;
-                    }
-                    let values = object
-                        .get(field)
-                        .and_then(Value::as_array)
-                        .ok_or_else(|| format!("{field} must be an array"))?;
-                    if values.len() > 500
-                        || values
-                            .iter()
-                            .any(|value| value.as_str().is_none_or(|value| value.len() > 1_000))
-                    {
-                        return Err(format!("{field} is invalid"));
-                    }
-                }
-            }
+            Self::CalendarSelection => validate_calendar_selection(object)?,
             Self::Preferences => validate_preferences(object)?,
             Self::Retention => {
                 if !matches!(
@@ -417,90 +225,9 @@ impl EntityType {
                     return Err("Retention days must be a number or null".to_string());
                 }
             }
-            Self::Goal => {
-                required_string(object, "title", 240)?;
-                required_string(object, "accountId", 320)?;
-                enum_string(object, "status", &["active", "achieved", "dropped"])?;
-                let horizon = object
-                    .get("horizon")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let period = object
-                    .get("period")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                if !goal_period_matches(horizon, period) {
-                    return Err("The goal horizon or period is invalid".to_string());
-                }
-                optional_string(object, "notes", 8_000)?;
-                optional_string(object, "parentGoalId", 128)?;
-            }
-            Self::ContactGroup => {
-                optional_string(object, "id", 128)?;
-                required_string(object, "name", 100)?;
-                optional_string(object, "createdAt", 64)?;
-                // Length and type only, never the id vocabulary: a newer
-                // build's new color or icon id must not make this build
-                // reject the record (the projection stores it as unset).
-                optional_string(object, "color", 32)?;
-                optional_string(object, "icon", 32)?;
-                let mut members = 0;
-                for (field, value) in object
-                    .iter()
-                    .filter(|(field, _)| field.starts_with(CONTACT_GROUP_MEMBER_PREFIX))
-                {
-                    let contact_id = &field[CONTACT_GROUP_MEMBER_PREFIX.len()..];
-                    if contact_id.is_empty() || contact_id.len() > 128 {
-                        return Err("A contact group member id is invalid".to_string());
-                    }
-                    match value {
-                        Value::Bool(true) => members += 1,
-                        Value::Null => {}
-                        _ => return Err("A contact group member is invalid".to_string()),
-                    }
-                }
-                if members > MAX_CONTACT_GROUP_MEMBERS {
-                    return Err("The contact group has too many members".to_string());
-                }
-            }
-            Self::Contact => {
-                required_string(object, "id", 128)?;
-                optional_string(object, "displayName", 200)?;
-                optional_string(object, "role", 200)?;
-                optional_string(object, "company", 200)?;
-                optional_string(object, "phone", 64)?;
-                optional_string(object, "location", 200)?;
-                optional_string(object, "bio", 4_000)?;
-                optional_string(object, "notes", 8_000)?;
-                optional_string(object, "photoData", 90_000)?;
-                let addresses = object
-                    .get("addresses")
-                    .and_then(Value::as_array)
-                    .ok_or_else(|| "addresses must be an array".to_string())?;
-                if addresses.is_empty()
-                    || addresses.len() > 100
-                    || addresses.iter().any(|value| {
-                        value
-                            .as_str()
-                            .is_none_or(|email| email.len() > 320 || !email.contains('@'))
-                    })
-                {
-                    return Err("addresses are invalid".to_string());
-                }
-                let links = object
-                    .get("links")
-                    .and_then(Value::as_array)
-                    .ok_or_else(|| "links must be an array".to_string())?;
-                if links.len() > 20
-                    || links.iter().any(|value| {
-                        value
-                            .as_str()
-                            .is_none_or(|link| link.len() > 2_048 || !link.starts_with("https://"))
-                    })
-                {
-                    return Err("links are invalid".to_string());
-                }
-            }
+            Self::Goal => validate_goal(object)?,
+            Self::ContactGroup => validate_contact_group(object)?,
+            Self::Contact => validate_contact(object)?,
         }
         Ok(())
     }
@@ -942,6 +669,302 @@ fn validate_offered_time_hold(object: &Map<String, Value>) -> Result<(), String>
             }
         }
         Some(_) => return Err("Invalid offered-time hold conflict".into()),
+    }
+    Ok(())
+}
+
+fn validate_task(object: &Map<String, Value>) -> Result<(), String> {
+    required_string(object, "title", 240)?;
+    enum_string(object, "kind", &["action", "follow_up", "waiting_for"])?;
+    enum_string(object, "dueKind", &["none", "date", "datetime"])?;
+    enum_string(
+        object,
+        "status",
+        &["open", "in_progress", "completed", "cancelled"],
+    )?;
+    optional_string(object, "notes", 8_000)?;
+    optional_string(object, "evidenceText", 4_000)?;
+    optional_string(object, "goalId", 128)?;
+    // The task's place in its board column: a number, or null
+    // for unplaced; absent from tasks written before it existed.
+    if object
+        .get("boardRank")
+        .is_some_and(|rank| !rank.is_null() && !rank.is_number())
+    {
+        return Err("boardRank is invalid".into());
+    }
+    // A record of the message that finished the task (its subject and up to
+    // twenty recipients): bounded, and
+    // absent from tasks written before it existed.
+    if let Some(record) = object
+        .get("completedByEmail")
+        .filter(|value| !value.is_null())
+    {
+        if !record.is_object() || record.to_string().len() > 8_000 {
+            return Err("completedByEmail must be a small object".into());
+        }
+    }
+    Ok(())
+}
+
+fn validate_signature_defaults(object: &Map<String, Value>) -> Result<(), String> {
+    if object.keys().any(|key| {
+        ![
+            "id",
+            "account",
+            "address",
+            "newSignatureId",
+            "replySignatureId",
+        ]
+        .contains(&key.as_str())
+    }) {
+        return Err("Unknown signature defaults field".into());
+    }
+    let id = required_string(object, "id", 320)?;
+    if !id
+        .strip_prefix("signature-default:")
+        .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|ch| ch.is_ascii_hexdigit()))
+    {
+        return Err("Invalid signature defaults identity".into());
+    }
+    let account = required_string(object, "account", 320)?;
+    let address = object
+        .get("address")
+        .and_then(Value::as_str)
+        .ok_or("Signature address must be a string")?;
+    if !account.contains('@')
+        || account.chars().any(char::is_control)
+        || address.len() > 320
+        || (!address.is_empty()
+            && (!address.contains('@') || address.chars().any(char::is_control)))
+    {
+        return Err("Invalid signature address".into());
+    }
+    for field in ["newSignatureId", "replySignatureId"] {
+        // A cleared replica field projects as absence. Both it
+        // and an explicit JSON null mean No Signature.
+        if !matches!(object.get(field), None | Some(Value::Null)) {
+            required_string(object, field, 128)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_sender_confirmation(object: &Map<String, Value>) -> Result<(), String> {
+    // One atomic field prevents concurrent confirmations from
+    // combining authentication evidence with another pattern.
+    if object.len() != 1 {
+        return Err("Unknown sender confirmation field".into());
+    }
+    let pattern = object
+        .get("pattern")
+        .and_then(Value::as_object)
+        .ok_or("Missing sender confirmation")?;
+    if pattern.keys().any(|key| {
+        ![
+            "id",
+            "accountId",
+            "requester",
+            "senderEmail",
+            "replyTo",
+            "linkOrigins",
+            "authenticated",
+            "sourceMessageId",
+            "confirmedAt",
+        ]
+        .contains(&key.as_str())
+    }) {
+        return Err("Unknown sender confirmation detail".into());
+    }
+    for field in [
+        "id",
+        "accountId",
+        "requester",
+        "senderEmail",
+        "sourceMessageId",
+        "confirmedAt",
+    ] {
+        required_string(pattern, field, 2048)?;
+    }
+    if !matches!(
+        pattern.get("replyTo"),
+        Some(Value::Null) | Some(Value::String(_))
+    ) || !pattern.get("authenticated").is_some_and(Value::is_boolean)
+    {
+        return Err("Invalid sender confirmation evidence".into());
+    }
+    let origins = pattern
+        .get("linkOrigins")
+        .and_then(Value::as_array)
+        .ok_or("Missing link origins")?;
+    if origins.len() > MAX_SENDER_CONFIRMATION_ORIGINS
+        || origins.iter().any(|origin| !origin.is_string())
+    {
+        return Err("Invalid link origins".into());
+    }
+    Ok(())
+}
+
+fn validate_conversation_snooze(object: &Map<String, Value>) -> Result<(), String> {
+    if object.len() != 1 {
+        return Err("A snooze contains only a schedule".into());
+    }
+    let schedule = object
+        .get("schedule")
+        .and_then(Value::as_object)
+        .ok_or("Missing snooze schedule")?;
+    if schedule.keys().any(|key| {
+        ![
+            "id",
+            "accountId",
+            "providerThreadId",
+            "until",
+            "state",
+            "messageIds",
+            "references",
+        ]
+        .contains(&key.as_str())
+    }) {
+        return Err("Unknown snooze detail".into());
+    }
+    for field in ["id", "accountId", "providerThreadId"] {
+        required_string(schedule, field, 2048)?;
+    }
+    enum_string(schedule, "state", &["active", "returned", "cancelled"])?;
+    match schedule.get("until") {
+        Some(Value::String(value)) if value.len() <= 64 => {}
+        _ => return Err("Invalid snooze return time".into()),
+    }
+    if let Some(references) = schedule.get("references") {
+        let references = references.as_array().ok_or("Invalid snooze references")?;
+        if references.iter().any(|reference| {
+            reference.as_str().is_none_or(|value| {
+                value.len() > 2048 || !value.is_ascii() || value.chars().any(char::is_control)
+            })
+        }) {
+            return Err("Invalid snooze reference".into());
+        }
+    }
+    let ids = schedule
+        .get("messageIds")
+        .and_then(Value::as_array)
+        .ok_or("Missing snooze message references")?;
+    if ids.iter().any(|id| {
+        id.as_str()
+            .is_none_or(|id| id.is_empty() || id.len() > 2048)
+    }) {
+        return Err("Invalid snooze message reference".into());
+    }
+    Ok(())
+}
+
+fn validate_calendar_selection(object: &Map<String, Value>) -> Result<(), String> {
+    required_string(object, "accountId", 320)?;
+    for field in ["calendarIds", "availabilityCalendarIds"] {
+        if field == "availabilityCalendarIds" && !object.contains_key(field) {
+            continue;
+        }
+        let values = object
+            .get(field)
+            .and_then(Value::as_array)
+            .ok_or_else(|| format!("{field} must be an array"))?;
+        if values.len() > 500
+            || values
+                .iter()
+                .any(|value| value.as_str().is_none_or(|value| value.len() > 1_000))
+        {
+            return Err(format!("{field} is invalid"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_goal(object: &Map<String, Value>) -> Result<(), String> {
+    required_string(object, "title", 240)?;
+    required_string(object, "accountId", 320)?;
+    enum_string(object, "status", &["active", "achieved", "dropped"])?;
+    let horizon = object
+        .get("horizon")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let period = object
+        .get("period")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !goal_period_matches(horizon, period) {
+        return Err("The goal horizon or period is invalid".to_string());
+    }
+    optional_string(object, "notes", 8_000)?;
+    optional_string(object, "parentGoalId", 128)?;
+    Ok(())
+}
+
+fn validate_contact_group(object: &Map<String, Value>) -> Result<(), String> {
+    optional_string(object, "id", 128)?;
+    required_string(object, "name", 100)?;
+    optional_string(object, "createdAt", 64)?;
+    // Length and type only, never the id vocabulary: a newer
+    // build's new color or icon id must not make this build
+    // reject the record (the projection stores it as unset).
+    optional_string(object, "color", 32)?;
+    optional_string(object, "icon", 32)?;
+    let mut members = 0;
+    for (field, value) in object
+        .iter()
+        .filter(|(field, _)| field.starts_with(CONTACT_GROUP_MEMBER_PREFIX))
+    {
+        let contact_id = &field[CONTACT_GROUP_MEMBER_PREFIX.len()..];
+        if contact_id.is_empty() || contact_id.len() > 128 {
+            return Err("A contact group member id is invalid".to_string());
+        }
+        match value {
+            Value::Bool(true) => members += 1,
+            Value::Null => {}
+            _ => return Err("A contact group member is invalid".to_string()),
+        }
+    }
+    if members > MAX_CONTACT_GROUP_MEMBERS {
+        return Err("The contact group has too many members".to_string());
+    }
+    Ok(())
+}
+
+fn validate_contact(object: &Map<String, Value>) -> Result<(), String> {
+    required_string(object, "id", 128)?;
+    optional_string(object, "displayName", 200)?;
+    optional_string(object, "role", 200)?;
+    optional_string(object, "company", 200)?;
+    optional_string(object, "phone", 64)?;
+    optional_string(object, "location", 200)?;
+    optional_string(object, "bio", 4_000)?;
+    optional_string(object, "notes", 8_000)?;
+    optional_string(object, "photoData", 90_000)?;
+    let addresses = object
+        .get("addresses")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "addresses must be an array".to_string())?;
+    if addresses.is_empty()
+        || addresses.len() > 100
+        || addresses.iter().any(|value| {
+            value
+                .as_str()
+                .is_none_or(|email| email.len() > 320 || !email.contains('@'))
+        })
+    {
+        return Err("addresses are invalid".to_string());
+    }
+    let links = object
+        .get("links")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "links must be an array".to_string())?;
+    if links.len() > 20
+        || links.iter().any(|value| {
+            value
+                .as_str()
+                .is_none_or(|link| link.len() > 2_048 || !link.starts_with("https://"))
+        })
+    {
+        return Err("links are invalid".to_string());
     }
     Ok(())
 }
