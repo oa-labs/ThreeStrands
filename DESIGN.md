@@ -442,7 +442,7 @@ be on any platform, keeps its cross-platform form (⌘/Ctrl + Shift + l).
 
 ## Typography
 
-Text is sized by role, not by pixel value. `src/styles.css` defines nine size
+Text is sized by role, not by pixel value. `src/styles/tokens.css` defines nine size
 steps (`--type-*`), all scaled by the reader's text-size preference, and a set
 of roles (`--text-*`) built from them. Components use only the roles:
 

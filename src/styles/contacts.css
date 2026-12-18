@@ -1,0 +1,174 @@
+.contacts-workspace { grid-column:2; font-size:var(--text-body); min-width:0; min-height:0; display:flex; flex-direction:column; overflow:hidden; background:var(--background); }
+.contacts-header { border-bottom:1px solid var(--border); }
+.contacts-workspace-body { flex:1; min-height:0; display:grid; grid-template-columns:minmax(240px, var(--contact-list-width, 400px)) minmax(0,1fr); }
+.contacts-list-pane { min-width:0; min-height:0; position:relative; display:flex; flex-direction:column; }
+.contacts-list-panel { flex:1; min-height:0; overflow:auto; padding:var(--space-4) var(--list-gutter); border-right:1px solid var(--border); }
+.contacts-search { height:var(--control-h); display:flex; align-items:center; gap:var(--space-2); margin:0 var(--list-row-inset) var(--space-4); padding:0 var(--space-2-5); border:1px solid var(--border); border-radius:var(--radius-md); color:var(--muted); background:var(--surface); }
+.contacts-search input { min-width:0; flex:1; border:0; outline:0; color:var(--text); background:transparent; font:inherit; }
+.contacts-search kbd { font-size:var(--text-micro); }
+.contacts-sort-hint { margin:0 var(--list-row-inset) var(--space-4); color:var(--muted); font-size:var(--text-meta); }
+.contacts-list { display:grid; gap:var(--space-1); }
+.contact-list-group { display:grid; gap:var(--space-1); }
+.contact-list-group + .contact-list-group { margin-top:var(--space-4); }
+.contact-list-group h2 { margin:var(--space-1) var(--list-row-inset) var(--space-1); color:var(--muted); }
+.contact-list-item { min-width:0; display:flex; align-items:center; gap:var(--space-3); padding:var(--space-2-5) var(--list-row-inset); border:1px solid transparent; border-radius:var(--radius-md); color:var(--secondary); background:transparent; text-align:left; cursor:pointer; }
+.contact-list-item:hover { background:var(--hover); }
+.contact-list-item.selected { border-color:color-mix(in srgb,var(--accent) 45%,transparent); background:color-mix(in srgb,var(--accent) 8%,var(--surface)); }
+.contact-list-item > svg { margin-left:auto; color:var(--accent); }
+.contact-list-copy { min-width:0; flex:1; display:grid; gap:var(--space-1); }
+.contact-list-copy strong,.contact-list-copy small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.contact-list-copy strong { color:var(--text); font-size:var(--text-body); font-weight:var(--weight-semibold); }
+.contact-list-copy small { color:var(--muted); font-size:var(--text-meta); }
+.contact-avatar { --avatar-size:38px; position:relative; flex:0 0 auto; width:var(--avatar-size); height:var(--avatar-size); display:grid; place-items:center; overflow:hidden; border-radius: var(--radius-circle); color:var(--accent); background:color-mix(in srgb,var(--accent) 13%,var(--surface)); font-size:calc(var(--avatar-size) * .34); font-weight:var(--weight-semibold); }
+.contact-avatar img { width:100%; height:100%; object-fit:cover; }
+.contact-avatar.small { --avatar-size:38px; }
+.contact-avatar.large { --avatar-size:96px; }
+.contact-avatar.large input { position:absolute; inset:0; opacity:0; cursor:pointer; }
+/* A group's chosen color replaces the avatar's accent tint, at the same 13% mix. */
+.contact-avatar.group-avatar-colored { color:var(--group-color); background:color-mix(in srgb,var(--group-color) 13%,var(--surface)); }
+.group-icon { display:inline-flex; flex:0 0 auto; }
+/* The Color and Icon pickers in New Group and Edit Group. */
+.contact-group-style-field { display:grid; gap:var(--space-1); min-width:0; }
+.contact-group-style-label { color:var(--muted); font-size:var(--text-meta); }
+.contact-group-color-picker { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2); }
+.contact-group-icon-picker { display:grid; grid-template-columns:repeat(auto-fill,minmax(40px,1fr)); gap:var(--space-1-5); max-height:248px; overflow:auto; padding:var(--space-0-5); }
+.contact-group-style-option { display:grid; place-items:center; border:0; border-radius:var(--radius-sm); padding:0; background:transparent; color:var(--text); cursor:pointer; }
+.contact-group-style-option:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.contact-group-style-option:disabled { cursor:default; opacity:var(--opacity-disabled); }
+.contact-group-color-swatch { display:block; width:max(var(--swatch-size),28px); height:max(var(--swatch-size),28px); border-radius:var(--radius-circle); background:var(--swatch-color); }
+.contact-group-color-picker .contact-group-style-option.selected .contact-group-color-swatch { box-shadow:0 0 0 2px var(--raised),0 0 0 4px var(--swatch-color); }
+.contact-group-style-default-tile { display:inline-flex; align-items:center; gap:var(--space-1-5); border:1px solid var(--border); border-radius:var(--radius-pill); padding:var(--space-1) var(--space-2-5); font-size:var(--text-body); }
+.contact-group-style-default-swatch { display:block; width:var(--swatch-size); height:var(--swatch-size); border-radius:var(--radius-circle); background:color-mix(in srgb,var(--accent) 55%,white); }
+.contact-group-color-picker .contact-group-style-option.selected .contact-group-style-default-tile { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
+.contact-group-icon-picker .contact-group-style-option { height:40px; border:1px solid var(--border); background:transparent; }
+.contact-group-icon-picker .contact-group-style-option:hover { background:var(--hover); }
+.contact-group-icon-picker .contact-group-style-option.selected { border-color:var(--accent); background:color-mix(in srgb,var(--accent) 12%,transparent); color:var(--accent); }
+/* The panel is the size container; the layout inside splits into the form and
+   a context rail, and stacks them when the panel is too narrow for both. */
+.contact-profile-panel { min-width:0; min-height:0; display:flex; flex-direction:column; overflow:hidden; background:var(--surface); container-type:inline-size; }
+.contact-profile-layout { flex:1; min-height:0; display:grid; grid-template-columns:minmax(0,1fr); }
+.contact-profile-layout.has-rail { grid-template-columns:minmax(0,1fr) minmax(260px,var(--side-panel-width,340px)); }
+/* The side panel beside a contact or group hides and resizes as every view's does. */
+.contact-profile-layout.has-rail.side-panel-collapsed { grid-template-columns:minmax(0,1fr) 36px; }
+.contact-profile-layout.has-rail > .contact-profile-main { grid-column:1; grid-row:1; }
+.contact-profile-layout.has-rail > :is(.contact-context-rail, .side-panel-strip) { grid-column:2; grid-row:1; }
+.contact-profile-layout.has-rail > .side-panel-edge { grid-column:2; grid-row:1; justify-self:start; position:relative; width:0; z-index:var(--z-local-front); }
+.contact-profile-main { min-width:0; min-height:0; overflow:auto; padding:var(--space-6) clamp(var(--space-6),4vw,var(--space-12)) clamp(var(--space-6),4vw,var(--space-12)); }
+.contact-profile-column { max-width:880px; }
+.contact-context-rail { min-width:0; min-height:0; overflow:auto; padding:var(--space-3) var(--side-pane-inset) var(--space-4); border-left:1px solid var(--border); background:var(--surface); }
+.contact-context-rail > .context-section:last-child { border-bottom:0; }
+@container (max-width: 820px) {
+  .contact-profile-layout.has-rail, .contact-profile-layout.has-rail.side-panel-collapsed { grid-template-columns:minmax(0,1fr); overflow:auto; }
+  /* Stacked under the profile, the panel is part of the page, so it can't be hidden or resized. */
+  .contact-profile-layout.has-rail > :is(.side-panel-edge, .side-panel-strip) { display:none; }
+  .contact-profile-layout.has-rail > .contact-context-rail { grid-column:1; grid-row:2; }
+  .contact-profile-layout.has-rail > .contact-context-rail[hidden] { display:block; }
+  .contact-profile-layout.has-rail > .contact-profile-main,.contact-profile-layout.has-rail > .contact-context-rail { overflow:visible; }
+  .contact-context-rail { padding:var(--space-1) clamp(var(--space-6),4vw,var(--space-12)) var(--space-6); border-left:0; }
+}
+.contact-profile-top { display:flex; align-items:flex-start; justify-content:space-between; gap:var(--space-6); padding-bottom:var(--space-6); border-bottom:1px solid var(--border); }
+.contact-identity { display:flex; align-items:center; gap:var(--space-6); min-width:0; }
+.contact-identity > div { display:grid; gap:var(--space-2); min-width:0; }
+.contact-identity input:not([type=file]) { min-width:0; padding:var(--space-1) 0; border:0; color:var(--secondary); background:transparent; font:inherit; }
+.contact-identity .contact-name-input { color:var(--text); font-size:var(--text-display); font-weight:var(--weight-semibold); }
+/* A group's name has no role line beside it, so it takes the whole row up to the actions instead of the input's default width. */
+.contact-group-detail .contact-identity,
+.contact-group-detail .contact-identity > div { flex:1; }
+.contact-group-detail .contact-identity .contact-name-input { width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.contact-profile-actions { display:flex; align-items:center; gap:var(--space-1-5); }
+.contact-editor-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:var(--space-4) var(--space-6); margin:var(--space-6) 0; }
+.contact-editor-grid label,.contact-editor-grid .contact-multi-value-field { min-width:0; display:grid; align-content:start; gap:var(--space-1-5); color:var(--muted); }
+/* One line of badges is exactly a control tall; more badges wrap and grow the box. */
+.contact-multi-value-box { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-1-5); min-width:0; min-height:var(--control-h); padding:var(--space-1) var(--space-1-5); border:1px solid var(--border); border-radius:var(--radius-sm); background:var(--background); cursor:text; }
+.contact-multi-value-box:focus-within { border-color:var(--accent); }
+.contact-multi-value-field.has-suggestions { position:relative; }
+.contact-multi-value-box:has(input[aria-invalid="true"]) { border-color:var(--error); }
+.contact-multi-value-box .contact-multi-value-input { flex:1 1 calc(var(--placeholder-length, 16) * 1ch + 2 * var(--space-1)); width:auto; min-width:0; max-width:100%; height:var(--control-h-xs); padding:0 var(--space-1); border:0; color:var(--text); background:transparent; font-size:var(--text-body); outline:none; }
+.contact-multi-value-chip { min-width:0; max-width:100%; color:var(--text); letter-spacing:normal; text-transform:none; cursor:default; }
+/* Field values, chips, and placeholders share one size across the form. */
+.contact-multi-value-chip { font-size:var(--text-body); }
+.modal-form .contact-multi-value-field { min-width:0; display:grid; gap:var(--space-1); color:var(--muted); font-size:var(--text-meta); }
+.modal-form .contact-multi-value-box { border-color:var(--border-strong); background:var(--input); }
+.contact-multi-value-chip .recipient-chip-label { max-width:100%; }
+.contact-multi-value-copy { opacity:0; }
+.contact-multi-value-chip:hover .contact-multi-value-copy,.contact-multi-value-copy:focus-visible,.contact-multi-value-copy[aria-label^="Copied"] { opacity:1; }
+@media (hover:none) { .contact-multi-value-copy { opacity:1; } }
+.contact-editor-grid label.wide { grid-column:1/-1; }
+.contact-editor-grid input,.contact-editor-grid textarea { width:100%; padding:var(--space-2) var(--space-2-5); border:1px solid var(--border); border-radius:var(--radius-sm); color:var(--text); background:var(--background); font:inherit; font-size:var(--text-body); letter-spacing:normal; text-transform:none; resize:vertical; }
+.contact-editor-grid input:not([type="checkbox"]):not([type="radio"]):not([type="file"]) { height:var(--control-h); padding-block:0; }
+.contact-editor-grid .contact-field-slot { display:contents; }
+.contact-editor-grid textarea { min-height:0; overflow:hidden; }
+.contact-add-fields { grid-column:1/-1; display:flex; flex-wrap:wrap; gap:var(--space-1-5); }
+/* Read mode: the profile is text. Clicking a field enters edit mode. */
+.contact-profile-name { margin:0; color:var(--text); font-size:var(--text-display); font-weight:var(--weight-semibold); line-height:var(--leading-tight); overflow-wrap:anywhere; cursor:pointer; }
+.contact-read-role { margin:0; color:var(--secondary); cursor:pointer; }
+.contact-read-field { display:grid; align-content:start; gap:var(--space-1-5); min-width:0; cursor:pointer; }
+.contact-read-field.wide { grid-column:1/-1; }
+.contact-read-field-label { color:var(--muted); }
+.contact-read-field-value { color:var(--text); overflow-wrap:anywhere; }
+.contact-read-field-value.multiline { white-space:pre-line; }
+.contact-read-address { display:flex; align-items:center; gap:var(--space-1); min-width:0; }
+.contact-read-address-text { min-width:0; overflow-wrap:anywhere; }
+/* Copy shows on hover or keyboard focus, and always on touch, like the edit badges. */
+.contact-read-address-copy { flex-shrink:0; opacity:0; }
+.contact-read-address:hover .contact-read-address-copy,.contact-read-address-copy:focus-visible,.contact-read-address-copy[aria-label^="Copied"] { opacity:1; }
+@media (hover:none) { .contact-read-address-copy { opacity:1; } }
+.contact-read-field a { color:var(--accent); overflow-wrap:anywhere; }
+.contact-save-bar-text { display:grid; gap:var(--space-1); min-width:0; }
+.contact-identity-meta { display:flex; flex-wrap:wrap; gap:0 var(--space-1-5); margin:0; color:var(--muted); font-size:var(--text-meta); }
+.contact-identity-meta span + span::before { content:"·"; margin-right:var(--space-1-5); }
+.contact-delete-confirm { display:flex; align-items:center; gap:var(--space-2); color:var(--secondary); font-size:var(--text-meta); }
+/* Profile fields save together; this bar only appears while they differ from
+   what is saved, so instant controls (favorite, Keep in Touch) never look
+   like they wait on it. */
+.contact-save-bar { position:sticky; bottom:0; z-index:var(--z-local-front); display:flex; align-items:center; justify-content:space-between; gap:var(--space-4); margin-top:var(--space-5); padding:var(--space-2-5) var(--space-4); border:1px solid var(--border-strong); border-radius:var(--radius-md); color:var(--secondary); background:var(--raised); box-shadow:var(--shadow-floating); font-size:var(--text-meta); }
+.contact-save-bar > div { display:flex; align-items:center; gap:var(--space-2); }
+/* The sections below the form share one heading style and divider. */
+.contact-keep-in-touch { margin-top:0; padding:var(--space-5) 0; border-top:1px solid var(--border); }
+.contact-keep-in-touch h2 { margin:0; font-size:var(--text-body); font-weight:var(--weight-semibold); }
+/* Profile suggestions use the context panel's card, so the rail matches the
+   Brief card beside an open email. */
+.contact-enrichment .thread-assist-run:disabled { opacity:var(--opacity-disabled); cursor:wait; }
+.contact-suggestion { display:grid; gap:var(--space-1); margin-top:var(--space-2); padding:var(--space-2) var(--space-2-5); border:1px solid var(--border); border-radius:var(--radius-md); background:var(--background); font-size:var(--text-body); }
+.contact-suggestion strong { font-weight:var(--weight-medium); overflow-wrap:anywhere; }
+.contact-suggestion-field { color:var(--muted); }
+.contact-suggestion-evidence { display:grid; gap:var(--space-0-5); margin:var(--space-1) 0 0; padding-left:var(--space-2); border-left:2px solid var(--border); }
+.contact-suggestion-evidence > span { color:var(--muted); }
+.contact-suggestion blockquote { margin:0; color:var(--secondary); font-size:var(--text-meta); font-style:italic; }
+.contact-suggestion-actions { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-1) var(--space-3); margin-top:var(--space-1-5); }
+.contact-suggestion-actions .context-link-button { margin:0; }
+.contact-enrichment > .context-status { margin-top:var(--space-0-5); }
+.contact-enrichment > .context-section-note { margin:var(--space-2) 0 0; }
+.contact-sidebar-links { display:flex; flex-wrap:wrap; gap:var(--space-0-5) var(--space-3); margin:0; }
+.contact-sidebar-links a { color:var(--accent); font-size:var(--text-meta); overflow-wrap:anywhere; text-decoration:underline; text-underline-offset:2px; }
+.contact-sidebar-links a:hover { color:var(--text); }
+.contacts-view-switch { display:grid; grid-template-columns:repeat(3,1fr); margin:0 var(--list-row-inset) var(--space-3); }
+.contact-group-members { display:grid; gap:var(--space-1); padding:var(--space-5) 0; border-top:1px solid var(--border); }
+.contact-group-member { display:flex; align-items:center; gap:var(--space-2); }
+.contact-group-member > .contact-list-item { flex:1; min-width:0; }
+.contact-group-chips { display:flex; flex-wrap:wrap; gap:var(--space-1-5); margin-top:var(--space-3); }
+.contact-group-chips .recipient-chip { cursor:default; }
+.contact-group-chips .recipient-chip-label { color:var(--text); font-size:inherit; }
+.contact-primary-tag { color:var(--muted); font-size:var(--text-meta); font-weight:var(--weight-semibold); }
+.contact-group-option-detail { margin-left:auto; color:var(--muted); font-size:var(--text-meta); }
+.contacts-view-count { min-width: var(--badge-size); height: var(--badge-size); padding:0 var(--space-1); display:inline-grid; place-items:center; border-radius:var(--radius-md); color:var(--accent-contrast); background:var(--accent); font-size:var(--text-micro); font-weight:var(--weight-bold); }
+.contacts-list-toolbar { display:flex; align-items:baseline; justify-content:space-between; gap:var(--space-2); }
+.contacts-select-toggle { margin: 0 var(--space-2) 0 0; }
+.contacts-bulk-bar { display:flex; align-items:center; justify-content:space-between; gap:var(--space-2-5); margin:0 var(--list-row-inset) var(--space-3); padding:var(--space-2) var(--space-2-5); border:1px solid var(--border); border-radius:var(--radius-md); color:var(--muted); background:var(--surface); font-size:var(--text-meta); }
+.contact-list-item.selectable input { flex:0 0 auto; margin:0; accent-color:var(--accent); }
+.contact-list-item.checked { background:color-mix(in srgb,var(--accent) 8%,var(--surface)); }
+.contact-list-item > svg.contact-kit-due { color:var(--error); }
+.contact-list-item > svg.contact-kit-due + svg { margin-left:var(--space-1); }
+.contact-list-group.kit-overdue h2 { color:var(--error); }
+.contact-keep-in-touch > header { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2) var(--space-3); }
+.contact-kit-frequency { max-width:100%; }
+.contact-kit-saved { display:inline-flex; align-items:center; gap:var(--space-1); color:var(--muted); font-size:var(--text-meta); }
+.contact-kit-status { margin:var(--space-3) 0 0; color:var(--secondary); font-size:var(--text-meta); }
+.contact-kit-hint { margin:var(--space-2-5) 0 0; color:var(--muted); font-size:var(--text-meta); }
+.contact-kit-actions { display:flex; flex-wrap:wrap; align-items:flex-start; gap:var(--space-2); margin-top:var(--space-2-5); }
+/* A disclosure summary cannot take .btn, so it copies the shared button shape. */
+.contact-kit-snooze > summary { display: inline-flex; align-items: center; gap: var(--space-1-5); height: var(--control-h); box-sizing: border-box; padding: 0 var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); color: var(--text); background: var(--hover); font: inherit; font-size: var(--text-control); cursor: pointer; }
+.contact-kit-snooze > summary { list-style:none; }
+.contact-kit-snooze > summary::-webkit-details-marker { display:none; }
+.contact-kit-snooze[open] > summary { border-color:var(--accent); }
+.contact-kit-snooze-menu { display:flex; flex-wrap:wrap; align-items:flex-end; gap:var(--space-2); margin-top:var(--space-2); padding:var(--space-2-5); border:1px solid var(--border); border-radius:var(--radius-md); background:var(--surface); }

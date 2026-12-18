@@ -1,0 +1,159 @@
+.app-shell {
+  display: grid;
+  grid-template-columns: 58px minmax(240px, var(--inbox-width, 400px)) minmax(0, 1fr) minmax(300px, var(--side-panel-width, 340px));
+  grid-template-rows: minmax(0, 1fr);
+  height: 100vh;
+  background: var(--background);
+  font-size: var(--text-root);
+}
+/* Mail's right column hidden from its divider or with \: a strip whose button shows it again. Its panels stay mounted. */
+.app-shell.side-panel-collapsed { grid-template-columns: 58px minmax(240px, var(--inbox-width, 400px)) minmax(0, 1fr) 36px; }
+.app-shell.side-panel-collapsed > :is(.context-panel, .calendar-sidebar, .pane-error.side) { display: none; }
+/* The divider sits on the column's left edge, over the panel in the same cell. */
+.app-shell > .side-panel-edge { grid-column: 4; grid-row: 1; justify-self: start; position: relative; width: 0; z-index: var(--z-local-front); }
+.side-panel-strip { display: flex; justify-content: center; padding-top: var(--space-2); border-left: 1px solid var(--border); background: var(--surface); }
+.app-shell > .side-panel-strip { grid-column: 4; grid-row: 1; }
+.app-shell.agents-open { grid-template-columns: 58px minmax(0, 1fr); }
+.app-shell.tasks-open { grid-template-columns: 58px minmax(0, 1fr); }
+.app-shell.contacts-open { grid-template-columns: 58px minmax(0, 1fr); }
+.app-shell.week-open { grid-template-columns: 58px minmax(0, 1fr); }
+
+.sidebar {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sidebar-item-gap);
+  padding: var(--space-3) var(--space-2);
+  border-right: 1px solid var(--border);
+  background: var(--sidebar);
+}
+
+.account-dot {
+  flex-shrink: 0;
+  width: var(--dot-size);
+  height: var(--dot-size);
+  border-radius: var(--radius-circle);
+  background: var(--muted);
+}
+
+.account-rail, .sidebar-nav { display: flex; flex-direction: column; align-items: center; gap: var(--sidebar-item-gap); }
+.account-rail { gap: var(--space-4); }
+/* Compose stands apart from navigation; Files and Agents form a quieter pair. */
+.sidebar-compose { display: flex; margin-block-end: var(--space-3); }
+.sidebar-secondary { display: flex; flex-direction: column; align-items: center; gap: var(--sidebar-item-gap); margin-block-start: var(--space-2); }
+.sidebar-nav-separator { width: 20px; height: 0; margin: var(--space-0-5) 0; border: 0; border-top: 1px solid var(--border); }
+.account-icon {
+  position: relative;
+  width: var(--sidebar-item-size);
+  height: var(--sidebar-item-size);
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-circle);
+  background: var(--account-mark-background, var(--muted));
+  color: var(--on-color);
+  font-size: var(--text-secondary);
+  font-weight: var(--weight-bold);
+  cursor: grab;
+  transition: box-shadow var(--duration-base) ease, transform var(--duration-base) ease;
+}
+.account-logo { width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+:is(.account-icon, .account-card-avatar):has(> .account-logo) { background: transparent; }
+.account-icon:active { cursor: grabbing; }
+.account-icon.all-accounts { cursor: pointer; }
+.account-icon:hover { transform: scale(1.07); }
+/* Selected: a thick ring in the account's own colour with a gap. */
+.account-icon.active { box-shadow: 0 0 0 2px var(--sidebar), 0 0 0 5px var(--account-ring, var(--accent)); }
+.account-icon.all-accounts { background: var(--all-accounts-mark); }
+.account-icon.dragging { opacity: var(--opacity-dragging); }
+.account-icon.drag-over { box-shadow: 0 0 0 2px var(--sidebar), 0 0 0 4px var(--text); }
+.hover-tooltip { flex-wrap: wrap; }
+.hover-tooltip-hint { flex-basis: 100%; color: var(--muted); font-size: var(--text-label); }
+
+/* Which account a view is filtered to. */
+.account-scope-chip {
+  --scope-color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 100%;
+  padding: var(--space-0-5) var(--space-2) var(--space-0-5) var(--space-1-5);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--scope-color) 12%, transparent);
+  color: var(--text);
+  font-size: var(--text-label);
+  font-weight: var(--weight-medium);
+  letter-spacing: normal;
+  text-transform: none;
+  vertical-align: middle;
+}
+.account-scope-dot { width: 8px; height: 8px; flex-shrink: 0; border-radius: var(--radius-circle); background: var(--scope-color); }
+.account-scope-chip[data-all="true"] .account-scope-dot { background: var(--all-accounts-mark); }
+.account-scope-chip { position: relative; }
+.account-scope-chip::after { content: ""; position: absolute; inset: 0; border-radius: var(--radius-pill); background: color-mix(in srgb, var(--scope-color) 30%, transparent); opacity: 0; pointer-events: none; }
+.account-scope-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+@keyframes account-pop { 50% { transform: scale(1.12); } }
+@keyframes account-scope-pulse { from { opacity: 1; } to { opacity: 0; } }
+@media (prefers-reduced-motion: no-preference) {
+  .account-icon.just-selected { animation: account-pop var(--duration-pop) ease-out; }
+  .account-scope-chip.pulse::after { animation: account-scope-pulse var(--duration-pulse) ease-out; }
+}
+.account-inbox-badge {
+  position: absolute;
+  top: -6px;
+  right: -8px;
+  min-width: var(--badge-size);
+  height: var(--badge-size);
+  padding: 0 var(--space-1);
+  display: grid;
+  place-items: center;
+  border: 2px solid var(--sidebar);
+  border-radius: var(--radius-md);
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-size: var(--text-micro);
+  font-weight: var(--weight-bold);
+  line-height: var(--leading-none);
+  pointer-events: none;
+}
+.account-inbox-badge[data-unread="false"] {
+  background: var(--muted);
+  color: var(--sidebar);
+}
+.account-reconnect-badge {
+  position: absolute;
+  right: -8px;
+  bottom: -6px;
+  width: var(--badge-size);
+  height: var(--badge-size);
+  display: grid;
+  place-items: center;
+  border: 2px solid var(--sidebar);
+  border-radius: var(--radius-circle);
+  background: var(--error);
+  color: var(--on-color);
+  pointer-events: none;
+}
+
+.sidebar-spacer {
+  flex: 1;
+  align-self: stretch;
+  min-height: 8px;
+  margin-bottom: var(--space-2);
+  border-bottom: 1px solid var(--border);
+}
+.nav-button {
+  width: var(--sidebar-item-size);
+  height: var(--sidebar-item-size);
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  cursor: pointer;
+}
+.nav-button:hover { background: var(--hover); }
+.nav-button.active { box-shadow: 0 0 0 2px var(--sidebar), 0 0 0 4px var(--accent); }

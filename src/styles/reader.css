@@ -1,0 +1,518 @@
+.reader { min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--reader); container-type: inline-size; }
+.reader-header { flex-shrink: 0; border-bottom: 1px solid var(--border); }
+.reader-header h2 { transform: translateY(4px); }
+/* Line the top of the icon row up with the top of the account-email line.
+   The icon buttons are taller than that --text-meta line, so a small top
+   offset makes their optical top meet the email's cap height. */
+.reader-actions { margin-top: var(--space-0-5); }
+.subject-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-2); }
+.user-label-badges { display: inline-flex; flex-wrap: wrap; gap: var(--space-1-5); }
+.user-label-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-0-5) var(--space-2);
+  border-radius: var(--radius-pill);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 15%, transparent);
+  font-size: var(--text-meta);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+}
+.reader-actions { display: flex; align-items: center; gap: var(--space-1); }
+.action-button span, .action-button kbd { display: none; }
+.message-stack { min-height: 0; overflow: auto; overflow-anchor: none; padding: var(--space-6) clamp(var(--space-6), 5vw, var(--space-16)); scroll-padding-top: var(--space-6); }
+/* An unsent draft card shares the message column so it lines up with the cards above it. */
+.message, .thread-draft { width: 100%; max-width: 840px; margin: 0 auto; }
+.message > header { display: flex; align-items: flex-start; width: 100%; gap: var(--space-2-5); padding-bottom: var(--space-6); }
+.message-header-details { display: flex; min-width: 0; flex: 1; flex-direction: column; font-size: var(--text-body); }
+.message-sender-row { display: flex; align-items: center; gap: var(--space-3); min-width: 0; margin-bottom: var(--space-1); }
+.message-sender-row strong { min-width: 0; white-space: nowrap; }
+.message-sender-row strong .address { max-width: 100%; }
+.message-sender-row strong .address-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.message-sender-row time, .message-recipients { color: var(--muted); font-size: var(--text-meta); }
+/* Trust beside the sender: a known sender's shield stays quiet; a warning names itself in the warning tone. */
+.message-trust { display: inline-flex; min-width: 0; }
+.message-trust-badge { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; padding: var(--space-0-5) var(--space-1); border: 0; border-radius: var(--radius-sm); background: transparent; font: inherit; font-size: var(--text-meta); cursor: pointer; }
+.message-trust-badge:hover { background: var(--hover); }
+.message-trust-known { color: var(--muted); }
+.message-trust-careful { color: var(--warning); font-weight: var(--weight-medium); }
+.message-trust-careful svg { flex: 0 0 auto; }
+.message-trust-headline { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.message-trust-card { padding: var(--space-2) 0; }
+.message-trust-card .context-row-title, .message-trust-card .context-row-detail { white-space: normal; overflow-wrap: anywhere; }
+.message-trust-card > .context-trust-summary { display: flex; padding: var(--space-1) var(--context-row-inset); }
+.message-trust-card > .context-sender-feedback { margin-top: var(--space-1); }
+/* The strongest warnings sit above the body in the shared warning notice. */
+.message-trust-banner { margin-bottom: var(--space-3); font-size: var(--text-secondary); }
+.message-trust-banner > svg { flex: 0 0 auto; margin-top: var(--space-0-5); }
+.message-trust-banner-body { display: grid; gap: var(--space-1-5); min-width: 0; }
+.message-trust-banner .context-sender-feedback { display: grid; gap: var(--space-2); padding: 0; }
+.message-trust-banner .context-sender-actions, .message-trust-banner-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; }
+.message-trust-banner .btn { flex: 0 0 auto; white-space: nowrap; }
+.message-trust-banner .btn > svg { flex: 0 0 auto; }
+.message-trust-banner-list { display: grid; gap: var(--space-1); min-width: 0; margin: 0; padding: 0; list-style: none; }
+.message-trust-banner-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); }
+.message-trust-banner-title { flex-basis: 100%; color: var(--text); font-weight: var(--weight-medium); }
+.message-trust-banner-detail { color: var(--muted); overflow-wrap: anywhere; }
+.message-trust-address-comparison { min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
+.message-trust-sender-name { color: var(--text); }
+.message-trust-address-comparison dl { display: grid; gap: var(--space-1); margin: var(--space-1) 0 0; }
+.message-trust-address-comparison dl > div { display: flex; flex-wrap: wrap; gap: 0 var(--space-2); }
+.message-trust-address-comparison dt { flex: 0 0 9em; }
+.message-trust-address-comparison dd { flex: 1 1 12em; min-width: 0; margin: 0; color: var(--text); }
+.message-sender-row time { flex: 0 0 auto; margin-left: auto; white-space: nowrap; }
+.message-header-actions { display: flex; align-items: center; gap: var(--space-0-5); flex: 0 0 auto; }
+.message-recipients { line-height: var(--leading-normal); }
+.message-recipients-more { display: inline; font-size: inherit; }
+.message > header .address { position: relative; display: inline-flex; align-items: center; color: inherit; font-size: inherit; }
+.address-name { cursor: help; }
+.address:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
+.address-popover {
+  position: absolute;
+  z-index: var(--z-popover);
+  top: calc(100% + 8px);
+  left: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: min(360px, calc(100vw - 32px));
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-2-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--raised);
+  box-shadow: var(--shadow-popover);
+  color: var(--text);
+  font-size: var(--text-secondary);
+  font-weight: var(--weight-regular);
+  line-height: var(--leading-tight);
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+  transition: opacity var(--duration-base) ease, visibility var(--duration-base) ease;
+}
+.address-popover::before {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  left: 0;
+  height: 9px;
+}
+.address:hover .address-popover,
+.address:focus-within .address-popover {
+  opacity: 1;
+  pointer-events: auto;
+  visibility: visible;
+}
+.address-email { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Other people's names select them for the context panel and show a contact card. */
+.address-contact .address-name { min-width: 0; max-width: 100%; padding: 0; border: 0; border-radius: var(--radius-xs); color: inherit; background: transparent; font: inherit; text-align: left; cursor: pointer; }
+.address-contact .address-name:hover { text-decoration: underline; text-underline-offset: 2px; }
+.address-contact .address-name:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.address-selected .address-name { text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 2px; }
+/* Rendered at the top of the page, above every pane, and placed beside its
+   name in script. Sized to the card so the history line stays on one line, up
+   to a cap that still fits narrow windows. */
+.address-card { position: fixed; z-index: var(--z-popover); box-sizing: border-box; width: max-content; min-width: min(280px, calc(100vw - 32px)); max-width: min(var(--popover-w), calc(100vw - 32px)); padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--raised); box-shadow: var(--shadow-popover); color: var(--text); font-size: var(--text-body); font-weight: var(--weight-regular); line-height: normal; white-space: normal; }
+.address-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--muted);
+  flex: 0 0 auto;
+  cursor: pointer;
+}
+.address-copy:hover { background: var(--hover); color: var(--text); }
+.message + .message { margin-top: var(--space-3); }
+.message > .message-expanded-header {
+  margin-bottom: var(--space-2);
+  padding-bottom: var(--space-4);
+}
+.message-expanded-toggle { flex: 0 0 auto; margin: calc(var(--space-1) * -1) calc(var(--space-1-5) * -1) 0 0; }
+.message-expanded-toggle:focus-visible { outline: none; }
+.message-attachments {
+  display: grid;
+  /* auto-fit, not auto-fill: auto-fill reserves tracks for additional
+     attachments that do not exist, and that phantom width squeezes real badges
+     below their content size, pushing the trailing icon under the container's
+     edge. The minimum covers the chip's fixed chrome (kind icon, size, open
+     icon, save and star segments: about 200px) plus room for a readable
+     filename, so a long list wraps to more rows instead of truncating every
+     name to its extension. Each track grows to its widest chip. */
+  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), max-content));
+  justify-content: start;
+  gap: var(--space-2);
+  margin-top: var(--space-5);
+}
+.message-attachment {
+  display: flex;
+  /* Fill the column so every chip in it shares a right edge; the open
+     target absorbs the extra width and keeps the size and open icon at its
+     trailing edge, beside the fixed-width segments. */
+  justify-self: stretch;
+  align-items: stretch;
+  min-width: 0;
+  /* No overflow clipping: the segments' hover tooltips hang below the chip.
+     Each end segment rounds its own outer corners instead. */
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--input);
+}
+.attachment-badge,
+.attachment-download,
+.message-attachment .file-star-control .btn-icon {
+  display: inline-flex;
+  align-items: center;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--secondary);
+  cursor: pointer;
+}
+.attachment-badge { min-width: 0; flex: 1 1 auto; gap: var(--space-2); padding: var(--space-2) var(--space-2); }
+/* The tooltip anchors wrap the segments inside .message-attachment; without
+   min-width: 0 the open target cannot shrink below the nowrap filename's
+   full width. Only the filename may yield to a squeeze: a chip narrower than
+   its content (several chips sharing a grid column) would otherwise shrink
+   the save and share anchors too, and their fixed-width buttons would spill
+   under the next segment, pushing each icon off centre. */
+.message-attachment > .tooltip-anchor:first-child { flex: 1 1 auto; min-width: 0; }
+.message-attachment > .tooltip-anchor:not(:first-child) { flex-shrink: 0; }
+.message-attachment .attachment-badge {
+  border-top-left-radius: var(--radius-sm);
+  border-bottom-left-radius: var(--radius-sm);
+}
+.message-attachment > .tooltip-anchor:last-child .attachment-download,
+.message-attachment .file-star-control .btn-icon {
+  border-top-right-radius: var(--radius-sm);
+  border-bottom-right-radius: var(--radius-sm);
+}
+.attachment-badge > svg { flex-shrink: 0; }
+.attachment-badge .attachment-risk { color: var(--warning); }
+.attachment-thumbnail {
+  flex-shrink: 0;
+  width: var(--attachment-thumbnail-size);
+  height: var(--attachment-thumbnail-size);
+  border-radius: var(--radius-xs);
+  object-fit: cover;
+}
+.attachment-name {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 280px;
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--text-secondary);
+  white-space: nowrap;
+}
+.attachment-name-base { overflow: hidden; text-overflow: ellipsis; }
+.attachment-name-ext { flex-shrink: 0; }
+.attachment-badge small { margin-left: auto; flex-shrink: 0; color: var(--muted); white-space: nowrap; }
+.attachment-download,
+.message-attachment .file-star-control .btn-icon {
+  justify-content: center;
+  width: var(--control-h);
+  height: auto;
+  flex-shrink: 0;
+  border-left: 1px solid var(--border);
+}
+.message-attachment .file-star-control { align-items: stretch; }
+.message-attachment .file-star-control .tooltip-anchor { align-items: stretch; }
+.attachment-badge:hover, .attachment-download:hover { background: var(--hover); color: var(--text); }
+.attachment-badge:focus-visible, .attachment-download:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.calendar-card {
+  grid-column: 1 / -1;
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--input);
+}
+.calendar-card-failed { padding:var(--space-3); }
+.calendar-card-loading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  color: var(--muted);
+}
+.calendar-event {
+  display: flex;
+  gap: var(--space-4);
+  padding: var(--space-6);
+}
+.calendar-event + .calendar-event { border-top: 1px solid var(--border); }
+.calendar-event-cancelled .calendar-event-details h4 { text-decoration: line-through; }
+.calendar-date-tile {
+  display: flex;
+  flex: 0 0 56px;
+  height: 62px;
+  flex-direction: column;
+  align-items: center;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--raised);
+}
+.calendar-date-tile strong {
+  align-self: stretch;
+  padding: var(--space-1) var(--space-0-5);
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-size: var(--text-micro);
+  letter-spacing: var(--tracking-wide);
+  text-align: center;
+}
+.calendar-date-tile span { padding-top: var(--space-1-5); color: var(--text); font-size: var(--text-page-title); font-weight: var(--weight-semibold); }
+.calendar-event-details { flex:1; min-width: 0; }
+.calendar-event-heading { display: flex; align-items: baseline; gap: var(--space-2); }
+.calendar-event-details h4 { margin: 0 0 var(--space-2); color: var(--text); font-size: var(--text-card-title); line-height: var(--leading-snug); }
+.calendar-event-details p {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: var(--space-2) 0 0;
+  color: var(--secondary);
+  font-size: var(--text-secondary);
+  line-height: var(--leading-normal);
+}
+.calendar-event-details p svg { flex: 0 0 auto; margin-top: var(--space-0-5); color: var(--muted); }
+.calendar-event-details .calendar-when { color: var(--text); }
+.calendar-event-details .calendar-description {
+  display: block;
+  max-width: 55ch;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.calendar-description-details { margin-top:var(--space-3); color:var(--secondary); font-size:var(--text-secondary); }
+.calendar-description-details summary { width:fit-content; cursor:pointer; color:var(--accent); }
+.calendar-event-location-link { overflow-wrap:anywhere; }
+.calendar-event-details .context-invitation-response { margin-top:var(--space-4); padding-top:var(--space-3); border-top:1px solid var(--border); }
+.calendar-status {
+  border-radius: var(--radius-pill);
+  padding: var(--space-0-5) var(--space-2);
+  background: color-mix(in srgb, var(--error) 12%, transparent);
+  color: var(--error);
+}
+.calendar-card-more { margin: 0; padding: 0 var(--space-6) var(--space-4); color: var(--muted); font-size: var(--text-meta); }
+.calendar-card-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 42px;
+  padding: var(--space-1-5) var(--space-2) var(--space-1-5) var(--space-4);
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: var(--text-meta);
+}
+.calendar-card-actions > span:first-child { display: flex; flex: 1; align-items: center; gap: var(--space-1-5); min-width: 0; }
+/* An opened .ics file: the RSVP control takes the footer's status slot. */
+.calendar-invitation-modal .calendar-card-actions .calendar-event-response { flex: 1; padding: var(--space-1) 0; }
+.message-card {
+  overflow: hidden;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+}
+.message-card-expanded {
+  overflow: visible;
+  border-color: var(--border);
+  padding: var(--space-8) var(--space-6) var(--space-6);
+  background: var(--raised);
+  box-shadow: var(--shadow-raised);
+}
+.message-active { border-left: 3px solid var(--message-active); }
+.message-card > .message-card-header {
+  display: block;
+  padding: 0;
+}
+.message-card-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  padding: var(--space-3) 0 var(--space-3) var(--space-3);
+  border: none;
+  background: transparent;
+  font: inherit;
+  font-size: var(--text-body);
+  color: var(--muted);
+  text-align: left;
+  cursor: pointer;
+}
+.message-card-toggle:hover { background: var(--hover); }
+.message-card-toggle:focus-visible {
+  outline: none;
+}
+.message-card-sender {
+  flex: 0 0 auto;
+  max-width: 200px;
+  overflow: hidden;
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.message-card-snippet {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--text-secondary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.message-card-toggle time { flex: 0 0 auto; font-size: var(--text-meta); white-space: nowrap; }
+.message-card-chevron { flex: 0 0 auto; transition: transform var(--duration-base) ease; }
+.message-card-collapsed .message-card-chevron { transform: rotate(-90deg); }
+.message-card-body { padding: 0; }
+.message-images-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2-5);
+  margin-bottom: var(--space-4);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--hover);
+  color: var(--muted);
+  font-size: var(--text-body);
+}
+iframe.message-body { display: block; width: 100%; border: 0; background: transparent; }
+div.message-body-plain { color: var(--body-text); font-size: var(--text-reading); line-height: var(--leading-relaxed); overflow-wrap: anywhere; white-space: pre-wrap; }
+.message-frame { position: relative; }
+/* Height plus vertical margins must equal QUOTED_HISTORY_FOLD_HEIGHT in SafeMessage.tsx. */
+.quoted-history-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 12px;
+  margin: var(--space-2) 0;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--hover);
+  color: var(--muted);
+  cursor: pointer;
+}
+.quoted-history-toggle svg { display: block; fill: currentColor; }
+.quoted-history-toggle:hover { color: var(--text); background: var(--raised); }
+.quoted-history-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Browser-style status bar naming a hovered link's real destination. Drawn by
+   the app, outside the untrusted message document, so senders can't spoof it. */
+.message-link-status {
+  position: fixed;
+  z-index: var(--z-tooltip);
+  bottom: var(--space-2);
+  left: var(--space-2);
+  max-width: min(640px, calc(100vw - 32px));
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--raised);
+  box-shadow: var(--shadow-popover);
+  color: var(--text);
+  font-size: var(--text-meta);
+  line-height: var(--leading-normal);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  pointer-events: none;
+}
+.reader-empty { height: 100%; display: grid; place-content: center; justify-items: center; color: var(--muted); }
+.reader-empty p.inbox-zero-title { margin-bottom: 0; color: var(--text); font-size: var(--text-pane-title); font-weight: var(--weight-semibold); }
+.reader-empty p.inbox-zero-checked { margin-top: var(--space-1); font-size: var(--text-secondary); }
+/* A pane with nothing selected: an icon over one line of default UI text. */
+.reader-empty p,
+.contacts-empty-state p,
+.pane-error p { font-size: var(--text-body); }
+
+/* An area that failed to render: the error boundary's fallback takes the
+   failed area's place so the rest of the window keeps working. */
+.pane-error { min-width: 0; min-height: 0; height: 100%; display: grid; place-content: center; justify-items: center; gap: var(--space-3); padding: var(--space-6); color: var(--muted); text-align: center; }
+.pane-error > .lucide { color: var(--error); }
+.pane-error p { margin: 0; color: var(--text); }
+.pane-error-actions { display: flex; align-items: center; gap: var(--space-2); }
+.pane-error.side { border-left: 1px solid var(--border); background: var(--surface); }
+.pane-error.floating { position: fixed; z-index: var(--z-notice); right: var(--space-6); bottom: var(--space-6); height: auto; max-width: 360px; border: 1px solid var(--border-strong); border-radius: var(--radius-md); background: var(--raised); box-shadow: var(--shadow-floating); }
+.pane-error.app { height: 100vh; background: var(--background); }
+
+.calendar-sidebar {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--border);
+  background: var(--surface);
+  touch-action: pan-y;
+}
+/* The schedule takes Mail's right column in place of the context panel. */
+.app-shell > .calendar-sidebar { grid-column: 4; grid-row: 1; }
+.calendar-sidebar-header {
+  min-height: 90px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--pane-header-padding);
+  border-bottom: 1px solid var(--border);
+}
+.calendar-sidebar-header h2 { margin: 0; font-size: var(--text-pane-title); font-weight: var(--weight-semibold); }
+.calendar-sidebar-heading { min-width: 0; }
+.calendar-sidebar-heading .eyebrow { margin-bottom: var(--space-1); overflow-wrap: anywhere; }
+.calendar-sidebar-show-all { margin-left: var(--space-2); font-size: inherit; letter-spacing: normal; text-transform: none; }
+.calendar-sidebar-header > .calendar-sidebar-actions { display: flex; align-items: center; gap: var(--space-0-5); }
+.calendar-all-day {
+  display: grid;
+  grid-template-columns: 70px minmax(0, 1fr);
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-2-5);
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-size: var(--text-meta);
+}
+.calendar-all-day > span { padding-top: var(--space-1); text-align: right; }
+.calendar-all-day > div { display: flex; min-width: 0; flex-direction: column; gap: var(--space-1); }
+.calendar-all-day .calendar-all-day-event {
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-xs);
+  padding: var(--space-1) var(--space-2);
+  background: color-mix(in srgb, var(--calendar-color, var(--accent)) 24%, var(--raised));
+  color: var(--text);
+  font: inherit;
+  font-weight: var(--weight-semibold);
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.calendar-all-day .calendar-all-day-event[data-response-status="accepted"],
+.calendar-week-all-day .calendar-all-day-event[data-response-status="accepted"] { background: color-mix(in srgb, var(--calendar-color, var(--accent)) 42%, var(--raised)); border: 1px solid var(--calendar-color, var(--accent)); }
+.calendar-all-day .calendar-all-day-event[data-response-status="needsAction"],
+.calendar-week-all-day .calendar-all-day-event[data-response-status="needsAction"] { background: var(--raised); border: 2px solid var(--calendar-color, var(--accent)); }
+.calendar-all-day .calendar-all-day-event[data-response-status="tentative"],
+.calendar-week-all-day .calendar-all-day-event[data-response-status="tentative"] { background: var(--raised); border: 2px dashed var(--calendar-color, var(--accent)); }
+.calendar-all-day .calendar-all-day-event[data-response-status="declined"],
+.calendar-week-all-day .calendar-all-day-event[data-response-status="declined"] { background: var(--raised); border: 1px dashed var(--muted); opacity: var(--opacity-dimmed); }
+.calendar-timezone {
+  height: 36px;
+  padding: var(--space-3) var(--space-5) 0 0;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-size: var(--text-meta);
+  text-align: right;
+}
+.thread-assist-shared { margin: 0; padding-left:calc(var(--context-row-inset) + var(--context-glyph-column)); color: var(--muted); font-size: var(--text-meta); line-height: var(--leading-normal); }

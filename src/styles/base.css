@@ -1,0 +1,31 @@
+* { box-sizing: border-box; }
+body { margin: 0; min-width: 900px; min-height: 100vh; overflow: hidden; }
+button, input, select, textarea { font: inherit; }
+button, select, textarea, input:not([type="checkbox"]):not([type="radio"]) { margin: 0; }
+button { color: inherit; cursor: pointer; }
+button:disabled { cursor: default; }
+/* Every dropdown starts from this one control: the shared height and border
+   box, field colors, and a single chevron, so a select lines up with the
+   inputs and buttons beside it in every browser. Contexts may set width, a
+   compact height, the inline control text size, or a surface color, but
+   never their own arrow, appearance, or padding. */
+select {
+  box-sizing: border-box;
+  height: var(--control-h);
+  min-width: 0;
+  margin: 0;
+  padding: 0 var(--space-8) 0 var(--space-2-5);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  background-color: var(--input);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23888' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right var(--space-3) center;
+  font-size: var(--text-body);
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+}
+select:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+select:disabled { opacity: var(--opacity-disabled); cursor: default; }
