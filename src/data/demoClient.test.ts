@@ -22,7 +22,9 @@ describe("demo client state", () => {
   it("supports detached promise verification and contact group lookups", async () => {
     const preview = createDemoClient(defaultDemoDataset());
     const { verifyOpenPromises, listContactGroupRecipients } = preview;
-    await expect(verifyOpenPromises(DEMO_ACCOUNT_ID)).resolves.toEqual([]);
+    await expect(verifyOpenPromises(DEMO_ACCOUNT_ID, {
+      provider: "openai", model: "gpt-4o-mini", endpoint: null, reasoning: "off",
+    })).resolves.toEqual([]);
     await expect(listContactGroupRecipients()).resolves.toEqual([]);
   });
 
