@@ -3,7 +3,6 @@ import { AppOverlays } from "./AppOverlays";
 import { resolveInteractionScope } from "./interactionScope";
 import type { MessageFilterKind } from "./messageFilters";
 import { outboxBelongsToThread } from "./queuedReplies";
-import { snapshotMessageSelection } from "./messageSelection";
 import { prepareNoteMutation } from "./noteMutations";
 import { useMcpApprovals } from "./useMcpApprovals";
 import { meetingEventReference } from "./meetingNoteEntry";
@@ -34,7 +33,6 @@ import {
   Settings as SettingsIcon,
   SquareCheckBig,
   Sun,
-  X,
 } from "lucide-react";
 import {
   lazy,
@@ -73,7 +71,6 @@ import { mailClient } from "./data/client";
 import type { ActionProposal, MeetingProposal, SenderRule } from "./domain";
 import { errorMessage, logBackgroundFailure } from "./errors";
 import { ICON_SIZE } from "./iconSizes";
-import { conversationLabelGroups } from "./labels";
 import { useInboxWidth } from "./PanelResizeHandle";
 import { messagesWithQueuedReplies, queuedMessage } from "./queuedReplies";
 import { threadSessionKey, useSchedulingSession } from "./schedulingSession";
@@ -91,7 +88,7 @@ import { THREAD_ASSIST_ID, THREAD_SUGGESTIONS_ID } from "./ThreadAssist";
 import { latestInvitationMessage } from "./calendarInvitations";
 import { useInvitationEvent } from "./useInvitationEvent";
 import { threadTextIndex } from "./threadTextIndex";
-import { bulkMessage, latestInbound, type TrustLink } from "./senderSignals";
+import { latestInbound, type TrustLink } from "./senderSignals";
 import { useSenderRules } from "./useSenderRules";
 import { describeSenderRule } from "./MutedSendersSettings";
 import type { SenderActions, SenderTarget } from "./SenderSections";
@@ -113,7 +110,6 @@ import { useCheckedSelection } from "./useCheckedSelection";
 import { checkableOutboxKeys, outboxBatchAbility } from "./outboxView";
 import { useOutboxSelection } from "./useOutboxSelection";
 import { useLabelCatalog } from "./useLabelCatalog";
-import { loadSearchContacts } from "./searchContacts";
 import { useMailboxThreads } from "./useMailboxThreads";
 import { useMailNavigation } from "./useMailNavigation";
 import { useMailRefresh, useAccountInboxCounts } from "./useMailRefresh";
@@ -450,7 +446,7 @@ export function App() {
     setMailbox, activeSplitInboxId, setActiveSplitInboxId, activeAccountId, setActiveAccountId,
     selectedId, setSelectedId, selectedThreadRowRef, setNotice,
   });
-  const { accountSplitInboxes, mailboxTitle, returnStep, openTaskThread, jumpToThread } = navigation;
+  const { accountSplitInboxes, openTaskThread, jumpToThread } = navigation;
   const { goToInboxTab } = navigation;
   const restoreSavedSearch = useCallback((search: SavedSearch) => {
     setQuery(search.query);
@@ -489,10 +485,11 @@ export function App() {
     ? threads.find((thread) => thread.id === labelTargetIds[0])?.accountId ?? activeAccountId ?? undefined
     : undefined);
   const [lightboxImageSrc, setLightboxImageSrc] = useState<string | null>(null);
+  const aiAvailability = useAiAvailability(settingsOpen);
   const {
-    aiProviderChosen, aiSummaryAvailable, aiSummaryFeatureEnabled, aiProactive, aiActionFeatureEnabled,
+    aiSummaryAvailable, aiSummaryFeatureEnabled, aiProactive, aiActionFeatureEnabled,
     aiActionAvailable, aiChatFeatureEnabled, aiChatAvailable, aiDraftFeatureEnabled, aiDraftAvailable, refreshAiAvailability,
-  } = useAiAvailability(settingsOpen);
+  } = aiAvailability;
   const {
     mailAccountSettings, applyImportedSettings,
   } = useSettingsIntegration({ mailAccounts, preferences, mailboxThreads, refreshSplitInboxes, refreshAiAvailability, setSettingsSection });
@@ -625,17 +622,13 @@ export function App() {
   } = tasks;
   const meetingActions = useMeetingActions({ workspaces, correspondence, visibleDetail, availabilityPreferences: threadAvailability, openSettingsAt, setNotice, ownAddresses, removeActionProposal });
   const {
-    meetingEditor, setMeetingEditor, addMeetingToCalendar,
-    meetingScheduling, draftAvailabilityReply, acceptOfferedTime,
+    meetingEditor, setMeetingEditor,
   } = meetingActions;
   // The meeting the offered times are for: the suggestion read from the same message, or else the one still to be agreed.
   const offeredMeeting = offeredTimes ? (() => {
     const meetings = actionProposals.filter((proposal): proposal is MeetingProposal => proposal.type === "meeting" && proposal.intent === "schedule");
     return meetings.find((meeting) => meeting.evidence.sourceMessageId === offeredTimes.sourceMessageId) ?? (meetings.length === 1 ? meetings[0] : undefined);
   })() : undefined;
-  const { systemLabelNames: conversationSystemLabels, userLabels: conversationUserLabels } = visibleDetail
-    ? conversationLabelGroups(visibleDetail.thread.labels, labelsByAccount[visibleDetail.thread.accountId])
-    : { systemLabelNames: [], userLabels: [] };
 
   const confirmUnsubscribe = useCallback(async () => {
     if (!unsubscribeMessageId) return;
@@ -705,11 +698,6 @@ export function App() {
   }, [composingApart, correspondence, selectThread, selectedId, setNotice, isTabbedMailbox, queryRef]);
   const readerActions = useReaderActions({ reader, displayedMessages, visibleDetail, selected, correspondence, jumpToThread, mailbox, includeArchived, recordTriageEvent });
   const { selectAdjacentMessage, showMessage, showMessageLink } = readerActions;
-  // The reader header judges trust as the Trust section does.
-  const visibleBulk = useMemo(() => Boolean(visibleDetail && bulkMessage(
-    visibleDetail,
-    new Set(accounts.map((account) => account.email.toLocaleLowerCase())),
-  )), [accounts, visibleDetail]);
   const visibleThreadId = visibleDetail?.thread.id;
   const showTrustLink = useCallback((messageId: string, link: TrustLink) => {
     if (visibleThreadId) showMessageLink(visibleThreadId, messageId, link);
@@ -775,7 +763,7 @@ export function App() {
   const {
     notesReturnMail, setNotesReturnMail, openCapturedNote, meetingNoteEvent, setMeetingNoteEvent,
     openMeetingNote, addTaskNote, saveChatAnswerAsNote, meetingOwnAddresses, ownAddressList,
-    addToNoteSource, setAddToNoteSource, captureSelectionRef, openAddToNote, addToNoteParticipants,
+    addToNoteSource, setAddToNoteSource, openAddToNote, addToNoteParticipants,
     submitAddToNote, openPlanningMeetingNote, addMeeting, openEntityReference,
   } = useNoteWorkflows({
     workspaces, navigation, taskWorkspaceRef, rememberUndo,
@@ -1063,21 +1051,6 @@ export function App() {
       setNotice({ message: errorMessage(reason) });
     });
   }, [calendar, setNotice]);
-  // Search suggestions draw on the account(s) being searched: the active one,
-  // or every account in the merged view.
-  const searchAccountIds = useMemo(
-    () => (activeAccountId ? [activeAccountId] : accounts.map((account) => account.email)),
-    [activeAccountId, accounts],
-  );
-  const searchLabelNames = useMemo(
-    () => searchAccountIds.flatMap((accountId) =>
-      (labelsByAccount[accountId] ?? []).filter((label) => label.kind === "user").map((label) => label.name)),
-    [searchAccountIds, labelsByAccount],
-  );
-  const loadSearchSuggestionContacts = useCallback(
-    (contactQuery: string) => loadSearchContacts(searchAccountIds, contactQuery),
-    [searchAccountIds],
-  );
 
   const showNoticeMessage = useCallback((message: string | Notice) => setNotice(typeof message === "string" ? { message } : message), [setNotice]);
 
@@ -1287,6 +1260,11 @@ export function App() {
       {mailInView && !showSampleInbox ? (
         <MailWorkspace
           inboxSize={inboxSize}
+          navigation={navigation}
+          preferences={preferences}
+          labelsByAccount={labelsByAccount}
+          executeById={executeById}
+          onOpenSettings={openSettingsAt}
           mailbox={mailbox}
           isThreadMailbox={isThreadMailbox}
           isTabbedMailbox={isTabbedMailbox}
@@ -1296,11 +1274,8 @@ export function App() {
           accountColors={accountColors}
           mailboxUnreadCounts={mailboxUnreadCounts}
           mailboxCountsLoaded={mailboxCountsLoaded}
-          accountSplitInboxes={accountSplitInboxes}
           activeSplitInboxId={activeSplitInboxId}
           savedSearchCounts={savedSearchCounts}
-          mailboxTitle={mailboxTitle}
-          returnStep={returnStep}
           calendarOnly={calendarOnly}
           narrowLayout={narrowLayout}
           scheduleShown={scheduleShown}
@@ -1323,13 +1298,9 @@ export function App() {
           canUnsubscribe={canUnsubscribe}
           calendarConnected={calendarConnected}
           selectedSpam={context.selectedSpam}
-          conversationSystemLabels={conversationSystemLabels}
-          conversationUserLabels={conversationUserLabels}
-          visibleBulk={visibleBulk}
           invitationMessage={invitationMessage}
           threadAvailability={threadAvailability}
           contactCardActions={contactCardActions}
-          captureSelectionRef={captureSelectionRef}
           onAddToNote={openAddToNote}
           checkableOutbox={checkableOutbox}
           returnableSends={returnableSends}
@@ -1344,8 +1315,6 @@ export function App() {
           onCloseSearch={closeSearch}
           onToggleInboxOnly={toggleInboxOnly}
           onSearchInput={clearContextOpenedThread}
-          searchLabelNames={searchLabelNames}
-          onLoadSearchContacts={loadSearchSuggestionContacts}
           onCreateSavedSearch={splitInboxCatalog.createSearch}
           onRestoreSavedSearch={restoreSavedSearch}
           onRefreshMailbox={refreshMailbox}
@@ -1363,45 +1332,9 @@ export function App() {
           inboxChecked={inboxChecked}
           selectedOutboxItem={selectedOutboxItem}
           selectedOutboxMessage={selectedOutboxMessage}
-          onOpenInbox={context.openInbox}
-          onOpenAllMail={context.openAllMail}
-          onOpenSent={context.openSent}
-          onOpenDrafts={context.openDrafts}
-          onOpenOutbox={context.openOutbox}
-          onOpenTrash={context.openTrash}
-          onOpenSplitInbox={context.openSplitInbox}
           onSelectAllConversations={context.selectAllConversations}
-          onSnoozeChecked={() => executeById("thread.snooze")}
-          onReturnCheckedToInbox={mailbox === "snoozed" ? () => executeById("thread.returnSnoozed") : undefined}
           onRunSelection={runOnSelection}
           onOpenLabelsForChecked={() => setLabelTargetIds([...checkedIds])}
-          onBack={() => executeById("navigation.back")}
-          onResumeDraft={() => executeById("draft.resume")}
-          onToggleStar={() => executeById("thread.star")}
-          onToggleRead={() => executeById("thread.read")}
-          onUnsubscribeThread={() => executeById("thread.unsubscribe")}
-          onOpenLabels={() => executeById("labels.open")}
-          onSnoozeThread={() => executeById("thread.snooze")}
-          onReturnThreadToInbox={() => executeById("thread.returnSnoozed")}
-          onUnarchiveThread={() => executeById("thread.unarchive")}
-          onArchiveThread={() => executeById("thread.archive")}
-          onUntrashThread={() => executeById("thread.untrash")}
-          onTrashThread={() => executeById("thread.trash")}
-          onNotSpamThread={() => executeById("thread.notSpam")}
-          onMarkSpamThread={() => executeById("thread.spam")}
-          onOpenSplitInboxesSettings={() => openSettingsAt("splitInboxes")}
-          onOpenCalendarSettings={() => openSettingsAt("calendarAccounts")}
-          onOpenNotesSettings={() => openSettingsAt("notes")}
-          onOpenAiSettings={() => openSettingsAt("ai")}
-          onOpenWritingProfileSettings={() => openSettingsAt("writingProfile")}
-          onOpenAccountsSettings={() => openSettingsAt("accounts")}
-          effectiveThemeValue={effectiveThemeValue}
-          loadRemoteImages={loadRemoteImages}
-          fontScale={fontScale}
-          fontFamily={fontFamily}
-          emailZoom={emailZoom}
-          emailMinimumFontSize={emailMinimumFontSize}
-          emailTextColors={emailTextColors}
         />
       ) : null}
 
@@ -1445,14 +1378,15 @@ export function App() {
       {mailInView && !showSampleInbox ? (
         <MailSidePanel
           mailPanel={mailPanel}
+          calendar={calendar}
+          meetings={meetingActions}
+          ai={aiAvailability}
           scheduleShown={scheduleShown}
           narrowLayout={narrowLayout}
           sideDrawerShown={sideDrawerShown}
           onHideSideDrawer={() => setSideDrawerOpen(false)}
           calendarSidebarStart={calendarSidebarStart}
           onCloseSchedule={() => setSideColumn("context")}
-          calendarAccounts={calendar.accounts}
-          calendars={calendar.calendars}
           onToggleCalendar={toggleCalendar}
           onOpenCalendarSettingsFromSchedule={() => { setSideColumn("context"); openSettingsAt("calendarAccounts"); }}
           composingApart={composingApart}
@@ -1460,12 +1394,10 @@ export function App() {
           accounts={accounts}
           onContextPanelKeyDown={contextPanelKeyDown}
           calendarConnected={calendarConnected}
-          aiDraftAvailable={aiDraftAvailable}
           profileChoice={profileChoice}
           chosenProfiles={chosenProfiles}
           availabilityFor={availabilityFor}
           taskRevision={taskRevision}
-          draftAvailabilityReply={draftAvailabilityReply}
           onOpenCalendarAt={openCalendarAt}
           onOpenThreadFromDraft={openThreadFromDraft}
           onEditTask={(task) => setTaskEditor({ kind: "edit", task })}
@@ -1490,19 +1422,9 @@ export function App() {
           invitationMessage={invitationMessage}
           invitation={invitation}
           offeredMeeting={offeredMeeting}
-          acceptOfferedTime={acceptOfferedTime}
-          addMeetingToCalendar={addMeetingToCalendar}
-          meetingScheduling={meetingScheduling}
           onReviewActionProposal={reviewActionProposal}
           inboxAgents={inboxAgents}
           assistantActions={assistantActions}
-          aiProviderChosen={aiProviderChosen}
-          aiSummaryAvailable={aiSummaryAvailable}
-          aiSummaryFeatureEnabled={aiSummaryFeatureEnabled}
-          aiActionAvailable={aiActionAvailable}
-          aiActionFeatureEnabled={aiActionFeatureEnabled}
-          aiChatFeatureEnabled={aiChatFeatureEnabled}
-          aiChatAvailable={aiChatAvailable}
           onOpenNote={openNote}
           onOpenCalendarView={openCalendarView}
           saveChatAnswerAsNote={saveChatAnswerAsNote}

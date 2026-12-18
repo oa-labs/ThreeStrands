@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import type { Message, ScheduleEvent, Thread, ThreadDetail, ThreadTask } from "./domain";
 import { addMeetingToDailyNote, addToNote, planningMeetingNote } from "./noteCapture";
 import type { AddToNoteSubmission } from "./AddToNoteDialog";
@@ -92,9 +92,7 @@ export function useNoteWorkflows({
   const meetingOwnAddresses = useMemo(() => [...ownAddresses, ...calendarAccounts.map((account) => account.email)], [ownAddresses, calendarAccounts]);
   const ownAddressList = useMemo(() => [...ownAddresses], [ownAddresses]);
   // Add to Note: the message holding the selection, else the one being read.
-  // Capture before the button takes focus and clears the message selection.
   const [addToNoteSource, setAddToNoteSource] = useState<{ thread: Thread; message: Message; quote: string | null } | null>(null);
-  const captureSelectionRef = useRef<MessageQuote | null | undefined>(undefined);
   const openAddToNote = (snapshot?: MessageQuote | null) => {
     if (!visibleDetail) return;
     const quote = snapshot === undefined ? snapshotMessageSelection() : snapshot;
@@ -180,7 +178,7 @@ export function useNoteWorkflows({
     notesReturnMail, setNotesReturnMail, openCapturedNote,
     meetingNoteEvent, setMeetingNoteEvent, openMeetingNote,
     addTaskNote, saveChatAnswerAsNote, meetingOwnAddresses, ownAddressList,
-    addToNoteSource, setAddToNoteSource, captureSelectionRef, openAddToNote,
+    addToNoteSource, setAddToNoteSource, openAddToNote,
     addToNoteParticipants, submitAddToNote, openPlanningMeetingNote, addMeeting,
     openEntityReference,
   };

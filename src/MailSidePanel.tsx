@@ -24,6 +24,7 @@ import { SidePanelControls, type SidePanel } from "./SidePanel";
 import { conversationPeople, THREAD_ASSIST_ID, THREAD_SUGGESTIONS_ID, ThreadAssist } from "./ThreadAssist";
 import { sharedChatAttachments, ThreadChat } from "./ThreadChat";
 import { ThreadTasks } from "./ThreadTasks";
+import type { useAiAvailability } from "./useAiAvailability";
 import type { useAppPreferences } from "./useAppPreferences";
 import type { useCorrespondence } from "./useCorrespondence";
 import type { useInboxAgents } from "./useInboxAgents";
@@ -36,7 +37,13 @@ import type { useTaskActions } from "./useTaskActions";
 import type { useThreadIntelligence } from "./useThreadIntelligence";
 import { MAIL_SIDE_PANEL_ID } from "./useWorkspaces";
 
-export type MailSidePanelProps = {
+type MailSidePanelProps = {
+  calendar: { accounts: CalendarAccount[]; calendars: CalendarOption[] };
+  meetings: Pick<ReturnType<typeof useMeetingActions>,
+    "draftAvailabilityReply" | "acceptOfferedTime" | "addMeetingToCalendar" | "meetingScheduling">;
+  ai: Pick<ReturnType<typeof useAiAvailability>,
+    "aiProviderChosen" | "aiSummaryAvailable" | "aiSummaryFeatureEnabled" | "aiActionAvailable" |
+    "aiActionFeatureEnabled" | "aiChatFeatureEnabled" | "aiChatAvailable" | "aiDraftAvailable">;
   mailPanel: SidePanel;
   scheduleShown: boolean;
   narrowLayout: boolean;
@@ -44,8 +51,6 @@ export type MailSidePanelProps = {
   onHideSideDrawer(): void;
   calendarSidebarStart: { key: number; date: Date } | null;
   onCloseSchedule(): void;
-  calendarAccounts: CalendarAccount[];
-  calendars: CalendarOption[];
   onToggleCalendar(accountId: string, calendarId: string, selected: boolean): void;
   onOpenCalendarSettingsFromSchedule(): void;
   composingApart: boolean;
@@ -53,12 +58,10 @@ export type MailSidePanelProps = {
   accounts: Account[];
   onContextPanelKeyDown(event: ReactKeyboardEvent<HTMLElement>): void;
   calendarConnected: boolean;
-  aiDraftAvailable: boolean;
   profileChoice(key: string, scope: AvailabilityProfileChoice["scope"], accountId: string | null | undefined): AvailabilityProfileChoice;
   chosenProfiles: Record<string, string>;
   availabilityFor: ReturnType<typeof useAppPreferences>["availabilityFor"];
   taskRevision: number;
-  draftAvailabilityReply: ReturnType<typeof useMeetingActions>["draftAvailabilityReply"];
   onOpenCalendarAt(date: Date): void;
   onOpenThreadFromDraft(threadId: string): void;
   onEditTask(task: ThreadTask): void;
@@ -83,19 +86,9 @@ export type MailSidePanelProps = {
   invitationMessage: Message | null;
   invitation: ReturnType<typeof useInvitationEvent>;
   offeredMeeting: MeetingProposal | undefined;
-  acceptOfferedTime: ReturnType<typeof useMeetingActions>["acceptOfferedTime"];
-  addMeetingToCalendar: ReturnType<typeof useMeetingActions>["addMeetingToCalendar"];
-  meetingScheduling: ReturnType<typeof useMeetingActions>["meetingScheduling"];
   onReviewActionProposal(index: number, proposal: ActionProposal, intent: "edit" | "accept"): void;
   inboxAgents: ReturnType<typeof useInboxAgents>;
   assistantActions: ReturnType<typeof useInboxAssistantActions>;
-  aiProviderChosen: boolean;
-  aiSummaryAvailable: boolean;
-  aiSummaryFeatureEnabled: boolean;
-  aiActionAvailable: boolean;
-  aiActionFeatureEnabled: boolean;
-  aiChatFeatureEnabled: boolean;
-  aiChatAvailable: boolean;
   onOpenNote(noteId: string, markerId?: string, referenceHref?: string): void;
   onOpenCalendarView(day?: Date, event?: ScheduleEvent): void;
   saveChatAnswerAsNote(thread: Thread, answer: string, question: string | undefined): Promise<void>;
@@ -108,6 +101,9 @@ export type MailSidePanelProps = {
 };
 
 export function MailSidePanel({
+  calendar,
+  meetings,
+  ai,
   mailPanel,
   scheduleShown,
   narrowLayout,
@@ -115,8 +111,6 @@ export function MailSidePanel({
   onHideSideDrawer,
   calendarSidebarStart,
   onCloseSchedule,
-  calendarAccounts,
-  calendars,
   onToggleCalendar,
   onOpenCalendarSettingsFromSchedule,
   composingApart,
@@ -124,12 +118,10 @@ export function MailSidePanel({
   accounts,
   onContextPanelKeyDown,
   calendarConnected,
-  aiDraftAvailable,
   profileChoice,
   chosenProfiles,
   availabilityFor,
   taskRevision,
-  draftAvailabilityReply,
   onOpenCalendarAt,
   onOpenThreadFromDraft,
   onEditTask,
@@ -154,19 +146,9 @@ export function MailSidePanel({
   invitationMessage,
   invitation,
   offeredMeeting,
-  acceptOfferedTime,
-  addMeetingToCalendar,
-  meetingScheduling,
   onReviewActionProposal,
   inboxAgents,
   assistantActions,
-  aiProviderChosen,
-  aiSummaryAvailable,
-  aiSummaryFeatureEnabled,
-  aiActionAvailable,
-  aiActionFeatureEnabled,
-  aiChatFeatureEnabled,
-  aiChatAvailable,
   onOpenNote,
   onOpenCalendarView,
   saveChatAnswerAsNote,
@@ -177,6 +159,12 @@ export function MailSidePanel({
   onOpenCalendarSettings,
   onOpenAiSettings,
 }: MailSidePanelProps) {
+  const { accounts: calendarAccounts, calendars } = calendar;
+  const { draftAvailabilityReply, acceptOfferedTime, addMeetingToCalendar, meetingScheduling } = meetings;
+  const {
+    aiProviderChosen, aiSummaryAvailable, aiSummaryFeatureEnabled, aiActionAvailable,
+    aiActionFeatureEnabled, aiChatFeatureEnabled, aiChatAvailable, aiDraftAvailable,
+  } = ai;
   const { showMessage, showMessageLink } = readerActions;
   const {
     offeredTimes, offeredTimesError, summaryPending, summaryError, runBrief, actionProposals,

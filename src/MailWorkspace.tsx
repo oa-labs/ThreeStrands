@@ -1,4 +1,4 @@
-import type { CSSProperties, RefObject } from "react";
+import { useCallback, useMemo, useRef, type CSSProperties, type RefObject } from "react";
 import {
   AlarmClock,
   Archive,
@@ -28,12 +28,11 @@ import type { OutboxItem } from "./correspondence";
 import { ConversationBatchToolbar } from "./ConversationBatchToolbar";
 import { DraftsList, useDraftSelection } from "./DraftsList";
 import type { Account, AvailabilityPreferences, Label, Message, ThreadDetail } from "./domain";
-import type { EmailTextColors } from "./emailRenderingPolicy";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { FolderSwitcher } from "./FolderSwitcher";
 import { ICON_SIZE } from "./iconSizes";
 import type { InboxCheckedState } from "./inboxZero";
-import { formatLabelName } from "./labels";
+import { conversationLabelGroups, formatLabelName } from "./labels";
 import { MailSearch } from "./MailSearch";
 import { MessageCard } from "./MessageCard";
 import type { MessageFilterKind } from "./messageFilters";
@@ -43,15 +42,15 @@ import { plural } from "./plural";
 import type { ThreadTextIndex } from "./quotedHistory";
 import type { SavedSearch } from "./savedSearches";
 import { SERVER_SEARCHING_COPY } from "./searchStatusCopy";
-import type { loadSearchContacts } from "./searchContacts";
+import { loadSearchContacts } from "./searchContacts";
 import type { MessageQuote } from "./selectedMessageQuote";
-import type { FontFamily } from "./settings";
 import { formatShortcut } from "./shortcutLabels";
 import { STARRED_INBOX_ID } from "./starredInbox";
-import type { TrustLink } from "./senderSignals";
-import type { EffectiveTheme } from "./theme";
+import { bulkMessage, type TrustLink } from "./senderSignals";
 import { ThreadDrafts, threadDrafts } from "./ThreadDrafts";
 import { ThreadList, ThreadRow } from "./ThreadList";
+import type { SettingsSection } from "./settingsPanelTypes";
+import type { useAppPreferences } from "./useAppPreferences";
 import type { useAccounts } from "./useAccounts";
 import type { useCheckedSelection } from "./useCheckedSelection";
 import type { useCommandExecution } from "./useCommandExecution";
@@ -72,7 +71,14 @@ import type { useThreadSelection } from "./useThreadSelection";
 // activate, collapse, scroll through, or reply within.
 const ignoreOutboxMessageEvent = () => {};
 
-export type MailWorkspaceProps = {
+type MailWorkspaceProps = {
+  navigation: Pick<ReturnType<typeof useMailNavigation>,
+    "accountSplitInboxes" | "mailboxTitle" | "returnStep" | "goToInboxTab" | "goToSplitTab" | "openFolder">;
+  preferences: Pick<ReturnType<typeof useAppPreferences>,
+    "effectiveTheme" | "loadRemoteImages" | "fontScale" | "fontFamily" | "emailZoom" | "emailMinimumFontSize" | "emailTextColors">;
+  labelsByAccount: Record<string, Label[]>;
+  executeById: ReturnType<typeof useCommandExecution>["executeById"];
+  onOpenSettings(section: SettingsSection): void;
   inboxSize: ReturnType<typeof useInboxWidth>;
   mailbox: MailboxKind;
   isThreadMailbox: boolean;
@@ -83,11 +89,8 @@ export type MailWorkspaceProps = {
   accountColors: ReadonlyMap<string, string>;
   mailboxUnreadCounts: ReturnType<typeof useAccounts>["mailboxUnreadCounts"];
   mailboxCountsLoaded: boolean;
-  accountSplitInboxes: ReturnType<typeof useMailNavigation>["accountSplitInboxes"];
   activeSplitInboxId: string | null;
   savedSearchCounts: ReturnType<typeof useSavedSearchCounts>["savedSearchCounts"];
-  mailboxTitle: string;
-  returnStep: ReturnType<typeof useMailNavigation>["returnStep"];
   calendarOnly: boolean;
   narrowLayout: boolean;
   scheduleShown: boolean;
@@ -110,13 +113,9 @@ export type MailWorkspaceProps = {
   canUnsubscribe: boolean;
   calendarConnected: boolean;
   selectedSpam: boolean;
-  conversationSystemLabels: string[];
-  conversationUserLabels: Label[];
-  visibleBulk: boolean;
   invitationMessage: Message | null;
   threadAvailability: AvailabilityPreferences;
   contactCardActions: ContactCardActions;
-  captureSelectionRef: RefObject<MessageQuote | null | undefined>;
   onAddToNote(snapshot?: MessageQuote | null): void;
   checkableOutbox: string[];
   returnableSends: string[];
@@ -131,8 +130,6 @@ export type MailWorkspaceProps = {
   onCloseSearch(): void;
   onToggleInboxOnly(): void;
   onSearchInput(): void;
-  searchLabelNames: string[];
-  onLoadSearchContacts(query: string): ReturnType<typeof loadSearchContacts>;
   onCreateSavedSearch: ReturnType<typeof useSplitInboxes>["createSearch"];
   onRestoreSavedSearch(search: SavedSearch): void;
   onRefreshMailbox(): Promise<void>;
@@ -150,48 +147,17 @@ export type MailWorkspaceProps = {
   inboxChecked: InboxCheckedState | null;
   selectedOutboxItem: OutboxItem | undefined;
   selectedOutboxMessage: Message | null;
-  onOpenInbox(): void;
-  onOpenAllMail(): void;
-  onOpenSent(): void;
-  onOpenDrafts(): void;
-  onOpenOutbox(): void;
-  onOpenTrash(): void;
-  onOpenSplitInbox(id: string): void;
   onSelectAllConversations?: () => void;
-  onSnoozeChecked(): void;
-  onReturnCheckedToInbox?: () => void;
   onRunSelection: ReturnType<typeof useCommandExecution>["runOnSelection"];
   onOpenLabelsForChecked(): void;
-  onBack(): void;
-  onResumeDraft(): void;
-  onToggleStar(): void;
-  onToggleRead(): void;
-  onUnsubscribeThread(): void;
-  onOpenLabels(): void;
-  onSnoozeThread(): void;
-  onReturnThreadToInbox(): void;
-  onUnarchiveThread(): void;
-  onArchiveThread(): void;
-  onUntrashThread(): void;
-  onTrashThread(): void;
-  onNotSpamThread(): void;
-  onMarkSpamThread(): void;
-  onOpenSplitInboxesSettings(): void;
-  onOpenCalendarSettings(): void;
-  onOpenNotesSettings(): void;
-  onOpenAiSettings(): void;
-  onOpenWritingProfileSettings(): void;
-  onOpenAccountsSettings(): void;
-  effectiveThemeValue: EffectiveTheme;
-  loadRemoteImages: boolean;
-  fontScale: number;
-  fontFamily: FontFamily;
-  emailZoom: number;
-  emailMinimumFontSize: number;
-  emailTextColors: EmailTextColors;
 };
 
 export function MailWorkspace({
+  navigation,
+  preferences,
+  labelsByAccount,
+  executeById,
+  onOpenSettings,
   inboxSize,
   mailbox,
   isThreadMailbox,
@@ -202,11 +168,8 @@ export function MailWorkspace({
   accountColors,
   mailboxUnreadCounts,
   mailboxCountsLoaded,
-  accountSplitInboxes,
   activeSplitInboxId,
   savedSearchCounts,
-  mailboxTitle,
-  returnStep,
   calendarOnly,
   narrowLayout,
   scheduleShown,
@@ -229,13 +192,9 @@ export function MailWorkspace({
   canUnsubscribe,
   calendarConnected,
   selectedSpam,
-  conversationSystemLabels,
-  conversationUserLabels,
-  visibleBulk,
   invitationMessage,
   threadAvailability,
   contactCardActions,
-  captureSelectionRef,
   onAddToNote,
   checkableOutbox,
   returnableSends,
@@ -250,8 +209,6 @@ export function MailWorkspace({
   onCloseSearch,
   onToggleInboxOnly,
   onSearchInput,
-  searchLabelNames,
-  onLoadSearchContacts,
   onCreateSavedSearch,
   onRestoreSavedSearch,
   onRefreshMailbox,
@@ -269,50 +226,42 @@ export function MailWorkspace({
   inboxChecked,
   selectedOutboxItem,
   selectedOutboxMessage,
-  onOpenInbox,
-  onOpenAllMail,
-  onOpenSent,
-  onOpenDrafts,
-  onOpenOutbox,
-  onOpenTrash,
-  onOpenSplitInbox,
   onSelectAllConversations,
-  onSnoozeChecked,
-  onReturnCheckedToInbox,
   onRunSelection,
   onOpenLabelsForChecked,
-  onBack,
-  onResumeDraft,
-  onToggleStar,
-  onToggleRead,
-  onUnsubscribeThread,
-  onOpenLabels,
-  onSnoozeThread,
-  onReturnThreadToInbox,
-  onUnarchiveThread,
-  onArchiveThread,
-  onUntrashThread,
-  onTrashThread,
-  onNotSpamThread,
-  onMarkSpamThread,
-  onOpenSplitInboxesSettings,
-  onOpenCalendarSettings,
-  onOpenNotesSettings,
-  onOpenAiSettings,
-  onOpenWritingProfileSettings,
-  onOpenAccountsSettings,
-  effectiveThemeValue,
-  loadRemoteImages,
-  fontScale,
-  fontFamily,
-  emailZoom,
-  emailMinimumFontSize,
-  emailTextColors,
 }: MailWorkspaceProps) {
   const { checkedIds, setCheckedIds, selectedThreadRowRef, selectAllRef, toggleMessageFilter, clearMessageFilters, visibleThreads, selected, applyThreadSelectionGesture, toggleChecked } = selection;
   const { query, searchOpen, inboxOnly, includeArchived, remoteSearchState, hasMoreResults, loading, mailboxError, loadingMoreState, loadMoreResults } = mailboxThreads;
   const { messageExpansionOverrides, activeMessageId, latestDisplayedMessageId } = reader;
   const { activateMessage, toggleMessage, respondToMessage, editMessageAsNew, registerMessageNode, linkReveal } = readerActions;
+  const { accountSplitInboxes, mailboxTitle, returnStep, goToInboxTab, goToSplitTab, openFolder } = navigation;
+  const { effectiveTheme: effectiveThemeValue, loadRemoteImages, fontScale, fontFamily, emailZoom, emailMinimumFontSize, emailTextColors } = preferences;
+  // Snapshot before the pointer moves focus away from the selected message text.
+  const captureSelectionRef = useRef<MessageQuote | null | undefined>(undefined);
+  const { systemLabelNames: conversationSystemLabels, userLabels: conversationUserLabels } = visibleDetail
+    ? conversationLabelGroups(visibleDetail.thread.labels, labelsByAccount[visibleDetail.thread.accountId])
+    : { systemLabelNames: [], userLabels: [] };
+  // The reader header judges trust as the Trust section does.
+  const visibleBulk = useMemo(() => Boolean(visibleDetail && bulkMessage(
+    visibleDetail,
+    new Set(accounts.map((account) => account.email.toLocaleLowerCase())),
+  )), [accounts, visibleDetail]);
+  // Search suggestions draw on the account(s) being searched: the active one,
+  // or every account in the merged view.
+  const searchAccountIds = useMemo(
+    () => (activeAccountId ? [activeAccountId] : accounts.map((account) => account.email)),
+    [activeAccountId, accounts],
+  );
+  const searchLabelNames = useMemo(
+    () => searchAccountIds.flatMap((accountId) =>
+      (labelsByAccount[accountId] ?? []).filter((label) => label.kind === "user").map((label) => label.name)),
+    [searchAccountIds, labelsByAccount],
+  );
+  const loadSearchSuggestionContacts = useCallback(
+    (contactQuery: string) => loadSearchContacts(searchAccountIds, contactQuery),
+    [searchAccountIds],
+  );
+
   return (
     <>
       <section id="inbox-panel" className="thread-column" aria-label="Inbox">
@@ -416,8 +365,8 @@ export function MailWorkspace({
               selectAllRef={selectAllRef}
               onSelectAll={() => onSelectAllConversations?.()}
               onClearSelection={() => setCheckedIds(new Set())}
-              onSnooze={onSnoozeChecked}
-              onReturnToInbox={onReturnCheckedToInbox}
+              onSnooze={() => executeById("thread.snooze")}
+              onReturnToInbox={mailbox === "snoozed" ? () => executeById("thread.returnSnoozed") : undefined}
               onRun={onRunSelection}
               onLabels={onOpenLabelsForChecked}
             />
@@ -434,12 +383,8 @@ export function MailWorkspace({
                       onSelect={(folder) => {
                         // A pointer choice in the menu is explicit, so it works
                         // while a draft is open; the composer saves on the way out.
-                        if (folder === "inbox") onOpenInbox();
-                        else if (folder === "allMail") onOpenAllMail();
-                        else if (folder === "sent") onOpenSent();
-                        else if (folder === "drafts") onOpenDrafts();
-                        else if (folder === "outbox") onOpenOutbox();
-                        else onOpenTrash();
+                        if (folder === "inbox") goToInboxTab();
+                        else openFolder(folder);
                       }}
                     />
                     {accounts.length > 1 ? <AccountScopeChip accountId={activeAccountId} /> : null}
@@ -456,7 +401,7 @@ export function MailWorkspace({
                       <div className="mailbox-header-actions">
                         {isTabbedMailbox ? (
                           <HoverTooltip label="Add split inbox" placement="bottom">
-                            <button type="button" className="btn-icon" aria-label="Add Split Inbox" onClick={onOpenSplitInboxesSettings}>
+                            <button type="button" className="btn-icon" aria-label="Add Split Inbox" onClick={() => onOpenSettings("splitInboxes")}>
                               <ListPlus size={ICON_SIZE.lg} />
                             </button>
                           </HoverTooltip>
@@ -476,7 +421,7 @@ export function MailWorkspace({
                           aria-description={mailboxCountsLoaded ? plural(mailboxUnreadCounts.inboxTotal, "conversation") : undefined}
                           aria-selected={mailbox === "inbox"}
                           className={`mailbox-tab ${mailbox === "inbox" ? "active" : ""}`}
-                          onClick={onOpenInbox}
+                          onClick={goToInboxTab}
                         >
                           Main{mailboxCountsLoaded && ` · ${mailboxUnreadCounts.inboxTotal}`}
                         </button>
@@ -501,7 +446,7 @@ export function MailWorkspace({
                               className={`mailbox-tab ${active ? "active" : ""}`}
                               onClick={() => {
                                 if (isSavedSearch) onRestoreSavedSearch(splitInbox.savedSearch);
-                                onOpenSplitInbox(splitInbox.id);
+                                goToSplitTab(splitInbox.id);
                               }}
                             >
                               {isStarred && "★ "}{splitInbox.name}{count !== undefined && ` · ${count}`}
@@ -531,7 +476,7 @@ export function MailWorkspace({
               inboxOnly={inboxOnly}
               onToggleInboxOnly={onToggleInboxOnly}
               labels={searchLabelNames}
-              loadContacts={onLoadSearchContacts}
+              loadContacts={loadSearchSuggestionContacts}
             />
           </div>
         ) : null}
@@ -614,7 +559,7 @@ export function MailWorkspace({
               <div>
                 {returnStep ? (
                   <HoverTooltip label={`Back to ${returnStep.origin.label}`} shortcut="Escape" placement="bottom">
-                    <button type="button" className="btn-link reader-back" onClick={onBack}>
+                    <button type="button" className="btn-link reader-back" onClick={() => executeById("navigation.back")}>
                       <ArrowLeft size={ICON_SIZE.sm} aria-hidden="true" />
                       <span className="reader-back-label">Back to {returnStep.origin.label}</span>
                     </button>
@@ -622,7 +567,7 @@ export function MailWorkspace({
                 ) : null}
                 {correspondence.parkedDraft ? (
                   <HoverTooltip label="Return to Draft" shortcut="g then c" placement="bottom">
-                    <button type="button" className="btn-link reader-back" onClick={onResumeDraft}>
+                    <button type="button" className="btn-link reader-back" onClick={() => executeById("draft.resume")}>
                       <Pencil size={ICON_SIZE.sm} aria-hidden="true" />
                       <span className="reader-back-label">Return to Draft: {correspondence.parkedDraft.subject || "(no subject)"}</span>
                     </button>
@@ -663,7 +608,7 @@ export function MailWorkspace({
                   <ActionButton
                     label={selected?.starred ? "Unstar" : "Star"}
                     shortcut="s"
-                    onClick={onToggleStar}
+                    onClick={() => executeById("thread.star")}
                   >
                     <Star size={ICON_SIZE.lg} fill={selected?.starred ? "currentColor" : "none"} />
                   </ActionButton>
@@ -676,62 +621,62 @@ export function MailWorkspace({
                   <ActionButton
                     label={selected?.unread ? "Mark Read" : "Mark Unread"}
                     shortcut="u"
-                    onClick={onToggleRead}
+                    onClick={() => executeById("thread.read")}
                   >
                     {selected?.unread ? <MailOpen size={ICON_SIZE.lg} /> : <Mail size={ICON_SIZE.lg} />}
                   </ActionButton>
                 </HoverTooltip>
                 {canUnsubscribe ? (
                   <HoverTooltip label="Unsubscribe" shortcut="Mod+u" placement="bottom">
-                    <ActionButton label="Unsubscribe" shortcut="Mod+u" onClick={onUnsubscribeThread}>
+                    <ActionButton label="Unsubscribe" shortcut="Mod+u" onClick={() => executeById("thread.unsubscribe")}>
                       <Unlink size={ICON_SIZE.lg} />
                     </ActionButton>
                   </HoverTooltip>
                 ) : null}
                 <HoverTooltip label="Manage Labels" shortcut="l" placement="bottom">
-                  <ActionButton label="Labels" shortcut="l" onClick={onOpenLabels}>
+                  <ActionButton label="Labels" shortcut="l" onClick={() => executeById("labels.open")}>
                     <Tag size={ICON_SIZE.lg} />
                   </ActionButton>
                 </HoverTooltip>
                 {mailbox !== "trash" ? <HoverTooltip label={selected?.snoozedUntil ? "Reschedule Snooze" : "Snooze"} shortcut="h" placement="bottom">
-                  <ActionButton label={selected?.snoozedUntil ? "Reschedule Snooze" : "Snooze"} shortcut="h" onClick={onSnoozeThread}><AlarmClock size={ICON_SIZE.lg} /></ActionButton>
+                  <ActionButton label={selected?.snoozedUntil ? "Reschedule Snooze" : "Snooze"} shortcut="h" onClick={() => executeById("thread.snooze")}><AlarmClock size={ICON_SIZE.lg} /></ActionButton>
                 </HoverTooltip> : null}
-                {mailbox === "snoozed" ? <HoverTooltip label="Return to Inbox" placement="bottom"><ActionButton label="Return to Inbox" onClick={onReturnThreadToInbox}><Inbox size={ICON_SIZE.lg} /></ActionButton></HoverTooltip> : null}
+                {mailbox === "snoozed" ? <HoverTooltip label="Return to Inbox" placement="bottom"><ActionButton label="Return to Inbox" onClick={() => executeById("thread.returnSnoozed")}><Inbox size={ICON_SIZE.lg} /></ActionButton></HoverTooltip> : null}
                 {mailbox === "trash" || mailbox === "snoozed" ? null : selected?.archived ? (
                   <HoverTooltip label="Mark not done" shortcut="Shift+e" placement="bottom">
-                    <ActionButton label="Mark Not Done" shortcut="Shift+e" onClick={onUnarchiveThread}>
+                    <ActionButton label="Mark Not Done" shortcut="Shift+e" onClick={() => executeById("thread.unarchive")}>
                       <Inbox size={ICON_SIZE.lg} />
                     </ActionButton>
                   </HoverTooltip>
                 ) : (
                   <HoverTooltip label="Archive" shortcut="e" placement="bottom">
-                    <ActionButton label="Archive" shortcut="e" onClick={onArchiveThread}>
+                    <ActionButton label="Archive" shortcut="e" onClick={() => executeById("thread.archive")}>
                       <Archive size={ICON_SIZE.lg} />
                     </ActionButton>
                   </HoverTooltip>
                 )}
                 {mailbox === "trash" ? (
                   <HoverTooltip label="Restore" placement="bottom">
-                    <ActionButton label="Restore" onClick={onUntrashThread}>
+                    <ActionButton label="Restore" onClick={() => executeById("thread.untrash")}>
                       <RotateCcw size={ICON_SIZE.lg} />
                     </ActionButton>
                   </HoverTooltip>
                 ) : (
                   <HoverTooltip label="Trash" shortcut="#" placement="bottom">
-                    <ActionButton label="Trash" shortcut="#" onClick={onTrashThread}>
+                    <ActionButton label="Trash" shortcut="#" onClick={() => executeById("thread.trash")}>
                       <Trash size={ICON_SIZE.lg} />
                     </ActionButton>
                   </HoverTooltip>
                 )}
                 {selectedSpam ? (
                   <HoverTooltip label="Not spam" shortcut="!" placement="bottom">
-                    <ActionButton label="Not Spam" shortcut="!" onClick={onNotSpamThread}>
+                    <ActionButton label="Not Spam" shortcut="!" onClick={() => executeById("thread.notSpam")}>
                       <ShieldCheck size={ICON_SIZE.lg} />
                     </ActionButton>
                   </HoverTooltip>
                 ) : (
                   <HoverTooltip label="Mark spam" shortcut="!" placement="bottom">
-                    <ActionButton label="Mark Spam" shortcut="!" onClick={onMarkSpamThread}>
+                    <ActionButton label="Mark Spam" shortcut="!" onClick={() => executeById("thread.spam")}>
                       <ShieldAlert size={ICON_SIZE.lg} />
                     </ActionButton>
                   </HoverTooltip>
@@ -770,7 +715,7 @@ export function MailWorkspace({
                       calendarConnected,
                       preferences: threadAvailability,
                       threadId: visibleDetail.thread.id,
-                      onOpenCalendarSettings,
+                      onOpenCalendarSettings: () => onOpenSettings("calendarAccounts"),
                     } : undefined}
                     index={index}
                     isLatest={isLatest}
@@ -797,7 +742,7 @@ export function MailWorkspace({
                     onRegisterNode={registerMessageNode}
                     onImageClick={onImageClick}
                     onNotice={onNotice}
-                    onOpenPublishingSettings={onOpenNotesSettings}
+                    onOpenPublishingSettings={() => onOpenSettings("notes")}
                     revealLink={linkReveal?.messageId === message.id ? linkReveal.reveal : null}
                     subject={visibleDetail.thread.subject}
                     bulk={visibleBulk}
@@ -812,8 +757,8 @@ export function MailWorkspace({
               <ThreadDrafts drafts={threadDrafts(correspondence.drafts, visibleDetail.thread)} onOpen={correspondence.openDraft} />
             ) : null}
             {correspondence.renderComposer(sendAndMarkDone, {
-              enabled: aiDraftFeatureEnabled, available: aiDraftAvailable, onOpenSettings: onOpenAiSettings,
-              onOpenWritingProfile: onOpenWritingProfileSettings,
+              enabled: aiDraftFeatureEnabled, available: aiDraftAvailable, onOpenSettings: () => onOpenSettings("ai"),
+              onOpenWritingProfile: () => onOpenSettings("writingProfile"),
             })}
           </div>
           </ContactCardContext.Provider>
@@ -853,7 +798,7 @@ export function MailWorkspace({
                     onRegisterNode={ignoreOutboxMessageEvent}
                     onImageClick={onImageClick}
                     onNotice={onNotice}
-                    onOpenPublishingSettings={onOpenNotesSettings}
+                    onOpenPublishingSettings={() => onOpenSettings("notes")}
                   />
                 </div>
               </ContactCardContext.Provider>
@@ -863,7 +808,7 @@ export function MailWorkspace({
           <div className="reader-empty">
             <Mail size={ICON_SIZE.display} />
             <p>Connect a mail account to see your mail here.</p>
-            <button type="button" className="btn" onClick={onOpenAccountsSettings}>Add Mail Account</button>
+            <button type="button" className="btn" onClick={() => onOpenSettings("accounts")}>Add Mail Account</button>
           </div>
         ) : detailLoading ? (
           <div className="reader-empty" role="status">
@@ -875,7 +820,7 @@ export function MailWorkspace({
             <p className="inbox-zero-title">Inbox zero</p>
             {inboxChecked ? <p className="inbox-zero-checked">{inboxChecked.text}</p> : null}
             {inboxChecked?.needsReconnect ? (
-              <button type="button" className="btn" onClick={onOpenAccountsSettings}>Open Mail Accounts</button>
+              <button type="button" className="btn" onClick={() => onOpenSettings("accounts")}>Open Mail Accounts</button>
             ) : null}
           </div>
         ) : isThreadMailbox && !loading && visibleThreads.length === 0 ? (
