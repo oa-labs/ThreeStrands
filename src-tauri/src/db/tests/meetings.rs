@@ -1011,6 +1011,56 @@ fn step_a_carries_over_prior_tasks_promotes_group_threads_and_surfaces_promises_
         .items
         .iter()
         .any(|n| n.title == "Marketing Q4 goals"));
+
+    let (preview, prepared, _) = db
+        .meeting_source_preview(
+            &occurrence("evt-curr", Some("series-mkt")),
+            None,
+            None,
+            now(),
+        )
+        .unwrap();
+    let selected: Vec<_> = preview
+        .sources
+        .iter()
+        .filter(|item| item.selected)
+        .collect();
+    let payload: serde_json::Value = serde_json::from_str(&prepared.payload).unwrap();
+    let sources = payload["sources"].as_array().unwrap();
+    let mut kinds: Vec<_> = sources
+        .iter()
+        .map(|source| source["kind"].as_str().unwrap())
+        .collect();
+    kinds.dedup();
+    assert_eq!(
+        kinds,
+        [
+            "event",
+            "note",
+            "conversation",
+            "promise",
+            "commitment",
+            "file"
+        ]
+    );
+    assert_eq!(
+        sources
+            .iter()
+            .map(|source| source["sourceId"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        selected
+            .iter()
+            .map(|item| item.source_id.as_str())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        preview.total_selected_characters,
+        selected.iter().map(|item| item.characters).sum::<usize>()
+    );
+    assert_eq!(
+        preview.payload_revision,
+        crate::ai::manifest::fingerprint(prepared.payload.as_bytes())
+    );
 }
 
 #[test]
@@ -1036,6 +1086,14 @@ fn meeting_source_preview_enforces_exclude_from_ai_natively_even_when_explicitly
         .create_note(
             "Shared Marketing Plan",
             &format!("- [2pm]({})\n  - Public Q4 plan\n", href("evt-ai", None)),
+        )
+        .unwrap();
+    let private_file = db
+        .add_note_attachment(
+            &private_note.id,
+            "private-reference.txt",
+            "text/plain",
+            b"Draft",
         )
         .unwrap();
     db.set_note_exclude_from_ai(&private_note.id, true).unwrap();
@@ -1065,9 +1123,16 @@ fn meeting_source_preview_enforces_exclude_from_ai_natively_even_when_explicitly
         .expect("non-excluded note listed");
     assert!(!shared_item.excluded_by_note_setting);
     assert!(shared_item.selected);
-    // Neither the excluded note's body nor its tasks may enter the outbound payload.
+    let file_item = preview
+        .sources
+        .iter()
+        .find(|s| s.kind == "file" && s.id == private_file.id)
+        .expect("file from excluded note listed as excluded");
+    assert!(file_item.excluded_by_note_setting);
+    assert!(!file_item.selected);
     assert!(!prepared.payload.contains("Confidential salary info"));
     assert!(!prepared.payload.contains("Private action"));
+    assert!(!prepared.payload.contains("private-reference.txt"));
     assert!(prepared.payload.contains("Public Q4 plan"));
 }
 
