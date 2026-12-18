@@ -1,7 +1,9 @@
 import type { MailClient } from "./clientTypes";
 
 /** Default-app and download settings for the browser demo. */
-export function createDemoSystemSettings(): Pick<MailClient, "defaultAppStatus" | "makeDefaultApp" | "getDownloadSettings" | "chooseDownloadDirectory" | "resetDownloadDirectory" | "setDownloadPromptEachTime"> {
+export function createDemoSystemSettings(): Pick<MailClient,
+  | "defaultAppStatus" | "makeDefaultApp" | "getDownloadSettings" | "chooseDownloadDirectory"
+  | "resetDownloadDirectory" | "setDownloadPromptEachTime"> {
   return {
     async defaultAppStatus() {
       return { supported: false, mail: false, calendar: false, opensSystemSettings: false };

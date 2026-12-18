@@ -35,6 +35,8 @@ type ContactsSources = {
   accounts(): Account[];
   getThread: MailClient["getThread"];
   getContactProfile: MailClient["getContactProfile"];
+  addContactGroupMembers: MailClient["addContactGroupMembers"];
+  listContactGroups: MailClient["listContactGroups"];
   saveContactProfile: MailClient["saveContactProfile"];
   mutateThreads: MailClient["mutateThreads"];
   listTasks: MailClient["listTasks"];
@@ -430,14 +432,14 @@ export function createDemoContacts(sources: ContactsSources, seed: { contacts: D
       contactGroups = [...contactGroups, group];
       if (!contactIds.length && !emails.length) return presentGroup(group);
       try {
-        return await this.addContactGroupMembers(group.id, contactIds, emails);
+        return await sources.addContactGroupMembers(group.id, contactIds, emails);
       } catch (error) {
         contactGroups = contactGroups.filter((candidate) => candidate.id !== group.id);
         throw error;
       }
     },
     async listContactGroupRecipients() {
-      return (await this.listContactGroups()).map((group) => ({
+      return (await sources.listContactGroups()).map((group) => ({
         id: group.id,
         name: group.name,
         color: group.color ?? null,
@@ -523,17 +525,17 @@ export function createDemoContacts(sources: ContactsSources, seed: { contacts: D
       return tasks.filter((task) => task.threadId && threadIds.has(task.threadId) && (task.status === "open" || task.status === "in_progress"));
     },
     async contactGroupTimeline(id, offset = 0, limit = 30, accountId) {
-      const group = (await this.listContactGroups()).find((item) => item.id === id);
-      const members = await Promise.all((group?.memberIds ?? []).map((memberId) => this.getContactProfile(memberId)));
+      const group = (await sources.listContactGroups()).find((item) => item.id === id);
+      const members = await Promise.all((group?.memberIds ?? []).map((memberId) => sources.getContactProfile(memberId)));
       return timelineForAddresses(members.flatMap((member) => member?.addresses ?? []), offset, Math.min(100, Math.max(1, limit)), accountId);
     },
     async contactTimeline(id, offset = 0, limit = 30, accountId): Promise<ContactTimelineItem[]> {
-      const profile = await this.getContactProfile(id);
+      const profile = await sources.getContactProfile(id);
       if (!profile) return [];
       return timelineForAddresses(profile.addresses, offset, limit, accountId);
     },
     async contactActivity(id): Promise<ContactActivity> {
-      const profile = await this.getContactProfile(id);
+      const profile = await sources.getContactProfile(id);
       const target = new Set((profile?.addresses ?? []).map((address) => address.toLocaleLowerCase()));
       const sent: string[] = [];
       const received: string[] = [];
@@ -717,7 +719,7 @@ export function createDemoContacts(sources: ContactsSources, seed: { contacts: D
       try { localStorage.setItem("threestrands.demo.fileStars",JSON.stringify([...fileStars])); } catch { /* Keep the session usable without storage. */ }
     },
     async contactFiles(id, limit) {
-      const profile = await this.getContactProfile(id);
+      const profile = await sources.getContactProfile(id);
       const target = new Set((profile?.addresses ?? []).map((address) => address.toLocaleLowerCase()));
       const files: ContactFile[] = [];
       for (const thread of sources.threads()) {

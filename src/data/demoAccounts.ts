@@ -26,7 +26,24 @@ type Sources = {
 };
 
 /** Sync, mail accounts, organizations and IMAP setup for the browser demo. */
-export function createDemoAccounts(sources: Sources): Pick<MailClient, "sync" | "flushPending" | "syncStatus" | "mailSyncActivity" | "prioritizeAccount" | "retryFailedMutations" | "dismissSyncProblems" | "recoveryStatus" | "googleAuthStatus" | "listGoogleOAuthClients" | "pickGoogleOAuthClientFile" | "stageGoogleOAuthOrgCode" | "saveStagedGoogleOAuthClient" | "cancelStagedGoogleOAuthClient" | "renameGoogleOAuthClient" | "deleteGoogleOAuthClient" | "exportGoogleOAuthOrgCode" | "listOrganizations" | "addOrganization" | "removeOrganization" | "pickOrganizationLogo" | "chooseOrganizationLogo" | "removeOrganizationLogo" | "setMailAccountOrganization" | "listOrgSubscriptions" | "pollOrgSubscriptionNow" | "unsubscribeOrgChannel" | "listManagedOrgChannels" | "createManagedOrgChannel" | "publishManagedOrgChannel" | "exportManagedOrgJoinCode" | "deleteManagedOrgChannel" | "connectGoogle" | "disconnectGoogle" | "listAccounts" | "addAccount" | "removeAccount" | "discoverImapSettings" | "probeImapCertificate" | "probeSmtpCertificate" | "testAndSaveImapAccount" | "previewGmailImapSwitch" | "switchGmailToImap" | "discoverImapMailboxes" | "commitImapMailboxMapping" | "finishImapAccountSetup" | "refreshGmailAliases" | "getImapSendingOptions" | "setImapIdentities" | "setImapServerSavesSent" | "resetImapSentCopyDetection" | "getImapConnectionSettings" | "checkImapCertificateChanges" | "updateImapConnection" | "reconnectAccount" | "setAccountDisplayName" | "setAccountNickname" | "setAccountColor" | "reorderAccounts"> {
+export function createDemoAccounts(sources: Sources): Pick<MailClient,
+  | "sync" | "flushPending" | "syncStatus" | "mailSyncActivity" | "prioritizeAccount"
+  | "retryFailedMutations" | "dismissSyncProblems" | "recoveryStatus" | "googleAuthStatus"
+  | "listGoogleOAuthClients" | "pickGoogleOAuthClientFile" | "stageGoogleOAuthOrgCode"
+  | "saveStagedGoogleOAuthClient" | "cancelStagedGoogleOAuthClient" | "renameGoogleOAuthClient"
+  | "deleteGoogleOAuthClient" | "exportGoogleOAuthOrgCode" | "listOrganizations" | "addOrganization"
+  | "removeOrganization" | "pickOrganizationLogo" | "chooseOrganizationLogo" | "removeOrganizationLogo"
+  | "setMailAccountOrganization" | "listOrgSubscriptions" | "pollOrgSubscriptionNow"
+  | "unsubscribeOrgChannel" | "listManagedOrgChannels" | "createManagedOrgChannel"
+  | "publishManagedOrgChannel" | "exportManagedOrgJoinCode" | "deleteManagedOrgChannel"
+  | "connectGoogle" | "disconnectGoogle" | "listAccounts" | "addAccount" | "removeAccount"
+  | "discoverImapSettings" | "probeImapCertificate" | "probeSmtpCertificate" | "testAndSaveImapAccount"
+  | "previewGmailImapSwitch" | "switchGmailToImap" | "discoverImapMailboxes"
+  | "commitImapMailboxMapping" | "finishImapAccountSetup" | "refreshGmailAliases"
+  | "getImapSendingOptions" | "setImapIdentities" | "setImapServerSavesSent"
+  | "resetImapSentCopyDetection" | "getImapConnectionSettings" | "checkImapCertificateChanges"
+  | "updateImapConnection" | "reconnectAccount" | "setAccountDisplayName" | "setAccountNickname"
+  | "setAccountColor" | "reorderAccounts"> {
   const status: SyncStatus = {
     state: "idle",
     lastSuccessfulSync: null,

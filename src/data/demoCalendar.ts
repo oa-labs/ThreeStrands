@@ -32,7 +32,14 @@ type Sources = {
 };
 
 /** Calendars, events and scheduling for the browser demo. */
-export function createDemoCalendar(sources: Sources): Pick<MailClient, "listCalendarAccounts" | "addCalendarAccount" | "reconnectCalendarAccount" | "removeCalendarAccount" | "reorderCalendarAccounts" | "listCalendarOptions" | "setAvailabilityCalendarSelection" | "setCalendarSelection" | "listScheduleEvents" | "listEventsCreatedBetween" | "updateCalendarResponse" | "findCalendarInvitation" | "calendarSeriesRecurrence" | "searchEventLocations" | "createCalendarEvent" | "updateCalendarEvent" | "deleteCalendarEvent" | "listOfferedHolds" | "releaseOfferedHolds" | "findAvailability" | "meetingAvailability" | "checkProposedTimes" | "checkProposedTime"> {
+export function createDemoCalendar(sources: Sources): Pick<MailClient,
+  | "listCalendarAccounts" | "addCalendarAccount" | "reconnectCalendarAccount"
+  | "removeCalendarAccount" | "reorderCalendarAccounts" | "listCalendarOptions"
+  | "setAvailabilityCalendarSelection" | "setCalendarSelection" | "listScheduleEvents"
+  | "listEventsCreatedBetween" | "updateCalendarResponse" | "findCalendarInvitation"
+  | "calendarSeriesRecurrence" | "searchEventLocations" | "createCalendarEvent" | "updateCalendarEvent"
+  | "deleteCalendarEvent" | "listOfferedHolds" | "releaseOfferedHolds" | "findAvailability"
+  | "meetingAvailability" | "checkProposedTimes" | "checkProposedTime"> {
   /** All-day events carry bare `YYYY-MM-DD` dates (end exclusive), as Google Calendar returns them. */
   function eventRange(event: ScheduleEvent): [number, number] {
     if (!event.allDay) return [Date.parse(event.start), Date.parse(event.end)];

@@ -1,5 +1,4 @@
-import type { MessageFilterKind } from "../messageFilters";
-import type { Label, SplitInbox, Thread, ThreadPage } from "../domain";
+import type { Label, SplitInbox, Thread } from "../domain";
 import type { MailClient } from "./clientTypes";
 
 type LabelsSources = {
@@ -9,15 +8,13 @@ type LabelsSources = {
   setSplitInboxes(next: SplitInbox[]): void;
   threads(): Thread[];
   setThreads(next: Thread[]): void;
-  visibleSplitInbox(splitInboxId: string): Thread[];
-  threadPage(items: Thread[], offset: number, limit: number, filters?: MessageFilterKind[]): ThreadPage;
 };
 
 /** In-memory labels and Split Inboxes for the browser demo. */
 export function createDemoLabels(sources: LabelsSources): Pick<MailClient,
   | "listLabels" | "createLabel" | "updateLabel" | "deleteLabel" | "listSplitInboxes"
   | "createSplitInbox" | "updateSplitInbox" | "relinkSplitInboxLabel" | "deleteSplitInbox"
-  | "reorderSplitInboxes" | "listSplitInboxPage"> {
+  | "reorderSplitInboxes"> {
   return {
     async listLabels() {
       return structuredClone(sources.labels());
@@ -94,10 +91,6 @@ export function createDemoLabels(sources: LabelsSources): Pick<MailClient,
           return splitInbox ? { ...splitInbox, sortOrder: index } : null;
         })
         .filter((splitInbox): splitInbox is SplitInbox => splitInbox !== null));
-    },
-    async listSplitInboxPage(splitInboxId, offset, limit, filters): Promise<ThreadPage> {
-      const items = sources.visibleSplitInbox(splitInboxId);
-      return sources.threadPage(items, offset, limit, filters);
     },
   };
 }

@@ -19,6 +19,13 @@ describe("demo client state", () => {
     expect(await other.listThreads(DEMO_ACCOUNT_ID)).toEqual(originalThreads);
   });
 
+  it("supports detached promise verification and contact group lookups", async () => {
+    const preview = createDemoClient(defaultDemoDataset());
+    const { verifyOpenPromises, listContactGroupRecipients } = preview;
+    await expect(verifyOpenPromises(DEMO_ACCOUNT_ID)).resolves.toEqual([]);
+    await expect(listContactGroupRecipients()).resolves.toEqual([]);
+  });
+
   it("resolves new calendar events from Notes until the calendar is disconnected", async () => {
     const seed = defaultDemoDataset();
     const preview = createDemoClient(seed);
