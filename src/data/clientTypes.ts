@@ -202,20 +202,20 @@ export interface MailClient extends CorrespondenceClient {
   returnSnoozedThreads(ids: string[]): Promise<void>;
   restoreSnoozes(records: import("../domain").ConversationSnooze[], archivedIds: string[]): Promise<void>;
   listSnoozeRecords(accountId?: string): Promise<import("../domain").ConversationSnooze[]>;
-  listSnoozedPage(accountId: string | undefined, offset: number, limit: number): Promise<ThreadPage>;
+  listSnoozedPage(accountId: string | undefined, offset: number, limit: number, filters?: MessageFilterKind[]): Promise<ThreadPage>;
   /** Omitted or `"all"` merges every connected account; a specific email scopes to just it. */
   listThreads(accountId?: string): Promise<Thread[]>;
   /** Everything except Trash — archived and inbox threads both included. */
   listAllMail(accountId?: string): Promise<Thread[]>;
   /** Only trashed threads. */
   listTrash(accountId?: string): Promise<Thread[]>;
-  listThreadsPage(accountId: string | undefined, offset: number, limit: number): Promise<ThreadPage>;
-  listAllMailPage(accountId: string | undefined, offset: number, limit: number): Promise<ThreadPage>;
-  listTrashPage(accountId: string | undefined, offset: number, limit: number): Promise<ThreadPage>;
+  listThreadsPage(accountId: string | undefined, offset: number, limit: number, filters?: MessageFilterKind[]): Promise<ThreadPage>;
+  listAllMailPage(accountId: string | undefined, offset: number, limit: number, filters?: MessageFilterKind[]): Promise<ThreadPage>;
+  listTrashPage(accountId: string | undefined, offset: number, limit: number, filters?: MessageFilterKind[]): Promise<ThreadPage>;
   /** Starred follow-ups, including archived mail, excluding Trash and Spam. */
-  listStarredPage(accountId: string | undefined, offset: number, limit: number): Promise<ThreadPage>;
+  listStarredPage(accountId: string | undefined, offset: number, limit: number, filters?: MessageFilterKind[]): Promise<ThreadPage>;
   /** Conversations holding a message one of the account's addresses sent, newest activity first. */
-  listSentPage(accountId: string | undefined, offset: number, limit: number): Promise<ThreadPage>;
+  listSentPage(accountId: string | undefined, offset: number, limit: number, filters?: MessageFilterKind[]): Promise<ThreadPage>;
   /** Conversations in which one of the account's addresses sent a message from `start` (inclusive) to `end` (exclusive), ISO times, newest own message first. */
   listSentBetween(accountId: string | undefined, start: string, end: string): Promise<SentInRange[]>;
   listAccountInboxCounts(): Promise<AccountInboxCounts>;
@@ -293,7 +293,7 @@ export interface MailClient extends CorrespondenceClient {
     profile?: WritingProfile,
     owner?: string,
   ): Promise<ReplyAssistResult>;
-  searchThreads(request: SearchThreadsRequest, accountId?: string): Promise<Thread[]>;
+  searchThreads(request: SearchThreadsRequest, accountId?: string, filters?: MessageFilterKind[]): Promise<Thread[]>;
   countSearchThreads(request: SearchThreadsRequest, filters: MessageFilterKind[], accountId?: string): Promise<number>;
   /** Fetches Gmail search hits missing from the local cache so a subsequent local search can include historical archived mail. Returns a report of what the server search could do, for the UI to word. */
   backfillSearchThreads(query: string, accountId?: string): Promise<SearchReport>;
@@ -548,7 +548,7 @@ export interface MailClient extends CorrespondenceClient {
   deleteSplitInbox(id: string): Promise<void>;
   reorderSplitInboxes(ids: string[]): Promise<void>;
   /** Always scoped to the split's own account — see `SplitInbox.accountId`. */
-  listSplitInboxPage(splitInboxId: string, offset: number, limit: number): Promise<ThreadPage>;
+  listSplitInboxPage(splitInboxId: string, offset: number, limit: number, filters?: MessageFilterKind[]): Promise<ThreadPage>;
   listGmailSignatures(account: string): Promise<GmailSignature[]>;
   importGmailSignature(account: string, signature: Signature, useAsDefault: boolean): Promise<void>;
   signatureLibrary(): Promise<SignatureLibrary>;

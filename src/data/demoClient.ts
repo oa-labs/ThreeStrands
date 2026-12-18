@@ -1,4 +1,4 @@
-import { filterThreadsByMessageFilters } from "../messageFilters";
+import { filterThreadsByMessageFilters, type MessageFilterKind } from "../messageFilters";
 import { collapseQuotedHistoryText } from "../quotedHistory";
 import { createDemoInboxAgents } from "./demoInboxAgents";
 import { previewScheduleChoices } from "../scheduleTimes";
@@ -307,15 +307,6 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
     return { phrases, words };
   }
 
-  function matchesQuery(haystack: string, query: string): boolean {
-    const normalizedHaystack = haystack.toLocaleLowerCase();
-    const { phrases, words } = parseQueryParts(query);
-    return (
-      phrases.every((phrase) => normalizedHaystack.includes(phrase)) &&
-      words.every((word) => normalizedHaystack.includes(word))
-    );
-  }
-
   function update(mutation: ThreadMutation) {
     if (mutation.kind === "archive" || ((mutation.kind === "trash" || mutation.kind === "spam") && mutation.value) || (mutation.kind === "label" && ["INBOX", "TRASH", "SPAM"].includes(mutation.labelId))) {
       const item = snoozes.get(mutation.threadId);
@@ -562,10 +553,19 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
           .filter((thread) => !thread.trashed && !thread.labels.includes("SPAM"))
           .sort((a, b) => b.lastReceivedAt.localeCompare(a.lastReceivedAt))
       : visible(accountId);
-    return pool.filter((thread) =>
-      matchesQuery([thread.subject, thread.snippet, ...thread.participants].join(" "), query),
-    );
+    const { phrases, words } = parseQueryParts(query);
+    const hasAttachment = words.includes("has:attachment");
+    const textWords = words.filter((word) => word !== "has:attachment");
+    return pool.filter((thread) => {
+      if (hasAttachment && !thread.hasAttachments) return false;
+      const text = [thread.subject, thread.snippet, ...thread.participants].join(" ").toLocaleLowerCase();
+      return phrases.every((phrase) => text.includes(phrase)) && textWords.every((word) => text.includes(word));
+    });
   };
+  function threadPage(items: Thread[], offset: number, limit: number, filters?: MessageFilterKind[]): ThreadPage {
+    const matches = filterThreadsByMessageFilters(items, new Set(filters));
+    return { threads: structuredClone(matches.slice(offset, offset + limit)), hasMore: offset + limit < matches.length };
+  }
   const client: MailClient = {
     ...demoCorrespondence(threadForMessage, () => accounts[0]?.email ?? DEMO_ACCOUNT_ID, (account) => seed.sendingIdentities?.[account] ?? [{ address: account }]),
     async listThreads(accountId) {
@@ -577,25 +577,25 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
     async listTrash(accountId) {
       return structuredClone(visibleTrash(accountId));
     },
-    async listThreadsPage(accountId, offset, limit): Promise<ThreadPage> {
+    async listThreadsPage(accountId, offset, limit, filters): Promise<ThreadPage> {
       const items = visibleInbox(accountId);
-      return { threads: structuredClone(items.slice(offset, offset + limit)), hasMore: offset + limit < items.length };
+      return threadPage(items, offset, limit, filters);
     },
-    async listAllMailPage(accountId, offset, limit): Promise<ThreadPage> {
+    async listAllMailPage(accountId, offset, limit, filters): Promise<ThreadPage> {
       const items = visibleAllMail(accountId);
-      return { threads: structuredClone(items.slice(offset, offset + limit)), hasMore: offset + limit < items.length };
+      return threadPage(items, offset, limit, filters);
     },
-    async listTrashPage(accountId, offset, limit): Promise<ThreadPage> {
+    async listTrashPage(accountId, offset, limit, filters): Promise<ThreadPage> {
       const items = visibleTrash(accountId);
-      return { threads: structuredClone(items.slice(offset, offset + limit)), hasMore: offset + limit < items.length };
+      return threadPage(items, offset, limit, filters);
     },
-    async listStarredPage(accountId, offset, limit): Promise<ThreadPage> {
+    async listStarredPage(accountId, offset, limit, filters): Promise<ThreadPage> {
       const items = visibleWhere(accountId, (thread) => thread.starred && !thread.trashed && !thread.labels.includes("SPAM"));
-      return { threads: structuredClone(items.slice(offset, offset + limit)), hasMore: offset + limit < items.length };
+      return threadPage(items, offset, limit, filters);
     },
-    async listSentPage(accountId, offset, limit): Promise<ThreadPage> {
+    async listSentPage(accountId, offset, limit, filters): Promise<ThreadPage> {
       const items = visibleSent(accountId);
-      return { threads: structuredClone(items.slice(offset, offset + limit)), hasMore: offset + limit < items.length };
+      return threadPage(items, offset, limit, filters);
     },
     /** Mirrors `list_sent_between` in `src-tauri/src/db/today.rs`. */
     async listSentBetween(accountId, start, end) {
@@ -893,9 +893,9 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
           : `Thanks for the update${latest ? `, ${latest.sender.split("<")[0].trim()}` : ""}. I'll follow up shortly.`,
       };
     },
-    async searchThreads({ query, limit = 50, offset = 0, includeArchived = false }, accountId) {
+    async searchThreads({ query, limit = 50, offset = 0, includeArchived = false }, accountId, filters) {
       if (!query.trim()) return this.listThreads(accountId);
-      return structuredClone(searchMatches(query, includeArchived, accountId).slice(offset, offset + limit));
+      return threadPage(searchMatches(query, includeArchived, accountId), offset, limit, filters).threads;
     },
     async countSearchThreads({ query, includeArchived = false }, filters, accountId) {
       if (!query.trim()) return 0;
@@ -905,9 +905,9 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       return { status: { kind: "complete" }, unsyncedMailboxes: 0, skippedOverCap: 0, serverSearchedAccounts: 1 };
     },
     async listSnoozeRecords(accountId) { return [...snoozes.values()].filter((item) => !accountId || item.accountId === accountId).map((item) => structuredClone(item)); },
-    async listSnoozedPage(accountId, offset, limit) {
+    async listSnoozedPage(accountId, offset, limit, filters) {
       const matches = threads.filter((thread) => thread.snoozedUntil && !thread.trashed && (!accountId || thread.accountId === accountId)).sort((a, b) => a.snoozedUntil!.localeCompare(b.snoozedUntil!));
-      return { threads: matches.slice(offset, offset + limit), hasMore: matches.length > offset + limit };
+      return threadPage(matches, offset, limit, filters);
     },
     async snoozeThreads(ids, until) {
       if (!Number.isFinite(Date.parse(until)) || Date.parse(until) <= Date.now()) throw new Error("Choose a future return time");
@@ -2609,9 +2609,9 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
         })
         .filter((splitInbox): splitInbox is SplitInbox => splitInbox !== null);
     },
-    async listSplitInboxPage(splitInboxId, offset, limit): Promise<ThreadPage> {
+    async listSplitInboxPage(splitInboxId, offset, limit, filters): Promise<ThreadPage> {
       const items = visibleSplitInbox(splitInboxId);
-      return { threads: structuredClone(items.slice(offset, offset + limit)), hasMore: offset + limit < items.length };
+      return threadPage(items, offset, limit, filters);
     },
     async recordingSettings() {
       return { ...recordingSettings };

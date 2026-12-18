@@ -1,3 +1,5 @@
+import { useState } from "react";
+import type { MessageFilterKind } from "./messageFilters";
 import { act, cleanup, fireEvent, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mailClient } from "./data/client";
@@ -12,13 +14,17 @@ describe("useThreadSelection", () => {
   function setup() {
     const contextOpenedThreadRef = { current: "context-thread" as string | null };
     const setSelectedId = vi.fn();
-    const hook = renderHook((props: { threads: Thread[]; query: string }) => useThreadSelection({
-      ...props,
-      selectedId: threads[0]!.id,
-      setSelectedId,
-      includeArchived: false,
-      contextOpenedThreadRef,
-    }), { initialProps: { threads, query: "" } });
+    const hook = renderHook((props: { threads: Thread[]; query: string }) => {
+      const [activeMessageFilters, setActiveMessageFilters] = useState<Set<MessageFilterKind>>(() => new Set());
+      const selection = useThreadSelection({
+        ...props, activeMessageFilters, setActiveMessageFilters,
+        selectedId: threads[0]!.id,
+        setSelectedId,
+        includeArchived: false,
+        contextOpenedThreadRef,
+      });
+      return { ...selection, activeMessageFilters };
+    }, { initialProps: { threads, query: "" } });
     return { ...hook, contextOpenedThreadRef, setSelectedId };
   }
 

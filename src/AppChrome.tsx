@@ -96,7 +96,7 @@ function FiltersMenu({
               <span className="filters-menu-item-check" aria-hidden="true">{isActive ? <Check size={ICON_SIZE.xs} /> : null}</span>
               {option.label}
             </span>
-            <span className="filters-menu-item-keys"><kbd>shift</kbd><kbd>{option.shortcutKey}</kbd></span>
+            {option.shortcutKey ? <span className="filters-menu-item-keys"><kbd>shift</kbd><kbd>{option.shortcutKey}</kbd></span> : null}
           </button>
         );
       })}

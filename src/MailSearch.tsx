@@ -1,5 +1,3 @@
-import { Bookmark } from "lucide-react";
-import { ICON_SIZE } from "./iconSizes";
 import { useId, useRef, useState, type ComponentProps } from "react";
 import { MESSAGE_FILTER_OPTIONS, type MessageFilterKind } from "./messageFilters";
 import { Modal } from "./AppChrome";
@@ -12,14 +10,13 @@ type Props = ComponentProps<typeof SearchField> & {
   accounts: readonly { email: string }[];
   accountId: string | null;
   activeFilters?: ReadonlySet<MessageFilterKind>;
-  onManageViews?(): void;
   onCreateSearch?(search: Omit<SavedSearch, "id">): Promise<void>;
 };
 
-export function MailSearch({ accounts, accountId, onManageViews, onCreateSearch, activeFilters, ...field }: Props) {
+export function MailSearch({ accounts, accountId, onCreateSearch, activeFilters, ...field }: Props) {
   const [saving, setSaving] = useState<{ query: string; inboxOnly: boolean; accountId: string | null; messageFilters: MessageFilterKind[] } | null>(null);
   return <>
-    <SearchField {...field} onSaveSearch={(query) => setSaving({ query, inboxOnly: field.inboxOnly, accountId, messageFilters: [...(activeFilters ?? [])] })} actions={<button type="button" className="btn-icon" aria-label="Saved Searches" title="Manage saved searches in Split Inboxes" onClick={onManageViews}><Bookmark size={ICON_SIZE.lg} /></button>} />
+    <SearchField {...field} onSaveSearch={(query) => setSaving({ query, inboxOnly: field.inboxOnly, accountId, messageFilters: [...(activeFilters ?? [])] })} />
     {saving ? <SaveSearchDialog accounts={accounts} search={saving} onSave={onCreateSearch} onClose={() => setSaving(null)} onSaved={() => setSaving(null)} /> : null}
   </>;
 }

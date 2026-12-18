@@ -1,3 +1,4 @@
+import type { MessageFilterKind } from "./messageFilters";
 import { outboxBelongsToThread } from "./queuedReplies";
 import { addMeetingToDailyNote, addToNote, planningMeetingNote } from "./noteCapture";
 import { AddToNoteDialog, type AddToNoteSubmission } from "./AddToNoteDialog";
@@ -84,6 +85,7 @@ import { FirstRunWelcome } from "./FirstRunWelcome";
 import { SampleInbox } from "./SampleInbox";
 import { inboxCheckedLabel } from "./inboxZero";
 import { InboxZeroSections } from "./InboxZeroSections";
+import { SERVER_SEARCHING_COPY } from "./searchStatusCopy";
 import { SearchStatusToast } from "./SearchStatusToast";
 import type { GettingStartedStepId } from "./gettingStartedSteps";
 import { CalendarSidebar } from "./CalendarSidebar";
@@ -310,9 +312,10 @@ export function App() {
     refreshSavedSearchCounts();
   }, [refreshMailboxUnreadCounts, refreshSavedSearchCounts]);
   useEffect(refreshMailboxUnreadCounts, [refreshMailboxUnreadCounts, splitInboxCatalog.splitInboxes]);
+  const [activeMessageFilters, setActiveMessageFilters] = useState<Set<MessageFilterKind>>(() => new Set());
   const preserveMailSelection = useRef(false);
   const mailboxThreads = useMailboxThreads({
-    preserveSelectionRef: preserveMailSelection,
+    preserveSelectionRef: preserveMailSelection, activeMessageFilters,
     savedSearch: activeSavedSearch,
     activeAccountId, mailbox, activeSplitInboxId, setSelectedId, refreshUnreadCounts,
     refreshMailboxUnreadCounts: refreshMailboxCounts,
@@ -323,9 +326,9 @@ export function App() {
     mailboxError, loadingMoreState,
     loadThreads, loadThreadsRef, loadMoreResults, topUpThreads, contextOpenedThreadRef,
   } = mailboxThreads;
-  const selection = useThreadSelection({ threads, selectedId, setSelectedId, query, includeArchived, contextOpenedThreadRef });
+  const selection = useThreadSelection({ threads, selectedId, setSelectedId, query, includeArchived, contextOpenedThreadRef, activeMessageFilters, setActiveMessageFilters });
   const {
-    checkedIds, setCheckedIds, selectedThreadRowRef, selectAllRef, activeMessageFilters, setActiveMessageFilters,
+    checkedIds, setCheckedIds, selectedThreadRowRef, selectAllRef,
     toggleMessageFilter, clearMessageFilters, visibleThreads, selected, selectThread, applyThreadSelectionGesture,
     toggleChecked,
   } = selection;
@@ -534,7 +537,7 @@ export function App() {
   }, [activeSavedSearch, restoreSavedSearch, setQuery, setInboxOnly, setActiveMessageFilters]);
   // Only a loaded, unfiltered, unsearched Main inbox with no threads is inbox zero;
   // a failed load or an empty split is not.
-  const inboxZero = mailbox === "inbox" && !loading && !mailboxError && threads.length === 0 && !query.trim() && accounts.length > 0;
+  const inboxZero = mailbox === "inbox" && !loading && !mailboxError && threads.length === 0 && !query.trim() && activeMessageFilters.size === 0 && accounts.length > 0;
   const inboxChecked = inboxZero
     ? inboxCheckedLabel(syncStatus, activeAccountId ? accounts.filter((account) => account.email === activeAccountId) : accounts)
     : null;
@@ -625,7 +628,7 @@ export function App() {
   const mutateIds = useThreadMutations({
     threads, detail, visibleDetail, selectedId, setSelectedId, setDetail, setThreads,
     setCheckedIds, setSyncStatus, setNotice, mailbox, activeAccountId, activeSplitInboxId,
-    includeArchived, isThreadMailbox, autoReadDelaySeconds, markReadOnOpen, markReadOnArchive, markReadOnTrash, afterTriage, triageSessionRef, recordTriageEvent,
+    includeArchived, activeMessageFilters, isThreadMailbox, autoReadDelaySeconds, markReadOnOpen, markReadOnArchive, markReadOnTrash, afterTriage, triageSessionRef, recordTriageEvent,
     loadThreadsRef, queryRef, refreshMailboxUnreadCounts: refreshMailboxCounts, refreshSavedSearchCounts, refreshUnreadCounts, adjustUnreadCounts,
     adjustMailboxUnreadCounts, topUpThreads,
   });
@@ -1669,7 +1672,6 @@ export function App() {
               accountId={activeAccountId}
               activeFilters={activeMessageFilters}
               onCreateSearch={splitInboxCatalog.createSearch}
-              onManageViews={() => openSettingsAt("splitInboxes")}
               inputRef={searchRef}
               query={query}
               onCommit={commitMailSearch}
@@ -1711,21 +1713,19 @@ export function App() {
           ) : (
             <>
           {/* Calendar-only: the reader asks for a mail account, once, as it announces inbox zero. */}
-          {!calendarOnly && loading ? <p className="empty">Loading inbox…</p> : null}
+          {!calendarOnly && loading ? <p className="empty" role="status">{query.trim() ? "Searching mail…" : "Loading inbox…"}</p> : null}
           {!calendarOnly && mailboxError ? <p className="empty mailbox-error" role="alert">{mailboxError}</p> : null}
-          {!calendarOnly && !loading && threads.length === 0 ? (
-            query.trim() && remoteSearchState === "searching" ? null : (
-              // An empty Main inbox is announced once, centered in the reader.
-              inboxZero || mailboxError ? null : (
-                <p className="empty">{query.trim() ? "No conversations match your search." : mailbox === "trash" ? "No trashed messages." : mailbox === "sent" ? "No sent messages." : mailbox === "split" ? `No conversations in ${mailboxTitle}.` : "No conversations."}</p>
-              )
+          {!calendarOnly && !loading && !mailboxError && !inboxZero && visibleThreads.length === 0 ? (
+            remoteSearchState === "searching" && query.trim() ? (
+              <p className="empty" role="status">{SERVER_SEARCHING_COPY}</p>
+            ) : activeMessageFilters.size > 0 ? (
+              <div className="empty">
+                <p>{query.trim() ? "No conversations match your search and filters." : "No conversations match the selected filters."}</p>
+                <button type="button" className="btn" onClick={clearMessageFilters}>Clear Filters</button>
+              </div>
+            ) : (
+              <p className="empty">{query.trim() ? "No conversations match your search." : mailbox === "trash" ? "No trashed messages." : mailbox === "sent" ? "No sent messages." : mailbox === "split" ? `No conversations in ${mailboxTitle}.` : "No conversations."}</p>
             )
-          ) : null}
-          {!loading && threads.length > 0 && visibleThreads.length === 0 ? (
-            <div className="empty">
-              <p>No conversations match the selected filters.</p>
-              <button type="button" className="btn" onClick={clearMessageFilters}>Clear Filters</button>
-            </div>
           ) : null}
           {visibleThreads.map((thread) => (
             <ThreadRow
@@ -1744,7 +1744,7 @@ export function App() {
               ownAddresses={ownAddressList}
             />
           ))}
-          {hasMoreResults ? (
+          {!loading && hasMoreResults && visibleThreads.length > 0 ? (
             <button className="btn load-more" onClick={() => void loadMoreResults()} disabled={loadingMoreState}>
               {loadingMoreState ? "Loading…" : "Load More Results"}
             </button>
@@ -2707,7 +2707,7 @@ export function App() {
           rememberUndo({ id: "thread.snooze", title: "Snooze", keys: [], group: "Triage", enabled: () => true, run: async () => result, undo: undoResult }, result);
         }}
       /> : null}
-      {isTabbedMailbox && searchOpen && query.trim() && includeArchived ? (
+      {isTabbedMailbox && searchOpen && query.trim() && includeArchived && (remoteSearchState !== "searching" || (!loading && visibleThreads.length > 0)) ? (
         <SearchStatusToast remoteSearchState={remoteSearchState} status={searchStatus} onDismiss={() => setSearchStatus(null)} />
       ) : null}
       {lightboxImageSrc ? (

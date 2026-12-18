@@ -164,7 +164,7 @@ describe("split inbox search shortcuts", () => {
     else fireEvent.click(await screen.findByRole("radio", { name: /^All accounts/i }));
     fireEvent.click(await screen.findByRole("tab", { name: "Invoices" }));
     await waitFor(() => expect(searchThreads).toHaveBeenCalledWith(
-      expect.objectContaining({ query: "subject:invoice", includeArchived: !inboxOnly }), accountId ?? undefined,
+      expect.objectContaining({ query: "subject:invoice", includeArchived: !inboxOnly }), accountId ?? undefined, ["starred"],
     ));
     expect(screen.getByRole("textbox", { name: "Search Mail" })).toHaveValue("subject:invoice");
     expect(screen.getByRole("button", { name: "Search Only the Inbox" })).toHaveAttribute("aria-pressed", String(inboxOnly));

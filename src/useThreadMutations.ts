@@ -20,6 +20,7 @@ import type { useMailboxThreads } from "./useMailboxThreads";
 import type { Notice } from "./useNotice";
 import type { useTriageSession } from "./useTriageSession";
 import { SENDER_RULES_CHANGED } from "./useSenderRules";
+import { threadMatchesMessageFilters, type MessageFilterKind } from "./messageFilters";
 
 type ThreadMutationResult = CommandResult & { succeededIds: string[] };
 
@@ -45,6 +46,7 @@ type Options = ReturnType<typeof useTriageSession> & Pick<ReturnType<typeof useM
   activeAccountId: string | null;
   activeSplitInboxId: string | null;
   includeArchived: boolean;
+  activeMessageFilters?: ReadonlySet<MessageFilterKind>;
   isThreadMailbox: boolean;
   autoReadDelaySeconds: number;
   /** False leaves opened conversations unread until the user marks them. */
@@ -59,14 +61,14 @@ type Options = ReturnType<typeof useTriageSession> & Pick<ReturnType<typeof useM
 /** Applies optimistic mail changes, rollback and undo within the originating view. */
 export function useThreadMutations({
   threads, detail, visibleDetail, selectedId, setSelectedId, setDetail, setThreads, setCheckedIds,
-  setSyncStatus, setNotice, mailbox, activeAccountId, activeSplitInboxId, includeArchived,
+  setSyncStatus, setNotice, mailbox, activeAccountId, activeSplitInboxId, includeArchived, activeMessageFilters,
   isThreadMailbox, autoReadDelaySeconds, markReadOnOpen = true, markReadOnArchive, markReadOnTrash = false, afterTriage = "older", triageSessionRef, recordTriageEvent, loadThreadsRef,
   queryRef, refreshMailboxUnreadCounts, refreshSavedSearchCounts, refreshUnreadCounts, adjustUnreadCounts, adjustMailboxUnreadCounts, topUpThreads,
 }: Options) {
   const autoReadSuppressedForId = useRef<string | null>(null);
   // Identifies the thread list on screen, so work that outlives a view switch
   // (a mutation's round trip, a later Undo) can tell whether to touch it.
-  const viewKey = [mailbox, activeAccountId ?? "", activeSplitInboxId ?? "", includeArchived].join("\u0000");
+  const viewKey = JSON.stringify([mailbox, activeAccountId, activeSplitInboxId, includeArchived, queryRef.current, [...(activeMessageFilters ?? [])]]);
   const viewKeyRef = useRef(viewKey);
   viewKeyRef.current = viewKey;
 
@@ -266,7 +268,12 @@ export function useThreadMutations({
     // slice if the list fell below one page while more results remain. If the
     // user switched mailbox or account during the round trip, reload the view
     // now on screen.
-    if (removesFromView && succeededIds.length > 0) {
+    const removesFromFilters = activeMessageFilters?.size && succeededIds.some((id) => {
+      const thread = previous.get(id);
+      return thread && threadMatchesMessageFilters(thread, activeMessageFilters)
+        && !threadMatchesMessageFilters(applyChange(thread), activeMessageFilters);
+    });
+    if ((removesFromView || removesFromFilters) && succeededIds.length > 0) {
       if (stillInView()) {
         void topUpThreads().catch(logBackgroundFailure("Thread list top-up"));
       } else {
@@ -353,7 +360,7 @@ export function useThreadMutations({
       },
     };
   }, [
-    selectedId, mailbox, activeSplitInboxId, includeArchived, threads, detail, viewKey, setThreads, setDetail,
+    selectedId, mailbox, activeSplitInboxId, includeArchived, activeMessageFilters, threads, detail, viewKey, setThreads, setDetail,
     triageSessionRef, setSelectedId, setCheckedIds, recordTriageEvent, loadThreadsRef, queryRef,
     setSyncStatus, setNotice, refreshMailboxUnreadCounts, refreshSavedSearchCounts, refreshUnreadCounts, adjustUnreadCounts,
     adjustMailboxUnreadCounts, topUpThreads, markReadOnArchive, markReadOnTrash, afterTriage,

@@ -5,13 +5,13 @@ import { MailSearch } from "./MailSearch";
 import { readSavedSearches, SAVED_SEARCHES_KEY } from "./savedSearches";
 
 function renderSearch(overrides: Partial<Parameters<typeof MailSearch>[0]> = {}) {
-  const props = { inputRef: createRef<HTMLInputElement>(), query: "invoice", onCommit: vi.fn(), onInput: vi.fn(), onEscape: vi.fn(), inboxOnly: true, onToggleInboxOnly: vi.fn(), accounts: [{ email: "work@example.com" }, { email: "personal@example.com" }], accountId: "work@example.com", onManageViews: vi.fn(), ...overrides };
+  const props = { inputRef: createRef<HTMLInputElement>(), query: "invoice", onCommit: vi.fn(), onInput: vi.fn(), onEscape: vi.fn(), inboxOnly: true, onToggleInboxOnly: vi.fn(), accounts: [{ email: "work@example.com" }, { email: "personal@example.com" }], accountId: "work@example.com", ...overrides };
   return { ...render(<MailSearch {...props} />), props };
 }
 afterEach(() => { cleanup(); localStorage.removeItem(SAVED_SEARCHES_KEY); vi.restoreAllMocks(); });
 describe("named mail searches", () => {
   it("saves the latest typed query with a name and explicitly selected scope", () => {
-    const { props } = renderSearch({ activeFilters: new Set(["starred"]) });
+    const { props } = renderSearch({ activeFilters: new Set(["starred", "hasAttachments"]) });
     fireEvent.change(screen.getByRole("textbox", { name: "Search Mail" }), { target: { value: "from:ana has:attachment" } });
     fireEvent.click(screen.getByRole("button", { name: "Save Search" }));
     const dialog = screen.getByRole("dialog", { name: "Save Search" });
@@ -24,25 +24,17 @@ describe("named mail searches", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Save Search" }));
     expect(props.onCommit).toHaveBeenCalledWith("from:ana has:attachment");
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(readSavedSearches()).toEqual([expect.objectContaining({ name: "Files from Ana", query: "from:ana has:attachment", accountId: "personal@example.com", inboxOnly: true, messageFilters: ["starred"] })]);
+    expect(readSavedSearches()).toEqual([expect.objectContaining({ name: "Files from Ana", query: "from:ana has:attachment", accountId: "personal@example.com", inboxOnly: true, messageFilters: ["starred", "hasAttachments"] })]);
   });
-  it("groups save and management actions outside the search input", () => {
+  it("shows Save Search beside the field and leaves management in Settings", () => {
     renderSearch();
     const input = screen.getByRole("textbox", { name: "Search Mail" });
     const box = input.closest(".search-box")!;
     const save = screen.getByRole("button", { name: "Save Search" });
-    const manage = screen.getByRole("button", { name: "Saved Searches" });
     expect(box).not.toContainElement(save);
-    expect(box).not.toContainElement(manage);
-    expect(save.parentElement).toBe(manage.parentElement);
+    expect(screen.queryByRole("button", { name: "Saved Searches" })).not.toBeInTheDocument();
     expect(within(box as HTMLElement).getByRole("button", { name: "Search Only the Inbox" })).toHaveAttribute("aria-pressed", "true");
     expect(within(box as HTMLElement).getByRole("button", { name: /Close Search/ })).toBeInTheDocument();
-  });
-  it("opens the shared Split Inboxes management rather than a separate catalog", () => {
-    const { props } = renderSearch();
-    fireEvent.click(screen.getByRole("button", { name: "Saved Searches" }));
-    expect(props.onManageViews).toHaveBeenCalledOnce();
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
   it("keeps the entered name on storage failure and allows retry", () => {
     renderSearch();

@@ -57,7 +57,7 @@ describe("useMailboxThreads", () => {
   }
 
   it("uses saved search criteria for cached pages and server backfill without querying a routing split", async () => {
-    const cached = vi.spyOn(mailClient, "searchThreads").mockResolvedValue(Array.from({ length: 50 }, (_, index) => ({ ...threads[0], id: `saved-${index}`, archived: true })));
+    const cached = vi.spyOn(mailClient, "searchThreads").mockResolvedValue(Array.from({ length: 51 }, (_, index) => ({ ...threads[0], id: `saved-${index}`, archived: true })));
     const routed = vi.spyOn(mailClient, "listSplitInboxPage");
     const backfill = vi.spyOn(mailClient, "backfillSearchThreads").mockResolvedValue(completeReport);
     const noop = vi.fn();
@@ -67,10 +67,10 @@ describe("useMailboxThreads", () => {
       setSelectedId: noop, refreshUnreadCounts: noop, refreshMailboxUnreadCounts: noop,
     }));
     await flushReload();
-    expect(cached).toHaveBeenCalledWith({ query: "has:attachment", limit: 50, includeArchived: true }, undefined);
+    expect(cached).toHaveBeenCalledWith({ query: "has:attachment", limit: 51, includeArchived: true }, undefined);
     expect(result.current.threads[0].archived).toBe(true);
     await act(async () => { await result.current.loadMoreResults(); });
-    expect(cached).toHaveBeenCalledWith({ query: "has:attachment", limit: 50, offset: 50, includeArchived: true }, undefined);
+    expect(cached).toHaveBeenCalledWith({ query: "has:attachment", limit: 51, offset: 50, includeArchived: true }, undefined);
     await act(async () => { await vi.advanceTimersByTimeAsync(REMOTE_SEARCH_DELAY_MS); });
     expect(backfill).toHaveBeenCalledWith("has:attachment", undefined);
     expect(routed).not.toHaveBeenCalled();
@@ -226,6 +226,37 @@ describe("useMailboxThreads", () => {
       await act(async () => { await result.current.topUpThreads(); });
       expect(listPage).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it("applies attachments to cached, paginated, and server search without changing the typed query", async () => {
+    const matches = Array.from({ length: 51 }, (_, i) => ({ ...threads[0], id: `file-${i}`, hasAttachments: true }));
+    const search = vi.spyOn(mailClient, "searchThreads").mockImplementation(async ({ offset = 0, limit = 50 }, _account, filters) =>
+      filters?.includes("hasAttachments") ? matches.slice(offset, offset + limit) : []);
+    const backfill = vi.spyOn(mailClient, "backfillSearchThreads").mockResolvedValue(completeReport);
+    const noop = vi.fn();
+    const activeMessageFilters = new Set(["hasAttachments"] as const);
+    const { result } = renderHook(() => useMailboxThreads({
+      activeAccountId: "demo@example.com", mailbox: "inbox", activeSplitInboxId: null,
+      activeMessageFilters, setSelectedId: noop, refreshUnreadCounts: noop, refreshMailboxUnreadCounts: noop,
+    }));
+    await flushReload();
+    act(() => result.current.setQuery("field report"));
+    await flushReload();
+
+    expect(search).toHaveBeenLastCalledWith(
+      { query: "field report", includeArchived: true, limit: 51 }, "demo@example.com", ["hasAttachments"],
+    );
+    expect(result.current.threads).toEqual(matches.slice(0, 50));
+    expect(result.current.hasMoreResults).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(REMOTE_SEARCH_DELAY_MS); });
+    expect(backfill).toHaveBeenCalledWith("has:attachment field report", "demo@example.com");
+    expect(result.current.query).toBe("field report");
+    await act(async () => { await result.current.loadMoreResults(); });
+    expect(search).toHaveBeenLastCalledWith(
+      { query: "field report", includeArchived: true, offset: 50, limit: 51 }, "demo@example.com", ["hasAttachments"],
+    );
+    expect(result.current.threads).toEqual(matches);
+    expect(result.current.hasMoreResults).toBe(false);
   });
 
   it("searches all mail by default and only the inbox when narrowed", async () => {

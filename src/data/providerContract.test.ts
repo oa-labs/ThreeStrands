@@ -16,7 +16,7 @@ type Args = Record<string, any>;
 const fakeBackend: Record<string, (args: Args) => Promise<unknown>> = {
   list_threads: (a) => demoClient.listThreads(a.accountId),
   get_thread: (a) => demoClient.getThread(a.id),
-  search_threads: (a) => demoClient.searchThreads(a.request, a.accountId),
+  search_threads: (a) => demoClient.searchThreads(a.request, a.accountId, a.filters),
   create_label: (a) => demoClient.createLabel(a.request.name, a.request.accountId, a.request.folder),
   mutate_thread: (a) => demoClient.mutateThread(a.mutation),
   delete_label: (a) => demoClient.deleteLabel(a.id, a.accountId),

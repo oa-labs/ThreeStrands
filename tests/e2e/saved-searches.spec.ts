@@ -24,7 +24,7 @@ test("saves the current search and restores its scope and Inbox Only after resta
   await expect(page.getByRole("tab", { name: "Welcome mail", exact: true })).toHaveText("Welcome mail · 1");
   await expect(page.getByRole("listbox", { name: "Welcome mail" }).getByRole("option")).toHaveCount(1);
   await expect(page.getByRole("listbox", { name: "Welcome mail" }).getByRole("option")).toContainText("Welcome to ThreeStrands");
-  await page.getByRole("button", { name: "Saved Searches", exact: true }).click();
+  await page.getByRole("button", { name: "Add Split Inbox" }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   const card = settings.getByRole("listitem").filter({ has: page.getByRole("textbox", { name: "Name for Welcome mail" }) });
   await card.getByRole("button", { name: "Delete", exact: true }).click();
@@ -45,7 +45,7 @@ test("shows five deliberate recent searches and keeps Close near the input's rig
     await input.press("Enter");
   }
   await input.fill("unfinished");
-  await page.getByRole("button", { name: "Saved Searches", exact: true }).click();
+  await page.getByRole("button", { name: "Add Split Inbox" }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   await expect(settings).toBeVisible();
   await page.keyboard.press("Escape");
@@ -71,7 +71,7 @@ test("adopts an existing All accounts search as a tab and edits it in Split Inbo
   const tab = page.getByRole("tab", { name: "Old view", exact: true });
   await tab.click();
   await expect(page.getByRole("listbox", { name: "Old view" }).getByRole("option")).toHaveCount(1);
-  await page.getByRole("button", { name: "Saved Searches", exact: true }).click();
+  await page.getByRole("button", { name: "Add Split Inbox" }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   await settings.getByRole("button", { name: "Edit Old view", exact: true }).click();
   const edit = page.getByRole("dialog", { name: "Edit Saved Search" });
@@ -90,7 +90,7 @@ test("adopts an existing All accounts search as a tab and edits it in Split Inbo
   await copy.getByRole("button", { name: "Save Search", exact: true }).click();
   await expect(copy).not.toBeVisible();
   await expect(page.getByRole("textbox", { name: "Search Mail" })).toHaveValue("Welcome");
-  await page.getByRole("button", { name: "Saved Searches", exact: true }).click();
+  await page.getByRole("button", { name: "Add Split Inbox" }).click();
   await settings.getByRole("button", { name: "Move Copy view up", exact: true }).click();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("tab").filter({ hasText: /Copy view|Local mail/ })).toHaveText([/^Copy view · \d+$/, /^Local mail · \d+$/]);
@@ -111,7 +111,31 @@ test("adopts an existing All accounts search as a tab and edits it in Split Inbo
 });
 
 
-test("keeps search controls compact and saved-search actions outside the input", async ({ page }) => {
+test("combines search text with Has attachments and clears only the filter from an empty search", async ({ page }) => {
+  await page.goto("/");
+  const results = page.getByRole("listbox", { name: "Inbox" });
+  await expect(results).toBeVisible();
+  await page.keyboard.press("/");
+  const input = page.getByRole("textbox", { name: "Search Mail" });
+  await input.fill("Welcome");
+  await expect(results.getByRole("option")).toHaveCount(1);
+  await expect(results.getByRole("option")).toContainText("Welcome to ThreeStrands");
+  await page.getByRole("button", { name: "Search Only the Inbox" }).click();
+  await page.getByRole("button", { name: "Filters", exact: true }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Has attachments" }).click();
+  await expect(results.getByRole("option")).toContainText("Welcome to ThreeStrands");
+  await page.getByRole("button", { name: "Filters, 1 active" }).click();
+  await input.fill("Phase 1");
+  await expect(page.getByText("No conversations match your search and filters.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Load More Results" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Clear Filters" }).click();
+  await expect(results.getByRole("option")).toContainText("Phase 1: read and triage");
+  await expect(input).toHaveValue("Phase 1");
+  await expect(page.getByRole("button", { name: "Search Only the Inbox" })).toHaveAttribute("aria-pressed", "true");
+});
+
+
+test("keeps search controls compact and Save Search outside the input", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("listbox", { name: "Inbox" })).toBeVisible();
   await page.keyboard.press("/");
@@ -124,11 +148,10 @@ test("keeps search controls compact and saved-search actions outside the input",
     const toggle = (await inbox.boundingBox())!;
     const close = (await page.getByRole("button", { name: /^Close Search\b/ }).boundingBox())!;
     const save = (await page.getByRole("button", { name: "Save Search", exact: true }).boundingBox())!;
-    const manage = (await page.getByRole("button", { name: "Saved Searches", exact: true }).boundingBox())!;
+    await expect(page.getByRole("button", { name: "Saved Searches", exact: true })).toHaveCount(0);
     expect(box.width - text.width).toBeLessThanOrEqual(110);
     expect(close.x - toggle.x - toggle.width).toBeLessThanOrEqual(2);
     expect(save.x).toBeGreaterThan(box.x + box.width);
-    expect(manage.x - save.x - save.width).toBeLessThanOrEqual(2);
     return text.width;
   };
   const width = await measure();

@@ -1,5 +1,5 @@
 import { AtSign, BookmarkPlus, Calendar, Clock, Folder, Inbox, Search, SlidersHorizontal, Tag, User, X } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { ICON_SIZE } from "./iconSizes";
 import { formatShortcut } from "./shortcutLabels";
 import { SEARCH_INPUT_ATTRIBUTES } from "./searchInputAttributes";
@@ -21,8 +21,6 @@ export const CONTACT_SUGGESTION_DEBOUNCE_MS = 120;
 
 type SearchFieldProps = {
   onSaveSearch?: (query: string) => void;
-  /** Related search actions displayed beside the input. */
-  actions?: ReactNode;
   inputRef: RefObject<HTMLInputElement | null>;
   /** The committed query that drives the thread list. */
   query: string;
@@ -73,7 +71,6 @@ export function SearchField({
   labels = NO_LABELS,
   loadContacts,
   onSaveSearch,
-  actions,
 }: SearchFieldProps) {
   const listId = useId();
   const [draft, setDraft] = useState(query);
@@ -285,14 +282,13 @@ export function SearchField({
           </div>
         ) : null}
       </div>
-      {onSaveSearch || actions ? <div className="search-actions">
-        {onSaveSearch && draft.trim() ? <button type="button" className="btn-icon" aria-label="Save Search" title="Save Search" onClick={() => {
+      {onSaveSearch && draft.trim() ? <div className="search-actions">
+        <button type="button" className="btn-icon" aria-label="Save Search" title="Save Search" onClick={() => {
           commitNow(draft);
           setDismissed(true);
           rememberSearch();
           onSaveSearch(draft);
-        }}><BookmarkPlus size={ICON_SIZE.lg} /></button> : null}
-        {actions}
+        }}><BookmarkPlus size={ICON_SIZE.lg} /></button>
       </div> : null}
     </div>
   );

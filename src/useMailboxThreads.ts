@@ -1,6 +1,6 @@
 import type { SavedSearch } from "./savedSearches";
 import { SAVED_VIEW_PREFIX } from "./mailViews";
-import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { MailboxKind } from "./commands";
 import {
@@ -17,6 +17,7 @@ import { mailClient } from "./data/client";
 import { searchStatusMessage } from "./searchStatusCopy";
 import { errorMessage, logBackgroundFailure } from "./errors";
 import { STARRED_INBOX_ID } from "./starredInbox";
+import { filterThreadsByMessageFilters, type MessageFilterKind } from "./messageFilters";
 
 /** Rows per page of a mailbox or search; a loaded list shorter than this with more behind it is short. */
 export const SEARCH_PAGE_SIZE = 50;
@@ -25,6 +26,10 @@ export const SEARCH_PAGE_SIZE = 50;
 // local search at this cadence rather than waiting for the whole scan to
 // finish before a match becomes visible.
 const REMOTE_SEARCH_POLL_MS = 1200;
+
+function toSearchPage(threads: Thread[]) {
+  return { threads: threads.slice(0, SEARCH_PAGE_SIZE), hasMore: threads.length > SEARCH_PAGE_SIZE };
+}
 // Local search already runs on SearchField's short typing debounce. A server
 // search costs a provider round trip per query, so it waits for a longer
 // pause after the local results land instead of firing on every word.
@@ -32,6 +37,7 @@ export const REMOTE_SEARCH_DELAY_MS = 600;
 
 type Options = {
   savedSearch?: SavedSearch | null;
+  activeMessageFilters?: ReadonlySet<MessageFilterKind>;
   activeAccountId: string | null;
   mailbox: MailboxKind;
   activeSplitInboxId: string | null;
@@ -44,10 +50,12 @@ type Options = {
 /** Owns mailbox pages and local/remote search, including stale-response guards. */
 export function useMailboxThreads({
   activeAccountId, mailbox, activeSplitInboxId, setSelectedId, refreshUnreadCounts,
-  refreshMailboxUnreadCounts, savedSearch, preserveSelectionRef,
+  refreshMailboxUnreadCounts, savedSearch, preserveSelectionRef, activeMessageFilters,
 }: Options) {
   const savedQuery = savedSearch?.query ?? "";
   const savedInboxOnly = savedSearch?.inboxOnly ?? false;
+  const filterArgs = useMemo<[MessageFilterKind[]] | []>(() =>
+    activeMessageFilters?.size ? [[...activeMessageFilters]] : [], [activeMessageFilters]);
   const [threads, setThreads] = useState<Thread[]>([]);
   const [query, setQuery] = useState("");
   const queryRef = useRef(query);
@@ -68,7 +76,11 @@ export function useMailboxThreads({
   // The latest list and paging flag, for work that outlives the render that
   // started it (a triage action's round trip, then a tail top-up).
   const threadsRef = useRef(threads);
-  threadsRef.current = threads;
+  // Optimistic read/star changes can hide a row before the backend confirms
+  // it. Page offsets count rows that still match the current criteria.
+  threadsRef.current = activeMessageFilters
+    ? filterThreadsByMessageFilters(threads, activeMessageFilters)
+    : threads;
   const hasMoreResultsRef = useRef(hasMoreResults);
   hasMoreResultsRef.current = hasMoreResults;
   const [loading, setLoading] = useState(true);
@@ -92,18 +104,18 @@ export function useMailboxThreads({
     setRemoteSearchState("idle");
     setSearchStatus(null);
   }, []);
-  const fetchMailboxPage = useCallback((box: MailboxKind, accountId: string | undefined, offset: number) => {
-    if (box === "snoozed") return mailClient.listSnoozedPage(accountId, offset, SEARCH_PAGE_SIZE);
-    if (box === "allMail") return mailClient.listAllMailPage(accountId, offset, SEARCH_PAGE_SIZE);
-    if (box === "sent") return mailClient.listSentPage(accountId, offset, SEARCH_PAGE_SIZE);
-    if (box === "trash") return mailClient.listTrashPage(accountId, offset, SEARCH_PAGE_SIZE);
+  const fetchMailboxPage = useCallback((box: MailboxKind, accountId: string | undefined, offset: number, filters: readonly [MessageFilterKind[]] | readonly [] = filterArgs) => {
+    if (box === "snoozed") return mailClient.listSnoozedPage(accountId, offset, SEARCH_PAGE_SIZE, ...filters);
+    if (box === "allMail") return mailClient.listAllMailPage(accountId, offset, SEARCH_PAGE_SIZE, ...filters);
+    if (box === "sent") return mailClient.listSentPage(accountId, offset, SEARCH_PAGE_SIZE, ...filters);
+    if (box === "trash") return mailClient.listTrashPage(accountId, offset, SEARCH_PAGE_SIZE, ...filters);
     if (box === "split" && activeSplitInboxId) {
       if (activeSplitInboxId.startsWith(SAVED_VIEW_PREFIX)) return Promise.resolve({ threads: [], hasMore: false });
-      if (activeSplitInboxId === STARRED_INBOX_ID) return mailClient.listStarredPage(accountId, offset, SEARCH_PAGE_SIZE);
-      return mailClient.listSplitInboxPage(activeSplitInboxId, offset, SEARCH_PAGE_SIZE);
+      if (activeSplitInboxId === STARRED_INBOX_ID) return mailClient.listStarredPage(accountId, offset, SEARCH_PAGE_SIZE, ...filters);
+      return mailClient.listSplitInboxPage(activeSplitInboxId, offset, SEARCH_PAGE_SIZE, ...filters);
     }
-    return mailClient.listThreadsPage(accountId, offset, SEARCH_PAGE_SIZE);
-  }, [activeSplitInboxId]);
+    return mailClient.listThreadsPage(accountId, offset, SEARCH_PAGE_SIZE, ...filters);
+  }, [activeSplitInboxId, filterArgs]);
 
   /**
    * Reloads the visible page and, by default, the unread badges, since most
@@ -135,6 +147,7 @@ export function useMailboxThreads({
     const accountId = (accountOverride !== undefined ? accountOverride : activeAccountId) ?? undefined;
     const searchableMailbox = box === "inbox" || box === "split";
     const searchAllMail = effectiveSearch.trim() ? !inboxOnly : !(withinSavedScope && savedInboxOnly);
+    const filters = savedQuery && !withinSavedScope ? [] as const : filterArgs;
     if (!searchableMailbox || !trimmed || !searchAllMail) cancelRemoteSearch();
     const commitPage = (page: { threads: Thread[]; hasMore: boolean }) => {
       if (requestId !== threadsRequest.current) return false;
@@ -160,13 +173,17 @@ export function useMailboxThreads({
       if ((box === "inbox" || box === "split") && trimmed) {
         const searchRequest = {
           query: trimmed,
-          limit: SEARCH_PAGE_SIZE,
+          limit: SEARCH_PAGE_SIZE + 1,
           includeArchived: searchAllMail,
         };
-        const localThreads = await mailClient.searchThreads(searchRequest, accountId);
-        if (!commitPage({ threads: localThreads, hasMore: localThreads.length === SEARCH_PAGE_SIZE })) return;
+        const searchPage = () => mailClient.searchThreads(searchRequest, accountId, ...filters).then(toSearchPage);
+        const localPage = await searchPage();
+        if (!commitPage(localPage)) return;
 
-        const remoteSearchKey = `${accountId ?? "all"}\u0000${trimmed}`;
+        // Use the existing provider attachment operator. Put it first so an
+        // unfinished quote in the user's text cannot consume the operator.
+        const remoteQuery = filters[0]?.includes("hasAttachments") ? `has:attachment ${trimmed}` : trimmed;
+        const remoteSearchKey = JSON.stringify([accountId, remoteQuery]);
         if (searchAllMail && remoteSearchKeyRef.current !== remoteSearchKey) {
           if (remoteSearchTimerRef.current !== null) window.clearTimeout(remoteSearchTimerRef.current);
           remoteSearchKeyRef.current = remoteSearchKey;
@@ -176,10 +193,10 @@ export function useMailboxThreads({
           let pollInterval: number | undefined;
           const pollForRemoteMatches = () => {
             if (remoteRequestId !== remoteSearchRequestRef.current) return;
-            void mailClient.searchThreads(searchRequest, accountId).then((polled) => {
+            void searchPage().then((polled) => {
               if (remoteRequestId !== remoteSearchRequestRef.current || requestId !== threadsRequest.current) return;
-              commitPage({ threads: polled, hasMore: polled.length === SEARCH_PAGE_SIZE });
-            });
+              commitPage(polled);
+            }).catch(logBackgroundFailure("Remote search polling"));
           };
           // The promise is published now so a reload during the pause (a sync
           // landing, say) attaches to it below; the provider request itself
@@ -190,7 +207,7 @@ export function useMailboxThreads({
               remoteSearchTimerRef.current = null;
               if (remoteRequestId !== remoteSearchRequestRef.current) return;
               pollInterval = window.setInterval(pollForRemoteMatches, REMOTE_SEARCH_POLL_MS);
-              mailClient.backfillSearchThreads(trimmed, accountId).then(resolve, reject);
+              mailClient.backfillSearchThreads(remoteQuery, accountId).then(resolve, reject);
             }, REMOTE_SEARCH_DELAY_MS);
           });
           remoteSearchPromiseRef.current = backfillPromise;
@@ -198,16 +215,16 @@ export function useMailboxThreads({
             .then(async (report) => {
               window.clearInterval(pollInterval);
               if (remoteRequestId !== remoteSearchRequestRef.current) return;
-              const refreshed = await mailClient.searchThreads(searchRequest, accountId);
+              const refreshed = await searchPage();
               // The remoteRequestId guard also covers the REPORT: a stale
               // result from an earlier query (its id already superseded) never
               // sets the status line for the current one.
               if (remoteRequestId !== remoteSearchRequestRef.current) return;
               remoteSearchInFlightRef.current = false;
               if (requestId === threadsRequest.current) {
-                commitPage({ threads: refreshed, hasMore: refreshed.length === SEARCH_PAGE_SIZE });
+                commitPage(refreshed);
                 setRemoteSearchState("idle");
-                setSearchStatus(searchStatusMessage(report, refreshed.length === 0));
+                setSearchStatus(searchStatusMessage(report, refreshed.threads.length === 0));
               }
             })
             .catch(() => {
@@ -227,19 +244,19 @@ export function useMailboxThreads({
           if (remotePromise) {
             void remotePromise.then(async (report) => {
               if (requestId !== threadsRequest.current || remoteRequestId !== remoteSearchRequestRef.current) return;
-              const refreshed = await mailClient.searchThreads(searchRequest, accountId);
+              const refreshed = await searchPage();
               if (requestId !== threadsRequest.current || remoteRequestId !== remoteSearchRequestRef.current) return;
-              commitPage({ threads: refreshed, hasMore: refreshed.length === SEARCH_PAGE_SIZE });
+              commitPage(refreshed);
               remoteSearchInFlightRef.current = false;
               setRemoteSearchState("idle");
-              setSearchStatus(searchStatusMessage(report, refreshed.length === 0));
+              setSearchStatus(searchStatusMessage(report, refreshed.threads.length === 0));
             }).catch(logBackgroundFailure("Remote search refresh"));
           }
         }
         return;
       }
 
-      const page = await fetchMailboxPage(box, accountId, 0);
+      const page = await fetchMailboxPage(box, accountId, 0, filters);
       commitPage(page);
     } catch (error) {
       if (requestId !== threadsRequest.current) return;
@@ -247,7 +264,7 @@ export function useMailboxThreads({
     }
   }, [
     mailbox, activeSplitInboxId, activeAccountId, inboxOnly, savedQuery, savedInboxOnly, setSelectedId,
-    refreshUnreadCounts, refreshMailboxUnreadCounts, fetchMailboxPage, cancelRemoteSearch, preserveSelectionRef,
+    refreshUnreadCounts, refreshMailboxUnreadCounts, fetchMailboxPage, cancelRemoteSearch, preserveSelectionRef, filterArgs,
   ]);
 
   // Sync round trips can outlive a mailbox/split-inbox switch. Reading
@@ -305,7 +322,7 @@ export function useMailboxThreads({
   }, []);
 
   const loadMoreResults = useCallback(async () => {
-    const trimmed = (query || savedQuery).trim();
+    const trimmed = (mailbox === "inbox" || mailbox === "split") ? (query || savedQuery).trim() : "";
     if ((mailbox === "drafts" || mailbox === "outbox") || loadingMore.current) return;
     if (mailbox === "split" && !activeSplitInboxId) return;
     loadingMore.current = true;
@@ -316,10 +333,10 @@ export function useMailboxThreads({
       const page = trimmed
         ? await mailClient.searchThreads({
             query: trimmed,
-            limit: SEARCH_PAGE_SIZE,
+            limit: SEARCH_PAGE_SIZE + 1,
             offset: threadsRef.current.length,
             includeArchived,
-          }, accountId).then((items) => ({ threads: items, hasMore: items.length === SEARCH_PAGE_SIZE }))
+          }, accountId, ...filterArgs).then(toSearchPage)
         : await fetchMailboxPage(mailbox, accountId, threadsRef.current.length);
       if (requestId !== threadsRequest.current) return;
       setThreads((current) => {
@@ -335,7 +352,7 @@ export function useMailboxThreads({
       loadingMore.current = false;
       setLoadingMoreState(false);
     }
-  }, [query, includeArchived, activeAccountId, mailbox, activeSplitInboxId, savedQuery, fetchMailboxPage]);
+  }, [query, includeArchived, activeAccountId, mailbox, activeSplitInboxId, savedQuery, fetchMailboxPage, filterArgs]);
 
   // After triage removes rows, the list stays as painted unless it fell below
   // one page with more behind it. Then only the slice after the loaded rows
@@ -352,11 +369,16 @@ export function useMailboxThreads({
     // debounce below is intentionally only for starting the replacement
     // request; it must not leave an older search eligible to paint.
     ++threadsRequest.current;
+    setLoading(true);
+    let current = true;
     // SearchField already debounces typing before committing `query`.
     const timeout = window.setTimeout(() => {
-      void loadThreads(query).finally(() => setLoading(false));
+      void loadThreads(query).finally(() => { if (current) setLoading(false); });
     }, 0);
-    return () => window.clearTimeout(timeout);
+    return () => {
+      current = false;
+      window.clearTimeout(timeout);
+    };
   }, [query, loadThreads]);
 
   useEffect(() => {

@@ -2395,7 +2395,10 @@ describe("empty mail states", () => {
 
   it("offers Clear Filters when filters hide every conversation, and the reader asks for nothing", async () => {
     const [thread] = await mailClient.listThreads();
-    vi.spyOn(mailClient, "listThreadsPage").mockResolvedValue({ threads: [{ ...thread, starred: false }], hasMore: false });
+    vi.spyOn(mailClient, "listThreadsPage").mockImplementation(async (_accountId, _offset, _limit, filters) => ({
+      threads: filters?.includes("starred") ? [] : [{ ...thread, starred: false }],
+      hasMore: false,
+    }));
     render(<App />);
     await screen.findByRole("option");
 

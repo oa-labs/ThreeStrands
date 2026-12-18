@@ -15,6 +15,8 @@ import { useEscapeDismiss } from "./useEscapeDismiss";
 
 type Options = {
   threads: Thread[];
+  activeMessageFilters: Set<MessageFilterKind>;
+  setActiveMessageFilters: Dispatch<SetStateAction<Set<MessageFilterKind>>>;
   selectedId: string | null;
   setSelectedId: Dispatch<SetStateAction<string | null>>;
   query: string;
@@ -22,8 +24,7 @@ type Options = {
   contextOpenedThreadRef: RefObject<string | null>;
 };
 
-export function useThreadSelection({ threads, selectedId, setSelectedId, query, includeArchived, contextOpenedThreadRef }: Options) {
-  const [activeMessageFilters, setActiveMessageFilters] = useState<Set<MessageFilterKind>>(() => new Set());
+export function useThreadSelection({ threads, selectedId, setSelectedId, query, includeArchived, contextOpenedThreadRef, activeMessageFilters, setActiveMessageFilters }: Options) {
   const toggleMessageFilter = useCallback((kind: MessageFilterKind) => {
     setActiveMessageFilters((current) => {
       const next = new Set(current);
@@ -31,17 +32,17 @@ export function useThreadSelection({ threads, selectedId, setSelectedId, query, 
       else next.add(kind);
       return next;
     });
-  }, []);
+  }, [setActiveMessageFilters]);
   const clearMessageFilters = useCallback(() => {
     setActiveMessageFilters((current) => (current.size > 0 ? new Set() : current));
-  }, []);
+  }, [setActiveMessageFilters]);
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const selectedThreadRowRef = useRef<HTMLButtonElement | null>(null);
   const selectAllRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setCheckedIds(new Set());
-  }, [query, includeArchived]);
+  }, [query, includeArchived, activeMessageFilters]);
 
   useEffect(() => {
     setCheckedIds((current) => {
@@ -105,7 +106,7 @@ export function useThreadSelection({ threads, selectedId, setSelectedId, query, 
   }, [checkedIds, visibleThreads]);
 
   return {
-    checkedIds, setCheckedIds, selectedThreadRowRef, selectAllRef, activeMessageFilters, setActiveMessageFilters,
+    checkedIds, setCheckedIds, selectedThreadRowRef, selectAllRef,
     toggleMessageFilter, clearMessageFilters, visibleThreads, selected, selectedIndex, selectThread,
     applyThreadSelectionGesture, toggleChecked,
   };
