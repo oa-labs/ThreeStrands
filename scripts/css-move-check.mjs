@@ -352,7 +352,7 @@ function declarationsOf(node) {
 }
 
 function firstLine(message) {
-  return String(message).split("\n")[0];
+  return String(message).split(/\r?\n/)[0];
 }
 
 function emitStyleUnit(ruleNode, context, file, lineOffset, units, unparsed) {
@@ -471,7 +471,7 @@ export function expandStylesheet(entryPath, readSource) {
     if (typeof source !== "string") throw new Error(`cannot read ${path}`);
     visiting.add(path);
     try {
-      const lines = source.split("\n");
+      const lines = source.split(/\r?\n/);
       let segmentStart = 0;
       const flush = (end) => {
         const text = lines.slice(segmentStart, end).join("\n");

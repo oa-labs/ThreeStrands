@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-const entry = readFileSync("src/styles.css", "utf8");
+const entry = readFileSync("src/styles.css", "utf8").replace(/\r\n/g, "\n");
 // The form src/test/readStylesheet.ts expands, so style tests see every partial.
 const importLine = /^@import "\.\/(.+)";$/;
 

@@ -300,6 +300,23 @@ describe("expandStylesheet", () => {
     const { units } = parseUnits(expanded);
     expect(units.map((unit) => unit.selector)).toEqual([".x"]);
   });
+
+  it("expands @import lines from CRLF-terminated stylesheets", () => {
+    const filesByPath: Record<string, string> = {
+      "src/styles.css": '@import "./a.css";\r\n.x { color: red; }\r\n@import "./b.css";\r\n',
+      "src/a.css": ".a { color: blue; }\r\n",
+      "src/b.css": ".b { color: green; }\r\n",
+    };
+    const expanded = expandStylesheet("src/styles.css", (path) => {
+      const source = filesByPath[path];
+      if (source === undefined) throw new Error(`missing ${path}`);
+      return source;
+    });
+    const { units } = parseUnits(expanded);
+    expect(units.map((unit) => unit.selector)).toEqual([".a", ".x", ".b"]);
+    expect(units[1]).toMatchObject({ file: "src/styles.css", line: 2 });
+    expect(units[2]).toMatchObject({ file: "src/b.css", line: 1 });
+  });
 });
 
 describe("findClassCoOccurrences", () => {
