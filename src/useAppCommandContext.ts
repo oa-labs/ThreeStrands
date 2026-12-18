@@ -4,7 +4,6 @@ import { useMemo, type Dispatch, type SetStateAction } from "react";
 import type { CommandContext, CommandResult, MailboxKind, RecordingCommands } from "./commands";
 import type { Message } from "./domain";
 import type { MutationTemplate } from "./threadMutations";
-import { adjacentContactsView } from "./contactsView";
 import { selectedMessageQuote } from "./selectedMessageQuote";
 import { editAsNewSource } from "./editAsNew";
 import { outboxEditAsNewSource } from "./outboxView";
@@ -97,7 +96,7 @@ export function useAppCommandContext({
   const outboxEditSource = useMemo(() => outboxEditAsNewSource(outboxSelection.selectedEntry), [outboxSelection.selectedEntry]);
   const { messageStackRef, setMessageExpansionOverrides, activeMessageIdRef } = reader;
   const {
-    rightWorkspace, setRightWorkspace, setContactsView, toggleSchedule, showMailContext, openTasks, openTasksView,
+    rightWorkspace, setRightWorkspace, toggleSchedule, showMailContext, openTasks, openTasksView,
     openContactsView, openKeepInTouchView, openContactGroupsView, openCalendarView, openFilesView, openNotesView, openTodaysNote, openTodayView,
     canReturnFromCalendar, returnFromCalendar, canReturnFromContacts, returnFromContacts,
   } = workspaces;
@@ -108,7 +107,7 @@ export function useAppCommandContext({
   const { selected, selectedIndex, visibleThreads, toggleChecked, toggleMessageFilter, checkedIds, setCheckedIds } = selection;
   const targetIds = useMemo(() => checkedIds.size > 0 ? [...checkedIds] : selected ? [selected.id] : [], [checkedIds, selected]);
   const targetThreads = useMemo(() => mailboxThreads.threads.filter((thread) => targetIds.includes(thread.id)), [mailboxThreads.threads, targetIds]);
-  const { taskWorkspaceRef, taskLayout, selectedTaskStatus, selectedTaskHasThread, selectedTaskIsNote, newTask } = tasks;
+  const { newTask } = tasks;
   const { canUndoAction, canUndoArchive, undoLastAction } = undo;
   const { includeArchived, searchOpen, setSearchOpen } = mailboxThreads;
   const { mailbox, setMailbox, setActiveSplitInboxId, activeAccountId, selectedId, setSelectedId, isTabbedMailbox } = view;
@@ -181,25 +180,7 @@ export function useAppCommandContext({
     },
     selectNextMessage: () => selectAdjacentMessage(1),
     selectPreviousMessage: () => selectAdjacentMessage(-1),
-    selectNextTask: () => taskWorkspaceRef.current?.selectNext(),
-    selectPreviousTask: () => taskWorkspaceRef.current?.selectPrevious(),
-    openSelectedTask: () => taskWorkspaceRef.current?.openSelected(),
-    openTaskDetails: () => taskWorkspaceRef.current?.openDetails(),
-    completeSelectedTask: () => taskWorkspaceRef.current?.completeSelected(),
-    reopenSelectedTask: () => taskWorkspaceRef.current?.reopenSelected(),
-    moveSelectedTask: (direction) => taskWorkspaceRef.current?.moveSelected(direction),
-    moveSelectedTaskInColumn: (direction) => taskWorkspaceRef.current?.moveSelectedInColumn(direction),
-    selectAdjacentTaskColumn: (direction) => taskWorkspaceRef.current?.selectAdjacentColumn(direction),
-    toggleTaskLayout: () => taskWorkspaceRef.current?.toggleLayout(),
-    cycleTaskView: (direction) => taskWorkspaceRef.current?.cycleView(direction),
-    cycleContactsView: (direction) => setContactsView((current) => adjacentContactsView(current, direction)),
-    focusGoals: () => taskWorkspaceRef.current?.focusGoals(),
-    linkTaskToGoal: () => taskWorkspaceRef.current?.linkSelectedToGoal(),
-    taskBoardActive: rightWorkspace === "tasks" && taskLayout === "board",
     calendarWeekActive: rightWorkspace === "week",
-    selectedTaskStatus,
-    selectedTaskHasThread,
-    selectedTaskIsNote,
     createCalendarEvent,
     addToNote,
     addMeetingNote,
@@ -361,12 +342,12 @@ export function useAppCommandContext({
     addToNote, addMeetingNote, prepareMeeting, meetingPrepOpen, recording, snoozeSelected, returnSnoozedSelected, correspondence.context, parkedDraft, openDraft, openDraftRow, correspondence.pendingUndoOrder, undo.lastUndoOrder, checkedIds, setCheckedIds, draftSelection.selectAll, selectAllOutbox, targetIds, targetThreads, toggleContextPanelFocus, interactionScope, rightWorkspace, mailbox,
     selectedId, selected, canUnsubscribe, returnStep, goBack, canReturnFromCalendar, returnFromCalendar, canReturnFromContacts, returnFromContacts, displayedMessages,
     composerBelongsToVisibleThread, outboxSelection, outboxEditSource, goToInboxTab, accountSplitInboxes.length, goToNextSplitTab,
-    goToPreviousSplitTab, goToSplitTab, taskLayout, selectedTaskStatus, selectedTaskHasThread, selectedTaskIsNote,
+    goToPreviousSplitTab, goToSplitTab,
     aiSummaryAvailable, aiBriefEnabled, aiChatEnabled, aiDraftEnabled, correspondence.activeDraft?.mode, refreshMail, toggleSchedule, showMailContext, openTasks, openMailView, openTasksView,
     openContactsView, openKeepInTouchView, openContactGroupsView, openCalendarView, openFilesView, openNotesView, openTodaysNote, openTodayView, getSuggestions,
     openThreadChat, newTask, canUndoAction, canUndoArchive, switchAccount, toggleMessageFilter, setRightWorkspace,
     mutateIds, openFolder, selectedIndex, visibleThreads, setSelectedId, selectAdjacentMessage,
-    taskWorkspaceRef, setContactsView, latestMessage, setUnsubscribeMessageId, labelTargetIds,
+    latestMessage, setUnsubscribeMessageId, labelTargetIds,
     recordTriageEvent, includeArchived, toggleChecked, setMessageExpansionOverrides,
     messageStackRef, activeMessageIdRef, runBrief, isTabbedMailbox, searchOpen, setSearchOpen, closeSearch, setMailbox, activeAccountId,
     setActiveSplitInboxId, setLabelTargetIds, setPaletteOpen, setShortcutHelpOpen, setGettingStartedOpen, openSettingsAt,

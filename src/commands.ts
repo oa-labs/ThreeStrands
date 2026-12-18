@@ -1,8 +1,7 @@
 import { openDocs } from "./helpDocs";
 import { runWorkspaceCommand, workspaceCommandAvailable, type WorkspaceCommandId } from "./workspaceCommands";
 import type { MessageFilterKind } from "./messageFilters";
-import type { SplitInbox, TaskStatus } from "./domain";
-import { adjacentTaskStatus, isActiveTaskStatus } from "./taskViews";
+import type { SplitInbox } from "./domain";
 
 export type MailboxKind = "inbox" | "allMail" | "sent" | "trash" | "drafts" | "outbox" | "split" | "snoozed";
 export type InteractionScope = "read" | "compose" | "search" | "modal" | "palette";
@@ -84,28 +83,10 @@ export type CommandContext = {
   closeSearch?(): void;
   selectNext(): void;
   selectPrevious(): void;
-  selectNextTask(): void;
-  selectPreviousTask(): void;
-  openSelectedTask(): void;
-  openTaskDetails(): void;
-  completeSelectedTask(): void;
-  reopenSelectedTask(): void;
-  moveSelectedTask(direction: -1 | 1): void;
-  /** Swaps the selected board card with its neighbour above (-1) or below (1) in its column. */
-  moveSelectedTaskInColumn(direction: -1 | 1): void;
-  selectAdjacentTaskColumn(direction: -1 | 1): void;
-  toggleTaskLayout(): void;
-  cycleTaskView(direction: -1 | 1): void;
-  /** Alternates the address book between All Contacts and Keep in Touch. */
-  cycleContactsView(direction: -1 | 1): void;
-  focusGoals(): void;
-  linkTaskToGoal(): void;
-  taskBoardActive: boolean;
+  // Tasks and Contacts-local actions register in their mounted workspaces;
+  // only global navigation and cross-workspace entry points stay here.
   /** The full-width calendar week view owns Tab for week navigation. */
   calendarWeekActive: boolean;
-  selectedTaskStatus: TaskStatus | null;
-  selectedTaskHasThread: boolean;
-  selectedTaskIsNote?: boolean;
   selectNextMessage(): void;
   selectPreviousMessage(): void;
   archiveSelected(): Promise<CommandResult>;
@@ -368,162 +349,25 @@ export const commands: Command[] = [
     enabled: (context) => context.focusedPane === "mail" && !context.composerActive,
     run: (context) => complete(context.sampleInbox ? () => runWorkspaceCommand("thread.previous") : context.selectPrevious),
   },
-  {
-    id: "tasks.next",
-    title: "Next Task",
-    keys: ["j", "ArrowDown"],
-    group: "Navigation",
-    repeatable: true,
-    enabled: (context) => context.focusedPane === "tasks" && !context.composerActive,
-    run: (context) => complete(context.selectNextTask),
-  },
-  {
-    id: "tasks.previous",
-    title: "Previous Task",
-    keys: ["k", "ArrowUp"],
-    group: "Navigation",
-    repeatable: true,
-    enabled: (context) => context.focusedPane === "tasks" && !context.composerActive,
-    run: (context) => complete(context.selectPreviousTask),
-  },
-  {
-    id: "tasks.openDetails",
-    title: "Open Task Details",
-    keys: ["Enter"],
-    group: "Navigation",
-    enabled: (context) => context.focusedPane === "tasks" && !context.composerActive,
-    run: (context) => complete(context.openTaskDetails),
-  },
-  {
-    id: "tasks.openSelected",
-    title: "Open Task Conversation",
-    keys: ["o"],
-    group: "Navigation",
-    enabled: (context) => context.focusedPane === "tasks" && context.selectedTaskHasThread && !context.composerActive,
-    run: (context) => complete(context.openSelectedTask),
-  },
-  {
-    id: "tasks.completeSelected",
-    title: "Complete Selected Task",
-    keys: ["e"],
-    group: "Triage",
-    enabled: (context) => context.focusedPane === "tasks" && context.selectedTaskStatus !== null && isActiveTaskStatus(context.selectedTaskStatus) && !context.composerActive,
-    run: (context) => complete(context.completeSelectedTask),
-  },
-  {
-    id: "tasks.reopenSelected",
-    title: "Reopen Selected Task",
-    keys: ["Shift+e"],
-    group: "Triage",
-    enabled: (context) => context.focusedPane === "tasks" && (context.selectedTaskStatus === "completed" || context.selectedTaskStatus === "cancelled") && !context.composerActive,
-    run: (context) => complete(context.reopenSelectedTask),
-  },
-  {
-    id: "tasks.moveForward",
-    title: "Move Task to Next Column",
-    keys: ["]", "Shift+ArrowRight"],
-    group: "Triage",
-    enabled: (context) => context.focusedPane === "tasks" && context.selectedTaskStatus !== null && adjacentTaskStatus(context.selectedTaskStatus, 1) !== null && !context.composerActive,
-    run: (context) => complete(() => context.moveSelectedTask(1)),
-  },
-  {
-    id: "tasks.moveBack",
-    title: "Move Task to Previous Column",
-    keys: ["[", "Shift+ArrowLeft"],
-    group: "Triage",
-    enabled: (context) => context.focusedPane === "tasks" && context.selectedTaskStatus !== null && adjacentTaskStatus(context.selectedTaskStatus, -1) !== null && !context.composerActive,
-    run: (context) => complete(() => context.moveSelectedTask(-1)),
-  },
-  {
-    id: "tasks.moveUpInColumn",
-    title: "Move Task Up in Column",
-    keys: ["Alt+ArrowUp"],
-    group: "Triage",
-    enabled: (context) => context.focusedPane === "tasks" && context.taskBoardActive && (context.selectedTaskStatus === "open" || context.selectedTaskStatus === "in_progress") && !context.selectedTaskIsNote && !context.composerActive,
-    run: (context) => complete(() => context.moveSelectedTaskInColumn(-1)),
-  },
-  {
-    id: "tasks.moveDownInColumn",
-    title: "Move Task Down in Column",
-    keys: ["Alt+ArrowDown"],
-    group: "Triage",
-    enabled: (context) => context.focusedPane === "tasks" && context.taskBoardActive && (context.selectedTaskStatus === "open" || context.selectedTaskStatus === "in_progress") && !context.selectedTaskIsNote && !context.composerActive,
-    run: (context) => complete(() => context.moveSelectedTaskInColumn(1)),
-  },
-  {
-    id: "tasks.nextColumn",
-    title: "Next Board Column",
-    keys: ["ArrowRight"],
-    group: "Navigation",
-    repeatable: true,
-    enabled: (context) => context.focusedPane === "tasks" && context.taskBoardActive && !context.composerActive,
-    run: (context) => complete(() => context.selectAdjacentTaskColumn(1)),
-  },
-  {
-    id: "tasks.previousColumn",
-    title: "Previous Board Column",
-    keys: ["ArrowLeft"],
-    group: "Navigation",
-    repeatable: true,
-    enabled: (context) => context.focusedPane === "tasks" && context.taskBoardActive && !context.composerActive,
-    run: (context) => complete(() => context.selectAdjacentTaskColumn(-1)),
-  },
-  {
-    id: "tasks.toggleLayout",
-    title: "Toggle Task Board",
-    keys: ["v"],
-    group: "Navigation",
-    enabled: (context) => context.focusedPane === "tasks" && !context.composerActive,
-    run: (context) => complete(context.toggleTaskLayout),
-  },
-  {
-    id: "tasks.nextView",
-    title: "Next Task View",
-    keys: ["Tab"],
-    group: "Navigation",
-    enabled: (context) => context.focusedPane === "tasks" && !context.composerActive,
-    run: (context) => complete(() => context.cycleTaskView(1)),
-  },
-  {
-    id: "contacts.nextView",
-    title: "Next Contacts View",
-    keys: ["Tab"],
-    group: "Navigation",
-    enabled: (context) => context.focusedPane === "contacts" && !context.composerActive,
-    run: (context) => complete(() => context.cycleContactsView(1)),
-  },
-  {
-    id: "contacts.previousView",
-    title: "Previous Contacts View",
-    keys: ["Shift+Tab"],
-    group: "Navigation",
-    enabled: (context) => context.focusedPane === "contacts" && !context.composerActive,
-    run: (context) => complete(() => context.cycleContactsView(-1)),
-  },
-  {
-    id: "tasks.focusGoals",
-    title: "Go to Goals",
-    keys: ["g then g"],
-    group: "Navigation",
-    enabled: (context) => context.focusedPane === "tasks" && !context.composerActive,
-    run: (context) => complete(context.focusGoals),
-  },
-  {
-    id: "tasks.linkGoal",
-    title: "Link Task to a Goal",
-    keys: ["Shift+g"],
-    group: "Triage",
-    enabled: (context) => context.focusedPane === "tasks" && context.selectedTaskStatus !== null && !context.selectedTaskIsNote && !context.composerActive,
-    run: (context) => complete(context.linkTaskToGoal),
-  },
-  {
-    id: "tasks.previousView",
-    title: "Previous Task View",
-    keys: ["Shift+Tab"],
-    group: "Navigation",
-    enabled: (context) => context.focusedPane === "tasks" && !context.composerActive,
-    run: (context) => complete(() => context.cycleTaskView(-1)),
-  },
+  { ...workspaceCommand("tasks.next", "Next Task", ["j", "ArrowDown"], "tasks"), group: "Navigation", repeatable: true },
+  { ...workspaceCommand("tasks.previous", "Previous Task", ["k", "ArrowUp"], "tasks"), group: "Navigation", repeatable: true },
+  { ...workspaceCommand("tasks.openDetails", "Open Task Details", ["Enter"], "tasks"), group: "Navigation" },
+  { ...workspaceCommand("tasks.openSelected", "Open Task Conversation", ["o"], "tasks"), group: "Navigation", enabled: (c) => c.focusedPane === "tasks" && !c.composerActive && workspaceCommandAvailable("tasks.openSelected") },
+  { ...workspaceCommand("tasks.completeSelected", "Complete Selected Task", ["e"], "tasks"), group: "Triage", enabled: (c) => c.focusedPane === "tasks" && !c.composerActive && workspaceCommandAvailable("tasks.completeSelected") },
+  { ...workspaceCommand("tasks.reopenSelected", "Reopen Selected Task", ["Shift+e"], "tasks"), group: "Triage", enabled: (c) => c.focusedPane === "tasks" && !c.composerActive && workspaceCommandAvailable("tasks.reopenSelected") },
+  { ...workspaceCommand("tasks.moveForward", "Move Task to Next Column", ["]", "Shift+ArrowRight"], "tasks"), group: "Triage", enabled: (c) => c.focusedPane === "tasks" && !c.composerActive && workspaceCommandAvailable("tasks.moveForward") },
+  { ...workspaceCommand("tasks.moveBack", "Move Task to Previous Column", ["[", "Shift+ArrowLeft"], "tasks"), group: "Triage", enabled: (c) => c.focusedPane === "tasks" && !c.composerActive && workspaceCommandAvailable("tasks.moveBack") },
+  { ...workspaceCommand("tasks.moveUpInColumn", "Move Task Up in Column", ["Alt+ArrowUp"], "tasks"), group: "Triage", enabled: (c) => c.focusedPane === "tasks" && !c.composerActive && workspaceCommandAvailable("tasks.moveUpInColumn") },
+  { ...workspaceCommand("tasks.moveDownInColumn", "Move Task Down in Column", ["Alt+ArrowDown"], "tasks"), group: "Triage", enabled: (c) => c.focusedPane === "tasks" && !c.composerActive && workspaceCommandAvailable("tasks.moveDownInColumn") },
+  { ...workspaceCommand("tasks.nextColumn", "Next Board Column", ["ArrowRight"], "tasks"), group: "Navigation", repeatable: true, enabled: (c) => c.focusedPane === "tasks" && !c.composerActive && workspaceCommandAvailable("tasks.nextColumn") },
+  { ...workspaceCommand("tasks.previousColumn", "Previous Board Column", ["ArrowLeft"], "tasks"), group: "Navigation", repeatable: true, enabled: (c) => c.focusedPane === "tasks" && !c.composerActive && workspaceCommandAvailable("tasks.previousColumn") },
+  { ...workspaceCommand("tasks.toggleLayout", "Toggle Task Board", ["v"], "tasks"), group: "Navigation" },
+  { ...workspaceCommand("tasks.nextView", "Next Task View", ["Tab"], "tasks"), group: "Navigation" },
+  { ...workspaceCommand("contacts.nextView", "Next Contacts View", ["Tab"], "contacts"), group: "Navigation" },
+  { ...workspaceCommand("contacts.previousView", "Previous Contacts View", ["Shift+Tab"], "contacts"), group: "Navigation" },
+  { ...workspaceCommand("tasks.focusGoals", "Go to Goals", ["g then g"], "tasks"), group: "Navigation" },
+  { ...workspaceCommand("tasks.linkGoal", "Link Task to a Goal", ["Shift+g"], "tasks"), group: "Triage", enabled: (c) => c.focusedPane === "tasks" && !c.composerActive && workspaceCommandAvailable("tasks.linkGoal") },
+  { ...workspaceCommand("tasks.previousView", "Previous Task View", ["Shift+Tab"], "tasks"), group: "Navigation" },
   {
     id: "message.next",
     title: "Next Message",

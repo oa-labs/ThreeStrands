@@ -667,9 +667,7 @@ export function App() {
     updateActionProposal, removeActionProposal,
   });
   const {
-    draftFollowUp, taskWorkspaceRef, setSelectedTaskStatus, setTaskLayout,
-    setSelectedTaskHasThread, setSelectedTaskIsNote, taskEditor, setTaskEditor, createTaskInEditor,
-    newTask, createWorkspaceTask,
+    draftFollowUp, taskWorkspaceRef, taskEditor, setTaskEditor, createTaskInEditor, newTask, createWorkspaceTask,
   } = tasks;
   const meetingActions = useMeetingActions({ workspaces, correspondence, visibleDetail, availabilityPreferences: threadAvailability, openSettingsAt, setNotice, ownAddresses, removeActionProposal });
   const {
@@ -2337,12 +2335,6 @@ export function App() {
           onDraftFollowUp={(task) => void draftFollowUp(task)}
           refreshKey={taskRevision}
           onCreateTask={createWorkspaceTask}
-          onLayoutChange={setTaskLayout}
-          onSelectedTaskChange={(task) => {
-            setSelectedTaskStatus(task?.status ?? null);
-            setSelectedTaskHasThread(Boolean(task?.threadId));
-            setSelectedTaskIsNote(Boolean(task?.noteSource));
-          }}
         />
         </ErrorBoundary>
       ) : null}

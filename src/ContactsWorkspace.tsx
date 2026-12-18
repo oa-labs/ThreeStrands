@@ -27,7 +27,7 @@ import { filterGroups, groupsForContact } from "./contactGroups";
 import { ContactFilesSection, ContextSectionHeader, RecentEmailsSection } from "./ContextSections";
 import { KEEP_IN_TOUCH_FREQUENCIES, KEEP_IN_TOUCH_GROUPS, UPCOMING_BIRTHDAY_DAYS, describeBirthday, describeDue, formatKeepInTouchDate, frequencyLabel, isKeepInTouchDue, keepInTouchStatus, lastTouchAt, nextBirthday } from "./keepInTouch";
 
-import type { ContactsView } from "./contactsView";
+import { adjacentContactsView, type ContactsView } from "./contactsView";
 import { ICON_SIZE } from "./iconSizes";
 import { NoteBacklinkSection, useNoteBacklinks } from "./NoteEntityContext";
 import { contactNoteReferences } from "./noteEntities";
@@ -316,7 +316,14 @@ export function ContactsWorkspace({onOpenThread,onOpenNote,onCompose,onSaved,onO
   // Helpers for the centralized workspace commands — kept after the memos so the registry sees live lists.
   const contactsNext=()=>{ if(groupsNavActive){ const items=visibleGroupsRef.current; if(!items.length)return; const idx=items.findIndex(item=>item.id===selectedGroupIdRef.current); const next=items[Math.min(items.length-1, idx+1)]; if(next) setSelectedGroupId(next.id); } else { const items=navigableProfilesRef.current; if(!items.length)return; const idx=items.findIndex(item=>item.id===selectedIdRef.current); const next=items[Math.min(items.length-1, idx+1)]; if(next) selectContact(next.id); } };
   const contactsPrevious=()=>{ if(groupsNavActive){ const items=visibleGroupsRef.current; if(!items.length)return; const idx=items.findIndex(item=>item.id===selectedGroupIdRef.current); const next=items[Math.max(0, idx-1)]; if(next) setSelectedGroupId(next.id); } else { const items=navigableProfilesRef.current; if(!items.length)return; const idx=items.findIndex(item=>item.id===selectedIdRef.current); const next=items[Math.max(0, idx-1)]; if(next) selectContact(next.id); } };
+  // A controlled view only asks the app to switch: the app-held state then
+  // flows back as a prop change, which the dirty-edit guard above intercepts
+  // exactly as it did when Tab cycling set the view from App. Uncontrolled
+  // renders switch locally through changeView.
+  const cycleContactsView=(direction:-1|1)=>{const next=adjacentContactsView(view,direction);if(controlledView!==undefined)onViewChange?.(next);else changeView(next);};
   useWorkspaceCommands({
+    "contacts.nextView": () => cycleContactsView(1),
+    "contacts.previousView": () => cycleContactsView(-1),
     "contacts.search": () => requestAnimationFrame(() => searchRef.current?.focus()),
     "contacts.new": () => { if (!busy && !unsaved) startNew(); },
     "contacts.newGroup": () => { if (!busy && !unsaved) startNewGroup(); },

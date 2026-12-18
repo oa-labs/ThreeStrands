@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { Goal, TaskProposal, ThreadDetail, ThreadTask } from "./domain";
 import { isTaskOwnerAccount } from "./taskAccounts";
-import type { TaskLayout, TaskWorkspaceHandle } from "./TaskSidebar";
+import type { TaskWorkspaceHandle } from "./TaskSidebar";
 import type { TaskEditorValues } from "./TaskEditorDialog";
 import type { ProposalSource, useThreadIntelligence } from "./useThreadIntelligence";
 import type { RightWorkspace } from "./useWorkspaces";
@@ -51,10 +51,6 @@ export function useTaskActions({
   updateActionProposal, removeActionProposal,
 }: Options) {
   const taskWorkspaceRef = useRef<TaskWorkspaceHandle>(null);
-  const [selectedTaskStatus, setSelectedTaskStatus] = useState<ThreadTask["status"] | null>(null);
-  const [taskLayout, setTaskLayout] = useState<TaskLayout | null>(null);
-  const [selectedTaskIsNote, setSelectedTaskIsNote] = useState(false);
-  const [selectedTaskHasThread, setSelectedTaskHasThread] = useState(false);
   const [taskEditor, setTaskEditor] = useState<TaskEditorState | null>(null);
   const newTask = useCallback(() => {
     if (rightWorkspace === "tasks") {
@@ -203,8 +199,7 @@ export function useTaskActions({
   }, [correspondence, setDetail, setNotice, setSelectedId, visibleDetail]);
 
   return {
-    draftFollowUp, taskWorkspaceRef, selectedTaskStatus, setSelectedTaskStatus, taskLayout,
-    setTaskLayout, selectedTaskIsNote, setSelectedTaskIsNote, selectedTaskHasThread, setSelectedTaskHasThread, taskEditor, setTaskEditor,
+    draftFollowUp, taskWorkspaceRef, taskEditor, setTaskEditor,
     taskEditorAccountId, taskEditorGoals, submitTaskEditor, newTask, createWorkspaceTask, closeTaskEditor, createTaskInEditor,
   };
 }
