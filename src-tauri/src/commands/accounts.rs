@@ -3,7 +3,8 @@
 #[path = "accounts/switch_to_imap.rs"]
 pub(crate) mod switch_to_imap;
 
-use crate::auth::{AccountAuth, GoogleConnection, OAuthProvider};
+use crate::auth::{AccountAuth, GoogleConnection, ImapCredential, OAuthProvider};
+use crate::credentials::ImapPassword;
 use crate::db::Database;
 use crate::models::{Account, AuthStatus, MailProviderKind, SyncStatus};
 use tauri::State;
@@ -225,6 +226,63 @@ pub(crate) struct ImapSetupRequest {
     label_container: Option<String>,
 }
 
+struct MailServerProbe<'a> {
+    host: &'a str,
+    port: u16,
+    security: imap::SecurityMode,
+    pin: Option<imap::Sha256Fingerprint>,
+    username: &'a str,
+}
+
+async fn test_imap_and_smtp(
+    incoming: MailServerProbe<'_>,
+    outgoing: MailServerProbe<'_>,
+    password: &ImapPassword,
+) -> AppResult<()> {
+    let connection_error = |error| AppError::message(imap::plain_language(&error));
+    imap::test_imap(
+        incoming.host,
+        incoming.port,
+        incoming.security,
+        incoming.pin,
+        incoming.username,
+        &password.imap,
+    )
+    .await
+    .map_err(connection_error)?;
+    // SMTP authenticates without sending mail.
+    imap::test_smtp(
+        outgoing.host,
+        outgoing.port,
+        outgoing.security,
+        outgoing.pin,
+        outgoing.username,
+        password.smtp.as_deref().unwrap_or(&password.imap),
+    )
+    .await
+    .map_err(connection_error)
+}
+
+/// Restore the previous keychain entry if the database write fails after a
+/// successful credential replacement.
+fn persist_with_imap_password<T>(
+    credential: &ImapCredential,
+    replacement: Option<&ImapPassword>,
+    previous: Option<&ImapPassword>,
+    persist: impl FnOnce() -> AppResult<T>,
+) -> AppResult<T> {
+    let Some(replacement) = replacement else {
+        return persist();
+    };
+    credential.save(replacement)?;
+    persist().inspect_err(|_| {
+        let _ = match previous {
+            Some(password) => credential.save(password),
+            None => credential.disconnect(),
+        };
+    })
+}
+
 /// Test the entered IMAP + SMTP settings over the wire, and on success adopt
 /// the account, persist its non-secret settings, and store the password in the
 /// keychain. Nothing is written until BOTH the IMAP login and the SMTP AUTH
@@ -258,47 +316,29 @@ pub(crate) async fn test_and_save_imap_account(
         Some(hex) => Some(imap::parse_sha256_fingerprint(hex)?),
         None => None,
     };
-    let smtp_password = request
-        .smtp_password
-        .clone()
-        .unwrap_or_else(|| request.imap_password.clone());
-
-    // 1. Test IMAP: CAPABILITY / LOGIN / SELECT INBOX / LIST.
-    let (capabilities, mailbox_count, supports_keywords) = imap::test_imap(
-        &request.imap_host,
-        request.imap_port,
-        request.imap_security,
-        imap_pinned,
-        &request.imap_username,
-        &request.imap_password,
-    )
-    .await
-    .map_err(|error| AppError::message(imap::plain_language(&error)))?;
-
-    // 2. Test SMTP: EHLO / AUTH dry-run (no mail sent).
-    imap::test_smtp(
-        &request.smtp_host,
-        request.smtp_port,
-        request.smtp_security,
-        smtp_pinned,
-        &request.smtp_username,
-        &smtp_password,
-    )
-    .await
-    .map_err(|error| AppError::message(imap::plain_language(&error)))?;
-
-    let _report = imap::TestReport {
-        imap_capabilities: capabilities,
-        mailbox_count,
-        supports_keywords,
-        smtp_ok: true,
+    let password = ImapPassword {
+        imap: request.imap_password.clone(),
+        smtp: request.smtp_password.clone(),
     };
+    test_imap_and_smtp(
+        MailServerProbe {
+            host: &request.imap_host,
+            port: request.imap_port,
+            security: request.imap_security,
+            pin: imap_pinned,
+            username: &request.imap_username,
+        },
+        MailServerProbe {
+            host: &request.smtp_host,
+            port: request.smtp_port,
+            security: request.smtp_security,
+            pin: smtp_pinned,
+            username: &request.smtp_username,
+        },
+        &password,
+    )
+    .await?;
 
-    // 3. Persist only after both tests pass. Password -> keychain; non-secret
-    //    settings -> the imap_account_settings table; account row adopted.
-    // Store the password in the keychain under the account's address. The
-    // IMAP setup path does NOT go through `require_oauth_credential`:
-    // `AccountAuth::credential()` has been OAuth-optional since Phase 1 Slice 2.
     let _guard = state.correspondence.gate.write().await;
     let auth = state
         .auth_config
@@ -307,28 +347,12 @@ pub(crate) async fn test_and_save_imap_account(
         return Err("expected an IMAP credential for an IMAP account".into());
     };
     let previous_password = credential.load().ok();
-    credential.save(&crate::credentials::ImapPassword {
-        imap: request.imap_password.clone(),
-        smtp: request.smtp_password.clone(),
-    })?;
-
-    // Restore the previous credential if the database transaction fails.
-    let adopt_result =
-        save_tested_imap_settings(&state.database, &request, imap_pinned, smtp_pinned);
-    let account = match adopt_result {
-        Ok(account) => account,
-        Err(error) => {
-            match previous_password {
-                Some(previous) => {
-                    let _ = credential.save(&previous);
-                }
-                None => {
-                    let _ = credential.disconnect();
-                }
-            }
-            return Err(error);
-        }
-    };
+    let account = persist_with_imap_password(
+        credential,
+        Some(&password),
+        previous_password.as_ref(),
+        || save_tested_imap_settings(&state.database, &request, imap_pinned, smtp_pinned),
+    )?;
 
     // Polling starts when the mapping review finishes, so the first sync
     // uses the user's confirmed role destinations.
@@ -927,7 +951,7 @@ pub(crate) async fn update_imap_connection(
     credential.prime().await;
     let saved_password = credential.load().ok();
     let password = match &new_password {
-        Some(password) => crate::credentials::ImapPassword {
+        Some(password) => ImapPassword {
             imap: password.clone(),
             smtp: None,
         },
@@ -935,31 +959,24 @@ pub(crate) async fn update_imap_connection(
             .clone()
             .ok_or_else(|| "Enter your password to reconnect this account.".to_string())?,
     };
-    let smtp_password = password
-        .smtp
-        .clone()
-        .unwrap_or_else(|| password.imap.clone());
-
-    imap::test_imap(
-        &update.imap_host,
-        update.imap_port,
-        update.imap_security,
-        imap_pin,
-        &update.imap_username,
-        &password.imap,
+    test_imap_and_smtp(
+        MailServerProbe {
+            host: &update.imap_host,
+            port: update.imap_port,
+            security: update.imap_security,
+            pin: imap_pin,
+            username: &update.imap_username,
+        },
+        MailServerProbe {
+            host: &update.smtp_host,
+            port: update.smtp_port,
+            security: update.smtp_security,
+            pin: smtp_pin,
+            username: &update.smtp_username,
+        },
+        &password,
     )
-    .await
-    .map_err(|error| AppError::message(imap::plain_language(&error)))?;
-    imap::test_smtp(
-        &update.smtp_host,
-        update.smtp_port,
-        update.smtp_security,
-        smtp_pin,
-        &update.smtp_username,
-        &smtp_password,
-    )
-    .await
-    .map_err(|error| AppError::message(imap::plain_language(&error)))?;
+    .await?;
 
     let settings = merge_imap_connection_update(previous.clone(), &update, imap_pin, smtp_pin);
     let _guard = state.correspondence.gate.write().await;
@@ -973,27 +990,17 @@ pub(crate) async fn update_imap_connection(
         service.retire().await;
     }
     let persisted = (|| -> AppResult<Account> {
-        // Write credentials first: a keychain failure must not invalidate the
-        // old server's cache. Roll back credentials if the DB transaction fails.
-        if new_password.is_some() {
-            credential.save(&password)?;
-        }
-        if let Err(error) = state
-            .database
-            .save_imap_connection_settings(&email, &settings)
-        {
-            if new_password.is_some() {
-                match &saved_password {
-                    Some(saved) => {
-                        let _ = credential.save(saved);
-                    }
-                    None => {
-                        let _ = credential.disconnect();
-                    }
-                }
-            }
-            return Err(error.into());
-        }
+        persist_with_imap_password(
+            &credential,
+            new_password.as_ref().map(|_| &password),
+            saved_password.as_ref(),
+            || {
+                state
+                    .database
+                    .save_imap_connection_settings(&email, &settings)
+                    .map_err(AppError::from)
+            },
+        )?;
         Ok(state
             .database
             .adopt_mail_account(&email, MailProviderKind::Imap)?)
@@ -1455,11 +1462,79 @@ pub(crate) fn reorder_accounts(emails: Vec<String>, state: State<'_, AppState>) 
     Ok(())
 }
 
+/// Gmail owns alias verification. This only refreshes the local allowlist;
+/// it cannot create addresses or modify the provider's settings.
+#[tauri::command]
+pub(crate) async fn refresh_gmail_aliases(
+    account: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::provider::SendingIdentity>, String> {
+    state
+        .database
+        .require_local_gmail_account(&account)
+        .map_err(|error| error.to_string())?;
+    let auth = resolve_account(&state, Some(&account), |connected| connected.auth.clone())
+        .await
+        .map_err(|error| error.to_string())?;
+    let provider = auth
+        .provider(&state.database)
+        .map_err(|error| error.to_string())?;
+    let identities = provider
+        .refresh_sending_identities(&account)
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or("Gmail sending addresses are unavailable")?;
+    state
+        .database
+        .store_gmail_sending_identities(&account, &identities, crate::clock::unix_millis())
+        .map_err(|error| error.to_string())?;
+    Ok(identities)
+}
+
 #[cfg(test)]
 mod imap_setup_tests {
     use crate::{
         auth::AuthConfig, db::Database, models::MailProviderKind, startup_account_credentials,
     };
+
+    #[test]
+    fn failed_imap_settings_write_restores_the_previous_keychain_entry() {
+        use crate::{
+            auth::{tests_support::FakeImapKeychain, ImapCredential},
+            credentials::ImapPassword,
+        };
+
+        let keychain = std::sync::Arc::new(FakeImapKeychain::default());
+        let credential = ImapCredential::with_fake_keychain("mail@example.com", keychain.clone());
+        let previous = ImapPassword {
+            imap: "old-imap".into(),
+            smtp: Some("old-smtp".into()),
+        };
+        let replacement = ImapPassword {
+            imap: "new-imap".into(),
+            smtp: None,
+        };
+
+        for previous in [None, Some(&previous)] {
+            if let Some(password) = previous {
+                credential.save(password).unwrap();
+            }
+            let error = super::persist_with_imap_password(
+                &credential,
+                Some(&replacement),
+                previous,
+                || {
+                    assert_eq!(credential.load().unwrap(), replacement);
+                    Err::<(), _>("settings write failed".into())
+                },
+            )
+            .unwrap_err();
+            assert_eq!(error.to_string(), "settings write failed");
+            let fresh = ImapCredential::with_fake_keychain("mail@example.com", keychain.clone());
+            assert_eq!(fresh.load().ok().as_ref(), previous);
+            assert_eq!(credential.load().ok().as_ref(), previous);
+        }
+    }
 
     fn imap_setup_request() -> super::ImapSetupRequest {
         serde_json::from_value(serde_json::json!({
@@ -1857,33 +1932,4 @@ mod imap_setup_tests {
         assert_eq!(saved.archive_mailbox, None);
         assert_eq!(saved.mailbox_overrides["all"], "Everything");
     }
-}
-
-/// Gmail owns alias verification. This only refreshes the local allowlist;
-/// it cannot create addresses or modify the provider's settings.
-#[tauri::command]
-pub(crate) async fn refresh_gmail_aliases(
-    account: String,
-    state: State<'_, AppState>,
-) -> Result<Vec<crate::provider::SendingIdentity>, String> {
-    state
-        .database
-        .require_local_gmail_account(&account)
-        .map_err(|error| error.to_string())?;
-    let auth = resolve_account(&state, Some(&account), |connected| connected.auth.clone())
-        .await
-        .map_err(|error| error.to_string())?;
-    let provider = auth
-        .provider(&state.database)
-        .map_err(|error| error.to_string())?;
-    let identities = provider
-        .refresh_sending_identities(&account)
-        .await
-        .map_err(|error| error.to_string())?
-        .ok_or("Gmail sending addresses are unavailable")?;
-    state
-        .database
-        .store_gmail_sending_identities(&account, &identities, crate::clock::unix_millis())
-        .map_err(|error| error.to_string())?;
-    Ok(identities)
 }

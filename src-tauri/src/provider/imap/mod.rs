@@ -60,9 +60,7 @@ pub use tls::{parse_sha256_fingerprint, Sha256Fingerprint};
 pub use discovery::{discover, DiscoveryResult};
 pub use settings::host_port_key;
 pub use settings::{Identity, ImapAccountSettings, LabelStorage, SecurityMode};
-pub use setup::{
-    connect_with_settings, plain_language, probe_imap_certificate, test_imap, TestReport,
-};
+pub use setup::{connect_with_settings, plain_language, probe_imap_certificate, test_imap};
 pub(crate) use smtp::validate_envelope_address;
 pub use smtp::{probe_smtp_certificate, test_smtp};
 // Mailbox-discovery surface: the mapping types the frontend renders and the

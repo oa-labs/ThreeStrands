@@ -29,20 +29,6 @@ use crate::provider::imap::settings::SecurityMode;
 use crate::provider::imap::tls::Sha256Fingerprint;
 use crate::provider::ProviderError;
 
-/// What the "test" step reports back when it succeeds: the server's IMAP
-/// capabilities, whether INBOX allows custom keywords (so the UI can offer
-/// keyword labels), and whether a `\*`-less server means label folders are
-/// needed instead.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TestReport {
-    pub imap_capabilities: Vec<String>,
-    pub mailbox_count: usize,
-    /// INBOX `PERMANENTFLAGS` carried `\*` — keyword labels are storable.
-    pub supports_keywords: bool,
-    pub smtp_ok: bool,
-}
-
 /// Translate a wire error into a short, plain-language sentence for the setup
 /// UI. The RFC 5530 classification already happened in Slice 1's error map;
 /// this turns the resulting [`ProviderError`] into user-facing guidance.
@@ -110,7 +96,8 @@ pub async fn probe_imap_certificate(
 
 /// Run the IMAP half of "test and save": connect with the (optionally pinned)
 /// settings, LOGIN, read CAPABILITY, SELECT INBOX for its PERMANENTFLAGS, and
-/// LIST mailboxes. Returns the parts of a [`TestReport`] the IMAP side owns.
+/// LIST mailboxes. Returns the capabilities, mailbox count, and whether
+/// INBOX supports custom keywords.
 pub async fn test_imap(
     host: &str,
     port: u16,
