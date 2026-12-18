@@ -6,6 +6,7 @@ import {
   expandStylesheet,
   formatUnusedReport,
   isSourceFile,
+  isTestFile,
 } from "../scripts/css-unused-classes.mjs";
 
 const stylesheet = (text: string) => [{ file: "src/styles/fixture.css", text }];
@@ -109,6 +110,18 @@ describe("analyzeUnusedClasses", () => {
     ]);
   });
 
+  it("flags unused classes that a test names, without counting tests as use", () => {
+    const result = analyzeUnusedClasses({
+      stylesheets: stylesheet(".gone {}\n.quiet {}"),
+      sources: [],
+      tests: [{ file: "src/Thing.test.ts", text: 'import x;\nexpect(px(".gone")).toBe(13);\nconst y = "gone-ish";' }],
+    });
+    expect(result.counts.unused).toBe(2);
+    expect(result.unused.find((entry) => entry.name === "gone")?.namedInTests).toEqual(["src/Thing.test.ts:2"]);
+    expect(result.unused.find((entry) => entry.name === "quiet")?.namedInTests).toEqual([]);
+    expect(formatUnusedReport(result)).toContain("named in tests (update them too): src/Thing.test.ts:2");
+  });
+
   it("reports an unparsable selector without crashing", () => {
     const result = analyzeUnusedClasses({
       stylesheets: stylesheet(".ok {}\n.bad:: {}"),
@@ -177,6 +190,16 @@ describe("isSourceFile", () => {
     expect(isSourceFile("src/styles.css")).toBe(false);
     expect(isSourceFile("src-tauri/tests/it.rs")).toBe(false);
     expect(isSourceFile("site/src/page.ts")).toBe(false);
+  });
+});
+
+describe("isTestFile", () => {
+  it("admits frontend tests and test helpers only", () => {
+    expect(isTestFile("src/App.test.tsx")).toBe(true);
+    expect(isTestFile("src/test/readStylesheet.ts")).toBe(true);
+    expect(isTestFile("tests/e2e/compose.spec.ts")).toBe(true);
+    expect(isTestFile("src/App.tsx")).toBe(false);
+    expect(isTestFile("src/styles.css")).toBe(false);
   });
 });
 

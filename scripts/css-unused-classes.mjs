@@ -12,7 +12,8 @@
  *             class names in the corpus (a literal ending in "-" before
  *             ${...} or +, or starting with "-" after } or +);
  *   library — found as a whole token in a direct dependency's built files;
- *   unused  — none of the above.
+ *   unused  — none of the above. An unused class that a test names is
+ *             flagged, since removing its rules means changing that test.
  */
 
 import { readFileSync, readdirSync } from "node:fs";
@@ -59,6 +60,13 @@ export function expandStylesheet(entryFile, readText) {
   };
   visit(entryFile);
   return files;
+}
+
+/** Whether a repo-relative path is a frontend test, scanned only to flag unused classes a test names. */
+export function isTestFile(filePath) {
+  const path = filePath.replace(/\\/g, "/");
+  if (!/\.(ts|tsx)$/.test(path)) return false;
+  return (path.startsWith("src/") && (path.startsWith("src/test/") || path.includes(".test."))) || path.startsWith("tests/");
 }
 
 /** Whether a repo-relative path is in the source corpus scanned for usage. */
@@ -145,7 +153,7 @@ function patternMatches(pattern, name) {
  * unparsed lists; each unused class lists its rules, marked dead when every
  * selector in the rule contains an unused class, partly dead otherwise.
  */
-export function analyzeUnusedClasses({ stylesheets = [], sources = [], libraries = [] } = {}) {
+export function analyzeUnusedClasses({ stylesheets = [], sources = [], libraries = [], tests = [] } = {}) {
   const { rules, classRules, unparsed } = collectStylesheetClasses(stylesheets);
 
   const sourceTokens = new Set();
@@ -196,7 +204,7 @@ export function analyzeUnusedClasses({ stylesheets = [], sources = [], libraries
   const unused = [...classRules.keys()]
     .filter((name) => statuses.get(name) === "unused")
     .sort()
-    .map((name) => ({ name, rules: [...classRules.get(name)].map((key) => ruleReports.get(key)) }));
+    .map((name) => ({ name, rules: [...classRules.get(name)].map((key) => ruleReports.get(key)), namedInTests: namedIn(tests, name) }));
   const dynamic = [...dynamicByClass.keys()]
     .map((name) => ({ name, ...dynamicByClass.get(name) }))
     .sort(byName);
@@ -220,6 +228,18 @@ export function analyzeUnusedClasses({ stylesheets = [], sources = [], libraries
   };
 }
 
+/** file:line of the first whole-token mention of `name` in each file. */
+function namedIn(files, name) {
+  const pattern = wholeTokenPattern(name);
+  const found = [];
+  for (const { file, text } of files) {
+    if (!text.includes(name)) continue;
+    const match = pattern.exec(text);
+    if (match) found.push(`${file}:${lineAt(text, match.index)}`);
+  }
+  return found;
+}
+
 /** Render an analyzeUnusedClasses result as the human-readable report. */
 export function formatUnusedReport(result) {
   const { counts } = result;
@@ -231,19 +251,20 @@ export function formatUnusedReport(result) {
   if (result.unused.length) {
     lines.push("", "Unused classes by file:");
     const byFile = new Map();
-    for (const { name, rules } of result.unused) {
+    for (const { name, rules, namedInTests } of result.unused) {
       for (const rule of rules) {
         if (!byFile.has(rule.file)) byFile.set(rule.file, []);
-        byFile.get(rule.file).push({ name, rule });
+        byFile.get(rule.file).push({ name, rule, namedInTests });
       }
     }
     for (const [file, entries] of byFile) {
       lines.push("", file);
-      for (const { name, rule } of entries) {
+      for (const { name, rule, namedInTests } of entries) {
         lines.push(`  .${name} — ${file}:${rule.line} ${rule.dead ? "dead" : "partly dead"}: ${rule.selector}`);
         if (!rule.dead && rule.removableSelectors.length) {
           lines.push(`    removable selectors: ${rule.removableSelectors.join(", ")}`);
         }
+        if (namedInTests.length) lines.push(`    named in tests (update them too): ${namedInTests.join(", ")}`);
       }
     }
   } else {
@@ -290,6 +311,12 @@ function walkFiles(rootDir, relativeDir) {
   return files;
 }
 
+function collectTests(rootDir) {
+  return [...walkFiles(rootDir, "src"), ...walkFiles(rootDir, "tests")]
+    .filter(isTestFile)
+    .map((file) => ({ file, text: readFileSync(join(rootDir, file), "utf8") }));
+}
+
 function collectSources(rootDir) {
   const files = [
     ...walkFiles(rootDir, "src"),
@@ -308,6 +335,35 @@ function collectSources(rootDir) {
   return sources;
 }
 
+/**
+ * lucide-react builds each icon's classes at runtime as `lucide-<name>` and
+ * `lucide-<alias>` from the icon's data file, so those literals appear in no
+ * built file. List them from the icon data instead.
+ */
+function lucideIconClasses(rootDir) {
+  const dir = join(rootDir, "node_modules", "lucide-react", "dist", "esm", "icons");
+  let files;
+  try {
+    files = readdirSync(dir).filter((file) => file.endsWith(".mjs"));
+  } catch {
+    return "";
+  }
+  const classes = [];
+  for (const file of files) {
+    let text;
+    try {
+      text = readFileSync(join(dir, file), "utf8");
+    } catch {
+      continue;
+    }
+    const name = text.match(/\bname: "([a-z0-9-]+)"/)?.[1];
+    if (name) classes.push(`lucide-${name}`);
+    const aliases = text.match(/\baliases: \[([^\]]*)\]/)?.[1] ?? "";
+    for (const alias of aliases.matchAll(/"([a-z0-9-]+)"/g)) classes.push(`lucide-${alias[1]}`);
+  }
+  return classes.join("\n");
+}
+
 function collectLibraries(rootDir) {
   const manifest = JSON.parse(readFileSync(join(rootDir, "package.json"), "utf8"));
   const libraries = [];
@@ -321,6 +377,7 @@ function collectLibraries(rootDir) {
         // Skip an unreadable built file; the rest of the package still counts.
       }
     }
+    if (name === "lucide-react") texts.push(lucideIconClasses(rootDir));
     if (texts.length) libraries.push({ name, text: texts.join("\n") });
   }
   return libraries;
@@ -343,6 +400,7 @@ export function main(argv = process.argv.slice(2)) {
     stylesheets,
     sources: collectSources(rootDir),
     libraries: collectLibraries(rootDir),
+    tests: collectTests(rootDir),
   });
   console.log(args.has("--json") ? JSON.stringify(result, null, 2) : formatUnusedReport(result).trimEnd());
   return 0;

@@ -9,7 +9,8 @@ export type RuleReport = {
   dead: boolean;
   removableSelectors: string[];
 };
-export type UnusedClass = { name: string; rules: RuleReport[] };
+/** namedInTests: file:line where a test names the class; removing its rules means updating those tests. */
+export type UnusedClass = { name: string; rules: RuleReport[]; namedInTests: string[] };
 export type DynamicClass = {
   name: string;
   kind: "prefix" | "suffix";
@@ -29,10 +30,12 @@ export type UnusedClassesResult = {
 
 export function expandStylesheet(entryFile: string, readText: (file: string) => string): StylesheetInput[];
 export function isSourceFile(filePath: string): boolean;
+export function isTestFile(filePath: string): boolean;
 export function analyzeUnusedClasses(input: {
   stylesheets?: StylesheetInput[];
   sources?: SourceInput[];
   libraries?: LibraryInput[];
+  tests?: SourceInput[];
 }): UnusedClassesResult;
 export function formatUnusedReport(result: UnusedClassesResult): string;
 export function main(argv?: string[]): number;
