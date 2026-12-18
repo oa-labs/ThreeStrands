@@ -21,10 +21,9 @@ PRAGMA wal_autocheckpoint = 8192;
 -- Bounds how large the WAL file can grow between checkpoints.
 PRAGMA journal_size_limit = 67108864;
 
--- This baseline is the fully-migrated v74 schema, generated from a real
--- 0->74 run of migrate() (see schema squash). A fresh database is born at
--- v74; migrate() only applies versions above the baseline. Keep this in
--- lockstep with LATEST_VERSION and the user_version stamp at the end.
+-- This is the fully-migrated v74 schema, generated from a real 0-to-74
+-- migration run. The application applies later migrations and stamps
+-- user_version inside the migration transaction.
 
 -- Tables
 CREATE TABLE IF NOT EXISTS account_labels (
@@ -727,4 +726,3 @@ CREATE TRIGGER IF NOT EXISTS files_after_message_update AFTER UPDATE OF attachme
                 DELETE FROM file_stars WHERE message_id=NEW.id AND attachment_id NOT IN
                     (SELECT attachment_id FROM file_attachments WHERE message_id=NEW.id);
             END;
-
