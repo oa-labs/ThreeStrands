@@ -1,13 +1,14 @@
+import { AppWorkspaceDialogs } from "./AppWorkspaceDialogs";
+import { AppOverlays } from "./AppOverlays";
+import { resolveInteractionScope } from "./interactionScope";
 import type { MessageFilterKind } from "./messageFilters";
 import { outboxBelongsToThread } from "./queuedReplies";
 import { addMeetingToDailyNote, addToNote, planningMeetingNote } from "./noteCapture";
-import { AddToNoteDialog, type AddToNoteSubmission } from "./AddToNoteDialog";
+import type { AddToNoteSubmission } from "./AddToNoteDialog";
 import { conversationParticipants } from "./conversationParticipants";
 import { snapshotMessageSelection } from "./messageSelection";
 import type { MessageQuote } from "./selectedMessageQuote";
 import { prepareNoteMutation } from "./noteMutations";
-import { MeetingNoteDialog } from "./MeetingNoteDialog";
-import { McpApprovalSheet } from "./McpApprovalSheet";
 import { useMcpApprovals } from "./useMcpApprovals";
 import { meetingDate, meetingEventReference, primaryMeetingNote } from "./meetingNoteEntry";
 import { preparationKey } from "./meetingPrep";
@@ -75,18 +76,16 @@ import {
 } from "react";
 import { AccountSwitcher } from "./AccountSwitcher";
 import { RecordingIndicator } from "./RecordingIndicator";
-import { RecordingDialogs } from "./RecordingDialogs";
 import { RecordingContext } from "./recordingContext";
 import { useMeetingRecording } from "./useMeetingRecording";
 import { AccountScopeChip, AccountScopeProvider } from "./AccountScope";
-import { ActionButton, CommandPalette, FiltersButton, HoverTooltip, ShortcutHelp } from "./AppChrome";
+import { ActionButton, FiltersButton, HoverTooltip } from "./AppChrome";
 import { GettingStartedPanel, useGettingStarted } from "./GettingStarted";
 import { FirstRunWelcome } from "./FirstRunWelcome";
 import { SampleInbox } from "./SampleInbox";
 import { inboxCheckedLabel } from "./inboxZero";
 import { InboxZeroSections } from "./InboxZeroSections";
 import { SERVER_SEARCHING_COPY } from "./searchStatusCopy";
-import { SearchStatusToast } from "./SearchStatusToast";
 import type { GettingStartedStepId } from "./gettingStartedSteps";
 import { CalendarSidebar } from "./CalendarSidebar";
 import { eventDate, startOfLocalDay } from "./calendarTime";
@@ -99,7 +98,6 @@ import { ComposeContext, ReplyChecks } from "./ComposeContext";
 import { ContactCardContext } from "./ContactCard";
 import { meetingAvailabilityProfileId } from "./settings";
 import { AvailabilityProfileChoiceContext, type AvailabilityProfileChoice } from "./AvailabilityProfileChoice";
-import { SnoozeDialog } from "./SnoozeDialog";
 import { useConversationSnooze } from "./useConversationSnooze";
 import { ConversationBatchToolbar } from "./ConversationBatchToolbar";
 import { ContactMeetings } from "./ContactMeetings";
@@ -107,20 +105,13 @@ import { ContextPanel } from "./ContextPanel";
 import { focusContextPanel, handleContextPanelKeyDown } from "./contextPanelFocus";
 import { SidePanelControls } from "./SidePanel";
 import { useEscapeDismiss } from "./useEscapeDismiss";
-import { CreateCalendarEventDialog } from "./CreateCalendarEventDialog";
 import { mailClient } from "./data/client";
 import type { ActionProposal, MeetingProposal, SenderRule } from "./domain";
-import { EnrollmentRequestNotice } from "./EnrollmentRequestNotice";
-import { AvailableAccountsNotice } from "./AvailableAccountsNotice";
 import { errorMessage, logBackgroundFailure } from "./errors";
 import { FolderSwitcher } from "./FolderSwitcher";
 import { ICON_SIZE } from "./iconSizes";
-import { ImageLightbox } from "./ImageLightbox";
-import { LabelManager } from "./LabelManager";
-import { conversationLabelGroups, formatLabelName, labelCapabilities } from "./labels";
-import { MeetingProposalDialog } from "./MeetingProposalDialog";
+import { conversationLabelGroups, formatLabelName } from "./labels";
 import { MessageCard } from "./MessageCard";
-import { OpenedCalendarDialog } from "./OpenedCalendarDialog";
 import { PanelResizeHandle, useInboxWidth } from "./PanelResizeHandle";
 import { messagesWithQueuedReplies, queuedMessage } from "./queuedReplies";
 import { AvailabilitySection, focusAvailabilitySection } from "./RecipientSections";
@@ -134,7 +125,6 @@ import { useSavedSearchCounts } from "./useSavedSearchCounts";
 import { readSelectedAccountId, readSelectedMailboxForAccount } from "./settings";
 import type { SettingsSection } from "./settingsPanelTypes";
 import { readSettingsSection, saveSettingsSection } from "./settingsNavigation";
-import { TaskEditorDialog } from "./TaskEditorDialog";
 import { TaskSidebar, type TaskWorkspaceSnapshot } from "./TaskSidebar";
 import { conversationPeople, THREAD_ASSIST_ID, THREAD_SUGGESTIONS_ID, ThreadAssist } from "./ThreadAssist";
 import { latestInvitationMessage } from "./calendarInvitations";
@@ -146,13 +136,10 @@ import { ThreadList, ThreadRow } from "./ThreadList";
 import { ThreadTasks } from "./ThreadTasks";
 import { threadTextIndex } from "./threadTextIndex";
 import { bulkMessage, latestInbound, type TrustLink } from "./senderSignals";
-import { UnsubscribeConfirm } from "./UnsubscribeConfirm";
-import { SenderSplitDialog } from "./SenderSplitDialog";
-import { MuteSenderDialog } from "./MuteSenderDialog";
 import { useSenderRules } from "./useSenderRules";
 import { describeSenderRule } from "./MutedSendersSettings";
 import type { SenderActions, SenderTarget } from "./SenderSections";
-import { UpdateNotice, announceAppUpdate } from "./UpdateNotice";
+import { announceAppUpdate } from "./UpdateNotice";
 import { useAppMenu } from "./useAppMenu";
 import { checkForAppUpdate } from "./appUpdate";
 import { useAccounts } from "./useAccounts";
@@ -204,7 +191,6 @@ export { NOTICE_TIMEOUT_MS } from "./useNotice";
 export { formatMailTimestamp } from "./threadPresentation";
 
 // Rarely opened workspaces load on demand so they stay off the startup bundle.
-const Settings = lazy(() => import("./SettingsPanel").then((m) => ({ default: m.Settings })));
 const CalendarWeekView = lazy(() => import("./CalendarWeekView").then((m) => ({ default: m.CalendarWeekView })));
 const TodayWorkspace = lazy(() => import("./TodayWorkspace").then((m) => ({ default: m.TodayWorkspace })));
 const AgentsWorkspace = lazy(() => import("./AgentsWorkspace").then(m => ({ default: m.AgentsWorkspace })));
@@ -687,14 +673,14 @@ export function App() {
   });
   const {
     draftFollowUp, taskWorkspaceRef, setSelectedTaskStatus, setTaskLayout,
-    setSelectedTaskHasThread, setSelectedTaskIsNote, taskEditor, setTaskEditor, taskEditorAccountId, taskEditorGoals, closeTaskEditor, createTaskInEditor,
-    submitTaskEditor, newTask, createWorkspaceTask,
+    setSelectedTaskHasThread, setSelectedTaskIsNote, taskEditor, setTaskEditor, createTaskInEditor,
+    newTask, createWorkspaceTask,
   } = tasks;
+  const meetingActions = useMeetingActions({ workspaces, correspondence, visibleDetail, availabilityPreferences: threadAvailability, openSettingsAt, setNotice, ownAddresses, removeActionProposal });
   const {
-    meetingEditor, setMeetingEditor, meetingEventDraft, setMeetingEventDraft, openedCalendarFiles,
-    dismissOpenedCalendarFile, addOpenedInvitationToCalendar, addMeetingToCalendar,
-    meetingCreated, meetingScheduling, draftAvailabilityReply, acceptOfferedTime,
-  } = useMeetingActions({ workspaces, correspondence, visibleDetail, availabilityPreferences: threadAvailability, openSettingsAt, setNotice, ownAddresses, removeActionProposal });
+    meetingEditor, setMeetingEditor, addMeetingToCalendar,
+    meetingScheduling, draftAvailabilityReply, acceptOfferedTime,
+  } = meetingActions;
   // The meeting the offered times are for: the suggestion read from the same message, or else the one still to be agreed.
   const offeredMeeting = offeredTimes ? (() => {
     const meetings = actionProposals.filter((proposal): proposal is MeetingProposal => proposal.type === "meeting" && proposal.intent === "schedule");
@@ -785,13 +771,22 @@ export function App() {
     if (visibleThreadId) showMessageLink(visibleThreadId, messageId, link);
   }, [showMessageLink, visibleThreadId]);
 
-  const interactionScope = correspondence.activeDraft
-    ? "compose"
-    : paletteOpen
-      ? "palette"
-      : showWelcomeCanvas || Boolean(snoozeTargets) || settingsOpen || shortcutHelpOpen || Boolean(unsubscribeMessage) || Boolean(splitTarget) || Boolean(muteTarget) || Boolean(labelTargetIds?.length) || Boolean(folderAccountId) || Boolean(taskEditor) || Boolean(meetingEditor)
-        ? "modal"
-        : "read";
+  const interactionScope = resolveInteractionScope({
+    composing: Boolean(correspondence.activeDraft),
+    paletteOpen,
+    modals: {
+      welcome: showWelcomeCanvas,
+      snooze: Boolean(snoozeTargets),
+      settings: settingsOpen,
+      shortcuts: shortcutHelpOpen,
+      unsubscribe: Boolean(unsubscribeMessage),
+      senderSplit: Boolean(splitTarget),
+      muteSender: Boolean(muteTarget),
+      labels: Boolean(labelTargetIds?.length || folderAccountId),
+      taskEditor: Boolean(taskEditor),
+      meetingEditor: Boolean(meetingEditor),
+    },
+  });
 
   // F6 / Mod+Shift+P: from the draft into the context panel, and back to the caret.
   const { focusDraftBody, activeDraft } = correspondence;
@@ -2475,94 +2470,30 @@ export function App() {
         </ErrorBoundary>
       ) : null}
 
-      {correspondence.overlay}
-      {meetingEventDraft ? (
-        <CreateCalendarEventDialog
-          start={meetingEventDraft.start}
-          end={meetingEventDraft.end}
-          accounts={calendar.accounts}
-          calendars={calendar.calendars}
-          initialTitle={meetingEventDraft.title}
-          initialInvitees={meetingEventDraft.invitees}
-          initialDescription={meetingEventDraft.description}
-          initialLocation={meetingEventDraft.location}
-          initialAllDay={meetingEventDraft.allDay}
-          initialTimeUnspecified={meetingEventDraft.timeUnspecified}
-          sourceMessageId={meetingEventDraft.sourceMessageId}
-          preferredAccountId={meetingEventDraft.accountId}
-          onClose={() => setMeetingEventDraft(null)}
-          onCreated={(event) => {
-            if (meetingEventDraft.fromOpenedFile) dismissOpenedCalendarFile();
-            meetingCreated(event);
-          }}
-        />
-      ) : null}
-      {openedCalendarFiles[0] && !meetingEventDraft ? (
-        <OpenedCalendarDialog
-          key={openedCalendarFiles[0].id}
-          file={openedCalendarFiles[0].file}
-          waiting={openedCalendarFiles.length - 1}
-          calendarConnected={calendarConnected}
-          onAddToCalendar={addOpenedInvitationToCalendar}
-          onClose={dismissOpenedCalendarFile}
-        />
-      ) : null}
-      {taskEditor ? (
-        <TaskEditorDialog
-          goals={taskEditorGoals?.accountId === taskEditorAccountId ? taskEditorGoals.goals : null}
-          accountId={taskEditorAccountId ?? undefined}
-          goalSuggested={taskEditor.kind === "proposal" && Boolean(taskEditor.proposal.goalId)}
-          initial={taskEditor.kind === "proposal" ? taskEditor.proposal : taskEditor.kind === "edit" ? taskEditor.task : taskEditor.kind === "goal" ? {
-            title: "",
-            kind: "action",
-            dueKind: "none",
-            timeZone: availabilityPreferences.timeZone,
-            goalId: taskEditor.goalId,
-          } : {
-            title: taskEditor.initial?.title ?? taskEditor.thread.thread.subject,
-            notes: taskEditor.initial?.notes ?? null,
-            kind: "action",
-            dueKind: "none",
-            timeZone: availabilityPreferences.timeZone,
-          }}
-          sourceSubject={taskEditor.kind === "edit" ? taskEditor.task.subjectSnapshot : taskEditor.kind === "goal" ? null : taskEditor.thread.thread.subject}
-          evidence={taskEditor.kind === "proposal" ? taskEditor.proposal.evidence.excerpt : taskEditor.kind === "edit" ? taskEditor.task.evidenceText : taskEditor.kind === "goal" ? null : taskEditor.thread.messages.at(-1)?.bodyText.slice(0, 1000)}
-          submitLabel={taskEditor.kind === "proposal" && taskEditor.intent === "edit" ? "Save Proposal" : taskEditor.kind === "edit" ? "Save Task" : "Add Task"}
-          onClose={closeTaskEditor}
-          onSubmit={submitTaskEditor}
-          onAddNote={taskEditor.kind === "edit" && !taskEditor.task.noteSource ? (title) => { const task = taskEditor.task; closeTaskEditor(); void addTaskNote({ ...task, title }); } : undefined}
-        />
-      ) : null}
-      {meetingEditor ? (
-        <MeetingProposalDialog
-          proposal={meetingEditor.proposal}
-          onClose={() => setMeetingEditor(null)}
-          onSave={(proposal) => {
-            updateActionProposal(meetingEditor.index, proposal);
-            setMeetingEditor(null);
-          }}
-        />
-      ) : null}
-      {unsubscribeMessage ? (
-        <UnsubscribeConfirm
-          message={unsubscribeMessage}
-          onClose={() => { setUnsubscribeMessageId(null); setUnsubscribeProposalId(null); }}
-          onConfirm={confirmUnsubscribe}
-        />
-      ) : null}
-      {muteTarget ? (
-        <MuteSenderDialog
-          target={muteTarget.target}
-          inboxThreadIds={muteTarget.inboxThreadIds}
-          onClose={() => setMuteTarget(null)}
-          onMute={(matchKind, matchValue, archiveThreadIds) => muteSender(muteTarget.target, matchKind, matchValue, archiveThreadIds, muteTarget.proposalId)}
-        />
-      ) : null}
-      {splitTarget ? (
-        <SenderSplitDialog
-          target={splitTarget}
-          onClose={() => { setSplitTarget(null); setSplitProposalId(null); }}
-          onCreate={async (name, matchKind, matchValue, accountId) => {
+      <AppWorkspaceDialogs
+        correspondence={correspondence.overlay}
+        calendar={calendar}
+        calendarConnected={calendarConnected}
+        timeZone={availabilityPreferences.timeZone}
+        meetings={meetingActions}
+        updateActionProposal={updateActionProposal}
+        tasks={tasks}
+        addTaskNote={addTaskNote}
+        unsubscribe={unsubscribeMessage ? {
+          message: unsubscribeMessage,
+          onClose: () => { setUnsubscribeMessageId(null); setUnsubscribeProposalId(null); },
+          onConfirm: confirmUnsubscribe,
+        } : null}
+        mute={muteTarget ? {
+          target: muteTarget.target,
+          inboxThreadIds: muteTarget.inboxThreadIds,
+          onClose: () => setMuteTarget(null),
+          onMute: (matchKind, matchValue, archiveThreadIds) => muteSender(muteTarget.target, matchKind, matchValue, archiveThreadIds, muteTarget.proposalId),
+        } : null}
+        split={splitTarget ? {
+          target: splitTarget,
+          onClose: () => { setSplitTarget(null); setSplitProposalId(null); },
+          onCreate: async (name, matchKind, matchValue, accountId) => {
             await splitInboxCatalog.create(name, matchKind, matchValue, accountId);
             setSplitTarget(null);
             if (splitProposalId) void resolveInboxProposal(splitProposalId, "accepted");
@@ -2570,154 +2501,92 @@ export function App() {
             // The new rule takes its matches out of the Inbox now, not at the next sync.
             void loadThreadsRef.current(queryRef.current);
             setNotice({ message: `Created the ${name} split` });
-          }}
-        />
-      ) : null}
-      {meetingNoteEvent ? (
-        <MeetingNoteDialog event={meetingNoteEvent} ownAddresses={meetingOwnAddresses} onClose={() => setMeetingNoteEvent(null)} onSubmit={addMeeting}
-          onOpenNote={(date) => { setMeetingNoteEvent(null); openNote(`daily:${date}`); }} />
-      ) : null}
-      {addToNoteSource ? (
-        <AddToNoteDialog draftAi={aiChatAvailable} thread={addToNoteSource.thread} message={addToNoteSource.message} quote={addToNoteSource.quote} accounts={accounts} ownAddresses={meetingOwnAddresses}
-          people={addToNoteParticipants} calendarConnected={calendarConnected} timeZone={availabilityPreferences.timeZone}
-          onClose={() => setAddToNoteSource(null)} onSubmit={submitAddToNote} />
-      ) : null}
+          },
+        } : null}
+        meetingNote={meetingNoteEvent ? {
+          event: meetingNoteEvent,
+          ownAddresses: meetingOwnAddresses,
+          onClose: () => setMeetingNoteEvent(null),
+          onSubmit: addMeeting,
+          onOpenNote: (date) => { setMeetingNoteEvent(null); openNote(`daily:${date}`); },
+        } : null}
+        addToNote={addToNoteSource ? {
+          draftAi: aiChatAvailable,
+          ...addToNoteSource,
+          accounts,
+          ownAddresses: meetingOwnAddresses,
+          people: addToNoteParticipants,
+          calendarConnected,
+          timeZone: availabilityPreferences.timeZone,
+          onClose: () => setAddToNoteSource(null),
+          onSubmit: submitAddToNote,
+        } : null}
+      />
     </main>
     )}
-      {paletteOpen ? (
-        <CommandPalette
-          context={context}
-          execute={executeCommand}
-          extraCommands={paletteExtraCommands}
-          onClose={() => setPaletteOpen(false)}
-          searchNotes={mailClient.searchNotes}
-          onOpenNote={openNote}
-        />
-      ) : null}
-      {shortcutHelpOpen ? (
-        <ShortcutHelp extraCommands={paletteExtraCommands} onClose={() => setShortcutHelpOpen(false)} />
-      ) : null}
-      {settingsOpen ? (
-        <ErrorBoundary area="Settings" variant="floating" onDismiss={() => setSettingsOpen(false)}>
-        <Suspense fallback={null}>
-          <Settings
-            section={settingsSection}
-            onSectionChange={setSettingsSection}
-            onClose={() => setSettingsOpen(false)}
-            preferences={preferences}
-            mailAccounts={mailAccountSettings}
-            oauthClients={googleOAuthClients}
-            organizationSettings={googleOAuthClients.organizationSettings}
-            onManageFolders={setFolderAccountId}
-            calendarAccounts={calendar}
-            splitInboxes={{
-              ...splitInboxCatalog,
-              relinkLabel: async (id, labelId) => {
-                await splitInboxCatalog.relinkLabel(id, labelId);
-                await loadThreadsRef.current(queryRef.current);
-              },
-            }}
-            mutedSenders={senderRuleCatalog}
-            labelsByAccount={labelsByAccount}
-            signatures={signatureLibrary}
-            snippets={snippetLibrary}
-            syncStatus={syncStatus}
-            recoveryStatus={recoveryStatus}
-            syncDiagnostics={syncDiagnostics}
-            onAiConfigChange={refreshAiAvailability}
-            onSettingsImported={async (result) => { await applyImportedSettings(result); await signatureLibrary.refresh(); }}
-            onOpenNote={(noteId) => { setSettingsOpen(false); openNote(noteId); }}
-          />
-        </Suspense>
-        </ErrorBoundary>
-      ) : null}
-      {folderAccountId || labelTargetIds?.length ? (
-        <LabelManager
-          key={folderAccountId ?? labelTargetAccountId}
-          foldersOnly={folderAccountId !== null}
-          labels={labelTargetAccountId ? labelsByAccount[labelTargetAccountId] ?? [] : []}
-          accountId={labelTargetAccountId}
-          nativeLabels={accounts.some((account) => account.email === labelTargetAccountId && account.labelModel === "imapNativeLabels")}
-          capabilities={labelCapabilities(
-            accounts.find((account) => account.email === labelTargetAccountId)?.labelModel,
-          )}
-          checkedLabelIds={new Set(
-            (labelTargetAccountId ? labelsByAccount[labelTargetAccountId] ?? [] : [])
-              .filter((label) =>
-                Boolean(labelTargetIds?.length) && labelTargetIds?.every((id) => threads.find((thread) => thread.id === id)?.labels.includes(label.id)),
-              )
-              .map((label) => label.id),
-          )}
-          onClose={() => { setLabelTargetIds(null); setFolderAccountId(null); }}
-          onCreate={createLabel}
-          onDelete={deleteLabel}
-          onRename={renameLabel}
-          onToggle={(label, value) => {
-            executeCommand(labelCommand(label.id, label.name, value));
-          }}
-        />
-      ) : null}
-      <EnrollmentRequestNotice
-        suppressed={settingsOpen && settingsSection === "replicatedSync"}
-        onReview={() => openSettingsAt("replicatedSync")}
-      />
-      <div className="toast-stack-bottom-left">
-        <AvailableAccountsNotice
-          accounts={newlyAvailableAccounts}
-          suppressed={viewingAccountSettings}
-          onReview={() => openSettingsAt("accounts")}
-          onDismiss={acknowledgeAvailableAccounts}
-        />
-        <UpdateNotice />
-      </div>
-      {notice ? (
-        <div className="toast" role="status">
-          {notice.message}
-          {notice.action ? <button className="btn-link" onClick={notice.action.run}>{notice.action.label}</button> : null}
-          {notice.actions?.map((action) => <button key={action.label} type="button" className="btn-link" onClick={action.run}>{action.label}</button>)}
-          {notice.undo ? <button className="btn-link" onClick={notice.undo}>Undo</button> : null}
-          <button className="btn-icon btn-icon-sm" aria-label="Dismiss" onClick={() => setNotice(null)}><X size={ICON_SIZE.sm} /></button>
-        </div>
-      ) : null}
-      {mcpApprovals.pending[0] ? (
-        <McpApprovalSheet
-          request={mcpApprovals.pending[0]}
-          onDecide={(decision) => {
-            const request = mcpApprovals.pending[0];
-            const decided = mcpApprovals.decide(request.id, decision);
-            if (decision === "edit_in_composer" && request.kind === "send") {
-              const draftId = request.metadata?.["draftId"];
-              if (typeof draftId === "string" && draftId) {
-                void decided.then(() => {
-                  draftSelection.open(draftId);
-                  correspondence.openDraft({ id: draftId });
-                }).catch(() => undefined);
-              }
-            }
-            return decided;
-          }}
-        />
-      ) : null}
-      {snoozeTargets ? <SnoozeDialog
-        count={snoozeTargets.length}
-        initialUntil={snoozeTargets.length === 1 ? snoozeTargets[0].snoozedUntil : undefined}
-        onClose={() => setSnoozeTargets(null)}
-        onSave={async (until) => {
-          const result = await conversationSnooze.snooze(snoozeTargets, until);
-          rememberUndo({ id: "thread.snooze", title: "Snooze", keys: [], group: "Triage", enabled: () => true, run: async () => result, undo: undoResult }, result);
-        }}
-      /> : null}
-      {isTabbedMailbox && searchOpen && query.trim() && includeArchived && (remoteSearchState !== "searching" || (!loading && visibleThreads.length > 0)) ? (
-        <SearchStatusToast remoteSearchState={remoteSearchState} status={searchStatus} onDismiss={() => setSearchStatus(null)} />
-      ) : null}
-      {lightboxImageSrc ? (
-        <ImageLightbox src={lightboxImageSrc} onClose={() => setLightboxImageSrc(null)} />
-      ) : null}
-      <RecordingDialogs
-        ownAddresses={meetingOwnAddresses}
-        onOpenNote={openCapturedNote}
-        onAddMeetingNote={(ev) => { void openMeetingNote(ev); }}
-        onNotice={setNotice}
+      <AppOverlays
+        palette={paletteOpen ? { context, execute: executeCommand, onClose: () => setPaletteOpen(false), onOpenNote: openNote } : null}
+        extraCommands={paletteExtraCommands}
+        closeShortcutHelp={shortcutHelpOpen ? () => setShortcutHelpOpen(false) : undefined}
+        settings={settingsOpen ? {
+          section: settingsSection,
+          onSectionChange: setSettingsSection,
+          onClose: () => setSettingsOpen(false),
+          preferences,
+          mailAccounts: mailAccountSettings,
+          oauthClients: googleOAuthClients,
+          organizationSettings: googleOAuthClients.organizationSettings,
+          onManageFolders: setFolderAccountId,
+          calendarAccounts: calendar,
+          splitInboxes: {
+            ...splitInboxCatalog,
+            relinkLabel: async (id, labelId) => {
+              await splitInboxCatalog.relinkLabel(id, labelId);
+              await loadThreadsRef.current(queryRef.current);
+            },
+          },
+          mutedSenders: senderRuleCatalog,
+          labelsByAccount,
+          signatures: signatureLibrary,
+          snippets: snippetLibrary,
+          syncStatus,
+          recoveryStatus,
+          syncDiagnostics,
+          onAiConfigChange: refreshAiAvailability,
+          onSettingsImported: async (result) => { await applyImportedSettings(result); await signatureLibrary.refresh(); },
+          onOpenNote: (noteId) => { setSettingsOpen(false); openNote(noteId); },
+        } : null}
+        labelManager={folderAccountId || labelTargetIds?.length ? {
+          folderAccountId,
+          labelTargetAccountId,
+          labelTargetIds,
+          labelsByAccount,
+          accounts,
+          threads,
+          onClose: () => { setLabelTargetIds(null); setFolderAccountId(null); },
+          onCreate: createLabel,
+          onDelete: deleteLabel,
+          onRename: renameLabel,
+          onToggle: (label, value) => { executeCommand(labelCommand(label.id, label.name, value)); },
+        } : null}
+        openSettingsAt={openSettingsAt}
+        availableAccounts={{ accounts: newlyAvailableAccounts, suppressed: viewingAccountSettings, onDismiss: acknowledgeAvailableAccounts }}
+        notice={notice}
+        dismissNotice={() => setNotice(null)}
+        approval={mcpApprovals}
+        onEditApprovedDraft={(draftId) => { draftSelection.open(draftId); correspondence.openDraft({ id: draftId }); }}
+        snooze={snoozeTargets ? {
+          targets: snoozeTargets,
+          onClose: () => setSnoozeTargets(null),
+          onSave: async (until) => {
+            const result = await conversationSnooze.snooze(snoozeTargets, until);
+            rememberUndo({ id: "thread.snooze", title: "Snooze", keys: [], group: "Triage", enabled: () => true, run: async () => result, undo: undoResult }, result);
+          },
+        } : null}
+        searchStatus={isTabbedMailbox && searchOpen && query.trim() && includeArchived && (remoteSearchState !== "searching" || (!loading && visibleThreads.length > 0))
+          ? { remoteSearchState, status: searchStatus, onDismiss: () => setSearchStatus(null) } : null}
+        lightbox={lightboxImageSrc ? { src: lightboxImageSrc, onClose: () => setLightboxImageSrc(null) } : null}
+        recording={{ ownAddresses: meetingOwnAddresses, onOpenNote: openCapturedNote, onAddMeetingNote: (event) => { void openMeetingNote(event); }, onNotice: setNotice }}
       />
     </>
     </RecordingContext.Provider>
