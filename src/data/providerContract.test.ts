@@ -20,7 +20,7 @@ const fakeBackend: Record<string, (args: Args) => Promise<unknown>> = {
   create_label: (a) => demoClient.createLabel(a.request.name, a.request.accountId, a.request.folder),
   mutate_thread: (a) => demoClient.mutateThread(a.mutation),
   delete_label: (a) => demoClient.deleteLabel(a.id, a.accountId),
-  ai_summarize_thread: (a) => demoClient.summarizeThread(a.threadId, a.provider, a.model, a.endpoint, a.reasoning),
+  ai_summarize_thread: (a) => demoClient.summarizeThread(a.threadId, a.config.provider, a.config.model, a.config.endpoint, a.config.reasoning),
 };
 
 beforeEach(() => {

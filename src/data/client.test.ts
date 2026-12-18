@@ -25,7 +25,7 @@ describe("native AI request payloads", () => {
     const context = { subject: "Hello", messages: [] };
     const profile = { aboutYou: "Designer", reviewInstructions: "Be concise" };
     await client.generateReply(context, "Decline", "openai", "model", null, "default", profile);
-    expect(sent("ai_generate_reply")).toEqual({ control: { requestId: expect.any(String), price: null }, context, instruction: "Decline", provider: "openai", model: "model", endpoint: null, reasoning: "default", profile });
+    expect(sent("ai_generate_reply")).toEqual({ context, instruction: "Decline", profile, config: { provider: "openai", model: "model", endpoint: null, reasoning: "default", control: { requestId: expect.any(String), price: null } } });
   });
 
   it("reads one task by id through the native command", async () => {
@@ -71,14 +71,14 @@ describe("native AI request payloads", () => {
 
   it("forwards the reasoning switch for fast-tier work", async () => {
     await client.summarizeThread("thread-1", "fireworks", "fast", null, "off");
-    expect(sent("ai_summarize_thread")).toEqual({ control: { requestId: expect.any(String), price: null }, threadId: "thread-1", provider: "fireworks", model: "fast", endpoint: null, reasoning: "off" });
+    expect(sent("ai_summarize_thread")).toEqual({ threadId: "thread-1", config: { provider: "fireworks", model: "fast", endpoint: null, reasoning: "off", control: { requestId: expect.any(String), price: null } } });
 
     const context = { subject: "Hello", messages: [] };
     await client.generateReply(context, "", "fireworks", "fast", null, "off");
-    expect(sent("ai_generate_reply")).toEqual({ control: { requestId: expect.any(String), price: null }, context, instruction: "", provider: "fireworks", model: "fast", endpoint: null, reasoning: "off" });
+    expect(sent("ai_generate_reply")).toEqual({ context, instruction: "", config: { provider: "fireworks", model: "fast", endpoint: null, reasoning: "off", control: { requestId: expect.any(String), price: null } } });
 
     await client.enrichContact("contact-1", "fireworks", "fast", null, ["role"], false, undefined, "off");
-    expect(sent("ai_enrich_contact")).toMatchObject({ id: "contact-1", model: "fast", emptyFields: ["role"], reasoning: "off" });
+    expect(sent("ai_enrich_contact")).toMatchObject({ id: "contact-1", emptyFields: ["role"], config: { model: "fast", reasoning: "off" } });
   });
 
   it("asks for the model's default reasoning when the caller does not say", async () => {
@@ -86,8 +86,14 @@ describe("native AI request payloads", () => {
     await client.generateReply({ subject: "Hello", messages: [] }, "", "fireworks", "model", null);
     await client.enrichContact("contact-1", "fireworks", "model", null, ["role"]);
     for (const command of ["ai_summarize_thread", "ai_generate_reply", "ai_enrich_contact"]) {
-      expect(sent(command)).toMatchObject({ reasoning: "default" });
+      expect(sent(command)).toMatchObject({ config: { reasoning: "default" } });
     }
+  });
+
+  it("keeps the meeting brief request flat", async () => {
+    const reference = { version: 1 as const, kind: "event" as const, id: "evt", account: "me@example.com", calendar: "work" };
+    await client.prepareMeetingBrief(reference, null, null, "rev-1", "openai", "gpt-4o", null, "off");
+    expect(sent("prepare_meeting_brief")).toEqual({ control: { requestId: expect.any(String), price: null }, reference, mailScope: null, selection: null, expectedPayloadRevision: "rev-1", provider: "openai", model: "gpt-4o", endpoint: null, reasoning: "off" });
   });
 });
 

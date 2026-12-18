@@ -1,5 +1,5 @@
 import { isTauri } from "../runtime";
-import { invokeAi } from "../aiRequests";
+import { invokeAi, invokeAiFlat } from "../aiRequests";
 import { dateInputValue, localDayStart } from "../calendarTime";
 import {
   BOUNDED_LOCAL_READ,
@@ -325,13 +325,13 @@ export const tauriClient: MailClient = {
   latestTranscribedRecording: () => read("latest_transcribed_recording"),
   recordingReviewContext: (id) => read("recording_review_context", { id }),
   summarizeRecording: (id, provider, model, endpoint, reasoning = "default", includeMyNotes = false, range = null, summaryInstructions = null) =>
-    invokeAi("summarize_recording", { id, provider, model, endpoint, reasoning, includeMyNotes, range, summaryInstructions }, id),
+    invokeAiFlat("summarize_recording", { id, provider, model, endpoint, reasoning, includeMyNotes, range, summaryInstructions }, id),
   requestRecordingPermissions: () => complete("request_recording_permissions"),
   confirmRecordingQuit: () => complete("recording_confirm_quit"),
   meetingContext: (reference, mailScope = null) => read("meeting_context", { reference, mailScope }),
   meetingSourcePreview: (reference, mailScope = null, selection = null) => read("meeting_source_preview", { reference, mailScope, selection }),
   prepareMeetingBrief: (reference, mailScope, selection, expectedPayloadRevision, provider, model, endpoint, reasoning = "default") =>
-    invokeAi("prepare_meeting_brief", { reference, mailScope, selection, expectedPayloadRevision, provider, model, endpoint, reasoning }),
+    invokeAiFlat("prepare_meeting_brief", { reference, mailScope, selection, expectedPayloadRevision, provider, model, endpoint, reasoning }),
   saveMeetingAgenda: (reference, noteId, date, expectedRevision, operationId, entry, items) =>
     complete("save_meeting_agenda", { reference, noteId, date, expectedRevision, operationId, entry, items }),
   undoMeetingAgenda: (operationId) => complete("undo_meeting_agenda", { operationId }),

@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { invoke } from "@tauri-apps/api/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { invokeAi } from "./aiRequests";
+import { invokeAiFlat } from "./aiRequests";
 import { mailClient } from "./data/client";
 import { saveAiModel, saveAiProvider } from "./aiSettings";
 import type { DraftHandoff, FollowThroughSave, MeetingContext, MeetingRecap, MeetingRecording, MeetingSection, RecordingReviewContext, RecordingSettings, ScheduleEvent } from "./domain";
@@ -491,7 +491,7 @@ describe("MeetingFollowThroughDialog", () => {
     let release = () => {};
     vi.mocked(invoke).mockImplementation((command) => command === "summarize_recording"
       ? new Promise((resolve) => { release = () => resolve(undefined); }) : Promise.resolve());
-    const request = invokeAi("summarize_recording", { id: "rec-1" }, "rec-1");
+    const request = invokeAiFlat("summarize_recording", { id: "rec-1" }, "rec-1");
     const finish = () => act(async () => { release(); await request; });
     openRecapRequests.push(finish);
     return finish;

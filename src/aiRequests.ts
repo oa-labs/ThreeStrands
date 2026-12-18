@@ -20,25 +20,75 @@ const publish = () => listeners.forEach((listener) => listener());
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 export function usePendingAiRequests() { return useSyncExternalStore(subscribe, () => pending); }
 
+/** Commands in `commands/ai.rs` whose provider, model, endpoint, custom
+ * endpoint ID, reasoning, and request control travel as one nested `config`
+ * (`AiInvocationConfig`). Callers still pass those options flat; `invokeAi`
+ * groups them under `config` and leaves every other argument top-level. */
+export type AiConfigCommand =
+  | "ai_test_connection"
+  | "ai_summarize_thread"
+  | "ai_analyze_thread"
+  | "ai_thread_chat"
+  | "ai_brief_thread"
+  | "ai_enrich_contact"
+  | "ai_find_times"
+  | "ai_review_draft"
+  | "ai_draft_email_note"
+  | "ai_suggest_note_layout"
+  | "ai_generate_reply"
+  | "ai_verify_commitments";
+
+/** Commands outside `ai.rs` that keep the flat provider/model/endpoint/
+ * customEndpointId/reasoning/control fields. */
+export type AiFlatCommand = "summarize_recording" | "prepare_meeting_brief";
+
+function nestedConfigPayload(
+  args: Record<string, unknown>,
+  defaultCustomEndpointId: string | null | undefined,
+  control: { requestId: string; price: unknown },
+): Record<string, unknown> {
+  const { provider, model, endpoint, customEndpointId, reasoning, control: _suppliedControl, ...rest } = args;
+  const config: Record<string, unknown> = {};
+  if ("provider" in args) config.provider = provider;
+  if ("model" in args) config.model = model;
+  if ("endpoint" in args) config.endpoint = endpoint;
+  if ("customEndpointId" in args) config.customEndpointId = customEndpointId;
+  if (defaultCustomEndpointId) config.customEndpointId = defaultCustomEndpointId;
+  if ("reasoning" in args) config.reasoning = reasoning;
+  config.control = control;
+  return { ...rest, config };
+}
+
 /** Retain the native promise until cancellation is acknowledged; rejecting a
  * webview promise alone cannot abort a provider request. No payloads are kept. */
-export async function invokeAi<T>(command: string, args: Record<string, unknown>, owner?: string): Promise<T> {
+async function invokeAiRequest<T>(command: string, args: Record<string, unknown>, owner: string | undefined, nested: boolean): Promise<T> {
   const requestId = crypto.randomUUID();
   const price = resolveAiPrice(args.provider as AiProvider, String(args.model ?? ""));
   const request = args.request as { threadId?: string; sourceMessageId?: string } | undefined;
   const target = owner ?? (args.threadId as string | undefined) ?? request?.threadId ?? request?.sourceMessageId ?? (args.id as string | undefined) ?? null;
-  const customEndpointId = args.provider === "custom" && args.customEndpointId === undefined
+  const defaultCustomEndpointId = args.provider === "custom" && args.customEndpointId === undefined
     ? readAiCustomEndpointId()
     : undefined;
-  const payload = customEndpointId
-    ? { ...args, customEndpointId, control: { requestId, price: price ?? null } }
-    : { ...args, control: { requestId, price: price ?? null } };
+  const control = { requestId, price: price ?? null };
+  const payload = nested
+    ? nestedConfigPayload(args, defaultCustomEndpointId, control)
+    : defaultCustomEndpointId
+      ? { ...args, customEndpointId: defaultCustomEndpointId, control }
+      : { ...args, control };
   pending = [...pending, { requestId, command, owner: target }]; publish();
   try {
     return await invokeWithPolicy<T>(command, payload, WAIT_FOR_NATIVE_COMPLETION);
   } finally {
     pending = pending.filter((request) => request.requestId !== requestId); publish();
   }
+}
+
+export function invokeAi<T>(command: AiConfigCommand, args: Record<string, unknown>, owner?: string): Promise<T> {
+  return invokeAiRequest(command, args, owner, true);
+}
+
+export function invokeAiFlat<T>(command: AiFlatCommand, args: Record<string, unknown>, owner?: string): Promise<T> {
+  return invokeAiRequest(command, args, owner, false);
 }
 export function cancelAiRequest(requestId: string): Promise<void> { return invoke("cancel_ai_request", { requestId }); }
 const demoSnapshot: AiRequestSnapshot = { policy: { dailyBudgetUsd: null }, day: "", chargedUsd: 0, active: [], records: [], maxConcurrent: 2, maxPending: 8 };

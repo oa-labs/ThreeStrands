@@ -3,8 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 import { invoke } from "@tauri-apps/api/core";
 import { AiCancelButton, AiRequestControls } from "./AiRequestControls";
-import { invokeAi, testAiConnection } from "./aiRequests";
-import { saveAiCatalogPrices, saveAiPrice } from "./aiSettings";
+import { invokeAi, invokeAiFlat, testAiConnection } from "./aiRequests";
+import { saveAiCatalogPrices, saveAiCustomEndpointId, saveAiPrice } from "./aiSettings";
 import { installTauriInternals } from "./test/tauriInternals";
 
 describe("native AI request controls", () => {
@@ -16,11 +16,11 @@ describe("native AI request controls", () => {
     saveAiPrice("openai","model",{inputPerMillion:2,outputPerMillion:8});
     const result = invokeAi("ai_generate_reply",{provider:"openai",model:"model",instruction:"private instruction"}, "thread-A").catch((error: unknown) => error);
     render(<AiCancelButton command="ai_generate_reply" owner="thread-A" />);
-    const call = vi.mocked(invoke).mock.calls.find(([command]) => command === "ai_generate_reply")![1] as {control:{requestId:string;price:unknown}};
-    expect(call.control.requestId).toMatch(/^[0-9a-f-]{36}$/);
-    expect(call.control.price).toEqual({inputPerMillion:2,outputPerMillion:8});
+    const call = vi.mocked(invoke).mock.calls.find(([command]) => command === "ai_generate_reply")![1] as {config:{control:{requestId:string;price:unknown}}};
+    expect(call.config.control.requestId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(call.config.control.price).toEqual({inputPerMillion:2,outputPerMillion:8});
     fireEvent.click(screen.getByRole("button",{name:"Cancel AI Request"}));
-    expect(invoke).toHaveBeenCalledWith("cancel_ai_request",{requestId:call.control.requestId});
+    expect(invoke).toHaveBeenCalledWith("cancel_ai_request",{requestId:call.config.control.requestId});
     // Acknowledging cancellation is not a synthetic timeout of the original call.
     expect(screen.getByRole("button",{name:"Cancel AI Request"})).toBeInTheDocument();
     await act(async () => { rejectRequest(new Error("AI request cancelled")); await result; });
@@ -31,20 +31,22 @@ describe("native AI request controls", () => {
     saveAiPrice("custom", "model", { inputPerMillion: 2, outputPerMillion: 8 });
     await testAiConnection("custom", " model ", " https://example.com ", "example");
     expect(invoke).toHaveBeenCalledWith("ai_test_connection", {
-      provider: "custom",
-      model: "model",
-      endpoint: "https://example.com",
-      customEndpointId: "example",
-      control: {
-        requestId: expect.any(String),
-        price: { inputPerMillion: 2, outputPerMillion: 8 },
+      config: {
+        provider: "custom",
+        model: "model",
+        endpoint: "https://example.com",
+        customEndpointId: "example",
+        control: {
+          requestId: expect.any(String),
+          price: { inputPerMillion: 2, outputPerMillion: 8 },
+        },
       },
     });
   });
   it("sends the catalog price when the user entered none, and the user's price over it", async () => {
     vi.mocked(invoke).mockResolvedValue(undefined);
     saveAiCatalogPrices("straitly", [{ id: "m", label: null, price: { inputPerMillion: 3, outputPerMillion: 15 } }]);
-    const priceOf = () => (vi.mocked(invoke).mock.calls.at(-1)![1] as { control: { price: unknown } }).control.price;
+    const priceOf = () => (vi.mocked(invoke).mock.calls.at(-1)![1] as { config: { control: { price: unknown } } }).config.control.price;
     await invokeAi("ai_generate_reply", { provider: "straitly", model: "m" });
     expect(priceOf()).toEqual({ inputPerMillion: 3, outputPerMillion: 15 });
     saveAiPrice("straitly", "m", { inputPerMillion: 1, outputPerMillion: 2 });
@@ -53,12 +55,44 @@ describe("native AI request controls", () => {
     await invokeAi("ai_generate_reply", { provider: "straitly", model: "unlisted" });
     expect(priceOf()).toBeNull();
   });
+  it("nests the invocation options under config and keeps other arguments top-level", async () => {
+    vi.mocked(invoke).mockResolvedValue(undefined);
+    saveAiCustomEndpointId("default-endpoint");
+    await invokeAi("ai_summarize_thread", { threadId: "t1", provider: "custom", model: "m", endpoint: "https://example.com", reasoning: "off" });
+    expect(invoke).toHaveBeenLastCalledWith("ai_summarize_thread", {
+      threadId: "t1",
+      config: {
+        provider: "custom",
+        model: "m",
+        endpoint: "https://example.com",
+        customEndpointId: "default-endpoint",
+        reasoning: "off",
+        control: { requestId: expect.any(String), price: null },
+      },
+    });
+    await invokeAi("ai_summarize_thread", { threadId: "t1", provider: "custom", model: "m", endpoint: null, reasoning: "off", customEndpointId: "explicit" });
+    expect(vi.mocked(invoke).mock.calls.at(-1)![1]).toMatchObject({ config: { customEndpointId: "explicit" } });
+  });
+  it("keeps the flat payload for legacy commands", async () => {
+    vi.mocked(invoke).mockResolvedValue(undefined);
+    saveAiCustomEndpointId("default-endpoint");
+    await invokeAiFlat("summarize_recording", { id: "rec-1", provider: "custom", model: "m", endpoint: null, reasoning: "off" });
+    expect(invoke).toHaveBeenLastCalledWith("summarize_recording", {
+      id: "rec-1",
+      provider: "custom",
+      model: "m",
+      endpoint: null,
+      reasoning: "off",
+      customEndpointId: "default-endpoint",
+      control: { requestId: expect.any(String), price: null },
+    });
+  });
   it.each([
     ["ai_brief_thread", {threadId:"A"}],
     ["ai_thread_chat", {request:{threadId:"A"}}],
     ["ai_enrich_contact", {id:"A"}],
     ["ai_find_times", {request:{sourceMessageId:"A"}}],
-  ])("keeps cancellation scoped to its owner for %s", async (command,args) => {
+  ] as const)("keeps cancellation scoped to its owner for %s", async (command,args) => {
     const releases: (()=>void)[]=[];
     vi.mocked(invoke).mockImplementation(() => new Promise<void>((resolve) => releases.push(resolve)));
     const a=invokeAi(command,args);
