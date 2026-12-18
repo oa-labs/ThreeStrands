@@ -940,307 +940,375 @@ impl TransferPayload {
         }
         validate_retention_days(self.retention_days)
             .map_err(|_| "The transfer contains an invalid retention period".to_string())?;
-        let mut account_emails = HashSet::new();
-        for account in &self.accounts {
-            validate_required_text("account email", &account.email, 320)?;
-            if account.email.trim() != account.email
-                || !account.email.contains('@')
-                || !account_emails.insert(account.email.to_ascii_lowercase())
-            {
-                return Err("The transfer contains an invalid account email".to_string());
-            }
-            if let Some(name) = &account.display_name {
-                validate_required_text("account display name", name, 200)?;
-            }
-            if let Some(nickname) = &account.nickname {
-                if nickname.trim().is_empty()
-                    || nickname.chars().count() > 200
-                    || nickname.chars().any(char::is_control)
-                {
-                    return Err("The transfer contains an invalid account nickname".to_string());
-                }
-            }
-            if account.color.len() != 7
-                || !account.color.starts_with('#')
-                || !account.color[1..]
-                    .chars()
-                    .all(|character| character.is_ascii_hexdigit())
-            {
-                return Err("The transfer contains an invalid account color".to_string());
-            }
-            if !is_known_account_provider(&account.provider) {
-                return Err("The transfer contains an unrecognized account provider".to_string());
-            }
-            if account.gmail_imap_converted
-                && (account.provider != "imap"
-                    || !account.imap.as_ref().is_some_and(|imap| {
-                        imap.imap_host.eq_ignore_ascii_case("imap.gmail.com")
-                            && imap.imap_username.eq_ignore_ascii_case(&account.email)
-                    }))
-            {
-                return Err(
-                    "The transfer contains an invalid Gmail IMAP connection binding".into(),
-                );
-            }
-            let bindings = &account.imap_label_bindings;
-            if bindings.len() > 10_000
-                || (!bindings.is_empty() && (account.imap.is_none() || account.provider != "imap"))
-            {
-                return Err("The transfer contains invalid IMAP label bindings".into());
-            }
-            let mut ids = HashSet::new();
-            let mut names = HashSet::new();
-            for binding in bindings {
-                validate_required_text("IMAP label id", &binding.label_id, MAX_TEXT_LENGTH)?;
-                if !ids.insert(&binding.label_id)
-                    || !(binding.label_id.starts_with("lf:")
-                        || binding.label_id.starts_with("folder:")
-                        || binding.label_id.starts_with("imap-label:"))
-                {
-                    return Err("The transfer contains an invalid IMAP label id".into());
-                }
-                if let Some(mailbox) = &binding.mailbox {
-                    validate_required_text("IMAP label path", mailbox, MAX_TEXT_LENGTH)?;
-                    if !names.insert(mailbox) || !binding.uidvalidity.is_some_and(|uid| uid != 0) {
-                        return Err("The transfer contains an invalid IMAP label binding".into());
-                    }
-                } else if binding.uidvalidity.is_some() {
-                    return Err(
-                        "The transfer contains an invalid retired IMAP label binding".into(),
-                    );
-                }
-            }
-        }
-        let mut split_ids = HashSet::new();
-        for split in &self.split_inboxes {
-            validate_required_text("Split Inbox id", &split.id, 128)?;
-            if !split_ids.insert(&split.id) {
-                return Err("The transfer contains a duplicate Split Inbox".to_string());
-            }
-            validate_required_text("Split Inbox name", &split.name, 200)?;
-            validate_required_text(
-                "Split Inbox match value",
-                &split.match_value,
-                MAX_TEXT_LENGTH,
-            )?;
-            if !matches!(split.match_kind.as_str(), "domain" | "label" | "pattern") {
-                return Err("The transfer contains an invalid Split Inbox rule".to_string());
-            }
-            let mut providers = HashSet::new();
-            for binding in &split.label_bindings {
-                if split.match_kind != "label"
-                    || !matches!(binding.provider.as_str(), "gmail" | "imap")
-                    || !providers.insert(&binding.provider)
-                {
-                    return Err("The transfer contains an invalid Split Inbox label binding".into());
-                }
-                if let Some(id) = &binding.label_id {
-                    validate_required_text("Split Inbox local label id", id, MAX_TEXT_LENGTH)?;
-                }
-            }
-            if !account_emails.contains(&split.account_id.to_ascii_lowercase()) {
-                return Err(
-                    "The transfer contains a Split Inbox for an unknown account".to_string()
-                );
-            }
-        }
-        let mut snippet_ids = HashSet::new();
-        for snippet in &self.snippets {
-            validate_required_text("Snippet id", &snippet.id, 128)?;
-            if !snippet_ids.insert(&snippet.id) {
-                return Err("The transfer contains a duplicate Snippet".to_string());
-            }
-            validate_required_text("Snippet name", &snippet.name, 200)?;
-            // Unlike the other transferred text fields, a snippet body is
-            // stored HTML and may legitimately contain newlines, so it isn't
-            // run through `validate_text`'s single-line control-character
-            // check — only its length and emptiness matter here.
-            if snippet.body.len() > 20_000 {
-                return Err("The transfer contains an invalid Snippet body".to_string());
-            }
-            if snippet.body.trim().is_empty() {
-                return Err("The transfer contains an invalid Snippet body".to_string());
-            }
-        }
-        let mut contact_ids = HashSet::new();
-        let mut addresses = HashSet::new();
-        for contact in &self.contacts {
-            validate_required_text("contact id", &contact.id, 128)?;
-            if !contact_ids.insert(&contact.id)
-                || contact.addresses.is_empty()
-                || contact.addresses.len() > 100
-            {
-                return Err("The transfer contains an invalid contact".into());
-            }
-            for email in &contact.addresses {
-                validate_required_text("contact email", email, 320)?;
-                if !email.contains('@') || !addresses.insert(email.to_ascii_lowercase()) {
-                    return Err(
-                        "The transfer contains a duplicate or invalid contact address".into(),
-                    );
-                }
-            }
-            for (name, value, max) in [
-                ("display name", &contact.display_name, 200),
-                ("role", &contact.role, 200),
-                ("company", &contact.company, 200),
-                ("location", &contact.location, 200),
-                ("bio", &contact.bio, 4000),
-                ("notes", &contact.notes, 8000),
-            ] {
-                if let Some(value) = value {
-                    validate_required_text(name, value, max)?;
-                }
-            }
-            if contact.links.len() > 20
-                || contact.links.iter().any(|link| {
-                    if link.len() > 2048 {
-                        return true;
-                    }
-                    match url::Url::parse(link) {
-                        Ok(url) => url.scheme() != "https" || url.host_str().is_none(),
-                        Err(_) => true,
-                    }
-                })
-            {
-                return Err("The transfer contains an invalid contact link".into());
-            }
-            crate::db::contacts::normalize_birthday(contact.birthday.as_deref())
-                .map_err(|_| "The transfer contains an invalid contact birthday")?;
-            if let Some(phone) = &contact.phone {
-                crate::db::contacts::normalize_phone(Some(phone))
-                    .map_err(|_| "The transfer contains an invalid contact phone number")?;
-            }
-            if let Some(zone) = &contact.time_zone {
-                crate::db::contacts::validate_time_zone(zone)
-                    .map_err(|_| "The transfer contains an invalid contact timezone")?;
-            }
-            crate::db::contacts::validate_keep_in_touch(&KeepInTouch::from(&contact.keep_in_touch))
-                .map_err(|_| "The transfer contains invalid keep-in-touch settings")?;
-            if let Some(photo) = &contact.photo_data {
-                use base64::{engine::general_purpose::STANDARD, Engine};
-                let bytes = STANDARD
-                    .decode(photo)
-                    .map_err(|_| "The transfer contains an invalid contact photo")?;
-                crate::image_format::validate_contact_photo(&bytes)?;
-            }
-        }
-        let rules = self.sender_rules.as_deref().unwrap_or_default();
-        if rules.len() > crate::db::sender_rules::MAX_SENDER_RULES {
-            return Err("The transfer contains too many muted senders".to_string());
-        }
+        // Section order is part of the transfer contract: the first error
+        // is reported, so do not reorder. Cross-section dependencies are
+        // explicit: accounts produce `account_emails` for Split Inboxes
+        // and sender rules, contacts produce `contact_ids` for groups,
+        // and muted and blocked senders share `rule_ids` so an id cannot
+        // be used by both. Absent optional sections validate as empty
+        // here; stage/apply decides what absent means for local data.
+        let account_emails = validate_accounts(&self.accounts)?;
+        validate_split_inboxes(&self.split_inboxes, &account_emails)?;
+        validate_snippets(&self.snippets)?;
+        let contact_ids = validate_contacts(&self.contacts)?;
         let mut rule_ids = HashSet::new();
-        for rule in rules {
-            validate_required_text("muted sender id", &rule.id, 128)?;
-            if !rule_ids.insert(&rule.id) {
-                return Err("The transfer contains a duplicate muted sender".to_string());
-            }
-            if !account_emails.contains(&rule.account_id.to_ascii_lowercase()) {
-                return Err(
-                    "The transfer contains a muted sender for an unknown account".to_string(),
-                );
-            }
-            if rule.action != "mute"
-                || crate::db::sender_rules::normalize_rule_match(
-                    &rule.match_kind,
-                    &rule.match_value,
-                )
-                .is_err()
-                || chrono::DateTime::parse_from_rfc3339(&rule.created_at).is_err()
-            {
-                return Err("The transfer contains an invalid muted sender".to_string());
-            }
-        }
-        let blocks = self.blocked_senders.as_deref().unwrap_or_default();
-        let mut blocks_per_account: HashMap<String, usize> = HashMap::new();
-        let mut blocked_addresses = HashSet::new();
-        for block in blocks {
-            validate_required_text("blocked sender id", &block.id, 128)?;
-            if !rule_ids.insert(&block.id) {
-                return Err("The transfer contains a duplicate blocked sender".to_string());
-            }
-            let account = block.account_id.to_ascii_lowercase();
-            if !account_emails.contains(&account) {
-                return Err(
-                    "The transfer contains a blocked sender for an unknown account".to_string(),
-                );
-            }
-            let count = blocks_per_account.entry(account.clone()).or_default();
-            *count += 1;
-            if *count > crate::db::sender_rules::MAX_BLOCKED_SENDERS {
-                return Err("The transfer contains too many blocked senders".to_string());
-            }
-            let address = crate::db::sender_rules::normalize_rule_match("address", &block.address)
-                .map_err(|_| "The transfer contains an invalid blocked sender".to_string())?;
-            if !blocked_addresses.insert((account, address))
-                || chrono::DateTime::parse_from_rfc3339(&block.created_at).is_err()
-                || block
-                    .last_matched_at
-                    .as_deref()
-                    .is_some_and(|value| chrono::DateTime::parse_from_rfc3339(value).is_err())
-            {
-                return Err("The transfer contains an invalid blocked sender".to_string());
-            }
-        }
-        let mut calendar_emails = HashSet::new();
-        for account in &self.calendar_accounts {
-            validate_required_text(
-                "calendar account email",
-                &account.email,
-                MAX_CALENDAR_ACCOUNT_LENGTH,
-            )?;
-            // `google` is the only calendar provider this build stores, so
-            // anything else is refused like an unknown mail provider.
-            if account.email.trim() != account.email
-                || !account.email.contains('@')
-                || !calendar_emails.insert(account.email.to_ascii_lowercase())
-                || account.provider != "google"
-            {
-                return Err("The transfer contains an invalid calendar account".to_string());
-            }
-            for ids in [&account.calendar_ids, &account.availability_calendar_ids]
-                .into_iter()
-                .flatten()
-            {
-                let mut seen = HashSet::new();
-                for calendar_id in ids {
-                    validate_required_text("calendar id", calendar_id, MAX_CALENDAR_ID_LENGTH)?;
-                    if !seen.insert(calendar_id) {
-                        return Err("The transfer contains a duplicate calendar id".to_string());
-                    }
-                }
-            }
-        }
-        let groups = self.contact_groups.as_deref().unwrap_or_default();
-        if groups.len() > crate::db::contact_groups::MAX_CONTACT_GROUPS {
-            return Err("The transfer contains too many contact groups".into());
-        }
-        let mut group_ids = HashSet::new();
-        let mut group_names = HashSet::new();
-        for group in groups {
-            validate_required_text("contact group id", &group.id, 128)?;
-            validate_required_text("contact group created time", &group.created_at, 64)?;
-            let name = crate::db::contact_groups::validate_group_name(&group.name)
-                .map_err(|_| "The transfer contains an invalid contact group name")?;
-            crate::db::contact_groups::normalize_group_color(group.color.as_deref())
-                .map_err(|_| "The transfer contains an invalid contact group color")?;
-            crate::db::contact_groups::normalize_group_icon(group.icon.as_deref())
-                .map_err(|_| "The transfer contains an invalid contact group icon")?;
-            if !group_ids.insert(&group.id) || !group_names.insert(name.to_lowercase()) {
-                return Err("The transfer contains a duplicate contact group".into());
-            }
-            let mut members = HashSet::new();
-            if group.member_ids.len() > crate::db::contact_groups::MAX_GROUP_MEMBERS
-                || group
-                    .member_ids
-                    .iter()
-                    .any(|id| !contact_ids.contains(id) || !members.insert(id))
-            {
-                return Err("The transfer contains a contact group with invalid members".into());
-            }
-        }
+        validate_sender_rules(
+            self.sender_rules.as_deref().unwrap_or_default(),
+            &account_emails,
+            &mut rule_ids,
+        )?;
+        validate_blocked_senders(
+            self.blocked_senders.as_deref().unwrap_or_default(),
+            &account_emails,
+            &mut rule_ids,
+        )?;
+        validate_calendar_accounts(&self.calendar_accounts)?;
+        validate_contact_groups(
+            self.contact_groups.as_deref().unwrap_or_default(),
+            &contact_ids,
+        )?;
         Ok(())
     }
+}
+
+/// Lowercased mail account emails, for the sections that reference an
+/// account by email: Split Inboxes, muted senders, and blocked senders.
+fn validate_accounts(accounts: &[TransferAccount]) -> Result<HashSet<String>, String> {
+    let mut account_emails = HashSet::new();
+    for account in accounts {
+        validate_required_text("account email", &account.email, 320)?;
+        if account.email.trim() != account.email
+            || !account.email.contains('@')
+            || !account_emails.insert(account.email.to_ascii_lowercase())
+        {
+            return Err("The transfer contains an invalid account email".to_string());
+        }
+        if let Some(name) = &account.display_name {
+            validate_required_text("account display name", name, 200)?;
+        }
+        if let Some(nickname) = &account.nickname {
+            if nickname.trim().is_empty()
+                || nickname.chars().count() > 200
+                || nickname.chars().any(char::is_control)
+            {
+                return Err("The transfer contains an invalid account nickname".to_string());
+            }
+        }
+        if account.color.len() != 7
+            || !account.color.starts_with('#')
+            || !account.color[1..]
+                .chars()
+                .all(|character| character.is_ascii_hexdigit())
+        {
+            return Err("The transfer contains an invalid account color".to_string());
+        }
+        if !is_known_account_provider(&account.provider) {
+            return Err("The transfer contains an unrecognized account provider".to_string());
+        }
+        if account.gmail_imap_converted
+            && (account.provider != "imap"
+                || !account.imap.as_ref().is_some_and(|imap| {
+                    imap.imap_host.eq_ignore_ascii_case("imap.gmail.com")
+                        && imap.imap_username.eq_ignore_ascii_case(&account.email)
+                }))
+        {
+            return Err("The transfer contains an invalid Gmail IMAP connection binding".into());
+        }
+        validate_imap_label_bindings(account)?;
+    }
+    Ok(account_emails)
+}
+
+fn validate_imap_label_bindings(account: &TransferAccount) -> Result<(), String> {
+    let bindings = &account.imap_label_bindings;
+    if bindings.len() > 10_000
+        || (!bindings.is_empty() && (account.imap.is_none() || account.provider != "imap"))
+    {
+        return Err("The transfer contains invalid IMAP label bindings".into());
+    }
+    let mut ids = HashSet::new();
+    let mut names = HashSet::new();
+    for binding in bindings {
+        validate_required_text("IMAP label id", &binding.label_id, MAX_TEXT_LENGTH)?;
+        if !ids.insert(&binding.label_id)
+            || !(binding.label_id.starts_with("lf:")
+                || binding.label_id.starts_with("folder:")
+                || binding.label_id.starts_with("imap-label:"))
+        {
+            return Err("The transfer contains an invalid IMAP label id".into());
+        }
+        if let Some(mailbox) = &binding.mailbox {
+            validate_required_text("IMAP label path", mailbox, MAX_TEXT_LENGTH)?;
+            if !names.insert(mailbox) || !binding.uidvalidity.is_some_and(|uid| uid != 0) {
+                return Err("The transfer contains an invalid IMAP label binding".into());
+            }
+        } else if binding.uidvalidity.is_some() {
+            return Err("The transfer contains an invalid retired IMAP label binding".into());
+        }
+    }
+    Ok(())
+}
+
+fn validate_split_inboxes(
+    split_inboxes: &[TransferSplitInbox],
+    account_emails: &HashSet<String>,
+) -> Result<(), String> {
+    let mut split_ids = HashSet::new();
+    for split in split_inboxes {
+        validate_required_text("Split Inbox id", &split.id, 128)?;
+        if !split_ids.insert(&split.id) {
+            return Err("The transfer contains a duplicate Split Inbox".to_string());
+        }
+        validate_required_text("Split Inbox name", &split.name, 200)?;
+        validate_required_text(
+            "Split Inbox match value",
+            &split.match_value,
+            MAX_TEXT_LENGTH,
+        )?;
+        if !matches!(split.match_kind.as_str(), "domain" | "label" | "pattern") {
+            return Err("The transfer contains an invalid Split Inbox rule".to_string());
+        }
+        let mut providers = HashSet::new();
+        for binding in &split.label_bindings {
+            if split.match_kind != "label"
+                || !matches!(binding.provider.as_str(), "gmail" | "imap")
+                || !providers.insert(&binding.provider)
+            {
+                return Err("The transfer contains an invalid Split Inbox label binding".into());
+            }
+            if let Some(id) = &binding.label_id {
+                validate_required_text("Split Inbox local label id", id, MAX_TEXT_LENGTH)?;
+            }
+        }
+        if !account_emails.contains(&split.account_id.to_ascii_lowercase()) {
+            return Err("The transfer contains a Split Inbox for an unknown account".to_string());
+        }
+    }
+    Ok(())
+}
+
+fn validate_snippets(snippets: &[TransferSnippet]) -> Result<(), String> {
+    let mut snippet_ids = HashSet::new();
+    for snippet in snippets {
+        validate_required_text("Snippet id", &snippet.id, 128)?;
+        if !snippet_ids.insert(&snippet.id) {
+            return Err("The transfer contains a duplicate Snippet".to_string());
+        }
+        validate_required_text("Snippet name", &snippet.name, 200)?;
+        // Unlike the other transferred text fields, a snippet body is
+        // stored HTML and may legitimately contain newlines, so it isn't
+        // run through `validate_text`'s single-line control-character
+        // check — only its length and emptiness matter here.
+        if snippet.body.len() > 20_000 {
+            return Err("The transfer contains an invalid Snippet body".to_string());
+        }
+        if snippet.body.trim().is_empty() {
+            return Err("The transfer contains an invalid Snippet body".to_string());
+        }
+    }
+    Ok(())
+}
+
+/// Saved contact ids, for contact groups, which reference contacts by id.
+fn validate_contacts(contacts: &[TransferContact]) -> Result<HashSet<String>, String> {
+    let mut contact_ids = HashSet::new();
+    let mut addresses = HashSet::new();
+    for contact in contacts {
+        validate_required_text("contact id", &contact.id, 128)?;
+        if !contact_ids.insert(contact.id.clone())
+            || contact.addresses.is_empty()
+            || contact.addresses.len() > 100
+        {
+            return Err("The transfer contains an invalid contact".into());
+        }
+        for email in &contact.addresses {
+            validate_required_text("contact email", email, 320)?;
+            if !email.contains('@') || !addresses.insert(email.to_ascii_lowercase()) {
+                return Err("The transfer contains a duplicate or invalid contact address".into());
+            }
+        }
+        for (name, value, max) in [
+            ("display name", &contact.display_name, 200),
+            ("role", &contact.role, 200),
+            ("company", &contact.company, 200),
+            ("location", &contact.location, 200),
+            ("bio", &contact.bio, 4000),
+            ("notes", &contact.notes, 8000),
+        ] {
+            if let Some(value) = value {
+                validate_required_text(name, value, max)?;
+            }
+        }
+        if contact.links.len() > 20
+            || contact.links.iter().any(|link| {
+                if link.len() > 2048 {
+                    return true;
+                }
+                match url::Url::parse(link) {
+                    Ok(url) => url.scheme() != "https" || url.host_str().is_none(),
+                    Err(_) => true,
+                }
+            })
+        {
+            return Err("The transfer contains an invalid contact link".into());
+        }
+        crate::db::contacts::normalize_birthday(contact.birthday.as_deref())
+            .map_err(|_| "The transfer contains an invalid contact birthday")?;
+        if let Some(phone) = &contact.phone {
+            crate::db::contacts::normalize_phone(Some(phone))
+                .map_err(|_| "The transfer contains an invalid contact phone number")?;
+        }
+        if let Some(zone) = &contact.time_zone {
+            crate::db::contacts::validate_time_zone(zone)
+                .map_err(|_| "The transfer contains an invalid contact timezone")?;
+        }
+        crate::db::contacts::validate_keep_in_touch(&KeepInTouch::from(&contact.keep_in_touch))
+            .map_err(|_| "The transfer contains invalid keep-in-touch settings")?;
+        if let Some(photo) = &contact.photo_data {
+            use base64::{engine::general_purpose::STANDARD, Engine};
+            let bytes = STANDARD
+                .decode(photo)
+                .map_err(|_| "The transfer contains an invalid contact photo")?;
+            crate::image_format::validate_contact_photo(&bytes)?;
+        }
+    }
+    Ok(contact_ids)
+}
+
+/// Muted senders record their ids in `rule_ids`, which blocked senders
+/// then share, so one id cannot name both a mute and a block.
+fn validate_sender_rules(
+    rules: &[TransferSenderRule],
+    account_emails: &HashSet<String>,
+    rule_ids: &mut HashSet<String>,
+) -> Result<(), String> {
+    if rules.len() > crate::db::sender_rules::MAX_SENDER_RULES {
+        return Err("The transfer contains too many muted senders".to_string());
+    }
+    for rule in rules {
+        validate_required_text("muted sender id", &rule.id, 128)?;
+        if !rule_ids.insert(rule.id.clone()) {
+            return Err("The transfer contains a duplicate muted sender".to_string());
+        }
+        if !account_emails.contains(&rule.account_id.to_ascii_lowercase()) {
+            return Err("The transfer contains a muted sender for an unknown account".to_string());
+        }
+        if rule.action != "mute"
+            || crate::db::sender_rules::normalize_rule_match(&rule.match_kind, &rule.match_value)
+                .is_err()
+            || chrono::DateTime::parse_from_rfc3339(&rule.created_at).is_err()
+        {
+            return Err("The transfer contains an invalid muted sender".to_string());
+        }
+    }
+    Ok(())
+}
+
+fn validate_blocked_senders(
+    blocks: &[TransferBlockedSender],
+    account_emails: &HashSet<String>,
+    rule_ids: &mut HashSet<String>,
+) -> Result<(), String> {
+    let mut blocks_per_account: HashMap<String, usize> = HashMap::new();
+    let mut blocked_addresses = HashSet::new();
+    for block in blocks {
+        validate_required_text("blocked sender id", &block.id, 128)?;
+        if !rule_ids.insert(block.id.clone()) {
+            return Err("The transfer contains a duplicate blocked sender".to_string());
+        }
+        let account = block.account_id.to_ascii_lowercase();
+        if !account_emails.contains(&account) {
+            return Err(
+                "The transfer contains a blocked sender for an unknown account".to_string(),
+            );
+        }
+        let count = blocks_per_account.entry(account.clone()).or_default();
+        *count += 1;
+        if *count > crate::db::sender_rules::MAX_BLOCKED_SENDERS {
+            return Err("The transfer contains too many blocked senders".to_string());
+        }
+        let address = crate::db::sender_rules::normalize_rule_match("address", &block.address)
+            .map_err(|_| "The transfer contains an invalid blocked sender".to_string())?;
+        if !blocked_addresses.insert((account, address))
+            || chrono::DateTime::parse_from_rfc3339(&block.created_at).is_err()
+            || block
+                .last_matched_at
+                .as_deref()
+                .is_some_and(|value| chrono::DateTime::parse_from_rfc3339(value).is_err())
+        {
+            return Err("The transfer contains an invalid blocked sender".to_string());
+        }
+    }
+    Ok(())
+}
+
+fn validate_calendar_accounts(calendar_accounts: &[TransferCalendarAccount]) -> Result<(), String> {
+    let mut calendar_emails = HashSet::new();
+    for account in calendar_accounts {
+        validate_required_text(
+            "calendar account email",
+            &account.email,
+            MAX_CALENDAR_ACCOUNT_LENGTH,
+        )?;
+        // `google` is the only calendar provider this build stores, so
+        // anything else is refused like an unknown mail provider.
+        if account.email.trim() != account.email
+            || !account.email.contains('@')
+            || !calendar_emails.insert(account.email.to_ascii_lowercase())
+            || account.provider != "google"
+        {
+            return Err("The transfer contains an invalid calendar account".to_string());
+        }
+        for ids in [&account.calendar_ids, &account.availability_calendar_ids]
+            .into_iter()
+            .flatten()
+        {
+            let mut seen = HashSet::new();
+            for calendar_id in ids {
+                validate_required_text("calendar id", calendar_id, MAX_CALENDAR_ID_LENGTH)?;
+                if !seen.insert(calendar_id) {
+                    return Err("The transfer contains a duplicate calendar id".to_string());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Group members must be contacts from the same export, so `contact_ids`
+/// comes from [`validate_contacts`].
+fn validate_contact_groups(
+    groups: &[TransferContactGroup],
+    contact_ids: &HashSet<String>,
+) -> Result<(), String> {
+    if groups.len() > crate::db::contact_groups::MAX_CONTACT_GROUPS {
+        return Err("The transfer contains too many contact groups".into());
+    }
+    let mut group_ids = HashSet::new();
+    let mut group_names = HashSet::new();
+    for group in groups {
+        validate_required_text("contact group id", &group.id, 128)?;
+        validate_required_text("contact group created time", &group.created_at, 64)?;
+        let name = crate::db::contact_groups::validate_group_name(&group.name)
+            .map_err(|_| "The transfer contains an invalid contact group name")?;
+        crate::db::contact_groups::normalize_group_color(group.color.as_deref())
+            .map_err(|_| "The transfer contains an invalid contact group color")?;
+        crate::db::contact_groups::normalize_group_icon(group.icon.as_deref())
+            .map_err(|_| "The transfer contains an invalid contact group icon")?;
+        if !group_ids.insert(&group.id) || !group_names.insert(name.to_lowercase()) {
+            return Err("The transfer contains a duplicate contact group".into());
+        }
+        let mut members = HashSet::new();
+        if group.member_ids.len() > crate::db::contact_groups::MAX_GROUP_MEMBERS
+            || group
+                .member_ids
+                .iter()
+                .any(|id| !contact_ids.contains(id) || !members.insert(id))
+        {
+            return Err("The transfer contains a contact group with invalid members".into());
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Deserialize, Serialize)]
