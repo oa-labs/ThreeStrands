@@ -13,24 +13,18 @@ import { meetingDate, meetingEventReference, primaryMeetingNote } from "./meetin
 import { preparationKey } from "./meetingPrep";
 import { MeetingPrepActions } from "./meetingPrepActions";
 import type { MeetingCommitment } from "./domain";
-import { parseAddress } from "./emailAddress";
 import type { MeetingEntry } from "./noteMeetings";
 import { dailyNoteName } from "./noteDates";
 import type { ScheduleEvent, ThreadTask } from "./domain";
 import { markdownEntityLink, parseNoteReference, noteReferenceHref } from "./noteEntities";
-import { NoteBacklinks } from "./NoteEntityContext";
 import { useInboxAgents } from "./useInboxAgents";
 import { useInboxAssistantActions } from "./useInboxAssistantActions";
-import { InboxAssistantBanner } from "./InboxAssistantBanner";
 import type { Message, Thread } from "./domain";
 import { useSignatures } from "./useSignatures";
 import type { FilesWorkspaceSnapshot } from "./FilesWorkspace";
 import type { CalendarWorkspaceSnapshot } from "./CalendarWeekView";
 import {
   Bot,
-  Archive,
-  AlarmClock,
-  ArrowLeft,
   CalendarDays,
   Command as CommandIcon,
   ContactRound,
@@ -38,26 +32,13 @@ import {
   Inbox,
   LayoutDashboard,
   ListChecks,
-  ListPlus,
-  Mail,
-  MailCheck,
-  MailOpen,
   Moon,
   NotebookPen,
-  PanelRightClose,
-  PanelRightOpen,
   Pencil,
   RefreshCw,
-  RotateCcw,
   Settings as SettingsIcon,
-  ShieldAlert,
-  ShieldCheck,
   SquareCheckBig,
-  Star,
   Sun,
-  Tag,
-  Trash,
-  Unlink,
   X,
 } from "lucide-react";
 import {
@@ -78,34 +59,23 @@ import { RecordingIndicator } from "./RecordingIndicator";
 import { RecordingDialogs } from "./RecordingDialogs";
 import { RecordingContext } from "./recordingContext";
 import { useMeetingRecording } from "./useMeetingRecording";
-import { AccountScopeChip, AccountScopeProvider } from "./AccountScope";
-import { ActionButton, CommandPalette, FiltersButton, HoverTooltip, ShortcutHelp } from "./AppChrome";
+import { AccountScopeProvider } from "./AccountScope";
+import { CommandPalette, HoverTooltip, ShortcutHelp } from "./AppChrome";
 import { GettingStartedPanel, useGettingStarted } from "./GettingStarted";
 import { FirstRunWelcome } from "./FirstRunWelcome";
 import { SampleInbox } from "./SampleInbox";
 import { inboxCheckedLabel } from "./inboxZero";
-import { InboxZeroSections } from "./InboxZeroSections";
-import { SERVER_SEARCHING_COPY } from "./searchStatusCopy";
 import { SearchStatusToast } from "./SearchStatusToast";
 import type { GettingStartedStepId } from "./gettingStartedSteps";
-import { CalendarSidebar } from "./CalendarSidebar";
 import { eventDate, startOfLocalDay } from "./calendarTime";
-import { chatAttachmentOptions } from "./chatAttachments";
-import { STARRED_INBOX_ID } from "./starredInbox";
 import { commands, labelCommand, undoResult, type CommandResult, type MailboxKind, type RecordingCommands } from "./commands";
 import { FILES_CHANGED } from "./FileStarButton";
 import { draftRecipients } from "./composeChecks";
-import { ComposeContext, ReplyChecks } from "./ComposeContext";
-import { ContactCardContext } from "./ContactCard";
 import { meetingAvailabilityProfileId } from "./settings";
 import { AvailabilityProfileChoiceContext, type AvailabilityProfileChoice } from "./AvailabilityProfileChoice";
 import { SnoozeDialog } from "./SnoozeDialog";
 import { useConversationSnooze } from "./useConversationSnooze";
-import { ConversationBatchToolbar } from "./ConversationBatchToolbar";
-import { ContactMeetings } from "./ContactMeetings";
-import { ContextPanel } from "./ContextPanel";
 import { focusContextPanel, handleContextPanelKeyDown } from "./contextPanelFocus";
-import { SidePanelControls } from "./SidePanel";
 import { useEscapeDismiss } from "./useEscapeDismiss";
 import { CreateCalendarEventDialog } from "./CreateCalendarEventDialog";
 import { mailClient } from "./data/client";
@@ -113,21 +83,18 @@ import type { ActionProposal, MeetingProposal, SenderRule } from "./domain";
 import { EnrollmentRequestNotice } from "./EnrollmentRequestNotice";
 import { AvailableAccountsNotice } from "./AvailableAccountsNotice";
 import { errorMessage, logBackgroundFailure } from "./errors";
-import { FolderSwitcher } from "./FolderSwitcher";
 import { ICON_SIZE } from "./iconSizes";
 import { ImageLightbox } from "./ImageLightbox";
 import { LabelManager } from "./LabelManager";
-import { conversationLabelGroups, formatLabelName, labelCapabilities } from "./labels";
+import { conversationLabelGroups, labelCapabilities } from "./labels";
 import { MeetingProposalDialog } from "./MeetingProposalDialog";
-import { MessageCard } from "./MessageCard";
 import { OpenedCalendarDialog } from "./OpenedCalendarDialog";
-import { PanelResizeHandle, useInboxWidth } from "./PanelResizeHandle";
+import { useInboxWidth } from "./PanelResizeHandle";
 import { messagesWithQueuedReplies, queuedMessage } from "./queuedReplies";
-import { AvailabilitySection, focusAvailabilitySection } from "./RecipientSections";
-import { ensureMeetingSession, readSchedulingSession, seedFromChat, startSchedulingSession, threadSessionKey, useSchedulingSession } from "./schedulingSession";
-import { offersFindTimes, suggestedSearch } from "./scheduling";
+import { threadSessionKey, useSchedulingSession } from "./schedulingSession";
 import { recordRecentSearch } from "./recentSearches";
-import { MailSearch } from "./MailSearch";
+import { MailSidePanel } from "./MailSidePanel";
+import { MailWorkspace } from "./MailWorkspace";
 import type { SavedSearch } from "./savedSearches";
 import { isSavedSearchView, mailViewMatchesAccount } from "./mailViews";
 import { useSavedSearchCounts } from "./useSavedSearchCounts";
@@ -136,14 +103,10 @@ import type { SettingsSection } from "./settingsPanelTypes";
 import { readSettingsSection, saveSettingsSection } from "./settingsNavigation";
 import { TaskEditorDialog } from "./TaskEditorDialog";
 import { TaskSidebar, type TaskWorkspaceSnapshot } from "./TaskSidebar";
-import { conversationPeople, THREAD_ASSIST_ID, THREAD_SUGGESTIONS_ID, ThreadAssist } from "./ThreadAssist";
+import { THREAD_ASSIST_ID, THREAD_SUGGESTIONS_ID } from "./ThreadAssist";
 import { latestInvitationMessage } from "./calendarInvitations";
 import { useInvitationEvent } from "./useInvitationEvent";
-import { InvitationDay } from "./InvitationDay";
-import { sharedChatAttachments, ThreadChat } from "./ThreadChat";
 import { chatAnswerNoteTitle } from "./chatAnswerNote";
-import { ThreadList, ThreadRow } from "./ThreadList";
-import { ThreadTasks } from "./ThreadTasks";
 import { threadTextIndex } from "./threadTextIndex";
 import { bulkMessage, latestInbound, type TrustLink } from "./senderSignals";
 import { UnsubscribeConfirm } from "./UnsubscribeConfirm";
@@ -163,9 +126,9 @@ import { useAiAvailability } from "./useAiAvailability";
 import { useAppCommandContext } from "./useAppCommandContext";
 import { useAppPreferences } from "./useAppPreferences";
 import { useCommandExecution, useCommandUndo } from "./useCommandExecution";
-import { ThreadDrafts, threadDrafts } from "./ThreadDrafts";
-import { OutboxDetail, OutboxList, useCorrespondence } from "./useCorrespondence";
-import { DraftsList, useDraftSelection } from "./DraftsList";
+import { threadDrafts } from "./ThreadDrafts";
+import { useCorrespondence } from "./useCorrespondence";
+import { useDraftSelection } from "./DraftsList";
 import { useCheckedSelection } from "./useCheckedSelection";
 import { checkableOutboxKeys, outboxBatchAbility } from "./outboxView";
 import { useOutboxSelection } from "./useOutboxSelection";
@@ -194,10 +157,9 @@ import { useThreadIntelligence } from "./useThreadIntelligence";
 import { useThreadMutations } from "./useThreadMutations";
 import { useThreadSelection } from "./useThreadSelection";
 import { useTriageSession } from "./useTriageSession";
-import { MAIL_SIDE_PANEL_ID, useWorkspaces } from "./useWorkspaces";
+import { useWorkspaces } from "./useWorkspaces";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { formatShortcut } from "./shortcutLabels";
-import { plural } from "./plural";
 export { AccountSwitcher } from "./AccountSwitcher";
 export { messagesWithQueuedReplies } from "./queuedReplies";
 export { NOTICE_TIMEOUT_MS } from "./useNotice";
@@ -212,10 +174,6 @@ const FilesWorkspace = lazy(() => import("./FilesWorkspace").then((m) => ({ defa
 const NotesWorkspace = lazy(() => import("./NotesWorkspace").then((m) => ({ default: m.NotesWorkspace })));
 const ContactsWorkspace = lazy(() => import("./ContactsWorkspace").then((m) => ({ default: m.ContactsWorkspace })));
 const MeetingPreparation = lazy(() => import("./MeetingPreparation").then((m) => ({ default: m.MeetingPreparation })));
-
-// An Outbox message is shown alone and expanded: it has no conversation to
-// activate, collapse, scroll through, or reply within.
-const ignoreOutboxMessageEvent = () => {};
 
 export function App() {
   const inboxSize = useInboxWidth();
@@ -322,15 +280,14 @@ export function App() {
   });
   const {
     threads, setThreads, query, setQuery, queryRef, searchOpen, setSearchOpen, includeArchived,
-    inboxOnly, setInboxOnly, remoteSearchState, searchStatus, setSearchStatus, hasMoreResults, loading,
-    mailboxError, loadingMoreState,
-    loadThreads, loadThreadsRef, loadMoreResults, topUpThreads, contextOpenedThreadRef,
+    setInboxOnly, remoteSearchState, searchStatus, setSearchStatus, loading,
+    mailboxError,
+    loadThreads, loadThreadsRef, topUpThreads, contextOpenedThreadRef,
   } = mailboxThreads;
   const selection = useThreadSelection({ threads, selectedId, setSelectedId, query, includeArchived, contextOpenedThreadRef, activeMessageFilters, setActiveMessageFilters });
   const {
-    checkedIds, setCheckedIds, selectedThreadRowRef, selectAllRef,
-    toggleMessageFilter, clearMessageFilters, visibleThreads, selected, selectThread, applyThreadSelectionGesture,
-    toggleChecked,
+    checkedIds, setCheckedIds, selectedThreadRowRef,
+    visibleThreads, selected, selectThread,
   } = selection;
   const [notice, setNotice] = useNotice();
   const openRecordingSettings = useCallback(() => openSettingsAt("meetingRecording"), [openSettingsAt]);
@@ -674,10 +631,8 @@ export function App() {
     aiActionAvailable, aiActionFeatureEnabled,
   });
   const {
-    summaryPending, summaryError, runBrief, actionProposals, actionProposalSource,
-    actionAnalysisLoading, actionAnalysisError, actionAnalysisRequested, offeredTimes, offeredTimesError, proactivePending,
-    actionHiddenCount, actionExtraCount, chatByThread, chatPendingThreads, chatFailures, chatFocusRequest, askThread,
-    focusThreadChat, updateActionProposal, removeActionProposal, discardActionProposal,
+    runBrief, actionProposals, actionProposalSource, offeredTimes,
+    focusThreadChat, updateActionProposal, removeActionProposal,
     ownAddresses,
   } = intelligence;
   const tasks = useTaskActions({
@@ -770,11 +725,8 @@ export function App() {
       .then(openResult)
       .catch((reason: unknown) => setNotice({ message: errorMessage(reason) }));
   }, [composingApart, correspondence, selectThread, selectedId, setNotice, isTabbedMailbox, queryRef]);
-  const {
-    selectAdjacentMessage, activateMessage, toggleMessage, showMessage, showMessageLink, linkReveal, registerMessageNode,
-    respondToMessage,
-    editMessageAsNew,
-  } = useReaderActions({ reader, displayedMessages, visibleDetail, selected, correspondence, jumpToThread, mailbox, includeArchived, recordTriageEvent });
+  const readerActions = useReaderActions({ reader, displayedMessages, visibleDetail, selected, correspondence, jumpToThread, mailbox, includeArchived, recordTriageEvent });
+  const { selectAdjacentMessage, showMessage, showMessageLink } = readerActions;
   // The reader header judges trust as the Trust section does.
   const visibleBulk = useMemo(() => Boolean(visibleDetail && bulkMessage(
     visibleDetail,
@@ -1463,588 +1415,126 @@ export function App() {
             : null}
         />
       ) : null}
-      {mailInView && !showSampleInbox ? <>
-      <section id="inbox-panel" className="thread-column" aria-label="Inbox">
-        <PanelResizeHandle {...inboxSize} label="Resize Inbox" controlsId="inbox-panel" title="Drag to resize inbox. Use arrow keys to adjust; double-click to reset." />
-        <ErrorBoundary area="the inbox" resetKey={`${activeAccountId ?? "all"}:${mailbox}`}>
-        <header className="thread-header">
-          {mailbox === "drafts" && draftSelection.checkedIds.size > 0 ? (
-            <div className="batch-toolbar" role="toolbar" aria-label="Batch actions">
-              <label className="select-all">
-                <input
-                  type="checkbox"
-                  ref={(input) => {
-                    if (input) input.indeterminate = draftSelection.checkedIds.size < correspondence.drafts.length;
-                  }}
-                  checked={draftSelection.checkedIds.size === correspondence.drafts.length}
-                  aria-label="Select All Drafts" title={`Select all drafts (${formatShortcut("Mod+a")})`} aria-keyshortcuts="Meta+A Control+A"
-                  onChange={(event) => event.target.checked ? draftSelection.selectAll() : draftSelection.clear()}
-                />
-              </label>
-              <span className="batch-count">{draftSelection.checkedIds.size} selected</span>
-              <div className="batch-actions" style={{ "--batch-columns": 2 } as CSSProperties}>
-                <HoverTooltip label="Discard" placement="bottom">
-                  <ActionButton label="Discard" onClick={() => {
-                    const ids = [...draftSelection.checkedIds];
-                    draftSelection.clear();
-                    void discardWithUndo(() => correspondence.discardListedDrafts(ids), (count) => count === 1 ? "Draft discarded" : `${count} drafts discarded`);
-                  }}>
-                    <Trash size={ICON_SIZE.md} />
-                  </ActionButton>
-                </HoverTooltip>
-                <HoverTooltip label="Clear selection" placement="bottom" shortcut="Escape">
-                  <button
-                    className="btn-icon"
-                    aria-label={`Clear Selection (${formatShortcut("Escape")})`} title={`Clear selection (${formatShortcut("Escape")})`} aria-keyshortcuts="Escape"
-                    onClick={draftSelection.clear}
-                  >
-                    <X size={ICON_SIZE.lg} />
-                  </button>
-                </HoverTooltip>
-              </div>
-            </div>
-          ) : mailbox === "outbox" && outboxChecks.checkedIds.size > 0 ? (
-            <div className="batch-toolbar" role="toolbar" aria-label="Batch actions">
-              <label className="select-all">
-                <input
-                  type="checkbox"
-                  ref={(input) => {
-                    if (input) input.indeterminate = outboxChecks.checkedIds.size < checkableOutbox.length;
-                  }}
-                  checked={outboxChecks.checkedIds.size === checkableOutbox.length}
-                  aria-label="Select All Messages" title={`Select all messages you can act on (${formatShortcut("Mod+a")})`} aria-keyshortcuts="Meta+A Control+A"
-                  onChange={(event) => event.target.checked ? outboxChecks.selectAll() : outboxChecks.clear()}
-                />
-              </label>
-              <span className="batch-count">{outboxChecks.checkedIds.size} selected</span>
-              <div className="batch-actions" style={{ "--batch-columns": 3 } as CSSProperties}>
-                <HoverTooltip label={returnableSends.length ? `Return ${returnableSends.length} to Drafts` : "Nothing selected can return to Drafts"} placement="bottom">
-                  <ActionButton
-                    label={`Return ${returnableSends.length} to Drafts`}
-                    disabled={returnableSends.length === 0}
-                    onClick={() => {
-                      const ids = returnableSends;
-                      outboxChecks.clear();
-                      void correspondence.returnSendsToDrafts(ids);
-                    }}
-                  >
-                    <RotateCcw size={ICON_SIZE.md} />
-                  </ActionButton>
-                </HoverTooltip>
-                <HoverTooltip label={discardableSends.length ? `Discard ${discardableSends.length} failed messages` : "Only failed messages can be discarded"} placement="bottom">
-                  <ActionButton
-                    label={`Discard ${discardableSends.length} Failed Messages`}
-                    disabled={discardableSends.length === 0}
-                    onClick={() => {
-                      const ids = discardableSends;
-                      outboxChecks.clear();
-                      void discardWithUndo(() => correspondence.discardFailedSends(ids), (count) => count === 1 ? "Failed message discarded" : `${count} failed messages discarded`);
-                    }}
-                  >
-                    <Trash size={ICON_SIZE.md} />
-                  </ActionButton>
-                </HoverTooltip>
-                <HoverTooltip label="Clear selection" placement="bottom" shortcut="Escape">
-                  <button
-                    className="btn-icon"
-                    aria-label={`Clear Selection (${formatShortcut("Escape")})`} title={`Clear selection (${formatShortcut("Escape")})`} aria-keyshortcuts="Escape"
-                    onClick={outboxChecks.clear}
-                  >
-                    <X size={ICON_SIZE.lg} />
-                  </button>
-                </HoverTooltip>
-              </div>
-            </div>
-          ) : isThreadMailbox && checkedIds.size > 0 ? (
-            <ConversationBatchToolbar
-              inTrash={mailbox === "trash"}
-              inSpam={context.selectedSpam}
-              selectedCount={checkedIds.size}
-              allVisibleChecked={visibleThreads.length > 0 && visibleThreads.every((thread) => checkedIds.has(thread.id))}
-              allStarred={allSelectedThreadsStarred}
-              selectAllRef={selectAllRef}
-              onSelectAll={() => context.selectAllConversations?.()}
-              onClearSelection={() => setCheckedIds(new Set())}
-              onSnooze={() => executeById("thread.snooze")}
-              onReturnToInbox={mailbox === "snoozed" ? () => executeById("thread.returnSnoozed") : undefined}
-              onRun={runOnSelection}
-              onLabels={() => setLabelTargetIds([...checkedIds])}
-            />
-          ) : (
-            <>
-              <div className="thread-header-title">
-                <div className="mailbox-heading">
-                  <div className="mailbox-heading-context">
-                    <FolderSwitcher
-                      selected={isTabbedMailbox ? "inbox" : mailbox}
-                      inboxUnreadCount={mailboxUnreadCounts.inbox}
-                      draftCount={correspondence.draftCount}
-                      outboxCount={correspondence.outboxCount}
-                      onSelect={(folder) => {
-                        // A pointer choice in the menu is explicit, so it works
-                        // while a draft is open; the composer saves on the way out.
-                        if (folder === "inbox") context.openInbox();
-                        else if (folder === "allMail") context.openAllMail();
-                        else if (folder === "sent") context.openSent();
-                        else if (folder === "drafts") context.openDrafts();
-                        else if (folder === "outbox") context.openOutbox();
-                        else context.openTrash();
-                      }}
-                    />
-                    {accounts.length > 1 ? <AccountScopeChip accountId={activeAccountId} /> : null}
-                  </div>
-                  <div className="mailbox-title-row">
-                    <h1>
-                      {mailbox === "drafts"
-                        ? plural(correspondence.drafts.length, "draft")
-                        : mailbox === "outbox"
-                          ? `${outboxSelection.entries.length} outgoing`
-                          : plural(visibleThreads.length, "conversation")}
-                    </h1>
-                    {isThreadMailbox ? (
-                      <div className="mailbox-header-actions">
-                        {isTabbedMailbox ? (
-                          <HoverTooltip label="Add split inbox" placement="bottom">
-                            <button type="button" className="btn-icon" aria-label="Add Split Inbox" onClick={() => openSettingsAt("splitInboxes")}>
-                              <ListPlus size={ICON_SIZE.lg} />
-                            </button>
-                          </HoverTooltip>
-                        ) : null}
-                        <FiltersButton activeFilters={activeMessageFilters} onToggleFilter={toggleMessageFilter} />
-                      </div>
-                    ) : null}
-                  </div>
-                  {/* One tab is not a choice, so Main appears only beside at least one split. */}
-                  {isTabbedMailbox && accountSplitInboxes.length > 0 ? (
-                    <div className="mailbox-tabs">
-                      <div className="mailbox-tab-list" role="tablist" aria-label="Mailbox views">
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-label="Main"
-                          aria-description={mailboxCountsLoaded ? plural(mailboxUnreadCounts.inboxTotal, "conversation") : undefined}
-                          aria-selected={mailbox === "inbox"}
-                          className={`mailbox-tab ${mailbox === "inbox" ? "active" : ""}`}
-                          onClick={() => context.openInbox()}
-                        >
-                          Main{mailboxCountsLoaded && ` · ${mailboxUnreadCounts.inboxTotal}`}
-                        </button>
-                        {accountSplitInboxes.map((splitInbox) => {
-                          const isStarred = splitInbox.id === STARRED_INBOX_ID;
-                          const isSavedSearch = "savedSearch" in splitInbox;
-                          const count = isSavedSearch
-                            ? savedSearchCounts?.[splitInbox.id]
-                            : mailboxCountsLoaded
-                              ? isStarred ? mailboxUnreadCounts.starred ?? 0 : mailboxUnreadCounts.splitTotals[splitInbox.id] ?? 0
-                              : undefined;
-                          const active = mailbox === "split" && activeSplitInboxId === splitInbox.id;
-                          return (
-                            <button
-                              key={splitInbox.id}
-                              type="button"
-                              role="tab"
-                              aria-label={splitInbox.name}
-                              aria-description={count === undefined ? undefined : plural(count, "conversation")}
-                              title={isSavedSearch ? "Saved Search — does not route mail out of Main" : undefined}
-                              aria-selected={active}
-                              className={`mailbox-tab ${active ? "active" : ""}`}
-                              onClick={() => {
-                                if (isSavedSearch) restoreSavedSearch(splitInbox.savedSearch);
-                                context.openSplitInbox(splitInbox.id);
-                              }}
-                            >
-                              {isStarred && "★ "}{splitInbox.name}{count !== undefined && ` · ${count}`}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ) : null}
-                </div>
-              </div>
-            </>
-          )}
-        </header>
-        {isTabbedMailbox && searchOpen ? (
-          <div className="list-toolbar">
-            <MailSearch
-              accounts={accounts}
-              accountId={activeAccountId}
-              activeFilters={activeMessageFilters}
-              onCreateSearch={splitInboxCatalog.createSearch}
-              inputRef={searchRef}
-              query={query}
-              onCommit={commitMailSearch}
-              onInput={clearContextOpenedThread}
-              onEscape={closeSearch}
-              inboxOnly={inboxOnly}
-              onToggleInboxOnly={toggleInboxOnly}
-              labels={searchLabelNames}
-              loadContacts={loadSearchSuggestionContacts}
-            />
-          </div>
-        ) : null}
-        <ThreadList onRefresh={accounts.length ? refreshMailbox : undefined} role={isThreadMailbox || mailbox === "outbox" || mailbox === "drafts" ? "listbox" : "list"} aria-label={mailboxTitle}>
-          {mailbox === "drafts" ? (<>
-            <DraftsList
-              drafts={correspondence.drafts}
-              openId={correspondence.activeDraft?.id ?? null}
-              checkedIds={draftSelection.checkedIds}
-              showAccount={accounts.length > 1}
-              accountColors={accountColors}
-              onOpen={(draft) => { draftSelection.open(draft.id); correspondence.openDraft(draft); }}
-              onDiscard={(draft) => void discardWithUndo(() => correspondence.discardListedDraft(draft), () => "Draft discarded")}
-              onToggleCheck={draftSelection.toggle}
-              onSelectionGesture={draftSelection.applyGesture}
-            />
-          </>
-          ) : mailbox === "outbox" ? (<>
-            <OutboxList
-              entries={outboxSelection.entries}
-              selectedKey={outboxSelection.selectedEntry?.key ?? null}
-              clock={correspondence.clock}
-              onSelect={(key) => { outboxChecks.open(key); outboxSelection.select(key); }}
-              selectedRowRef={outboxSelection.selectedRowRef}
-              checkedKeys={outboxChecks.checkedIds}
-              onToggleCheck={outboxChecks.toggle}
-              onSelectionGesture={outboxChecks.applyGesture}
-            />
-          </>
-          ) : (
-            <>
-          {/* Calendar-only: the reader asks for a mail account, once, as it announces inbox zero. */}
-          {!calendarOnly && loading ? <p className="empty" role="status">{query.trim() ? "Searching mail…" : "Loading inbox…"}</p> : null}
-          {!calendarOnly && mailboxError ? <p className="empty mailbox-error" role="alert">{mailboxError}</p> : null}
-          {!calendarOnly && !loading && !mailboxError && !inboxZero && visibleThreads.length === 0 ? (
-            remoteSearchState === "searching" && query.trim() ? (
-              <p className="empty" role="status">{SERVER_SEARCHING_COPY}</p>
-            ) : activeMessageFilters.size > 0 ? (
-              <div className="empty">
-                <p>{query.trim() ? "No conversations match your search and filters." : "No conversations match the selected filters."}</p>
-                <button type="button" className="btn" onClick={clearMessageFilters}>Clear Filters</button>
-              </div>
-            ) : (
-              <p className="empty">{query.trim() ? "No conversations match your search." : mailbox === "trash" ? "No trashed messages." : mailbox === "sent" ? "No sent messages." : mailbox === "split" ? `No conversations in ${mailboxTitle}.` : "No conversations."}</p>
-            )
-          ) : null}
-          {visibleThreads.map((thread) => (
-            <ThreadRow
-              key={thread.id}
-              thread={thread}
-              selected={thread.id === selectedId}
-              checked={checkedIds.has(thread.id)}
-              showAccount={accounts.length > 1}
-              accountColor={accountColors.get(thread.accountId)}
-              onSelect={selectThreadFromList}
-              onToggleCheck={toggleChecked}
-              onSelectionGesture={applyThreadSelectionGesture}
-              rowRef={thread.id === selectedId ? selectedThreadRowRef : undefined}
-              hasTask={openTaskThreadIds.has(thread.id)}
-              showLocation={isTabbedMailbox && includeArchived}
-              ownAddresses={ownAddressList}
-            />
-          ))}
-          {!loading && hasMoreResults && visibleThreads.length > 0 ? (
-            <button className="btn load-more" onClick={() => void loadMoreResults()} disabled={loadingMoreState}>
-              {loadingMoreState ? "Loading…" : "Load More Results"}
-            </button>
-          ) : null}
-            </>
-          )}
-        </ThreadList>
-        </ErrorBoundary>
-      </section>
-
-      <section className="reader" aria-label="Conversation">
-        <ErrorBoundary area="this conversation" resetKey={`${mailbox}:${selectedId ?? ""}:${correspondence.activeDraft?.id ?? ""}`}>
-        {visibleDetail && (!correspondence.activeDraft || composerBelongsToVisibleThread) ? (
-          <>
-            <header className="reader-header">
-              <div>
-                {returnStep ? (
-                  <HoverTooltip label={`Back to ${returnStep.origin.label}`} shortcut="Escape" placement="bottom">
-                    <button type="button" className="btn-link reader-back" onClick={() => executeById("navigation.back")}>
-                      <ArrowLeft size={ICON_SIZE.sm} aria-hidden="true" />
-                      <span className="reader-back-label">Back to {returnStep.origin.label}</span>
-                    </button>
-                  </HoverTooltip>
-                ) : null}
-                {correspondence.parkedDraft ? (
-                  <HoverTooltip label="Return to Draft" shortcut="g then c" placement="bottom">
-                    <button type="button" className="btn-link reader-back" onClick={() => executeById("draft.resume")}>
-                      <Pencil size={ICON_SIZE.sm} aria-hidden="true" />
-                      <span className="reader-back-label">Return to Draft: {correspondence.parkedDraft.subject || "(no subject)"}</span>
-                    </button>
-                  </HoverTooltip>
-                ) : null}
-                {accounts.length > 1 && visibleDetail.thread.accountId !== "default" ? (
-                  <span className="reader-account-scope">{visibleDetail.thread.accountId}</span>
-                ) : null}
-                {conversationSystemLabels.length > 0 ? (
-                  <span className="eyebrow">{conversationSystemLabels.join(" · ")}</span>
-                ) : null}
-                <div className="subject-row">
-                  <h2>{visibleDetail.thread.subject}</h2>
-                  {conversationUserLabels.length > 0 ? (
-                    <span className="user-label-badges">
-                      {conversationUserLabels.map((label) => (
-                        <span key={label.id} className="user-label-badge">{formatLabelName(label)}</span>
-                      ))}
-                    </span>
-                  ) : null}
-                </div>
-              </div>
-              <div className="reader-actions">
-                <span onPointerDownCapture={() => { captureSelectionRef.current = snapshotMessageSelection(); }}
-                  onPointerCancel={() => { captureSelectionRef.current = undefined; }}
-                  onKeyDownCapture={() => { captureSelectionRef.current = undefined; }}>
-                  <HoverTooltip label="Add to Note…" shortcut="w" placement="bottom">
-                    <ActionButton label="Add to Note…" shortcut="w" onClick={() => {
-                      const selection = captureSelectionRef.current;
-                      captureSelectionRef.current = undefined;
-                      openAddToNote(selection);
-                    }}>
-                      <NotebookPen size={ICON_SIZE.lg} aria-hidden="true" />
-                    </ActionButton>
-                  </HoverTooltip>
-                </span>
-                <HoverTooltip label={selected?.starred ? "Unstar" : "Star"} shortcut="s" placement="bottom">
-                  <ActionButton
-                    label={selected?.starred ? "Unstar" : "Star"}
-                    shortcut="s"
-                    onClick={() => executeById("thread.star")}
-                  >
-                    <Star size={ICON_SIZE.lg} fill={selected?.starred ? "currentColor" : "none"} />
-                  </ActionButton>
-                </HoverTooltip>
-                <HoverTooltip
-                  label={selected?.unread ? "Mark read" : "Mark unread"}
-                  shortcut="u"
-                  placement="bottom"
-                >
-                  <ActionButton
-                    label={selected?.unread ? "Mark Read" : "Mark Unread"}
-                    shortcut="u"
-                    onClick={() => executeById("thread.read")}
-                  >
-                    {selected?.unread ? <MailOpen size={ICON_SIZE.lg} /> : <Mail size={ICON_SIZE.lg} />}
-                  </ActionButton>
-                </HoverTooltip>
-                {canUnsubscribe ? (
-                  <HoverTooltip label="Unsubscribe" shortcut="Mod+u" placement="bottom">
-                    <ActionButton label="Unsubscribe" shortcut="Mod+u" onClick={() => executeById("thread.unsubscribe")}>
-                      <Unlink size={ICON_SIZE.lg} />
-                    </ActionButton>
-                  </HoverTooltip>
-                ) : null}
-                <HoverTooltip label="Manage Labels" shortcut="l" placement="bottom">
-                  <ActionButton label="Labels" shortcut="l" onClick={() => executeById("labels.open")}>
-                    <Tag size={ICON_SIZE.lg} />
-                  </ActionButton>
-                </HoverTooltip>
-                {mailbox !== "trash" ? <HoverTooltip label={selected?.snoozedUntil ? "Reschedule Snooze" : "Snooze"} shortcut="h" placement="bottom">
-                  <ActionButton label={selected?.snoozedUntil ? "Reschedule Snooze" : "Snooze"} shortcut="h" onClick={() => executeById("thread.snooze")}><AlarmClock size={ICON_SIZE.lg} /></ActionButton>
-                </HoverTooltip> : null}
-                {mailbox === "snoozed" ? <HoverTooltip label="Return to Inbox" placement="bottom"><ActionButton label="Return to Inbox" onClick={() => executeById("thread.returnSnoozed")}><Inbox size={ICON_SIZE.lg} /></ActionButton></HoverTooltip> : null}
-                {mailbox === "trash" || mailbox === "snoozed" ? null : selected?.archived ? (
-                  <HoverTooltip label="Mark not done" shortcut="Shift+e" placement="bottom">
-                    <ActionButton label="Mark Not Done" shortcut="Shift+e" onClick={() => executeById("thread.unarchive")}>
-                      <Inbox size={ICON_SIZE.lg} />
-                    </ActionButton>
-                  </HoverTooltip>
-                ) : (
-                  <HoverTooltip label="Archive" shortcut="e" placement="bottom">
-                    <ActionButton label="Archive" shortcut="e" onClick={() => executeById("thread.archive")}>
-                      <Archive size={ICON_SIZE.lg} />
-                    </ActionButton>
-                  </HoverTooltip>
-                )}
-                {mailbox === "trash" ? (
-                  <HoverTooltip label="Restore" placement="bottom">
-                    <ActionButton label="Restore" onClick={() => executeById("thread.untrash")}>
-                      <RotateCcw size={ICON_SIZE.lg} />
-                    </ActionButton>
-                  </HoverTooltip>
-                ) : (
-                  <HoverTooltip label="Trash" shortcut="#" placement="bottom">
-                    <ActionButton label="Trash" shortcut="#" onClick={() => executeById("thread.trash")}>
-                      <Trash size={ICON_SIZE.lg} />
-                    </ActionButton>
-                  </HoverTooltip>
-                )}
-                {context.selectedSpam ? (
-                  <HoverTooltip label="Not spam" shortcut="!" placement="bottom">
-                    <ActionButton label="Not Spam" shortcut="!" onClick={() => executeById("thread.notSpam")}>
-                      <ShieldCheck size={ICON_SIZE.lg} />
-                    </ActionButton>
-                  </HoverTooltip>
-                ) : (
-                  <HoverTooltip label="Mark spam" shortcut="!" placement="bottom">
-                    <ActionButton label="Mark Spam" shortcut="!" onClick={() => executeById("thread.spam")}>
-                      <ShieldAlert size={ICON_SIZE.lg} />
-                    </ActionButton>
-                  </HoverTooltip>
-                )}
-                {narrowLayout ? (
-                  <HoverTooltip label={`Show ${scheduleShown ? "schedule" : "context"}`} placement="bottom">
-                    <ActionButton label={`Show ${scheduleShown ? "Schedule" : "Context"}`} expanded={sideDrawerOpen} onClick={openSideDrawer}>
-                      <PanelRightOpen size={ICON_SIZE.lg} />
-                    </ActionButton>
-                  </HoverTooltip>
-                ) : null}
-              </div>
-            </header>
-          </>
-        ) : null}
-        {/* Keep one message-stack host while a draft is active. A sync can
-            change whether a reply still belongs to the visible conversation;
-            moving the composer between separate branches would remount its
-            browser-owned contenteditable DOM and erase unsaved keystrokes. */}
-        {correspondence.activeDraft || visibleDetail ? (
-          <ContactCardContext.Provider value={contactCardActions}>
-          <div
-            className={`message-stack${correspondence.activeDraft && !composerBelongsToVisibleThread ? " draft-message-stack" : ""}`}
-            ref={visibleDetail && (!correspondence.activeDraft || composerBelongsToVisibleThread) ? reader.attachMessageStack : undefined}
-          >
-            {visibleDetail && (!correspondence.activeDraft || composerBelongsToVisibleThread) ? displayedMessages.map((message, index) => {
-                const isLatest = index === displayedMessages.length - 1;
-                const outcome = readerBodyOutcomes.get(message.id);
-                return (
-                  <MessageCard
-                    key={message.id}
-                    message={message}
-                    bodyError={outcome && "error" in outcome ? outcome.error : undefined}
-                    onRetryBody={retryReaderBody}
-                    invitationActions={message.id === invitationMessage?.id ? {
-                      calendarConnected,
-                      preferences: threadAvailability,
-                      threadId: visibleDetail.thread.id,
-                      onOpenCalendarSettings: () => openSettingsAt("calendarAccounts"),
-                    } : undefined}
-                    index={index}
-                    isLatest={isLatest}
-                    isExpanded={messageExpansionOverrides.get(message.id) ?? (isLatest || message.unread)}
-                    quoteExpanded={reader.presentationReady && reader.expandedQuoteMessageIds.has(message.id)}
-                    onQuoteExpandedChange={reader.setQuoteExpanded}
-                    isActive={(activeMessageId ?? latestDisplayedMessageId) === message.id}
-                    accounts={accounts}
-                    queuedItem={message.id.startsWith("outbox-")
-                      ? correspondence.outbox.find((item) => `outbox-${item.id}` === message.id)
-                      : undefined}
-                    loadRemoteImages={loadRemoteImages}
-                    theme={effectiveThemeValue}
-                    fontScale={fontScale / 100}
-                    fontFamily={fontFamily}
-                    emailZoom={emailZoom}
-                    emailMinimumFontSize={emailMinimumFontSize}
-                    emailTextColors={emailTextColors}
-                    threadText={displayedThreadText}
-                    onActivate={activateMessage}
-                    onToggle={toggleMessage}
-                    onRespond={respondToMessage}
-                    onEditAsNew={editMessageAsNew}
-                    onRegisterNode={registerMessageNode}
-                    onImageClick={setLightboxImageSrc}
-                    onNotice={showNoticeMessage}
-                    onOpenPublishingSettings={() => openSettingsAt("notes")}
-                    revealLink={linkReveal?.messageId === message.id ? linkReveal.reveal : null}
-                    subject={visibleDetail.thread.subject}
-                    bulk={visibleBulk}
-                    onShowLink={showTrustLink}
-                    onMarkSpam={markShownThreadSpam}
-                    inSpam={visibleDetail.thread.labels.includes("SPAM")}
-                    onNotSpam={notSpamShownThread}
-                  />
-                );
-            }) : null}
-            {visibleDetail && !correspondence.activeDraft ? (
-              <ThreadDrafts drafts={threadDrafts(correspondence.drafts, visibleDetail.thread)} onOpen={correspondence.openDraft} />
-            ) : null}
-            {correspondence.renderComposer(context.canSendAndMarkDone ? context.sendAndMarkDone : undefined, {
-              enabled: aiDraftFeatureEnabled, available: aiDraftAvailable, onOpenSettings: () => openSettingsAt("ai"),
-              onOpenWritingProfile: () => openSettingsAt("writingProfile"),
-            })}
-          </div>
-          </ContactCardContext.Provider>
-        ) : mailbox === "outbox" && outboxSelection.selectedEntry ? (
-          <OutboxDetail
-            key={outboxSelection.selectedEntry.key}
-            entry={outboxSelection.selectedEntry}
-            clock={correspondence.clock}
-            onUndo={correspondence.undoSendItem}
-            onRestore={correspondence.restoreFailedSend}
-            onReconcile={correspondence.reconcileSend}
-            onEditAsNew={correspondence.context.editAsNew}
-            pendingActions={correspondence.pendingOutboxActions}
-            onChanged={correspondence.refresh}
-          >
-            {correspondence.outboxDetailError ? <p role="alert">{correspondence.outboxDetailError} <button type="button" className="btn btn-sm" onClick={correspondence.retryOutboxDetails}>Try Again</button></p> : correspondence.outboxDetailsLoading ? <p role="status">Loading outgoing message…</p> : null}
-            {selectedOutboxItem && selectedOutboxMessage ? (
-              <ContactCardContext.Provider value={contactCardActions}>
-                <div className="message-stack">
-                  <MessageCard
-                    message={selectedOutboxMessage}
-                    index={0}
-                    isLatest
-                    isExpanded
-                    isActive
-                    accounts={accounts}
-                    queuedItem={selectedOutboxItem}
-                    loadRemoteImages={loadRemoteImages}
-                    theme={effectiveThemeValue}
-                    fontScale={fontScale / 100}
-                    fontFamily={fontFamily}
-                    emailZoom={emailZoom}
-                    emailMinimumFontSize={emailMinimumFontSize}
-                    emailTextColors={emailTextColors}
-                    onActivate={ignoreOutboxMessageEvent}
-                    onToggle={ignoreOutboxMessageEvent}
-                    onRegisterNode={ignoreOutboxMessageEvent}
-                    onImageClick={setLightboxImageSrc}
-                    onNotice={showNoticeMessage}
-                    onOpenPublishingSettings={() => openSettingsAt("notes")}
-                  />
-                </div>
-              </ContactCardContext.Provider>
-            ) : null}
-          </OutboxDetail>
-        ) : calendarOnly ? (
-          <div className="reader-empty">
-            <Mail size={ICON_SIZE.display} />
-            <p>Connect a mail account to see your mail here.</p>
-            <button type="button" className="btn" onClick={() => openSettingsAt("accounts")}>Add Mail Account</button>
-          </div>
-        ) : detailLoading ? (
-          <div className="reader-empty" role="status">
-            <p>Loading conversation…</p>
-          </div>
-        ) : inboxZero ? (
-          <div className="reader-empty inbox-zero">
-            <MailCheck size={ICON_SIZE.display} />
-            <p className="inbox-zero-title">Inbox zero</p>
-            {inboxChecked ? <p className="inbox-zero-checked">{inboxChecked.text}</p> : null}
-            {inboxChecked?.needsReconnect ? (
-              <button type="button" className="btn" onClick={() => openSettingsAt("accounts")}>Open Mail Accounts</button>
-            ) : null}
-          </div>
-        ) : isThreadMailbox && !loading && visibleThreads.length === 0 ? (
-          // Nothing to select, so the reader gives no instruction to select.
-          <div className="reader-empty" />
-        ) : (
-          <div className="reader-empty">
-            <Mail size={ICON_SIZE.display} />
-            <p>
-              {mailbox === "drafts"
-                ? "Select a draft to open it for editing"
-                : mailbox === "outbox"
-                  ? "No outgoing messages"
-                  : "Select a conversation"}
-            </p>
-          </div>
-        )}
-        </ErrorBoundary>
-      </section>
-      </> : null}
+      {mailInView && !showSampleInbox ? (
+        <MailWorkspace
+          inboxSize={inboxSize}
+          mailbox={mailbox}
+          isThreadMailbox={isThreadMailbox}
+          isTabbedMailbox={isTabbedMailbox}
+          activeAccountId={activeAccountId}
+          selectedId={selectedId}
+          accounts={accounts}
+          accountColors={accountColors}
+          mailboxUnreadCounts={mailboxUnreadCounts}
+          mailboxCountsLoaded={mailboxCountsLoaded}
+          accountSplitInboxes={accountSplitInboxes}
+          activeSplitInboxId={activeSplitInboxId}
+          savedSearchCounts={savedSearchCounts}
+          mailboxTitle={mailboxTitle}
+          returnStep={returnStep}
+          calendarOnly={calendarOnly}
+          narrowLayout={narrowLayout}
+          scheduleShown={scheduleShown}
+          sideDrawerOpen={sideDrawerOpen}
+          mailboxThreads={mailboxThreads}
+          selection={selection}
+          correspondence={correspondence}
+          draftSelection={draftSelection}
+          outboxSelection={outboxSelection}
+          outboxChecks={outboxChecks}
+          reader={reader}
+          readerActions={readerActions}
+          visibleDetail={visibleDetail}
+          detailLoading={detailLoading}
+          displayedMessages={displayedMessages}
+          readerBodyOutcomes={readerBodyOutcomes}
+          onRetryReaderBody={retryReaderBody}
+          displayedThreadText={displayedThreadText}
+          composerBelongsToVisibleThread={composerBelongsToVisibleThread}
+          canUnsubscribe={canUnsubscribe}
+          calendarConnected={calendarConnected}
+          selectedSpam={context.selectedSpam}
+          conversationSystemLabels={conversationSystemLabels}
+          conversationUserLabels={conversationUserLabels}
+          visibleBulk={visibleBulk}
+          invitationMessage={invitationMessage}
+          threadAvailability={threadAvailability}
+          contactCardActions={contactCardActions}
+          captureSelectionRef={captureSelectionRef}
+          onAddToNote={openAddToNote}
+          checkableOutbox={checkableOutbox}
+          returnableSends={returnableSends}
+          discardableSends={discardableSends}
+          onDiscardWithUndo={discardWithUndo}
+          allSelectedThreadsStarred={allSelectedThreadsStarred}
+          openTaskThreadIds={openTaskThreadIds}
+          ownAddressList={ownAddressList}
+          activeMessageFilters={activeMessageFilters}
+          searchRef={searchRef}
+          onCommitSearch={commitMailSearch}
+          onCloseSearch={closeSearch}
+          onToggleInboxOnly={toggleInboxOnly}
+          onSearchInput={clearContextOpenedThread}
+          searchLabelNames={searchLabelNames}
+          onLoadSearchContacts={loadSearchSuggestionContacts}
+          onCreateSavedSearch={splitInboxCatalog.createSearch}
+          onRestoreSavedSearch={restoreSavedSearch}
+          onRefreshMailbox={refreshMailbox}
+          onSelectThreadFromList={selectThreadFromList}
+          onOpenSideDrawer={openSideDrawer}
+          onNotice={showNoticeMessage}
+          onImageClick={setLightboxImageSrc}
+          onShowTrustLink={showTrustLink}
+          onMarkShownSpam={markShownThreadSpam}
+          onNotSpamShown={notSpamShownThread}
+          sendAndMarkDone={context.canSendAndMarkDone ? context.sendAndMarkDone : undefined}
+          aiDraftFeatureEnabled={aiDraftFeatureEnabled}
+          aiDraftAvailable={aiDraftAvailable}
+          inboxZero={inboxZero}
+          inboxChecked={inboxChecked}
+          selectedOutboxItem={selectedOutboxItem}
+          selectedOutboxMessage={selectedOutboxMessage}
+          onOpenInbox={context.openInbox}
+          onOpenAllMail={context.openAllMail}
+          onOpenSent={context.openSent}
+          onOpenDrafts={context.openDrafts}
+          onOpenOutbox={context.openOutbox}
+          onOpenTrash={context.openTrash}
+          onOpenSplitInbox={context.openSplitInbox}
+          onSelectAllConversations={context.selectAllConversations}
+          onSnoozeChecked={() => executeById("thread.snooze")}
+          onReturnCheckedToInbox={mailbox === "snoozed" ? () => executeById("thread.returnSnoozed") : undefined}
+          onRunSelection={runOnSelection}
+          onOpenLabelsForChecked={() => setLabelTargetIds([...checkedIds])}
+          onBack={() => executeById("navigation.back")}
+          onResumeDraft={() => executeById("draft.resume")}
+          onToggleStar={() => executeById("thread.star")}
+          onToggleRead={() => executeById("thread.read")}
+          onUnsubscribeThread={() => executeById("thread.unsubscribe")}
+          onOpenLabels={() => executeById("labels.open")}
+          onSnoozeThread={() => executeById("thread.snooze")}
+          onReturnThreadToInbox={() => executeById("thread.returnSnoozed")}
+          onUnarchiveThread={() => executeById("thread.unarchive")}
+          onArchiveThread={() => executeById("thread.archive")}
+          onUntrashThread={() => executeById("thread.untrash")}
+          onTrashThread={() => executeById("thread.trash")}
+          onNotSpamThread={() => executeById("thread.notSpam")}
+          onMarkSpamThread={() => executeById("thread.spam")}
+          onOpenSplitInboxesSettings={() => openSettingsAt("splitInboxes")}
+          onOpenCalendarSettings={() => openSettingsAt("calendarAccounts")}
+          onOpenNotesSettings={() => openSettingsAt("notes")}
+          onOpenAiSettings={() => openSettingsAt("ai")}
+          onOpenWritingProfileSettings={() => openSettingsAt("writingProfile")}
+          onOpenAccountsSettings={() => openSettingsAt("accounts")}
+          effectiveThemeValue={effectiveThemeValue}
+          loadRemoteImages={loadRemoteImages}
+          fontScale={fontScale}
+          fontFamily={fontFamily}
+          emailZoom={emailZoom}
+          emailMinimumFontSize={emailMinimumFontSize}
+          emailTextColors={emailTextColors}
+        />
+      ) : null}
 
       {rightWorkspace === "week" ? (
         <ErrorBoundary area="the calendar" variant="side">
@@ -2083,267 +1573,77 @@ export function App() {
         </Suspense>
         </ErrorBoundary>
       ) : null}
-      {mailInView && !showSampleInbox && !narrowLayout ? <SidePanelControls panel={mailPanel} label={scheduleShown ? "Schedule" : "Context"} controlsId={MAIL_SIDE_PANEL_ID} /> : null}
-      {sideDrawerShown && !showSampleInbox ? (
-        <HoverTooltip label={`Hide ${scheduleShown ? "schedule" : "context"}`} shortcut="Escape" placement="bottom">
-          <button type="button" className="btn-icon side-drawer-close" aria-label={`Hide ${scheduleShown ? "Schedule" : "Context"}`} onClick={() => setSideDrawerOpen(false)}>
-            <PanelRightClose size={ICON_SIZE.lg} />
-          </button>
-        </HoverTooltip>
-      ) : null}
-      {mailInView && !showSampleInbox && scheduleShown ? (
-        <ErrorBoundary area="the calendar" variant="side">
-        <CalendarSidebar
-          key={calendarSidebarStart?.key ?? 0}
-          initialDate={calendarSidebarStart?.date}
-          onClose={() => setSideColumn("context")}
-          calendarScope={{ accounts: calendar.accounts, calendars: calendar.calendars, onToggle: toggleCalendar }}
-          onOpenSettings={() => {
-            setSideColumn("context");
-            openSettingsAt("calendarAccounts");
-          }}
-        />
-        </ErrorBoundary>
-      ) : null}
-      {mailInView && !showSampleInbox && !scheduleShown && composingApart && correspondence.liveDraft ? (
-        <ErrorBoundary area="this draft's context" variant="side" resetKey={correspondence.liveDraft.id}>
-        <AvailabilityProfileChoiceContext.Provider value={profileChoice(`draft:${correspondence.liveDraft.id}`, "message", correspondence.liveDraft.account)}>
-        <ComposeContext
-          key={correspondence.liveDraft.id}
-          draft={correspondence.liveDraft}
+      {mailInView && !showSampleInbox ? (
+        <MailSidePanel
+          mailPanel={mailPanel}
+          scheduleShown={scheduleShown}
+          narrowLayout={narrowLayout}
+          sideDrawerShown={sideDrawerShown}
+          onHideSideDrawer={() => setSideDrawerOpen(false)}
+          calendarSidebarStart={calendarSidebarStart}
+          onCloseSchedule={() => setSideColumn("context")}
+          calendarAccounts={calendar.accounts}
+          calendars={calendar.calendars}
+          onToggleCalendar={toggleCalendar}
+          onOpenCalendarSettingsFromSchedule={() => { setSideColumn("context"); openSettingsAt("calendarAccounts"); }}
+          composingApart={composingApart}
+          correspondence={correspondence}
           accounts={accounts}
-          onKeyDown={contextPanelKeyDown}
+          onContextPanelKeyDown={contextPanelKeyDown}
           calendarConnected={calendarConnected}
-          findTimesAi={aiDraftAvailable}
-          preferences={availabilityFor(correspondence.liveDraft.account, chosenProfiles[`draft:${correspondence.liveDraft.id}`])}
-          taskRefreshKey={taskRevision}
-          onAttach={correspondence.context.attachFiles}
-          onReplaceRecipient={correspondence.replaceDraftRecipient}
-          onSwitchAccount={correspondence.switchDraftAccount}
-          onMoveToBcc={correspondence.moveDraftRecipientsToBcc}
-          onInsertTimes={draftAvailabilityReply}
-          onOpenCalendarSettings={() => openSettingsAt("calendarAccounts")}
-          onOpenEvent={(event) => openCalendarAt(eventDate(event))}
-          onOpenThread={openThreadFromDraft}
-          onShowMessage={(threadId) => openThreadFromDraft(threadId)}
+          aiDraftAvailable={aiDraftAvailable}
+          profileChoice={profileChoice}
+          chosenProfiles={chosenProfiles}
+          availabilityFor={availabilityFor}
+          taskRevision={taskRevision}
+          draftAvailabilityReply={draftAvailabilityReply}
+          onOpenCalendarAt={openCalendarAt}
+          onOpenThreadFromDraft={openThreadFromDraft}
           onEditTask={(task) => setTaskEditor({ kind: "edit", task })}
           onDraftFollowUp={(task) => void draftFollowUp(task)}
           onTasksChanged={() => { setTaskRevision((current) => current + 1); void refreshTaskIndicators(); }}
-        />
-        </AvailabilityProfileChoiceContext.Provider>
-        </ErrorBoundary>
-      ) : null}
-      {mailInView && !showSampleInbox && !scheduleShown && !composingApart ? (
-        <ErrorBoundary area="the context panel" variant="side" resetKey={selectedId}>
-        <ContextPanel
-          hasProposedTimes={Boolean(offeredTimes?.times.length || offeredTimesError || threadSession)}
-          detail={visibleDetail}
+          visibleDetail={visibleDetail}
           onboarding={gettingStartedInlineInContext ? renderGettingStartedPanel(threads.length > 0) : null}
-          idle={inboxZero ? (
-            <InboxZeroSections onOpenToday={() => executeById("view.today")} />
-          ) : null}
-          accounts={accounts}
-          selectedEmail={contextPersonEmail}
+          gettingStartedInlineInContext={gettingStartedInlineInContext}
+          inboxZero={inboxZero}
+          onOpenToday={() => executeById("view.today")}
+          contextPersonEmail={contextPersonEmail}
           readingMessageId={readingMessageId}
-          reply={composerBelongsToVisibleThread && correspondence.liveDraft ? {
-            recipients: replyRecipients,
-            checks: (
-              <ReplyChecks
-                draft={correspondence.liveDraft}
-                accounts={accounts}
-                onAttach={correspondence.context.attachFiles}
-                onReplaceRecipient={correspondence.replaceDraftRecipient}
-                onSwitchAccount={correspondence.switchDraftAccount}
-          onMoveToBcc={correspondence.moveDraftRecipientsToBcc}
-              />
-            ),
-          } : null}
-          onKeyDown={contextPanelKeyDown}
-          sender={senderActions}
+          composerBelongsToVisibleThread={composerBelongsToVisibleThread}
+          replyRecipients={replyRecipients}
+          senderActions={senderActions}
           onOpenThread={jumpToThread}
           onOpenContact={(id) => navigateFromSidebar(() => contactCardActions.onOpenContact(id))}
-          onShowMessage={showMessage}
-          onShowLink={showMessageLink}
-          availability={calendarConnected && visibleDetail && (!invitationMessage || threadSession) ? (
-            // While reading, Find Times reads the conversation, and choosing times starts a reply.
-            <AvailabilitySection
-              // A new message offers Re-read rather than starting the conversation's search over.
-              key={visibleDetail.thread.id}
-              threadId={visibleDetail.thread.id}
-              sessionKey={threadSessionKey(visibleDetail.thread.id)}
-              compact
-              offeredTimes={offeredTimes}
-              offeredSender={(() => {
-                const message = visibleDetail.messages.find((item) => item.id === offeredTimes?.sourceMessageId);
-                if (!message) return null;
-                const parsed = parseAddress(message.sender);
-                return parsed.email ? { email: parsed.email.toLowerCase(), name: parsed.name && parsed.name !== parsed.email ? parsed.name : null } : null;
-              })()}
-              offeredTimesError={offeredTimesError}
-              onRetryOfferedTimes={aiSummaryAvailable && aiActionAvailable ? () => runBrief({ force: true }) : undefined}
-              ownEmails={accounts.map((account) => account.email)}
-              preferences={threadAvailability}
-              ai={aiDraftAvailable}
-              draft={composerBelongsToVisibleThread && correspondence.liveDraft
-                ? correspondence.liveDraft
-                : { sourceId: visibleDetail.messages.at(-1)?.id ?? null, subject: visibleDetail.thread.subject, body: "" }}
-              intoDraft={Boolean(composerBelongsToVisibleThread && correspondence.liveDraft)}
-              offered={offersFindTimes({
-                replying: Boolean(composerBelongsToVisibleThread && correspondence.liveDraft),
-                suggestionsAvailable: aiActionAvailable,
-                // A proactive brief on its way counts as reading, so Find Times doesn't show and then vanish.
-                loading: actionAnalysisLoading || proactivePending,
-              })}
-              suggest={() => suggestedSearch(actionProposals, new Date(), threadAvailability.defaultDurationMinutes)}
-              onInsertTimes={(candidates) => draftAvailabilityReply(candidates, offeredTimes?.sourceMessageId)}
-              onAcceptTime={(slot) => acceptOfferedTime(
-                slot,
-                offeredMeeting ?? null,
-                offeredMeeting && actionProposalSource ? { from: actionProposalSource, proposal: offeredMeeting } : null,
-                offeredTimes?.sourceMessageId,
-              )}
-              onOpenCalendarSettings={() => openSettingsAt("calendarAccounts")}
-            />
-          ) : null}
-          actions={visibleDetail && inboxAgents.proposalsForThread(visibleDetail.thread.id).length > 0 ? (
-            <InboxAssistantBanner
-              proposals={inboxAgents.proposalsForThread(visibleDetail.thread.id)}
-              busy={inboxAgents.busy}
-              onArchive={assistantActions.archiveProposal}
-              onSaveToNoteAndArchive={assistantActions.saveProposalToNoteAndArchive}
-              onCreateTask={assistantActions.createTaskFromProposal}
-              onReopenTask={assistantActions.reopenAssistantTask}
-              onReviewDraft={assistantActions.reviewProposalDraft}
-              onOpenEvidenceThread={jumpToThread}
-              onOpenEvidenceTask={assistantActions.openAssistantTask}
-              onDismiss={(p) => { void inboxAgents.resolveProposal(p.id, "dismissed"); }}
-              senderHygiene={assistantActions.senderHygiene}
-            />
-          ) : null}
-          assist={visibleDetail && (aiProviderChosen || !gettingStartedInlineInContext) ? (
-            <ThreadAssist
-              detail={visibleDetail}
-              providerChosen={aiProviderChosen}
-              summary={{ enabled: aiSummaryFeatureEnabled, available: aiSummaryAvailable, pending: summaryPending }}
-              suggestions={{
-                enabled: aiActionFeatureEnabled,
-                available: aiActionAvailable,
-                requested: actionAnalysisRequested,
-                proposals: actionProposals,
-                hiddenCount: actionHiddenCount,
-                extraCount: actionExtraCount,
-                onDiscard: discardActionProposal,
-                onReview: reviewActionProposal,
-              }}
-              scheduling={{
-                ...meetingScheduling,
-                // Availability holds the sender's times, so a meeting to be agreed points there instead of searching again.
-                offeredTimesShown: Boolean(offeredTimes?.times.length && calendarConnected && !invitationMessage),
-                onOpenCalendarEvent: (event) => openCalendarView(eventDate(event), event),
-                onAddToCalendar: (_index, proposal, slot) => addMeetingToCalendar(
-                  slot,
-                  {
-                    title: proposal.title,
-                    participants: proposal.participants,
-                    excerpt: proposal.evidence.excerpt,
-                    location: proposal.location,
-                    announced: proposal.intent === "attend",
-                  },
-                  actionProposalSource ? { from: actionProposalSource, proposal } : null,
-                ),
-                onFindTimes: (proposal) => {
-                  if (!visibleDetail) return;
-                  ensureMeetingSession(
-                    threadSessionKey(visibleDetail.thread.id),
-                    proposal,
-                    { title: proposal.title, location: proposal.location, sourceMessageId: proposal.evidence.sourceMessageId, people: conversationPeople(visibleDetail.messages, accounts.map((account) => account.email)) },
-                    new Date(),
-                    threadAvailability.defaultDurationMinutes,
-                  );
-                },
-              }}
-              loading={actionAnalysisLoading}
-              upcoming={proactivePending}
-              ownEmails={accounts.map((account) => account.email)}
-              error={summaryError ?? actionAnalysisError}
-              onRun={(force) => void runBrief({ force })}
-              onShowSource={showMessage}
-              onOpenSettings={() => openSettingsAt("ai")}
-            />
-          ) : null}
-          chat={(person) => visibleDetail ? (
-            <ThreadChat threadId={visibleDetail.thread.id}
-              key={visibleDetail.thread.id}
-              enabled={aiChatFeatureEnabled}
-              available={aiChatAvailable}
-              entries={chatByThread[visibleDetail.thread.id] ?? []}
-              pending={chatPendingThreads.has(visibleDetail.thread.id)}
-              error={chatFailures[visibleDetail.thread.id]?.message ?? null}
-              focusRequest={chatFocusRequest}
-              attachments={chatAttachmentOptions(visibleDetail.messages)}
-              sharedAttachments={sharedChatAttachments(chatByThread[visibleDetail.thread.id] ?? [])}
-              onAsk={(question, searchMailbox, attachments, searchCurrentAccountOnly) => void askThread(question, searchMailbox, person?.contactId ?? null, attachments, searchCurrentAccountOnly)}
-              onRetry={() => {
-                const failure = chatFailures[visibleDetail.thread.id];
-                if (failure) void askThread(failure.question, failure.searchMailbox, person?.contactId ?? null, failure.attachments, failure.searchCurrentAccountOnly);
-              }}
-              onUseReply={(text) => correspondence.replyWithText(text, visibleDetail.messages.at(-1)?.id)}
-              onOpenThread={jumpToThread}
-              onOpenMessage={showMessage}
-              onShowSuggestions={() => (document.getElementById(THREAD_SUGGESTIONS_ID) ?? document.getElementById(THREAD_ASSIST_ID))?.scrollIntoView?.({ block: "nearest" })}
-              onOpenCalendarEvent={(event) => openCalendarView(eventDate(event), event)}
-              onOpenSettings={() => openSettingsAt("ai")}
-              onSaveAsNote={(answer, question) => saveChatAnswerAsNote(visibleDetail.thread, answer, question)}
-              renderAvailability={(availability, entryId) => {
-                const handleShow = () => {
-                  const key = threadSessionKey(visibleDetail.thread.id);
-                  const current = readSchedulingSession(key);
-                  const alreadyShown = current?.source.kind === "chat" && current.source.entryId === entryId;
-                  if (!alreadyShown) {
-                    startSchedulingSession(key, seedFromChat(availability, entryId, new Date(), threadAvailability.defaultDurationMinutes));
-                  }
-                  focusAvailabilitySection();
-                };
-                return (
-                  <div className="thread-chat-availability-note">
-                    <p className="context-status">Times for this question are shown in <strong>Availability</strong> above.</p>
-                    <button type="button" className="btn-link context-link-button" onClick={handleShow}>Show in Availability</button>
-                  </div>
-                );
-              }}
-            />
-          ) : null}
-          related={(person, meetingPeople) => visibleDetail ? <>
-            {calendarConnected && invitation ? (
-              <InvitationDay
-                key={`${visibleDetail.thread.id}:${invitation.day.getTime()}`}
-                invitation={invitation.event}
-                day={invitation.day}
-                timeZone={availabilityPreferences.timeZone}
-                onShowDay={openCalendarAt}
-                onOpenEvent={(event) => openCalendarView(eventDate(event), event)}
-              />
-            ) : null}
-            <NoteBacklinks reference={{ version: 1, kind: "conversation", id: visibleDetail.thread.providerThreadId, account: visibleDetail.thread.accountId }} refreshKey={syncStatus?.lastSuccessfulSync ?? ""} onOpenNote={openNote} />
-            <ThreadTasks
-              thread={visibleDetail.thread}
-              contactId={person?.contactId ?? null}
-              refreshKey={taskRevision}
-              onAddTask={newTask}
-              onEditTask={(task) => setTaskEditor({ kind: "edit", task })}
-              onDraftFollowUp={(task) => void draftFollowUp(task)}
-              onTasksChanged={() => { setTaskRevision((current) => current + 1); void refreshTaskIndicators(); }}
-            />
-            {calendarConnected && meetingPeople.length > 0 ? (
-              <ContactMeetings
-                people={meetingPeople}
-                timeZone={availabilityPreferences.timeZone}
-                onOpenEvent={(event) => openCalendarView(eventDate(event), event)}
-              />
-            ) : null}
-          </> : null}
+          readerActions={readerActions}
+          intelligence={intelligence}
+          threadSession={threadSession}
+          threadAvailability={threadAvailability}
+          invitationMessage={invitationMessage}
+          invitation={invitation}
+          offeredMeeting={offeredMeeting}
+          acceptOfferedTime={acceptOfferedTime}
+          addMeetingToCalendar={addMeetingToCalendar}
+          meetingScheduling={meetingScheduling}
+          onReviewActionProposal={reviewActionProposal}
+          inboxAgents={inboxAgents}
+          assistantActions={assistantActions}
+          aiProviderChosen={aiProviderChosen}
+          aiSummaryAvailable={aiSummaryAvailable}
+          aiSummaryFeatureEnabled={aiSummaryFeatureEnabled}
+          aiActionAvailable={aiActionAvailable}
+          aiActionFeatureEnabled={aiActionFeatureEnabled}
+          aiChatFeatureEnabled={aiChatFeatureEnabled}
+          aiChatAvailable={aiChatAvailable}
+          onOpenNote={openNote}
+          onOpenCalendarView={openCalendarView}
+          saveChatAnswerAsNote={saveChatAnswerAsNote}
+          onNewTask={newTask}
+          timeZone={availabilityPreferences.timeZone}
+          mailRefreshKey={syncStatus?.lastSuccessfulSync ?? ""}
+          selectedId={selectedId}
+          onOpenCalendarSettings={() => openSettingsAt("calendarAccounts")}
+          onOpenAiSettings={() => openSettingsAt("ai")}
         />
-        </ErrorBoundary>
       ) : null}
       {rightWorkspace === "today" ? <ErrorBoundary area="Today" variant="side" resetKey={activeAccountId}><Suspense fallback={null}><TodayWorkspace
         accountId={activeAccountId}
