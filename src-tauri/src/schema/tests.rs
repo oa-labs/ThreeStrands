@@ -441,7 +441,7 @@ fn v97_adds_label_snapshots_without_rekeying_or_erasing_cached_mail() {
     // Exercise v98 itself. The production upgrade's later v139 step
     // relocates the raw body to the separate cache.
     let tx = connection.transaction().unwrap();
-    super::to_v98(&tx).unwrap();
+    super::v075_v100::to_v98(&tx).unwrap();
     tx.commit().unwrap();
     assert_eq!(
         connection
@@ -1429,7 +1429,7 @@ fn v124_drops_the_agent_tables_and_three_settings_but_keeps_everything_else() {
                  VALUES('t1','you@example.com','Plan','action','none','open','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');",
             )
             .unwrap();
-    run_step(&mut connection, super::to_v124);
+    run_step(&mut connection, super::v101_v125::to_v124);
     for table in [
         "agent_tasks",
         "agent_runs",
@@ -1487,7 +1487,7 @@ fn v124_drops_the_agent_tables_and_three_settings_but_keeps_everything_else() {
         assert_eq!(rows, 0, "{table}");
     }
     // Running it again is harmless.
-    run_step(&mut connection, super::to_v124);
+    run_step(&mut connection, super::v101_v125::to_v124);
 }
 
 #[test]
@@ -1503,7 +1503,7 @@ fn v90_queues_every_existing_thread_for_search_reindex_and_keeps_the_queue() {
                  INSERT INTO pending_search_reindex(thread_id) VALUES ('thread-b');",
             )
             .unwrap();
-    run_step(&mut connection, super::to_v90);
+    run_step(&mut connection, super::v075_v100::to_v90);
     let queued: Vec<String> = connection
         .prepare("SELECT thread_id FROM pending_search_reindex ORDER BY thread_id")
         .unwrap()
@@ -1540,7 +1540,7 @@ fn v116_adds_the_converted_flag_off_for_existing_accounts_and_a_binding_table() 
                  VALUES ('split','News','domain','news.example',0,'2026-10-01T00:00:00Z','you@example.com');",
             )
             .unwrap();
-    run_step(&mut connection, super::to_v116);
+    run_step(&mut connection, super::v101_v125::to_v116);
     let flags: Vec<(String, i64)> = connection
         .prepare("SELECT email, gmail_imap_converted FROM accounts ORDER BY email")
         .unwrap()
@@ -1581,7 +1581,7 @@ fn v116_adds_the_converted_flag_off_for_existing_accounts_and_a_binding_table() 
         .unwrap();
     assert_eq!(bindings, 0);
     // A database that already has the column is left alone.
-    run_step(&mut connection, super::to_v116);
+    run_step(&mut connection, super::v101_v125::to_v116);
 }
 
 #[test]
