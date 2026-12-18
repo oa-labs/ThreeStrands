@@ -25,6 +25,8 @@
     "release:docs": "node scripts/release.mjs docs",
     "tauri": "node scripts/tauri.mjs",
     "supply-chain": "node scripts/supply-chain.mjs",
+    "css:move-check": "node scripts/css-move-check.mjs",
+    "css:unused": "node scripts/css-unused-classes.mjs",
     "mobile:build": "vite build --config apps/mobile/vite.config.ts",
     "mobile:dev": "vite --config apps/mobile/vite.config.ts"
   },
