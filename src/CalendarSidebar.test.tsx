@@ -258,6 +258,37 @@ describe("calendar sidebar", () => {
     expect(declarations(".calendar-event-viewer-details > details > summary::-webkit-details-marker")).toMatchObject({ display: "none" });
   });
 
+  it("identifies the organizer and includes your current RSVP in an invitation's guest list", () => {
+    const invitation = {
+      id: "invitation",
+      accountId: "calendar@example.com",
+      title: "Product planning",
+      start: "2026-10-05T14:00:00-04:00",
+      end: "2026-10-05T14:45:00-04:00",
+      allDay: false,
+      organizer: "ana@example.com",
+      attendees: ["ana@example.com", "ben@example.com"],
+      attendeeNames: { "ana@example.com": "Ana Flores" },
+      attendeeResponses: { "ana@example.com": "accepted", "ben@example.com": "needsAction" } as const,
+      canRespond: true,
+      responseStatus: "accepted" as const,
+    };
+    const viewer = (event: Parameters<typeof EventViewer>[0]["event"]) => <EventViewer embedded event={event} onDismiss={() => {}} onUpdated={() => {}} />;
+    const { rerender } = render(viewer(invitation));
+    const region = screen.getByRole("region", { name: "Product planning details" });
+    const toggle = region.querySelector("summary")!;
+    expect(toggle).toHaveTextContent(/^3 attendees · 2 going, 1 awaiting$/);
+    fireEvent.click(toggle);
+    expect(within(region).getAllByRole("listitem").map((row) => row.textContent)).toEqual([
+      "Ana Flores · Organizer · Going",
+      "You · Going",
+      "ben@example.com · Awaiting",
+    ]);
+    rerender(viewer({ ...invitation, responseStatus: "tentative" }));
+    expect(toggle).toHaveTextContent(/^3 attendees · 1 going, 1 maybe, 1 awaiting$/);
+    expect(within(region).getByText("You").closest("li")).toHaveTextContent(/^You · Maybe$/);
+  });
+
   it("reserves a separate first-row column for the attendee chevron when the response summary wraps", () => {
     const attendees = Array.from({ length: 15 }, (_, index) => `guest${index}@example.com`);
     const attendeeResponses = Object.fromEntries(attendees.map((email, index) => [email, index < 7 ? "accepted" : index < 10 ? "declined" : "needsAction"] as const));

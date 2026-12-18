@@ -1,4 +1,28 @@
 import { expect, test } from "@playwright/test";
+import { connectCalendar } from "./googleOAuth";
+
+test("the Event details heading icon aligns with the detail row icons", async ({ page }) => {
+  await page.clock.setFixedTime(new Date("2026-09-21T14:00:00Z"));
+  await page.goto("/");
+  await page.getByRole("button", { name: /^Settings \((⌘|Ctrl\+),\)$/ }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("button", { name: "Calendar Accounts", exact: true }).click();
+  await connectCalendar(settings);
+  await settings.getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByRole("button", { name: "Calendar (2)" }).click();
+  await page.getByRole("button", { name: "New Event…", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "New Event" });
+  await dialog.getByRole("textbox", { name: "Title" }).fill("Planning review");
+  await dialog.getByRole("button", { name: "Create Event", exact: true }).click();
+  const heading = page.getByRole("heading", { name: "Event details", exact: true });
+  const details = page.getByRole("region", { name: "Planning review details" });
+  const headingIcon = heading.locator("svg");
+  const timeIcon = details.locator(".calendar-event-viewer-details > p > svg").first();
+  await expect(headingIcon).toBeVisible();
+  await expect(timeIcon).toBeVisible();
+  const [headingBox, timeBox] = await Promise.all([headingIcon.boundingBox(), timeIcon.boundingBox()]);
+  expect(headingBox!.x).toBeCloseTo(timeBox!.x, 0);
+});
 
 test("the event dialog keeps its title and actions in view while the fields scroll", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 600 });

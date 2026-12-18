@@ -196,9 +196,8 @@ describe("CalendarWeekView", () => {
     fireEvent.click(await within(agenda).findByRole("button", { name: /Project review/ }));
     const details = await screen.findByRole("region", { name: "Project review details" });
     expect(details).toHaveFocus();
-    // DESIGN: section headings have no icon — glyph column stays empty for label alignment.
     const heading = screen.getByRole("heading", { name: "Event details" });
-    expect(heading.querySelector(".context-row-glyph svg")).toBeNull();
+    expect(heading.querySelector(".context-row-glyph[aria-hidden='true'] svg")).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Today's agenda" })).not.toBeInTheDocument();
     expect(container.querySelector(".calendar-week-scroll")?.scrollTop).toBeGreaterThan(0);
     fireEvent.click(within(details).getByRole("button", { name: "Close Event Details" }));

@@ -490,7 +490,7 @@ export function CalendarWeekView({
       </aside> : null}
       <WorkspaceContextRail label="Meeting context" onReturn={() => (eventTrigger.current?.isConnected ? eventTrigger.current : gridRef.current)?.focus()}>
         {selectedEvent ? <>
-          <ContextSectionHeader title="Event details"
+          <ContextSectionHeader title="Event details" icon={<CalendarDays size={ICON_SIZE.lg} />}
             actions={<>
               {preparation && isPreparable(selectedEvent) ? <button ref={prepareButton} type="button" className="btn-icon btn-icon-sm" aria-label="Prepare" title="Prepare" aria-pressed={preparingSelected}
                 onClick={() => preparation.onChange(preparingSelected ? null : preparationKey(selectedEvent))}><ClipboardList size={ICON_SIZE.sm} aria-hidden="true" /></button> : null}

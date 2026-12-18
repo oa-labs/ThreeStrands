@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { attendeeResponseSummary, responseSummaryFor } from "./calendarResponse";
+import { eventAttendeeRows, responseSummaryFor } from "./calendarResponse";
 import type { ScheduleEvent } from "./domain";
 
 const event = (overrides: Partial<ScheduleEvent>): ScheduleEvent => ({
@@ -36,18 +36,29 @@ describe("responseSummaryFor", () => {
   });
 });
 
-describe("attendeeResponseSummary", () => {
-  it("counts only the other attendees' RSVPs, not the owner's", () => {
-    const summary = attendeeResponseSummary(event({
-      attendees: ["ana@example.com", "ben@example.com"],
-      attendeeResponses: { "ana@example.com": "accepted", "ben@example.com": "declined" },
+describe("eventAttendeeRows", () => {
+  it("shows the account once when it is both the organizer and a listed guest", () => {
+    const rows = eventAttendeeRows(event({
+      organizer: "you@example.com",
+      attendees: ["YOU@example.com", "ana@example.com"],
+      attendeeResponses: { "you@example.com": "declined", "ana@example.com": "accepted" },
       responseStatus: "accepted",
     }));
-    expect(summary).toBe("1 going, 1 not going");
+    expect(rows).toMatchObject([
+      { email: "you@example.com", isOrganizer: true, isSelf: true, status: "accepted" },
+      { email: "ana@example.com", isOrganizer: false, isSelf: false, status: "accepted" },
+    ]);
   });
 
-  it("is null when no attendee has answered", () => {
-    expect(attendeeResponseSummary(event({ attendees: ["ana@example.com"] }))).toBeNull();
-    expect(attendeeResponseSummary(event({}))).toBeNull();
+  it("includes a known organizer without assuming the connected account is on a shared event", () => {
+    const rows = eventAttendeeRows(event({
+      organizer: "ana@example.com",
+      attendees: ["ben@example.com"],
+    }));
+    expect(rows).toMatchObject([
+      { email: "ana@example.com", isOrganizer: true, isSelf: false, status: undefined },
+      { email: "ben@example.com", isOrganizer: false, isSelf: false, status: undefined },
+    ]);
+    expect(eventAttendeeRows(event({}))).toEqual([]);
   });
 });

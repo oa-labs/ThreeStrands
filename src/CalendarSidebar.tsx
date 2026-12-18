@@ -14,7 +14,7 @@ import {
 } from "./calendarTime";
 import { EventLocation } from "./EventLocation";
 import { calendarDescriptionText } from "./calendarDescription";
-import { attendeeResponseLabel, attendeeResponseSummary } from "./calendarResponse";
+import { attendeeResponseLabel, eventAttendeeRows, responseSummaryFor } from "./calendarResponse";
 import { calendarColorStyle, useCalendarColors } from "./calendarColors";
 import { removeFromScheduleCache, removeSeriesFromScheduleCache, revalidateScheduleCache } from "./calendarScheduleCache";
 import { mailClient } from "./data/client";
@@ -127,15 +127,21 @@ function DisclosureChevron() {
   return <ChevronRight className="calendar-event-disclosure" size={ICON_SIZE.xs} aria-hidden="true" />;
 }
 
-function EventAttendees({ event, attendees }: { event: ScheduleEvent; attendees: string[] }) {
-  const summary = attendeeResponseSummary(event);
+function EventAttendees({ event }: { event: ScheduleEvent }) {
+  const attendees = eventAttendeeRows(event);
+  if (!attendees.length) return null;
+  const summary = responseSummaryFor(attendees.map(({ status }) => status));
   return (
     <details className="calendar-event-attendees">
       <summary className="calendar-event-attendees-toggle"><Users size={ICON_SIZE.lg} /><span>{attendees.length === 1 ? "1 attendee" : `${attendees.length} attendees`}{summary ? <span className="calendar-event-attendee-summary"> · {summary}</span> : null}</span><DisclosureChevron /></summary>
-      <ul>{attendees.map((email) => {
-        const status = event.attendeeResponses?.[email];
+      <ul>{attendees.map(({ email, isOrganizer, isSelf, name, status }) => {
         const label = attendeeResponseLabel(status);
-        return <li key={email}>{email}{label ? <span className="calendar-event-attendee-response" data-response-status={status}> · {label}</span> : null}</li>;
+        const displayName = isSelf ? "You" : name;
+        return <li key={email}>
+          <span title={displayName !== email ? email : undefined}>{displayName}</span>
+          {isOrganizer ? <span className="calendar-event-attendee-organizer"> · Organizer</span> : null}
+          {label ? <span className="calendar-event-attendee-response" data-response-status={status}> · {label}</span> : null}
+        </li>;
       })}</ul>
     </details>
   );
@@ -250,7 +256,7 @@ export function EventViewer({ event, onDismiss, onUpdated, embedded = false, cal
         {showLocation && event.location ? <p>{locationUrl ? <LinkIcon size={ICON_SIZE.lg} /> : <MapPin size={ICON_SIZE.lg} />}<span><EventLocation location={event.location} linkLabel={locationUrl ? new URL(locationUrl).host : undefined} /></span></p> : null}
         {calendarLabel ? <p><CalendarDays size={ICON_SIZE.lg} /><span>{calendarLabel}</span></p> : null}
         <CalendarResponseControls event={event} onUpdated={onUpdated} />
-        {event.attendees?.length ? <EventAttendees event={event} attendees={event.attendees} /> : null}
+        <EventAttendees event={event} />
         {event.description ? embedded ? <details className="calendar-event-viewer-description"><summary><TextAlignStart size={ICON_SIZE.lg} /><span>Description<DisclosureChevron /></span></summary><p>{calendarDescriptionText(event.description)}</p></details> : <p className="calendar-event-viewer-description"><TextAlignStart size={ICON_SIZE.lg} /><span>{calendarDescriptionText(event.description)}</span></p> : null}
       </div>
       {event.canEdit && !event.allDay ? <button type="button" className="btn btn-sm" disabled={deletePending} onClick={() => { setRescheduling(true); setEditing(true); }}>Reschedule</button> : null}

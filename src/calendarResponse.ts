@@ -33,7 +33,19 @@ export function responseSummaryFor(statuses: readonly (AttendeeResponseStatus | 
   return counts.length ? counts.join(", ") : null;
 }
 
-/** Counts of the other attendees' RSVPs, for example "2 going, 1 not going". */
-export function attendeeResponseSummary(event: ScheduleEvent): string | null {
-  return responseSummaryFor((event.attendees ?? []).map((email) => event.attendeeResponses?.[email]));
+/** The event viewer includes the organizer and the connected account when it took part. */
+export function eventAttendeeRows(event: ScheduleEvent) {
+  const account = event.accountId.trim().toLowerCase();
+  const organizer = event.organizer?.trim().toLowerCase();
+  const self = event.canRespond || event.responseStatus ? account : undefined;
+  // Schedule attendees normally exclude the calendar's owner. Keep the
+  // organizer first and deduplicate addresses when the provider lists both.
+  const addresses = new Set([organizer, self, ...(event.attendees ?? []).map((email) => email.trim().toLowerCase())]);
+  return [...addresses].filter((email): email is string => Boolean(email)).map((email) => ({
+    email,
+    isOrganizer: email === organizer,
+    isSelf: email === account,
+    name: event.attendeeNames?.[email]?.trim() || email,
+    status: (email === account ? event.responseStatus : undefined) ?? event.attendeeResponses?.[email],
+  }));
 }
