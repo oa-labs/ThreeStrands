@@ -892,4 +892,30 @@ describe("Outbox list and reader", () => {
     renderDetail({ ...sent, providerId: null }, { onEditAsNew: vi.fn() });
     expect(screen.queryByRole("button", { name: "Edit as New" })).not.toBeInTheDocument();
   });
+
+  it("shows the account color dot in OutboxDetail for local (even with an alias) and peer entries", () => {
+    const colors = new Map([["me@example.com", "#34a853"]]);
+    const aliased: OutboxItem = { ...sent, draft: { ...sent.draft, account: "me@example.com", from: "alias@example.org" } };
+    const { container, rerender } = render(
+      <OutboxDetail entry={localEntry(aliased)} clock={0} onUndo={vi.fn()} onRestore={vi.fn()} onReconcile={vi.fn()} accountColors={colors} />,
+    );
+    expect(container.querySelector(".reader-account-scope")).toHaveTextContent("From alias@example.org");
+    expect(container.querySelector(".reader-account-scope .account-dot")).toHaveStyle({ background: "#34a853" });
+
+    const report: ScheduledSendReport = {
+      operationId: "remote", ownerInstallationId: "peer", ownerSyncDeviceId: null, ownerNameAtCreation: "MacBook",
+      account: "me@example.com", subject: "Remote schedule", scheduledAt: 10, timeZone: "UTC",
+      state: "scheduled", blockedReason: null, reportRevision: 1, statusChangedAt: 1,
+    };
+    const [peer] = outboxEntries([], [report]);
+    rerender(<OutboxDetail entry={peer} clock={20} onUndo={vi.fn()} onRestore={vi.fn()} onReconcile={vi.fn()} accountColors={colors} />);
+    expect(container.querySelector(".reader-account-scope")).toHaveTextContent("From me@example.com");
+    expect(container.querySelector(".reader-account-scope .account-dot")).toHaveStyle({ background: "#34a853" });
+
+    rerender(<OutboxDetail entry={localEntry(aliased)} clock={0} onUndo={vi.fn()} onRestore={vi.fn()} onReconcile={vi.fn()} />);
+    expect(container.querySelector(".reader-account-scope .account-dot")).toBeNull();
+
+    rerender(<OutboxDetail entry={localEntry(aliased)} clock={0} onUndo={vi.fn()} onRestore={vi.fn()} onReconcile={vi.fn()} accountColors={new Map()} />);
+    expect(container.querySelector(".reader-account-scope .account-dot")).toBeNull();
+  });
 });

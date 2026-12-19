@@ -385,6 +385,41 @@ describe("Composer From selector", () => {
     const css = readStylesheet("src/styles.css");
     expect(css).toContain(".composer-new .compose-authored { min-height: max(200px, min(45vh + 90px, 600px, 100vh - 400px)); }");
   });
+
+  it("shows the account color dot in the From bar for multiple accounts and updates when switching", async () => {
+    const coloredAccounts: Account[] = [
+      { ...accounts[0], color: "#4285f4" },
+      { ...accounts[1], color: "#34a853" },
+    ];
+    vi.spyOn(mailClient, "setDraftAccount").mockResolvedValue({
+      ...draft,
+      revision: 1,
+      account: "second@example.com",
+    });
+
+    const { container } = renderComposer({ draft, accounts: coloredAccounts });
+    const dot = container.querySelector(".compose-from .account-dot");
+    expect(dot).toHaveStyle({ background: "#4285f4" });
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Send From" }), { target: { value: "second@example.com" } });
+    await waitFor(() => expect(container.querySelector(".compose-from .account-dot")).toHaveStyle({ background: "#34a853" }));
+  });
+
+  it("shows the account color dot in the static From line for replies when multiple accounts exist", () => {
+    const coloredAccounts: Account[] = [
+      { ...accounts[0], color: "#4285f4" },
+      { ...accounts[1], color: "#34a853" },
+    ];
+    const { container } = renderComposer({ draft: { ...draft, mode: "reply" }, accounts: coloredAccounts });
+    const from = container.querySelector(".compose-from");
+    expect(from).toHaveTextContent(`From ${draft.account}`);
+    expect(from?.querySelector(".account-dot")).toHaveStyle({ background: "#4285f4" });
+  });
+
+  it("omits the account color dot in the From bar when only one account is connected", () => {
+    const { container } = renderComposer({ draft, accounts: [accounts[0]] });
+    expect(container.querySelector(".compose-from .account-dot")).toBeNull();
+  });
 });
 
 describe("Composer recipient visibility and shortcuts", () => {

@@ -532,6 +532,9 @@ export const Composer = forwardRef<ComposerHandle, {
       <Sparkles size={ICON_SIZE.md} /> Review
     </button> : null}
   </div> : null;
+  const fromAccountColor = accounts.length > 1
+    ? accounts.find((account) => account.email === draft.account)?.color
+    : undefined;
   const recipientContext = {
     seeds: [...(draft.to ? committedRecipients.to : []), ...(draft.cc ? committedRecipients.cc : [])],
     excluded: [...(draft.to ? committedRecipients.to : []), ...(draft.cc ? committedRecipients.cc : []), ...(draft.bcc ? committedRecipients.bcc : [])],
@@ -553,7 +556,7 @@ export const Composer = forwardRef<ComposerHandle, {
         }
       }}>
       <header className="composer-header"><div><h2>{initial.mode === "new" ? "New Message" : initial.mode === "forward" ? "Forward" : initial.mode === "replyAll" ? "Reply All" : "Reply"}</h2>{(initial.mode === "new" && accounts.length > 1) || identities.length > 1 || (identities.length > 0 && draft.from) ? (
-        <label className="compose-from"><span>From</span>
+        <label className="compose-from"><span>From</span>{fromAccountColor ? <span className="account-dot" aria-hidden="true" style={{ background: fromAccountColor }} /> : null}
           <select aria-label="Send From" value={draft.from ? `identity:${draft.from}` : draft.account} disabled={busy} onChange={(e) => {
             const value = e.target.value;
             if (value.startsWith("identity:")) changeFrom(value.slice("identity:".length));
@@ -566,7 +569,13 @@ export const Composer = forwardRef<ComposerHandle, {
             {initial.mode === "new" ? accounts.filter((account) => account.email !== draft.account).map((account) => <option key={account.email} value={account.email}>{account.email}</option>) : null}
           </select>
         </label>
-      ) : <span>From {draft.from ?? draft.account}</span>}</div><button className="btn-icon" aria-label="Save and Close Draft" onClick={close} disabled={busy}><X size={ICON_SIZE.lg} /></button></header>
+      ) : (
+        <span className="compose-from">
+          From
+          {fromAccountColor ? <span className="account-dot" aria-hidden="true" style={{ background: fromAccountColor }} /> : null}
+          {" "}{draft.from ?? draft.account}
+        </span>
+      )}</div><button className="btn-icon" aria-label="Save and Close Draft" onClick={close} disabled={busy}><X size={ICON_SIZE.lg} /></button></header>
       {completing ? <p className="composer-completes">Completes: <strong>{completing.title}</strong> <button type="button" className="btn-link" aria-label={`Unlink ${completing.title}`} onClick={unlinkTask} disabled={busy}>Unlink</button></p> : null}
       <div className="composer-content">
         <RecipientField id="to" label="To" value={draft.to} context={recipientContext} onCommittedChange={reportCommittedRecipients} account={draft.account} disabled={busy} labelExpanded={showBlankCopies} onLabelClick={() => setShowBlankCopies((visible) => !visible)} onChange={(value) => edit("to", value)} />

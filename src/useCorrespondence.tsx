@@ -734,6 +734,7 @@ export function OutboxDetail({
   onReconcile,
   onEditAsNew,
   pendingActions,
+  accountColors,
   onChanged,
   children,
 }: {
@@ -744,6 +745,7 @@ export function OutboxDetail({
   onReconcile(id: string): void;
   onEditAsNew?(messageId: string, account: string): void;
   pendingActions?: ReadonlySet<string>;
+  accountColors?: ReadonlyMap<string, string>;
   onChanged?(): Promise<void>;
   children?: ReactNode;
 }) {
@@ -760,11 +762,15 @@ export function OutboxDetail({
 
   if (entry.kind === "peer") {
     const s = entry.report;
+    const peerAccountColor = accountColors?.get(s.account);
     return (
       <div className="outbox-detail" role="region" aria-label="Outgoing message">
         <header className="reader-header">
           <div>
-            <span className="reader-account-scope">From {s.account}</span>
+            <span className="reader-account-scope">
+              {peerAccountColor ? <span className="account-dot" aria-hidden="true" style={{ background: peerAccountColor }} /> : null}
+              From {s.account}
+            </span>
             <div className="subject-row"><h2>{s.subject || "(no subject)"}</h2></div>
             <div className="outbox-detail-status">
               <small>{formatScheduledTime(s.scheduledAt,s.timeZone)} · Sends from {ownerName(s)}</small>
@@ -783,6 +789,7 @@ export function OutboxDetail({
   }
 
   const o = entry.item;
+  const localAccountColor = accountColors?.get(o.draft.account);
   const busy = pendingActions?.has(o.id) ?? false;
   const canManage = !o.schedule || o.schedule.canManage;
   const editSource = outboxEditAsNewSource(entry);
@@ -793,7 +800,10 @@ export function OutboxDetail({
       }} />}
       <header className="reader-header">
         <div>
-          <span className="reader-account-scope">From {o.draft.from || o.draft.account}</span>
+          <span className="reader-account-scope">
+            {localAccountColor ? <span className="account-dot" aria-hidden="true" style={{ background: localAccountColor }} /> : null}
+            From {o.draft.from || o.draft.account}
+          </span>
           <div className="subject-row"><h2>{o.draft.subject || "(no subject)"}</h2></div>
           <div className="outbox-detail-status">
             {o.schedule && <>

@@ -574,7 +574,10 @@ export function MailWorkspace({
                   </HoverTooltip>
                 ) : null}
                 {accounts.length > 1 && visibleDetail.thread.accountId !== "default" ? (
-                  <span className="reader-account-scope">{visibleDetail.thread.accountId}</span>
+                  <span className="reader-account-scope">
+                    {accountColors.get(visibleDetail.thread.accountId) ? <span className="account-dot" aria-hidden="true" style={{ background: accountColors.get(visibleDetail.thread.accountId) }} /> : null}
+                    {visibleDetail.thread.accountId}
+                  </span>
                 ) : null}
                 {conversationSystemLabels.length > 0 ? (
                   <span className="eyebrow">{conversationSystemLabels.join(" · ")}</span>
@@ -772,6 +775,7 @@ export function MailWorkspace({
             onReconcile={correspondence.reconcileSend}
             onEditAsNew={correspondence.context.editAsNew}
             pendingActions={correspondence.pendingOutboxActions}
+            accountColors={accounts.length > 1 ? accountColors : undefined}
             onChanged={correspondence.refresh}
           >
             {correspondence.outboxDetailError ? <p role="alert">{correspondence.outboxDetailError} <button type="button" className="btn btn-sm" onClick={correspondence.retryOutboxDetails}>Try Again</button></p> : correspondence.outboxDetailsLoading ? <p role="status">Loading outgoing message…</p> : null}

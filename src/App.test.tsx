@@ -1914,6 +1914,17 @@ describe("account selection persistence", () => {
     await waitFor(() => expect(createTask).toHaveBeenCalledWith({ accountId: "work@example.com", threadId: null, subjectSnapshot: null, title: "Review plan", kind: "action" }));
   });
 
+  it("shows the account color dot in the conversation reader header when multiple accounts exist", async () => {
+    const [primary] = await withWorkAccount({ color: "#34A853" });
+    localStorage.setItem("threestrands.settings.selectedAccountId", "all");
+    const { container } = render(<App />);
+    await waitFor(() => {
+      const scope = container.querySelector(".reader-header .reader-account-scope");
+      expect(scope).toHaveTextContent(primary!.email);
+      expect(scope?.querySelector(".account-dot")).toHaveStyle({ background: primary!.color });
+    });
+  });
+
 });
 
 describe("returning from a jump", () => {
