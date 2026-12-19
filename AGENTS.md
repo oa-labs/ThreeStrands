@@ -160,6 +160,14 @@ the native proxy and blocked-source flow. Use provider-neutral fixes and
 cover rendering changes with security-negative and visual or fixture-based
 regression tests.
 
+## Mail safety and AI data boundaries
+
+Before changing Mail Trust checks, bulk detection, pre-send warnings, Muted
+Senders sync rules, or AI context-sharing/proactive-brief behavior, read
+[Mail safety and privacy invariants](docs/mail-safety-invariants.md) and
+[Data-sharing and privacy boundaries](docs/ai-request-foundations.md#data-sharing-and-privacy-boundaries).
+Do not weaken these boundaries or make silent network/AI disclosures.
+
 ## Handling outside data
 
 Never `panic!`, `unwrap`, `expect`, `assert!`, or index unchecked on data from

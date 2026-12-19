@@ -91,6 +91,29 @@ claim is correct. Existing evidence and structured-output validation remains in
 force. No Notes AI, note exclusion metadata, semantic retrieval, or autonomous
 writes are introduced here.
 
+## Data-sharing and privacy boundaries
+
+- **Thread chat scope and disclosure**: By default, thread chat shares only
+  the open conversation, its open tasks, and the selected person's open tasks.
+  Other mail is shared only for a question where the reader explicitly turns
+  on **Search all mail**; that choice resets after each question, and the
+  answer must list every other conversation that was shared.
+- **Proactive brief guardrails**: Proactive suggestions are opt-in only. They
+  run only after the reader stays on a conversation for at least the mark-read
+  delay (never less than the minimum dwell in `src/proactiveBrief.ts`), skip
+  mailing lists and conversations with no one else in them, respect the
+  "people the user has emailed" limit, try each conversation revision at most
+  once per session, and cache verified suggestions per revision so restarts do
+  not pay for them again. A saved summary that is current for the newest
+  message is never regenerated without an explicit refresh. Proactive work
+  only prepares proposals; it never creates, sends, or books anything.
+- **Note exclusion**: Notes marked **Exclude from AI** stay out of AI meeting
+  preparation and other AI requests while remaining available for local
+  reading and search.
+- **Local usage and pricing**: Every successful provider response records its
+  token usage and any provider-reported cost in the local `ai_usage` table;
+  user-entered per-model prices stay strictly on the device.
+
 ## Evaluation foundation
 
 `evals/ai/cases.json` contains synthetic cases across summaries, suggestions,
