@@ -54,6 +54,49 @@ const SOURCE_MESSAGE_PROPERTY: &str = "threestrandsSourceMessage";
 /// The private extended property naming the task an event books time for.
 const SOURCE_TASK_PROPERTY: &str = "threestrandsSourceTask";
 const SOURCE_PLAN_PROPERTY: &str = "threestrandsSourcePlan";
+/// The private extended property naming the email sender an event was added from.
+const SOURCE_SENDER_PROPERTY: &str = "threestrandsSourceSender";
+/// The private extended property naming the non-consumer sender domain.
+const SOURCE_DOMAIN_PROPERTY: &str = "threestrandsSourceDomain";
+/// Consumer webmail domains skipped for `threestrandsSourceDomain` so two
+/// unrelated `@gmail.com` senders never match by domain.
+const CONSUMER_EMAIL_DOMAINS: &[&str] = &[
+    "gmail.com",
+    "googlemail.com",
+    "icloud.com",
+    "me.com",
+    "mac.com",
+    "outlook.com",
+    "hotmail.com",
+    "live.com",
+    "msn.com",
+    "yahoo.com",
+    "ymail.com",
+    "rocketmail.com",
+    "aol.com",
+    "proton.me",
+    "protonmail.com",
+    "pm.me",
+    "fastmail.com",
+    "fastmail.fm",
+    "hey.com",
+    "tutanota.com",
+    "tuta.io",
+    "tuta.com",
+    "zoho.com",
+    "gmx.com",
+    "gmx.net",
+    "mail.com",
+    "yandex.com",
+    "comcast.net",
+    "verizon.net",
+    "att.net",
+    "sbcglobal.net",
+    "cox.net",
+    "charter.net",
+    "bellsouth.net",
+    "earthlink.net",
+];
 /// Google's limit on an extended property value; a longer id is not stored.
 const MAX_EXTENDED_PROPERTY_VALUE_BYTES: usize = 1024;
 /// Bounds the attendee addresses kept per event; Google may list hundreds on
@@ -122,12 +165,12 @@ struct GoogleCreateEvent<'a> {
     end: GoogleCreateEventTime<'a>,
     attendees: Vec<GoogleCreateAttendee<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    extended_properties: Option<GoogleCreateExtendedProperties<'a>>,
+    extended_properties: Option<GoogleCreateExtendedProperties>,
 }
 
 #[derive(Serialize)]
-struct GoogleCreateExtendedProperties<'a> {
-    private: HashMap<&'static str, &'a str>,
+struct GoogleCreateExtendedProperties {
+    private: HashMap<&'static str, String>,
 }
 
 fn is_empty_str(value: &&str) -> bool {
@@ -176,11 +219,51 @@ fn create_body(request: &CreateCalendarEventRequest) -> GoogleCreateEvent<'_> {
     }
 }
 
+fn is_consumer_email_domain(domain: &str) -> bool {
+    CONSUMER_EMAIL_DOMAINS.contains(&domain)
+}
+
+fn is_valid_email_domain(domain: &str) -> bool {
+    !domain.is_empty()
+        && domain.len() <= MAX_EXTENDED_PROPERTY_VALUE_BYTES
+        && !domain.chars().any(char::is_whitespace)
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && !domain.contains('@')
+}
+
+fn normalize_source_sender(raw: &str) -> Option<String> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    if normalized.is_empty()
+        || normalized.len() > MAX_EXTENDED_PROPERTY_VALUE_BYTES
+        || normalized.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    let mut parts = normalized.split('@');
+    let local = parts.next()?;
+    let domain = parts.next()?;
+    if parts.next().is_some() || local.is_empty() || !is_valid_email_domain(domain) {
+        return None;
+    }
+    Some(normalized)
+}
+
+fn normalize_source_domain(raw: &str) -> Option<String> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    (is_valid_email_domain(&normalized) && !is_consumer_email_domain(&normalized))
+        .then_some(normalized)
+}
+
+fn source_domain_from_sender(sender: &str) -> Option<&str> {
+    let domain = sender.rsplit_once('@')?.1;
+    (is_valid_email_domain(domain) && !is_consumer_email_domain(domain)).then_some(domain)
+}
+
 /// The private tags a new event carries; ids Google could not store are left off.
-fn private_tags(
-    request: &CreateCalendarEventRequest,
-) -> Option<GoogleCreateExtendedProperties<'_>> {
-    let private: HashMap<_, _> = [
+fn private_tags(request: &CreateCalendarEventRequest) -> Option<GoogleCreateExtendedProperties> {
+    let mut private: HashMap<_, _> = [
         (
             SOURCE_MESSAGE_PROPERTY,
             request.source_message_id.as_deref(),
@@ -192,9 +275,19 @@ fn private_tags(
     .filter_map(|(key, id)| {
         id.map(str::trim)
             .filter(|id| !id.is_empty() && id.len() <= MAX_EXTENDED_PROPERTY_VALUE_BYTES)
-            .map(|id| (key, id))
+            .map(|id| (key, id.to_string()))
     })
     .collect();
+    if let Some(sender) = request
+        .source_sender
+        .as_deref()
+        .and_then(normalize_source_sender)
+    {
+        if let Some(domain) = source_domain_from_sender(&sender) {
+            private.insert(SOURCE_DOMAIN_PROPERTY, domain.to_string());
+        }
+        private.insert(SOURCE_SENDER_PROPERTY, sender);
+    }
     (!private.is_empty()).then_some(GoogleCreateExtendedProperties { private })
 }
 
@@ -1485,6 +1578,26 @@ fn normalize_events(
                     event.extended_properties.as_ref(),
                     SOURCE_PLAN_PROPERTY,
                 ),
+                source_sender: private_tag(
+                    event.extended_properties.as_ref(),
+                    SOURCE_SENDER_PROPERTY,
+                )
+                .as_deref()
+                .and_then(normalize_source_sender),
+                source_domain: {
+                    let stored =
+                        private_tag(event.extended_properties.as_ref(), SOURCE_DOMAIN_PROPERTY)
+                            .as_deref()
+                            .and_then(normalize_source_domain);
+                    stored.or_else(|| {
+                        private_tag(event.extended_properties.as_ref(), SOURCE_SENDER_PROPERTY)
+                            .as_deref()
+                            .and_then(normalize_source_sender)
+                            .as_deref()
+                            .and_then(source_domain_from_sender)
+                            .map(str::to_string)
+                    })
+                },
                 event_type: event
                     .event_type
                     .filter(|kind| !kind.is_empty() && kind != "default"),

@@ -61,6 +61,10 @@ pub struct CreateCalendarEventRequest {
     /// Stable planning source identity, including contact check-ins without a task.
     #[serde(default)]
     pub source_plan_key: Option<String>,
+    /// The lowercased sender email of the message the event was added from,
+    /// stored privately so future suggestions from that sender/org can match it.
+    #[serde(default)]
+    pub source_sender: Option<String>,
 }
 
 /// Whether an edit or delete applies to one occurrence of a repeating event
@@ -137,6 +141,12 @@ pub struct ScheduleEvent {
     /// Stable planning source identity, including contact check-ins without a task.
     #[serde(default)]
     pub source_plan_key: Option<String>,
+    /// Sender address of the email ThreeStrands added this event from, if known.
+    #[serde(default)]
+    pub source_sender: Option<String>,
+    /// Non-consumer sender domain of that email (e.g. `northway.org`), if any.
+    #[serde(default)]
+    pub source_domain: Option<String>,
     /// The provider's kind of entry when it is not an ordinary event, such as
     /// Google's `workingLocation`, `outOfOffice`, or `focusTime`. Saved
     /// events from before this field read as ordinary ones.

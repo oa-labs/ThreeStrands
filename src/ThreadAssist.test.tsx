@@ -678,6 +678,36 @@ describe("ThreadAssist", () => {
     expect(screen.getByText(meeting.evidence.excerpt)).toBeVisible();
   });
 
+  it.each(["\u2014", ".", ""])("omits Time not specified when a meeting already has a resolved start time: %j", async (rawTimeLanguage) => {
+    const start = new Date(Date.now() + 72 * 3_600_000).toISOString();
+    const meeting: ActionProposal = {
+      type: "meeting", intent: "attend", title: "All Elders and Wives Gathering", participants: [], location: "North Way Wexford",
+      rawTimeLanguage, normalizedStart: start, normalizedEnd: null, eventDate: null, searchRangeStart: null, searchRangeEnd: null,
+      durationMinutes: 30, timeZone: null, confidence: 0.9,
+      evidence: { sourceMessageId: "message-1", excerpt: "Saturday, January 23rd at 8:30 a.m." },
+    };
+    vi.spyOn(mailClient, "checkProposedTime").mockResolvedValue({ status: "free", conflicts: [], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });
+    vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
+    render(<ThreadAssist {...props({ suggestions: { requested: true, proposals: [meeting] }, scheduling: { calendarConnected: true } })} />);
+
+    expect(screen.queryByText("Time not specified")).not.toBeInTheDocument();
+    expect(screen.getByText("From the email")).toBeVisible();
+    expect(await screen.findByText(/You’re free/)).toBeVisible();
+  });
+
+  it.each(["\u2014", ".", ""])("omits Time not specified when a meeting already has a resolved eventDate: %j", (rawTimeLanguage) => {
+    const meeting: ActionProposal = {
+      type: "meeting", intent: "attend", title: "Annual Gathering", participants: [], location: null,
+      rawTimeLanguage, normalizedStart: null, normalizedEnd: null, eventDate: "2099-01-23", searchRangeStart: null, searchRangeEnd: null,
+      durationMinutes: null, timeZone: null, confidence: 0.9,
+      evidence: { sourceMessageId: "message-1", excerpt: "Save the date for January 23." },
+    };
+    render(<ThreadAssist {...props({ suggestions: { requested: true, proposals: [meeting] } })} />);
+
+    expect(screen.queryByText("Time not specified")).not.toBeInTheDocument();
+    expect(screen.getByText("From the email")).toBeVisible();
+  });
+
   it("flags uncertain suggestions for a closer look and schedules an unzoned meeting in the user's time zone", async () => {
     const meeting: ActionProposal = {
       type: "meeting",

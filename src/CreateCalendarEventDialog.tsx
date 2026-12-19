@@ -37,6 +37,7 @@ export function CreateCalendarEventDialog({
   initialAllDay = false,
   initialTimeUnspecified = false,
   sourceMessageId,
+  sourceSender,
   sourceTask,
   preferredAccountId,
   onClose,
@@ -57,6 +58,8 @@ export function CreateCalendarEventDialog({
   initialTimeUnspecified?: boolean;
   /** The email the event comes from, so it can be recognized on the calendar later. */
   sourceMessageId?: string;
+  /** The sender email of the source message, kept privately for matching future emails. */
+  sourceSender?: string;
   /** The task the event books time for; its account's calendar comes first. */
   sourceTask?: { id: string; accountId: string };
   /** The account whose calendar comes first, such as the one the email arrived on. */
@@ -130,6 +133,7 @@ export function CreateCalendarEventDialog({
       description,
       attendees: inviteeCheck.attendees,
       ...(sourceMessageId ? { sourceMessageId } : {}),
+      ...(sourceSender ? { sourceSender } : {}),
       ...(sourceTask ? { sourceTaskId: sourceTask.id } : {}),
     };
     setSaving(true);

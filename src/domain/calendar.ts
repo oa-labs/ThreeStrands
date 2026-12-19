@@ -70,6 +70,8 @@ export type CreateCalendarEventRequest = {
   sourceTaskId?: string;
   /** Stable plan source identity, including contacts without a task. Kept privately on the event. */
   sourcePlanKey?: string;
+  /** The sender email of the message the event is added from, kept privately to match future emails from the same sender or organization. */
+  sourceSender?: string;
 };
 
 /** Whether an edit or delete applies to one occurrence or the whole series. */
@@ -125,6 +127,10 @@ export type ScheduleEvent = {
   sourceTaskId?: string | null;
   /** The planning item this block schedules, when created from Today. */
   sourcePlanKey?: string | null;
+  /** Sender address of the email ThreeStrands added this event from, when known. */
+  sourceSender?: string | null;
+  /** Non-consumer sender domain of that email (e.g. `northway.org`), when known. */
+  sourceDomain?: string | null;
   /**
    * The provider's kind of entry when it is not an ordinary event, such as
    * Google's `workingLocation`, `outOfOffice`, or `focusTime`.

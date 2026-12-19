@@ -1656,3 +1656,83 @@ fn standalone_summary_verifies_bullet_and_earlier_excerpts_and_drops_ungrounded_
         "The AI provider returned an unverified summary"
     );
 }
+
+#[test]
+fn meeting_raw_time_language_requires_words_when_timing_is_resolved() {
+    for prompt in proposal_prompts() {
+        assert!(prompt.contains(
+            "Always set rawTimeLanguage to a short quote of the email's date/time wording"
+        ));
+    }
+    let messages = vec![ActionMessageInput {
+        id: "message-1".into(),
+        sender: "info@northway.org".into(),
+        recipients: vec!["user@example.com".into()],
+        sent_at: "2026-12-19T12:00:00Z".into(),
+        body_text: "Please save the date! When: Saturday, January 23rd at 8:30 a.m.".into(),
+    }];
+    let parse = |raw_time: &str, start: Option<&str>, date: Option<&str>, range: Option<&str>| {
+        let item = json!({
+            "type": "meeting",
+            "intent": "attend",
+            "title": "All Elders and Wives Gathering",
+            "participants": [],
+            "location": "North Way Wexford",
+            "rawTimeLanguage": raw_time,
+            "normalizedStart": start,
+            "normalizedEnd": null,
+            "eventDate": date,
+            "searchRangeStart": range,
+            "searchRangeEnd": range.map(|_| "2027-01-30T14:00:00-05:00"),
+            "durationMinutes": 30,
+            "timeZone": null,
+            "confidence": 0.9,
+            "uncertain": null,
+            "evidence": {
+                "sourceMessageId": "message-1",
+                "excerpt": "When: Saturday, January 23rd at 8:30 a.m."
+            }
+        });
+        validate_proposal_items(vec![item], &messages).unwrap()
+    };
+
+    for bad in ["\u{2014}", ".", "", "Time not specified", "N/A", "TBD."] {
+        assert_eq!(
+            parse(bad, Some("2027-01-23T08:30:00-05:00"), None, None).hidden_count,
+            1,
+            "expected {bad:?} with normalizedStart to be withheld"
+        );
+        assert_eq!(
+            parse(bad, None, Some("2027-01-23"), None).hidden_count,
+            1,
+            "expected {bad:?} with eventDate to be withheld"
+        );
+        assert_eq!(
+            parse(bad, None, None, Some("2027-01-23T08:30:00-05:00")).hidden_count,
+            1,
+            "expected {bad:?} with searchRangeStart to be withheld"
+        );
+    }
+
+    let valid = parse(
+        "  Saturday, January 23rd at 8:30 a.m.  ",
+        Some("2027-01-23T08:30:00-05:00"),
+        None,
+        None,
+    );
+    assert_eq!(valid.hidden_count, 0);
+    assert!(matches!(
+        valid.proposals.as_slice(),
+        [ActionProposal::Meeting(meeting)]
+            if meeting.raw_time_language == "Saturday, January 23rd at 8:30 a.m."
+    ));
+
+    for blank in ["", "\u{2014}", "Time not specified"] {
+        let undated = parse(blank, None, None, None);
+        assert_eq!(undated.hidden_count, 0, "undated {blank:?} should pass");
+        assert!(matches!(
+            undated.proposals.as_slice(),
+            [ActionProposal::Meeting(meeting)] if meeting.raw_time_language.is_empty()
+        ));
+    }
+}

@@ -57,6 +57,7 @@ export function AppWorkspaceDialogs({
         initialAllDay={meetingEventDraft.allDay}
         initialTimeUnspecified={meetingEventDraft.timeUnspecified}
         sourceMessageId={meetingEventDraft.sourceMessageId}
+        sourceSender={meetingEventDraft.sourceSender}
         preferredAccountId={meetingEventDraft.accountId}
         onClose={() => setMeetingEventDraft(null)}
         onCreated={(event) => {

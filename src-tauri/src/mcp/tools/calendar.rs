@@ -399,6 +399,7 @@ impl CalendarInvitationMetadata {
                     source_message_id: None,
                     source_task_id: None,
                     source_plan_key: None,
+                    source_sender: None,
                 })
             }
             Self::Update {
@@ -1208,6 +1209,7 @@ async fn create_event(context: &ToolContext, arguments: Option<JsonObject>) -> T
         source_message_id: None,
         source_task_id: None,
         source_plan_key: None,
+        source_sender: None,
     };
     if let Err(error) = crate::services::calendar::validate_calendar_event_request(&request) {
         return fail(
@@ -1427,6 +1429,7 @@ mod tests {
             source_message_id: None,
             source_task_id: None,
             source_plan_key: None,
+            source_sender: None,
         }
     }
 
@@ -1454,6 +1457,8 @@ mod tests {
             source_message_id: None,
             source_task_id: None,
             source_plan_key: None,
+            source_sender: None,
+            source_domain: None,
             event_type: None,
             working_location_type: None,
         }

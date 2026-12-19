@@ -253,6 +253,20 @@ export function conversationPeople(messages: readonly Pick<Message, "sender" | "
   return [...new Set(people)].sort();
 }
 
+/** Display names of the conversation's other senders, for recognizing org-related calendar events. */
+export function conversationSenderNames(messages: readonly Pick<Message, "sender">[], ownEmails: string[]): string[] {
+  const own = new Set(ownEmails.map((email) => email.trim().toLowerCase()));
+  const names = messages
+    .map((message) => parseAddress(message.sender))
+    .filter(({ name, email }) => {
+      const normalizedEmail = email.trim().toLowerCase();
+      const trimmedName = name.trim();
+      return Boolean(trimmedName) && !own.has(normalizedEmail) && trimmedName.toLowerCase() !== normalizedEmail;
+    })
+    .map(({ name }) => name.trim());
+  return [...new Set(names)].sort();
+}
+
 /** When a suggested task is due, as task lists show it, with the time when one was given: "Tomorrow, 11:00 AM". */
 export function proposalDueText(proposal: Pick<TaskProposal, "dueKind" | "dueValue">): string | null {
   if (!proposal.dueValue || proposal.dueKind === "none") return null;
@@ -293,7 +307,7 @@ export function reminderTask(meeting: MeetingProposal, now: Date): TaskProposal 
  * from the user, so the card folds to one line that opens it there; the
  * hidden card keeps checking, so the suggestion returns if the event goes.
  */
-function ProposalCard({ proposal, index, source, suggestions, scheduling, ownEmails, ownNames, people: conversation, bookingUrl }: {
+function ProposalCard({ proposal, index, source, suggestions, scheduling, ownEmails, ownNames, people: conversation, senderNames, bookingUrl }: {
   proposal: ActionProposal;
   index: number;
   source: string | null;
@@ -303,6 +317,8 @@ function ProposalCard({ proposal, index, source, suggestions, scheduling, ownEma
   ownNames: string[];
   /** The conversation's other people, to recognize an event already on the calendar. */
   people: string[];
+  /** Display names of the conversation's other senders, for org/venue cues. */
+  senderNames: string[];
   bookingUrl: string | null;
 }) {
   const [offerOwnTimes, setOfferOwnTimes] = useState(false);
@@ -316,7 +332,7 @@ function ProposalCard({ proposal, index, source, suggestions, scheduling, ownEma
   const where = proposal.type === "meeting" ? meetingPlace(proposal.location, matchedEvent?.conferenceUrl) : null;
   const people = proposal.type === "meeting" ? participantsText(proposal.participants, ownEmails, ownNames) : "";
   const meeting = proposal.type === "meeting" ? proposal : null;
-  const meetingIdentity = meeting ? { title: meeting.title, location: meeting.location, sourceMessageId: meeting.evidence.sourceMessageId, people: conversation } : undefined;
+  const meetingIdentity = meeting ? { title: meeting.title, location: meeting.location, sourceMessageId: meeting.evidence.sourceMessageId, people: conversation, senderNames } : undefined;
   const suggestionPlan = meeting ? planMeeting(meeting, new Date(), scheduling.preferences.defaultDurationMinutes) : null;
   // A meeting still to be arranged over a range searches in Availability,
   // not here; checked times (exact, announced, dated, undated) stay.
@@ -324,6 +340,12 @@ function ProposalCard({ proposal, index, source, suggestions, scheduling, ownEma
   // The email's own words, quoted so they read as what was asked rather than as a description.
   // Punctuation-only AI placeholders carry no timing; keep the evidence under its generic label.
   const quote = proposal.type === "meeting" && !matched && /[\p{L}\p{N}]/u.test(proposal.rawTimeLanguage) ? proposal.rawTimeLanguage : null;
+  const hasResolvedTime = Boolean(
+    suggestionPlan?.query?.kind === "specific"
+    || suggestionPlan?.day
+    || (meeting?.normalizedStart && Number.isFinite(Date.parse(meeting.normalizedStart)))
+    || (meeting?.eventDate && /^\d{4}-\d{2}-\d{2}$/.test(meeting.eventDate)),
+  );
   const evidence = <details className="proposal-evidence">
     <summary aria-label={quote ? `From the email: ${quote}` : undefined}>
       <ChevronRight className="proposal-evidence-chevron" size={ICON_SIZE.xs} aria-hidden="true" />
@@ -379,7 +401,7 @@ function ProposalCard({ proposal, index, source, suggestions, scheduling, ownEma
       <CircleAlert size={ICON_SIZE.xs} aria-hidden="true" /><span>{note}</span>
     </p> : null}
     {proposal.type === "meeting" ? <>
-      {quote ? evidence : matched ? null : <p>Time not specified</p>}
+      {quote ? evidence : matched || hasResolvedTime ? null : <p>Time not specified</p>}
       {where?.joinUrl ? <p className="proposal-detail"><Video size={ICON_SIZE.sm} aria-hidden="true" /><span>
         {where.place ? <>{where.place} · </> : null}
         {/* The address shows on hover, since it came from the email or the calendar rather than from ThreeStrands. */}
@@ -437,6 +459,7 @@ export function ThreadAssist({ detail, providerChosen, summary, suggestions, sch
   const { thread } = detail;
   const ownNames = ownNamesIn(detail.messages ?? [], ownEmails);
   const people = conversationPeople(detail.messages ?? [], ownEmails);
+  const senderNames = conversationSenderNames(detail.messages ?? [], ownEmails);
   const [copiedSummary, setCopiedSummary] = useState<string | null>(null);
   const [copyFailed, setCopyFailed] = useState(false);
   const [collapsed, toggleCollapsed] = useRememberedCollapse(THREAD_ASSIST_ID);
@@ -612,6 +635,7 @@ export function ThreadAssist({ detail, providerChosen, summary, suggestions, sch
           ownEmails={ownEmails}
           ownNames={ownNames}
           people={people}
+          senderNames={senderNames}
           bookingUrl={proposal.type === "meeting" ? meetingBookingUrl(proposal, detail.messages.find((message) => message.id === proposal.evidence.sourceMessageId)) : null}
         />)}
       </div> : null}

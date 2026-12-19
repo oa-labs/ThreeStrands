@@ -887,6 +887,7 @@ mod calendar_tests {
             source_message_id: None,
             source_task_id: None,
             source_plan_key: None,
+            source_sender: None,
         }
     }
 

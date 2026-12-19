@@ -127,6 +127,28 @@ pub(super) fn validate_proposal_items(
     Ok(analysis)
 }
 
+/// Returns true for placeholder phrases models emit when no timing words exist.
+fn is_placeholder_time_language(text: &str) -> bool {
+    let normalized = text
+        .trim()
+        .trim_end_matches(['.', '!', '?', ':', '-', '\u{2014}'])
+        .trim()
+        .to_lowercase();
+    matches!(
+        normalized.as_str(),
+        "time not specified"
+            | "not specified"
+            | "unspecified"
+            | "none"
+            | "n/a"
+            | "na"
+            | "unknown"
+            | "tbd"
+            | "no time"
+            | "no time specified"
+    )
+}
+
 /// Validates one proposal and resolves its evidence to the exact source text
 /// it quotes, so downstream review and stored tasks never carry model-altered
 /// excerpts.
@@ -146,11 +168,22 @@ fn validate_action_proposal(
         .filter(|note| !note.is_empty() && note.chars().count() <= MAX_UNCERTAIN_CHARS);
     let evidence = match proposal {
         ActionProposal::Meeting(value) => {
+            value.raw_time_language = value.raw_time_language.trim().to_string();
+            let has_timing = value.normalized_start.is_some()
+                || value.event_date.is_some()
+                || value.search_range_start.is_some();
+            let has_raw_time_words = value.raw_time_language.chars().any(char::is_alphanumeric);
+            let is_placeholder = is_placeholder_time_language(&value.raw_time_language);
+            if has_timing && (!has_raw_time_words || is_placeholder) {
+                return Err("The AI provider returned an invalid meeting proposal".to_string());
+            }
+            if !has_timing && (!has_raw_time_words || is_placeholder) {
+                value.raw_time_language.clear();
+            }
             // A start without an end takes its length from durationMinutes;
             // an end without a start is meaningless.
             if !matches!(value.intent.as_str(), "attend" | "schedule")
                 || value.title.trim().is_empty()
-                || value.raw_time_language.trim().is_empty()
                 || value.participants.len() > 100
                 || !value.confidence.is_finite()
                 || !(0.0..=1.0).contains(&value.confidence)

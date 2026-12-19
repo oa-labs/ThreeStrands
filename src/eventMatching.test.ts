@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CalendarEventPreview, ScheduleEvent } from "./domain";
-import { findCalendarMatch, findDayMatch, locationsMatch, matchesInvitationDetails, SAME_EVENT_START_TOLERANCE_MINUTES, titlesMatch } from "./eventMatching";
+import { findCalendarMatch, findDayMatch, locationsMatch, matchesInvitationDetails, nonConsumerEmailDomain, SAME_EVENT_START_TOLERANCE_MINUTES, titlesMatch } from "./eventMatching";
 
 const START = "2026-11-17T21:00:00.000Z";
 const minutes = (iso: string, count: number) => new Date(Date.parse(iso) + count * 60_000).toISOString();
@@ -206,5 +206,162 @@ describe("findDayMatch", () => {
     const nextDay = event({ title: "Pittsburgh Marathon", allDay: true, start: "2026-11-08", end: "2026-11-09" });
     const other = event({ title: "Long run", allDay: true, start: "2026-11-07", end: "2026-11-08" });
     expect(findDayMatch(identity, "2026-11-07", [nextDay, other])).toBeNull();
+  });
+});
+
+describe("nonConsumerEmailDomain", () => {
+  it("returns organizational domains and skips consumer webmail providers", () => {
+    expect(nonConsumerEmailDomain("Info@NorthWay.org")).toBe("northway.org");
+    expect(nonConsumerEmailDomain("alex@gmail.com")).toBeNull();
+    expect(nonConsumerEmailDomain("alex@icloud.com")).toBeNull();
+    expect(nonConsumerEmailDomain("alex@outlook.com")).toBeNull();
+    expect(nonConsumerEmailDomain("alex@yahoo.com")).toBeNull();
+    expect(nonConsumerEmailDomain("alex@proton.me")).toBeNull();
+    expect(nonConsumerEmailDomain("not-an-email")).toBeNull();
+  });
+});
+
+describe("sourceSender, sourceDomain, and multi-signal matches", () => {
+  const email = {
+    title: "All Elders and Wives Gathering",
+    location: "North Way Wexford",
+    people: ["info@northway.org"],
+    senderNames: ["North Way Christian Community"],
+  };
+
+  it("matches as same when tagged sourceSender and partial title agree at the same time", () => {
+    const existing = event({
+      id: "breakfast",
+      title: "All Elders and Wives Breakfast & Prayer",
+      location: "North Way Christian Community",
+      sourceSender: "info@northway.org",
+      sourceDomain: "northway.org",
+    });
+    expect(findCalendarMatch(email, slot, [existing])).toEqual({ kind: "same", event: existing });
+  });
+
+  it("matches as same when tagged sourceDomain from another org address and partial title agree", () => {
+    const existing = event({
+      id: "breakfast",
+      title: "All Elders and Wives Breakfast & Prayer",
+      sourceSender: "events@northway.org",
+      sourceDomain: "northway.org",
+    });
+    expect(findCalendarMatch(email, slot, [existing])).toEqual({ kind: "same", event: existing });
+  });
+
+  it("surfaces tagged sourceSender with an unrelated title as maybe", () => {
+    const existing = event({
+      id: "other-title",
+      title: "Annual Breakfast",
+      sourceSender: "info@northway.org",
+    });
+    expect(findCalendarMatch(email, slot, [existing])).toEqual({ kind: "maybe", event: existing });
+  });
+
+  it("surfaces tagged sourceDomain with venue/org overlap as maybe, and ignores it with no other cues", () => {
+    const withOrg = event({
+      id: "org-venue",
+      title: "Morning Fellowship",
+      location: "North Way Wexford",
+      sourceSender: "events@northway.org",
+      sourceDomain: "northway.org",
+    });
+    expect(findCalendarMatch(email, slot, [withOrg])).toEqual({ kind: "maybe", event: withOrg });
+
+    const unrelated = event({
+      id: "unrelated",
+      title: "Youth Rehearsal",
+      location: "Downtown Sanctuary",
+      sourceSender: "events@northway.org",
+      sourceDomain: "northway.org",
+    });
+    expect(findCalendarMatch(email, slot, [unrelated])).toBeNull();
+  });
+
+  it("never matches unrelated consumer-domain senders by domain, while keeping exact sender matches", () => {
+    const gmailIdentity = { title: "All Elders and Wives Gathering", people: ["sam@gmail.com"] };
+    const otherSender = event({
+      id: "other-gmail",
+      title: "All Elders and Wives Breakfast & Prayer",
+      sourceSender: "pat@gmail.com",
+      sourceDomain: "gmail.com",
+    });
+    expect(findCalendarMatch(gmailIdentity, slot, [otherSender])).toBeNull();
+
+    const sameSender = event({
+      id: "same-gmail",
+      title: "All Elders and Wives Breakfast & Prayer",
+      sourceSender: "sam@gmail.com",
+    });
+    expect(findCalendarMatch(gmailIdentity, slot, [sameSender])).toEqual({ kind: "same", event: sameSender });
+  });
+
+  it("respects the start-time tolerance and ignores all-day events for sender/domain tags", () => {
+    const late = event({
+      title: "All Elders and Wives Breakfast & Prayer",
+      sourceSender: "info@northway.org",
+      start: minutes(START, SAME_EVENT_START_TOLERANCE_MINUTES + 1),
+      end: minutes(START, SAME_EVENT_START_TOLERANCE_MINUTES + 91),
+    });
+    const allDay = event({
+      title: "All Elders and Wives Breakfast & Prayer",
+      allDay: true,
+      start: "2026-11-17",
+      end: "2026-11-18",
+      sourceSender: "info@northway.org",
+    });
+    expect(findCalendarMatch(email, slot, [late, allDay])).toBeNull();
+  });
+
+  it("surfaces untagged events with partial title overlap and venue or sender org cues as maybe", () => {
+    const existing = event({
+      id: "untagged",
+      title: "All Elders and Wives Breakfast & Prayer",
+      location: "North Way Christian Community",
+    });
+    expect(findCalendarMatch(email, slot, [existing])).toEqual({ kind: "maybe", event: existing });
+
+    // Even without senderNames or location on the suggestion, the domain label "northway" matches "North Way".
+    const domainOnly = { title: "All Elders and Wives Gathering", people: ["info@northway.org"] };
+    expect(findCalendarMatch(domainOnly, slot, [existing])).toEqual({ kind: "maybe", event: existing });
+  });
+
+  it("keeps partial title overlap without venue/org overlap or tags as no match", () => {
+    const designIdentity = { title: "Design Review", location: "Studio A", people: ["alex@acme.org"], senderNames: ["Alex"] };
+    const other = event({
+      title: "Design Systems Office Hours Review Session",
+      location: "Conference Room 4",
+    });
+    expect(findCalendarMatch(designIdentity, slot, [other])).toBeNull();
+  });
+
+  it("keeps unrelated titles with only generic location words apart", () => {
+    const generic = { title: "Morning Meeting", location: "Zoom Meeting 100 Main Street USA", people: ["info@other.org"] };
+    const other = event({
+      title: "Afternoon Sync",
+      location: "Zoom Video Call 200 Oak Street USA",
+    });
+    expect(findCalendarMatch(generic, slot, [other])).toBeNull();
+  });
+
+  it("ranks title > attendee > tagged sender+title > tagged sender > full location / multi-signal", () => {
+    const multiIdentity = {
+      title: "All Elders and Wives Gathering",
+      location: "1435 Bedford Ave, Pittsburgh, PA 15219",
+      people: ["info@northway.org"],
+      senderNames: ["North Way Christian Community"],
+    };
+    const multi = event({ id: "multi", title: "All Elders and Wives Breakfast & Prayer", location: "North Way Christian Community" });
+    const senderOnly = event({ id: "sender", title: "Morning Gathering", sourceSender: "info@northway.org" });
+    const senderTitle = event({ id: "sender-title", title: "All Elders and Wives Breakfast & Prayer", sourceSender: "info@northway.org" });
+    const attendee = event({ id: "attendee", title: "Different Title", attendees: ["info@northway.org"] });
+    const titled = event({ id: "titled", title: "All Elders and Wives Gathering" });
+
+    expect(findCalendarMatch(multiIdentity, slot, [multi, senderOnly, senderTitle, attendee, titled])?.event.id).toBe("titled");
+    expect(findCalendarMatch(multiIdentity, slot, [multi, senderOnly, senderTitle, attendee])?.event.id).toBe("attendee");
+    expect(findCalendarMatch(multiIdentity, slot, [multi, senderOnly, senderTitle])?.event.id).toBe("sender-title");
+    expect(findCalendarMatch(multiIdentity, slot, [multi, senderOnly])?.event.id).toBe("sender");
+    expect(findCalendarMatch(multiIdentity, slot, [multi])?.event.id).toBe("multi");
   });
 });

@@ -16,6 +16,7 @@ import { calendarEventRange } from "./CalendarAttachment";
 import { calendarDescriptionText } from "./calendarDescription";
 import { revalidateScheduleCache } from "./calendarScheduleCache";
 import { eventDate } from "./calendarTime";
+import { parseAddress } from "./emailAddress";
 import { logBackgroundFailure } from "./errors";
 import { announceOfferedHoldsChanged } from "./offeredHolds";
 import type { useWorkspaces } from "./useWorkspaces";
@@ -29,6 +30,33 @@ import type { Notice } from "./useNotice";
 function localDay(value: string): Date {
   const [year, month, day] = value.slice(0, 10).split("-").map(Number);
   return new Date(year, month - 1, day);
+}
+
+/**
+ * Finds the sender email of the cited message (or the newest external sender
+ * in the thread) for tagging the created calendar event. Unlike
+ * `proactiveBriefSender`, keeps senders of mailing lists and announcements.
+ */
+function sourceMessageSender(
+  detail: ThreadDetail,
+  sourceMessageId: string | undefined,
+  ownAddresses: ReadonlySet<string>,
+): string | undefined {
+  const parseExternal = (raw: string | null | undefined): string | undefined => {
+    if (!raw) return undefined;
+    const email = parseAddress(raw).email.trim().toLocaleLowerCase();
+    return email.includes("@") && !ownAddresses.has(email) ? email : undefined;
+  };
+  if (sourceMessageId) {
+    const cited = detail.messages.find((message) => message.id === sourceMessageId);
+    const sender = parseExternal(cited?.sender);
+    if (sender) return sender;
+  }
+  for (let index = detail.messages.length - 1; index >= 0; index -= 1) {
+    const sender = parseExternal(detail.messages[index].sender);
+    if (sender) return sender;
+  }
+  return undefined;
 }
 
 type MeetingEditorState = { index: number; proposal: MeetingProposal };
@@ -77,6 +105,8 @@ export function useMeetingActions({
     source: { from: ProposalSource; proposal: ActionProposal } | null;
     /** The email the suggestion was read from, tagged on the event. */
     sourceMessageId?: string;
+    /** The external sender email of the source message, tagged privately on the event. */
+    sourceSender?: string;
     /** The mail account the conversation is on; its calendar is the default. */
     accountId?: string;
     /** Added from an opened calendar file, which is dismissed once the event exists. */
@@ -97,6 +127,8 @@ export function useMeetingActions({
   const addOpenedInvitationToCalendar = useCallback((event: CalendarEventPreview) => {
     const range = calendarEventRange(event);
     if (!range) return;
+    const organizerEmail = event.organizer ? parseAddress(event.organizer).email.trim().toLocaleLowerCase() : "";
+    const sourceSender = organizerEmail.includes("@") && !ownAddresses.has(organizerEmail) ? organizerEmail : undefined;
     void refreshCalendarOptions().catch(logBackgroundFailure("Calendar listing"));
     setMeetingEventDraft({
       ...range,
@@ -108,9 +140,10 @@ export function useMeetingActions({
         event.description ? calendarDescriptionText(event.description) : null,
       ].filter(Boolean).join("\n\n"),
       source: null,
+      sourceSender,
       fromOpenedFile: true,
     });
-  }, [refreshCalendarOptions]);
+  }, [ownAddresses, refreshCalendarOptions]);
   // An announced event is added for the user alone: its sender is never
   // invited by default, since creating the event would email them.
   const addMeetingToCalendar = useCallback((
@@ -124,6 +157,8 @@ export function useMeetingActions({
     if (!visibleDetail) return;
     const invitees = meeting.participants.filter((participant) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(participant.trim())).map((participant) => participant.trim());
     const sender = meeting.announced ? null : proactiveBriefSender(visibleDetail, ownAddresses);
+    const sourceMessageId = source?.proposal.evidence.sourceMessageId ?? fromMessageId;
+    const sourceSender = sourceMessageSender(visibleDetail, sourceMessageId, ownAddresses);
     // The dialog lists writable calendars, which load lazily elsewhere.
     void refreshCalendarOptions().catch(logBackgroundFailure("Calendar listing"));
     setMeetingEventDraft({
@@ -136,7 +171,8 @@ export function useMeetingActions({
       invitees: invitees.length > 0 ? invitees : sender ? [sender] : [],
       description: [`Scheduled from “${visibleDetail.thread.subject}”.`, meeting.excerpt ? `“${meeting.excerpt}”` : null].filter(Boolean).join("\n\n"),
       source,
-      sourceMessageId: source?.proposal.evidence.sourceMessageId ?? fromMessageId,
+      sourceMessageId,
+      sourceSender,
       accountId: visibleDetail.thread.accountId,
       afterCreated,
     });

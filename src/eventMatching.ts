@@ -30,17 +30,67 @@ export const LOCATION_MIN_SHARED_WORDS = 3;
 export const LOCATION_COVERAGE = 0.6;
 
 /**
- * What a suggestion is called, where it is, the email it was read from, and
- * the conversation's other people (lowercased addresses, never the user's
- * own), compared with the calendar.
+ * What a suggestion is called, where it is, the email it was read from, the
+ * conversation's other people (lowercased addresses, never the user's own),
+ * and their sender display names, compared with the calendar.
  */
-export type EventIdentity = { title: string; location?: string | null; sourceMessageId?: string | null; people?: readonly string[] };
+export type EventIdentity = {
+  title: string;
+  location?: string | null;
+  sourceMessageId?: string | null;
+  people?: readonly string[];
+  /** Display names of the conversation's other senders (e.g. "North Way Christian Community"). */
+  senderNames?: readonly string[];
+};
 
 export type CalendarMatch = {
-  /** `same` when title or people and time agree; `maybe` when only the place and time do. */
+  /** `same` when title, people, or tagged sender/domain + title agree; `maybe` for weaker cues. */
   kind: "same" | "maybe";
   event: ScheduleEvent;
 };
+
+/**
+ * Consumer webmail domains skipped for domain-level event matching so two
+ * unrelated `@gmail.com` senders never match by domain.
+ */
+const CONSUMER_EMAIL_DOMAINS = new Set([
+  "gmail.com", "googlemail.com",
+  "icloud.com", "me.com", "mac.com",
+  "outlook.com", "hotmail.com", "live.com", "msn.com",
+  "yahoo.com", "ymail.com", "rocketmail.com",
+  "aol.com",
+  "proton.me", "protonmail.com", "pm.me",
+  "fastmail.com", "fastmail.fm",
+  "hey.com",
+  "tutanota.com", "tuta.io", "tuta.com",
+  "zoho.com",
+  "gmx.com", "gmx.net",
+  "mail.com",
+  "yandex.com",
+  "comcast.net", "verizon.net", "att.net", "sbcglobal.net", "cox.net", "charter.net", "bellsouth.net", "earthlink.net",
+]);
+
+const GENERIC_DOMAIN_LABELS = new Set(["mail", "email", "info", "news", "team", "events", "admin", "office", "hello", "noreply"]);
+
+/** Returns the lowercased domain of `email` when it is not a consumer webmail domain. */
+export function nonConsumerEmailDomain(email: string | null | undefined): string | null {
+  if (!email) return null;
+  const normalized = email.trim().toLowerCase();
+  if (!normalized || /\s/.test(normalized)) return null;
+  const parts = normalized.split("@");
+  if (parts.length !== 2 || !parts[0]) return null;
+  const domain = parts[1];
+  if (!domain.includes(".") || domain.startsWith(".") || domain.endsWith(".")) return null;
+  return CONSUMER_EMAIL_DOMAINS.has(domain) ? null : domain;
+}
+
+function normalizeDomain(domain: string | null | undefined): string | null {
+  if (!domain) return null;
+  const normalized = domain.trim().toLowerCase();
+  if (!normalized || /\s/.test(normalized) || normalized.includes("@")) return null;
+  if (!normalized.includes(".") || normalized.startsWith(".") || normalized.endsWith(".")) return null;
+  return CONSUMER_EMAIL_DOMAINS.has(normalized) ? null : normalized;
+}
 
 /**
  * An event added from the same email that also agrees with the suggestion on
@@ -69,11 +119,25 @@ const TITLE_NOISE = new Set([
   "you", "you're", "youre", "your", "re", "fw", "fwd", "invitation", "invited", "invite", "updated", "reminder", "rsvp", "join", "us",
 ]);
 
-function words(text: string, noise: ReadonlySet<string> = new Set()): Set<string> {
-  return new Set(text.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase()
+// Generic street, room, country, and virtual-meeting words that shouldn't link unrelated venues.
+// Intentionally excludes "way" because multi-word names like "North Way" require >= 2 shared words.
+const LOCATION_NOISE = new Set([
+  ...TITLE_NOISE,
+  "st", "street", "ave", "avenue", "rd", "road", "blvd", "boulevard", "dr", "drive",
+  "ln", "lane", "ct", "court", "pl", "place", "ste", "suite", "rm", "room", "fl", "floor",
+  "bldg", "building", "usa", "us", "online", "virtual", "zoom", "teams", "meet", "webex",
+  "google", "microsoft", "call", "video", "meeting",
+]);
+
+function orderedWords(text: string, noise: ReadonlySet<string> = new Set()): string[] {
+  return text.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase()
     .replace(/['’]/g, "")
     .split(/[^\p{L}\p{N}]+/u)
-    .filter((word) => word && !noise.has(word)));
+    .filter((word) => word && !noise.has(word));
+}
+
+function words(text: string, noise: ReadonlySet<string> = new Set()): Set<string> {
+  return new Set(orderedWords(text, noise));
 }
 
 function shared(left: ReadonlySet<string>, right: ReadonlySet<string>): number {
@@ -131,12 +195,101 @@ function sharesPerson(identity: EventIdentity, event: ScheduleEvent): boolean {
   return event.attendees.some((address) => people.has(address.trim().toLowerCase()));
 }
 
+/** Whether an event tagged by ThreeStrands came from one of the conversation's people. */
+function sharesSourceSender(identity: EventIdentity, event: ScheduleEvent): boolean {
+  const sender = event.sourceSender?.trim().toLowerCase();
+  if (!sender || !identity.people?.length) return false;
+  return identity.people.some((address) => address.trim().toLowerCase() === sender);
+}
+
+/** Whether an event tagged by ThreeStrands shares a non-consumer sender domain with the conversation. */
+function sharesSourceDomain(identity: EventIdentity, event: ScheduleEvent): boolean {
+  if (!identity.people?.length) return false;
+  const eventDomain = normalizeDomain(event.sourceDomain) ?? nonConsumerEmailDomain(event.sourceSender);
+  if (!eventDomain) return false;
+  return identity.people.some((address) => nonConsumerEmailDomain(address) === eventDomain);
+}
+
+/**
+ * Weaker title similarity paired with sender/domain tags or venue/org cues:
+ * e.g. "All Elders and Wives Gathering" vs "All Elders and Wives Breakfast & Prayer".
+ */
+function hasPartialTitleOverlap(left: string, right: string): boolean {
+  const a = words(left, TITLE_NOISE);
+  const b = words(right, TITLE_NOISE);
+  const [shorter, longer] = a.size <= b.size ? [a, b] : [b, a];
+  if (shorter.size === 0) return false;
+  const overlap = shared(shorter, longer);
+  return overlap >= 2 && overlap / shorter.size >= 0.5 && overlap / longer.size >= 0.35;
+}
+
+/** Whether two venue descriptions share at least two meaningful non-generic words. */
+function hasLocationWordOverlap(left: string | null | undefined, right: string | null | undefined): boolean {
+  if (!left?.trim() || !right?.trim()) return false;
+  return shared(words(left, LOCATION_NOISE), words(right, LOCATION_NOISE)) >= 2;
+}
+
+function primaryDomainLabel(domain: string): string | null {
+  const label = domain.split(".")[0];
+  if (!label || label.length < 4 || GENERIC_DOMAIN_LABELS.has(label)) return null;
+  return label;
+}
+
+function textMatchesDomainLabel(text: string | null | undefined, label: string): boolean {
+  if (!text?.trim()) return false;
+  const tokens = orderedWords(text);
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (tokens[i] === label) return true;
+    if (i + 1 < tokens.length && `${tokens[i]}${tokens[i + 1]}` === label) return true;
+  }
+  return false;
+}
+
+/** Whether the event's location or title reflects the sender's display name or org domain. */
+function matchesSenderOrgInEvent(identity: EventIdentity, event: ScheduleEvent): boolean {
+  const eventTexts = [event.location, event.title].filter((value): value is string => Boolean(value?.trim()));
+  if (eventTexts.length === 0) return false;
+
+  if (identity.senderNames?.length) {
+    const eventWordSets = eventTexts.map((text) => words(text, LOCATION_NOISE));
+    for (const name of identity.senderNames) {
+      const nameWords = words(name, LOCATION_NOISE);
+      if (nameWords.size === 0) continue;
+      if (nameWords.size === 1) {
+        const [only] = nameWords;
+        if (only.length >= 5 && eventWordSets.some((set) => set.has(only))) return true;
+      } else if (eventWordSets.some((set) => shared(nameWords, set) >= 2)) {
+        return true;
+      }
+    }
+  }
+
+  if (identity.people?.length) {
+    for (const address of identity.people) {
+      const domain = nonConsumerEmailDomain(address);
+      const label = domain ? primaryDomainLabel(domain) : null;
+      if (label && eventTexts.some((text) => textMatchesDomainLabel(text, label))) return true;
+    }
+  }
+
+  return false;
+}
+
+function hasWeakContextOverlap(identity: EventIdentity, event: ScheduleEvent): boolean {
+  return hasLocationWordOverlap(identity.location, event.location) || matchesSenderOrgInEvent(identity, event);
+}
+
 /**
  * The calendar event a timed suggestion already appears as, if any. An event
  * added from the same email counts at any time the events include; otherwise
- * only timed events starting within the tolerance are considered. A title
- * match outranks a person from the conversation on the event, which outranks a
- * place match, and a closer start breaks ties.
+ * only timed events starting within the tolerance are considered.
+ *
+ * Ranks (3–5 are `same`, 1–2 are `maybe`):
+ * 5: title match
+ * 4: attendee from the conversation
+ * 3: tagged sourceSender/sourceDomain + partial title overlap
+ * 2: tagged sourceSender, or tagged sourceDomain + venue/org overlap
+ * 1: full location match, or partial title overlap + venue/org overlap
  */
 export function findCalendarMatch(
   identity: EventIdentity,
@@ -152,12 +305,18 @@ export function findCalendarMatch(
   for (const event of events) {
     const gap = distance(event);
     if (!(gap <= tolerance)) continue;
-    const rank = titlesMatch(identity.title, event.title) ? 3
-      : sharesPerson(identity, event) ? 2
-        : locationsMatch(identity.location, event.location) ? 1 : 0;
+    const partialTitle = hasPartialTitleOverlap(identity.title, event.title);
+    const sameSender = sharesSourceSender(identity, event);
+    const sameDomain = sharesSourceDomain(identity, event);
+    const weakContext = hasWeakContextOverlap(identity, event);
+    const rank = titlesMatch(identity.title, event.title) ? 5
+      : sharesPerson(identity, event) ? 4
+        : (sameSender || sameDomain) && partialTitle ? 3
+          : sameSender || (sameDomain && weakContext) ? 2
+            : locationsMatch(identity.location, event.location) || (partialTitle && weakContext) ? 1 : 0;
     if (!rank) continue;
     const better = !best || rank > best.rank || (rank === best.rank && gap < best.distance);
-    if (better) best = { kind: rank > 1 ? "same" : "maybe", event, rank, distance: gap };
+    if (better) best = { kind: rank >= 3 ? "same" : "maybe", event, rank, distance: gap };
   }
   return best ? { kind: best.kind, event: best.event } : null;
 }

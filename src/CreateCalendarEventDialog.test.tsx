@@ -680,6 +680,7 @@ describe("CreateCalendarEventDialog", () => {
       initialInvitees={["jane@example.com", "bob@example.com"]}
       initialDescription="From: Please set up the website by Friday."
       sourceMessageId="message-1"
+      sourceSender="info@northway.org"
       onClose={vi.fn()}
       onCreated={onCreated}
     />);
@@ -699,6 +700,7 @@ describe("CreateCalendarEventDialog", () => {
       title: "Website kickoff", attendees: ["jane@example.com", "bob@example.com"], start: new Date(2026, 9, 1, 15, 0).toISOString(),
       // The email is tagged on the event so the Brief can recognize it there later.
       sourceMessageId: "message-1",
+      sourceSender: "info@northway.org",
     })));
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith(saved));
   });

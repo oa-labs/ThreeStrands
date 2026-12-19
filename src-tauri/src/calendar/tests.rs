@@ -819,6 +819,7 @@ fn create_request(all_day: bool, location: &str) -> CreateCalendarEventRequest {
         source_message_id: None,
         source_task_id: None,
         source_plan_key: None,
+        source_sender: None,
     }
 }
 
@@ -986,6 +987,122 @@ fn planning_source_tags_round_trip_privately_and_old_cached_events_still_load() 
             length <= MAX_EXTENDED_PROPERTY_VALUE_BYTES
         );
     }
+}
+
+#[test]
+fn source_sender_and_domain_tags_skip_consumer_domains_and_round_trip_privately() {
+    let tags_for = |sender: Option<&str>, message: Option<&str>| {
+        let request = CreateCalendarEventRequest {
+            source_message_id: message.map(str::to_string),
+            source_sender: sender.map(str::to_string),
+            ..create_request(false, "")
+        };
+        serde_json::to_value(create_body(&request))
+            .unwrap()
+            .get("extendedProperties")
+            .cloned()
+    };
+
+    assert_eq!(
+        tags_for(Some(" Info@NorthWay.org "), None),
+        Some(serde_json::json!({
+            "private": {
+                "threestrandsSourceSender": "info@northway.org",
+                "threestrandsSourceDomain": "northway.org"
+            }
+        }))
+    );
+
+    for consumer in [
+        "alex@gmail.com",
+        "alex@icloud.com",
+        "alex@outlook.com",
+        "alex@yahoo.com",
+        "alex@proton.me",
+    ] {
+        assert_eq!(
+            tags_for(Some(consumer), None),
+            Some(serde_json::json!({
+                "private": {
+                    "threestrandsSourceSender": consumer
+                }
+            })),
+            "consumer domain should not be stored for {consumer}"
+        );
+    }
+
+    let too_long = format!(
+        "{}@northway.org",
+        "a".repeat(MAX_EXTENDED_PROPERTY_VALUE_BYTES)
+    );
+    for invalid in [
+        "not-an-email",
+        "a@b",
+        "bad @northway.org",
+        too_long.as_str(),
+    ] {
+        assert_eq!(
+            tags_for(Some(invalid), Some("message-1")),
+            Some(serde_json::json!({
+                "private": { "threestrandsSourceMessage": "message-1" }
+            })),
+            "invalid sender {invalid:?} should be skipped without dropping other tags"
+        );
+    }
+
+    let normalize = |properties: serde_json::Value| {
+        let event: GoogleEvent = serde_json::from_value(serde_json::json!({
+            "id": "tagged", "summary": "Gathering",
+            "start": {"dateTime": "2027-01-23T08:30:00-05:00"},
+            "end": {"dateTime": "2027-01-23T09:00:00-05:00"},
+            "extendedProperties": properties,
+        }))
+        .unwrap();
+        normalize_events(vec![event], "work@example.com", "primary", true).remove(0)
+    };
+
+    let org = normalize(serde_json::json!({
+        "private": {
+            "threestrandsSourceSender": " Info@NorthWay.org ",
+            "threestrandsSourceDomain": " NorthWay.org "
+        }
+    }));
+    assert_eq!(org.source_sender.as_deref(), Some("info@northway.org"));
+    assert_eq!(org.source_domain.as_deref(), Some("northway.org"));
+
+    let derived = normalize(serde_json::json!({
+        "private": { "threestrandsSourceSender": "events@northway.org" }
+    }));
+    assert_eq!(
+        derived.source_sender.as_deref(),
+        Some("events@northway.org")
+    );
+    assert_eq!(derived.source_domain.as_deref(), Some("northway.org"));
+
+    let consumer = normalize(serde_json::json!({
+        "private": {
+            "threestrandsSourceSender": "alex@gmail.com",
+            "threestrandsSourceDomain": "gmail.com"
+        }
+    }));
+    assert_eq!(consumer.source_sender.as_deref(), Some("alex@gmail.com"));
+    assert_eq!(consumer.source_domain, None);
+
+    let shared_only = normalize(serde_json::json!({
+        "shared": {
+            "threestrandsSourceSender": "info@northway.org",
+            "threestrandsSourceDomain": "northway.org"
+        }
+    }));
+    assert_eq!(shared_only.source_sender, None);
+    assert_eq!(shared_only.source_domain, None);
+
+    let mut cached = serde_json::to_value(org).unwrap();
+    cached.as_object_mut().unwrap().remove("sourceSender");
+    cached.as_object_mut().unwrap().remove("sourceDomain");
+    let previous: ScheduleEvent = serde_json::from_value(cached).unwrap();
+    assert!(previous.source_sender.is_none());
+    assert!(previous.source_domain.is_none());
 }
 
 #[test]

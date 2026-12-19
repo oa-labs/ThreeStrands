@@ -219,7 +219,8 @@ const sameIdentity = (left: EventIdentity | undefined, right: EventIdentity | un
   left === right || (left !== undefined && right !== undefined
     && left.title === right.title && (left.location ?? "") === (right.location ?? "")
     && (left.sourceMessageId ?? "") === (right.sourceMessageId ?? "")
-    && (left.people ?? []).join(",") === (right.people ?? []).join(","));
+    && (left.people ?? []).join(",") === (right.people ?? []).join(",")
+    && (left.senderNames ?? []).join(",") === (right.senderNames ?? []).join(","));
 
 /** Whether a caller told about one matched event needs telling about the other. */
 const sameMatchedEvent = (left: ScheduleEvent | null, right: ScheduleEvent | null) =>

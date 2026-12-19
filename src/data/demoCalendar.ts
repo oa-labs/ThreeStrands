@@ -1,5 +1,6 @@
 import { earliestMeetingSuggestion } from "../scheduling";
 import { isHolidayCalendar } from "../calendarAvailability";
+import { nonConsumerEmailDomain } from "../eventMatching";
 import { previewScheduleChoices } from "../scheduleTimes";
 import type {
   Account,
@@ -204,6 +205,7 @@ export function createDemoCalendar(sources: Sources): Pick<MailClient,
         throw new Error("Connect this calendar account in Settings first");
       }
       if (!request.title.trim() || Date.parse(request.end) <= Date.parse(request.start)) throw new Error("Enter a valid event title and time");
+      const sourceSender = request.sourceSender?.trim().toLowerCase() || null;
       const created: ScheduleEvent = {
         id: `${calendar.id}:demo-${crypto.randomUUID()}`,
         accountId: request.accountId,
@@ -218,6 +220,8 @@ export function createDemoCalendar(sources: Sources): Pick<MailClient,
         sourceMessageId: request.sourceMessageId ?? null,
         sourceTaskId: request.sourceTaskId ?? null,
         sourcePlanKey: request.sourcePlanKey ?? null,
+        sourceSender,
+        sourceDomain: sourceSender ? nonConsumerEmailDomain(sourceSender) : null,
       };
       sources.scheduleEvents().push(created);
       // An event from a conversation books it, releasing its offered times.
