@@ -133,9 +133,11 @@ describe("primary workspace headers", () => {
     expect(lastDeclaration(".file-detail", "padding-inline")).toBe("var(--context-row-inset)");
     expect(lastDeclaration(".file-source-actions", "margin")).toBe("var(--space-1-5) 0 0 var(--context-row-inset)");
     expect(lastDeclaration(".notes-ai-exclusion", "flex")).toBe("none");
+    expect(lastDeclaration(".notes-ai-exclusion", "display")).toBe("flex");
+    expect(lastDeclaration(".notes-ai-exclusion", "justify-content")).toBe("center");
     expect(lastDeclaration(".notes-ai-exclusion", "margin-block-start")).toBe("auto");
-    expect(lastDeclaration(".notes-ai-exclusion", "padding")).toBe("var(--space-2) var(--context-row-inset) 0");
-    expect(lastDeclaration(".notes-ai-exclusion", "border-block-start")).toBe("1px solid var(--border)");
+    expect(lastDeclaration(".notes-ai-exclusion", "padding")).toBe("var(--space-3) var(--context-row-inset) 0");
+    expect(lastDeclaration(".notes-ai-exclusion", "border-block-start")).toBeUndefined();
     expect(lastDeclaration(".notes-ai-exclusion-toggle", "gap")).toBe("var(--space-1-5)");
     expect(lastDeclaration(".notes-timestamps", "margin-block-start")).toBe("auto");
     expect(lastDeclaration(".notes-ai-exclusion + .notes-timestamps", "margin-block-start")).toBe("0");
