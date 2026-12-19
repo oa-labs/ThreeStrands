@@ -233,6 +233,7 @@ export function EventViewer({ event, onDismiss, onUpdated, embedded = false, cal
   const calendarColors = useCalendarColors();
   const viewerRef = useRef<HTMLDivElement>(null);
   const conferenceUrl = safeWebUrl(event.conferenceUrl);
+  const detailIconRole = embedded ? "md" : "lg";
   // A location that is only a link reads as its host; the join button already
   // covers a location that repeats the conference link.
   const locationUrl = safeWebUrl(event.location?.trim());
@@ -310,18 +311,18 @@ export function EventViewer({ event, onDismiss, onUpdated, embedded = false, cal
         ) : null}
         {deleteError ? <p className="form-error" role="alert">{deleteError}</p> : null}
         <div className="calendar-event-viewer-details">
-          <p className="calendar-event-when"><Clock3 size={ICON_SIZE.lg} /><span>{formatEventDate(event)} · {formatEventTime(event)}</span></p>
+          <p className="calendar-event-when"><Clock3 size={ICON_SIZE[detailIconRole]} /><span>{formatEventDate(event)} · {formatEventTime(event)}</span></p>
           {conferenceUrl ? (
             <p>
-              <Video size={ICON_SIZE.lg} />
+              <Video size={ICON_SIZE[detailIconRole]} />
               <a href={conferenceUrl} onClick={(clickEvent) => {
                 clickEvent.preventDefault();
                 void openUrl(conferenceUrl);
               }}>Join video meeting</a>
             </p>
           ) : null}
-          {showLocation && event.location ? <p>{locationUrl ? <LinkIcon size={ICON_SIZE.lg} /> : <MapPin size={ICON_SIZE.lg} />}<span><EventLocation location={event.location} linkLabel={locationUrl ? new URL(locationUrl).host : undefined} /></span></p> : null}
-          {calendarLabel ? <p className="calendar-event-calendar"><CalendarDays size={ICON_SIZE.lg} /><span>{calendarLabel}</span></p> : null}
+          {showLocation && event.location ? <p>{locationUrl ? <LinkIcon size={ICON_SIZE[detailIconRole]} /> : <MapPin size={ICON_SIZE[detailIconRole]} />}<span><EventLocation location={event.location} linkLabel={locationUrl ? new URL(locationUrl).host : undefined} /></span></p> : null}
+          {calendarLabel ? <p className="calendar-event-calendar"><CalendarDays size={ICON_SIZE[detailIconRole]} /><span>{calendarLabel}</span></p> : null}
           {!embedded ? <>
             <CalendarResponseControls event={event} onUpdated={onUpdated} />
             <EventAttendees event={event} />

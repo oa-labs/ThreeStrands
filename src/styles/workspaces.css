@@ -40,16 +40,16 @@
 .task-note-details-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .workspace-context-rail > .context-status { padding-inline: var(--context-row-inset); }
 .task-note-backlinks-actions { margin: var(--space-1-5) var(--context-row-inset) 0 calc(var(--context-row-inset) + var(--context-glyph-column)); }
-/* Align the heading glyph with the event rows while keeping the heading label at the shared inset. */
-.workspace-context-rail > .context-section-header:has(+ .calendar-event-details) .context-row-glyph { position: relative; inset-inline-start: calc(-1 * var(--context-row-inset)); }
 /* The event block takes its own height in the rail rather than stretching to fill it. */
-.workspace-context-rail .calendar-event-details { flex: none; position: static; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: transparent; padding: 0 0 var(--context-section-pad-end); box-shadow: none; outline: none; }
+.workspace-context-rail .calendar-event-details { flex: none; position: static; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: transparent; padding: 0 var(--context-row-inset) var(--context-section-pad-end); box-shadow: none; outline: none; }
 .workspace-context-rail .calendar-event-details:last-child { border-bottom: 0; }
 /* A long title wraps in its own column; the swatch and actions stay on its first line. */
-.workspace-context-rail .calendar-event-details > header { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: start; gap: var(--space-2); }
+.workspace-context-rail .calendar-event-details > header { display: grid; grid-template-columns: var(--context-glyph-column) minmax(0, 1fr) auto; align-items: start; gap: 0; }
 .workspace-context-rail .calendar-event-details > header .calendar-event-color { margin-top: var(--space-1); }
+.workspace-context-rail .calendar-event-details .calendar-event-viewer-actions { margin-left: var(--space-2); margin-right: calc(var(--context-icon-button-bleed) * -1); }
 .workspace-context-rail .calendar-event-details h3 { margin: 0; font-size: var(--text-card-title); font-weight: var(--weight-semibold); line-height: var(--leading-snug); overflow-wrap: anywhere; }
-.workspace-context-rail .calendar-event-viewer-details { min-width: 0; gap: var(--space-2); margin-top: var(--space-3); overflow-wrap: anywhere; }
+.workspace-context-rail .calendar-event-viewer-details { --event-detail-icon-column: var(--context-glyph-column); min-width: 0; gap: var(--space-2); margin-top: var(--space-3); overflow-wrap: anywhere; }
+.workspace-context-rail .calendar-event-viewer-details > p { gap: 0; }
 .workspace-context-rail .calendar-event-viewer-details > p.calendar-event-when { color: var(--text); font-weight: var(--weight-medium); }
 .workspace-context-rail .calendar-event-viewer-details > p.calendar-event-calendar { color: var(--muted); font-size: var(--text-meta); }
 .workspace-context-rail .calendar-event-viewer-actions-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); margin-top: var(--space-3); }

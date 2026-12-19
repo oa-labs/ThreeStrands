@@ -394,16 +394,29 @@ describe("calendar sidebar", () => {
     expect(declarations(".workspace-context-rail .calendar-event-details")).toMatchObject({
       flex: "none",
       "border-bottom": "1px solid var(--border)",
+      padding: "0 var(--context-row-inset) var(--context-section-pad-end)",
     });
     expect(declarations(".workspace-context-rail .calendar-event-details h3")).toMatchObject({
       "font-size": "var(--text-card-title)",
     });
     const header = declarations(".workspace-context-rail .calendar-event-details > header");
-    expect(header).toMatchObject({ display: "grid", "grid-template-columns": "auto minmax(0, 1fr) auto", "align-items": "start" });
+    expect(header).toMatchObject({ display: "grid", "grid-template-columns": "var(--context-glyph-column) minmax(0, 1fr) auto", "align-items": "start", gap: "0" });
     expect(header["flex-wrap"]).toBeUndefined();
+    expect(declarations(".workspace-context-rail .calendar-event-viewer-details")).toMatchObject({
+      "--event-detail-icon-column": "var(--context-glyph-column)",
+    });
+    expect(declarations(".workspace-context-rail .calendar-event-viewer-details > p")).toMatchObject({
+      gap: "0",
+    });
     const detailsParagraph = declarations(".calendar-event-viewer-details > details p");
     expect(detailsParagraph["margin-left"]).toBeUndefined();
     expect(detailsParagraph.margin).toBeUndefined();
+
+    const event = { id: "sync", accountId: "work@example.com", title: "Sync", start: "2026-10-05T14:00:00-04:00", end: "2026-10-05T14:30:00-04:00", allDay: false };
+    const { container, rerender } = render(<EventViewer embedded event={event} onDismiss={() => {}} onUpdated={() => {}} />);
+    expect(container.querySelector(".calendar-event-when svg")).toHaveAttribute("width", "16");
+    rerender(<EventViewer embedded={false} event={event} onDismiss={() => {}} onUpdated={() => {}} />);
+    expect(container.querySelector(".calendar-event-when svg")).toHaveAttribute("width", "18");
   });
 
   it("names the event's calendar only when it says something the view does not", () => {

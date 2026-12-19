@@ -143,6 +143,14 @@ describe("primary workspace headers", () => {
     expect(lastDeclaration(".notes-ai-exclusion + .notes-timestamps", "margin-block-start")).toBe("0");
     expect(lastDeclaration(".notes-ai-exclusion + .notes-timestamps", "padding-block-start")).toBe("var(--space-2)");
     expect(lastDeclaration(".contact-enrichment > .context-status", "padding-inline")).toBe("var(--context-row-inset)");
+    expect(lastDeclaration(".workspace-context-rail > .context-section-header:has(+ .calendar-event-details) .context-row-glyph", "inset-inline-start")).toBeUndefined();
+    expect(lastDeclaration(".workspace-context-rail .calendar-event-details", "padding")).toBe("0 var(--context-row-inset) var(--context-section-pad-end)");
+    expect(lastDeclaration(".workspace-context-rail .calendar-event-details > header", "grid-template-columns")).toBe("var(--context-glyph-column) minmax(0, 1fr) auto");
+    expect(lastDeclaration(".workspace-context-rail .calendar-event-details > header", "gap")).toBe("0");
+    expect(lastDeclaration(".workspace-context-rail .calendar-event-details .calendar-event-viewer-actions", "margin-left")).toBe("var(--space-2)");
+    expect(lastDeclaration(".workspace-context-rail .calendar-event-details .calendar-event-viewer-actions", "margin-right")).toBe("calc(var(--context-icon-button-bleed) * -1)");
+    expect(lastDeclaration(".workspace-context-rail .calendar-event-viewer-details", "--event-detail-icon-column")).toBe("var(--context-glyph-column)");
+    expect(lastDeclaration(".workspace-context-rail .calendar-event-viewer-details > p", "gap")).toBe("0");
   });
 
   it("stacks only the sender's email under the name, leaving the name's hidden hint hidden", () => {
