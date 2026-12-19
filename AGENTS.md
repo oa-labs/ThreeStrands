@@ -126,6 +126,15 @@ a crate or package, the orchestrator adds it in the feature worktree, runs
 `pnpm supply-chain`, and asks the developer about any unvetted crate before
 dispatching the subtask.
 
+## UI and design
+
+Before changing UI layout, side panels, modals, forms, shortcuts, icons, or
+AI-assisted interactions, read [Design standards](DESIGN.md). Reuse the shared
+primitives it lists (`ContextSectionHeader`, `ContextRow`,
+`WorkspaceContextRail`, `Modal`, `InlineConfirm`, `AttachmentIcon`,
+`ICON_SIZE`, `formatShortcut`) and tokens in `src/styles/tokens.css` rather
+than inventing one-off styles or components.
+
 ## Stylesheet
 
 When a change touches a feature's styles, move that feature's stray rules into
