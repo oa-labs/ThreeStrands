@@ -5,6 +5,7 @@
    The icon buttons are taller than that --text-meta line, so a small top
    offset makes their optical top meet the email's cap height. */
 .reader-actions { margin-top: var(--space-0-5); }
+.reader-account-scope { display: block; margin-bottom: var(--space-1); color: var(--muted); font-size: var(--text-meta); overflow-wrap: anywhere; }
 .subject-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-2); }
 .user-label-badges { display: inline-flex; flex-wrap: wrap; gap: var(--space-1-5); }
 .user-label-badge {

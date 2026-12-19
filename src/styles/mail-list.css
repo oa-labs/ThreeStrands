@@ -62,7 +62,6 @@
    past the content panel's midpoint and shove the action icons off-screen. */
 .reader-back { max-width:50cqw; margin-bottom:var(--space-1); font-size:var(--text-meta); }
 .reader-back-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.reader-account-scope { display: block; margin-bottom: var(--space-1); color: var(--muted); font-size: var(--text-meta); overflow-wrap: anywhere; }
 .select-all { display: flex; }
 .select-all input { width: var(--check-size); height: var(--check-size); cursor: pointer; }
 
