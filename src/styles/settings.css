@@ -161,6 +161,7 @@
 .account-provider-picker { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .account-setup-panel { width: 100%; min-width: 0; }
 .calendar-connect-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.accounts-manager-header > .calendar-connect-actions { flex: 0 1 auto; }
 .oauth-client-picker { display: flex; flex-direction: column; gap: var(--space-2-5); padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--hover); }
 .oauth-client-choices { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; border: 0; }
 .oauth-client-choices > .btn { align-self: flex-start; }
@@ -258,10 +259,12 @@
 .calendar-picker legend { padding: 0; color: var(--muted); font-size: var(--text-meta); font-weight: var(--weight-semibold); }
 .calendar-picker label { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-body); }
 .calendar-picker p { margin: 0; color: var(--muted); font-size: var(--text-secondary); }
+.calendar-picker--nested { margin-top: var(--space-1); border-top: 0; padding-top: var(--space-1-5); }
 .account-card-identity { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: var(--space-1); }
 .account-card-heading { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0; }
 .account-card-heading strong { min-width: 0; font-size: var(--text-body); overflow-wrap: anywhere; }
 .account-card-email { color: var(--muted); font-size: var(--text-secondary); overflow-wrap: anywhere; }
+.account-card-email--attention { color: var(--error); }
 .account-provider-badge { align-self: flex-start; }
 .account-card-heading-actions { display: flex; flex-shrink: 0; align-self: flex-start; align-items: center; gap: var(--space-1); }
 .account-card-heading-actions .account-provider-badge, .available-account .account-provider-badge { align-self: center; }

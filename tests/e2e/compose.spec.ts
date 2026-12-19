@@ -1202,6 +1202,7 @@ test("availability calendars are independent of visibility and update an open Fi
   await settings.getByRole("button", { name: "Calendar Accounts", exact: true }).click();
   await connectCalendar(settings);
   const shown = settings.getByRole("group", { name: "Calendars shown in the sidebar" });
+  await settings.getByRole("button", { name: "Calendars used for availability" }).click();
   const availability = settings.getByRole("group", { name: "Calendars used for availability" });
   await expect(availability.getByRole("checkbox")).toBeChecked();
   await availability.getByRole("checkbox").uncheck();
@@ -1215,11 +1216,13 @@ test("availability calendars are independent of visibility and update an open Fi
   await times.getByRole("button", { name: "Find Times", exact: true }).click();
   await expect(times.getByRole("note")).toContainText("No calendar could be checked");
   await times.getByRole("button", { name: "Calendar Settings", exact: true }).click();
+  await settings.getByRole("button", { name: "Calendars used for availability" }).click();
   await availability.getByRole("checkbox").check();
   await expect(shown.getByRole("checkbox")).toBeChecked();
   await settings.getByRole("button", { name: "Close", exact: true }).click();
   await expect(times.getByRole("note")).toHaveCount(0);
   await page.getByRole("button", { name: /^Settings \((⌘|Ctrl\+),\)$/ }).click();
+  await settings.getByRole("button", { name: "Calendars used for availability" }).click();
   await expect(availability.getByRole("checkbox")).toBeChecked();
 });
 

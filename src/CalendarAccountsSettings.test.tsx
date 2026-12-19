@@ -13,6 +13,28 @@ afterEach(() => {
 
 const account: CalendarAccount = { email: "me@example.com", status: "connected" } as CalendarAccount;
 
+function makeOauthClients(clients: Array<{
+  clientId: string;
+  displayName: string;
+  projectId: string | null;
+  createdAt: string;
+  secretAvailable: boolean;
+  mailAccounts: string[];
+  calendarAccounts: string[];
+}> = []) {
+  return {
+    clients,
+    refresh: vi.fn().mockResolvedValue(clients),
+    pickFile: vi.fn().mockResolvedValue(null),
+    stageOrgCode: vi.fn(),
+    saveStaged: vi.fn(),
+    cancelStaged: vi.fn().mockResolvedValue(undefined),
+    rename: vi.fn(),
+    remove: vi.fn().mockResolvedValue(undefined),
+    exportOrgCode: vi.fn(),
+  };
+}
+
 function renderPicker(props: {
   calendars?: CalendarOption[];
   calendarsError?: string | null;
@@ -39,6 +61,19 @@ function renderPicker(props: {
   return screen.getByRole("group", { name: "Calendars shown in the sidebar" });
 }
 
+function openAvailabilityDisclosure() {
+  const toggle = screen.getByRole("button", { name: "Calendars used for availability" });
+  if (toggle.getAttribute("aria-expanded") !== "true") {
+    fireEvent.click(toggle);
+  }
+  return screen.getByRole("group", { name: "Calendars used for availability" });
+}
+
+function openMoreAction(email: string, actionLabel: string) {
+  fireEvent.click(screen.getByRole("button", { name: `More actions for ${email}` }));
+  fireEvent.click(screen.getByRole("menuitem", { name: actionLabel }));
+}
+
 describe("calendar account picker", () => {
   it("shows loading only until the calendar list first arrives", () => {
     expect(renderPicker({ calendarsLoaded: false })).toHaveTextContent("Loading calendars…");
@@ -53,7 +88,10 @@ describe("calendar account picker", () => {
   it("says the list could not be loaded when fetching calendars failed", () => {
     const picker = renderPicker({ calendarsLoaded: false, calendarsError: "calendar offline" });
     expect(picker).toHaveTextContent("Calendars couldn’t be loaded.");
-    expect(screen.getByRole("alert")).toHaveTextContent("calendar offline");
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("calendar offline");
+    const list = screen.getByRole("list");
+    expect(Boolean(alert.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
   });
 
   it("lists the account's calendars once loaded", () => {
@@ -74,6 +112,7 @@ describe("calendar account picker", () => {
         { id: "a", accountId: account.email, name: "Alpha", primary: false, selected: false } as CalendarOption,
       ],
     });
+    openAvailabilityDisclosure();
     const names = (legend: string) => within(screen.getByRole("group", { name: legend }))
       .getAllByRole("checkbox").map((box) => box.closest("label")?.textContent);
     const expected = ["Me (Primary)", "Alpha", "beta", "Zed"];
@@ -91,7 +130,10 @@ describe("calendar account picker", () => {
     render(<CalendarAccountsSettings authStatus={null} accounts={[account]} calendars={calendars} calendarsLoaded calendarsError={null}
       onAdd={vi.fn()} onReconnect={vi.fn()} onRemove={vi.fn()} onRemoveEverywhere={vi.fn()} onReorder={vi.fn()}
       onSetSelection={visible} onSetAvailabilitySelection={change} />);
-    const availability = screen.getByRole("group", { name: "Calendars used for availability" });
+    const toggle = screen.getByRole("button", { name: "Calendars used for availability" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle).toHaveAccessibleDescription("Primary calendar only");
+    const availability = openAvailabilityDisclosure();
     const shown = screen.getByRole("group", { name: "Calendars shown in the sidebar" });
     expect(within(availability).getByRole("checkbox", { name: "Me (Primary)" })).toBeChecked();
     expect(within(availability).getByRole("checkbox", { name: "Holidays" })).not.toBeChecked();
@@ -119,11 +161,26 @@ describe("calendar account picker", () => {
 
   it("always includes an available holiday subscription without requiring it to be visible", () => {
     renderPicker({ calendarsLoaded: true, calendars: [{ id: "fr.fr#holiday@group.v.calendar.google.com", accountId: account.email, name: "Jours fériés", primary: false, selected: false, writable: false, availabilitySelected: false }] });
-    const availability = screen.getByRole("group", { name: "Calendars used for availability" });
+    const toggle = screen.getByRole("button", { name: "Calendars used for availability" });
+    expect(toggle).toHaveAccessibleDescription("None selected · Holidays included");
+    const availability = openAvailabilityDisclosure();
     expect(within(availability).getByRole("checkbox", { name: "Jours fériés (Included when available)" })).toBeChecked();
     expect(within(availability).getByRole("checkbox")).toBeDisabled();
     const shown = screen.getByRole("group", { name: "Calendars shown in the sidebar" });
     expect(within(shown).getByRole("checkbox", { name: "Jours fériés" })).not.toBeChecked();
+  });
+
+  it("summarizes multiple availability calendars and holiday subscriptions in the disclosure", () => {
+    renderPicker({
+      calendarsLoaded: true,
+      calendars: [
+        { id: "primary", accountId: account.email, name: "Primary", primary: true, selected: true, writable: true, availabilitySelected: true },
+        { id: "team", accountId: account.email, name: "Team", primary: false, selected: false, writable: true, availabilitySelected: true },
+        { id: "en.usa#holiday@group.v.calendar.google.com", accountId: account.email, name: "US Holidays", primary: false, selected: false, writable: false, availabilitySelected: false },
+      ],
+    });
+    expect(screen.getByRole("button", { name: "Calendars used for availability" }))
+      .toHaveAccessibleDescription("2 calendars selected · Holidays included");
   });
 
   it("picks a calendar's meeting color from its options menu", () => {
@@ -171,22 +228,26 @@ describe("calendar account picker", () => {
     const onRemoveEverywhere = vi.fn().mockResolvedValue(undefined);
     renderPicker({ calendarsLoaded: true, onRemove, onRemoveEverywhere });
 
-    fireEvent.click(screen.getByRole("button", { name: "Disconnect…" }));
+    const moreActions = screen.getByRole("button", { name: `More actions for ${account.email}` });
+    openMoreAction(account.email, "Disconnect…");
     const confirmation = screen.getByRole("group", { name: "Disconnect calendar account confirmation" });
+    expect(within(confirmation).getByRole("button", { name: "Cancel" })).toHaveFocus();
     expect(onRemove).not.toHaveBeenCalled();
     expect(onRemoveEverywhere).not.toHaveBeenCalled();
     fireEvent.click(within(confirmation).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("group", { name: "Disconnect calendar account confirmation" })).not.toBeInTheDocument();
+    expect(moreActions).toHaveFocus();
     expect(onRemove).not.toHaveBeenCalled();
     expect(onRemoveEverywhere).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Disconnect…" }));
+    openMoreAction(account.email, "Disconnect…");
     fireEvent.click(within(screen.getByRole("group", { name: "Disconnect calendar account confirmation" })).getByRole("button", { name: scope }));
     if (scope === "Remove on all devices") {
       // The broadest scope is gated behind a second "are you sure?" step, so the
       // first click only reveals the confirmation and calls nothing yet.
       expect(onRemoveEverywhere).not.toHaveBeenCalled();
       const sure = screen.getByRole("group", { name: "Remove calendar account on all devices confirmation" });
+      expect(within(sure).getByRole("button", { name: "Keep connected" })).toHaveFocus();
       fireEvent.click(within(sure).getByRole("button", { name: "Yes, remove everywhere" }));
     }
     const selected = scope === "Disconnect this device" ? onRemove : onRemoveEverywhere;
@@ -216,7 +277,7 @@ describe("calendar account order", () => {
         onRemoveEverywhere={vi.fn()}
         onReorder={onReorder}
         onSetSelection={vi.fn()}
-      onSetAvailabilitySelection={vi.fn()}
+        onSetAvailabilitySelection={vi.fn()}
       />,
     );
     return onReorder;
@@ -242,38 +303,48 @@ describe("calendar account order", () => {
 
   it("hides the order controls with a single account", () => {
     renderAccounts([work]);
-    expect(screen.queryByRole("group", { name: "Order for work@example.com" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Reorder accounts for work@example.com" })).not.toBeInTheDocument();
   });
 
-  it("shows why a new order could not be saved", async () => {
+  it("shows why a new order could not be saved inline on the affected card", async () => {
     renderAccounts([home, work], vi.fn().mockRejectedValue(new Error("database locked")));
     fireEvent.click(screen.getByRole("button", { name: "Move work@example.com up" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("database locked");
+    const workCard = screen.getByTitle(work.email).closest(".account-card") as HTMLElement;
+    const homeCard = screen.getByTitle(home.email).closest(".account-card") as HTMLElement;
+    expect(await within(workCard).findByRole("alert")).toHaveTextContent("database locked");
+    expect(within(homeCard).queryByRole("alert")).not.toBeInTheDocument();
   });
 
-  it("keeps persistent management actions in the controls row below the email heading", () => {
+  it("uses the More actions menu, footer reorder label, mutually exclusive panels, and reconnect focus restoration", () => {
     const needsReconnect: CalendarAccount = {
       email: "joel.reed@example.com",
       status: "needs_reauth",
       oauthClientMissing: true,
     } as CalendarAccount;
-    const oauthClients = {
-      clients: [],
-      refresh: vi.fn().mockResolvedValue([]),
-      pickFile: vi.fn().mockResolvedValue(null),
-      stageOrgCode: vi.fn(),
-      saveStaged: vi.fn(),
-      cancelStaged: vi.fn().mockResolvedValue(undefined),
-      rename: vi.fn(),
-      remove: vi.fn().mockResolvedValue(undefined),
-      exportOrgCode: vi.fn(),
-    };
+    const connectedWithClient: CalendarAccount = {
+      email: "work@example.com",
+      status: "connected",
+      oauthClientName: "Acme Org",
+    } as CalendarAccount;
+    const calendars: CalendarOption[] = [
+      { id: "primary", accountId: "work@example.com", name: "Work", primary: true, selected: true, writable: true },
+      { id: "team", accountId: "work@example.com", name: "Team", primary: false, selected: false, writable: true },
+    ];
+    const oauthClients = makeOauthClients([{
+      clientId: "org.apps.googleusercontent.com",
+      displayName: "Acme Org",
+      projectId: "acme-cal",
+      createdAt: "2026-11-29T00:00:00Z",
+      secretAvailable: true,
+      mailAccounts: [],
+      calendarAccounts: [],
+    }]);
     render(
       <CalendarAccountsSettings
         authStatus={null}
         oauthClients={oauthClients}
-        accounts={[needsReconnect, work]}
-        calendars={[]}
+        accounts={[needsReconnect, connectedWithClient]}
+        calendars={calendars}
         calendarsError={null}
         calendarsLoaded
         onAdd={vi.fn()}
@@ -288,21 +359,108 @@ describe("calendar account order", () => {
 
     const card = screen.getByTitle("joel.reed@example.com").closest(".account-card") as HTMLElement;
     const row = card.querySelector(".account-card-row") as HTMLElement;
-    const controls = card.querySelector(".account-card-controls") as HTMLElement;
-    expect(row).not.toBeNull();
-    expect(controls).not.toBeNull();
-    expect(row.contains(controls)).toBe(false);
-
+    const footer = card.querySelector(".account-card-footer") as HTMLElement;
     expect(within(row).getByTitle("joel.reed@example.com")).toBeInTheDocument();
     expect(within(row).getByText("Needs reconnect")).toBeInTheDocument();
     expect(within(row).getByRole("button", { name: "Reconnect" })).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "More actions for joel.reed@example.com" })).toBeInTheDocument();
     expect(within(row).queryByRole("button", { name: "Change Google Sign-in Setup…" })).not.toBeInTheDocument();
-    expect(within(row).queryByRole("group", { name: "Order for joel.reed@example.com" })).not.toBeInTheDocument();
     expect(within(row).queryByRole("button", { name: "Disconnect…" })).not.toBeInTheDocument();
 
-    expect(within(controls).getByRole("button", { name: "Change Google Sign-in Setup…" })).toBeInTheDocument();
-    expect(within(controls).getByRole("group", { name: "Order for joel.reed@example.com" })).toBeInTheDocument();
-    expect(within(controls).getByRole("button", { name: "Disconnect…" })).toBeInTheDocument();
+    const missingSubtitle = card.querySelector(".account-card-email") as HTMLElement;
+    expect(missingSubtitle).toHaveTextContent("Google setup missing");
+    expect(missingSubtitle).toHaveClass("account-card-email--attention");
+    expect(card).not.toHaveTextContent("Calendar events and availability");
+
+    const connectedCard = screen.getByTitle("work@example.com").closest(".account-card") as HTMLElement;
+    expect(connectedCard.querySelector(".account-card-email")).toHaveTextContent("Uses Acme Org · 1 of 2 calendars shown");
+
+    expect(within(footer).getByText("Reorder accounts")).toBeInTheDocument();
+    expect(within(footer).getByRole("group", { name: "Reorder accounts for joel.reed@example.com" })).toBeInTheDocument();
+
+    // Clicking Reconnect opens the inline picker, hides the duplicate header Reconnect button,
+    // labels the submit button "Reconnect Calendar", and restores focus on Cancel.
+    fireEvent.click(within(row).getByRole("button", { name: "Reconnect" }));
+    expect(within(row).queryByRole("button", { name: "Reconnect" })).not.toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "Reconnect Calendar" })).toBeInTheDocument();
+    fireEvent.click(within(card).getByRole("button", { name: "Cancel" }));
+    expect(within(row).getByRole("button", { name: "Reconnect" })).toHaveFocus();
+
+    // Opening Disconnect closes the sign-in setup picker and vice versa.
+    openMoreAction("joel.reed@example.com", "Change Google Sign-in Setup…");
+    expect(within(card).getByRole("group", { name: "Choose a Google Sign-In Setup" })).toBeInTheDocument();
+    openMoreAction("joel.reed@example.com", "Disconnect…");
+    expect(within(card).queryByRole("group", { name: "Choose a Google Sign-In Setup" })).not.toBeInTheDocument();
+    expect(within(card).getByRole("group", { name: "Disconnect calendar account confirmation" })).toBeInTheDocument();
+    openMoreAction("joel.reed@example.com", "Change Google Sign-in Setup…");
+    expect(within(card).queryByRole("group", { name: "Disconnect calendar account confirmation" })).not.toBeInTheDocument();
+    expect(within(card).getByRole("group", { name: "Choose a Google Sign-In Setup" })).toBeInTheDocument();
+  });
+
+  it("matches calendar avatars to mail account color and organization logo when available", () => {
+    const logo = "data:image/png;base64,iVBORw0KGgo=";
+    const personal: CalendarAccount = { email: "personal@example.com", status: "connected" } as CalendarAccount;
+    const standalone: CalendarAccount = { email: "solo@example.com", status: "connected" } as CalendarAccount;
+    render(
+      <CalendarAccountsSettings
+        authStatus={null}
+        mailAccounts={[
+          { email: "WORK@EXAMPLE.COM", color: "#2b6cb0", displayName: "Work", nickname: "Work" },
+          { email: "personal@example.com", color: "#c53030", displayName: "Personal", nickname: null },
+        ]}
+        accountLogos={new Map([["WORK@EXAMPLE.COM", logo]])}
+        accounts={[work, personal, standalone]}
+        calendars={[]}
+        calendarsError={null}
+        calendarsLoaded
+        onAdd={vi.fn()}
+        onReconnect={vi.fn()}
+        onRemove={vi.fn()}
+        onRemoveEverywhere={vi.fn()}
+        onReorder={vi.fn()}
+        onSetSelection={vi.fn()}
+        onSetAvailabilitySelection={vi.fn()}
+      />,
+    );
+
+    const workCard = screen.getByTitle("work@example.com").closest(".account-card") as HTMLElement;
+    const workAvatar = workCard.querySelector(".calendar-account-avatar") as HTMLElement;
+    expect(workAvatar.querySelector("img.account-logo")).toHaveAttribute("src", logo);
+    expect(workAvatar.style.background).toBe("rgb(43, 108, 176)");
+
+    const personalCard = screen.getByTitle("personal@example.com").closest(".account-card") as HTMLElement;
+    const personalAvatar = personalCard.querySelector(".calendar-account-avatar") as HTMLElement;
+    expect(personalAvatar.querySelector("img.account-logo")).toBeNull();
+    expect(personalAvatar.style.background).toBe("rgb(197, 48, 48)");
+
+    const soloCard = screen.getByTitle("solo@example.com").closest(".account-card") as HTMLElement;
+    const soloAvatar = soloCard.querySelector(".calendar-account-avatar") as HTMLElement;
+    expect(soloAvatar.style.background).toBe("");
+  });
+
+  it("shows section-level connect errors above the account list", async () => {
+    const onAdd = vi.fn().mockRejectedValue(new Error("sign-in cancelled"));
+    render(
+      <CalendarAccountsSettings
+        authStatus={null}
+        accounts={[work]}
+        calendars={[]}
+        calendarsError={null}
+        calendarsLoaded
+        onAdd={onAdd}
+        onReconnect={vi.fn()}
+        onRemove={vi.fn()}
+        onRemoveEverywhere={vi.fn()}
+        onReorder={vi.fn()}
+        onSetSelection={vi.fn()}
+        onSetAvailabilitySelection={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Connect Calendar" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("sign-in cancelled");
+    const list = screen.getByRole("list");
+    expect(Boolean(alert.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
   });
 
   it("defaults to bundled Calendar sign-in and lets users explicitly choose workspace setup", async () => {
@@ -317,17 +475,7 @@ describe("calendar account order", () => {
       mailAccounts: [],
       calendarAccounts: [],
     };
-    const oauthClients = {
-      clients: [] as typeof orgClient[],
-      refresh: vi.fn().mockResolvedValue([]),
-      pickFile: vi.fn().mockResolvedValue(null),
-      stageOrgCode: vi.fn(),
-      saveStaged: vi.fn(),
-      cancelStaged: vi.fn().mockResolvedValue(undefined),
-      rename: vi.fn(),
-      remove: vi.fn().mockResolvedValue(undefined),
-      exportOrgCode: vi.fn(),
-    };
+    const oauthClients = makeOauthClients();
     const authStatus = {
       configured: true,
       connected: false,
@@ -394,12 +542,11 @@ describe("calendar account order", () => {
     });
     expect(onAdd).toHaveBeenLastCalledWith(orgClient.clientId);
 
-    fireEvent.click(screen.getByRole("button", { name: "Change Google Sign-in Setup…" }));
+    openMoreAction(work.email, "Change Google Sign-in Setup…");
     expect(screen.getByRole("radio", { name: /Google Calendar \(built-in\)/ })).toBeChecked();
     fireEvent.click(screen.getByRole("radio", { name: /Acme Org/ }));
     await act(async () => {
-      const buttons = screen.getAllByRole("button", { name: "Connect Calendar" });
-      fireEvent.click(buttons[buttons.length - 1]!);
+      fireEvent.click(screen.getByRole("button", { name: "Reconnect Calendar" }));
     });
     expect(onReconnect).toHaveBeenCalledWith(work.email, { oauthClientId: orgClient.clientId });
   });

@@ -618,6 +618,11 @@ describe("component sizes", () => {
     expect(value(".account-card-heading strong", "overflow-wrap")).toBe("anywhere");
   });
 
+  it("keeps calendar header actions sized to content and highlights missing setup errors", () => {
+    expect(value(".accounts-manager-header > .calendar-connect-actions", "flex")).toBe("0 1 auto");
+    expect(value(".account-card-email--attention", "color")).toBe("var(--error)");
+  });
+
   it("gives count badges, dots, checks, and swatches one size each", () => {
     const families: [RegExp, string][] = [
       [/badge$|-view-count$/, "var(--badge-size)"],

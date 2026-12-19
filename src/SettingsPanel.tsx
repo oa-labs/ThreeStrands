@@ -375,6 +375,8 @@ export function Settings({
             <CalendarAccountsSettings
               authStatus={mailAccounts.authStatus}
               oauthClients={oauthClients}
+              mailAccounts={mailAccounts.accounts}
+              accountLogos={organizationSettings?.accountLogos}
               accounts={calendarAccounts.accounts}
               calendars={calendarAccounts.calendars}
               calendarsError={calendarAccounts.calendarsError}

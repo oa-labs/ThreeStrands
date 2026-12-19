@@ -2,7 +2,7 @@
 title: Calendar
 nav: Calendar
 summary: Connect Google Calendar to see your day beside your mail, plan the week, create events, take meeting notes, answer invitations, and share free times.
-reviewed: 0.215.0
+reviewed: next
 ---
 
 ## Connect Google Calendar {#connect-google-calendar}
@@ -12,15 +12,15 @@ Calendar connects separately from mail. You can use it on its own or alongside G
 1. Open **Settings → Calendar Accounts**.
 2. Click **Connect Calendar** and allow calendar access in your browser. The built-in sign-in supports both personal and work Google accounts.
 3. Under **Calendars shown in the sidebar**, choose which calendars to show and pick their colors.
-4. Under **Calendars used for availability**, choose which calendars count when ThreeStrands looks for free time. Primary calendars are used by default, and holiday calendars are always included when available. This doesn't change which calendars are shown.
+4. Expand **Calendars used for availability** to choose which calendars count when ThreeStrands looks for free time. Primary calendars are used by default, and holiday calendars are always included when available. This doesn't change which calendars are shown.
 
-With two or more calendar accounts, move them up or down with the arrows. The **Calendar** sidebar follows the same order.
+With two or more calendar accounts, use the **Reorder accounts** arrows to move them up or down. The **Calendar** sidebar follows the same order.
 
 ### Connect a Workspace calendar with your organization’s app {#connect-workspace-calendar}
 
 If your organization requires its own OAuth app, ask your administrator for a client with the Google Calendar API enabled. Choose **Use Workspace Setup…** to select an existing organization client or import the OAuth JSON or organization join code from your administrator. If your build lacks a built-in client, **Connect Calendar** opens the same setup picker. Sign in with your Workspace account, even if you already use it for mail. See [Google Workspace setup](google-workspace.html#enable-google-calendar).
 
-For an existing calendar, use **Change Google Sign-in Setup…** in **Settings → Calendar Accounts** and sign in again with the same Google account.
+For an existing calendar, open **More actions (`⋯`) → Change Google Sign-in Setup…** in **Settings → Calendar Accounts** and sign in again with the same Google account.
 
 Google Calendar is the only calendar provider today. CalDAV is not yet supported.
 

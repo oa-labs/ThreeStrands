@@ -1,17 +1,40 @@
 import { isHolidayCalendar } from "./calendarAvailability";
 import { CircleAlert, CalendarDays, ChevronDown, ChevronUp, Plus } from "lucide-react";
 import { CalendarColorRow } from "./CalendarColorMenu";
-import { useState } from "react";
-import type { AuthStatus, CalendarAccount, CalendarOption } from "./domain";
+import { useEffect, useId, useRef, useState } from "react";
+import type { Account, AuthStatus, CalendarAccount, CalendarOption } from "./domain";
 import type { GoogleOAuthClientsState } from "./settingsPanelTypes";
 import { GoogleOAuthClientPicker } from "./GoogleOAuthClientPicker";
+import { AccountMark } from "./AccountMark";
+import { MoreActionsMenu, type MoreAction } from "./MoreActionsMenu";
 import { moveItem, useSettingsOperation } from "./settingsOperations";
 import { ICON_SIZE } from "./iconSizes";
 import { AccountStatusBadge, AccountDisconnectConfirm } from "./accountSettingsParts";
 
+type FocusReturnTarget =
+  | { kind: "element"; element: HTMLElement | null }
+  | { kind: "reconnect"; email: string };
+
+function describeAvailabilitySummary(accountCalendars: CalendarOption[]): string {
+  const hasHolidays = accountCalendars.some((calendar) => isHolidayCalendar(calendar.id));
+  const selected = accountCalendars.filter(
+    (calendar) => !isHolidayCalendar(calendar.id) && (calendar.availabilitySelected ?? calendar.primary),
+  );
+  const base = selected.length === 0
+    ? "None selected"
+    : selected.length === 1 && selected[0]!.primary
+      ? "Primary calendar only"
+      : selected.length === 1
+        ? selected[0]!.name
+        : `${selected.length} calendars selected`;
+  return hasHolidays ? `${base} · Holidays included` : base;
+}
+
 export function CalendarAccountsSettings({
   authStatus,
   oauthClients,
+  mailAccounts,
+  accountLogos,
   accounts,
   calendars,
   calendarsError,
@@ -26,6 +49,8 @@ export function CalendarAccountsSettings({
 }: {
   authStatus: AuthStatus | null;
   oauthClients?: GoogleOAuthClientsState;
+  mailAccounts?: ReadonlyArray<Pick<Account, "email" | "color" | "displayName" | "nickname">>;
+  accountLogos?: ReadonlyMap<string, string>;
   accounts: CalendarAccount[];
   calendars: CalendarOption[];
   calendarsError: string | null;
@@ -41,10 +66,36 @@ export function CalendarAccountsSettings({
   onSetSelection(accountId: string, calendarIds: string[]): Promise<void>;
   onSetAvailabilitySelection(accountId: string, calendarIds: string[]): Promise<void>;
 }) {
-  const { pending: busyEmail, error, runFor } = useSettingsOperation();
+  const { pending: busyEmail, error, errorKey, runFor } = useSettingsOperation();
+  const sectionId = useId();
   const [confirmEmail, setConfirmEmail] = useState<string | null>(null);
   const [addingWithPicker, setAddingWithPicker] = useState(false);
   const [changingClientEmail, setChangingClientEmail] = useState<string | null>(null);
+  const [availabilityAccounts, setAvailabilityAccounts] = useState<string[]>([]);
+
+  const actionReturnTarget = useRef<FocusReturnTarget | null>(null);
+  const pendingRestoreFocus = useRef<FocusReturnTarget | null>(null);
+  const reconnectButtonRefs = useRef(new Map<string, HTMLButtonElement | null>());
+  const addTriggerRef = useRef<HTMLElement | null>(null);
+  const pendingRestoreAddFocus = useRef(false);
+
+  useEffect(() => {
+    const target = pendingRestoreFocus.current;
+    if (!target) return;
+    pendingRestoreFocus.current = null;
+    if (target.kind === "reconnect") {
+      reconnectButtonRefs.current.get(target.email)?.focus();
+    } else {
+      target.element?.focus();
+    }
+  }, [changingClientEmail, confirmEmail]);
+
+  useEffect(() => {
+    if (!addingWithPicker && pendingRestoreAddFocus.current) {
+      pendingRestoreAddFocus.current = false;
+      addTriggerRef.current?.focus();
+    }
+  }, [addingWithPicker]);
 
   const hasImportedClients = (oauthClients?.clients.length ?? 0) > 0;
   const hasDefaultClient = Boolean(authStatus?.bundledCalendar || authStatus?.envOverride);
@@ -52,6 +103,19 @@ export function CalendarAccountsSettings({
   const defaultClientLabel = authStatus?.bundledCalendar
     ? "Google Calendar (built-in)"
     : "Custom Google sign-in";
+
+  const errorForAccount = (email: string) =>
+    error && (errorKey === email || errorKey === `reconnect:${email}`) ? error : null;
+  const hasAccountError = Boolean(
+    error && accounts.some((account) => errorKey === account.email || errorKey === `reconnect:${account.email}`),
+  );
+
+  const toggleAddPicker = () => {
+    if (!addingWithPicker) {
+      addTriggerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    }
+    setAddingWithPicker((current) => !current);
+  };
 
   const move = (index: number, direction: -1 | 1) => {
     const account = accounts[index];
@@ -80,7 +144,7 @@ export function CalendarAccountsSettings({
                 setAddingWithPicker(false);
                 void runFor("__add__", () => onAdd());
               } else {
-                setAddingWithPicker((current) => !current);
+                toggleAddPicker();
               }
             }}
           >
@@ -93,7 +157,7 @@ export function CalendarAccountsSettings({
               className="btn"
               disabled={busyEmail !== null}
               aria-expanded={addingWithPicker}
-              onClick={() => setAddingWithPicker((current) => !current)}
+              onClick={toggleAddPicker}
             >
               Use Workspace Setup…
             </button>
@@ -114,7 +178,10 @@ export function CalendarAccountsSettings({
             onStageOrgCode={oauthClients.stageOrgCode}
             onSaveStaged={oauthClients.saveStaged}
             onCancelStaged={oauthClients.cancelStaged}
-            onCancel={() => setAddingWithPicker(false)}
+            onCancel={() => {
+              pendingRestoreAddFocus.current = true;
+              setAddingWithPicker(false);
+            }}
             onSubmit={async ({ oauthClientId }) => {
               await runFor("__add__", async () => {
                 await onAdd(oauthClientId);
@@ -124,6 +191,8 @@ export function CalendarAccountsSettings({
           />
         </div>
       ) : null}
+      {calendarsError ? <p className="form-error" role="alert">{calendarsError}</p> : null}
+      {error && !hasAccountError ? <p className="form-error" role="alert">{error}</p> : null}
       {accounts.length === 0 && authStatus && !authStatus.calendarConfigured && !hasImportedClients ? (
         <div className="notice accounts-config-notice">
           <CircleAlert size={ICON_SIZE.md} />
@@ -147,35 +216,83 @@ export function CalendarAccountsSettings({
               .sort((a, b) =>
                 Number(Boolean(b.primary)) - Number(Boolean(a.primary))
                 || a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }));
+            const matchedMail = mailAccounts?.find(
+              (item) => item.email.toLowerCase() === account.email.toLowerCase(),
+            );
+            const logo = accountLogos?.get(account.email)
+              ?? (matchedMail ? accountLogos?.get(matchedMail.email) : undefined);
+            const markName = matchedMail?.nickname?.trim() || matchedMail?.displayName || account.email;
+            const shownCount = accountCalendars.filter((calendar) => calendar.selected).length;
+            const subtitle = [
+              account.oauthClientName ? `Uses ${account.oauthClientName}` : null,
+              account.status === "connected" && calendarsLoaded && !calendarsError && accountCalendars.length > 0
+                ? `${shownCount} of ${accountCalendars.length} ${accountCalendars.length === 1 ? "calendar" : "calendars"} shown`
+                : null,
+            ].filter(Boolean).join(" · ");
+            const cardError = errorForAccount(account.email);
+            const availabilityOpen = availabilityAccounts.includes(account.email);
+            const availabilityId = `${sectionId}-availability-${index}`;
+            const actions: MoreAction[] = [];
+            if (oauthClients) {
+              actions.push({
+                label: "Change Google Sign-in Setup…",
+                disabled: busyEmail !== null,
+                onSelect: () => {
+                  actionReturnTarget.current = {
+                    kind: "element",
+                    element: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+                  };
+                  setConfirmEmail(null);
+                  setChangingClientEmail((current) => current === account.email ? null : account.email);
+                },
+              });
+            }
+            actions.push({
+              label: "Disconnect…",
+              disabled: busyEmail !== null,
+              onSelect: () => {
+                actionReturnTarget.current = {
+                  kind: "element",
+                  element: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+                };
+                setChangingClientEmail(null);
+                setConfirmEmail(account.email);
+              },
+            });
             return (
             <li className="account-card" key={account.email}>
               <div className="account-card-row">
-                <span className="account-card-avatar calendar-account-avatar" aria-hidden="true">
-                  <CalendarDays size={ICON_SIZE.lg} />
+                <span
+                  className="account-card-avatar calendar-account-avatar"
+                  style={matchedMail?.color ? { background: matchedMail.color } : undefined}
+                  aria-hidden="true"
+                >
+                  {logo ? <AccountMark name={markName} logo={logo} /> : <CalendarDays size={ICON_SIZE.lg} />}
                 </span>
                 <div className="account-card-identity">
                   <div className="account-card-heading">
                     <strong title={account.email}>{account.email}</strong>
                     <AccountStatusBadge status={account.status} />
                   </div>
-                  <span className="account-card-email">
-                    {[
-                      "Calendar events and availability",
-                      account.oauthClientMissing
-                        ? "Google setup missing"
-                        : account.oauthClientName
-                          ? `Uses ${account.oauthClientName}`
-                          : null,
-                    ].filter(Boolean).join(" · ")}
-                  </span>
+                  {account.oauthClientMissing ? (
+                    <span className="account-card-email account-card-email--attention">Google setup missing</span>
+                  ) : subtitle ? (
+                    <span className="account-card-email">{subtitle}</span>
+                  ) : null}
                 </div>
-                {account.status === "needs_reauth" ? (
+                {account.status === "needs_reauth" && changingClientEmail !== account.email ? (
                   <button
+                    ref={(element) => {
+                      if (element) reconnectButtonRefs.current.set(account.email, element);
+                      else reconnectButtonRefs.current.delete(account.email);
+                    }}
                     type="button"
                     className="btn btn-sm btn-primary account-reconnect"
                     disabled={busyEmail !== null}
                     onClick={() => {
                       if (account.oauthClientMissing && oauthClients) {
+                        actionReturnTarget.current = { kind: "reconnect", email: account.email };
+                        setConfirmEmail(null);
                         setChangingClientEmail(account.email);
                       } else {
                         void runFor(`reconnect:${account.email}`, () => onReconnect(account.email));
@@ -185,54 +302,11 @@ export function CalendarAccountsSettings({
                     {busyEmail === `reconnect:${account.email}` ? "Waiting for Google…" : "Reconnect"}
                   </button>
                 ) : null}
+                <div className="account-card-heading-actions">
+                  <MoreActionsMenu compact label={`More actions for ${account.email}`} actions={actions} />
+                </div>
               </div>
-              <div className="account-card-controls">
-                <span className="accounts-list-actions">
-                  {oauthClients ? (
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      disabled={busyEmail !== null}
-                      onClick={() =>
-                        setChangingClientEmail((current) => current === account.email ? null : account.email)
-                      }
-                    >
-                      Change Google Sign-in Setup…
-                    </button>
-                  ) : null}
-                  {accounts.length > 1 ? (
-                    <span className="account-reorder" role="group" aria-label={`Order for ${account.email}`}>
-                      <button className="btn-icon btn-icon-sm"
-                        type="button"
-                        title="Move up"
-                        aria-label={`Move ${account.email} up`}
-                        disabled={index === 0 || busyEmail !== null}
-                        onClick={() => move(index, -1)}
-                      >
-                        <ChevronUp size={ICON_SIZE.sm} />
-                      </button>
-                      <button className="btn-icon btn-icon-sm"
-                        type="button"
-                        title="Move down"
-                        aria-label={`Move ${account.email} down`}
-                        disabled={index === accounts.length - 1 || busyEmail !== null}
-                        onClick={() => move(index, 1)}
-                      >
-                        <ChevronDown size={ICON_SIZE.sm} />
-                      </button>
-                    </span>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-danger"
-                    disabled={busyEmail !== null}
-                    aria-expanded={confirmEmail === account.email}
-                    onClick={() => setConfirmEmail(account.email)}
-                  >
-                    Disconnect…
-                  </button>
-                </span>
-              </div>
+              {cardError ? <p className="form-error" role="alert">{cardError}</p> : null}
               {changingClientEmail === account.email && oauthClients ? (
                 <GoogleOAuthClientPicker
                   clients={oauthClients.clients}
@@ -241,16 +315,21 @@ export function CalendarAccountsSettings({
                   allowDefaultOption={hasDefaultClient}
                   defaultOptionLabel={defaultClientLabel}
                   initialClientId={account.oauthClientId}
-                  submitLabel={busyEmail === `reconnect:${account.email}` ? "Waiting for Google…" : "Connect Calendar"}
+                  submitLabel={busyEmail === `reconnect:${account.email}` ? "Waiting for Google…" : "Reconnect Calendar"}
                   busy={busyEmail !== null}
                   onPickFile={oauthClients.pickFile}
                   onStageOrgCode={oauthClients.stageOrgCode}
                   onSaveStaged={oauthClients.saveStaged}
                   onCancelStaged={oauthClients.cancelStaged}
-                  onCancel={() => setChangingClientEmail(null)}
+                  onCancel={() => {
+                    pendingRestoreFocus.current = actionReturnTarget.current;
+                    actionReturnTarget.current = null;
+                    setChangingClientEmail(null);
+                  }}
                   onSubmit={async ({ oauthClientId, useDefaultClient }) => {
                     await runFor(`reconnect:${account.email}`, async () => {
                       await onReconnect(account.email, { oauthClientId, useDefaultClient });
+                      actionReturnTarget.current = null;
                       setChangingClientEmail(null);
                     });
                   }}
@@ -261,12 +340,18 @@ export function CalendarAccountsSettings({
                   kind="calendar"
                   email={account.email}
                   disabled={busyEmail !== null}
-                  onCancel={() => setConfirmEmail(null)}
+                  onCancel={() => {
+                    pendingRestoreFocus.current = actionReturnTarget.current;
+                    actionReturnTarget.current = null;
+                    setConfirmEmail(null);
+                  }}
                   onDisconnect={() => {
+                    actionReturnTarget.current = null;
                     runFor(account.email, () => onRemove(account.email));
                     setConfirmEmail(null);
                   }}
                   onRemoveEverywhere={() => {
+                    actionReturnTarget.current = null;
                     runFor(account.email, () => onRemoveEverywhere(account.email));
                     setConfirmEmail(null);
                   }}
@@ -308,25 +393,75 @@ export function CalendarAccountsSettings({
                     ))}
                 </fieldset>
               ) : null}
-              {account.status === "connected" && accountCalendars.length > 0 ? <fieldset className="calendar-picker">
-                <legend>Calendars used for availability</legend>
-                <p>Primary calendars are used by default. Holiday calendars are always included when available. These choices do not change which calendars are shown. Coworkers are checked using their primary calendar only.</p>
-                {accountCalendars.map((calendar) => <label key={calendar.id}>
-                  <input type="checkbox" checked={isHolidayCalendar(calendar.id) || (calendar.availabilitySelected ?? calendar.primary)} disabled={busyEmail !== null || isHolidayCalendar(calendar.id)} onChange={(event) => {
-                    const ids = accountCalendars.filter((candidate) => candidate.id !== calendar.id && (candidate.availabilitySelected ?? candidate.primary)).map((candidate) => candidate.id);
-                    if (event.target.checked) ids.push(calendar.id);
-                    runFor(account.email, () => onSetAvailabilitySelection(account.email, ids));
-                  }} />
-                  <span>{calendar.name}{calendar.primary ? " (Primary)" : isHolidayCalendar(calendar.id) ? " (Included when available)" : ""}</span>
-                </label>)}
-              </fieldset> : null}
+              {account.status === "connected" && accountCalendars.length > 0 ? (
+                <div className="account-advanced">
+                  <button
+                    type="button"
+                    className="account-advanced-toggle"
+                    aria-label="Calendars used for availability"
+                    aria-expanded={availabilityOpen}
+                    aria-controls={availabilityId}
+                    aria-describedby={`${availabilityId}-summary`}
+                    onClick={() => setAvailabilityAccounts((current) =>
+                      availabilityOpen
+                        ? current.filter((email) => email !== account.email)
+                        : [...current, account.email],
+                    )}
+                  >
+                    <ChevronDown size={ICON_SIZE.sm} aria-hidden="true" />
+                    <span>
+                      <strong>Calendars used for availability</strong>
+                      <small id={`${availabilityId}-summary`}>{describeAvailabilitySummary(accountCalendars)}</small>
+                    </span>
+                  </button>
+                  <div id={availabilityId} className="account-advanced-body" hidden={!availabilityOpen}>
+                    <fieldset className="calendar-picker calendar-picker--nested">
+                      <legend className="sr-only">Calendars used for availability</legend>
+                      <p>Primary calendars are used by default. Holiday calendars are always included when available. These choices do not change which calendars are shown. Coworkers are checked using their primary calendar only.</p>
+                      {accountCalendars.map((calendar) => <label key={calendar.id}>
+                        <input type="checkbox" checked={isHolidayCalendar(calendar.id) || (calendar.availabilitySelected ?? calendar.primary)} disabled={busyEmail !== null || isHolidayCalendar(calendar.id)} onChange={(event) => {
+                          const ids = accountCalendars.filter((candidate) => candidate.id !== calendar.id && (candidate.availabilitySelected ?? candidate.primary)).map((candidate) => candidate.id);
+                          if (event.target.checked) ids.push(calendar.id);
+                          runFor(account.email, () => onSetAvailabilitySelection(account.email, ids));
+                        }} />
+                        <span>{calendar.name}{calendar.primary ? " (Primary)" : isHolidayCalendar(calendar.id) ? " (Included when available)" : ""}</span>
+                      </label>)}
+                    </fieldset>
+                  </div>
+                </div>
+              ) : null}
+              {accounts.length > 1 ? (
+                <div className="account-card-footer">
+                  <span className="account-reorder" role="group" aria-label={`Reorder accounts for ${account.email}`}>
+                    <span className="account-reorder-label">Reorder accounts</span>
+                    <button
+                      className="btn-icon btn-icon-sm"
+                      type="button"
+                      title="Move up"
+                      aria-label={`Move ${account.email} up`}
+                      disabled={index === 0 || busyEmail !== null}
+                      onClick={() => move(index, -1)}
+                    >
+                      <ChevronUp size={ICON_SIZE.sm} />
+                    </button>
+                    <button
+                      className="btn-icon btn-icon-sm"
+                      type="button"
+                      title="Move down"
+                      aria-label={`Move ${account.email} down`}
+                      disabled={index === accounts.length - 1 || busyEmail !== null}
+                      onClick={() => move(index, 1)}
+                    >
+                      <ChevronDown size={ICON_SIZE.sm} />
+                    </button>
+                  </span>
+                </div>
+              ) : null}
             </li>
             );
           })}
         </ul>
       )}
-      {calendarsError ? <p className="form-error" role="alert">{calendarsError}</p> : null}
-      {error ? <p className="form-error" role="alert">{error}</p> : null}
     </section>
   );
 }
