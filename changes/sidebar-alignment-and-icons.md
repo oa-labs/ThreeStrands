@@ -1,3 +1,3 @@
 ### Improved
 - Added header icons to **Task Details**, **Profile Suggestions**, **File details**, and **What's next** in their side panels.
-- Aligned content edges consistently across the Tasks, Contacts, and Files side panels, removing extra left padding in the Files panel.
+- Aligned content edges and actions consistently across the Tasks, Contacts, Files, and Notes side panels, including aligning **Mark Spam** with the file actions and anchoring **Exclude from AI** above the note timestamps footer.

@@ -58,7 +58,7 @@
 .file-detail-sender-email { display: block; color: var(--muted); font-size: var(--text-meta); }
 .file-detail-risk { display: flex; align-items: flex-start; gap: var(--space-1-5); margin: 0 0 var(--space-3); color: var(--warning); font-size: var(--text-secondary); }
 .file-detail-risk svg { flex: 0 0 auto; margin-top: var(--space-0-5); }
-.file-source-actions { margin: var(--space-1) 0 0 calc(var(--context-row-inset) + var(--context-glyph-column)); }
+.file-source-actions { margin: var(--space-1-5) 0 0 var(--context-row-inset); }
 .file-detail-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-3); }
 @container files-browser (min-width: 800px) {
   .file-list-select, .file-list-heading-main { grid-template-columns: minmax(0, 1.4fr) minmax(0, .8fr) 5em 5em; }
