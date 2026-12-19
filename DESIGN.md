@@ -67,6 +67,10 @@ The current entry modes are:
   inside this mode, so `Cmd/Ctrl+Enter` still sends an open draft. In read
   mode each email address has a copy button, shown like a badge's, that
   never starts editing;
+- the **Task Details** form in the Tasks side rail, entered explicitly with
+  Enter from the task list or by clicking a field; changes save automatically
+  on blur or commit, and Escape commits and returns focus to the task list
+  (note-sourced tasks remain read-only in the rail);
 - modal forms, such as New Contact and creating or renaming a contact group;
 - the command palette, entered explicitly with its shortcut; and
 - thread chat in the context panel, entered explicitly with `q` or `Mod+J`
@@ -158,13 +162,16 @@ applies a mute only to new mail that arrives unread, marking it read and
 archiving it through the ordinary mutation queue, and never to mail the user
 has read or moved back to the Inbox.
 
-Every list row in the context panel is a `ContextRow`: a glyph column that
-lines up with the section headers' chevrons (a checkbox, a type icon, or empty),
-then the title with the row's date at the end of that line, then one detail
-line, then any trailing action. Section labels, notes, and "Show more" links
-start at the same text edge as row titles. In the conversation sidebar,
-**Show more emails** spans the width of the Recent emails section and has a
-divider above it. A task's date slot shows its due
+Every context panel and workspace side rail shares two left edges inside
+`--side-pane-inset`: an outer edge at `--context-row-inset` for section
+chevrons, heading and row glyphs, forms, buttons, and top-level status notes,
+and a text edge indented by `--context-glyph-column` (wide enough for a
+checkbox plus its gap) that section labels, row titles, descriptions, and
+"Show more" links share. Every list row is a `ContextRow`: that glyph column
+(a checkbox, a type icon, or empty), then the title with the row's date at
+the end of that line, then one detail line, then any trailing action. In the
+conversation sidebar, **Show more emails** spans the width of the Recent
+emails section and has a divider above it. A task's date slot shows its due
 date as "Due …". Do not hand-build a row in a section. A section's heading
 count is the number of rows it lists; "Others at" counts conversations, and
 its names line covers the people.
@@ -216,13 +223,22 @@ conversation shows the same section at the top of the conversation panel,
 without the first-email note, since reply recipients come from the
 conversation. The section is left out when nothing needs a look.
 
-Every section heading follows one rule: an uppercase label with no icon,
-then the item count (in a bordered badge, like the question box's key hint)
-and any actions (such as Add) at the right edge. List
-sections collapse from the label. Dates in the panel use one short form
-("Oct 1", with the year only outside the current year); upcoming meetings add
-the weekday. Rows do not repeat what the section already establishes, such as
-the selected person's address under each of their emails.
+Every section heading follows one rule via `ContextSectionHeader`: an
+uppercase label whose leading glyph slot (`--context-glyph-column`) holds a
+disclosure chevron for collapsible sections or an `ICON_SIZE.md` (16px) icon
+for non-collapsible panel and detail headers (**Task Details**, **File
+details**, **Profile Suggestions**, **What's next**, **Event details**),
+then plain tabular item counts (bordered badges are reserved for Getting
+Started counts and keyboard hints) and any actions (such as Add) at the
+right edge. Small header icon buttons bleed outward by
+`--context-icon-button-bleed` so their glyphs end on the same right edge as
+counts and row dates; expanded sections keep `--context-section-pad-end`
+below their last line above any divider, while collapsed sections keep equal
+padding above and below their heading. List sections collapse from the
+label. Dates in the panel use one short form ("Oct 1", with the year only
+outside the current year); upcoming meetings add the weekday. Rows do not
+repeat what the section already establishes, such as the selected person's
+address under each of their emails.
 
 A view's side panel resizes from its left edge and hides by being dragged
 past that edge: below half its narrowest width it collapses to a strip at
@@ -270,8 +286,18 @@ which sits at the bottom of the list; a trashed note is read-only, and
 calendar: choosing a day opens that day's note, a dot marks each day whose
 note has text, and paging the month opens nothing. A daily note's rail then
 lists that day's agenda, where Add Note records a meeting in the note. The
-rail goes on to Backlinks, Unlinked links, and linked People; a title saves
-when its field is left, because renaming rewrites links in other notes.
+rail goes on to Links, checklist items, Backlinks, Unlinked links, and
+linked People, with a centered **Exclude from AI** toggle anchored above a
+centered italic `Created / Updated` footer (separated by one rule above the
+timestamps); a title saves when its field is left, because renaming rewrites
+links in other notes.
+
+In Calendar, selecting an event opens **Event details** in the side rail on
+the same shared grid: `ICON_SIZE.md` header and metadata icons in
+`--context-glyph-column` so the title and details share the text edge,
+**Going?** and **Reschedule** on the outer row inset, then collapsible
+**Attendees**, default-expanded **Description**, and related notes and mail
+below.
 
 Opening a workspace must not steal focus or open a form. Workspace cards and
 candidate choices should use buttons and semantic disclosure elements. A plus,
@@ -329,10 +355,15 @@ Current primary commands are:
 
 The focused-pane model routes `j`/`k` and Up/Down to conversations, tasks,
 notes, or Today's Planning Inbox.
-Tasks use the same list-and-reader structure as mail: selection shows read-only
-details, Enter opens the edit modal, `e` completes, `Shift+e` reopens, and `o`
-opens the linked conversation when one exists. Keep these commands in the central command
-registry; do not scatter competing window-level key listeners across components.
+In Tasks, selection stays on the task list so `e` completes, `Shift+E`
+reopens, `o` opens the linked conversation when one exists, and `d` opens
+the Add Task modal. The side rail shows the selected task's **Task Details**
+(an embedded auto-saving form for standalone tasks, or read-only details
+with **Open Note** and **Convert to Checklist** for note-sourced tasks);
+`Enter` moves focus into the rail, and `Escape` commits edits and returns
+focus to the task list. Opening a task from Mail or Today still uses the
+**Task Details** modal. Keep these commands in the central command registry;
+do not scatter competing window-level key listeners across components.
 
 ## AI actions
 
@@ -377,18 +408,22 @@ prices the user enters, which stay on the device.
 Thread chat answers from the open conversation, its open tasks, and the
 selected person's open tasks. Other mail is shared only for a question where
 the reader turns on Search all mail; that choice resets after each question,
-and the answer lists every other conversation that was shared. Answers are
-plain text. A chat answer's tasks and meetings join Suggested and follow the
-same review boundary, and a drafted reply opens in the composer for review
-rather than being sent.
+and the answer lists every other conversation that was shared. Answers render
+as plain text with clickable web and email links and hover- or focus-revealed
+**Copy** and **Save as Note** icon actions. A chat answer's tasks and meetings
+join Suggested and follow the same review boundary, and a drafted reply opens
+in the composer for review rather than being sent.
 
-Meeting suggestions and chat answers about availability are scheduled inside
-the card, from the user's calendar and without AI. An exact time is checked
-for conflicts as soon as the card appears, naming the events it overlaps; a
-range, or a meeting with no usable time, offers a few open working-hour slots
-spread across the whole range, first day to last, mixing mornings and
-afternoons; the main button counts the chosen times, and the meeting length
-can be changed beside the range. A missing meeting timezone defaults to the
+Meeting suggestions, invitation **Suggest a different time**, compose
+**Availability**, and chat answers about availability share one in-memory
+scheduling session per conversation, computed locally from the user's
+calendar without AI. An exact time is checked for conflicts as soon as the
+card appears, naming the events it overlaps; a range, or a meeting with no
+usable time, offers open working-hour slots (as specific times or flexible
+windows, aligned in columns, advancing to the next range when **Show More**
+runs out) spread across the range and marking back-to-back or low-buffer
+slots as **Tight**; the main button counts the chosen times, and the meeting
+length can be changed beside the range. A missing meeting timezone defaults to the
 user's and is labelled. Candidate times are toggle buttons reached with Tab and
 chosen with Space or Enter, never with letter or number keys, which stay
 application shortcuts. Every outcome crosses a review boundary: Add to Calendar
@@ -448,7 +483,7 @@ of roles (`--text-*`) built from them. Components use only the roles:
 
 | Role | Use |
 |---|---|
-| `--text-page-title` | The one title per workspace: Mail, Calendar, Tasks, Contacts, Settings |
+| `--text-page-title` | The one title per workspace: Today, Mail, Calendar, Tasks, Notes, Contacts, Files, Agents, Settings |
 | `--text-pane-title` | Reader subject, dialog and composer titles, calendar sidebar |
 | `--text-card-title` | A heading inside a pane: an event, a person, a calendar group |
 | `--text-reading` | Message and compose bodies |
@@ -491,9 +526,13 @@ for tight controls. Layout roles build on the scale:
 
 | Role | Use |
 |---|---|
-| `--pane-header-padding` | Every pane header: Mail, reader, Calendar, Tasks, Contacts, side panes |
+| `--pane-header-padding` | Every workspace, reader, and side-pane header |
 | `--pane-inset` | Horizontal inset of a workspace pane |
 | `--side-pane-inset` | Horizontal inset of a narrow side pane: context panel, goals, calendar side |
+| `--context-row-inset` | Inner horizontal inset of context panel headers, rows, forms, and actions (with `--side-pane-inset`, forms the shared outer rail edge) |
+| `--context-glyph-column` | Leading glyph column width in context panels (checkbox plus gap), setting the shared text edge for headings, rows, and descriptions |
+| `--context-section-pad-end` | Room below the last line of an expanded context panel section above its divider |
+| `--context-icon-button-bleed` | Outward offset of compact right-edge icon buttons so their glyphs align with counts and row dates |
 | `--pane-end-padding` | Room below the last item in a scrolling pane |
 | `--dialog-inset` | Horizontal inset of a dialog's header, body, and footer |
 | `--list-gutter` | Side padding of a scrolling list, so row highlights have room |
