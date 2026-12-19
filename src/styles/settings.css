@@ -259,8 +259,8 @@
 .calendar-picker label { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-body); }
 .calendar-picker p { margin: 0; color: var(--muted); font-size: var(--text-secondary); }
 .account-card-identity { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: var(--space-1); }
-.account-card-heading { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
-.account-card-heading strong { overflow: hidden; font-size: var(--text-body); text-overflow: ellipsis; white-space: nowrap; }
+.account-card-heading { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0; }
+.account-card-heading strong { min-width: 0; font-size: var(--text-body); overflow-wrap: anywhere; }
 .account-card-email { color: var(--muted); font-size: var(--text-secondary); overflow-wrap: anywhere; }
 .account-provider-badge { align-self: flex-start; }
 .account-card-heading-actions { display: flex; flex-shrink: 0; align-self: flex-start; align-items: center; gap: var(--space-1); }
@@ -293,7 +293,7 @@
 .account-status.connected, .account-provider-badge { color: var(--secondary); background: color-mix(in srgb, var(--secondary) 12%, transparent); }
 .account-status.needs_reauth { color: var(--error); background: color-mix(in srgb, var(--error) 12%, transparent); }
 .accounts-footnote { width: 100%; margin: var(--space-0-5) 0 0; color: var(--muted); font-size: var(--text-meta); line-height: var(--leading-normal); }
-.accounts-list-actions { display: flex; flex-shrink: 0; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-1-5); margin-left: auto; }
+.accounts-list-actions { display: flex; flex-shrink: 0; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-1-5); max-width: 100%; margin-left: auto; }
 .account-reconnect { flex-shrink: 0; }
 .account-reorder { display: inline-flex; align-items: center; gap: var(--space-0-5); }
 .account-reorder-label { margin-right: var(--space-1); color: var(--muted); font-size: var(--text-secondary); }

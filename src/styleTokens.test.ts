@@ -611,6 +611,13 @@ describe("component sizes", () => {
     expect(value(".ai-activity-subject", "overflow")).not.toBe("hidden");
   });
 
+  it("lets account card headings wrap instead of truncating", () => {
+    expect(value(".account-card-heading", "flex-wrap")).toBe("wrap");
+    expect(value(".account-card-heading strong", "white-space")).not.toBe("nowrap");
+    expect(value(".account-card-heading strong", "overflow")).not.toBe("hidden");
+    expect(value(".account-card-heading strong", "overflow-wrap")).toBe("anywhere");
+  });
+
   it("gives count badges, dots, checks, and swatches one size each", () => {
     const families: [RegExp, string][] = [
       [/badge$|-view-count$/, "var(--badge-size)"],

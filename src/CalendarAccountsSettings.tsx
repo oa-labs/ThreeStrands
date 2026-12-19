@@ -185,6 +185,8 @@ export function CalendarAccountsSettings({
                     {busyEmail === `reconnect:${account.email}` ? "Waiting for Google…" : "Reconnect"}
                   </button>
                 ) : null}
+              </div>
+              <div className="account-card-controls">
                 <span className="accounts-list-actions">
                   {oauthClients ? (
                     <button

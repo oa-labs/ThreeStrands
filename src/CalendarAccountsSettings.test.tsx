@@ -251,6 +251,60 @@ describe("calendar account order", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("database locked");
   });
 
+  it("keeps persistent management actions in the controls row below the email heading", () => {
+    const needsReconnect: CalendarAccount = {
+      email: "joel.reed@example.com",
+      status: "needs_reauth",
+      oauthClientMissing: true,
+    } as CalendarAccount;
+    const oauthClients = {
+      clients: [],
+      refresh: vi.fn().mockResolvedValue([]),
+      pickFile: vi.fn().mockResolvedValue(null),
+      stageOrgCode: vi.fn(),
+      saveStaged: vi.fn(),
+      cancelStaged: vi.fn().mockResolvedValue(undefined),
+      rename: vi.fn(),
+      remove: vi.fn().mockResolvedValue(undefined),
+      exportOrgCode: vi.fn(),
+    };
+    render(
+      <CalendarAccountsSettings
+        authStatus={null}
+        oauthClients={oauthClients}
+        accounts={[needsReconnect, work]}
+        calendars={[]}
+        calendarsError={null}
+        calendarsLoaded
+        onAdd={vi.fn()}
+        onReconnect={vi.fn()}
+        onRemove={vi.fn()}
+        onRemoveEverywhere={vi.fn()}
+        onReorder={vi.fn()}
+        onSetSelection={vi.fn()}
+        onSetAvailabilitySelection={vi.fn()}
+      />,
+    );
+
+    const card = screen.getByTitle("joel.reed@example.com").closest(".account-card") as HTMLElement;
+    const row = card.querySelector(".account-card-row") as HTMLElement;
+    const controls = card.querySelector(".account-card-controls") as HTMLElement;
+    expect(row).not.toBeNull();
+    expect(controls).not.toBeNull();
+    expect(row.contains(controls)).toBe(false);
+
+    expect(within(row).getByTitle("joel.reed@example.com")).toBeInTheDocument();
+    expect(within(row).getByText("Needs reconnect")).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: "Reconnect" })).toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "Change Google Sign-in Setup…" })).not.toBeInTheDocument();
+    expect(within(row).queryByRole("group", { name: "Order for joel.reed@example.com" })).not.toBeInTheDocument();
+    expect(within(row).queryByRole("button", { name: "Disconnect…" })).not.toBeInTheDocument();
+
+    expect(within(controls).getByRole("button", { name: "Change Google Sign-in Setup…" })).toBeInTheDocument();
+    expect(within(controls).getByRole("group", { name: "Order for joel.reed@example.com" })).toBeInTheDocument();
+    expect(within(controls).getByRole("button", { name: "Disconnect…" })).toBeInTheDocument();
+  });
+
   it("defaults to bundled Calendar sign-in and lets users explicitly choose workspace setup", async () => {
     const onAdd = vi.fn().mockResolvedValue(undefined);
     const onReconnect = vi.fn().mockResolvedValue(undefined);
