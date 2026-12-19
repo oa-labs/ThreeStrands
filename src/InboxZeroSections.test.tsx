@@ -14,6 +14,7 @@ describe("InboxZeroSections", () => {
     render(<InboxZeroSections onOpenToday={onOpenToday} />);
 
     const section = screen.getByRole("region", { name: "What's next" });
+    expect(within(section).getByRole("heading", { name: "What's next" }).querySelector(".context-row-glyph[aria-hidden='true'] svg")).toBeInTheDocument();
     fireEvent.click(within(section).getByRole("button", { name: "Open Today" }));
     expect(onOpenToday).toHaveBeenCalled();
     expect(screen.queryByRole("region", { name: "Open tasks" })).not.toBeInTheDocument();
