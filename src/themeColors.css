@@ -48,6 +48,10 @@
   --backdrop-night-star: #f4f6ff;
   --backdrop-ink: #f4f2fb;
   --backdrop-ink-soft: #d6d2ea;
+  --logo-plate-light: #f0f0f4;
+  --logo-plate-dark: #222228;
+  --logo-plate-border: #0000001a;
+  --logo-plate-dark-border: #ffffff24;
 }
 
 :root[data-theme="light"] {
@@ -98,6 +102,10 @@
   --backdrop-night-star: #f4f6ff;
   --backdrop-ink: #f4f2fb;
   --backdrop-ink-soft: #d6d2ea;
+  --logo-plate-light: #ffffff;
+  --logo-plate-dark: #24242c;
+  --logo-plate-border: #2020381f;
+  --logo-plate-dark-border: #0000001a;
 }
 
 /* Accent color themes. Each accent re-tints the purple-hued tokens from the

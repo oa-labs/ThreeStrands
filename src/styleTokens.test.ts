@@ -331,18 +331,37 @@ describe("elevation and state", () => {
 });
 
 describe("colors", () => {
-  it("shows organization logos without an avatar background or crop", () => {
+  it("frames organization logos in an adaptive circular badge without an underlying account color or button padding", () => {
     const backgrounds: string[] = [];
     css.walkRules(":is(.account-icon, .account-card-avatar):has(> .account-logo)", (rule) => {
       rule.walkDecls("background", (declaration) => { backgrounds.push(declaration.value); });
     });
     expect(backgrounds).toEqual(["transparent"]);
-    const logo = new Map<string, string>();
-    css.walkRules(".account-logo", (rule) => {
-      rule.walkDecls((declaration) => { logo.set(declaration.prop, declaration.value); });
-    });
+
+    const declsFor = (selector: string) => {
+      const map = new Map<string, string>();
+      css.walkRules(selector, (rule) => {
+        rule.walkDecls((declaration) => { map.set(declaration.prop, declaration.value); });
+      });
+      return map;
+    };
+
+    const logo = declsFor(".account-logo");
+    expect(logo.get("background")).toBe("var(--logo-plate-light)");
+    expect(logo.get("border-radius")).toBe("var(--radius-circle)");
+    expect(logo.get("padding")).toBe("var(--space-1)");
     expect(logo.get("object-fit")).toBe("contain");
-    expect(logo.has("border-radius")).toBe(false);
+
+    const darkLogo = declsFor('.account-logo[data-backdrop="dark"]');
+    expect(darkLogo.get("background")).toBe("var(--logo-plate-dark)");
+
+    const fullLogo = declsFor('.account-logo[data-backdrop="full"]');
+    expect(fullLogo.get("padding")).toBe("0");
+    expect(fullLogo.get("background")).toBe("transparent");
+    expect(fullLogo.get("object-fit")).toBe("cover");
+
+    const icon = declsFor(".account-icon");
+    expect(icon.get("padding")).toBe("0");
   });
 
   it("keeps literal colors in the theme tokens, except the accent palette preview and the all-accounts mark", () => {
