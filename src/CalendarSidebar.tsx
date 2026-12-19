@@ -13,8 +13,9 @@ import {
   timeZoneLabel,
 } from "./calendarTime";
 import { EventLocation } from "./EventLocation";
-import { calendarDescriptionText } from "./calendarDescription";
-import { attendeeResponseLabel, eventAttendeeRows, responseSummaryFor } from "./calendarResponse";
+import { ContextSection } from "./ContextSections";
+import { calendarDescriptionText, isLongEventDescription } from "./calendarDescription";
+import { attendeeResponseLabel, eventAttendeeRows, responseLabel, responseSummaryFor } from "./calendarResponse";
 import { calendarColorStyle, useCalendarColors } from "./calendarColors";
 import { removeFromScheduleCache, removeSeriesFromScheduleCache, revalidateScheduleCache } from "./calendarScheduleCache";
 import { mailClient } from "./data/client";
@@ -147,6 +148,68 @@ function EventAttendees({ event }: { event: ScheduleEvent }) {
   );
 }
 
+function EventAttendeesSection({ event }: { event: ScheduleEvent }) {
+  const attendees = eventAttendeeRows(event);
+  if (!attendees.length) return null;
+  const summary = responseSummaryFor(attendees.map(({ status }) => status));
+  return (
+    <ContextSection
+      id="calendar-event-attendees"
+      className="calendar-event-attendees-section"
+      title="Attendees"
+      count={attendees.length}
+      defaultCollapsed
+      actions={summary ? <span className="calendar-event-attendees-summary" title={summary}>· {summary}</span> : undefined}
+      rows={[
+        <ul key="attendees" className="calendar-event-attendee-list">
+          {attendees.map(({ email, isOrganizer, isSelf, name, status }) => {
+            const label = attendeeResponseLabel(status);
+            const displayName = isSelf ? "You" : name;
+            return (
+              <li key={email}>
+                <span className="calendar-event-attendee-identity">
+                  <span className="calendar-event-attendee-name" title={displayName !== email ? email : undefined}>{displayName}</span>
+                  {isOrganizer ? <span className="calendar-event-attendee-organizer"> · Organizer</span> : null}
+                </span>
+                {label ? <span className="calendar-event-attendee-response" data-response-status={status}>{label}</span> : null}
+              </li>
+            );
+          })}
+        </ul>,
+      ]}
+    />
+  );
+}
+
+function EventDescriptionSection({ description }: { description: string }) {
+  const [expandedFor, setExpandedFor] = useState<string | null>(null);
+  const expanded = expandedFor === description;
+  const long = isLongEventDescription(description);
+  const clamped = long && !expanded;
+  return (
+    <ContextSection
+      id="calendar-event-description"
+      className="calendar-event-description-section"
+      title="Description"
+      rows={[
+        <div key="description" className="calendar-event-description-body">
+          <p className={clamped ? "calendar-event-description-text calendar-event-description-clamped" : "calendar-event-description-text"}>{description}</p>
+          {long ? (
+            <button
+              type="button"
+              className="btn-link calendar-event-description-more"
+              aria-expanded={expanded}
+              onClick={() => setExpandedFor(expanded ? null : description)}
+            >
+              {expanded ? "Show less" : "Show more"}
+            </button>
+          ) : null}
+        </div>,
+      ]}
+    />
+  );
+}
+
 /**
  * What the event's calendar row says: the calendar's own name when it has one,
  * plus the account when several accounts share the view. Null when it would
@@ -174,6 +237,9 @@ export function EventViewer({ event, onDismiss, onUpdated, embedded = false, cal
   // covers a location that repeats the conference link.
   const locationUrl = safeWebUrl(event.location?.trim());
   const showLocation = Boolean(event.location) && !(locationUrl && locationUrl === conferenceUrl);
+  const descriptionText = event.description ? calendarDescriptionText(event.description) : "";
+  const canReschedule = Boolean(event.canEdit && !event.allDay);
+  const hasResponse = Boolean(responseLabel(event));
   const [editing, setEditing] = useState(false);
   const [rescheduling, setRescheduling] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -213,71 +279,90 @@ export function EventViewer({ event, onDismiss, onUpdated, embedded = false, cal
   }, [embedded, onDismiss]);
 
   return (
-    <div
-      className={embedded ? "calendar-event-details" : "calendar-event-viewer"}
-      id="calendar-event-viewer"
-      ref={viewerRef}
-      role={embedded ? "region" : "dialog"}
-      aria-label={`${event.title} details`}
-      tabIndex={-1}
-    >
-      <header>
-        <span className="calendar-event-color" aria-hidden="true" style={calendarColorStyle(calendarColors, event.accountId, event.calendarId)} />
-        <h3>{event.title}</h3>
-        <div className="calendar-event-viewer-actions">
-          {event.canEdit ? <>
-            <HoverTooltip title="Edit event" placement="bottom"><button type="button" className="btn-icon btn-icon-sm" aria-label="Edit Event" disabled={deletePending} onClick={() => { setRescheduling(false); setEditing(true); }}><Pencil size={ICON_SIZE.sm} /></button></HoverTooltip>
-            <HoverTooltip title="Delete event" placement="bottom"><button type="button" className="btn-icon btn-icon-sm" aria-label="Delete Event" aria-expanded={confirmingDelete} disabled={deletePending} onClick={() => { setDeleteError(null); setConfirmingDelete(true); }}><Trash size={ICON_SIZE.sm} /></button></HoverTooltip>
-          </> : null}
-          <button type="button" className="btn-icon btn-icon-sm" aria-label="Close Event Details" onClick={onDismiss}><X size={ICON_SIZE.sm} /></button>
-        </div>
-      </header>
-      {confirmingDelete ? (
-        <InlineConfirm ariaLabel="Delete event confirmation" title={event.seriesId ? "Delete this repeating event?" : "Delete this event?"} stacked cancelLabel="Cancel" onCancel={() => setConfirmingDelete(false)} disabled={deletePending}
-          actions={event.seriesId ? [
-            { label: pendingDeleteScope === "instance" ? "Deleting…" : "Delete This Event", className: "btn-danger", onClick: () => void deleteEvent("instance") },
-            { label: pendingDeleteScope === "series" ? "Deleting…" : "Delete All Events", className: "btn-danger", onClick: () => void deleteEvent("series") },
-          ] : [{ label: deletePending ? "Deleting…" : "Delete event", className: "btn-danger", onClick: () => void deleteEvent() }]}>
-          {event.attendees?.length ? "Guests will be notified." : "This event will be removed from your calendar."}
-        </InlineConfirm>
-      ) : null}
-      {deleteError ? <p className="form-error" role="alert">{deleteError}</p> : null}
-      <div className="calendar-event-viewer-details">
-        <p><Clock3 size={ICON_SIZE.lg} /><span>{formatEventDate(event)} · {formatEventTime(event)}</span></p>
-        {conferenceUrl ? (
-          <p>
-            <Video size={ICON_SIZE.lg} />
-            <a href={conferenceUrl} onClick={(clickEvent) => {
-              clickEvent.preventDefault();
-              void openUrl(conferenceUrl);
-            }}>Join video meeting</a>
-          </p>
+    <>
+      <div
+        className={embedded ? "calendar-event-details" : "calendar-event-viewer"}
+        id="calendar-event-viewer"
+        ref={viewerRef}
+        role={embedded ? "region" : "dialog"}
+        aria-label={`${event.title} details`}
+        tabIndex={-1}
+      >
+        <header>
+          <span className="calendar-event-color" aria-hidden="true" style={calendarColorStyle(calendarColors, event.accountId, event.calendarId)} />
+          <h3>{event.title}</h3>
+          <div className="calendar-event-viewer-actions">
+            {event.canEdit ? <>
+              <HoverTooltip title="Edit event" placement="bottom"><button type="button" className="btn-icon btn-icon-sm" aria-label="Edit Event" disabled={deletePending} onClick={() => { setRescheduling(false); setEditing(true); }}><Pencil size={ICON_SIZE.sm} /></button></HoverTooltip>
+              <HoverTooltip title="Delete event" placement="bottom"><button type="button" className="btn-icon btn-icon-sm" aria-label="Delete Event" aria-expanded={confirmingDelete} disabled={deletePending} onClick={() => { setDeleteError(null); setConfirmingDelete(true); }}><Trash size={ICON_SIZE.sm} /></button></HoverTooltip>
+            </> : null}
+            <button type="button" className="btn-icon btn-icon-sm" aria-label="Close Event Details" onClick={onDismiss}><X size={ICON_SIZE.sm} /></button>
+          </div>
+        </header>
+        {confirmingDelete ? (
+          <InlineConfirm ariaLabel="Delete event confirmation" title={event.seriesId ? "Delete this repeating event?" : "Delete this event?"} stacked cancelLabel="Cancel" onCancel={() => setConfirmingDelete(false)} disabled={deletePending}
+            actions={event.seriesId ? [
+              { label: pendingDeleteScope === "instance" ? "Deleting…" : "Delete This Event", className: "btn-danger", onClick: () => void deleteEvent("instance") },
+              { label: pendingDeleteScope === "series" ? "Deleting…" : "Delete All Events", className: "btn-danger", onClick: () => void deleteEvent("series") },
+            ] : [{ label: deletePending ? "Deleting…" : "Delete event", className: "btn-danger", onClick: () => void deleteEvent() }]}>
+            {event.attendees?.length ? "Guests will be notified." : "This event will be removed from your calendar."}
+          </InlineConfirm>
         ) : null}
-        {showLocation && event.location ? <p>{locationUrl ? <LinkIcon size={ICON_SIZE.lg} /> : <MapPin size={ICON_SIZE.lg} />}<span><EventLocation location={event.location} linkLabel={locationUrl ? new URL(locationUrl).host : undefined} /></span></p> : null}
-        {calendarLabel ? <p><CalendarDays size={ICON_SIZE.lg} /><span>{calendarLabel}</span></p> : null}
-        <CalendarResponseControls event={event} onUpdated={onUpdated} />
-        <EventAttendees event={event} />
-        {event.description ? embedded ? <details className="calendar-event-viewer-description"><summary><TextAlignStart size={ICON_SIZE.lg} /><span>Description<DisclosureChevron /></span></summary><p>{calendarDescriptionText(event.description)}</p></details> : <p className="calendar-event-viewer-description"><TextAlignStart size={ICON_SIZE.lg} /><span>{calendarDescriptionText(event.description)}</span></p> : null}
+        {deleteError ? <p className="form-error" role="alert">{deleteError}</p> : null}
+        <div className="calendar-event-viewer-details">
+          <p className="calendar-event-when"><Clock3 size={ICON_SIZE.lg} /><span>{formatEventDate(event)} · {formatEventTime(event)}</span></p>
+          {conferenceUrl ? (
+            <p>
+              <Video size={ICON_SIZE.lg} />
+              <a href={conferenceUrl} onClick={(clickEvent) => {
+                clickEvent.preventDefault();
+                void openUrl(conferenceUrl);
+              }}>Join video meeting</a>
+            </p>
+          ) : null}
+          {showLocation && event.location ? <p>{locationUrl ? <LinkIcon size={ICON_SIZE.lg} /> : <MapPin size={ICON_SIZE.lg} />}<span><EventLocation location={event.location} linkLabel={locationUrl ? new URL(locationUrl).host : undefined} /></span></p> : null}
+          {calendarLabel ? <p className="calendar-event-calendar"><CalendarDays size={ICON_SIZE.lg} /><span>{calendarLabel}</span></p> : null}
+          {!embedded ? <>
+            <CalendarResponseControls event={event} onUpdated={onUpdated} />
+            <EventAttendees event={event} />
+            {descriptionText ? <p className="calendar-event-viewer-description"><TextAlignStart size={ICON_SIZE.lg} /><span>{descriptionText}</span></p> : null}
+          </> : null}
+        </div>
+        {embedded ? (
+          hasResponse || canReschedule ? (
+            <div className="calendar-event-viewer-actions-bar">
+              <CalendarResponseControls event={event} onUpdated={onUpdated} />
+              {canReschedule ? <button type="button" className="btn btn-sm" disabled={deletePending} onClick={() => { setRescheduling(true); setEditing(true); }}>Reschedule</button> : null}
+            </div>
+          ) : null
+        ) : (
+          canReschedule ? <button type="button" className="btn btn-sm" disabled={deletePending} onClick={() => { setRescheduling(true); setEditing(true); }}>Reschedule</button> : null
+        )}
+        {editing ? <EditCalendarEventDialog
+          event={event}
+          initialFindingTime={rescheduling}
+          onClose={() => setEditing(false)}
+          onSaved={(updated, scope) => {
+            setEditing(false);
+            // A series save returns the series master, not this occurrence:
+            // refetch the schedule and close instead of showing the master here.
+            if (scope === "series") {
+              revalidateScheduleCache();
+              onDismiss();
+            } else {
+              onUpdated(updated);
+              revalidateScheduleCache(updated);
+            }
+          }}
+        /> : null}
       </div>
-      {event.canEdit && !event.allDay ? <button type="button" className="btn btn-sm" disabled={deletePending} onClick={() => { setRescheduling(true); setEditing(true); }}>Reschedule</button> : null}
-      {editing ? <EditCalendarEventDialog
-        event={event}
-        initialFindingTime={rescheduling}
-        onClose={() => setEditing(false)}
-        onSaved={(updated, scope) => {
-          setEditing(false);
-          // A series save returns the series master, not this occurrence:
-          // refetch the schedule and close instead of showing the master here.
-          if (scope === "series") {
-            revalidateScheduleCache();
-            onDismiss();
-          } else {
-            onUpdated(updated);
-            revalidateScheduleCache(updated);
-          }
-        }}
-      /> : null}
-    </div>
+      {embedded ? (
+        <>
+          <EventAttendeesSection event={event} />
+          {descriptionText ? <EventDescriptionSection description={descriptionText} /> : null}
+        </>
+      ) : null}
+    </>
   );
 }
 

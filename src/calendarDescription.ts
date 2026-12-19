@@ -22,6 +22,19 @@ export function calendarDescriptionText(description: string): string {
   return text.replace(SEPARATOR_LINE, "").trim();
 }
 
+const DESCRIPTION_CLAMP_LINES = 6;
+const DESCRIPTION_CHARS_PER_LINE = 44;
+
+/** Whether a plain-text description is tall enough to clamp behind "Show more" in a narrow rail. */
+export function isLongEventDescription(text: string): boolean {
+  let estimatedLines = 0;
+  for (const line of text.split(/\r?\n/)) {
+    estimatedLines += Math.max(1, Math.ceil(line.length / DESCRIPTION_CHARS_PER_LINE));
+    if (estimatedLines > DESCRIPTION_CLAMP_LINES) return true;
+  }
+  return false;
+}
+
 /** A whole, explicitly labelled join line supplies a meeting link without guessing from a host. */
 export function calendarInvitationDetails(location: string | null, description: string | null): { location: string; description: string; joinUrl: string | null } {
   const text = description ? calendarDescriptionText(description) : "";

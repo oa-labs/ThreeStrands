@@ -30,6 +30,7 @@ describe("calendar sidebar", () => {
     vi.mocked(openUrl).mockClear();
     localStorage.removeItem(CALENDAR_SCROLL_TOP_KEY);
     localStorage.removeItem("threestrands.settings.availabilityPreferences");
+    localStorage.removeItem("threestrands.contextPanel.collapsedSections");
   });
 
   it.each([false, true])("stacks the delete question, explanation, and actions with space below the title (embedded: %s)", (embedded) => {
@@ -233,7 +234,7 @@ describe("calendar sidebar", () => {
     expect(screen.getByRole("group").querySelector("summary")).toHaveTextContent(/^5 attendees$/);
   });
 
-  it("shows attendees and description as icon rows with a small disclosure chevron", () => {
+  it("renders embedded attendees and description as context sections with remembered collapse state", () => {
     const event = {
       id: "planning",
       accountId: "calendar@example.com",
@@ -242,20 +243,90 @@ describe("calendar sidebar", () => {
       end: "2026-10-05T14:45:00-04:00",
       allDay: false,
       attendees: ["jane@example.com"],
-      description: "Agenda",
+      description: "Growth Strategy\nFinal budget number\nTraining day",
     };
+    const { unmount } = render(<EventViewer embedded event={event} onDismiss={() => {}} onUpdated={() => {}} />);
+
+    const details = screen.getByRole("region", { name: "Product planning details" });
+    expect(details.querySelector("summary")).toBeNull();
+
+    const attendees = screen.getByRole("region", { name: "Attendees" });
+    const attendeesToggle = within(attendees).getByRole("button", { name: "Attendees" });
+    expect(attendeesToggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(attendeesToggle);
+    expect(attendeesToggle).toHaveAttribute("aria-expanded", "true");
+
+    const description = screen.getByRole("region", { name: "Description" });
+    const descriptionToggle = within(description).getByRole("button", { name: "Description" });
+    expect(descriptionToggle).toHaveAttribute("aria-expanded", "true");
+    expect(within(description).getByText(/Growth Strategy/)).toBeVisible();
+    expect(within(description).queryByRole("button", { name: /Show (more|less)/ })).not.toBeInTheDocument();
+    fireEvent.click(descriptionToggle);
+    expect(descriptionToggle).toHaveAttribute("aria-expanded", "false");
+
+    // Remembered collapse/open state survives remounting.
+    unmount();
     render(<EventViewer embedded event={event} onDismiss={() => {}} onUpdated={() => {}} />);
-    const summaries = [...screen.getByRole("region", { name: "Product planning details" }).querySelectorAll("summary")];
-    expect(summaries.map((summary) => summary.textContent)).toEqual(["1 attendee", "Description"]);
-    for (const summary of summaries) {
-      // The leading icon fills the rows' icon column.
-      expect(summary.firstElementChild?.tagName.toLowerCase()).toBe("svg");
-      expect(summary.querySelector(".calendar-event-disclosure")).not.toBeNull();
-    }
-    const summary = declarations(".calendar-event-viewer-details > details > summary");
-    expect(summary).toMatchObject({ display: "grid", "list-style": "none" });
-    expect(summary["font-weight"]).toBeUndefined();
-    expect(declarations(".calendar-event-viewer-details > details > summary::-webkit-details-marker")).toMatchObject({ display: "none" });
+    expect(within(screen.getByRole("region", { name: "Attendees" })).getByRole("button", { name: "Attendees" })).toHaveAttribute("aria-expanded", "true");
+    expect(within(screen.getByRole("region", { name: "Description" })).getByRole("button", { name: "Description" })).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("clamps long embedded descriptions behind Show more and omits blank or separator-only descriptions", () => {
+    const longDescription = ["Join meeting", "", "Phone: +1 555 0100", "PIN: 123456", "", "More numbers", "Help"].join("\n");
+    const event = {
+      id: "long-meeting",
+      accountId: "calendar@example.com",
+      title: "Quarterly review",
+      start: "2026-10-05T14:00:00-04:00",
+      end: "2026-10-05T14:45:00-04:00",
+      allDay: false,
+      description: longDescription,
+    };
+    const { rerender } = render(<EventViewer embedded event={event} onDismiss={() => {}} onUpdated={() => {}} />);
+    const description = screen.getByRole("region", { name: "Description" });
+    const text = description.querySelector(".calendar-event-description-text");
+    expect(text).toHaveClass("calendar-event-description-clamped");
+    const showMore = within(description).getByRole("button", { name: "Show more" });
+    expect(showMore).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(showMore);
+    expect(text).not.toHaveClass("calendar-event-description-clamped");
+    const showLess = within(description).getByRole("button", { name: "Show less" });
+    expect(showLess).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(showLess);
+    expect(text).toHaveClass("calendar-event-description-clamped");
+
+    // Switching to another long description resets clamping back to collapsed.
+    fireEvent.click(within(description).getByRole("button", { name: "Show more" }));
+    expect(text).not.toHaveClass("calendar-event-description-clamped");
+    rerender(<EventViewer embedded event={{ ...event, id: "other", description: `${longDescription}\nExtra line` }} onDismiss={() => {}} onUpdated={() => {}} />);
+    expect(screen.getByRole("region", { name: "Description" }).querySelector(".calendar-event-description-text")).toHaveClass("calendar-event-description-clamped");
+
+    rerender(<EventViewer embedded event={{ ...event, description: "  -::~:~::~:~:~::- \n:~:~:~:~:\n" }} onDismiss={() => {}} onUpdated={() => {}} />);
+    expect(screen.queryByRole("region", { name: "Description" })).not.toBeInTheDocument();
+  });
+
+  it("groups Going? and Reschedule in the embedded action bar while keeping the popover layout", () => {
+    const event = {
+      id: "meeting",
+      accountId: "calendar@example.com",
+      title: "Planning",
+      start: "2026-10-05T14:00:00-04:00",
+      end: "2026-10-05T14:45:00-04:00",
+      allDay: false,
+      canEdit: true,
+      canRespond: true,
+      responseStatus: "accepted" as const,
+    };
+    const { rerender } = render(<EventViewer embedded event={event} onDismiss={() => {}} onUpdated={() => {}} />);
+    const details = screen.getByRole("region", { name: "Planning details" });
+    const bar = details.querySelector(".calendar-event-viewer-actions-bar") as HTMLElement;
+    expect(bar).not.toBeNull();
+    expect(within(bar).getByRole("group", { name: "Going?" })).toBeVisible();
+    expect(within(bar).getByRole("button", { name: "Reschedule" })).toBeVisible();
+
+    rerender(<EventViewer embedded={false} event={event} onDismiss={() => {}} onUpdated={() => {}} />);
+    expect(screen.getByRole("dialog", { name: "Planning details" }).querySelector(".calendar-event-viewer-actions-bar")).toBeNull();
+    expect(screen.getByRole("button", { name: "Reschedule" }).matches(".calendar-event-viewer-details + .btn")).toBe(true);
   });
 
   it("identifies the organizer and includes your current RSVP in an invitation's guest list", () => {
@@ -275,27 +346,28 @@ describe("calendar sidebar", () => {
     };
     const viewer = (event: Parameters<typeof EventViewer>[0]["event"]) => <EventViewer embedded event={event} onDismiss={() => {}} onUpdated={() => {}} />;
     const { rerender } = render(viewer(invitation));
-    const region = screen.getByRole("region", { name: "Product planning details" });
-    const toggle = region.querySelector("summary")!;
-    expect(toggle).toHaveTextContent(/^3 attendees · 2 going, 1 awaiting$/);
+    const attendees = screen.getByRole("region", { name: "Attendees" });
+    expect(attendees.querySelector(".context-count")).toHaveTextContent("3");
+    expect(attendees.querySelector(".calendar-event-attendees-summary")).toHaveTextContent("· 2 going, 1 awaiting");
+    const toggle = within(attendees).getByRole("button", { name: "Attendees" });
     fireEvent.click(toggle);
-    expect(within(region).getAllByRole("listitem").map((row) => row.textContent)).toEqual([
-      "Ana Flores · Organizer · Going",
-      "You · Going",
-      "ben@example.com · Awaiting",
+    expect(within(attendees).getAllByRole("listitem").map((row) => row.textContent)).toEqual([
+      "Ana Flores · OrganizerGoing",
+      "YouGoing",
+      "ben@example.comAwaiting",
     ]);
     rerender(viewer({ ...invitation, responseStatus: "tentative" }));
-    expect(toggle).toHaveTextContent(/^3 attendees · 1 going, 1 maybe, 1 awaiting$/);
-    expect(within(region).getByText("You").closest("li")).toHaveTextContent(/^You · Maybe$/);
+    expect(attendees.querySelector(".calendar-event-attendees-summary")).toHaveTextContent("· 1 going, 1 maybe, 1 awaiting");
+    expect(within(attendees).getByText("You").closest("li")).toHaveTextContent(/^YouMaybe$/);
   });
 
-  it("reserves a separate first-row column for the attendee chevron when the response summary wraps", () => {
+  it("reserves a separate first-row column for the attendee chevron in the popover when the response summary wraps", () => {
     const attendees = Array.from({ length: 15 }, (_, index) => `guest${index}@example.com`);
     const attendeeResponses = Object.fromEntries(attendees.map((email, index) => [email, index < 7 ? "accepted" : index < 10 ? "declined" : "needsAction"] as const));
     const event = { id: "planning", accountId: "calendar@example.com", title: "Product planning",
       start: "2026-10-05T14:00:00-04:00", end: "2026-10-05T14:45:00-04:00", allDay: false,
       attendees, attendeeResponses };
-    render(<EventViewer embedded event={event} onDismiss={() => {}} onUpdated={() => {}} />);
+    render(<EventViewer event={event} onDismiss={() => {}} onUpdated={() => {}} />);
     const details = screen.getByRole("group");
     const toggle = details.querySelector("summary")!;
     expect(toggle).toHaveTextContent("15 attendees · 7 going, 3 not going, 5 awaiting");
@@ -317,12 +389,21 @@ describe("calendar sidebar", () => {
     expect(details).not.toHaveAttribute("open");
   });
 
-  it("keeps embedded event details at their own height with the actions beside the title", () => {
+  it("keeps embedded event details at their own height with visual separation and actions beside the title", () => {
     // The rail is a flex column; a growing event block would push related context down.
-    expect(declarations(".workspace-context-rail .calendar-event-details")).toMatchObject({ flex: "none" });
+    expect(declarations(".workspace-context-rail .calendar-event-details")).toMatchObject({
+      flex: "none",
+      "border-bottom": "1px solid var(--border)",
+    });
+    expect(declarations(".workspace-context-rail .calendar-event-details h3")).toMatchObject({
+      "font-size": "var(--text-card-title)",
+    });
     const header = declarations(".workspace-context-rail .calendar-event-details > header");
     expect(header).toMatchObject({ display: "grid", "grid-template-columns": "auto minmax(0, 1fr) auto", "align-items": "start" });
     expect(header["flex-wrap"]).toBeUndefined();
+    const detailsParagraph = declarations(".calendar-event-viewer-details > details p");
+    expect(detailsParagraph["margin-left"]).toBeUndefined();
+    expect(detailsParagraph.margin).toBeUndefined();
   });
 
   it("names the event's calendar only when it says something the view does not", () => {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { calendarDescriptionText } from "./calendarDescription";
+import { calendarDescriptionText, isLongEventDescription } from "./calendarDescription";
 
 describe("calendarDescriptionText", () => {
   afterEach(() => {
@@ -68,5 +68,21 @@ describe("calendarDescriptionText", () => {
     );
     expect(text).toBe("Dial in");
     expect((window as { calendarDescriptionProbe?: boolean }).calendarDescriptionProbe).toBeUndefined();
+  });
+});
+
+describe("isLongEventDescription", () => {
+  it("keeps short agendas unclamped up to six estimated lines", () => {
+    expect(isLongEventDescription("Growth Strategy\nFinal budget number\nTraining day")).toBe(false);
+    expect(isLongEventDescription("Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6")).toBe(false);
+  });
+
+  it("clamps descriptions with seven or more lines, including blank lines", () => {
+    expect(isLongEventDescription("Join meeting\n\nPhone: +1 555 0100\nPIN: 123456\n\nMore numbers\nHelp")).toBe(true);
+  });
+
+  it("clamps a single long paragraph that wraps beyond six lines", () => {
+    expect(isLongEventDescription("a".repeat(6 * 44))).toBe(false);
+    expect(isLongEventDescription("a".repeat(6 * 44 + 1))).toBe(true);
   });
 });
