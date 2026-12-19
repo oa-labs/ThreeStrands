@@ -608,8 +608,7 @@ describe("ContactsWorkspace",()=>{
     const profileHeading=within(suggestions).getByRole("heading",{name:"Profile Suggestions"});
     const profileGlyph=profileHeading.querySelector(".context-row-glyph");
     expect(profileGlyph).toHaveAttribute("aria-hidden","true");
-    // DESIGN: section heading has no icon — glyph column stays empty for label alignment.
-    expect(profileGlyph?.querySelector("svg")).toBeNull();
+    expect(profileGlyph?.querySelector("svg")).toBeInTheDocument();
     expect(within(suggestions).queryByRole("button",{name:"Profile Suggestions"})).not.toBeInTheDocument();
     expect(await within(rail).findByRole("button",{name:/Enhance With AI/})).toBeInTheDocument();
     const recent=await within(rail).findByRole("region",{name:"Recent emails"});

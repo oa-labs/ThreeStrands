@@ -3,7 +3,7 @@ import { localDayStart } from "./calendarTime";
 import { readLocalStorage, useLocalStorageState } from "./useLocalStorageState";
 import { useWorkspaceCommands } from "./workspaceCommands";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { Download, ExternalLink, Info, MessageSquareText, NotebookText, ShieldAlert, SlidersHorizontal, TriangleAlert, X } from "lucide-react";
+import { Download, ExternalLink, Files, Info, MessageSquareText, NotebookText, ShieldAlert, SlidersHorizontal, TriangleAlert, X } from "lucide-react";
 import { mailClient } from "./data/client";
 import type { WorkspaceFile } from "./domain";
 import { WorkspaceContextRail } from "./WorkspaceContextRail";
@@ -228,7 +228,7 @@ export function FilesWorkspace({ accountId, accountIds, onOpenThread, onOpenNote
         {files.length<total ? <button type="button" className="btn" disabled={loading} onClick={() => setLoad((current) => ({ offset: files.length, count: PAGE_SIZE, attempt: current.attempt+1 }))}>Load more files</button> : null}
       </div>
       <WorkspaceContextRail label="File context" onReturn={() => rows.current.get(selected ?? "")?.focus()}>
-        <ContextSectionHeader title="File details" />
+        <ContextSectionHeader title="File details" icon={<Files size={ICON_SIZE.md} />} />
         {file?.note ? <>
           <div className="file-detail">
             <FilePreview file={file} online={online} onOpen={() => action(openFile(file))} />

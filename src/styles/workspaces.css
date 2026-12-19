@@ -30,14 +30,16 @@
 /* The divider sits on the panel's left edge, between it and the view, and stays on the strip once hidden so a drag shows it again. */
 .workspace-context-container > .panel-resizer { right: auto; left: -4px; }
 .workspace-context-rail > .context-section-header:first-child { margin-bottom: var(--space-4); }
-.workspace-context-rail .task-detail-form { padding: 0 0 var(--space-4); }
+.workspace-context-rail .task-detail-form { padding: 0 var(--context-row-inset) var(--space-4); }
 .workspace-context-rail .task-detail-row { grid-template-columns: minmax(0, 1fr); }
 .workspace-context-rail .task-detail-hints { flex-direction: column; align-items: flex-start; }
-/* A note task is edited in its note, so the rail shows its title and actions at the section labels' text edge. */
-.task-note-details { display: flex; flex-direction: column; gap: var(--space-2); padding: 0 var(--context-row-inset) var(--space-4) calc(var(--context-row-inset) + var(--context-glyph-column)); }
+/* A note task is edited in its note, so the rail shows its title and actions aligned with the task form. */
+.task-note-details { display: flex; flex-direction: column; gap: var(--space-2); padding: 0 var(--context-row-inset) var(--space-4); }
 .task-note-details h3 { margin: 0; color: var(--text); font-size: var(--text-body); font-weight: var(--weight-semibold); line-height: var(--leading-snug); overflow-wrap: anywhere; }
 .task-note-details p { margin: 0; color: var(--muted); font-size: var(--text-meta); }
 .task-note-details-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.workspace-context-rail > .context-status { padding-inline: var(--context-row-inset); }
+.task-note-backlinks-actions { margin: var(--space-1-5) var(--context-row-inset) 0 calc(var(--context-row-inset) + var(--context-glyph-column)); }
 /* Align the heading glyph with the event rows while keeping the heading label at the shared inset. */
 .workspace-context-rail > .context-section-header:has(+ .calendar-event-details) .context-row-glyph { position: relative; inset-inline-start: calc(-1 * var(--context-row-inset)); }
 /* The event block takes its own height in the rail rather than stretching to fill it. */

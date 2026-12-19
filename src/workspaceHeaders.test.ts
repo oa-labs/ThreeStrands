@@ -119,11 +119,19 @@ describe("primary workspace headers", () => {
     expect(lastDeclaration(".message-header-actions", "align-self")).toBeUndefined();
   });
 
-  it("starts file details at the section label's edge and aligns each label with its value's baseline", () => {
-    // The header's label sits after the glyph column; details flush with the
-    // panel edge started left of it.
-    expect(lastDeclaration(".file-detail", "padding-left")).toBe("calc(var(--context-row-inset) + var(--context-glyph-column))");
+  it("shares the rail's row inset for file details and aligns each label with its value's baseline", () => {
+    expect(lastDeclaration(".file-detail", "padding-inline")).toBe("var(--context-row-inset)");
+    expect(lastDeclaration(".file-detail", "padding-left")).toBeUndefined();
     expect(lastDeclaration(".file-detail-metadata > div", "align-items")).toBe("baseline");
+  });
+
+  it("keeps sidebar content edges aligned across Tasks, Files, and Contacts", () => {
+    expect(lastDeclaration(".workspace-context-rail .task-detail-form", "padding")).toBe("0 var(--context-row-inset) var(--space-4)");
+    expect(lastDeclaration(".task-note-details", "padding")).toBe("0 var(--context-row-inset) var(--space-4)");
+    expect(lastDeclaration(".workspace-context-rail > .context-status", "padding-inline")).toBe("var(--context-row-inset)");
+    expect(lastDeclaration(".task-source-conversation details", "margin")).toBe("var(--space-1) 0 var(--space-2) calc(var(--context-row-inset) + var(--context-glyph-column))");
+    expect(lastDeclaration(".file-detail", "padding-inline")).toBe("var(--context-row-inset)");
+    expect(lastDeclaration(".contact-enrichment > .context-status", "padding-inline")).toBe("var(--context-row-inset)");
   });
 
   it("stacks only the sender's email under the name, leaving the name's hidden hint hidden", () => {

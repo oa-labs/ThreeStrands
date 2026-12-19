@@ -137,8 +137,11 @@
 .contact-suggestion blockquote { margin:0; color:var(--secondary); font-size:var(--text-meta); font-style:italic; }
 .contact-suggestion-actions { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-1) var(--space-3); margin-top:var(--space-1-5); }
 .contact-suggestion-actions .context-link-button { margin:0; }
-.contact-enrichment > .context-status { margin-top:var(--space-0-5); }
-.contact-enrichment > .context-section-note { margin:var(--space-2) 0 0; }
+.contact-enrichment > .context-status { margin-top:var(--space-0-5); padding-inline:var(--context-row-inset); }
+.contact-enrichment > .context-section-note { margin:var(--space-2) 0 0; padding-inline:var(--context-row-inset); }
+.contact-enrichment > .contact-suggestion,
+.contact-enrichment > .context-link-button,
+.contact-enrichment > .ai-cancel-button { margin-inline:var(--context-row-inset); }
 .contact-sidebar-links { display:flex; flex-wrap:wrap; gap:var(--space-0-5) var(--space-3); margin:0; }
 .contact-sidebar-links a { color:var(--accent); font-size:var(--text-meta); overflow-wrap:anywhere; text-decoration:underline; text-underline-offset:2px; }
 .contact-sidebar-links a:hover { color:var(--text); }

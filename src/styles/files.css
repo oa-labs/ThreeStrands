@@ -44,8 +44,8 @@
 .file-list-account { display: block; overflow: hidden; text-overflow: ellipsis; font-size: var(--text-meta); }
 .file-list-date, .file-list-size { text-align: right; font-variant-numeric: tabular-nums; }
 .files-workspace .workspace-context-rail { font-size: var(--text-body); line-height: var(--leading-normal); }
-/* Details start at the section label's edge, like the rows under each section heading. */
-.file-detail { padding-left: calc(var(--context-row-inset) + var(--context-glyph-column)); }
+/* Details share the rail's row inset, matching the other workspace sidebars. */
+.file-detail { padding-inline: var(--context-row-inset); }
 .file-detail-preview { display: flex; justify-content: center; margin: 0 0 var(--space-3); padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); cursor: pointer; }
 .file-detail-preview img { display: block; max-width: 100%; max-height: 240px; object-fit: contain; }
 .file-detail-name { margin: 0 0 var(--space-1); font-size: var(--text-body); font-weight: var(--weight-medium); line-height: var(--leading-normal); overflow-wrap: anywhere; }

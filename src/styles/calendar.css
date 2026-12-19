@@ -473,6 +473,6 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .task-detail-hints { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-1-5) var(--space-4); padding-top: var(--space-2-5); border-top: 1px solid var(--border); color: var(--muted); font-size: var(--text-secondary); }
 .task-detail-hints kbd { padding: 0 var(--space-1); border: 1px solid var(--border); border-radius: var(--radius-xs); font: inherit; font-size: var(--text-micro); }
 .task-detail-save-note { margin: 0; color: var(--muted); font-size: var(--text-meta); }
-.task-source-conversation details { margin: var(--space-1) 0 var(--space-2) var(--space-6); color: var(--muted); font-size: var(--text-meta); }
+.task-source-conversation details { margin: var(--space-1) 0 var(--space-2) calc(var(--context-row-inset) + var(--context-glyph-column)); color: var(--muted); font-size: var(--text-meta); }
 .task-source-conversation summary { cursor: pointer; }
 .task-source-conversation blockquote { margin: var(--space-2) 0 0; padding-left: var(--space-3); border-left: 2px solid var(--border-strong); color: var(--secondary); line-height: var(--leading-normal); white-space: pre-wrap; }

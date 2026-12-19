@@ -113,8 +113,7 @@ describe("Files workspace", () => {
     await waitFor(() => expect(within(list).getAllByRole("listitem")).toHaveLength(2));
     const rail=within(screen.getByRole("complementary",{name:"File context"}));
     expect(screen.getByRole("complementary",{name:"File context"})).toHaveClass("context-panel");
-    // DESIGN: section headings have no icon — glyph column is empty for label alignment.
-    expect(rail.getByRole("heading",{name:"File details"}).querySelector(".context-row-glyph svg")).toBeNull();
+    expect(rail.getByRole("heading",{name:"File details"}).querySelector(".context-row-glyph[aria-hidden='true'] svg")).toBeInTheDocument();
     expect(screen.queryByText("Download required")).not.toBeInTheDocument();
     expect(rail.getByText(/^PDF document/)).toBeInTheDocument();
     expect(rail.queryByText(/application\/pdf/)).not.toBeInTheDocument();
