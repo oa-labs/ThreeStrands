@@ -100,4 +100,146 @@ describe("Google sign-in setup picker", () => {
     expect(details).not.toHaveAttribute("open");
     expect(screen.getByText("123456.apps.googleusercontent.com")).not.toBeVisible();
   });
+
+  it("pre-selects ThreeStrands default in calendar mode when the previous org client is missing", () => {
+    const orgClient = {
+      clientId: "org.apps.googleusercontent.com",
+      displayName: "Acme Org",
+      projectId: "acme-cal",
+      createdAt: "2026-12-20T00:00:00Z",
+      secretAvailable: true,
+      mailAccounts: [],
+      calendarAccounts: [],
+    };
+    render(
+      <GoogleOAuthClientPicker
+        clients={[orgClient]}
+        authStatus={{
+          configured: true,
+          connected: false,
+          gmailConfigured: false,
+          calendarConfigured: true,
+          bundledCalendar: true,
+          envOverride: false,
+        }}
+        mode="calendar"
+        allowDefaultOption
+        defaultOptionLabel="ThreeStrands (default)"
+        initialClientId="missing-org.apps.googleusercontent.com"
+        submitLabel="Reconnect Calendar"
+        onPickFile={vi.fn(async () => null)}
+        onSaveStaged={vi.fn()}
+        onCancelStaged={vi.fn()}
+        onSubmit={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("radio", { name: /ThreeStrands \(default\)/ })).toBeChecked();
+    expect(screen.getByText("Works for personal and work Google accounts")).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /Acme Org/ })).not.toBeChecked();
+  });
+
+  it("clarifies Workspace-only organization setups in calendar mode", () => {
+    const orgClient = {
+      clientId: "org.apps.googleusercontent.com",
+      displayName: "Acme Org",
+      projectId: "acme-cal",
+      createdAt: "2026-12-20T00:00:00Z",
+      secretAvailable: true,
+      mailAccounts: [],
+      calendarAccounts: [],
+    };
+    const { rerender } = render(
+      <GoogleOAuthClientPicker
+        clients={[]}
+        authStatus={{
+          configured: true,
+          connected: false,
+          gmailConfigured: false,
+          calendarConfigured: true,
+          bundledCalendar: true,
+          envOverride: false,
+        }}
+        mode="calendar"
+        submitLabel="Connect Calendar"
+        onPickFile={vi.fn(async () => null)}
+        onSaveStaged={vi.fn()}
+        onCancelStaged={vi.fn()}
+        onSubmit={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/Only needed if your organization requires its own Google Calendar setup/i)).toBeInTheDocument();
+
+    rerender(
+      <GoogleOAuthClientPicker
+        clients={[orgClient]}
+        authStatus={{
+          configured: true,
+          connected: false,
+          gmailConfigured: false,
+          calendarConfigured: true,
+          bundledCalendar: true,
+          envOverride: false,
+        }}
+        mode="calendar"
+        submitLabel="Connect Calendar"
+        onPickFile={vi.fn(async () => null)}
+        onSaveStaged={vi.fn()}
+        onCancelStaged={vi.fn()}
+        onSubmit={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/Personal @gmail.com calendars use ThreeStrands’ default sign-in via Connect Calendar/i)).toBeInTheDocument();
+
+    rerender(
+      <GoogleOAuthClientPicker
+        clients={[orgClient]}
+        authStatus={{
+          configured: true,
+          connected: false,
+          gmailConfigured: true,
+          calendarConfigured: true,
+          bundledCalendar: false,
+          envOverride: false,
+        }}
+        mode="calendar"
+        submitLabel="Connect Calendar"
+        onPickFile={vi.fn(async () => null)}
+        onSaveStaged={vi.fn()}
+        onCancelStaged={vi.fn()}
+        onSubmit={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/Personal @gmail.com calendars require ThreeStrands’ default sign-in, which isn’t configured in this build/i)).toBeInTheDocument();
+
+    rerender(
+      <GoogleOAuthClientPicker
+        clients={[]}
+        authStatus={{
+          configured: false,
+          connected: false,
+          gmailConfigured: false,
+          calendarConfigured: false,
+          bundledCalendar: false,
+          envOverride: false,
+        }}
+        mode="calendar"
+        submitLabel="Connect Calendar"
+        onPickFile={vi.fn(async () => null)}
+        onSaveStaged={vi.fn()}
+        onCancelStaged={vi.fn()}
+        onSubmit={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/Personal @gmail.com calendars require ThreeStrands’ default Google Calendar sign-in/i)).toBeInTheDocument();
+  });
 });

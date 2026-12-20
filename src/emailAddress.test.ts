@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatAddress, formatDisplayName, invalidRecipients, isEmailAddress, isValidRecipient, normalizeAddressList, normalizePastedEmailAddresses, participantLine, parseAddress, splitAddressList, splitTypedAddresses } from "./emailAddress";
+import { formatAddress, formatDisplayName, invalidRecipients, isEmailAddress, isPublicGmailAddress, isValidRecipient, normalizeAddressList, normalizePastedEmailAddresses, participantLine, parseAddress, splitAddressList, splitTypedAddresses } from "./emailAddress";
 
 describe("parseAddress", () => {
   it("splits a display name and email out of a From-style header", () => {
@@ -227,5 +227,26 @@ describe("normalizePastedEmailAddresses", () => {
     ["https://example.com", "https://example.com"],
   ])("cleans %s", (input, expected) => {
     expect(normalizePastedEmailAddresses(input)).toBe(expected);
+  });
+});
+
+describe("isPublicGmailAddress", () => {
+  it("matches consumer Gmail and Googlemail domains case-insensitively", () => {
+    expect(isPublicGmailAddress("user@gmail.com")).toBe(true);
+    expect(isPublicGmailAddress("  User@GMAIL.COM  ")).toBe(true);
+    expect(isPublicGmailAddress("user@googlemail.com")).toBe(true);
+    expect(isPublicGmailAddress("first.last+tag@GoogleMail.Com")).toBe(true);
+  });
+
+  it("rejects Workspace, lookalike, and malformed addresses", () => {
+    expect(isPublicGmailAddress("user@openarc.net")).toBe(false);
+    expect(isPublicGmailAddress("gmail.com@example.com")).toBe(false);
+    expect(isPublicGmailAddress("user@gmail.com.example.com")).toBe(false);
+    expect(isPublicGmailAddress("user@sub.gmail.com")).toBe(false);
+    expect(isPublicGmailAddress("@gmail.com")).toBe(false);
+    expect(isPublicGmailAddress("user@@gmail.com")).toBe(false);
+    expect(isPublicGmailAddress("")).toBe(false);
+    expect(isPublicGmailAddress(null)).toBe(false);
+    expect(isPublicGmailAddress(undefined)).toBe(false);
   });
 });

@@ -536,18 +536,213 @@ describe("calendar account order", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Use Workspace Setup…" }));
     expect(screen.getByRole("radio", { name: /Acme Org/ })).toBeChecked();
-    expect(screen.queryByRole("radio", { name: /Google Calendar \(built-in\)/ })).toBeNull();
+    expect(screen.queryByRole("radio", { name: /ThreeStrands \(default\)/ })).toBeNull();
     await act(async () => {
       fireEvent.click(screen.getAllByRole("button", { name: "Connect Calendar" })[1]!);
     });
     expect(onAdd).toHaveBeenLastCalledWith(orgClient.clientId);
 
     openMoreAction(work.email, "Change Google Sign-in Setup…");
-    expect(screen.getByRole("radio", { name: /Google Calendar \(built-in\)/ })).toBeChecked();
+    expect(screen.getByRole("radio", { name: /ThreeStrands \(default\)/ })).toBeChecked();
     fireEvent.click(screen.getByRole("radio", { name: /Acme Org/ }));
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Reconnect Calendar" }));
     });
     expect(onReconnect).toHaveBeenCalledWith(work.email, { oauthClientId: orgClient.clientId });
+  });
+
+  it("keeps public @gmail.com and @googlemail.com calendar accounts on ThreeStrands default sign-in", async () => {
+    const onReconnect = vi.fn().mockResolvedValue(undefined);
+    const orgClient = {
+      clientId: "org.apps.googleusercontent.com",
+      displayName: "OpenArc - ThreeStrands",
+      projectId: "threestrands-openarc-only",
+      createdAt: "2026-12-20T00:00:00Z",
+      secretAvailable: true,
+      mailAccounts: [],
+      calendarAccounts: [],
+    };
+    const oauthClients = makeOauthClients([orgClient]);
+    const gmailAccount: CalendarAccount = {
+      email: "joelwreed@gmail.com",
+      status: "needs_reauth",
+      oauthClientId: orgClient.clientId,
+      oauthClientName: orgClient.displayName,
+      oauthClientMissing: false,
+    } as CalendarAccount;
+    const googlemailAccount: CalendarAccount = {
+      email: "person@googlemail.com",
+      status: "needs_reauth",
+      oauthClientMissing: false,
+    } as CalendarAccount;
+
+    const { rerender } = render(
+      <CalendarAccountsSettings
+        authStatus={{
+          configured: true,
+          connected: false,
+          gmailConfigured: true,
+          calendarConfigured: true,
+          bundledCalendar: true,
+          envOverride: false,
+        }}
+        oauthClients={oauthClients}
+        accounts={[gmailAccount, googlemailAccount]}
+        calendars={[]}
+        calendarsError={null}
+        calendarsLoaded
+        onAdd={vi.fn()}
+        onReconnect={onReconnect}
+        onRemove={vi.fn()}
+        onRemoveEverywhere={vi.fn()}
+        onReorder={vi.fn()}
+        onSetSelection={vi.fn()}
+        onSetAvailabilitySelection={vi.fn()}
+      />,
+    );
+
+    const gmailCard = screen.getByTitle("joelwreed@gmail.com").closest(".account-card") as HTMLElement;
+    fireEvent.click(within(gmailCard).getByRole("button", { name: "More actions for joelwreed@gmail.com" }));
+    expect(screen.queryByRole("menuitem", { name: "Change Google Sign-in Setup…" })).not.toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: "Disconnect…" })).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+
+    await act(async () => {
+      fireEvent.click(within(gmailCard).getByRole("button", { name: "Reconnect" }));
+    });
+    expect(onReconnect).toHaveBeenCalledWith("joelwreed@gmail.com", { useDefaultClient: true });
+    expect(screen.queryByRole("group", { name: "Choose a Google Sign-In Setup" })).not.toBeInTheDocument();
+
+    const googlemailCard = screen.getByTitle("person@googlemail.com").closest(".account-card") as HTMLElement;
+    await act(async () => {
+      fireEvent.click(within(googlemailCard).getByRole("button", { name: "Reconnect" }));
+    });
+    expect(onReconnect).toHaveBeenCalledWith("person@googlemail.com", undefined);
+    expect(screen.queryByRole("group", { name: "Choose a Google Sign-In Setup" })).not.toBeInTheDocument();
+
+    // When the build lacks a bundled/env default client, public Gmail shows unavailable state instead of org setup.
+    rerender(
+      <CalendarAccountsSettings
+        authStatus={{
+          configured: true,
+          connected: false,
+          gmailConfigured: true,
+          calendarConfigured: true,
+          bundledCalendar: false,
+          envOverride: false,
+        }}
+        oauthClients={oauthClients}
+        accounts={[{ ...gmailAccount, oauthClientId: null, oauthClientMissing: true }]}
+        calendars={[]}
+        calendarsError={null}
+        calendarsLoaded
+        onAdd={vi.fn()}
+        onReconnect={onReconnect}
+        onRemove={vi.fn()}
+        onRemoveEverywhere={vi.fn()}
+        onReorder={vi.fn()}
+        onSetSelection={vi.fn()}
+        onSetAvailabilitySelection={vi.fn()}
+      />,
+    );
+
+    const unavailableCard = screen.getByTitle("joelwreed@gmail.com").closest(".account-card") as HTMLElement;
+    expect(within(unavailableCard).getByText("ThreeStrands Calendar sign-in unavailable in this build")).toBeInTheDocument();
+    expect(within(unavailableCard).queryByText("Google setup missing")).not.toBeInTheDocument();
+    const reconnectBtn = within(unavailableCard).getByRole("button", { name: "Reconnect" });
+    expect(reconnectBtn).toBeDisabled();
+    expect(reconnectBtn).toHaveAccessibleDescription("ThreeStrands Calendar sign-in unavailable in this build");
+    expect(within(unavailableCard).queryByRole("group", { name: "Choose a Google Sign-In Setup" })).not.toBeInTheDocument();
+    fireEvent.click(within(unavailableCard).getByRole("button", { name: "More actions for joelwreed@gmail.com" }));
+    expect(screen.queryByRole("menuitem", { name: "Change Google Sign-in Setup…" })).not.toBeInTheDocument();
+  });
+
+  it("pre-selects ThreeStrands default when reconnecting a Workspace calendar with a missing setup", async () => {
+    const onReconnect = vi.fn().mockResolvedValue(undefined);
+    const orgClient = {
+      clientId: "org.apps.googleusercontent.com",
+      displayName: "OpenArc - ThreeStrands",
+      projectId: "threestrands-openarc-only",
+      createdAt: "2026-12-20T00:00:00Z",
+      secretAvailable: true,
+      mailAccounts: [],
+      calendarAccounts: [],
+    };
+    const oauthClients = makeOauthClients([orgClient]);
+    const workspaceMissing: CalendarAccount = {
+      email: "joelreed@openarc.net",
+      status: "needs_reauth",
+      oauthClientId: "old-org.apps.googleusercontent.com",
+      oauthClientMissing: true,
+    } as CalendarAccount;
+
+    const { rerender } = render(
+      <CalendarAccountsSettings
+        authStatus={{
+          configured: true,
+          connected: false,
+          gmailConfigured: true,
+          calendarConfigured: true,
+          bundledCalendar: true,
+          envOverride: false,
+        }}
+        oauthClients={oauthClients}
+        accounts={[workspaceMissing]}
+        calendars={[]}
+        calendarsError={null}
+        calendarsLoaded
+        onAdd={vi.fn()}
+        onReconnect={onReconnect}
+        onRemove={vi.fn()}
+        onRemoveEverywhere={vi.fn()}
+        onReorder={vi.fn()}
+        onSetSelection={vi.fn()}
+        onSetAvailabilitySelection={vi.fn()}
+      />,
+    );
+
+    const card = screen.getByTitle("joelreed@openarc.net").closest(".account-card") as HTMLElement;
+    fireEvent.click(within(card).getByRole("button", { name: "Reconnect" }));
+    expect(within(card).getByRole("radio", { name: /ThreeStrands \(default\)/ })).toBeChecked();
+    expect(within(card).getByRole("radio", { name: /OpenArc - ThreeStrands/ })).not.toBeChecked();
+    await act(async () => {
+      fireEvent.click(within(card).getByRole("button", { name: "Reconnect Calendar" }));
+    });
+    expect(onReconnect).toHaveBeenCalledWith("joelreed@openarc.net", { useDefaultClient: true });
+
+    // Without a bundled client, Workspace accounts can still reconnect via an imported org client.
+    onReconnect.mockClear();
+    rerender(
+      <CalendarAccountsSettings
+        authStatus={{
+          configured: true,
+          connected: false,
+          gmailConfigured: true,
+          calendarConfigured: true,
+          bundledCalendar: false,
+          envOverride: false,
+        }}
+        oauthClients={oauthClients}
+        accounts={[workspaceMissing]}
+        calendars={[]}
+        calendarsError={null}
+        calendarsLoaded
+        onAdd={vi.fn()}
+        onReconnect={onReconnect}
+        onRemove={vi.fn()}
+        onRemoveEverywhere={vi.fn()}
+        onReorder={vi.fn()}
+        onSetSelection={vi.fn()}
+        onSetAvailabilitySelection={vi.fn()}
+      />,
+    );
+
+    const cardNoDefault = screen.getByTitle("joelreed@openarc.net").closest(".account-card") as HTMLElement;
+    fireEvent.click(within(cardNoDefault).getByRole("button", { name: "Reconnect" }));
+    expect(within(cardNoDefault).getByRole("radio", { name: /OpenArc - ThreeStrands/ })).toBeChecked();
+    await act(async () => {
+      fireEvent.click(within(cardNoDefault).getByRole("button", { name: "Reconnect Calendar" }));
+    });
+    expect(onReconnect).toHaveBeenCalledWith("joelreed@openarc.net", { oauthClientId: orgClient.clientId });
   });
 });

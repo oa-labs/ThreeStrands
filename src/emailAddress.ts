@@ -222,3 +222,12 @@ export function normalizePastedEmailAddresses(text: string): string {
     catch { return run; }
   });
 }
+
+/** Consumer Gmail addresses (`@gmail.com` / `@googlemail.com`) cannot use an organization's Internal Workspace OAuth client. */
+export function isPublicGmailAddress(email: string | null | undefined): boolean {
+  if (!email) return false;
+  const trimmed = email.trim().toLowerCase();
+  const parts = trimmed.split("@");
+  if (parts.length !== 2 || !parts[0]) return false;
+  return parts[1] === "gmail.com" || parts[1] === "googlemail.com";
+}

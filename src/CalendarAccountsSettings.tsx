@@ -6,6 +6,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import type { Account, AuthStatus, CalendarAccount, CalendarOption } from "./domain";
 import type { GoogleOAuthClientsState } from "./settingsPanelTypes";
 import { GoogleOAuthClientPicker } from "./GoogleOAuthClientPicker";
+import { isPublicGmailAddress } from "./emailAddress";
 import { AccountMark } from "./AccountMark";
 import { MoreActionsMenu, type MoreAction } from "./MoreActionsMenu";
 import { moveItem, useSettingsOperation } from "./settingsOperations";
@@ -102,7 +103,7 @@ export function CalendarAccountsSettings({
   const hasDefaultClient = Boolean(authStatus?.bundledCalendar || authStatus?.envOverride);
   const connectWithDefault = Boolean(authStatus?.bundledCalendar) || (hasDefaultClient && !hasImportedClients);
   const defaultClientLabel = authStatus?.bundledCalendar
-    ? "Google Calendar (built-in)"
+    ? "ThreeStrands (default)"
     : "Custom Google sign-in";
 
   const errorForAccount = (email: string) =>
@@ -132,6 +133,9 @@ export function CalendarAccountsSettings({
           <p className="settings-hint">
             Calendar access is connected separately from mail and can create events.
             Each account gets its own Calendar consent and keychain credential.
+            {authStatus?.bundledCalendar
+              ? " ThreeStrands’ default sign-in works for personal and work Google accounts; organization setups are optional for Google Workspace."
+              : ""}
           </p>
         </div>
         <div className="calendar-connect-actions">
@@ -229,8 +233,13 @@ export function CalendarAccountsSettings({
             const cardError = errorForAccount(account.email);
             const availabilityOpen = availabilityAccounts.includes(account.email);
             const availabilityId = `${sectionId}-availability-${index}`;
+            const isPublicGmail = isPublicGmailAddress(account.email);
+            const defaultUnavailableForGmail = isPublicGmail && (
+              Boolean(account.oauthClientMissing) || (authStatus !== null && !hasDefaultClient)
+            );
+            const missingHintId = `${sectionId}-missing-${index}`;
             const actions: MoreAction[] = [];
-            if (oauthClients) {
+            if (oauthClients && !isPublicGmail) {
               actions.push({
                 label: "Change Google Sign-in Setup…",
                 disabled: busyEmail !== null,
@@ -271,13 +280,17 @@ export function CalendarAccountsSettings({
                     <strong title={account.email}>{account.email}</strong>
                     <AccountStatusBadge status={account.status} />
                   </div>
-                  {account.oauthClientMissing ? (
+                  {defaultUnavailableForGmail ? (
+                    <span id={missingHintId} className="account-card-email account-card-email--attention">
+                      ThreeStrands Calendar sign-in unavailable in this build
+                    </span>
+                  ) : account.oauthClientMissing ? (
                     <span className="account-card-email account-card-email--attention">Google setup missing</span>
                   ) : subtitle ? (
                     <span className="account-card-email">{subtitle}</span>
                   ) : null}
                 </div>
-                {account.status === "needs_reauth" && changingClientEmail !== account.email ? (
+                {account.status === "needs_reauth" && (isPublicGmail || changingClientEmail !== account.email) ? (
                   <button
                     ref={(element) => {
                       if (element) reconnectButtonRefs.current.set(account.email, element);
@@ -285,9 +298,15 @@ export function CalendarAccountsSettings({
                     }}
                     type="button"
                     className="btn btn-sm btn-primary account-reconnect"
-                    disabled={busyEmail !== null}
+                    disabled={busyEmail !== null || defaultUnavailableForGmail}
+                    aria-describedby={defaultUnavailableForGmail ? missingHintId : undefined}
                     onClick={() => {
-                      if (account.oauthClientMissing && oauthClients) {
+                      if (isPublicGmail) {
+                        void runFor(
+                          `reconnect:${account.email}`,
+                          () => onReconnect(account.email, account.oauthClientId ? { useDefaultClient: true } : undefined),
+                        );
+                      } else if (account.oauthClientMissing && oauthClients) {
                         actionReturnTarget.current = { kind: "reconnect", email: account.email };
                         setConfirmEmail(null);
                         setChangingClientEmail(account.email);
@@ -304,7 +323,7 @@ export function CalendarAccountsSettings({
                 </div>
               </div>
               {cardError ? <p className="form-error" role="alert">{cardError}</p> : null}
-              {changingClientEmail === account.email && oauthClients ? (
+              {!isPublicGmail && changingClientEmail === account.email && oauthClients ? (
                 <GoogleOAuthClientPicker
                   clients={oauthClients.clients}
                   authStatus={authStatus}

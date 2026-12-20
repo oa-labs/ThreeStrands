@@ -148,4 +148,41 @@ describe("FirstRunWelcome", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Calendar sign-in cancelled");
     expect(screen.getByRole("button", { name: "Connect Google Calendar" })).toBeInTheDocument();
   });
+
+  it("hides built-in Calendar connect and promotes Workspace setup when no default client is configured", () => {
+    const oauthClients = {
+      clients: [{
+        clientId: "org.apps.googleusercontent.com",
+        displayName: "Acme Org",
+        projectId: "acme-cal",
+        createdAt: "2026-12-20T00:00:00Z",
+        secretAvailable: true,
+        mailAccounts: [],
+        calendarAccounts: [],
+      }],
+      refresh: vi.fn().mockResolvedValue([]),
+      pickFile: vi.fn().mockResolvedValue(null),
+      stageOrgCode: vi.fn(),
+      saveStaged: vi.fn(),
+      cancelStaged: vi.fn().mockResolvedValue(undefined),
+      rename: vi.fn(),
+      remove: vi.fn().mockResolvedValue(undefined),
+      exportOrgCode: vi.fn(),
+    };
+    renderWelcome({
+      authStatus: {
+        configured: true,
+        connected: false,
+        gmailConfigured: true,
+        calendarConfigured: true,
+        bundledCalendar: false,
+        envOverride: false,
+      },
+      oauthClients,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Google Calendar/ }));
+    expect(screen.queryByRole("button", { name: "Connect Google Calendar" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Use Workspace Setup…" })).toHaveClass("btn-primary");
+  });
 });
