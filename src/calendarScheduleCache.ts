@@ -32,10 +32,29 @@ export function clearScheduleCache() {
  * calendar selection changes must use clearScheduleCache so other events never linger.
  */
 export function revalidateScheduleCache(updated?: ScheduleEvent) {
-  revalidate((events) => {
+  revalidate((events, key) => {
     if (!updated) return events;
     const replace = (event: ScheduleEvent) => sameScheduleEvent(event, updated);
-    return events.some(replace) ? events.map((event) => replace(event) ? updated : event) : events;
+    if (updated.allDay) {
+      return events.some(replace) ? events.map((event) => replace(event) ? updated : event) : events;
+    }
+    const [timeMin, timeMax] = JSON.parse(key) as [string, string, string];
+    const updatedStart = Date.parse(updated.start);
+    const updatedEnd = Date.parse(updated.end);
+    const rangeStart = Date.parse(timeMin);
+    const rangeEnd = Date.parse(timeMax);
+    const overlaps = Number.isFinite(updatedStart) && Number.isFinite(updatedEnd)
+      && Number.isFinite(rangeStart) && Number.isFinite(rangeEnd)
+      && updatedStart < rangeEnd && updatedEnd > rangeStart;
+    const existed = events.some(replace);
+    if (!existed && !overlaps) return events;
+    if (existed && overlaps) {
+      return events.map((event) => replace(event) ? updated : event);
+    }
+    if (existed && !overlaps) {
+      return events.filter((event) => !replace(event));
+    }
+    return [...events, updated].sort((left, right) => left.start.localeCompare(right.start));
   });
 }
 
@@ -58,13 +77,13 @@ export function removeSeriesFromScheduleCache(removed: ScheduleEvent) {
 const sameScheduleEvent = (left: ScheduleEvent, right: ScheduleEvent) =>
   left.id === right.id && left.accountId === right.accountId;
 
-function revalidate(change: (events: ScheduleEvent[]) => ScheduleEvent[]) {
+function revalidate(change: (events: ScheduleEvent[], key: string) => ScheduleEvent[]) {
   generation += 1;
   pending.clear();
   lastAttempt.clear();
   for (const [key, result] of ranges) {
     stale.add(key);
-    const events = change(result.events);
+    const events = change(result.events, key);
     if (events !== result.events) ranges.set(key, { ...result, events });
   }
   listeners.forEach((listener) => listener());

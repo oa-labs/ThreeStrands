@@ -167,6 +167,28 @@
   pointer-events: none;
 }
 .calendar-create-selection span { display: block; overflow: hidden; padding: 0 var(--space-1); color: var(--text); font-size: var(--text-secondary); font-weight: var(--weight-semibold); text-overflow: ellipsis; white-space: nowrap; }
+.calendar-create-selection[data-event-preview="true"] {
+  border-color: var(--calendar-color, var(--accent));
+  background: color-mix(in srgb, var(--calendar-color, var(--accent)) 28%, var(--raised));
+  box-shadow: var(--shadow-floating);
+  padding: var(--space-1);
+}
+.calendar-create-selection-detail { font-size: var(--text-meta); font-weight: var(--weight-regular); color: var(--secondary); }
+.calendar-create-selection[data-invalid="true"] {
+  border: 1px dashed var(--error);
+  background: color-mix(in srgb, var(--error) 14%, var(--raised));
+}
+.calendar-create-selection[data-invalid="true"] .calendar-create-selection-detail { color: var(--error); }
+.calendar-schedule-event[data-draggable="true"] { cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; }
+.calendar-schedule-event[data-dragging="true"] { opacity: var(--opacity-dragging); }
+.calendar-schedule-event[data-moving="true"] { opacity: var(--opacity-dimmed); pointer-events: none; }
+.calendar-week-event-drag, .calendar-week-event-drag * { cursor: grabbing; user-select: none; }
+.calendar-week-event-drag .calendar-hidden-events { pointer-events: none; }
+body.calendar-event-dragging, body.calendar-event-dragging * { cursor: grabbing !important; user-select: none; -webkit-user-select: none; }
+body.calendar-event-dragging-invalid, body.calendar-event-dragging-invalid * { cursor: not-allowed !important; }
+.calendar-move-confirm-modal { width: min(var(--dialog-w-sm), calc(100vw - var(--dialog-edge))); }
+.calendar-move-confirm-title { margin: 0; font-size: var(--text-body); color: var(--text); }
+.calendar-move-confirm-time { margin: 0; font-size: var(--text-secondary); color: var(--secondary); }
 .calendar-task .context-row-main { cursor: grab; touch-action: none; user-select: none; }
 .calendar-task-dragging { opacity: var(--opacity-dragging); }
 .calendar-week-task-drag, .calendar-week-task-drag * { cursor: grabbing; user-select: none; }

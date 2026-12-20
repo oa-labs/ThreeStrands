@@ -63,6 +63,12 @@ export default defineConfig({
       use: { browserName: "webkit" },
     },
     {
+      // Real pointer drags behave differently in WebKit (Tauri's macOS web view): text selection and native drags cancel pointer events.
+      name: "webkit-calendar-drag-move",
+      testMatch: "calendar-drag-move.spec.ts",
+      use: { browserName: "webkit" },
+    },
+    {
       name: "chromium",
       use: { browserName: "chromium" },
     },

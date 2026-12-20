@@ -1756,4 +1756,281 @@ describe("CalendarWeekView", () => {
     expect(await screen.findByRole("region",{name:"Weekend review details"})).toBeInTheDocument();
   });
 
+  describe("drag and drop meeting rescheduling", () => {
+    const ownedEvent = (overrides: Partial<ScheduleEvent> = {}): ScheduleEvent => ({
+      ...event(
+        "primary:owned",
+        new Date(2026, 8, 23, 10, 0).toISOString(),
+        new Date(2026, 8, 23, 11, 0).toISOString(),
+        "Focus block",
+      ),
+      calendarId: "primary",
+      canEdit: true,
+      ...overrides,
+    });
+
+    function setupColumns() {
+      const columns = [...document.querySelectorAll<HTMLElement>(".calendar-week-column")];
+      columns.forEach((column, index) => {
+        vi.spyOn(column, "getBoundingClientRect").mockReturnValue({
+          top: 0,
+          left: index * 120,
+          right: (index + 1) * 120,
+          bottom: 24 * 64,
+          width: 120,
+          height: 24 * 64,
+          x: index * 120,
+          y: 0,
+          toJSON: () => ({}),
+        } as DOMRect);
+      });
+      const grid = document.querySelector<HTMLElement>(".calendar-week-scroll")!;
+      vi.spyOn(grid, "getBoundingClientRect").mockReturnValue({
+        top: 0,
+        left: 0,
+        right: columns.length * 120,
+        bottom: 500,
+        width: columns.length * 120,
+        height: 500,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      } as DOMRect);
+      return columns;
+    }
+
+    function dragEvent(button: HTMLElement, target: HTMLElement | null, clientX: number, clientY: number, startY = 10 * 64) {
+      vi.spyOn(button, "getBoundingClientRect").mockReturnValue({
+        top: startY,
+        left: 100,
+        right: 200,
+        bottom: startY + 64,
+        width: 100,
+        height: 64,
+        x: 100,
+        y: startY,
+        toJSON: () => ({}),
+      } as DOMRect);
+      document.elementFromPoint = vi.fn(() => target);
+      fireEvent.pointerDown(button, { button: 0, pointerId: 1, clientX: 150, clientY: startY });
+      fireEvent.pointerMove(document.body, { pointerId: 1, clientX, clientY });
+      fireEvent.pointerUp(document.body, { pointerId: 1, clientX, clientY });
+      Reflect.deleteProperty(document, "elementFromPoint");
+    }
+
+    it("moves a solo non-recurring meeting optimistically to a future slot and supports Undo", async () => {
+      const focus = ownedEvent({ description: "Notes <b>HTML</b>", location: "Room 3" });
+      const onNotice = vi.fn();
+      vi.mocked(mailClient.listScheduleEvents).mockResolvedValue({ events: [focus], errors: [] });
+      const update = vi.spyOn(mailClient, "updateCalendarEvent").mockImplementation(async (request) => ({
+        ...focus,
+        start: request.start,
+        end: request.end,
+      }));
+
+      renderWeek({ onNotice });
+      const block = await calendarGrid().findByRole("button", { name: /^Focus block/ });
+      const columns = setupColumns();
+      // Drag from Wed (col 3) 10:00 to Thu (col 4) 15:00.
+      dragEvent(block, columns[4], 4 * 120 + 60, 15 * 64);
+
+      const expectedStart = new Date(2026, 8, 24, 15, 0).toISOString();
+      const expectedEnd = new Date(2026, 8, 24, 16, 0).toISOString();
+      await waitFor(() => expect(update).toHaveBeenCalledWith({
+        accountId: "jody@example.com",
+        calendarId: "primary",
+        eventId: "primary:owned",
+        title: "Focus block",
+        start: expectedStart,
+        end: expectedEnd,
+        allDay: false,
+        location: "Room 3",
+        description: "Notes <b>HTML</b>",
+        attendees: [],
+      }));
+      await waitFor(() => expect(onNotice).toHaveBeenCalledWith(expect.objectContaining({
+        message: expect.stringContaining("Moved “Focus block” to"),
+        undo: expect.any(Function),
+      })));
+
+      const notice = onNotice.mock.calls.at(-1)![0];
+      act(() => { notice.undo(); });
+      await waitFor(() => expect(update).toHaveBeenLastCalledWith(expect.objectContaining({
+        start: focus.start,
+        end: focus.end,
+      })));
+    });
+
+    it("allows dragging an already-past owned meeting forward into a future slot", async () => {
+      // System time is Tue Sep 22 14:30; Mon Sep 21 09:00 is in the past.
+      const past = ownedEvent({
+        id: "primary:past",
+        title: "Missed check-in",
+        start: new Date(2026, 8, 21, 9, 0).toISOString(),
+        end: new Date(2026, 8, 21, 10, 0).toISOString(),
+      });
+      vi.mocked(mailClient.listScheduleEvents).mockResolvedValue({ events: [past], errors: [] });
+      const update = vi.spyOn(mailClient, "updateCalendarEvent").mockImplementation(async (request) => ({
+        ...past,
+        start: request.start,
+        end: request.end,
+      }));
+
+      renderWeek();
+      const block = await calendarGrid().findByRole("button", { name: /^Missed check-in/ });
+      const columns = setupColumns();
+      dragEvent(block, columns[3], 3 * 120 + 60, 11 * 64, 9 * 64);
+
+      await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({
+        eventId: "primary:past",
+        start: new Date(2026, 8, 23, 11, 0).toISOString(),
+        end: new Date(2026, 8, 23, 12, 0).toISOString(),
+      })));
+    });
+
+    it("rejects dropping onto a past slot without calling updateCalendarEvent", async () => {
+      const focus = ownedEvent();
+      const onNotice = vi.fn();
+      vi.mocked(mailClient.listScheduleEvents).mockResolvedValue({ events: [focus], errors: [] });
+      const update = vi.spyOn(mailClient, "updateCalendarEvent");
+
+      renderWeek({ onNotice });
+      const block = await calendarGrid().findByRole("button", { name: /^Focus block/ });
+      const columns = setupColumns();
+      // Tue Sep 22 09:00 is before now (14:30).
+      dragEvent(block, columns[2], 2 * 120 + 60, 9 * 64);
+
+      expect(update).not.toHaveBeenCalled();
+      expect(onNotice).toHaveBeenCalledWith({ message: "Meetings can only be moved to a future time." });
+    });
+
+    it("reverts and notifies when a direct move fails", async () => {
+      const focus = ownedEvent();
+      const onNotice = vi.fn();
+      vi.mocked(mailClient.listScheduleEvents).mockResolvedValue({ events: [focus], errors: [] });
+      vi.spyOn(mailClient, "updateCalendarEvent").mockRejectedValue(new Error("Calendar write failed."));
+
+      renderWeek({ onNotice });
+      const block = await calendarGrid().findByRole("button", { name: /^Focus block/ });
+      const columns = setupColumns();
+      dragEvent(block, columns[4], 4 * 120 + 60, 15 * 64);
+
+      await waitFor(() => expect(onNotice).toHaveBeenCalledWith({ message: "Calendar write failed." }));
+      expect(calendarGrid().getByRole("button", { name: /^Focus block/ })).toHaveStyle({ top: `${10 * 64}px` });
+    });
+
+    it("confirms moves for events with guests and keeps the modal open on error", async () => {
+      const withGuest = ownedEvent({ attendees: ["alex@example.com"] });
+      vi.mocked(mailClient.listScheduleEvents).mockResolvedValue({ events: [withGuest], errors: [] });
+      const update = vi.spyOn(mailClient, "updateCalendarEvent")
+        .mockRejectedValueOnce(new Error("Network timeout"))
+        .mockImplementationOnce(async (request) => ({ ...withGuest, start: request.start, end: request.end }));
+
+      renderWeek();
+      const block = await calendarGrid().findByRole("button", { name: /^Focus block/ });
+      const columns = setupColumns();
+      dragEvent(block, columns[4], 4 * 120 + 60, 15 * 64);
+
+      const dialog = await screen.findByRole("dialog", { name: "Move Event" });
+      expect(within(dialog).getByText("Guests will be notified of the new time.")).toBeInTheDocument();
+      expect(update).not.toHaveBeenCalled();
+
+      // Cancel does not call update.
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByRole("dialog", { name: "Move Event" })).not.toBeInTheDocument();
+      expect(update).not.toHaveBeenCalled();
+
+      // Drag again, hit failure, keep dialog open with alert, then succeed on retry.
+      dragEvent(block, columns[4], 4 * 120 + 60, 15 * 64);
+      const reopened = await screen.findByRole("dialog", { name: "Move Event" });
+      fireEvent.click(within(reopened).getByRole("button", { name: "Move Event" }));
+      expect(await within(reopened).findByRole("alert")).toHaveTextContent("Network timeout");
+
+      fireEvent.click(within(reopened).getByRole("button", { name: "Move Event" }));
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Move Event" })).not.toBeInTheDocument());
+      expect(update).toHaveBeenCalledTimes(2);
+    });
+
+    it("prompts for instance vs series scope when dragging a recurring meeting", async () => {
+      const recurring = ownedEvent({ seriesId: "primary:series-1" });
+      vi.mocked(mailClient.listScheduleEvents).mockResolvedValue({ events: [recurring], errors: [] });
+      const update = vi.spyOn(mailClient, "updateCalendarEvent").mockResolvedValue(recurring);
+
+      renderWeek();
+      const block = await calendarGrid().findByRole("button", { name: /^Focus block/ });
+      const columns = setupColumns();
+      dragEvent(block, columns[4], 4 * 120 + 60, 15 * 64);
+
+      const dialog = await screen.findByRole("dialog", { name: "Move Event" });
+      const allEvents = within(dialog).getByRole("button", { name: "All Events" });
+      fireEvent.click(allEvents);
+      expect(allEvents).toHaveAttribute("aria-pressed", "true");
+      fireEvent.click(within(dialog).getByRole("button", { name: "Move Event" }));
+
+      await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({
+        eventId: "primary:owned",
+        scope: "series",
+      })));
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Move Event" })).not.toBeInTheDocument());
+    });
+
+    it("does not mark non-owned or all-day events as draggable", async () => {
+      vi.mocked(mailClient.listScheduleEvents).mockResolvedValue({
+        events: [
+          ownedEvent({ id: "primary:ro", title: "Invited meeting", canEdit: false }),
+          ownedEvent({ id: "primary:all", title: "Company holiday", allDay: true, start: "2026-09-23", end: "2026-09-24" }),
+        ],
+        errors: [],
+      });
+      renderWeek();
+      const invited = await calendarGrid().findByRole("button", { name: /^Invited meeting/ });
+      const allDay = calendarGrid().getByRole("button", { name: "Company holiday" });
+      expect(invited).not.toHaveAttribute("data-draggable");
+      expect(allDay).not.toHaveAttribute("data-draggable");
+    });
+
+    it("auto-pages to next week when held at the right edge and drops into the future week", async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(2026, 8, 22, 14, 30));
+      try {
+        const focus = ownedEvent();
+        vi.mocked(mailClient.listScheduleEvents).mockResolvedValue({ events: [focus], errors: [] });
+        const update = vi.spyOn(mailClient, "updateCalendarEvent").mockImplementation(async (request) => ({
+          ...focus,
+          start: request.start,
+          end: request.end,
+        }));
+
+        renderWeek();
+        await act(async () => { await Promise.resolve(); });
+        const block = calendarGrid().getByRole("button", { name: /^Focus block/ });
+        const columns = setupColumns();
+        vi.spyOn(block, "getBoundingClientRect").mockReturnValue({
+          top: 10 * 64, left: 100, right: 200, bottom: 11 * 64, width: 100, height: 64, x: 100, y: 10 * 64, toJSON: () => ({}),
+        } as DOMRect);
+
+        document.elementFromPoint = vi.fn(() => columns[6]);
+        fireEvent.pointerDown(block, { button: 0, pointerId: 1, clientX: 150, clientY: 10 * 64 });
+        // Hold near the right edge inside the grid viewport (right = 840, bottom = 500).
+        fireEvent.pointerMove(document.body, { pointerId: 1, clientX: columns.length * 120 - 10, clientY: 250 });
+        await act(async () => { vi.advanceTimersByTime(700); });
+        // Now showing next week (Sep 27 – Oct 3); re-query the new columns and drop onto column 1 (Mon Sep 28) at 15:00.
+        expect(screen.getByText("Mon 28")).toBeInTheDocument();
+        const nextColumns = setupColumns();
+        document.elementFromPoint = vi.fn(() => nextColumns[1]);
+        fireEvent.pointerUp(document.body, { pointerId: 1, clientX: 120 + 60, clientY: 15 * 64 });
+        Reflect.deleteProperty(document, "elementFromPoint");
+
+        await act(async () => { await Promise.resolve(); });
+        expect(update).toHaveBeenCalledWith(expect.objectContaining({
+          eventId: "primary:owned",
+          start: new Date(2026, 8, 28, 15, 0).toISOString(),
+          end: new Date(2026, 8, 28, 16, 0).toISOString(),
+        }));
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
 });
