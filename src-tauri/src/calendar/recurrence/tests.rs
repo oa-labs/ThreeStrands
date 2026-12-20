@@ -206,3 +206,216 @@ fn scheduling_refuses_recurrence_masters_but_accepts_individual_instances() {
     assert!(validate_rescheduling_resource(&serde_json::json!({"recurringEventId":"series", "originalStartTime":{"dateTime":"2099-09-21T13:00:00Z"}})).is_ok());
     assert!(validate_rescheduling_resource(&serde_json::json!({"id":"single-event"})).is_ok());
 }
+
+#[test]
+fn following_delete_truncates_timed_series_in_utc_and_strips_count() {
+    let mut master = denver_master();
+    master["recurrence"] = serde_json::json!([
+        "RRULE:FREQ=WEEKLY;INTERVAL=2;COUNT=12;BYDAY=MO",
+        "EXDATE;TZID=America/Denver:20260316T093000"
+    ]);
+    // 2026-07-06T09:30:00-06:00 is 2026-07-06T15:30:00Z; cutoff is one second earlier.
+    assert_eq!(
+        following_delete_plan(&denver_instance(), &master).unwrap(),
+        FollowingDeletePlan::TruncateMaster(vec![
+            "RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO;UNTIL=20260706T152959Z".into(),
+            "EXDATE;TZID=America/Denver:20260316T093000".into(),
+        ])
+    );
+}
+
+#[test]
+fn following_delete_truncates_all_day_series_to_the_previous_day() {
+    let master = serde_json::json!({
+        "id": "master-1",
+        "start": {"date": "2026-01-05"},
+        "end": {"date": "2026-01-06"},
+        "recurrence": ["RRULE:FREQ=WEEKLY;COUNT=10"]
+    });
+    let instance = serde_json::json!({
+        "id": "instance-1",
+        "recurringEventId": "master-1",
+        "originalStartTime": {"date": "2026-07-06"}
+    });
+    assert_eq!(
+        following_delete_plan(&instance, &master).unwrap(),
+        FollowingDeletePlan::TruncateMaster(vec!["RRULE:FREQ=WEEKLY;UNTIL=20260705".into()])
+    );
+}
+
+#[test]
+fn following_delete_keeps_an_earlier_until_and_replaces_a_later_one() {
+    let mut master = denver_master();
+    master["recurrence"] = serde_json::json!(["RRULE:FREQ=WEEKLY;UNTIL=20261231T235959Z"]);
+    assert_eq!(
+        following_delete_plan(&denver_instance(), &master).unwrap(),
+        FollowingDeletePlan::TruncateMaster(
+            vec!["RRULE:FREQ=WEEKLY;UNTIL=20260706T152959Z".into()]
+        )
+    );
+
+    master["recurrence"] = serde_json::json!(["RRULE:FREQ=WEEKLY;UNTIL=20260601T235959Z"]);
+    assert_eq!(
+        following_delete_plan(&denver_instance(), &master).unwrap(),
+        FollowingDeletePlan::TruncateMaster(
+            vec!["RRULE:FREQ=WEEKLY;UNTIL=20260601T235959Z".into()]
+        )
+    );
+
+    // Local UNTIL in master zone: 2026-07-06T08:00:00 in America/Denver is 14:00:00Z, earlier than 15:29:59Z.
+    master["recurrence"] = serde_json::json!(["RRULE:FREQ=WEEKLY;UNTIL=20260706T080000"]);
+    assert_eq!(
+        following_delete_plan(&denver_instance(), &master).unwrap(),
+        FollowingDeletePlan::TruncateMaster(vec!["RRULE:FREQ=WEEKLY;UNTIL=20260706T080000".into()])
+    );
+
+    let all_day_master = serde_json::json!({
+        "id": "master-1",
+        "start": {"date": "2026-01-05"},
+        "end": {"date": "2026-01-06"},
+        "recurrence": ["RRULE:FREQ=WEEKLY;UNTIL=20260501"]
+    });
+    let all_day_instance = serde_json::json!({
+        "id": "instance-1",
+        "recurringEventId": "master-1",
+        "originalStartTime": {"date": "2026-07-06"}
+    });
+    assert_eq!(
+        following_delete_plan(&all_day_instance, &all_day_master).unwrap(),
+        FollowingDeletePlan::TruncateMaster(vec!["RRULE:FREQ=WEEKLY;UNTIL=20260501".into()])
+    );
+}
+
+#[test]
+fn following_delete_removes_the_master_for_the_first_or_earlier_occurrence() {
+    let mut master = denver_master();
+    master["recurrence"] = serde_json::json!(["RRULE:FREQ=WEEKLY"]);
+
+    let mut first = denver_instance();
+    first["originalStartTime"] = serde_json::json!({"dateTime": "2026-01-05T09:30:00-07:00"});
+    assert_eq!(
+        following_delete_plan(&first, &master).unwrap(),
+        FollowingDeletePlan::DeleteMaster
+    );
+
+    let mut earlier = denver_instance();
+    earlier["originalStartTime"] = serde_json::json!({"dateTime": "2026-01-04T09:30:00-07:00"});
+    assert_eq!(
+        following_delete_plan(&earlier, &master).unwrap(),
+        FollowingDeletePlan::DeleteMaster
+    );
+
+    let all_day_master = serde_json::json!({
+        "id": "master-1",
+        "start": {"date": "2026-01-05"},
+        "end": {"date": "2026-01-06"},
+        "recurrence": ["RRULE:FREQ=WEEKLY"]
+    });
+    let all_day_first = serde_json::json!({
+        "id": "instance-1",
+        "recurringEventId": "master-1",
+        "originalStartTime": {"date": "2026-01-05"}
+    });
+    assert_eq!(
+        following_delete_plan(&all_day_first, &all_day_master).unwrap(),
+        FollowingDeletePlan::DeleteMaster
+    );
+}
+
+#[test]
+fn following_delete_prunes_future_rdates_and_refuses_unparseable_ones() {
+    let mut master = denver_master();
+    master["recurrence"] = serde_json::json!([
+        "RRULE:FREQ=WEEKLY",
+        "RDATE:20260301T163000Z,20260706T153000Z,20260801T153000Z",
+        "RDATE;TZID=America/Denver:20260710T093000"
+    ]);
+    assert_eq!(
+        following_delete_plan(&denver_instance(), &master).unwrap(),
+        FollowingDeletePlan::TruncateMaster(vec![
+            "RRULE:FREQ=WEEKLY;UNTIL=20260706T152959Z".into(),
+            "RDATE:20260301T163000Z".into(),
+        ])
+    );
+
+    master["recurrence"] = serde_json::json!(["RRULE:FREQ=WEEKLY", "RDATE:not-a-date"]);
+    assert_eq!(
+        following_delete_plan(&denver_instance(), &master).unwrap_err(),
+        SERIES_RECURRENCE_UNSUPPORTED
+    );
+
+    master["recurrence"] = serde_json::json!([
+        "RRULE:FREQ=WEEKLY",
+        "RDATE;TZID=Mars/Olympus:20260301T093000"
+    ]);
+    assert_eq!(
+        following_delete_plan(&denver_instance(), &master).unwrap_err(),
+        SERIES_RECURRENCE_UNSUPPORTED
+    );
+}
+
+#[test]
+fn following_delete_refuses_missing_recurrence_or_mismatched_start_shapes() {
+    assert_eq!(
+        following_delete_plan(&denver_instance(), &denver_master()).unwrap_err(),
+        SERIES_RECURRENCE_MISSING
+    );
+
+    let mut master = denver_master();
+    master["recurrence"] = serde_json::json!(["EXDATE:20260706T153000Z"]);
+    assert_eq!(
+        following_delete_plan(&denver_instance(), &master).unwrap_err(),
+        SERIES_RECURRENCE_MISSING
+    );
+
+    let all_day_instance = serde_json::json!({
+        "id": "instance-1",
+        "recurringEventId": "master-1",
+        "originalStartTime": {"date": "2026-07-06"}
+    });
+    master["recurrence"] = serde_json::json!(["RRULE:FREQ=WEEKLY"]);
+    assert_eq!(
+        following_delete_plan(&all_day_instance, &master).unwrap_err(),
+        SERIES_DETAILS_MISSING
+    );
+
+    let mut no_start = master.clone();
+    no_start.as_object_mut().unwrap().remove("start");
+    assert_eq!(
+        following_delete_plan(&denver_instance(), &no_start).unwrap_err(),
+        SERIES_DETAILS_MISSING
+    );
+
+    let mut no_original = denver_instance();
+    no_original
+        .as_object_mut()
+        .unwrap()
+        .remove("originalStartTime");
+    assert_eq!(
+        following_delete_plan(&no_original, &master).unwrap_err(),
+        DOES_NOT_REPEAT
+    );
+}
+
+#[test]
+fn following_instances_time_min_covers_moved_and_all_day_occurrences() {
+    let mut moved = denver_instance();
+    moved["start"] = serde_json::json!({"dateTime": "2026-07-04T09:30:00-06:00"});
+    let cutoff = original_start(&moved).unwrap();
+    assert_eq!(
+        following_instances_time_min(&moved, &cutoff),
+        "2026-07-04T15:30:00Z"
+    );
+
+    let all_day = serde_json::json!({
+        "id": "instance-1",
+        "recurringEventId": "master-1",
+        "originalStartTime": {"date": "2026-07-06"},
+        "start": {"date": "2026-07-06"}
+    });
+    let all_day_cutoff = original_start(&all_day).unwrap();
+    assert_eq!(
+        following_instances_time_min(&all_day, &all_day_cutoff),
+        "2026-07-05T00:00:00Z"
+    );
+}

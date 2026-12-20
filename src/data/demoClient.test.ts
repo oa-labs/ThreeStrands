@@ -644,6 +644,24 @@ describe("demoClient series scope", () => {
     await client.deleteCalendarEvent(byId(await listed(client), "other"));
     expect(await listed(client)).toEqual([]);
   });
+
+  it("following delete removes the chosen and later occurrences while keeping earlier ones", async () => {
+    const dataset = defaultDemoDataset();
+    dataset.calendarAccounts = [{ email: DEMO_ACCOUNT_ID, connectedAt: "2026-01-01T00:00:00Z", status: "connected" }];
+    const occurrence = (id: string, day: string, seriesId: string): ScheduleEvent => ({
+      id, seriesId, accountId: DEMO_ACCOUNT_ID, calendarId: "primary", title: "Standup",
+      start: `${day}T09:00:00.000Z`, end: `${day}T09:30:00.000Z`, allDay: false, canEdit: true,
+    });
+    dataset.scheduleEvents = [
+      occurrence("w1", "2026-10-05", "series-1"),
+      occurrence("w2", "2026-10-12", "series-1"),
+      occurrence("w3", "2026-10-19", "series-1"),
+      occurrence("other", "2026-10-15", "series-2"),
+    ];
+    const client = createDemoClient(dataset);
+    await client.deleteCalendarEvent(byId(await listed(client), "w2"), "following");
+    expect((await listed(client)).map((event) => event.id)).toEqual(["w1", "other"]);
+  });
 });
 
 describe("demoClient contact groups", () => {

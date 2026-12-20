@@ -17,9 +17,9 @@ import { ContextSection } from "./ContextSections";
 import { calendarDescriptionText, isLongEventDescription } from "./calendarDescription";
 import { attendeeResponseLabel, eventAttendeeRows, responseLabel, responseSummaryFor } from "./calendarResponse";
 import { calendarColorStyle, useCalendarColors } from "./calendarColors";
-import { removeFromScheduleCache, removeSeriesFromScheduleCache, revalidateScheduleCache } from "./calendarScheduleCache";
+import { removeFollowingFromScheduleCache, removeFromScheduleCache, removeSeriesFromScheduleCache, revalidateScheduleCache } from "./calendarScheduleCache";
 import { mailClient } from "./data/client";
-import type { CalendarAccount, CalendarOption, EventChangeScope, ScheduleEvent } from "./domain";
+import type { CalendarAccount, CalendarOption, EventDeleteScope, ScheduleEvent } from "./domain";
 import { calendarAccountVisibility, showHiddenCalendarAccounts } from "./calendarVisibility";
 import { useEscapeDismiss } from "./useEscapeDismiss";
 import { useWorkspaceCommands } from "./workspaceCommands";
@@ -27,6 +27,7 @@ import { errorMessage } from "./errors";
 import { useCalendarSchedule } from "./useCalendarSchedule";
 import { ICON_SIZE } from "./iconSizes";
 import { InlineConfirm } from "./InlineConfirm";
+import { ConfirmDeleteEventDialog } from "./ConfirmDeleteEventDialog";
 import { CreateCalendarEventDialog, EditCalendarEventDialog } from "./CreateCalendarEventDialog";
 import { DayTimeGrid, eventRangeFromSlots, sameEvent, slotAt, type DayGridPreview } from "./DayTimeGrid";
 import { writableCalendars } from "./taskBooking";
@@ -245,21 +246,23 @@ export function EventViewer({ event, onDismiss, onUpdated, embedded = false, cal
   const [rescheduling, setRescheduling] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deletePending, setDeletePending] = useState(false);
-  const [pendingDeleteScope, setPendingDeleteScope] = useState<EventChangeScope | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
-  const deleteEvent = async (scope: EventChangeScope = "instance") => {
+  const isRepeating = Boolean(event.seriesId);
+  const executeDelete = async (scope: EventDeleteScope = "instance") => {
+    await mailClient.deleteCalendarEvent(event, scope);
+    if (scope === "series") removeSeriesFromScheduleCache(event);
+    else if (scope === "following") removeFollowingFromScheduleCache(event);
+    else removeFromScheduleCache(event);
+    onDismiss();
+  };
+  const deleteSingleEvent = async () => {
     setDeletePending(true);
-    setPendingDeleteScope(scope);
     setDeleteError(null);
     try {
-      await mailClient.deleteCalendarEvent(event, scope);
-      if (scope === "series") removeSeriesFromScheduleCache(event);
-      else removeFromScheduleCache(event);
-      onDismiss();
+      await executeDelete("instance");
     } catch (error) {
       setDeleteError(errorMessage(error));
       setDeletePending(false);
-      setPendingDeleteScope(null);
     }
   };
   useEscapeDismiss(onDismiss, !embedded);
@@ -295,19 +298,23 @@ export function EventViewer({ event, onDismiss, onUpdated, embedded = false, cal
           <div className="calendar-event-viewer-actions">
             {event.canEdit ? <>
               <HoverTooltip title="Edit event" placement="bottom"><button type="button" className="btn-icon btn-icon-sm" aria-label="Edit Event" disabled={deletePending} onClick={() => { setRescheduling(false); setEditing(true); }}><Pencil size={ICON_SIZE.sm} /></button></HoverTooltip>
-              <HoverTooltip title="Delete event" placement="bottom"><button type="button" className="btn-icon btn-icon-sm" aria-label="Delete Event" aria-expanded={confirmingDelete} disabled={deletePending} onClick={() => { setDeleteError(null); setConfirmingDelete(true); }}><Trash size={ICON_SIZE.sm} /></button></HoverTooltip>
+              <HoverTooltip title="Delete event" placement="bottom"><button type="button" className="btn-icon btn-icon-sm" aria-label="Delete Event" aria-haspopup={isRepeating ? "dialog" : undefined} aria-expanded={isRepeating ? undefined : confirmingDelete} disabled={deletePending} onClick={() => { setDeleteError(null); setConfirmingDelete(true); }}><Trash size={ICON_SIZE.sm} /></button></HoverTooltip>
             </> : null}
             <button type="button" className="btn-icon btn-icon-sm" aria-label="Close Event Details" onClick={onDismiss}><X size={ICON_SIZE.sm} /></button>
           </div>
         </header>
-        {confirmingDelete ? (
-          <InlineConfirm ariaLabel="Delete event confirmation" title={event.seriesId ? "Delete this repeating event?" : "Delete this event?"} stacked cancelLabel="Cancel" onCancel={() => setConfirmingDelete(false)} disabled={deletePending}
-            actions={event.seriesId ? [
-              { label: pendingDeleteScope === "instance" ? "Deleting…" : "Delete This Event", className: "btn-danger", onClick: () => void deleteEvent("instance") },
-              { label: pendingDeleteScope === "series" ? "Deleting…" : "Delete All Events", className: "btn-danger", onClick: () => void deleteEvent("series") },
-            ] : [{ label: deletePending ? "Deleting…" : "Delete event", className: "btn-danger", onClick: () => void deleteEvent() }]}>
+        {confirmingDelete && !isRepeating ? (
+          <InlineConfirm ariaLabel="Delete event confirmation" title="Delete this event?" stacked focusCancel cancelLabel="Cancel" onCancel={() => setConfirmingDelete(false)} disabled={deletePending}
+            actions={[{ label: deletePending ? "Deleting…" : "Delete Event", className: "btn-danger", onClick: () => void deleteSingleEvent() }]}>
             {event.attendees?.length ? "Guests will be notified." : "This event will be removed from your calendar."}
           </InlineConfirm>
+        ) : null}
+        {confirmingDelete && isRepeating ? (
+          <ConfirmDeleteEventDialog
+            event={event}
+            onClose={() => setConfirmingDelete(false)}
+            onConfirm={(scope) => executeDelete(scope)}
+          />
         ) : null}
         {deleteError ? <p className="form-error" role="alert">{deleteError}</p> : null}
         <div className="calendar-event-viewer-details">

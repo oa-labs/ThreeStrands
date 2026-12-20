@@ -9,8 +9,9 @@ pub(crate) use freebusy::{
 };
 pub(crate) use locations::{rank_locations, search_event_locations};
 use recurrence::{
-    original_start, recurrence_lines, recurring_master_id, series_update_patch,
-    validate_rescheduling_resource,
+    following_delete_plan, following_instances_time_min, original_start,
+    original_start_at_or_after, recurrence_lines, recurring_master_id, series_update_patch,
+    validate_rescheduling_resource, FollowingDeletePlan, OriginalStart,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -19,8 +20,8 @@ use std::time::Duration;
 use crate::{
     auth::OAuthCredential,
     models::{
-        BusyInterval, CalendarOption, CreateCalendarEventRequest, EventChangeScope, ScheduleEvent,
-        UpdateCalendarEventRequest,
+        BusyInterval, CalendarOption, CreateCalendarEventRequest, EventChangeScope,
+        EventDeleteScope, ScheduleEvent, UpdateCalendarEventRequest,
     },
 };
 
@@ -99,6 +100,9 @@ const CONSUMER_EMAIL_DOMAINS: &[&str] = &[
 ];
 /// Google's limit on an extended property value; a longer id is not stored.
 const MAX_EXTENDED_PROPERTY_VALUE_BYTES: usize = 1024;
+/// Bounds `/instances` pagination when cleaning up modified future exceptions
+/// after truncating a repeating event.
+const MAX_FOLLOWING_INSTANCE_PAGES: usize = 4;
 /// Bounds the attendee addresses kept per event; Google may list hundreds on
 /// large meetings and the client only matches them against contacts.
 const MAX_EVENT_ATTENDEES: usize = 100;
@@ -1435,15 +1439,109 @@ async fn patch_event(
         })
 }
 
-/// Deletes one occurrence, or the whole series when `scope` is
-/// [`EventChangeScope::Series`]. A series delete returns the master's
-/// schedule ID (`{calendar_id}:{master_id}`) so callers can drop every
-/// cached row of the series; an instance delete returns `None`.
+fn event_instances_url(master_url: &url::Url) -> Result<url::Url, String> {
+    let mut url = master_url.clone();
+    url.path_segments_mut()
+        .map_err(|_| "Invalid calendar event URL".to_string())?
+        .push("instances");
+    Ok(url)
+}
+
+async fn patch_master_recurrence(
+    client: &reqwest::Client,
+    token: &str,
+    url: &url::Url,
+    recurrence: Vec<String>,
+) -> Result<(), String> {
+    let response = client
+        .patch(url.clone())
+        .bearer_auth(token)
+        .query(&[("sendUpdates", "all")])
+        .json(&serde_json::json!({ "recurrence": recurrence }))
+        .send()
+        .await
+        .map_err(|error| error.to_string())?;
+    let status = response.status();
+    if status.is_success() {
+        return Ok(());
+    }
+    if status == reqwest::StatusCode::FORBIDDEN {
+        return Err("Calendar write access was denied. Reconnect this calendar account in Settings to grant event access.".into());
+    }
+    let body = response.text().await.unwrap_or_default();
+    eprintln!("Google Calendar request failed with {status}: {body}");
+    Err(format!("Google Calendar request failed ({status})."))
+}
+
+async fn delete_remaining_following_instances(
+    client: &reqwest::Client,
+    token: &str,
+    base: &url::Url,
+    master_url: &url::Url,
+    time_min: &str,
+    cutoff: &OriginalStart,
+) -> Result<(), String> {
+    let instances_url = event_instances_url(master_url)?;
+    let mut page_token: Option<String> = None;
+    for _ in 0..MAX_FOLLOWING_INSTANCE_PAGES {
+        let mut request = client
+            .get(instances_url.clone())
+            .bearer_auth(token)
+            .query(&[("timeMin", time_min), ("maxResults", "250")]);
+        if let Some(ref token_value) = page_token {
+            request = request.query(&[("pageToken", token_value.as_str())]);
+        }
+        let page: serde_json::Value =
+            checked_json(request.send().await.map_err(|error| error.to_string())?).await?;
+        let items = page
+            .get("items")
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        for item in items {
+            if item.get("status").and_then(serde_json::Value::as_str) == Some("cancelled") {
+                continue;
+            }
+            if !original_start_at_or_after(item, cutoff) {
+                continue;
+            }
+            if !organized_by_self(item) {
+                continue;
+            }
+            let Some(id) = item
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+            else {
+                continue;
+            };
+            let instance_url = event_url_at(base, id)?;
+            delete_at(client, token, &instance_url).await?;
+        }
+        page_token = page
+            .get("nextPageToken")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+            .map(str::to_string);
+        if page_token.is_none() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Deletes one occurrence, this occurrence and every following one, or the
+/// whole series when `scope` is [`EventDeleteScope::Series`]. A following or
+/// series delete returns the master's schedule ID (`{calendar_id}:{master_id}`)
+/// so callers can drop every cached row of the series; an instance delete
+/// returns `None`.
 pub async fn delete_event(
     auth: OAuthCredential,
     calendar_id: &str,
     schedule_id: &str,
-    scope: EventChangeScope,
+    scope: EventDeleteScope,
 ) -> Result<Option<String>, String> {
     let token = auth
         .access_token()
@@ -1462,19 +1560,49 @@ async fn delete_event_at(
     token: &str,
     base: &url::Url,
     instance_url: &url::Url,
-    scope: EventChangeScope,
+    scope: EventDeleteScope,
 ) -> Result<Option<String>, String> {
-    if scope == EventChangeScope::Instance {
-        owned_event(client, token, instance_url).await?;
-        delete_at(client, token, instance_url).await?;
-        return Ok(None);
+    match scope {
+        EventDeleteScope::Instance => {
+            owned_event(client, token, instance_url).await?;
+            delete_at(client, token, instance_url).await?;
+            Ok(None)
+        }
+        EventDeleteScope::Series => {
+            let instance = owned_event(client, token, instance_url).await?;
+            let master_id = recurring_master_id(&instance)?;
+            let master_url = event_url_at(base, &master_id)?;
+            owned_event(client, token, &master_url).await?;
+            delete_at(client, token, &master_url).await?;
+            Ok(Some(master_id))
+        }
+        EventDeleteScope::Following => {
+            let instance = owned_event(client, token, instance_url).await?;
+            let master_id = recurring_master_id(&instance)?;
+            let cutoff = original_start(&instance)?;
+            let master_url = event_url_at(base, &master_id)?;
+            let master = owned_event(client, token, &master_url).await?;
+            match following_delete_plan(&instance, &master)? {
+                FollowingDeletePlan::DeleteMaster => {
+                    delete_at(client, token, &master_url).await?;
+                }
+                FollowingDeletePlan::TruncateMaster(recurrence) => {
+                    patch_master_recurrence(client, token, &master_url, recurrence).await?;
+                    let time_min = following_instances_time_min(&instance, &cutoff);
+                    delete_remaining_following_instances(
+                        client,
+                        token,
+                        base,
+                        &master_url,
+                        &time_min,
+                        &cutoff,
+                    )
+                    .await?;
+                }
+            }
+            Ok(Some(master_id))
+        }
     }
-    let instance = owned_event(client, token, instance_url).await?;
-    let master_id = recurring_master_id(&instance)?;
-    let master_url = event_url_at(base, &master_id)?;
-    owned_event(client, token, &master_url).await?;
-    delete_at(client, token, &master_url).await?;
-    Ok(Some(master_id))
 }
 
 async fn delete_at(client: &reqwest::Client, token: &str, url: &url::Url) -> Result<(), String> {

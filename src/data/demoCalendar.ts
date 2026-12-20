@@ -279,10 +279,30 @@ export function createDemoCalendar(sources: Sources): Pick<MailClient,
     async deleteCalendarEvent(event, scope = "instance") {
       const index = sources.scheduleEvents().findIndex((item) => item.id === event.id && item.accountId === event.accountId);
       if (index === -1 || !sources.scheduleEvents()[index].canEdit) throw new Error("Only events you organize can be changed");
+      const startsAtOrAfter = (candidate: ScheduleEvent, anchor: ScheduleEvent) => {
+        if (candidate.allDay && anchor.allDay) return candidate.start >= anchor.start;
+        const candidateTime = Date.parse(candidate.start);
+        const anchorTime = Date.parse(anchor.start);
+        if (Number.isFinite(candidateTime) && Number.isFinite(anchorTime)) return candidateTime >= anchorTime;
+        return candidate.start >= anchor.start;
+      };
       if (scope === "series" && event.seriesId) {
         for (let cursor = sources.scheduleEvents().length - 1; cursor >= 0; cursor -= 1) {
           const sibling = sources.scheduleEvents()[cursor];
           if (sibling.seriesId === event.seriesId && sibling.accountId === event.accountId) sources.scheduleEvents().splice(cursor, 1);
+        }
+        return;
+      }
+      if (scope === "following" && event.seriesId) {
+        for (let cursor = sources.scheduleEvents().length - 1; cursor >= 0; cursor -= 1) {
+          const sibling = sources.scheduleEvents()[cursor];
+          if (
+            sibling.seriesId === event.seriesId
+            && sibling.accountId === event.accountId
+            && (sibling.id === event.id || startsAtOrAfter(sibling, event))
+          ) {
+            sources.scheduleEvents().splice(cursor, 1);
+          }
         }
         return;
       }

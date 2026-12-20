@@ -74,6 +74,26 @@ export function removeSeriesFromScheduleCache(removed: ScheduleEvent) {
   });
 }
 
+function startsAtOrAfter(candidate: ScheduleEvent, anchor: ScheduleEvent): boolean {
+  if (candidate.allDay && anchor.allDay) return candidate.start >= anchor.start;
+  const candidateTime = Date.parse(candidate.start);
+  const anchorTime = Date.parse(anchor.start);
+  if (Number.isFinite(candidateTime) && Number.isFinite(anchorTime)) return candidateTime >= anchorTime;
+  return candidate.start >= anchor.start;
+}
+
+/** Drops the chosen occurrence and every later cached occurrence of the series right away. */
+export function removeFollowingFromScheduleCache(removed: ScheduleEvent) {
+  if (!removed.seriesId) return;
+  revalidate((events) => {
+    const drop = (event: ScheduleEvent) =>
+      event.seriesId === removed.seriesId
+      && event.accountId === removed.accountId
+      && (sameScheduleEvent(event, removed) || startsAtOrAfter(event, removed));
+    return events.some(drop) ? events.filter((event) => !drop(event)) : events;
+  });
+}
+
 const sameScheduleEvent = (left: ScheduleEvent, right: ScheduleEvent) =>
   left.id === right.id && left.accountId === right.accountId;
 

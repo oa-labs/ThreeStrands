@@ -67,13 +67,25 @@ pub struct CreateCalendarEventRequest {
     pub source_sender: Option<String>,
 }
 
-/// Whether an edit or delete applies to one occurrence of a repeating event
+/// Whether an edit applies to one occurrence of a repeating event
 /// or to the whole series. Omitted (older callers) means the one occurrence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EventChangeScope {
     #[default]
     Instance,
+    Series,
+}
+
+/// Whether a delete applies to one occurrence of a repeating event,
+/// this occurrence and every following one, or the whole series.
+/// Omitted (older callers) means the one occurrence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EventDeleteScope {
+    #[default]
+    Instance,
+    Following,
     Series,
 }
 

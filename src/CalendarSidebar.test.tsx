@@ -48,7 +48,8 @@ describe("calendar sidebar", () => {
     expect(title).toHaveClass("settings-inline-confirm-title");
     expect(detail).toHaveClass("settings-inline-confirm-detail");
     expect(title.nextElementSibling).toBe(detail);
-    expect(title.parentElement?.nextElementSibling).toContainElement(within(confirmation).getByRole("button", { name: "Delete event" }));
+    expect(within(confirmation).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    expect(title.parentElement?.nextElementSibling).toContainElement(within(confirmation).getByRole("button", { name: "Delete Event" }));
     expect(declarations(".settings-inline-confirm--stacked")).toMatchObject({
       "flex-direction": "column", "align-items": "stretch", gap: "var(--space-3)", padding: "var(--space-3)",
     });
@@ -67,34 +68,30 @@ describe("calendar sidebar", () => {
     expect(screen.getByText("This event will be removed from your calendar.")).toBeVisible();
   });
 
-  it("offers both delete scopes for a repeating event and labels the clicked one while deleting", async () => {
+  it("opens the delete dialog with all three scopes for a repeating event", async () => {
     const event = { id: "weekly", accountId: "me@example.com", calendarId: "primary", canEdit: true, seriesId: "series-1",
       title: "Weekly sync", attendees: ["jane@example.com"],
       start: "2099-09-21T13:00:00Z", end: "2099-09-21T13:30:00Z", allDay: false };
-    let resolveDelete: (() => void) | undefined;
-    const remove = vi.spyOn(mailClient, "deleteCalendarEvent").mockImplementation(() => new Promise<void>((resolve) => { resolveDelete = resolve; }));
+    const cases = [
+      { choice: "This Event", submit: "Delete Event", scope: "instance" },
+      { choice: "This and Following Events", submit: "Delete Following Events", scope: "following" },
+      { choice: "All Events", submit: "Delete All Events", scope: "series" },
+    ] as const;
+    const remove = vi.spyOn(mailClient, "deleteCalendarEvent").mockResolvedValue();
     const onDismiss = vi.fn();
-    const view = render(<EventViewer event={event} onDismiss={onDismiss} onUpdated={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Delete Event" }));
-    const confirmation = screen.getByRole("group", { name: "Delete event confirmation" });
-    expect(within(confirmation).getByText("Delete this repeating event?")).toBeVisible();
-    expect(within(confirmation).getByText("Guests will be notified.")).toBeVisible();
-    const deleteAll = within(confirmation).getByRole("button", { name: "Delete All Events" });
-    expect(within(confirmation).getByRole("button", { name: "Delete This Event" })).toBeVisible();
-    fireEvent.click(deleteAll);
-    expect(remove).toHaveBeenCalledWith(event, "series");
-    expect(within(confirmation).getByRole("button", { name: "Deleting…" })).toBeVisible();
-    expect(within(confirmation).getByRole("button", { name: "Delete This Event" })).toBeDisabled();
-    resolveDelete!();
-    await waitFor(() => expect(onDismiss).toHaveBeenCalledOnce());
 
-    remove.mockResolvedValue();
-    view.unmount();
-    render(<EventViewer event={event} onDismiss={onDismiss} onUpdated={vi.fn()} />);
-    fireEvent.click(screen.getByRole("button", { name: "Delete Event" }));
-    fireEvent.click(screen.getByRole("button", { name: "Delete This Event" }));
-    expect(remove).toHaveBeenLastCalledWith(event, "instance");
-    await waitFor(() => expect(onDismiss).toHaveBeenCalledTimes(2));
+    for (const [index, testCase] of cases.entries()) {
+      const view = render(<EventViewer event={event} onDismiss={onDismiss} onUpdated={vi.fn()} />);
+      const trigger = screen.getByRole("button", { name: "Delete Event" });
+      expect(trigger).toHaveAttribute("aria-haspopup", "dialog");
+      fireEvent.click(trigger);
+      const dialog = screen.getByRole("dialog", { name: "Delete Repeating Event" });
+      fireEvent.click(within(dialog).getByRole("radio", { name: testCase.choice }));
+      fireEvent.click(within(dialog).getByRole("button", { name: testCase.submit }));
+      expect(remove).toHaveBeenLastCalledWith(event, testCase.scope);
+      await waitFor(() => expect(onDismiss).toHaveBeenCalledTimes(index + 1));
+      view.unmount();
+    }
   });
 
   it("refetches the schedule and closes the details after an All Events save", async () => {

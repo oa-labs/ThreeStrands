@@ -1243,6 +1243,7 @@ type SeriesRecorded = std::sync::Arc<
 struct SeriesMock {
     instance: serde_json::Value,
     master: serde_json::Value,
+    instances: Vec<serde_json::Value>,
     recorded: SeriesRecorded,
 }
 
@@ -1309,14 +1310,46 @@ async fn series_master_delete(
     axum::http::StatusCode::NO_CONTENT
 }
 
+async fn series_master_instances_get(
+    axum::extract::State(mock): axum::extract::State<std::sync::Arc<SeriesMock>>,
+    axum::extract::Query(query): axum::extract::Query<HashMap<String, String>>,
+) -> axum::Json<serde_json::Value> {
+    mock.recorded
+        .lock()
+        .unwrap()
+        .push(("GET".into(), "master-1/instances".into(), query, None));
+    axum::Json(serde_json::json!({ "items": mock.instances }))
+}
+
+async fn series_exception_delete(
+    axum::extract::State(mock): axum::extract::State<std::sync::Arc<SeriesMock>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    axum::extract::Query(query): axum::extract::Query<HashMap<String, String>>,
+) -> axum::http::StatusCode {
+    mock.recorded
+        .lock()
+        .unwrap()
+        .push(("DELETE".into(), id, query, None));
+    axum::http::StatusCode::NO_CONTENT
+}
+
 async fn serve_series_mock(
     instance: serde_json::Value,
     master: serde_json::Value,
+) -> (String, tokio::task::JoinHandle<()>, SeriesRecorded) {
+    serve_series_mock_with_instances(instance, master, Vec::new()).await
+}
+
+async fn serve_series_mock_with_instances(
+    instance: serde_json::Value,
+    master: serde_json::Value,
+    instances: Vec<serde_json::Value>,
 ) -> (String, tokio::task::JoinHandle<()>, SeriesRecorded) {
     let recorded: SeriesRecorded = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let mock = std::sync::Arc::new(SeriesMock {
         instance,
         master,
+        instances,
         recorded: recorded.clone(),
     });
     let router = axum::Router::new()
@@ -1329,6 +1362,14 @@ async fn serve_series_mock(
             axum::routing::get(series_master_get)
                 .patch(series_master_patch)
                 .delete(series_master_delete),
+        )
+        .route(
+            "/calendars/primary/events/master-1/instances",
+            axum::routing::get(series_master_instances_get),
+        )
+        .route(
+            "/calendars/primary/events/{id}",
+            axum::routing::delete(series_exception_delete),
         )
         .with_state(mock);
     let (origin, server) = crate::test_util::serve(router).await;
@@ -1439,7 +1480,7 @@ async fn series_delete_targets_the_master_and_instance_delete_the_instance() {
         "test-token",
         &base,
         &instance_url,
-        EventChangeScope::Series,
+        EventDeleteScope::Series,
     )
     .await
     .unwrap();
@@ -1449,7 +1490,7 @@ async fn series_delete_targets_the_master_and_instance_delete_the_instance() {
         "test-token",
         &base,
         &instance_url,
-        EventChangeScope::Instance,
+        EventDeleteScope::Instance,
     )
     .await
     .unwrap();
@@ -1465,6 +1506,147 @@ async fn series_delete_targets_the_master_and_instance_delete_the_instance() {
     assert_eq!(deletes[0].2["sendUpdates"], "all");
     assert_eq!(deletes[1].1, "instance-1");
     assert_eq!(deletes[1].2["sendUpdates"], "all");
+}
+
+#[tokio::test]
+async fn following_delete_truncates_master_and_cleans_up_future_owned_exceptions() {
+    let mut master = denver_master();
+    master["recurrence"] = serde_json::json!(["RRULE:FREQ=WEEKLY;COUNT=20"]);
+    let instances = vec![
+        serde_json::json!({
+            "id": "earlier-exc",
+            "status": "confirmed",
+            "organizer": {"email": "work@example.com", "self": true},
+            "originalStartTime": {"dateTime": "2026-06-29T09:30:00-06:00"}
+        }),
+        serde_json::json!({
+            "id": "cancelled-exc",
+            "status": "cancelled",
+            "organizer": {"email": "work@example.com", "self": true},
+            "originalStartTime": {"dateTime": "2026-07-06T09:30:00-06:00"}
+        }),
+        serde_json::json!({
+            "id": "foreign-exc",
+            "status": "confirmed",
+            "organizer": {"email": "other@example.com", "self": false},
+            "originalStartTime": {"dateTime": "2026-07-13T09:30:00-06:00"}
+        }),
+        serde_json::json!({
+            "id": "future-exc",
+            "status": "confirmed",
+            "organizer": {"email": "work@example.com", "self": true},
+            "originalStartTime": {"dateTime": "2026-07-20T09:30:00-06:00"}
+        }),
+    ];
+    let (origin, server, recorded) =
+        serve_series_mock_with_instances(denver_instance(), master, instances).await;
+    let (base, instance_url) = series_urls(&origin);
+    let result = delete_event_at(
+        &calendar_client().unwrap(),
+        "test-token",
+        &base,
+        &instance_url,
+        EventDeleteScope::Following,
+    )
+    .await
+    .unwrap();
+    server.abort();
+    assert_eq!(result.as_deref(), Some("master-1"));
+    let recorded = recorded.lock().unwrap();
+    let patches: Vec<_> = recorded.iter().filter(|entry| entry.0 == "PATCH").collect();
+    assert_eq!(patches.len(), 1);
+    assert_eq!(patches[0].1, "master-1");
+    assert_eq!(patches[0].2["sendUpdates"], "all");
+    assert_eq!(
+        patches[0].3.as_ref().unwrap()["recurrence"],
+        serde_json::json!(["RRULE:FREQ=WEEKLY;UNTIL=20260706T152959Z"])
+    );
+    let deletes: Vec<_> = recorded
+        .iter()
+        .filter(|entry| entry.0 == "DELETE")
+        .collect();
+    assert_eq!(deletes.len(), 1);
+    assert_eq!(deletes[0].1, "future-exc");
+    assert_eq!(deletes[0].2["sendUpdates"], "all");
+}
+
+#[tokio::test]
+async fn following_delete_of_first_occurrence_deletes_the_master() {
+    let mut master = denver_master();
+    master["recurrence"] = serde_json::json!(["RRULE:FREQ=WEEKLY"]);
+    let mut first = denver_instance();
+    first["originalStartTime"] = serde_json::json!({"dateTime": "2026-01-05T09:30:00-07:00"});
+    let (origin, server, recorded) = serve_series_mock(first, master).await;
+    let (base, instance_url) = series_urls(&origin);
+    let result = delete_event_at(
+        &calendar_client().unwrap(),
+        "test-token",
+        &base,
+        &instance_url,
+        EventDeleteScope::Following,
+    )
+    .await
+    .unwrap();
+    server.abort();
+    assert_eq!(result.as_deref(), Some("master-1"));
+    let recorded = recorded.lock().unwrap();
+    assert!(recorded.iter().all(|entry| entry.0 != "PATCH"));
+    let deletes: Vec<_> = recorded
+        .iter()
+        .filter(|entry| entry.0 == "DELETE")
+        .collect();
+    assert_eq!(deletes.len(), 1);
+    assert_eq!(deletes[0].1, "master-1");
+    assert_eq!(deletes[0].2["sendUpdates"], "all");
+}
+
+#[tokio::test]
+async fn following_delete_refuses_non_repeating_and_non_owned_events() {
+    let mut non_repeating = denver_instance();
+    non_repeating
+        .as_object_mut()
+        .unwrap()
+        .remove("recurringEventId");
+    let (origin, server, recorded) = serve_series_mock(non_repeating, denver_master()).await;
+    let (base, instance_url) = series_urls(&origin);
+    let err = delete_event_at(
+        &calendar_client().unwrap(),
+        "test-token",
+        &base,
+        &instance_url,
+        EventDeleteScope::Following,
+    )
+    .await
+    .unwrap_err();
+    server.abort();
+    assert_eq!(err, DOES_NOT_REPEAT);
+    assert!(recorded
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|entry| entry.0 != "PATCH" && entry.0 != "DELETE"));
+
+    let mut foreign_master = denver_master();
+    foreign_master["organizer"] = serde_json::json!({"email": "other@example.com", "self": false});
+    foreign_master["recurrence"] = serde_json::json!(["RRULE:FREQ=WEEKLY"]);
+    let (origin, server, recorded) = serve_series_mock(denver_instance(), foreign_master).await;
+    let (base, instance_url) = series_urls(&origin);
+    let err = delete_event_at(
+        &calendar_client().unwrap(),
+        "test-token",
+        &base,
+        &instance_url,
+        EventDeleteScope::Following,
+    )
+    .await
+    .unwrap_err();
+    server.abort();
+    assert_eq!(err, "Only events you organize can be changed");
+    assert!(recorded
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|entry| entry.0 != "PATCH" && entry.0 != "DELETE"));
 }
 
 #[test]

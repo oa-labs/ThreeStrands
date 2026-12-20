@@ -52,6 +52,10 @@ pub(super) const SERIES_TIME_SWITCH: &str =
     "To switch a repeating event between all-day and timed, change one event at a time.";
 pub(super) const SERIES_DETAILS_MISSING: &str =
     "Google returned the series without its start or end. Refresh the calendar.";
+pub(super) const SERIES_RECURRENCE_MISSING: &str =
+    "Google returned the series without a recurrence rule. Refresh the calendar.";
+pub(super) const SERIES_RECURRENCE_UNSUPPORTED: &str =
+    "This series uses a recurrence rule ThreeStrands cannot split safely.";
 
 /// The Google ID of the series master an instance belongs to. Anything else
 /// is outside data, refused without touching the series.
@@ -65,6 +69,7 @@ pub(super) fn recurring_master_id(event: &serde_json::Value) -> Result<String, S
         .ok_or_else(|| DOES_NOT_REPEAT.to_string())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum OriginalStart {
     Date(chrono::NaiveDate),
     DateTime(chrono::DateTime<chrono::FixedOffset>),
@@ -293,6 +298,283 @@ pub(super) fn series_update_patch(
         "end": end_patch,
         "attendees": merged_attendees(master_attendees, &request.attendees),
     }))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum FollowingDeletePlan {
+    /// The chosen occurrence is at or before the series master's start,
+    /// so deleting this and following deletes the entire series.
+    DeleteMaster,
+    /// Truncate the master's recurrence lines so no occurrence starts at
+    /// or after the chosen occurrence's original start.
+    TruncateMaster(Vec<String>),
+}
+
+fn parse_rrule_until_datetime(
+    raw: &str,
+    master_zone: Option<&GoogleZone>,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    if let Some(stem) = raw.strip_suffix('Z').or_else(|| raw.strip_suffix('z')) {
+        let naive = chrono::NaiveDateTime::parse_from_str(stem, "%Y%m%dT%H%M%S").ok()?;
+        return Some(naive.and_utc());
+    }
+    let naive = chrono::NaiveDateTime::parse_from_str(raw, "%Y%m%dT%H%M%S").ok()?;
+    let zone = master_zone?;
+    zone.datetime(naive)
+        .ok()
+        .map(|dt| dt.with_timezone(&chrono::Utc))
+}
+
+fn parse_rdate_datetime(
+    raw: &str,
+    tzid: Option<chrono_tz::Tz>,
+    master_zone: Option<&GoogleZone>,
+) -> Result<chrono::DateTime<chrono::Utc>, String> {
+    if let Some(stem) = raw.strip_suffix('Z').or_else(|| raw.strip_suffix('z')) {
+        let naive = chrono::NaiveDateTime::parse_from_str(stem, "%Y%m%dT%H%M%S")
+            .map_err(|_| SERIES_RECURRENCE_UNSUPPORTED.to_string())?;
+        return Ok(naive.and_utc());
+    }
+    let naive = chrono::NaiveDateTime::parse_from_str(raw, "%Y%m%dT%H%M%S")
+        .map_err(|_| SERIES_RECURRENCE_UNSUPPORTED.to_string())?;
+    if let Some(tz) = tzid {
+        return GoogleZone::Named(tz)
+            .datetime(naive)
+            .map(|dt| dt.with_timezone(&chrono::Utc))
+            .map_err(|_| SERIES_RECURRENCE_UNSUPPORTED.to_string());
+    }
+    let zone = master_zone.ok_or_else(|| SERIES_RECURRENCE_UNSUPPORTED.to_string())?;
+    zone.datetime(naive)
+        .map(|dt| dt.with_timezone(&chrono::Utc))
+        .map_err(|_| SERIES_RECURRENCE_UNSUPPORTED.to_string())
+}
+
+fn rdate_tzid(header: &str) -> Result<Option<chrono_tz::Tz>, String> {
+    for param in header.split(';').skip(1) {
+        if let Some((key, value)) = param.split_once('=') {
+            if key.trim().eq_ignore_ascii_case("TZID") {
+                let tz = value
+                    .trim()
+                    .parse::<chrono_tz::Tz>()
+                    .map_err(|_| SERIES_RECURRENCE_UNSUPPORTED.to_string())?;
+                return Ok(Some(tz));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Computes how to delete an occurrence and every following occurrence of a
+/// recurring series: either deleting the master directly (when targeting the
+/// first occurrence or earlier), or truncating `RRULE` with `UNTIL` (stripping
+/// `COUNT` and never extending an already-earlier `UNTIL`) and pruning future
+/// `RDATE` entries.
+pub(super) fn following_delete_plan(
+    instance: &serde_json::Value,
+    master: &serde_json::Value,
+) -> Result<FollowingDeletePlan, String> {
+    let missing = || SERIES_DETAILS_MISSING.to_string();
+    let orig = original_start(instance)?;
+    let master_start = master
+        .get("start")
+        .filter(|value| value.is_object())
+        .ok_or_else(missing)?;
+    enum Cutoff {
+        DateTime {
+            orig_utc: chrono::DateTime<chrono::Utc>,
+            until_utc: chrono::DateTime<chrono::Utc>,
+            until: String,
+            master_zone: Option<GoogleZone>,
+        },
+        Date {
+            orig_date: chrono::NaiveDate,
+            until_date: chrono::NaiveDate,
+            until: String,
+        },
+    }
+    let cutoff = if let Some(date_time) = master_start
+        .get("dateTime")
+        .and_then(serde_json::Value::as_str)
+    {
+        let master_dt = chrono::DateTime::parse_from_rfc3339(date_time).map_err(|_| missing())?;
+        let OriginalStart::DateTime(orig_dt) = orig else {
+            return Err(missing());
+        };
+        if orig_dt <= master_dt {
+            return Ok(FollowingDeletePlan::DeleteMaster);
+        }
+        let orig_utc = orig_dt.with_timezone(&chrono::Utc);
+        let until_utc = orig_utc - chrono::TimeDelta::seconds(1);
+        Cutoff::DateTime {
+            orig_utc,
+            until_utc,
+            until: until_utc.format("%Y%m%dT%H%M%SZ").to_string(),
+            master_zone: GoogleZone::from_time(master_start).ok(),
+        }
+    } else if let Some(date) = master_start.get("date").and_then(serde_json::Value::as_str) {
+        let master_date =
+            chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").map_err(|_| missing())?;
+        let OriginalStart::Date(orig_date) = orig else {
+            return Err(missing());
+        };
+        if orig_date <= master_date {
+            return Ok(FollowingDeletePlan::DeleteMaster);
+        }
+        let until_date = orig_date.pred_opt().ok_or_else(missing)?;
+        Cutoff::Date {
+            orig_date,
+            until_date,
+            until: until_date.format("%Y%m%d").to_string(),
+        }
+    } else {
+        return Err(missing());
+    };
+
+    let lines = recurrence_lines(master)?;
+    let mut updated = Vec::with_capacity(lines.len());
+    let mut saw_rrule = false;
+
+    for line in lines {
+        let trimmed = line.trim();
+        let upper = trimmed.to_ascii_uppercase();
+        if let Some(body) = upper
+            .starts_with("RRULE:")
+            .then(|| &trimmed["RRULE:".len()..])
+        {
+            saw_rrule = true;
+            let mut kept = Vec::new();
+            let mut existing_until: Option<&str> = None;
+            for part in body.split(';').filter(|part| !part.trim().is_empty()) {
+                let key = part
+                    .split_once('=')
+                    .map_or(part, |(k, _)| k)
+                    .trim()
+                    .to_ascii_uppercase();
+                if key == "COUNT" {
+                    continue;
+                }
+                if key == "UNTIL" {
+                    existing_until = part.split_once('=').map(|(_, v)| v.trim());
+                    continue;
+                }
+                kept.push(part.trim().to_string());
+            }
+            let chosen_until = match &cutoff {
+                Cutoff::DateTime {
+                    until_utc,
+                    until,
+                    master_zone,
+                    ..
+                } => match existing_until
+                    .and_then(|raw| parse_rrule_until_datetime(raw, master_zone.as_ref()))
+                {
+                    Some(parsed) if parsed < *until_utc => existing_until.unwrap_or(until),
+                    _ => until.as_str(),
+                },
+                Cutoff::Date {
+                    until_date, until, ..
+                } => match existing_until
+                    .and_then(|raw| chrono::NaiveDate::parse_from_str(raw, "%Y%m%d").ok())
+                {
+                    Some(parsed) if parsed < *until_date => existing_until.unwrap_or(until),
+                    _ => until.as_str(),
+                },
+            };
+            kept.push(format!("UNTIL={chosen_until}"));
+            updated.push(format!("RRULE:{}", kept.join(";")));
+        } else if upper.starts_with("RDATE:") || upper.starts_with("RDATE;") {
+            let Some((header, values)) = trimmed.split_once(':') else {
+                return Err(SERIES_RECURRENCE_UNSUPPORTED.to_string());
+            };
+            let tzid = rdate_tzid(header)?;
+            let mut kept = Vec::new();
+            for raw in values.split(',') {
+                let value = raw.trim();
+                if value.is_empty() {
+                    return Err(SERIES_RECURRENCE_UNSUPPORTED.to_string());
+                }
+                let keep = match &cutoff {
+                    Cutoff::DateTime {
+                        orig_utc,
+                        master_zone,
+                        ..
+                    } => parse_rdate_datetime(value, tzid, master_zone.as_ref())? < *orig_utc,
+                    Cutoff::Date { orig_date, .. } => {
+                        let date = chrono::NaiveDate::parse_from_str(value, "%Y%m%d")
+                            .map_err(|_| SERIES_RECURRENCE_UNSUPPORTED.to_string())?;
+                        date < *orig_date
+                    }
+                };
+                if keep {
+                    kept.push(value.to_string());
+                }
+            }
+            if !kept.is_empty() {
+                updated.push(format!("{header}:{}", kept.join(",")));
+            }
+        } else {
+            updated.push(line);
+        }
+    }
+
+    if !saw_rrule {
+        return Err(SERIES_RECURRENCE_MISSING.to_string());
+    }
+    Ok(FollowingDeletePlan::TruncateMaster(updated))
+}
+
+/// True when `candidate`'s `originalStartTime` matches `cutoff`'s kind and is
+/// at or after `cutoff`.
+pub(super) fn original_start_at_or_after(
+    candidate: &serde_json::Value,
+    cutoff: &OriginalStart,
+) -> bool {
+    let Ok(orig) = original_start(candidate) else {
+        return false;
+    };
+    match (orig, cutoff) {
+        (OriginalStart::DateTime(value), OriginalStart::DateTime(cut)) => value >= *cut,
+        (OriginalStart::Date(value), OriginalStart::Date(cut)) => value >= *cut,
+        _ => false,
+    }
+}
+
+/// Lower bound for querying remaining `/instances` after truncating the master.
+/// Covers a moved instance whose current `start` was shifted earlier than its
+/// `originalStartTime`, and pads all-day dates back one day for time zone offsets.
+pub(super) fn following_instances_time_min(
+    instance: &serde_json::Value,
+    cutoff: &OriginalStart,
+) -> String {
+    match cutoff {
+        OriginalStart::DateTime(orig_dt) => {
+            let instance_start = instance
+                .get("start")
+                .and_then(|start| start.get("dateTime"))
+                .and_then(serde_json::Value::as_str)
+                .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok());
+            let earliest = match instance_start {
+                Some(start) if start < *orig_dt => start,
+                _ => *orig_dt,
+            };
+            earliest
+                .with_timezone(&chrono::Utc)
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        }
+        OriginalStart::Date(orig_date) => {
+            let instance_date = instance
+                .get("start")
+                .and_then(|start| start.get("date"))
+                .and_then(serde_json::Value::as_str)
+                .and_then(|raw| chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d").ok());
+            let earliest = match instance_date {
+                Some(date) if date < *orig_date => date,
+                _ => *orig_date,
+            };
+            let padded = earliest.pred_opt().unwrap_or(earliest);
+            format!("{}T00:00:00Z", padded.format("%Y-%m-%d"))
+        }
+    }
 }
 
 #[cfg(test)]

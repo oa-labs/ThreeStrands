@@ -199,6 +199,11 @@ body.calendar-event-dragging-invalid, body.calendar-event-dragging-invalid * { c
 .calendar-move-confirm-modal { width: min(var(--dialog-w-sm), calc(100vw - var(--dialog-edge))); }
 .calendar-move-confirm-title { margin: 0; font-size: var(--text-body); color: var(--text); }
 .calendar-move-confirm-time { margin: 0; font-size: var(--text-secondary); color: var(--secondary); }
+.calendar-delete-confirm-modal { width: min(var(--dialog-w-sm), calc(100vw - var(--dialog-edge))); }
+.calendar-delete-confirm-title { margin: 0; font-size: var(--text-body); color: var(--text); }
+.calendar-delete-scope { display: grid; gap: var(--space-2); }
+.modal-form .calendar-delete-scope-option { display: flex; align-items: center; gap: var(--space-2-5); color: var(--text); font-size: var(--text-body); cursor: pointer; }
+.modal-form .calendar-delete-scope-option input[type="radio"] { width: auto; flex: 0 0 auto; margin: 0; padding: 0; }
 .calendar-task .context-row-main { cursor: grab; touch-action: none; user-select: none; }
 .calendar-task-dragging { opacity: var(--opacity-dragging); }
 .calendar-week-task-drag, .calendar-week-task-drag * { cursor: grabbing; user-select: none; }

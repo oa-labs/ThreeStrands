@@ -35,7 +35,7 @@ import type {
   DefaultAppRole,
   DefaultAppStatus,
   DownloadSettings,
-  EventChangeScope,
+  EventDeleteScope,
   UpdateCalendarEventRequest,
   ContactSuggestion,
   SystemContactsStatus,
@@ -525,7 +525,7 @@ export interface MailClient extends CorrespondenceClient {
   /** Changes an event the user organizes and notifies its guests. */
   updateCalendarEvent(request: UpdateCalendarEventRequest): Promise<ScheduleEvent>;
   /** Deletes an event the user organizes and notifies its guests. Omitted scope deletes one occurrence. */
-  deleteCalendarEvent(event: ScheduleEvent, scope?: EventChangeScope): Promise<void>;
+  deleteCalendarEvent(event: ScheduleEvent, scope?: EventDeleteScope): Promise<void>;
   /** `maxPerDay` spreads the candidates across days instead of the earliest slots of one day. */
   findAvailability(request: FindAvailabilityRequest): Promise<AvailabilityResult>;
   /** The conversation's active offered-time holds, earliest first. */

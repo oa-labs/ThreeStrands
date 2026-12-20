@@ -74,8 +74,11 @@ export type CreateCalendarEventRequest = {
   sourceSender?: string;
 };
 
-/** Whether an edit or delete applies to one occurrence or the whole series. */
+/** Whether an edit applies to one occurrence or the whole series. */
 export type EventChangeScope = "instance" | "series";
+
+/** Whether a delete applies to one occurrence, this and following occurrences, or the whole series. */
+export type EventDeleteScope = "instance" | "following" | "series";
 
 /** All-day events carry `YYYY-MM-DD` dates with an exclusive end; timed events carry ISO times. */
 export type UpdateCalendarEventRequest = {

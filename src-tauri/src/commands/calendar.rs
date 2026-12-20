@@ -6,7 +6,7 @@ use crate::auth::GoogleConnection;
 use crate::db::Database;
 use crate::models::{
     CalendarAccount, CalendarOption, CheckProposedTimeRequest, CreateCalendarEventRequest,
-    CreatedEventsResult, EventChangeScope, FindAvailabilityRequest, ProposedTimeCheck,
+    CreatedEventsResult, EventDeleteScope, FindAvailabilityRequest, ProposedTimeCheck,
     ScheduleEvent, ScheduleResult, UpdateCalendarEventRequest,
 };
 use tauri::State;
@@ -240,14 +240,18 @@ mod calendar_event_request_tests {
 
     #[test]
     fn deletes_without_a_scope_target_the_one_occurrence() {
-        assert_eq!(delete_change_scope(None), EventChangeScope::Instance);
+        assert_eq!(delete_change_scope(None), EventDeleteScope::Instance);
         assert_eq!(
-            delete_change_scope(Some(EventChangeScope::Instance)),
-            EventChangeScope::Instance
+            delete_change_scope(Some(EventDeleteScope::Instance)),
+            EventDeleteScope::Instance
         );
         assert_eq!(
-            delete_change_scope(Some(EventChangeScope::Series)),
-            EventChangeScope::Series
+            delete_change_scope(Some(EventDeleteScope::Following)),
+            EventDeleteScope::Following
+        );
+        assert_eq!(
+            delete_change_scope(Some(EventDeleteScope::Series)),
+            EventDeleteScope::Series
         );
     }
 }
@@ -282,7 +286,7 @@ pub(crate) async fn update_calendar_event(
 
 /// The scope a delete runs with: callers that send none (older clients)
 /// delete the one occurrence, as before series scope existed.
-fn delete_change_scope(scope: Option<EventChangeScope>) -> EventChangeScope {
+fn delete_change_scope(scope: Option<EventDeleteScope>) -> EventDeleteScope {
     scope.unwrap_or_default()
 }
 
@@ -291,7 +295,7 @@ pub(crate) async fn delete_calendar_event(
     account_id: String,
     calendar_id: String,
     event_id: String,
-    scope: Option<EventChangeScope>,
+    scope: Option<EventDeleteScope>,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
     let email = writable_calendar_account(

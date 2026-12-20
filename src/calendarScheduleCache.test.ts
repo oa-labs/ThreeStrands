@@ -3,6 +3,7 @@ import {
   clearScheduleCache,
   readScheduleCache,
   refreshScheduleCache,
+  removeFollowingFromScheduleCache,
   removeSeriesFromScheduleCache,
   revalidateScheduleCache,
   type ScheduleRequest,
@@ -47,6 +48,58 @@ describe("removeSeriesFromScheduleCache", () => {
     await refreshScheduleCache(request, async () => ({ events, errors: [] }));
     removeSeriesFromScheduleCache(occurrence("solo", null));
     expect(readScheduleCache(request)?.events.map((event) => event.id)).toEqual(["w1", "solo"]);
+  });
+});
+
+describe("removeFollowingFromScheduleCache", () => {
+  afterEach(() => clearScheduleCache());
+
+  it("drops the chosen occurrence and later occurrences of the same series on the same account", async () => {
+    const timed = (id: string, start: string, seriesId: string | null, accountId = "you@example.com"): ScheduleEvent => ({
+      ...occurrence(id, seriesId, accountId),
+      start,
+      end: start,
+    });
+    const events = [
+      timed("w1", "2026-10-01T09:00:00.000Z", "series-1"),
+      timed("w2", "2026-10-08T09:00:00.000Z", "series-1"),
+      // Different UTC offset representing a later instant than w2 (10:00Z).
+      timed("w3", "2026-10-08T04:00:00-06:00", "series-1"),
+      // Different UTC offset representing an earlier instant than w2 (08:00Z).
+      timed("w0", "2026-10-08T02:00:00-06:00", "series-1"),
+      timed("other-account", "2026-10-15T09:00:00.000Z", "series-1", "other@example.com"),
+      timed("other-series", "2026-10-15T09:00:00.000Z", "series-2"),
+      timed("solo", "2026-10-15T09:00:00.000Z", null),
+    ];
+    await refreshScheduleCache(request, async () => ({ events, errors: [] }));
+    removeFollowingFromScheduleCache(events[1]);
+    expect(readScheduleCache(request)?.events.map((event) => event.id)).toEqual([
+      "w1",
+      "w0",
+      "other-account",
+      "other-series",
+      "solo",
+    ]);
+  });
+
+  it("handles all-day occurrences and leaves the cache alone without a series", async () => {
+    const allDay = (id: string, start: string, seriesId: string | null): ScheduleEvent => ({
+      ...occurrence(id, seriesId),
+      start,
+      end: start,
+      allDay: true,
+    });
+    const events = [
+      allDay("d1", "2026-10-01", "series-1"),
+      allDay("d2", "2026-10-08", "series-1"),
+      allDay("d3", "2026-10-15", "series-1"),
+      allDay("solo", "2026-10-08", null),
+    ];
+    await refreshScheduleCache(request, async () => ({ events, errors: [] }));
+    removeFollowingFromScheduleCache(events[3]);
+    expect(readScheduleCache(request)?.events.map((event) => event.id)).toEqual(["d1", "d2", "d3", "solo"]);
+    removeFollowingFromScheduleCache(events[1]);
+    expect(readScheduleCache(request)?.events.map((event) => event.id)).toEqual(["d1", "solo"]);
   });
 });
 

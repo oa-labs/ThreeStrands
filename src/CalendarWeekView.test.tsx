@@ -705,11 +705,50 @@ describe("CalendarWeekView", () => {
 
       fireEvent.click(within(dialog).getByRole("button", { name: "Delete Event" }));
       vi.mocked(mailClient.listScheduleEvents).mockImplementation(() => new Promise(() => {}));
-      fireEvent.click(within(dialog).getByRole("button", { name: "Delete event" }));
+      fireEvent.click(within(within(dialog).getByRole("group", { name: "Delete event confirmation" })).getByRole("button", { name: "Delete Event" }));
       await waitFor(() => expect(remove).toHaveBeenCalledWith(planning, "instance"));
       // The deleted event leaves the grid before the refetch finishes.
       await waitFor(() => expect(screen.queryByRole("region", { name: "Planning details" })).not.toBeInTheDocument());
       expect(calendarGrid().queryByRole("button", { name: /^Planning/ })).not.toBeInTheDocument();
+    });
+
+    it("deletes this and following occurrences from the repeating delete dialog and drops them from the grid", async () => {
+      const earlier = owned({
+        id: "standup-1",
+        seriesId: "standup-series",
+        title: "Daily standup",
+        start: new Date(2026, 8, 21, 9, 0).toISOString(),
+        end: new Date(2026, 8, 21, 9, 30).toISOString(),
+      });
+      const current = owned({
+        id: "standup-2",
+        seriesId: "standup-series",
+        title: "Daily standup",
+        start: new Date(2026, 8, 22, 9, 0).toISOString(),
+        end: new Date(2026, 8, 22, 9, 30).toISOString(),
+      });
+      const later = owned({
+        id: "standup-3",
+        seriesId: "standup-series",
+        title: "Daily standup",
+        start: new Date(2026, 8, 23, 9, 0).toISOString(),
+        end: new Date(2026, 8, 23, 9, 30).toISOString(),
+      });
+      vi.mocked(mailClient.listScheduleEvents).mockResolvedValue({ events: [earlier, current, later], errors: [] });
+      const remove = vi.spyOn(mailClient, "deleteCalendarEvent").mockResolvedValue();
+      renderWeek();
+      const buttons = await calendarGrid().findAllByRole("button", { name: /^Daily standup/ });
+      expect(buttons).toHaveLength(3);
+      fireEvent.click(buttons[1]);
+      const details = screen.getByRole("region", { name: "Daily standup details" });
+      fireEvent.click(within(details).getByRole("button", { name: "Delete Event" }));
+      const confirmDialog = screen.getByRole("dialog", { name: "Delete Repeating Event" });
+      vi.mocked(mailClient.listScheduleEvents).mockImplementation(() => new Promise(() => {}));
+      fireEvent.click(within(confirmDialog).getByRole("radio", { name: "This and Following Events" }));
+      fireEvent.click(within(confirmDialog).getByRole("button", { name: "Delete Following Events" }));
+      await waitFor(() => expect(remove).toHaveBeenCalledWith(current, "following"));
+      await waitFor(() => expect(screen.queryByRole("region", { name: "Daily standup details" })).not.toBeInTheDocument());
+      expect(calendarGrid().getAllByRole("button", { name: /^Daily standup/ })).toHaveLength(1);
     });
 
     it("keeps the event and reports a failed delete", async () => {
@@ -719,8 +758,9 @@ describe("CalendarWeekView", () => {
       fireEvent.click(await calendarGrid().findByRole("button", { name: /^Planning/ }));
       const dialog = screen.getByRole("region", { name: "Planning details" });
       fireEvent.click(within(dialog).getByRole("button", { name: "Delete Event" }));
-      expect(within(dialog).getByRole("group", { name: "Delete event confirmation" })).not.toHaveTextContent("Guests will be notified");
-      fireEvent.click(within(dialog).getByRole("button", { name: "Delete event" }));
+      const confirm = within(dialog).getByRole("group", { name: "Delete event confirmation" });
+      expect(confirm).not.toHaveTextContent("Guests will be notified");
+      fireEvent.click(within(confirm).getByRole("button", { name: "Delete Event" }));
       expect(await within(dialog).findByRole("alert")).toHaveTextContent("Only events you organize can be changed");
       expect(calendarGrid().getByRole("button", { name: /^Planning/ })).toBeInTheDocument();
     });

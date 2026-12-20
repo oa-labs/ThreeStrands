@@ -21,8 +21,9 @@ pub use calendar::{
     AttendeeAvailability, AvailabilityCandidate, AvailabilityPreferences, AvailabilityResult,
     AvailabilityWindow, BusyInterval, CalendarAccount, CalendarOption, CheckProposedTimeRequest,
     CoworkerCalendars, CreateCalendarEventRequest, CreatedEventsResult, EventChangeScope,
-    FindAvailabilityRequest, MeetingAvailabilityRequest, MeetingAvailabilityResult,
-    ProposedTimeCheck, ScheduleEvent, ScheduleResult, UpdateCalendarEventRequest,
+    EventDeleteScope, FindAvailabilityRequest, MeetingAvailabilityRequest,
+    MeetingAvailabilityResult, ProposedTimeCheck, ScheduleEvent, ScheduleResult,
+    UpdateCalendarEventRequest,
 };
 pub use contacts::{
     ContactActivity, ContactFieldSuggestion, ContactFile, ContactFiles, ContactGroup,
