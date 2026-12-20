@@ -141,12 +141,26 @@ describe("demo notes", () => {
 
   it("ranks title matches ahead of prose matches ahead of link-only references", async () => {
     const notes = createDemoNotes();
-    const linkOnly = await notes.createNote("EO", "- [[My EO Software Consultancy Forum - Overview]]");
     const dailyStub = await notes.saveDailyNote("2026-12-21", "- 10:00 am met for [[My EO Software Consultancy Forum - Overview]]", null);
+    const linkOnly = await notes.createNote("EO", "- [[My EO Software Consultancy Forum - Overview]]");
     const prose = await notes.createNote("Joel/Jill - May 13, 2026", "Spoke with her team and consultant.");
     const titleMatch = await notes.createNote("My EO Software Consultancy Forum - Overview", "Background notes.");
 
     const ids = (await notes.searchNotes("consultan", 10)).map((hit) => hit.id);
     expect(ids).toEqual([titleMatch.id, prose.id, linkOnly.id, dailyStub.note!.id]);
+  });
+
+  it("prefers more matches over shorter notes and favors recently visited notes on equal matches", async () => {
+    const notes = createDemoNotes();
+    const filler = "Background operations context. ".repeat(40);
+    const rich = await notes.createNote("Quarterly Review", `${filler} consultant one, consultant two, consultant three.`);
+    const tiny = await notes.createNote("Quick Note", "consultant");
+    expect((await notes.searchNotes("consultan", 10)).map((hit) => hit.id)).toEqual([rich.id, tiny.id]);
+
+    const first = await notes.createNote("Consultancy Alpha", "notes");
+    const second = await notes.createNote("Consultancy Beta", "notes");
+    expect((await notes.searchNotes("consultan", 10)).slice(0, 2).map((hit) => hit.id)).toEqual([second.id, first.id]);
+    await notes.recordNoteVisit(first.id);
+    expect((await notes.searchNotes("consultan", 10)).slice(0, 2).map((hit) => hit.id)).toEqual([first.id, second.id]);
   });
 });

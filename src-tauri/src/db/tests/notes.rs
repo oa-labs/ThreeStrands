@@ -2270,6 +2270,207 @@ fn note_search_selects_title_or_body_snippet_without_exposing_prose_column() {
 }
 
 #[test]
+fn note_search_prefers_more_matches_over_shorter_notes() {
+    let db = database();
+    let filler = "Detailed background context on operations and planning. ".repeat(60);
+    let same_time = "2026-12-01T12:00:00Z";
+
+    // Tier 0 (title match): long note with title + 4 body matches beats empty title stub.
+    let rich_title = db
+        .create_note(
+            "Consultancy Playbook",
+            &format!(
+                "{filler} Our consultancy met the consultant team; each consultancy review helps the consultant."
+            ),
+        )
+        .unwrap();
+    let stub_title = db.create_note("Consultancy Stub", "").unwrap();
+
+    // Tier 1 (prose match): long note with 4 body matches beats tiny 1-match note.
+    let rich_prose = db
+        .create_note(
+            "Quarterly Review",
+            &format!(
+                "{filler} First consultant call, second consultant review, third consultant note, fourth consultant update."
+            ),
+        )
+        .unwrap();
+    let tiny_prose = db.create_note("Quick Jotting", "ask a consultant").unwrap();
+
+    {
+        let connection = db.test_connection().unwrap();
+        for id in [
+            &rich_title.id,
+            &stub_title.id,
+            &rich_prose.id,
+            &tiny_prose.id,
+        ] {
+            connection
+                .execute(
+                    "UPDATE notes SET updated_at=?2 WHERE id=?1",
+                    rusqlite::params![id, same_time],
+                )
+                .unwrap();
+        }
+    }
+
+    let ids: Vec<String> = db
+        .search_notes("consultan", 10)
+        .unwrap()
+        .into_iter()
+        .map(|hit| hit.id)
+        .collect();
+    assert_eq!(
+        ids,
+        vec![rich_title.id, stub_title.id, rich_prose.id, tiny_prose.id]
+    );
+}
+
+#[test]
+fn note_search_weights_recency_from_edits_and_visits() {
+    let db = database();
+    let now = Utc::now();
+    let ts = |days_ago: i64| (now - chrono::Duration::days(days_ago)).to_rfc3339();
+
+    let recent_edit = db.create_note("Consultancy Alpha", "notes").unwrap();
+    let older_edit = db.create_note("Consultancy Beta", "notes").unwrap();
+    {
+        let connection = db.test_connection().unwrap();
+        connection
+            .execute(
+                "UPDATE notes SET updated_at=?2 WHERE id=?1",
+                rusqlite::params![older_edit.id, ts(365)],
+            )
+            .unwrap();
+    }
+    let ids: Vec<String> = db
+        .search_notes("consultan", 10)
+        .unwrap()
+        .into_iter()
+        .map(|hit| hit.id)
+        .collect();
+    assert_eq!(ids, vec![recent_edit.id.clone(), older_edit.id.clone()]);
+
+    // Visiting the older note refreshes its recency ahead of a 120-day-old edit.
+    {
+        let connection = db.test_connection().unwrap();
+        connection
+            .execute(
+                "UPDATE notes SET updated_at=?2 WHERE id=?1",
+                rusqlite::params![recent_edit.id, ts(120)],
+            )
+            .unwrap();
+    }
+    db.record_note_visit(&older_edit.id).unwrap();
+    let visited_ids: Vec<String> = db
+        .search_notes("consultan", 10)
+        .unwrap()
+        .into_iter()
+        .map(|hit| hit.id)
+        .collect();
+    assert_eq!(visited_ids, vec![older_edit.id, recent_edit.id]);
+
+    // Prose tier: a 30-day-old 5-match note beats a today 1-match stub,
+    // while a today 1-match stub beats a 2-year-old 1-match note.
+    let db2 = database();
+    let recent_rich = db2
+        .create_note(
+            "Deep Dive",
+            "consultant one consultant two consultant three consultant four consultant five",
+        )
+        .unwrap();
+    let today_single = db2.create_note("Fresh Note", "consultant").unwrap();
+    let stale_single = db2.create_note("Old Note", "consultant").unwrap();
+    {
+        let connection = db2.test_connection().unwrap();
+        connection
+            .execute(
+                "UPDATE notes SET updated_at=?2 WHERE id=?1",
+                rusqlite::params![recent_rich.id, ts(30)],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "UPDATE notes SET updated_at=?2 WHERE id=?1",
+                rusqlite::params![today_single.id, ts(0)],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "UPDATE notes SET updated_at=?2 WHERE id=?1",
+                rusqlite::params![stale_single.id, ts(730)],
+            )
+            .unwrap();
+    }
+    let prose_ids: Vec<String> = db2
+        .search_notes("consultant", 10)
+        .unwrap()
+        .into_iter()
+        .map(|hit| hit.id)
+        .collect();
+    assert_eq!(
+        prose_ids,
+        vec![recent_rich.id, today_single.id, stale_single.id]
+    );
+}
+
+#[test]
+fn note_search_weights_partial_title_match_above_short_body_only_match() {
+    let db = database();
+    let filler = "Background notes for the team meeting. ".repeat(60);
+    let same_time = "2026-12-01T12:00:00Z";
+
+    let partial_title = db
+        .create_note("Consultancy Notes", &format!("{filler} Q1 roadmap."))
+        .unwrap();
+    let short_body = db
+        .create_note("Scratchpad", "consultancy roadmap note")
+        .unwrap();
+    {
+        let connection = db.test_connection().unwrap();
+        for id in [&partial_title.id, &short_body.id] {
+            connection
+                .execute(
+                    "UPDATE notes SET updated_at=?2 WHERE id=?1",
+                    rusqlite::params![id, same_time],
+                )
+                .unwrap();
+        }
+    }
+
+    let ids: Vec<String> = db
+        .search_notes("consultan roadmap", 10)
+        .unwrap()
+        .into_iter()
+        .map(|hit| hit.id)
+        .collect();
+    assert_eq!(ids, vec![partial_title.id, short_body.id]);
+}
+
+#[test]
+fn count_highlighted_tokens_counts_adjacent_and_separated_matches_equally() {
+    assert_eq!(
+        count_highlighted_tokens("\u{1}Software Consultancy\u{2}"),
+        2
+    );
+    assert_eq!(
+        count_highlighted_tokens("\u{1}Software\u{2} ... \u{1}Consultancy\u{2}"),
+        2
+    );
+    assert_eq!(count_highlighted_tokens(""), 0);
+    assert_eq!(count_highlighted_tokens("\u{1}\u{2}"), 0);
+    assert_eq!(count_highlighted_tokens("\u{1}---\u{2}"), 0);
+    assert_eq!(count_highlighted_tokens("\u{1}unclosed"), 1);
+
+    let now = Utc::now();
+    let valid = note_search_score(1, 0, 0, &now.to_rfc3339(), now);
+    let invalid = note_search_score(1, 0, 0, "not-a-timestamp", now);
+    let empty = note_search_score(1, 0, 0, "", now);
+    assert!(valid > invalid);
+    assert!(valid > empty);
+}
+
+#[test]
 fn a_meeting_line_goes_into_its_days_meetings_section_once_per_occurrence() {
     let db = database();
     let first = db

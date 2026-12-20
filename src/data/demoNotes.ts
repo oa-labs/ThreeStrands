@@ -397,23 +397,39 @@ export function createDemoNotes(sources: { threads(): Thread[]; tasks(): ThreadT
     async searchNotes(query, limit, scope = "active") {
       const words = collapseWhitespace(query.toLowerCase()).split(" ").filter(Boolean);
       if (!words.length || scope === "published") return [];
-      const ranked: { note: Note; tier: number }[] = [];
+      const saturated = (hits: number, weight: number, saturation: number) => hits > 0 ? weight * (hits / (hits + saturation)) : 0;
+      const countWordMatches = (text: string) => (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
+        .filter((token) => words.some((word) => token.startsWith(word))).length;
+      const nowMs = Date.parse(now());
+      const ranked: { note: Note; tier: number; score: number; lastActive: string }[] = [];
       for (const note of notes.values()) {
         if (scope !== "all" && note.trashed !== (scope === "trash")) continue;
         if (scope === "starred" && !note.starred) continue;
         const title = note.title.toLowerCase();
-        const prose = `${note.title} ${noteProseText(note.body)}`.toLowerCase();
-        const full = `${note.title} ${notePlainText(note.body)}`.toLowerCase();
+        const proseBody = noteProseText(note.body);
+        const fullBody = notePlainText(note.body);
+        const prose = `${note.title} ${proseBody}`.toLowerCase();
+        const full = `${note.title} ${fullBody}`.toLowerCase();
         const tier = words.every((word) => title.includes(word)) ? 0
           : words.every((word) => prose.includes(word)) ? 1
           : words.every((word) => full.includes(word)) ? 2
           : -1;
-        if (tier >= 0) ranked.push({ note, tier });
+        if (tier < 0) continue;
+        const titleHits = countWordMatches(note.title);
+        const proseHits = countWordMatches(proseBody);
+        const linkHits = Math.max(0, countWordMatches(fullBody) - proseHits);
+        const base = saturated(titleHits, 10, 2) + saturated(proseHits, 4, 4) + saturated(linkHits, 1, 4);
+        const visited = visits.get(note.id) ?? "";
+        const lastActive = visited > note.updatedAt ? visited : note.updatedAt;
+        const activeMs = Date.parse(lastActive);
+        const ageDays = Number.isFinite(nowMs) && Number.isFinite(activeMs) ? Math.max(0, (nowMs - activeMs) / 86_400_000) : 36_500;
+        ranked.push({ note, tier, score: base / (1 + ageDays / 180), lastActive });
       }
       return ranked
         .sort((a, b) => a.tier - b.tier
+          || b.score - a.score
           || Number(Boolean(a.note.dailyDate)) - Number(Boolean(b.note.dailyDate))
-          || b.note.updatedAt.localeCompare(a.note.updatedAt)
+          || b.lastActive.localeCompare(a.lastActive)
           || a.note.id.localeCompare(b.note.id))
         .slice(0, limit)
         .map(({ note }): NoteSearchHit => ({ id: note.id, title: note.title, dailyDate: note.dailyDate, matchSnippet: preview(note.body), trashed: note.trashed, starred: Boolean(note.starred) }));

@@ -34,6 +34,15 @@ const NOTE_COLUMNS: &str =
 const PREVIEW_CHARS: usize = 140;
 /// Keep the first highlighted word near the start of a one-line search result.
 const SNIPPET_LEADING_CHARS: usize = 24;
+/// Age, in days, at which a note's match score counts for half as much as an
+/// identical match touched right now (via edit or visit).
+const NOTE_RECENCY_HALF_WEIGHT_DAYS: f64 = 180.0;
+const TITLE_MATCH_WEIGHT: f64 = 10.0;
+const TITLE_MATCH_SATURATION: f64 = 2.0;
+const PROSE_MATCH_WEIGHT: f64 = 4.0;
+const PROSE_MATCH_SATURATION: f64 = 4.0;
+const LINK_MATCH_WEIGHT: f64 = 1.0;
+const LINK_MATCH_SATURATION: f64 = 4.0;
 /// Most rows one list or search returns.
 const MAX_LIST_ROWS: usize = 500;
 
@@ -630,6 +639,65 @@ fn focus_search_snippet(snippet: String) -> String {
     format!("…{}", snippet[start..].trim_start())
 }
 
+/// Counts matched alphanumeric tokens inside FTS5 `\u{1}...\u{2}` highlight
+/// spans. Adjacent matched words merged into one span still count separately.
+fn count_highlighted_tokens(highlighted: &str) -> usize {
+    highlighted
+        .split('\u{1}')
+        .skip(1)
+        .map(|segment| {
+            let span = segment
+                .split_once('\u{2}')
+                .map_or(segment, |(span, _)| span);
+            let mut count = 0;
+            let mut in_word = false;
+            for ch in span.chars() {
+                if ch.is_alphanumeric() {
+                    if !in_word {
+                        count += 1;
+                        in_word = true;
+                    }
+                } else {
+                    in_word = false;
+                }
+            }
+            count
+        })
+        .sum()
+}
+
+fn saturated(hits: usize, weight: f64, saturation: f64) -> f64 {
+    let hits = hits as f64;
+    if hits <= 0.0 {
+        0.0
+    } else {
+        weight * (hits / (hits + saturation))
+    }
+}
+
+/// Length-neutral search score favoring title matches, repeated matches, and
+/// recently edited or visited notes.
+fn note_search_score(
+    title_hits: usize,
+    prose_hits: usize,
+    link_hits: usize,
+    last_active_at: &str,
+    now: chrono::DateTime<Utc>,
+) -> f64 {
+    let base = saturated(title_hits, TITLE_MATCH_WEIGHT, TITLE_MATCH_SATURATION)
+        + saturated(prose_hits, PROSE_MATCH_WEIGHT, PROSE_MATCH_SATURATION)
+        + saturated(link_hits, LINK_MATCH_WEIGHT, LINK_MATCH_SATURATION);
+    let age_days = chrono::DateTime::parse_from_rfc3339(last_active_at)
+        .map(|ts| {
+            let seconds = now
+                .signed_duration_since(ts.with_timezone(&Utc))
+                .num_seconds();
+            (seconds.max(0) as f64) / 86_400.0
+        })
+        .unwrap_or(36_500.0);
+    base / (1.0 + age_days / NOTE_RECENCY_HALF_WEIGHT_DAYS)
+}
+
 fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<NoteSummary> {
     Ok(NoteSummary {
         id: row.get(0)?,
@@ -1101,40 +1169,47 @@ impl Database {
         scope: NoteSearchScope,
     ) -> DbResult<Vec<NoteSearchHit>> {
         let query = fts_query(query);
-        if query.trim().is_empty() {
+        let limit = limit.min(MAX_LIST_ROWS);
+        if query.trim().is_empty() || limit == 0 {
             return Ok(Vec::new());
         }
-        self.with_connection(|connection| {
+        let now = Utc::now();
+        struct Candidate {
+            tier: i64,
+            score: f64,
+            last_active_at: String,
+            hit: NoteSearchHit,
+        }
+        let mut candidates = self.with_connection(|connection| {
             let mut statement = connection.prepare(
                 "SELECT n.id, n.title, n.daily_date,
                         snippet(note_search, 3, '\u{1}', '\u{2}', '…', 12),
                         snippet(note_search, 1, '\u{1}', '\u{2}', '…', 12),
-                        n.trashed, n.starred
-                 FROM note_search s JOIN notes n ON n.id=s.note_id
-                 WHERE note_search MATCH ?1 AND (?3 IS NULL OR n.trashed=?3) AND (?4=0 OR n.starred=1)
-                   AND (?5=0 OR EXISTS(
+                        n.trashed, n.starred,
+                        CASE
+                          WHEN s.rowid IN (
+                            SELECT rowid FROM note_search WHERE note_search MATCH 'title : (' || ?1 || ')'
+                          ) THEN 0
+                          WHEN s.rowid IN (
+                            SELECT rowid FROM note_search WHERE note_search MATCH '{title body_prose} : (' || ?1 || ')'
+                          ) THEN 1
+                          ELSE 2
+                        END,
+                        highlight(note_search, 1, '\u{1}', '\u{2}'),
+                        highlight(note_search, 2, '\u{1}', '\u{2}'),
+                        highlight(note_search, 3, '\u{1}', '\u{2}'),
+                        max(COALESCE(v.visited_at, ''), n.updated_at)
+                 FROM note_search s
+                 JOIN notes n ON n.id=s.note_id
+                 LEFT JOIN note_visits v ON v.note_id=n.id
+                 WHERE note_search MATCH ?1 AND (?2 IS NULL OR n.trashed=?2) AND (?3=0 OR n.starred=1)
+                   AND (?4=0 OR EXISTS(
                        SELECT 1 FROM note_publications p WHERE p.note_id=n.id AND p.published_at IS NOT NULL
-                   ))
-                 ORDER BY
-                   CASE
-                     WHEN s.rowid IN (
-                       SELECT rowid FROM note_search WHERE note_search MATCH 'title : (' || ?1 || ')'
-                     ) THEN 0
-                     WHEN s.rowid IN (
-                       SELECT rowid FROM note_search WHERE note_search MATCH '{title body_prose} : (' || ?1 || ')'
-                     ) THEN 1
-                     ELSE 2
-                   END,
-                   bm25(note_search, 0.0, 10.0, 1.0, 0.25),
-                   n.daily_date IS NOT NULL,
-                   n.updated_at DESC,
-                   n.id
-                 LIMIT ?2",
+                   ))",
             )?;
             let rows = statement.query_map(
                 params![
                     query,
-                    limit.min(MAX_LIST_ROWS) as i64,
                     match scope {
                         NoteSearchScope::Active
                         | NoteSearchScope::Starred
@@ -1148,6 +1223,22 @@ impl Database {
                 |row| {
                     let body_snippet: String = row.get(3)?;
                     let title_snippet: String = row.get(4)?;
+                    let tier: i64 = row.get(7)?;
+                    let title_hl: String = row.get(8)?;
+                    let prose_hl: String = row.get(9)?;
+                    let body_hl: String = row.get(10)?;
+                    let last_active_at: String = row.get(11)?;
+                    let title_hits = count_highlighted_tokens(&title_hl);
+                    let prose_hits = count_highlighted_tokens(&prose_hl);
+                    let body_hits = count_highlighted_tokens(&body_hl);
+                    let link_hits = body_hits.saturating_sub(prose_hits);
+                    let score = note_search_score(
+                        title_hits,
+                        prose_hits,
+                        link_hits,
+                        &last_active_at,
+                        now,
+                    );
                     let raw_snippet = if body_snippet.contains('\u{1}') {
                         body_snippet
                     } else if title_snippet.contains('\u{1}') {
@@ -1157,18 +1248,33 @@ impl Database {
                     } else {
                         title_snippet
                     };
-                    Ok(NoteSearchHit {
-                        id: row.get(0)?,
-                        title: row.get(1)?,
-                        daily_date: row.get(2)?,
-                        match_snippet: focus_search_snippet(raw_snippet),
-                        trashed: row.get(5)?,
-                        starred: row.get(6)?,
+                    Ok(Candidate {
+                        tier,
+                        score,
+                        last_active_at,
+                        hit: NoteSearchHit {
+                            id: row.get(0)?,
+                            title: row.get(1)?,
+                            daily_date: row.get(2)?,
+                            match_snippet: focus_search_snippet(raw_snippet),
+                            trashed: row.get(5)?,
+                            starred: row.get(6)?,
+                        },
                     })
                 },
             )?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
-        })
+        })?;
+        candidates.sort_by(|a, b| {
+            a.tier
+                .cmp(&b.tier)
+                .then_with(|| b.score.total_cmp(&a.score))
+                .then_with(|| a.hit.daily_date.is_some().cmp(&b.hit.daily_date.is_some()))
+                .then_with(|| b.last_active_at.cmp(&a.last_active_at))
+                .then_with(|| a.hit.id.cmp(&b.hit.id))
+        });
+        candidates.truncate(limit);
+        Ok(candidates.into_iter().map(|c| c.hit).collect())
     }
 
     /// The notes that link to `id`, and the titles `id` links to that no
