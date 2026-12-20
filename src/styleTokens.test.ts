@@ -198,8 +198,7 @@ describe("form controls", () => {
     // The generic dialog rule centers the box; the source row must outrank it so a two-line source keeps its box on the title.
     expect(value(".modal-form .modal-form-check", "align-items")).toBe("center");
     expect(value(".modal-form .meeting-prep-source-item", "align-items")).toBe("flex-start");
-    expect(value(".modal-form .meeting-prep-source-item input[type=\"checkbox\"]", "margin-top"))
-      .toBe(value(".meeting-prep-brief-check input[type=\"checkbox\"]", "margin")!.split(" ")[0]);
+    expect(value(".modal-form .meeting-prep-source-item input[type=\"checkbox\"]", "margin-top")).toBe("var(--space-0-5)");
   });
 
   it("keeps note details aligned with the checklist rows", () => {

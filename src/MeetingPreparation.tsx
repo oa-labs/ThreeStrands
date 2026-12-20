@@ -6,7 +6,7 @@ import { AttachmentIcon } from "./AttachmentIcon";
 import { ContextRow, ContextSection, ContextSectionHeader } from "./ContextSections";
 import { formatEventTime, localDay } from "./calendarTime";
 import { mailClient } from "./data/client";
-import type { DraftHandoff, DraftHandoffRequest, FollowThroughSave, MeetingAgendaSave, MeetingCommitment, MeetingConversation, MeetingFile, MeetingNoteSource, MeetingOccurrence, MeetingPrepBrief, MeetingPrepSelection, MeetingPromise, MeetingSection, ScheduleEvent } from "./domain";
+import type { DraftHandoff, DraftHandoffRequest, FollowThroughSave, MeetingAgendaSave, MeetingCommitment, MeetingConversation, MeetingFile, MeetingNoteSource, MeetingOccurrence, MeetingPromise, MeetingSection, ScheduleEvent } from "./domain";
 import { errorMessage } from "./errors";
 import { ICON_SIZE } from "./iconSizes";
 import { meetingEventReference } from "./meetingNoteEntry";
@@ -18,7 +18,7 @@ import { EventRecordings } from "./EventRecordings";
 import { MeetingFollowThroughDialog } from "./MeetingFollowThroughDialog";
 import { MeetingFollowUpDialog } from "./MeetingFollowUpDialog";
 import type { MailAccountChoice } from "./meetingPrep";
-import { MeetingPrepBriefCard, MeetingPrepSourcesDialog } from "./MeetingPrepBrief";
+import { MeetingPrepAgendaDialog, type MeetingAgendaDraft } from "./MeetingPrepBrief";
 import { itemsFromSection } from "./meetingFollowThrough";
 import { submitOnModEnter } from "./submitOnModEnter";
 
@@ -106,8 +106,8 @@ export function MeetingPreparation({ event, mailAccounts, refreshKey, onOpenNote
   const reference = meetingEventReference(event);
   const prep = useMeetingPreparation(reference, refreshKey);
   const [choosingScope, setChoosingScope] = useState(false);
-  const [choosingSources, setChoosingSources] = useState(false);
-  const [briefState, setBriefState] = useState<{ key: string; brief: MeetingPrepBrief; selection: MeetingPrepSelection } | null>(null);
+  const [preparingAgenda, setPreparingAgenda] = useState(false);
+  const [agendaDraftState, setAgendaDraftState] = useState<{ key: string; draft: MeetingAgendaDraft } | null>(null);
   const [reviewing, setReviewing] = useState(false);
   const [drafting, setDrafting] = useState(false);
   const [expandedAttendeesFor, setExpandedAttendeesFor] = useState<string | null>(null);
@@ -116,7 +116,8 @@ export function MeetingPreparation({ event, mailAccounts, refreshKey, onOpenNote
   const context = prep.context;
   const occurrenceHref = reference ? noteReferenceHref(reference) : undefined;
   const meetingKey = occurrenceHref ?? event.id;
-  const activeBrief = briefState && briefState.key === meetingKey ? briefState : null;
+  const activeAgendaDraft = agendaDraftState && agendaDraftState.key === meetingKey ? agendaDraftState.draft : null;
+  const hasResumableAgenda = Boolean(activeAgendaDraft && (activeAgendaDraft.brief || activeAgendaDraft.items.some((item) => item.text.trim().length > 0)));
   const showAllAttendees = expandedAttendeesFor !== null && expandedAttendeesFor === meetingKey;
   const aiProvider = readAiProvider();
   const meetingAiEnabled = aiProvider !== "none" && aiAreaEnabled(readAiFeatures(), "meetings");
@@ -292,8 +293,8 @@ export function MeetingPreparation({ event, mailAccounts, refreshKey, onOpenNote
       {actions || canPrepareAgenda ? (
         <div className="meeting-prep-actions" role="group" aria-label="Meeting actions">
           {canPrepareAgenda ? (
-            <button type="button" className="btn btn-sm" onClick={() => setChoosingSources(true)}>
-              {activeBrief ? "Refresh Agenda…" : "Prepare Agenda…"}
+            <button type="button" className="btn btn-sm" onClick={() => setPreparingAgenda(true)}>
+              {hasResumableAgenda ? "Resume Agenda…" : "Prepare Agenda…"}
             </button>
           ) : null}
           {actions}
@@ -309,20 +310,6 @@ export function MeetingPreparation({ event, mailAccounts, refreshKey, onOpenNote
     {prep.error ? <p className="context-status" role="alert">{prep.error} <button type="button" className="btn-link" onClick={prep.reload}>Try Again</button></p> : null}
     {context ? <>
       {!context.event ? <p className="context-status">This meeting isn't in this device's calendar cache, so only its notes are shown.</p> : null}
-      {activeBrief ? (
-        <MeetingPrepBriefCard
-          event={event}
-          context={context}
-          brief={activeBrief.brief}
-          ownAddresses={ownAddresses}
-          onOpenNote={onOpenNote}
-          onOpenThread={onOpenThread}
-          onOpenTask={onOpenTask}
-          onChangeSources={() => setChoosingSources(true)}
-          onDismiss={() => setBriefState(null)}
-          onAgendaSaved={onAgendaSaved}
-        />
-      ) : null}
       {ended ? followThroughSection : null}
       {promises.length ? <ContextSection id="meeting-prep-promises" title="Open promises" count={promises.length}
         rows={promiseRows(promises)}
@@ -404,15 +391,22 @@ export function MeetingPreparation({ event, mailAccounts, refreshKey, onOpenNote
       onClose={() => setChoosingScope(false)}
       onChoose={(accounts) => { prep.setMailScope(accounts); setChoosingScope(false); }}
     /> : null}
-    {choosingSources && reference && context?.event ? <MeetingPrepSourcesDialog
+    {preparingAgenda && reference && context?.event ? <MeetingPrepAgendaDialog
       event={event}
       reference={reference}
+      context={context}
       mailScope={prep.mailScope}
-      initialSelection={activeBrief?.selection ?? null}
-      onClose={() => setChoosingSources(false)}
-      onGenerated={(brief, selection) => {
-        setBriefState({ key: meetingKey, brief, selection });
-        setChoosingSources(false);
+      ownAddresses={ownAddresses}
+      initialDraft={activeAgendaDraft}
+      onDraftChange={(draft) => setAgendaDraftState({ key: meetingKey, draft })}
+      onClose={() => setPreparingAgenda(false)}
+      onOpenNote={onOpenNote}
+      onOpenThread={onOpenThread}
+      onOpenTask={onOpenTask}
+      onAgendaSaved={(saved) => {
+        setAgendaDraftState(null);
+        setPreparingAgenda(false);
+        onAgendaSaved?.(saved);
       }}
     /> : null}
   </section>;

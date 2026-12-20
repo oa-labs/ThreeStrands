@@ -236,6 +236,7 @@ export async function saveMeetingAgenda(
   destination: { noteId: string; dailyDate: string | null; revision: string } | null,
   operationId: string,
   items: readonly string[],
+  afterUndo?: (note: Note) => Promise<void>,
 ) {
   const reference = meetingEventReference(event);
   if (!reference) throw new Error("This meeting can't be added to a note.");
@@ -255,8 +256,9 @@ export async function saveMeetingAgenda(
   await notesChanged(key);
   return { ...saved, async undo() {
     await prepareNoteMutation(key);
-    await mailClient.undoMeetingAgenda(operationId);
+    const result = await mailClient.undoMeetingAgenda(operationId);
     await notesChanged(key);
+    await afterUndo?.(result.note);
   } };
 }
 

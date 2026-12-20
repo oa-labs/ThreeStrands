@@ -360,24 +360,31 @@ describe("MeetingPreparation", () => {
     fireEvent.click(dialog.getByRole("button", { name: "Generate Agenda" }));
     await waitFor(() => expect(prepareBrief).toHaveBeenCalledTimes(1));
 
-    const briefRegion = within(await screen.findByRole("region", { name: "Suggested agenda brief" }));
-    expect(briefRegion.getByText("Approve Q4 creative")).toBeInTheDocument();
-    expect(briefRegion.getByText("1 unverified suggestion was withheld.")).toBeInTheDocument();
+    // Everything stays inside the dialog; nothing is inserted into the sidebar.
+    expect(screen.queryByRole("region", { name: "Suggested agenda brief" })).not.toBeInTheDocument();
+    expect(await dialog.findByDisplayValue(/Approve Q4 creative/)).toBeInTheDocument();
+    expect(dialog.getByText("1 unverified suggestion was withheld.")).toBeInTheDocument();
 
-    // Clicking citations navigates to the cited thread and note.
-    fireEvent.click(briefRegion.getAllByRole("button", { name: "Agenda thread" })[0]);
+    // Clicking a citation closes the dialog, navigates, and lets the user resume.
+    fireEvent.click(dialog.getAllByRole("button", { name: "Agenda thread" })[0]);
     expect(handlers.onOpenThread).toHaveBeenCalledWith("t1");
-    fireEvent.click(briefRegion.getByRole("button", { name: "2026-11-16" }));
-    expect(handlers.onOpenNote).toHaveBeenCalledWith("daily:2026-11-16");
+    expect(screen.queryByRole("dialog", { name: "Prepare Meeting Agenda" })).not.toBeInTheDocument();
 
-    // Adding selected items calls saveMeetingAgenda and hands an Undo callback to onAgendaSaved.
-    fireEvent.click(briefRegion.getByRole("button", { name: "Add Selected to Note" }));
+    // Reopen via Resume Agenda… and verify the generated draft persisted.
+    fireEvent.click(screen.getByRole("button", { name: "Resume Agenda…" }));
+    const resumed = within(await screen.findByRole("dialog", { name: "Prepare Meeting Agenda" }));
+    expect(await resumed.findByDisplayValue(/Approve Q4 creative/)).toBeInTheDocument();
+
+    // Adding selected items calls saveMeetingAgenda, closes the dialog, and hands Undo to onAgendaSaved.
+    fireEvent.click(resumed.getByRole("button", { name: "Add to Note" }));
     await waitFor(() => expect(saveAgenda).toHaveBeenCalledTimes(1));
     expect(saveAgenda.mock.calls[0][6]).toEqual([
       "Approve Q4 creative — Finalize the deck before launch.",
       "Follow-up: Send the deck",
     ]);
     await waitFor(() => expect(onAgendaSaved).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("dialog", { name: "Prepare Meeting Agenda" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Prepare Agenda…" })).toBeInTheDocument();
     await act(async () => { await onAgendaSaved.mock.calls[0][0].undo(); });
     expect(undoAgenda).toHaveBeenCalledTimes(1);
   });
