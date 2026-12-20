@@ -89,8 +89,6 @@
 .planning-inbox-tab { padding: var(--space-1) var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--secondary); font-size: var(--text-control); font-weight: var(--weight-medium); cursor: pointer; }
 .planning-inbox-tab:focus-visible { outline: none; box-shadow: var(--focus-ring); }
 .planning-inbox-tab[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 10%, var(--surface)); border-color: var(--accent); color: var(--accent); }
-.notes-meeting-preparation:focus { outline: none; }
-.notes-meeting-preparation:focus-visible { box-shadow: var(--focus-ring); border-radius: var(--radius-sm); }
 .today-panel-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-2); padding: var(--space-4); }
 .today-panel-heading h2 { display: flex; align-items: center; gap: var(--space-2); margin: 0; font-size: var(--text-pane-title); }
 .today-panel-heading h2 > svg { flex-shrink: 0; }

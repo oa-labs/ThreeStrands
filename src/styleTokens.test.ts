@@ -85,9 +85,14 @@ describe("spacing", () => {
     expect(value(".row-leading", "flex")).toBe("0 0 var(--check-size)");
   });
 
-  it("aligns the Notes tabs with the note titles", () => {
+  it("aligns the Notes list header, search, errors, and footer with the note titles", () => {
     const rowInset = value(".notes-list-select", "padding")!.split(" ")[1];
     expect(value(".notes-tabs", "padding-inline-start")).toBe(rowInset);
+    expect(value(".notes-search", "padding-inline")).toBe(rowInset);
+    expect(value(".notes-list-heading", "padding-inline")).toBe(rowInset);
+    expect(value(".notes-list-pane > .context-status", "padding")!.split(" ")[1]).toBe(rowInset);
+    expect(value(".notes-list-pane > .form-error", "padding-inline")).toBe(rowInset);
+    expect(value(".notes-list-footer", "margin")!.split(" ")[1]).toBe(rowInset);
   });
 
   it("reserves the note heading's action height even when the note has no Trash button", () => {
