@@ -263,7 +263,7 @@ export function App() {
   const selection = useThreadSelection({ threads, selectedId, setSelectedId, query, includeArchived, contextOpenedThreadRef, activeMessageFilters, setActiveMessageFilters });
   const {
     checkedIds, setCheckedIds, selectedThreadRowRef,
-    visibleThreads, selected, selectThread,
+    visibleThreads, selected, selectedIndex, selectThread,
   } = selection;
   const [notice, setNotice] = useNotice();
   const openRecordingSettings = useCallback(() => openSettingsAt("meetingRecording"), [openSettingsAt]);
@@ -757,6 +757,13 @@ export function App() {
     setSearchOpen(false);
     selectedThreadRowRef.current?.focus();
   }, [selectedThreadRowRef, setQuery, setSearchOpen, activeSavedSearch, goToInboxTab]);
+  const navigateSearchResults = useCallback((direction: 1 | -1) => {
+    if (visibleThreads.length === 0) return;
+    const nextIndex = Math.max(0, Math.min(visibleThreads.length - 1, selectedIndex + direction));
+    const nextThread = visibleThreads[nextIndex];
+    if (!nextThread || nextThread.id === selectedId) return;
+    selectThreadFromList(nextThread.id);
+  }, [visibleThreads, selectedIndex, selectedId, selectThreadFromList]);
   // The Calendar selection stays in App: the command context and the Calendar
   // workspace share it, while the note workflows only open notes from it.
   const [calendarSelectedEvent, setCalendarSelectedEvent] = useState<ScheduleEvent | null>(null);
@@ -1313,6 +1320,7 @@ export function App() {
           searchRef={searchRef}
           onCommitSearch={commitMailSearch}
           onCloseSearch={closeSearch}
+          onNavigateSearchResults={navigateSearchResults}
           onToggleInboxOnly={toggleInboxOnly}
           onSearchInput={clearContextOpenedThread}
           onCreateSavedSearch={splitInboxCatalog.createSearch}

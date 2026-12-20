@@ -233,4 +233,84 @@ describe("SearchField suggestions", () => {
     act(() => input.blur());
     expect(localStorage.getItem(RECENT_SEARCHES_KEY)).toBeNull();
   });
+
+  it("navigates results with Up and Down once a committed query has no open suggestions", () => {
+    const onNavigateResults = vi.fn();
+    const { input } = renderField("roadmap", { onNavigateResults });
+    act(() => input.focus());
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+
+    const down = fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(down).toBe(false);
+    expect(onNavigateResults).toHaveBeenLastCalledWith(1);
+    expect(input).toHaveFocus();
+
+    const up = fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(up).toBe(false);
+    expect(onNavigateResults).toHaveBeenLastCalledWith(-1);
+    expect(input).toHaveFocus();
+  });
+
+  it("uses Up and Down for suggestions while open and for results once dismissed", () => {
+    const onNavigateResults = vi.fn();
+    const { input } = renderField("", { onNavigateResults });
+    type(input, "i");
+    expect(screen.getByRole("listbox")).toBeInTheDocument();
+
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "ArrowUp" });
+    expect(onNavigateResults).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    // Draft "i" was not committed yet, so the first ArrowDown commits it.
+    expect(onNavigateResults).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(onNavigateResults).toHaveBeenCalledWith(1);
+  });
+
+  it("dismisses suggestions when choosing a recent search that matches an operator prefix", () => {
+    localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(["in"]));
+    const onNavigateResults = vi.fn();
+    const { input, props } = renderField("", { onNavigateResults });
+    act(() => input.focus());
+    fireEvent.click(screen.getByRole("option", { name: "in" }));
+    expect(input).toHaveValue("in");
+    expect(props.onCommit).toHaveBeenLastCalledWith("in");
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(onNavigateResults).toHaveBeenCalledWith(1);
+  });
+
+  it("commits a pending draft on ArrowDown before navigating results", () => {
+    const onNavigateResults = vi.fn();
+    const { input, props } = renderField("", { onNavigateResults });
+    type(input, "roadmap");
+    expect(props.onCommit).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(props.onCommit).toHaveBeenCalledWith("roadmap");
+    expect(onNavigateResults).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(onNavigateResults).toHaveBeenCalledWith(1);
+  });
+
+  it("does not navigate results when empty or when arrow keys have modifiers", () => {
+    const onNavigateResults = vi.fn();
+    const { input, rerender, props } = renderField("", { onNavigateResults });
+    act(() => input.focus());
+    expect(fireEvent.keyDown(input, { key: "ArrowDown" })).toBe(true);
+    expect(fireEvent.keyDown(input, { key: "ArrowUp" })).toBe(true);
+    expect(onNavigateResults).not.toHaveBeenCalled();
+
+    rerender(<SearchField {...props} query="roadmap" />);
+    for (const modifier of [{ shiftKey: true }, { metaKey: true }, { ctrlKey: true }, { altKey: true }]) {
+      fireEvent.keyDown(input, { key: "ArrowDown", ...modifier });
+      fireEvent.keyDown(input, { key: "ArrowUp", ...modifier });
+    }
+    expect(onNavigateResults).not.toHaveBeenCalled();
+  });
 });

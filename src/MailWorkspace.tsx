@@ -128,6 +128,7 @@ type MailWorkspaceProps = {
   searchRef: RefObject<HTMLInputElement | null>;
   onCommitSearch(next: string): void;
   onCloseSearch(): void;
+  onNavigateSearchResults?: (direction: 1 | -1) => void;
   onToggleInboxOnly(): void;
   onSearchInput(): void;
   onCreateSavedSearch: ReturnType<typeof useSplitInboxes>["createSearch"];
@@ -207,6 +208,7 @@ export function MailWorkspace({
   searchRef,
   onCommitSearch,
   onCloseSearch,
+  onNavigateSearchResults,
   onToggleInboxOnly,
   onSearchInput,
   onCreateSavedSearch,
@@ -473,6 +475,7 @@ export function MailWorkspace({
               onCommit={onCommitSearch}
               onInput={onSearchInput}
               onEscape={onCloseSearch}
+              onNavigateResults={onNavigateSearchResults}
               inboxOnly={inboxOnly}
               onToggleInboxOnly={onToggleInboxOnly}
               labels={searchLabelNames}

@@ -1851,6 +1851,33 @@ describe("search debounce", () => {
     await waitFor(() => expect(searchThreads).toHaveBeenCalledTimes(1));
     expect(searchThreads).toHaveBeenCalledWith(expect.objectContaining({ query: "roa" }), undefined);
   });
+
+  it("moves through matching conversations with Up and Down without leaving Search Mail", async () => {
+    render(<App />);
+    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+
+    fireEvent.keyDown(window, { key: "/" });
+    const search = await screen.findByRole("textbox", { name: "Search Mail" });
+    expect(search).toHaveFocus();
+
+    fireEvent.change(search, { target: { value: "local" } });
+    await advance(SEARCH_DEBOUNCE_MS);
+    const list = within(screen.getByRole("listbox"));
+    const first = await list.findByRole("option", { name: /Phase 1: read and triage/ });
+    const second = await list.findByRole("option", { name: /Your inbox stays local/ });
+    await waitFor(() => expect(first).toHaveAttribute("aria-selected", "true"));
+    expect(screen.getByRole("heading", { name: "Phase 1: read and triage" })).toBeInTheDocument();
+
+    fireEvent.keyDown(search, { key: "ArrowDown" });
+    await waitFor(() => expect(second).toHaveAttribute("aria-selected", "true"));
+    expect(await screen.findByRole("heading", { name: "Your inbox stays local" })).toBeInTheDocument();
+    expect(search).toHaveFocus();
+
+    fireEvent.keyDown(search, { key: "ArrowUp" });
+    await waitFor(() => expect(first).toHaveAttribute("aria-selected", "true"));
+    expect(await screen.findByRole("heading", { name: "Phase 1: read and triage" })).toBeInTheDocument();
+    expect(search).toHaveFocus();
+  });
 });
 
 describe("account selection persistence", () => {

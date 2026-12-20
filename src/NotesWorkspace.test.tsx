@@ -847,6 +847,60 @@ describe("Notes workspace", () => {
     expect(firstRow).toHaveFocus();
   });
 
+  it("moves through matching notes with Up and Down without leaving Search Notes", async () => {
+    const first = await mailClient.createNote(uniqueTitle("Arrow search first"), "arrownavneedle one");
+    const second = await mailClient.createNote(uniqueTitle("Arrow search second"), "arrownavneedle two");
+    const visible = [first, second].map((note) => ({ ...note, preview: note.body, visitedAt: null, matchSnippet: note.body }));
+    vi.spyOn(mailClient, "searchNotes").mockResolvedValue(visible);
+    shortcuts();
+    render(<NotesWorkspace />);
+    await screen.findByRole("button", { name: /^Today/ });
+    fireEvent.keyDown(document.body, { key: "/" });
+    const search = screen.getByRole("searchbox", { name: "Search Notes" });
+    expect(search).toHaveFocus();
+    fireEvent.change(search, { target: { value: "arrownavneedle" } });
+    const list = within(await screen.findByRole("list", { name: "Matching notes" }));
+    const firstRow = await list.findByRole("button", { name: new RegExp(first.title) });
+    const secondRow = list.getByRole("button", { name: new RegExp(second.title) });
+    const scrollIntoView = vi.fn();
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoView;
+    try {
+      fireEvent.keyDown(search, { key: "ArrowDown" });
+      expect(firstRow).toHaveAttribute("aria-current", "true");
+      expect(search).toHaveFocus();
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+      expect(scrollIntoView.mock.contexts).toContain(firstRow);
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Note text" })).toHaveValue("arrownavneedle one"));
+
+      fireEvent.keyDown(search, { key: "ArrowDown" });
+      expect(secondRow).toHaveAttribute("aria-current", "true");
+      expect(search).toHaveFocus();
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Note text" })).toHaveValue("arrownavneedle two"));
+
+      // Clamps at the bottom.
+      fireEvent.keyDown(search, { key: "ArrowDown" });
+      expect(secondRow).toHaveAttribute("aria-current", "true");
+      expect(search).toHaveFocus();
+
+      // Modified arrows do not move selection.
+      fireEvent.keyDown(search, { key: "ArrowUp", shiftKey: true });
+      expect(secondRow).toHaveAttribute("aria-current", "true");
+
+      fireEvent.keyDown(search, { key: "ArrowUp" });
+      expect(firstRow).toHaveAttribute("aria-current", "true");
+      expect(search).toHaveFocus();
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Note text" })).toHaveValue("arrownavneedle one"));
+
+      fireEvent.keyDown(search, { key: "Enter" });
+      expect(search).not.toHaveFocus();
+      expect(firstRow).toHaveFocus();
+    } finally {
+      if (originalScrollIntoView) HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+      else delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
+    }
+  });
+
   it("says Saved after a save, then clears it", async () => {
     const note = await mailClient.createNote(uniqueTitle("Quiet"), "");
     render(<NotesWorkspace request={{ kind: "note", id: 1, noteId: note.id }} />);

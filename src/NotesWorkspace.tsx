@@ -419,10 +419,14 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
           date: note.updatedAt,
         })),
       ];
-  const moveSelection = (direction: 1 | -1) => {
+  const moveSelection = (direction: 1 | -1, { focus = true }: { focus?: boolean } = {}) => {
     const index = list.findIndex((row) => row.key === selectedKey);
     const next = list[Math.max(0, Math.min(list.length - 1, index + direction))];
-    if (next) { select(next.target); rows.current.get(next.key)?.focus(); }
+    if (!next) return;
+    if (next.key !== selectedKey) select(next.target);
+    const row = rows.current.get(next.key);
+    if (focus) row?.focus();
+    else row?.scrollIntoView?.({ block: "nearest" });
   };
   /** Pages the open note by most of a screen, as Space pages a message. */
   const pageNote = (direction: 1 | -1) => {
@@ -715,6 +719,17 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
               data-shortcut-scope="search" data-mailbox-tab-shortcut
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing) return;
+                if (
+                  query.trim()
+                  && (event.key === "ArrowDown" || event.key === "ArrowUp")
+                  && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey
+                ) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  moveSelection(event.key === "ArrowDown" ? 1 : -1, { focus: false });
+                  return;
+                }
                 if (event.key === "Enter") { event.preventDefault(); search.current?.blur(); focusSelectedRow(); return; }
                 if (event.key !== "Escape") return;
                 event.preventDefault(); event.stopPropagation();

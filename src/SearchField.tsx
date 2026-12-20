@@ -35,6 +35,8 @@ type SearchFieldProps = {
   labels?: readonly string[];
   /** Contacts matching a `from:`/`to:` value, best first. */
   loadContacts?: (query: string) => Promise<SuggestionContact[]>;
+  /** Moves selection through the matching results when suggestions are closed. */
+  onNavigateResults?: (direction: 1 | -1) => void;
 };
 
 const NO_LABELS: readonly string[] = [];
@@ -71,6 +73,7 @@ export function SearchField({
   labels = NO_LABELS,
   loadContacts,
   onSaveSearch,
+  onNavigateResults,
 }: SearchFieldProps) {
   const listId = useId();
   const [draft, setDraft] = useState(query);
@@ -169,6 +172,7 @@ export function SearchField({
     if (suggestion.kind === "recent") {
       commitNow(next.query);
       setRecentSearches(recordRecentSearch(next.query));
+      setDismissed(true);
     }
   }
 
@@ -199,11 +203,27 @@ export function SearchField({
             data-mailbox-tab-shortcut
             data-shortcut-scope="search"
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
               if (visible && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
                 event.preventDefault();
                 const step = event.key === "ArrowDown" ? 1 : -1;
                 const from = effectiveIndex < 0 && step < 0 ? suggestions.length : effectiveIndex;
                 setActiveIndex((from + step + suggestions.length) % suggestions.length);
+                return;
+              }
+              if (
+                !visible
+                && onNavigateResults
+                && draft.trim()
+                && (event.key === "ArrowDown" || event.key === "ArrowUp")
+                && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey
+              ) {
+                event.preventDefault();
+                if (draft !== committedRef.current) {
+                  commitNow(draft);
+                  return;
+                }
+                onNavigateResults(event.key === "ArrowDown" ? 1 : -1);
                 return;
               }
               if (event.key === "Enter") {
