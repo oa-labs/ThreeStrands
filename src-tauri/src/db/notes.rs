@@ -24,8 +24,8 @@ use crate::models::{
     NoteSummary, NoteTitle, NotesStorage,
 };
 use crate::notes::{
-    clean_note_title, daily_note_id, extract_links, is_daily_date, plain_text, rewrite_links,
-    title_key,
+    clean_note_title, daily_note_id, extract_links, is_daily_date, plain_text,
+    plain_text_without_wiki_links, rewrite_links, title_key,
 };
 
 const NOTE_COLUMNS: &str =
@@ -319,8 +319,15 @@ fn index(tx: &Transaction<'_>, note: &Note) -> DbResult<()> {
 }
 
 fn insert_search_row(tx: &Transaction<'_>, id: &str, title: &str, body: &str) -> DbResult<()> {
-    tx.prepare_cached("INSERT INTO note_search(note_id, title, body) VALUES (?1,?2,?3)")?
-        .execute(params![id, title, plain_text(body)])?;
+    tx.prepare_cached(
+        "INSERT INTO note_search(note_id, title, body_prose, body) VALUES (?1,?2,?3,?4)",
+    )?
+    .execute(params![
+        id,
+        title,
+        plain_text_without_wiki_links(body),
+        plain_text(body)
+    ])?;
     Ok(())
 }
 
@@ -1100,13 +1107,28 @@ impl Database {
         self.with_connection(|connection| {
             let mut statement = connection.prepare(
                 "SELECT n.id, n.title, n.daily_date,
-                        snippet(note_search, -1, '\u{1}', '\u{2}', '…', 12), n.trashed, n.starred
+                        snippet(note_search, 3, '\u{1}', '\u{2}', '…', 12),
+                        snippet(note_search, 1, '\u{1}', '\u{2}', '…', 12),
+                        n.trashed, n.starred
                  FROM note_search s JOIN notes n ON n.id=s.note_id
                  WHERE note_search MATCH ?1 AND (?3 IS NULL OR n.trashed=?3) AND (?4=0 OR n.starred=1)
                    AND (?5=0 OR EXISTS(
                        SELECT 1 FROM note_publications p WHERE p.note_id=n.id AND p.published_at IS NOT NULL
                    ))
-                 ORDER BY rank
+                 ORDER BY
+                   CASE
+                     WHEN s.rowid IN (
+                       SELECT rowid FROM note_search WHERE note_search MATCH 'title : (' || ?1 || ')'
+                     ) THEN 0
+                     WHEN s.rowid IN (
+                       SELECT rowid FROM note_search WHERE note_search MATCH '{title body_prose} : (' || ?1 || ')'
+                     ) THEN 1
+                     ELSE 2
+                   END,
+                   bm25(note_search, 0.0, 10.0, 1.0, 0.25),
+                   n.daily_date IS NOT NULL,
+                   n.updated_at DESC,
+                   n.id
                  LIMIT ?2",
             )?;
             let rows = statement.query_map(
@@ -1124,13 +1146,24 @@ impl Database {
                     matches!(scope, NoteSearchScope::Published)
                 ],
                 |row| {
+                    let body_snippet: String = row.get(3)?;
+                    let title_snippet: String = row.get(4)?;
+                    let raw_snippet = if body_snippet.contains('\u{1}') {
+                        body_snippet
+                    } else if title_snippet.contains('\u{1}') {
+                        title_snippet
+                    } else if !body_snippet.is_empty() {
+                        body_snippet
+                    } else {
+                        title_snippet
+                    };
                     Ok(NoteSearchHit {
                         id: row.get(0)?,
                         title: row.get(1)?,
                         daily_date: row.get(2)?,
-                        match_snippet: focus_search_snippet(row.get(3)?),
-                        trashed: row.get(4)?,
-                        starred: row.get(5)?,
+                        match_snippet: focus_search_snippet(raw_snippet),
+                        trashed: row.get(5)?,
+                        starred: row.get(6)?,
                     })
                 },
             )?;

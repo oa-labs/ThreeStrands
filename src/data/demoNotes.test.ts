@@ -138,4 +138,15 @@ describe("demo notes", () => {
     await meetings.undoMeetingFollowThrough("op-waiting-1");
     expect(tasks[0].status).toBe("cancelled");
   });
+
+  it("ranks title matches ahead of prose matches ahead of link-only references", async () => {
+    const notes = createDemoNotes();
+    const linkOnly = await notes.createNote("EO", "- [[My EO Software Consultancy Forum - Overview]]");
+    const dailyStub = await notes.saveDailyNote("2026-12-21", "- 10:00 am met for [[My EO Software Consultancy Forum - Overview]]", null);
+    const prose = await notes.createNote("Joel/Jill - May 13, 2026", "Spoke with her team and consultant.");
+    const titleMatch = await notes.createNote("My EO Software Consultancy Forum - Overview", "Background notes.");
+
+    const ids = (await notes.searchNotes("consultan", 10)).map((hit) => hit.id);
+    expect(ids).toEqual([titleMatch.id, prose.id, linkOnly.id, dailyStub.note!.id]);
+  });
 });

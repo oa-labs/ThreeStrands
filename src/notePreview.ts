@@ -20,7 +20,7 @@ function stripBlockMarkers(line: string): string {
   }
 }
 
-function inlinePlain(line: string): string {
+function inlinePlain(line: string, includeWikiLinks = true): string {
   const chars = [...line];
   const nextPositions = (needle: string[]) => {
     const positions = new Int32Array(chars.length + 1); positions.fill(-1);
@@ -32,16 +32,37 @@ function inlinePlain(line: string): string {
   let out = "";
   let index = 0;
   const run = (ch: string) => { let count = 0; while (chars[index + count] === ch) count++; return count; };
+  const closingBackticks = (from: number, size: number) => {
+    let at = from;
+    while (at < chars.length) {
+      if (chars[at] === "`") {
+        let count = 0;
+        while (chars[at + count] === "`") count++;
+        if (count === size) return at + count;
+        at += count;
+      } else {
+        at++;
+      }
+    }
+    return -1;
+  };
   while (index < chars.length) {
     const ch = chars[index]!;
     const next = chars[index + 1];
     if (ch === "\\" && next !== undefined && /[!-/:-@[-`{-~]/.test(next)) { out += next; index += 2; continue; }
+    if (!includeWikiLinks && ch === "`") {
+      const size = run("`");
+      const end = closingBackticks(index + size, size);
+      if (end >= 0) { out += chars.slice(index + size, end - size).join(""); index = end; continue; }
+      index += size;
+      continue;
+    }
     if (ch === "[" && next === "[") {
       const close = squares[index + 2] ?? -1;
       const inner = close >= 0 && chars[close + 1] === "]" ? chars.slice(index + 2, close).join("") : null;
       if (inner !== null && !inner.includes("[")) {
         const { target, label } = splitWikiLink(inner);
-        if (target) { out += label; index = close + 2; continue; }
+        if (target) { out += includeWikiLinks ? label : " "; index = close + 2; continue; }
       }
       out += ch; index++; continue;
     }
@@ -49,7 +70,7 @@ function inlinePlain(line: string): string {
     if (ch === "[") {
       const close = squares[index + 1];
       const end = close >= 0 && chars[close + 1] === "(" ? parens[close + 2] : -1;
-      if (end >= 0) { out += inlinePlain(chars.slice(index + 1, close).join("")); index = end + 1; continue; }
+      if (end >= 0) { out += inlinePlain(chars.slice(index + 1, close).join(""), includeWikiLinks); index = end + 1; continue; }
       out += ch; index++; continue;
     }
     if (ch === "<" && chars.slice(index, index + 4).join("") === "<!--") {
@@ -81,8 +102,7 @@ function inlinePlain(line: string): string {
   return out;
 }
 
-/** A note's Markdown as the plain text the list shows, by the native rules (src-tauri/src/notes.rs `plain_text`). */
-export function notePlainText(body: string): string {
+function plainTextInner(body: string, includeWikiLinks: boolean): string {
   const lines = body.split(/\r?\n/);
   let start = 0;
   if (lines[0]?.trimEnd() === "---") {
@@ -90,13 +110,28 @@ export function notePlainText(body: string): string {
     if (end !== -1) start = end + 1;
   }
   const words: string[] = [];
+  let fence: { ch: string; size: number } | null = null;
   for (const raw of lines.slice(start)) {
     const line = raw.trim();
-    if (isFence(line) || isRule(line) || isTableDivider(line)) continue;
-    words.push(...inlinePlain(stripBlockMarkers(line)).split(/\s+/).filter(Boolean));
+    if (isFence(line)) {
+      const ch = line[0]!;
+      let size = 0;
+      while (line[size] === ch) size++;
+      if (!fence) fence = { ch, size };
+      else if (fence.ch === ch && size >= fence.size) fence = null;
+      continue;
+    }
+    if (isRule(line) || isTableDivider(line)) continue;
+    words.push(...inlinePlain(stripBlockMarkers(line), includeWikiLinks || fence !== null).split(/\s+/).filter(Boolean));
   }
   return words.join(" ");
 }
+
+/** A note's Markdown as the plain text the list shows, by the native rules (src-tauri/src/notes.rs `plain_text`). */
+export function notePlainText(body: string): string { return plainTextInner(body, true); }
+
+/** Like `notePlainText`, except `[[wiki links]]` in prose are omitted (src-tauri/src/notes.rs `plain_text_without_wiki_links`). */
+export function noteProseText(body: string): string { return plainTextInner(body, false); }
 
 /** The list's preview: plain text, cut with an ellipsis. */
 export function notePreview(body: string): string {

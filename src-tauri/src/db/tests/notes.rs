@@ -2145,6 +2145,131 @@ fn upgrading_notes_replaces_raw_markdown_in_the_search_index() {
 }
 
 #[test]
+fn note_search_ranks_title_above_prose_above_link_only_references() {
+    let db = database();
+    let overview = db
+        .create_note(
+            "My EO Software Consultancy Forum - Overview",
+            &"Detailed background notes covering product roadmap and hiring. ".repeat(40),
+        )
+        .unwrap();
+    let prose = db
+        .create_note(
+            "Joel/Jill - May 13, 2026",
+            "Spoke with her team and consultant about onboarding.",
+        )
+        .unwrap();
+    let link_list = db
+        .create_note(
+            "EO",
+            "- [[My EO Software Consultancy Forum - Overview]]\n- [[My EO Software Consultancy Forum - December, 2026]]",
+        )
+        .unwrap();
+    let mut entry = meeting("eo-forum", true);
+    entry.name = "My EO Software Consultancy Forum".into();
+    let captured = db.add_meeting_to_daily_note(DAY, &entry).unwrap();
+    let meeting_note = captured.meeting_note.unwrap();
+
+    let hits = db.search_notes("consultan", 10).unwrap();
+    let ids: Vec<&str> = hits.iter().map(|hit| hit.id.as_str()).collect();
+    assert_eq!(ids.len(), 5);
+    assert!(ids[..2].contains(&overview.id.as_str()));
+    assert!(ids[..2].contains(&meeting_note.id.as_str()));
+    assert_eq!(ids[2], prose.id.as_str());
+    assert!(ids[3..].contains(&link_list.id.as_str()));
+    assert!(ids[3..].contains(&captured.note.id.as_str()));
+
+    let daily_hit = hits.iter().find(|hit| hit.id == captured.note.id).unwrap();
+    assert!(daily_hit
+        .match_snippet
+        .contains("for My EO Software \u{1}Consultancy\u{2}"));
+    let eo_hit = hits.iter().find(|hit| hit.id == link_list.id).unwrap();
+    assert!(eo_hit.match_snippet.contains("\u{1}Consultancy\u{2}"));
+}
+
+#[test]
+fn note_search_keeps_daily_note_with_prose_above_link_only_matches() {
+    let db = database();
+    let target = db
+        .create_note("Quarterly Forum", "Agenda items for next quarter.")
+        .unwrap();
+    let prose_note = db
+        .create_note("Hiring Notes", "Planning a forum with the leadership team.")
+        .unwrap();
+    let link_list = db
+        .create_note("People Index", "- [[Consultant Notes]]")
+        .unwrap();
+    let daily = db
+        .save_daily_note(
+            DAY,
+            "- 10:00 am met for [[Quarterly Forum]]\n- Discussed hiring a consultant",
+        )
+        .unwrap()
+        .unwrap();
+
+    let consultant_ids: Vec<String> = db
+        .search_notes("consultant", 10)
+        .unwrap()
+        .into_iter()
+        .map(|hit| hit.id)
+        .collect();
+    assert_eq!(consultant_ids, vec![daily.id.clone(), link_list.id]);
+
+    let forum_ids: Vec<String> = db
+        .search_notes("forum", 10)
+        .unwrap()
+        .into_iter()
+        .map(|hit| hit.id)
+        .collect();
+    assert_eq!(forum_ids, vec![target.id, prose_note.id, daily.id]);
+}
+
+#[test]
+fn note_search_ranks_split_title_and_prose_above_link_only_query_match() {
+    let db = database();
+    let split = db
+        .create_note("Consultancy Notes", "Drafted the Q1 roadmap yesterday.")
+        .unwrap();
+    let link_only = db
+        .create_note("Daily Log", "Reviewed roadmap for [[Consultancy]]")
+        .unwrap();
+
+    let ids: Vec<String> = db
+        .search_notes("consultan roadmap", 10)
+        .unwrap()
+        .into_iter()
+        .map(|hit| hit.id)
+        .collect();
+    assert_eq!(ids, vec![split.id, link_only.id]);
+}
+
+#[test]
+fn note_search_selects_title_or_body_snippet_without_exposing_prose_column() {
+    let db = database();
+    let title_only = db
+        .create_note(
+            "Consultancy Overview",
+            "No matching terms inside this body.",
+        )
+        .unwrap();
+    let title_and_body = db
+        .create_note(
+            "Consultancy Playbook",
+            "How our consultancy engages with clients.",
+        )
+        .unwrap();
+
+    let hits = db.search_notes("consultan", 10).unwrap();
+    let title_hit = hits.iter().find(|hit| hit.id == title_only.id).unwrap();
+    assert_eq!(title_hit.match_snippet, "\u{1}Consultancy\u{2} Overview");
+    let body_hit = hits.iter().find(|hit| hit.id == title_and_body.id).unwrap();
+    assert_eq!(
+        body_hit.match_snippet,
+        "How our \u{1}consultancy\u{2} engages with clients."
+    );
+}
+
+#[test]
 fn a_meeting_line_goes_into_its_days_meetings_section_once_per_occurrence() {
     let db = database();
     let first = db

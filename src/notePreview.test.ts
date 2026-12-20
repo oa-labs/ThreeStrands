@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { NOTE_PREVIEW_CHARS, notePlainText, notePreview, noteInlineText } from "./notePreview";
+import { NOTE_PREVIEW_CHARS, notePlainText, noteProseText, notePreview, noteInlineText } from "./notePreview";
 
 // The same cases as `plain_text` in src-tauri/src/notes.rs.
 describe("note previews", () => {
@@ -12,6 +12,14 @@ describe("note previews", () => {
     expect(noteInlineText("1. **Send** [mail](https://example.com)")).toBe("1. Send mail");
     expect(notePlainText("- () Round task\n- (X) Done\n- [] Checklist")).toBe("Round task Done Checklist");
     expect(notePlainText("See ![](attachment:0123456789abcdef0123456789abcdef)<!-- {\"width\":320} --> and [Plan.pdf](attachment:0123456789abcdef0123456789abcdef) <!-- open")).toBe("See and Plan.pdf");
+  });
+
+  it("omits wiki links from prose text while keeping literals and external links", () => {
+    expect(noteProseText("- [10:00 am](threestrands:event/%7B%22id%22%3A%22e%22%7D) met with [Hector](threestrands:contact/%7B%7D) for [[My EO Software Consultancy Forum - December, 2026]]")).toBe("10:00 am met with Hector for");
+    expect(noteProseText("- [[A]]\n- [[B|alias]]")).toBe("");
+    expect(noteProseText("Spoke with consultant about [[Forum]].")).toBe("Spoke with consultant about .");
+    expect(noteProseText("foo[[Bar]]baz")).toBe("foo baz");
+    expect(noteProseText("```md\n[[InFence]]\n```\n`[[Literal]]` and ``x ` [[Double]]`` \\[[Escaped]] [Juniper](https://example.com)")).toBe("InFence [[Literal]] and x ` [[Double]] [[Escaped]] Juniper");
   });
 
   it("cut at the preview length", () => {

@@ -3002,3 +3002,64 @@ fn v158_creates_client_storage_table_and_is_idempotent() {
         .unwrap();
     assert_eq!(value, "dark");
 }
+
+#[test]
+fn v159_adds_body_prose_to_note_search_and_is_idempotent() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    connection
+        .execute_batch(crate::schema::INITIAL_SCHEMA)
+        .unwrap();
+    {
+        let tx = connection.transaction().unwrap();
+        for &(version, step) in super::MIGRATIONS {
+            if version < 159 {
+                step(&tx).unwrap();
+            }
+        }
+        tx.execute_batch(
+            "DROP TABLE IF EXISTS note_search;
+             CREATE VIRTUAL TABLE note_search USING fts5(
+                 note_id UNINDEXED,
+                 title,
+                 body,
+                 tokenize = 'unicode61 remove_diacritics 2'
+             );",
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO notes(id, title, title_key, body, daily_date, created_at, updated_at, trashed, trashed_at, sync_bytes, authored_title, starred, exclude_from_ai)
+             VALUES ('n1', 'Log', 'log', 'Discussed roadmap for [[Consultancy Forum]]', NULL, '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z', 0, NULL, 100, 'Log', 0, 0)",
+            [],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO note_search(note_id, title, body) VALUES ('n1', 'Log', 'Discussed roadmap for Consultancy Forum')",
+            [],
+        )
+        .unwrap();
+        tx.pragma_update(None, "user_version", 158).unwrap();
+        tx.commit().unwrap();
+    }
+
+    super::migrate(&mut connection).unwrap();
+    super::migrate(&mut connection).unwrap();
+
+    let has_body_prose: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('note_search') WHERE name='body_prose')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(has_body_prose);
+
+    let (body_prose, body): (String, String) = connection
+        .query_row(
+            "SELECT body_prose, body FROM note_search WHERE note_id = 'n1'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(body_prose, "Discussed roadmap for");
+    assert_eq!(body, "Discussed roadmap for Consultancy Forum");
+}

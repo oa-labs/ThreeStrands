@@ -4,6 +4,7 @@
 use chrono::Utc;
 
 use super::ensure_note_exclude_from_ai_column;
+use super::ensure_note_search_schema;
 use super::ensure_note_starred_column;
 use super::error;
 use super::reindex_notes;
@@ -84,6 +85,7 @@ pub(super) fn to_v103(tx: &rusqlite::Transaction) -> Result<(), String> {
         .map_err(error)?;
     }
     ensure_note_starred_column(tx)?;
+    ensure_note_search_schema(tx)?;
     crate::db::reconcile_titles(tx).map_err(error)
 }
 

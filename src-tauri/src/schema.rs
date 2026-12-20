@@ -10,6 +10,7 @@ use rusqlite::Connection;
 mod v075_v100;
 mod v101_v125;
 mod v126_v158;
+mod v159;
 
 /// The version `INITIAL_SCHEMA` builds: the fully-migrated v74 baseline. A
 /// database older than this is refused (see [`migrate`]); a fresh one starts
@@ -109,6 +110,7 @@ const MIGRATIONS: &[Migration] = &[
     (156, v126_v158::to_v156),
     (157, v126_v158::to_v157),
     (158, v126_v158::to_v158),
+    (159, v159::to_v159),
 ];
 
 // Steps number consecutively from the baseline, so a gap or a repeat fails to
@@ -262,6 +264,32 @@ fn ensure_note_task_origin_column(tx: &rusqlite::Transaction) -> Result<(), Stri
     if !exists {
         tx.execute_batch("ALTER TABLE note_tasks ADD COLUMN origin TEXT")
             .map_err(error)?;
+    }
+    Ok(())
+}
+
+/// `note_search.body_prose` (v159), ensured before earlier migrations that
+/// reindex `note_search` (v103 `reconcile_titles`, v144 `rebuild_search_index`).
+pub(super) fn ensure_note_search_schema(tx: &rusqlite::Transaction) -> Result<(), String> {
+    let has_prose: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('note_search') WHERE name='body_prose')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(error)?;
+    if !has_prose {
+        tx.execute_batch(
+            "DROP TABLE IF EXISTS note_search;
+             CREATE VIRTUAL TABLE note_search USING fts5(
+                 note_id UNINDEXED,
+                 title,
+                 body_prose,
+                 body,
+                 tokenize = 'unicode61 remove_diacritics 2'
+             );",
+        )
+        .map_err(error)?;
     }
     Ok(())
 }

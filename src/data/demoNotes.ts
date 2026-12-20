@@ -1,7 +1,7 @@
 import { noteItemRanges, extractNoteEntityLinks, MAX_NOTE_TASKS, noteReferenceKey, noteReferenceSeriesKey, contactNoteReferences, type NoteDocument } from "../noteEntities";
 import type { ContactProfile, Thread, ThreadTask, ScheduleEvent, Note, NoteBacklink, NoteLinks, NoteSave, NoteSearchHit, NoteSummary, NoteTitle } from "../domain";
 import { collapseWhitespace, extractWikiLinks, noteTitleKey, rewriteWikiLinks } from "../noteWikiLinks";
-import { notePlainText, notePreview, noteInlineText } from "../notePreview";
+import { notePlainText, noteProseText, notePreview, noteInlineText } from "../notePreview";
 import { insertMeetingLine, meetingLine, meetingNoteTitle } from "../noteMeetings";
 import { meetingBlocks } from "../meetingExcerpt";
 import { MAX_ADDITION_QUOTE_CHARS } from "../addToNotePolicy";
@@ -397,10 +397,26 @@ export function createDemoNotes(sources: { threads(): Thread[]; tasks(): ThreadT
     async searchNotes(query, limit, scope = "active") {
       const words = collapseWhitespace(query.toLowerCase()).split(" ").filter(Boolean);
       if (!words.length || scope === "published") return [];
-      return [...notes.values()]
-        .filter((note) => (scope === "all" || note.trashed === (scope === "trash")) && (scope !== "starred" || note.starred) && words.every((word) => `${note.title} ${note.body}`.toLowerCase().includes(word)))
+      const ranked: { note: Note; tier: number }[] = [];
+      for (const note of notes.values()) {
+        if (scope !== "all" && note.trashed !== (scope === "trash")) continue;
+        if (scope === "starred" && !note.starred) continue;
+        const title = note.title.toLowerCase();
+        const prose = `${note.title} ${noteProseText(note.body)}`.toLowerCase();
+        const full = `${note.title} ${notePlainText(note.body)}`.toLowerCase();
+        const tier = words.every((word) => title.includes(word)) ? 0
+          : words.every((word) => prose.includes(word)) ? 1
+          : words.every((word) => full.includes(word)) ? 2
+          : -1;
+        if (tier >= 0) ranked.push({ note, tier });
+      }
+      return ranked
+        .sort((a, b) => a.tier - b.tier
+          || Number(Boolean(a.note.dailyDate)) - Number(Boolean(b.note.dailyDate))
+          || b.note.updatedAt.localeCompare(a.note.updatedAt)
+          || a.note.id.localeCompare(b.note.id))
         .slice(0, limit)
-        .map((note): NoteSearchHit => ({ id: note.id, title: note.title, dailyDate: note.dailyDate, matchSnippet: preview(note.body), trashed: note.trashed, starred: Boolean(note.starred) }));
+        .map(({ note }): NoteSearchHit => ({ id: note.id, title: note.title, dailyDate: note.dailyDate, matchSnippet: preview(note.body), trashed: note.trashed, starred: Boolean(note.starred) }));
     },
   };
 }

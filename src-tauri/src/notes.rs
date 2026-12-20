@@ -252,6 +252,17 @@ pub(crate) fn line_context(line: &str) -> String {
 /// emphasis, code, and escape characters removed. Lines are joined with
 /// single spaces.
 pub(crate) fn plain_text(body: &str) -> String {
+    plain_text_inner(body, true)
+}
+
+/// Like [`plain_text`], except `[[wiki links]]` in prose are omitted so the
+/// search index can distinguish prose mentions from link-only references.
+/// Literal `[[...]]` inside code or escaped as `\[[...]]` stays in prose.
+pub(crate) fn plain_text_without_wiki_links(body: &str) -> String {
+    plain_text_inner(body, false)
+}
+
+fn plain_text_inner(body: &str, include_wiki_links: bool) -> String {
     let mut words: Vec<String> = Vec::new();
     let mut lines = body.lines().peekable();
     if lines.peek().map(|line| line.trim_end()) == Some("---") {
@@ -263,12 +274,20 @@ pub(crate) fn plain_text(body: &str) -> String {
             lines = body.lines().peekable();
         }
     }
+    let mut fence: Option<(char, usize)> = None;
     for line in lines {
         let line = line.trim();
-        if fence_marker(line).is_some() || is_rule(line) || is_table_divider(line) {
+        if fence_marker(line).is_some() {
+            let _ = in_prose(line, &mut fence);
             continue;
         }
-        let text = inline_plain(strip_block_markers(line));
+        if is_rule(line) || is_table_divider(line) {
+            continue;
+        }
+        let text = inline_plain_inner(
+            strip_block_markers(line),
+            include_wiki_links || fence.is_some(),
+        );
         words.extend(text.split_whitespace().map(str::to_string));
     }
     words.join(" ")
@@ -338,6 +357,10 @@ fn next_positions(chars: &[char], needle: &[char]) -> Vec<usize> {
 
 /// Inline Markdown as its visible text.
 pub(crate) fn inline_plain(line: &str) -> String {
+    inline_plain_inner(line, true)
+}
+
+fn inline_plain_inner(line: &str, include_wiki_links: bool) -> String {
     let chars: Vec<char> = line.chars().collect();
     let squares = next_positions(&chars, &[']']);
     let parens = next_positions(&chars, &[')']);
@@ -355,17 +378,30 @@ pub(crate) fn inline_plain(line: &str) -> String {
                 out.push(chars[index + 1]);
                 index += 2;
             }
+            '`' if !include_wiki_links => {
+                let run = chars[index..].iter().take_while(|c| **c == '`').count();
+                if let Some(end) = closing_backticks(&chars, index + run, run) {
+                    out.extend(&chars[index + run..end - run]);
+                    index = end;
+                } else {
+                    index += run;
+                }
+            }
             '[' if chars.get(index + 1) == Some(&'[') => {
                 if let Some((span, end)) = link_at(&chars, index + 2) {
-                    let inner: String = chars[index + 2..end - 2].iter().collect();
-                    let shown = inner
-                        .split_once('|')
-                        .map_or(span.title.clone(), |(_, shown)| shown.trim().to_string());
-                    out.push_str(if shown.is_empty() {
-                        &span.title
+                    if include_wiki_links {
+                        let inner: String = chars[index + 2..end - 2].iter().collect();
+                        let shown = inner
+                            .split_once('|')
+                            .map_or(span.title.clone(), |(_, shown)| shown.trim().to_string());
+                        out.push_str(if shown.is_empty() {
+                            &span.title
+                        } else {
+                            &shown
+                        });
                     } else {
-                        &shown
-                    });
+                        out.push(' ');
+                    }
                     index = end;
                 } else {
                     out.push(ch);
@@ -375,7 +411,7 @@ pub(crate) fn inline_plain(line: &str) -> String {
             '!' if chars.get(index + 1) == Some(&'[') => index += 1,
             '[' => match markdown_link(&chars, index, &squares, &parens) {
                 Some((text, end)) => {
-                    out.push_str(&inline_plain(&text));
+                    out.push_str(&inline_plain_inner(&text, include_wiki_links));
                     index = end;
                 }
                 None => {
@@ -524,6 +560,28 @@ mod tests {
         assert_eq!(
             plain_text("See ![](attachment:0123456789abcdef0123456789abcdef)<!-- {\"width\":320} --> and [Plan.pdf](attachment:0123456789abcdef0123456789abcdef) <!-- open"),
             "See and Plan.pdf"
+        );
+    }
+
+    #[test]
+    fn plain_text_without_wiki_links_keeps_prose_and_literals_only() {
+        assert_eq!(
+            plain_text_without_wiki_links(
+                "- [10:00 am](threestrands:event/%7B%22id%22%3A%22e%22%7D) met with [Hector](threestrands:contact/%7B%7D) for [[My EO Software Consultancy Forum - December, 2026]]"
+            ),
+            "10:00 am met with Hector for"
+        );
+        assert_eq!(plain_text_without_wiki_links("- [[A]]\n- [[B|alias]]"), "");
+        assert_eq!(
+            plain_text_without_wiki_links("Spoke with consultant about [[Forum]]."),
+            "Spoke with consultant about ."
+        );
+        assert_eq!(plain_text_without_wiki_links("foo[[Bar]]baz"), "foo baz");
+        assert_eq!(
+            plain_text_without_wiki_links(
+                "```md\n[[InFence]]\n```\n`[[Literal]]` and ``x ` [[Double]]`` \\[[Escaped]] [Juniper](https://example.com)"
+            ),
+            "InFence [[Literal]] and x ` [[Double]] [[Escaped]] Juniper"
         );
     }
 
