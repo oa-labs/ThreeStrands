@@ -15,6 +15,18 @@ export function calendarAccountVisibility(accounts: CalendarAccount[], calendars
   return { total: listed.length, shown: listed.length - hidden.length, hidden, selectedAccountEmails, label };
 }
 
+/**
+ * An account's calendars in picker order: its primary calendar first,
+ * then the rest alphabetically by name (case-insensitive, numeric).
+ */
+export function calendarsForAccount(accountId: string, calendars: readonly CalendarOption[]): CalendarOption[] {
+  return calendars
+    .filter((calendar) => calendar.accountId === accountId)
+    .sort((a, b) =>
+      Number(Boolean(b.primary)) - Number(Boolean(a.primary))
+      || a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }));
+}
+
 /** The calendar Show All turns on for a hidden account: its primary, or its first when none is marked primary. */
 export function defaultCalendarFor(accountId: string, calendars: CalendarOption[]): CalendarOption | undefined {
   const accountCalendars = calendars.filter((calendar) => calendar.accountId === accountId);

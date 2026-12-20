@@ -2,7 +2,7 @@ import { EventNoteAction, EventNoteBacklinks } from "./NoteEntityContext";
 import { RecordMeetingButton } from "./RecordMeetingButton";
 import { EventRecordings } from "./EventRecordings";
 import { readLocalStorage, writeLocalStorage, useLocalStorageState } from "./useLocalStorageState";
-import { calendarAccountVisibility, showHiddenCalendarAccounts } from "./calendarVisibility";
+import { calendarAccountVisibility, calendarsForAccount, showHiddenCalendarAccounts } from "./calendarVisibility";
 import { useWorkspaceCommands } from "./workspaceCommands";
 import { WorkspaceContextRail } from "./WorkspaceContextRail";
 import { WorkspaceRelatedContext } from "./WorkspaceRelatedContext";
@@ -102,7 +102,7 @@ function CalendarList({
         </p>
       ) : null}
       {accounts.map((account) => {
-        const accountCalendars = calendars.filter((calendar) => calendar.accountId === account.email);
+        const accountCalendars = calendarsForAccount(account.email, calendars);
         const open = !collapsed.has(account.email);
         return (
           <div className="calendar-list-account" key={account.email}>

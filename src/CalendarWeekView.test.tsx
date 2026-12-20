@@ -1055,6 +1055,39 @@ describe("CalendarWeekView", () => {
     expect(props.onToggleCalendar).toHaveBeenCalledWith("jody@example.com", "holidays", false);
   });
 
+  it("lists each account's primary calendar first and the rest alphabetically", async () => {
+    renderWeek({
+      accounts: [
+        ...accounts,
+        { ...accounts[0], email: "work@example.com" },
+      ],
+      calendars: [
+        { id: "z", accountId: "jody@example.com", name: "Zed", primary: false, selected: false, writable: true },
+        { id: "b", accountId: "jody@example.com", name: "beta", primary: false, selected: false, writable: true },
+        { id: "s10", accountId: "jody@example.com", name: "Sprint 10", primary: false, selected: false, writable: true },
+        { id: "s2", accountId: "jody@example.com", name: "Sprint 2", primary: false, selected: false, writable: true },
+        { id: "me", accountId: "jody@example.com", name: "Me", primary: true, selected: true, writable: true },
+        { id: "a", accountId: "jody@example.com", name: "Alpha", primary: false, selected: false, writable: true },
+        { id: "team", accountId: "work@example.com", name: "Team", primary: false, selected: false, writable: true },
+        { id: "work", accountId: "work@example.com", name: "Work", primary: true, selected: true, writable: true },
+        { id: "company", accountId: "work@example.com", name: "Company", primary: false, selected: false, writable: true },
+      ],
+    });
+    await screen.findByText("Sun 20");
+
+    const drawer = screen.getByRole("complementary", { name: "Calendars" });
+    const sections = [...drawer.querySelectorAll(".calendar-list-account")].map((section) => ({
+      account: section.querySelector(".calendar-list-account-toggle span")?.textContent,
+      calendars: within(section as HTMLElement)
+        .getAllByRole("checkbox")
+        .map((box) => box.closest("label")?.textContent),
+    }));
+    expect(sections).toEqual([
+      { account: "jody@example.com", calendars: ["Me", "Alpha", "beta", "Sprint 2", "Sprint 10", "Zed"] },
+      { account: "work@example.com", calendars: ["Work", "Company", "Team"] },
+    ]);
+  });
+
   it("remembers which calendar accounts are collapsed across visits", async () => {
     const twoAccounts = {
       accounts: [...accounts, { ...accounts[0], email: "work@example.com" }],

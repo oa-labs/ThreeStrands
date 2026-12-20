@@ -1,4 +1,5 @@
 import { isHolidayCalendar } from "./calendarAvailability";
+import { calendarsForAccount } from "./calendarVisibility";
 import { CircleAlert, CalendarDays, ChevronDown, ChevronUp, Plus } from "lucide-react";
 import { CalendarColorRow } from "./CalendarColorMenu";
 import { useEffect, useId, useRef, useState } from "react";
@@ -211,11 +212,7 @@ export function CalendarAccountsSettings({
       ) : (
         <ul className="accounts-list">
           {accounts.map((account, index) => {
-            const accountCalendars = calendars
-              .filter((calendar) => calendar.accountId === account.email)
-              .sort((a, b) =>
-                Number(Boolean(b.primary)) - Number(Boolean(a.primary))
-                || a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true }));
+            const accountCalendars = calendarsForAccount(account.email, calendars);
             const matchedMail = mailAccounts?.find(
               (item) => item.email.toLowerCase() === account.email.toLowerCase(),
             );
