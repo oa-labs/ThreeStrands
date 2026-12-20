@@ -209,6 +209,7 @@ export function createDemoCalendar(sources: Sources): Pick<MailClient,
       const created: ScheduleEvent = {
         id: `${calendar.id}:demo-${crypto.randomUUID()}`,
         accountId: request.accountId,
+        calendarId: calendar.id,
         title: request.title.trim(),
         start: request.start,
         end: request.end,

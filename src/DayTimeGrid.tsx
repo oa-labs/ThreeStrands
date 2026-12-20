@@ -1,5 +1,5 @@
 import { sameAccountEvent } from "./eventMatching";
-import { Fragment, useId, useMemo, type CSSProperties, type ReactNode, type HTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type Ref, type UIEvent } from "react";
+import { Fragment, useId, useMemo, type CSSProperties, type ReactNode, type HTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type Ref, type UIEvent } from "react";
 import { formatClockTime } from "./agendaEvents";
 import {
   HOUR_HEIGHT,
@@ -46,7 +46,15 @@ export type DayGridEventDecoration = {
 };
 
 /** A highlighted stretch of one day column: a selection or a drop preview. */
-export type DayGridPreview = { dayIndex: number; startMinutes: number; endMinutes: number; label?: string };
+export type DayGridPreview = {
+  dayIndex: number;
+  startMinutes: number;
+  endMinutes: number;
+  label?: string;
+  detail?: string;
+  invalid?: boolean;
+  style?: CSSProperties;
+};
 
 export function sameEvent(left: ScheduleEvent | null, right: ScheduleEvent): boolean {
   return left !== null && sameAccountEvent(left, right) && left.calendarId === right.calendarId;
@@ -98,6 +106,10 @@ export function DayTimeGrid({
   showDayLabels = true,
   showTimeZone = true,
   scrollOverlay,
+  isEventDraggable,
+  draggingEvent,
+  movingEvent,
+  onEventPointerDown,
 }: {
   days: Date[];
   events: ScheduleEvent[];
@@ -125,6 +137,14 @@ export function DayTimeGrid({
   showTimeZone?: boolean;
   /** Content pinned to the top or bottom edge of the scroll area, such as pointers to events scrolled out of view. */
   scrollOverlay?: { top?: ReactNode; bottom?: ReactNode };
+  /** Opt-in predicate marking timed events as draggable for rescheduling. */
+  isEventDraggable?(event: ScheduleEvent): boolean;
+  /** Event currently being dragged (dimmed in place). */
+  draggingEvent?: ScheduleEvent | null;
+  /** Event whose reschedule request is currently in flight. */
+  movingEvent?: ScheduleEvent | null;
+  /** Starts a drag from a draggable timed event button. */
+  onEventPointerDown?(event: ScheduleEvent, pointerEvent: ReactPointerEvent<HTMLButtonElement>): void;
 }) {
   const calendarColors = useCalendarColors();
   const gridId = useId();
@@ -249,10 +269,20 @@ export function DayTimeGrid({
             >
               {HOURS.map((hour) => <div className="calendar-hour-line" key={hour} />)}
               {preview?.dayIndex === dayIndex ? (
-                <div className="calendar-create-selection" aria-hidden="true" style={{
-                  top: preview.startMinutes / 60 * HOUR_HEIGHT,
-                  height: (preview.endMinutes - preview.startMinutes) / 60 * HOUR_HEIGHT,
-                }}>{preview.label ? <span>{preview.label}</span> : null}</div>
+                <div
+                  className="calendar-create-selection"
+                  data-invalid={preview.invalid ? "true" : undefined}
+                  data-event-preview={preview.detail || preview.style ? "true" : undefined}
+                  aria-hidden="true"
+                  style={{
+                    ...preview.style,
+                    top: preview.startMinutes / 60 * HOUR_HEIGHT,
+                    height: Math.max(20, (preview.endMinutes - preview.startMinutes) / 60 * HOUR_HEIGHT),
+                  }}
+                >
+                  {preview.label ? <span>{preview.label}</span> : null}
+                  {preview.detail ? <span className="calendar-create-selection-detail">{preview.detail}</span> : null}
+                </div>
               ) : null}
               {timedByDay[dayIndex].map(({ event, lane, lanes, span, layer }, eventIndex) => {
                 const box = eventColumnBox({ lane, lanes, span, layer });
@@ -274,6 +304,7 @@ export function DayTimeGrid({
                   durationMinutes <= 30 && "calendar-schedule-event-compact",
                   durationMinutes <= 15 && "calendar-schedule-event-tight",
                 ].filter(Boolean).join(" ");
+                const draggable = Boolean(isEventDraggable?.(event));
                 return (
                   <Fragment key={`${event.accountId}:${event.calendarId}:${event.id}`}>
                   <button
@@ -281,11 +312,16 @@ export function DayTimeGrid({
                     className={`${className}${decoration.action ? " calendar-event-has-action" : ""}`}
                     {...decoration.attributes}
                     data-calendar-event-trigger
+                    data-draggable={draggable ? "true" : undefined}
+                    data-dragging={sameEvent(draggingEvent ?? null, event) ? "true" : undefined}
+                    data-moving={sameEvent(movingEvent ?? null, event) ? "true" : undefined}
+                    draggable={draggable ? false : undefined}
                     data-layer={layer}
                     data-response-status={event.responseStatus ?? undefined}
                     aria-expanded={sameEvent(selectedEvent, event)}
                     onClick={(click) => onToggleEvent(event, click.currentTarget)}
                     onKeyDown={openOnEnter(event)}
+                    onPointerDown={draggable && onEventPointerDown ? (pointerEvent) => onEventPointerDown(event, pointerEvent) : undefined}
                     style={{
                       ...calendarColorStyle(calendarColors, event.accountId, event.calendarId),
                       top: (startMinutes / 60) * HOUR_HEIGHT,

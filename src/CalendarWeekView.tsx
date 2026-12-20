@@ -30,8 +30,9 @@ import { useCalendarSchedule } from "./useCalendarSchedule";
 import { revalidateScheduleCache } from "./calendarScheduleCache";
 import { CreateCalendarEventDialog } from "./CreateCalendarEventDialog";
 import { CalendarColorRow } from "./CalendarColorMenu";
+import { calendarColorStyle, useCalendarColors } from "./calendarColors";
 import { mailClient } from "./data/client";
-import type { CalendarAccount, CalendarOption, ScheduleEvent, ThreadTask } from "./domain";
+import type { CalendarAccount, CalendarOption, EventChangeScope, ScheduleEvent, ThreadTask } from "./domain";
 import { errorMessage } from "./errors";
 import { CalendarGoToDate } from "./CalendarGoToDate";
 import { useDrawerDismiss } from "./useDrawerDismiss";
@@ -41,6 +42,10 @@ import type { Notice } from "./useNotice";
 import { formatShortcut } from "./shortcutLabels";
 import { DayTimeGrid, eventRangeFromSlots, sameEvent, slotAt, type DayGridPreview } from "./DayTimeGrid";
 import { useTaskBlockDrag } from "./useTaskBlockDrag";
+import { buildRescheduleRequest, canDragCalendarEvent, eventDurationMs, formatMovedWhen, needsMoveConfirmation } from "./calendarEventMove";
+import { useCalendarEventDrag } from "./useCalendarEventDrag";
+import { ConfirmMoveEventDialog } from "./ConfirmMoveEventDialog";
+import { TaskDragChip } from "./TaskDragChip";
 
 export const WEEK_SCROLL_TOP_KEY = "threestrands.calendarWeek.scrollTop";
 /** Calendar accounts collapsed in the week view's calendar list, remembered on this device. */
@@ -215,9 +220,12 @@ export function CalendarWeekView({
   const focusAgendaDetails = useRef(false);
   const [newEventRange, setNewEventRange] = useState<{ start: Date; end: Date; task?: ThreadTask } | null>(null);
   const [selectionPreview, setSelectionPreview] = useState<DayGridPreview | null>(null);
+  const [pendingMove, setPendingMove] = useState<{ original: ScheduleEvent; start: string; end: string } | null>(null);
+  const [pendingConfirmation, setPendingConfirmation] = useState<{ event: ScheduleEvent; start: Date; end: Date } | null>(null);
   const dragRef = useRef<{ dayIndex: number; anchor: number; pointerId: number } | null>(null);
   const [now, setNow] = useState(() => new Date());
   const gridRef = useRef<HTMLDivElement>(null);
+  const calendarColors = useCalendarColors();
 
   const range = useMemo(() => calendarRange(anchor, mode), [anchor, mode]);
   const weekStart = range.start;
@@ -370,6 +378,113 @@ export function CalendarWeekView({
     onDrop: (task, day, startMinutes) => void bookTask(task, day, startMinutes),
   });
 
+  const commitEventMove = useCallback(async (
+    event: ScheduleEvent,
+    start: Date,
+    end: Date,
+    scope: EventChangeScope,
+    options: { optimistic: boolean; allowUndo: boolean },
+  ) => {
+    if (options.optimistic) {
+      setPendingMove({ original: event, start: start.toISOString(), end: end.toISOString() });
+    }
+    try {
+      const saved = await mailClient.updateCalendarEvent(buildRescheduleRequest(event, start, end, scope));
+      setPendingMove(null);
+      if (scope === "series") {
+        revalidateScheduleCache();
+        setSelectedEvent((current) => sameEvent(current, event) ? null : current);
+        onNotice?.({ message: `Moved “${event.title}” series to ${formatMovedWhen(event, start, end)}` });
+      } else {
+        revalidateScheduleCache(saved);
+        setSelectedEvent((current) => sameEvent(current, event) ? saved : current);
+        onNotice?.({
+          message: `Moved “${event.title}” to ${formatMovedWhen(saved, new Date(saved.start), new Date(saved.end))}`,
+          ...(options.allowUndo ? {
+            undo: () => void (async () => {
+              try {
+                const restored = await mailClient.updateCalendarEvent(
+                  buildRescheduleRequest(saved, new Date(event.start), new Date(event.end), "instance"),
+                );
+                revalidateScheduleCache(restored);
+                setSelectedEvent((current) => sameEvent(current, saved) ? restored : current);
+                onNotice?.({ message: `Moved “${event.title}” back` });
+              } catch (reason) {
+                onNotice?.({ message: errorMessage(reason) });
+              }
+            })(),
+          } : {}),
+        });
+      }
+    } catch (reason) {
+      setPendingMove(null);
+      if (options.optimistic) {
+        onNotice?.({ message: errorMessage(reason) });
+      } else {
+        throw reason;
+      }
+    }
+  }, [onNotice]);
+
+  const eventDrag = useCalendarEventDrag({
+    gridRef,
+    days,
+    anchor,
+    disabled: Boolean(taskDrag.draggingId || pendingMove || pendingConfirmation),
+    onNavigate: moveWeek,
+    onRestoreAnchor: onAnchorChange,
+    onDrop: (event, target) => {
+      if (needsMoveConfirmation(event)) {
+        setPendingConfirmation({ event, start: target.start, end: target.end });
+      } else {
+        void commitEventMove(event, target.start, target.end, "instance", { optimistic: true, allowUndo: true });
+      }
+    },
+    onRejectPast: () => {
+      onNotice?.({ message: "Meetings can only be moved to a future time." });
+    },
+  });
+
+  const displayEvents = useMemo(() => {
+    if (!pendingMove) return events;
+    const moved: ScheduleEvent = { ...pendingMove.original, start: pendingMove.start, end: pendingMove.end };
+    const exists = events.some((event) => sameEvent(pendingMove.original, event));
+    if (exists) {
+      return events.map((event) => sameEvent(pendingMove.original, event) ? moved : event);
+    }
+    return days.some((day) => occursOnDay(moved, day)) ? [...events, moved] : events;
+  }, [events, pendingMove, days]);
+
+  const eventPreview = useMemo<DayGridPreview | null>(() => {
+    if (eventDrag.preview && eventDrag.draggingEvent) {
+      return {
+        ...eventDrag.preview,
+        style: calendarColorStyle(calendarColors, eventDrag.draggingEvent.accountId, eventDrag.draggingEvent.calendarId),
+      };
+    }
+    if (pendingConfirmation) {
+      const dayIndex = days.findIndex((day) => isSameDay(day, pendingConfirmation.start));
+      if (dayIndex >= 0) {
+        const startMinutes = pendingConfirmation.start.getHours() * 60 + pendingConfirmation.start.getMinutes();
+        const durationMinutes = Math.max(15, Math.round(eventDurationMs(pendingConfirmation.event) / 60_000));
+        return {
+          dayIndex,
+          startMinutes,
+          endMinutes: Math.min(24 * 60, startMinutes + durationMinutes),
+          label: pendingConfirmation.event.title,
+          detail: formatEventTime({
+            ...pendingConfirmation.event,
+            start: pendingConfirmation.start.toISOString(),
+            end: pendingConfirmation.end.toISOString(),
+            allDay: false,
+          }),
+          style: calendarColorStyle(calendarColors, pendingConfirmation.event.accountId, pendingConfirmation.event.calendarId),
+        };
+      }
+    }
+    return null;
+  }, [eventDrag.preview, eventDrag.draggingEvent, pendingConfirmation, days, calendarColors]);
+
   /** Opens New Event for the task, at the next half hour on the shown day. */
   const scheduleTask = (task: ThreadTask) => {
     if (taskDrag.clickSuppressed()) return;
@@ -400,7 +515,7 @@ export function CalendarWeekView({
   const sky = useWorkspaceBackdrop("calendar", now);
 
   return (
-    <section className={`calendar-week${taskDrag.draggingId ? " calendar-week-task-drag" : ""}`} aria-label="Calendar week" style={{ "--calendar-day-count": days.length } as CSSProperties}>
+    <section className={`calendar-week${taskDrag.draggingId ? " calendar-week-task-drag" : ""}${eventDrag.draggingEvent ? " calendar-week-event-drag" : ""}`} aria-label="Calendar week" style={{ "--calendar-day-count": days.length } as CSSProperties}>
       <header className="calendar-week-header" data-sky={sky.skyAttr}>
         {sky.backdrop}
         <div className="calendar-week-heading">
@@ -424,8 +539,8 @@ export function CalendarWeekView({
           <button ref={navigationToggle} type="button" className="btn" aria-expanded={navigationOpen} aria-label={showsHiddenCount ? `Calendars, ${visibility.shown} of ${visibility.total} accounts shown` : undefined} onClick={() => setNavigationOpen((value) => !value)}><CalendarDays size={ICON_SIZE.sm} />Calendars{showsHiddenCount ? <span className="calendar-shown-count" aria-hidden="true">{visibility.shown}/{visibility.total}</span> : null}</button>
           <button type="button" className="btn" title={`Today (${formatShortcut("t")})`} aria-keyshortcuts="t" onClick={goToToday}>Today</button>
           <div className="calendar-week-nav">
-            <HoverTooltip label={`Previous ${mode === "week" || mode === "workweek" ? "week" : "range"}`} shortcut="-"><button type="button" className="btn-icon" aria-label={`Previous ${mode === "week" || mode === "workweek" ? "Week" : "Range"} (${formatShortcut("-")})`} onClick={() => moveWeek(-1)}><ChevronLeft size={ICON_SIZE.lg} /></button></HoverTooltip>
-            <HoverTooltip label={`Next ${mode === "week" || mode === "workweek" ? "week" : "range"}`} shortcut="="><button type="button" className="btn-icon" aria-label={`Next ${mode === "week" || mode === "workweek" ? "Week" : "Range"} (${formatShortcut("=")})`} onClick={() => moveWeek(1)}><ChevronRight size={ICON_SIZE.lg} /></button></HoverTooltip>
+            <HoverTooltip label={`Previous ${mode === "week" || mode === "workweek" ? "week" : "range"}`} shortcut="-"><button type="button" className="btn-icon" data-calendar-nav="prev" aria-label={`Previous ${mode === "week" || mode === "workweek" ? "Week" : "Range"} (${formatShortcut("-")})`} onClick={() => moveWeek(-1)}><ChevronLeft size={ICON_SIZE.lg} /></button></HoverTooltip>
+            <HoverTooltip label={`Next ${mode === "week" || mode === "workweek" ? "week" : "range"}`} shortcut="="><button type="button" className="btn-icon" data-calendar-nav="next" aria-label={`Next ${mode === "week" || mode === "workweek" ? "Week" : "Range"} (${formatShortcut("=")})`} onClick={() => moveWeek(1)}><ChevronRight size={ICON_SIZE.lg} /></button></HoverTooltip>
           </div>
           <button type="button" className="btn" title={`New event (${formatShortcut("b")}, ${formatShortcut("Shift+n")})`} aria-keyshortcuts="b Shift+N" onClick={newEventAtAnchor}><Plus size={ICON_SIZE.md} />New Event…</button>
         </div>
@@ -443,20 +558,24 @@ export function CalendarWeekView({
         ) : null}
         <DayTimeGrid
           days={days}
-          events={events}
+          events={displayEvents}
           now={now}
           loading={loading}
           selectedEvent={selectedEvent}
-          onToggleEvent={(event, trigger) => { eventTrigger.current=trigger; setSelectedEvent((current) => sameEvent(current,event) ? null : event); }}
+          onToggleEvent={(event, trigger) => { if (eventDrag.clickSuppressed()) return; eventTrigger.current=trigger; setSelectedEvent((current) => sameEvent(current,event) ? null : event); }}
           onOpenEventContext={(event) => { setSelectedEvent(event); window.dispatchEvent(new CustomEvent("threestrands:focus-context", { detail: "Meeting context" })); }}
-          preview={taskDrag.preview ?? selectionPreview}
+          preview={eventPreview ?? taskDrag.preview ?? selectionPreview}
+          isEventDraggable={canDragCalendarEvent}
+          draggingEvent={eventDrag.draggingEvent ?? pendingConfirmation?.event ?? null}
+          movingEvent={pendingMove?.original ?? null}
+          onEventPointerDown={eventDrag.startDrag}
           scrollRef={gridRef}
           onScroll={(event) => saveWeekScrollTop(event.currentTarget.scrollTop)}
           timeZoneAt={anchor}
           columnProps={(day, dayIndex) => ({
             "aria-label": `Create event on ${new Intl.DateTimeFormat(undefined, { dateStyle: "full" }).format(day)}`,
             onPointerDown: (event) => {
-              if (event.button !== 0 || (event.target as HTMLElement).closest("[data-calendar-event-trigger]")) return;
+              if (event.button !== 0 || eventDrag.draggingEvent || taskDrag.draggingId || pendingConfirmation || (event.target as HTMLElement).closest("[data-calendar-event-trigger]")) return;
               const anchor = slotAt(event.clientY, event.currentTarget);
               dragRef.current = { dayIndex, anchor, pointerId: event.pointerId };
               setSelectionPreview({ dayIndex, startMinutes: anchor, endMinutes: anchor + 60 });
@@ -473,6 +592,22 @@ export function CalendarWeekView({
             onPointerCancel: () => { dragRef.current = null; setSelectionPreview(null); },
           })}
         />
+        <TaskDragChip
+          title={eventDrag.draggingEvent && !eventDrag.preview ? eventDrag.draggingEvent.title : null}
+          pointerRef={eventDrag.pointerRef}
+          onPointer={eventDrag.onPointer}
+        />
+        {pendingConfirmation ? <ConfirmMoveEventDialog
+          event={pendingConfirmation.event}
+          start={pendingConfirmation.start}
+          end={pendingConfirmation.end}
+          onClose={() => setPendingConfirmation(null)}
+          onConfirm={async (scope) => {
+            const { event, start, end } = pendingConfirmation;
+            await commitEventMove(event, start, end, scope, { optimistic: false, allowUndo: false });
+            setPendingConfirmation(null);
+          }}
+        /> : null}
         {newEventRange ? <CreateCalendarEventDialog
           start={newEventRange.start}
           end={newEventRange.end}
@@ -524,7 +659,7 @@ export function CalendarWeekView({
             multipleAccounts={new Set(effectiveTaskAccountIds).size > 1}
             draggingTaskId={taskDrag.draggingId}
             onSchedule={scheduleTask}
-            onDragStart={taskDrag.startDrag}
+            onDragStart={(task, event) => { if (!eventDrag.draggingEvent) taskDrag.startDrag(task, event); }}
             onChanged={tasksChanged}
             onNotice={onNotice}
           />

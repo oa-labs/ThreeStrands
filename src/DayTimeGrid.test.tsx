@@ -171,6 +171,45 @@ describe("DayTimeGrid", () => {
     expect(preview).toHaveTextContent("Plan launch");
   });
 
+  it("renders event preview detail and invalid state", () => {
+    const { container } = renderGrid({
+      days: [today],
+      preview: { dayIndex: 0, startMinutes: 9 * 60, endMinutes: 10 * 60, label: "Standup", detail: "Past time", invalid: true },
+    });
+    const preview = container.querySelector(".calendar-create-selection");
+    expect(preview).toHaveAttribute("data-invalid", "true");
+    expect(preview).toHaveAttribute("data-event-preview", "true");
+    expect(preview).toHaveTextContent("Standup");
+    expect(preview).toHaveTextContent("Past time");
+  });
+
+  it("marks draggable timed events and forwards pointerdown without altering all-day events", () => {
+    const onEventPointerDown = vi.fn();
+    renderGrid({
+      events: [offsite, standup, review],
+      isEventDraggable: (item) => item.id === "Standup",
+      draggingEvent: standup,
+      movingEvent: review,
+      onEventPointerDown,
+    });
+    const standupBtn = screen.getByRole("button", { name: /Standup/ });
+    expect(standupBtn).toHaveAttribute("data-draggable", "true");
+    expect(standupBtn).toHaveAttribute("data-dragging", "true");
+    expect(standupBtn).toHaveAttribute("draggable", "false");
+    fireEvent.pointerDown(standupBtn, { button: 0, pointerId: 1 });
+    expect(onEventPointerDown).toHaveBeenCalledOnce();
+    expect(onEventPointerDown.mock.calls[0][0]).toBe(standup);
+
+    const reviewBtn = screen.getByRole("button", { name: /Review/ });
+    expect(reviewBtn).not.toHaveAttribute("data-draggable");
+    expect(reviewBtn).toHaveAttribute("data-moving", "true");
+    fireEvent.pointerDown(reviewBtn, { button: 0, pointerId: 1 });
+    expect(onEventPointerDown).toHaveBeenCalledOnce();
+
+    const allDayBtn = screen.getByRole("button", { name: "Offsite" });
+    expect(allDayBtn).not.toHaveAttribute("data-draggable");
+  });
+
   it("gives each column its index and the caller's attributes", () => {
     const onPointerDown = vi.fn();
     const { container } = renderGrid({ days: [today, new Date(2026, 8, 23)], columnProps: (_day, dayIndex) => ({ "aria-label": `Column ${dayIndex}`, onPointerDown }) });
