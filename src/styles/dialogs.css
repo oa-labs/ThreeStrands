@@ -223,3 +223,18 @@
 .shortcut-keys, .shortcut-keys > span { display: inline-flex; align-items: center; gap: var(--space-1); }
 .shortcut-keys small { color: var(--muted); font-size: var(--text-meta); }
 .shortcut-keys kbd { white-space: nowrap; }
+.meeting-prep-owner-badge { display: inline-block; padding: 0 var(--space-1-5); border: 1px solid var(--border); border-radius: var(--radius-pill); color: var(--muted); font-size: var(--text-micro); font-weight: var(--weight-medium); vertical-align: middle; }
+.meeting-prep-citations { display: flex; flex-wrap: wrap; gap: var(--space-1); padding-left: calc(var(--check-size) + var(--space-2)); }
+.meeting-prep-citation { display: inline-flex; align-items: center; gap: var(--space-1); max-width: 100%; padding: var(--space-0-5) var(--space-1-5); border: 1px solid var(--border); border-radius: var(--radius-pill); background: var(--background); color: var(--secondary); font-size: var(--text-meta); line-height: var(--leading-snug); cursor: pointer; }
+.meeting-prep-citation:hover:not(.is-static) { border-color: var(--accent); color: var(--text); }
+.meeting-prep-citation.is-static { cursor: default; }
+.meeting-prep-citation span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.meeting-prep-sources-list { display: grid; gap: var(--space-2-5); max-height: 22rem; overflow-y: auto; padding-right: var(--space-1); }
+.meeting-prep-source-group { display: grid; gap: var(--space-1-5); margin: 0; padding: 0; border: 0; }
+.modal-form .meeting-prep-source-item { align-items: flex-start; }
+.meeting-prep-source-item.is-excluded { opacity: var(--opacity-dimmed); }
+.meeting-prep-source-body { display: grid; gap: var(--space-0-5); min-width: 0; }
+.meeting-prep-source-title { color: var(--text); font-size: var(--text-body); line-height: var(--leading-snug); overflow-wrap: anywhere; }
+.meeting-prep-source-meta { color: var(--muted); font-size: var(--text-meta); line-height: var(--leading-normal); }
+.meeting-prep-budget { margin: 0; color: var(--muted); font-size: var(--text-meta); }
+.meeting-prep-budget.is-over { color: var(--error); }
