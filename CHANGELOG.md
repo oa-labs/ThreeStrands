@@ -4,6 +4,30 @@ What's new in ThreeStrands, written for the people who use it. Each release's no
 
 ## Unreleased
 
+## 0.217.1 — 2026-12-20
+
+### Improved
+- Show the account color dot in the conversation reader header, outbox header, and composer **From** bar when multiple accounts are connected.
+- Streamlined **Settings → Calendar Accounts** cards to match Mail Accounts: **Change Google Sign-in Setup…** and **Disconnect…** now live in **More actions (`⋯`)**, **Reorder accounts** is labeled in the card footer, and **Calendars used for availability** collapses to a summary disclosure.
+- Calendar account cards now reuse matching mail account colors and organization logos, show concise account-specific status (highlighting missing Google setup in error color), place per-account errors on the affected card and load/connect errors above the list, keep inline setup and disconnect panels mutually exclusive, and restore focus when canceling.
+- In **Calendar**, event details now show **Description** expanded by default (clamping long invitations behind **Show more**) and remember whether you collapse **Description** or expand **Attendees**.
+- **Event details**, **Attendees**, **Description**, and related sections in the calendar sidebar now have clearer visual separation, a stronger event title, and grouped RSVP and **Reschedule** actions.
+- In **Calendar**, the **Calendars** picker now lists each account's primary calendar first, followed by its remaining calendars in alphabetical order.
+- Calendar events created from email now privately record the sender address (and non-consumer organization domain), so later suggestion cards recognize related events even when the title differs.
+- Meeting suggestion cards also surface possible matches for untagged events at the same time when the title partially overlaps with the same venue or sender organization.
+- Notes search now ranks title matches first, followed by body prose matches, and places daily-note meeting links and link-list references below them, weighting match count and recency without penalizing longer notes.
+- **Prepare Meeting Agenda** now stays in a single two-column dialog—sources and recent context on the left, editable agenda topics on the right, and a **Save To** note picker in the footer—instead of inserting a cramped card into the sidebar.
+- Pressing <kbd>Up</kbd> and <kbd>Down</kbd> while typing in Mail or Notes search now moves through matching results without leaving the search box.
+- Added header icons to **Task Details**, **Profile Suggestions**, **File details**, and **What's next** in their side panels.
+- Aligned content edges and actions consistently across the Tasks, Contacts, Files, Notes, and Calendar side panels, including aligning **Event details** rows and **Mark Spam** with the shared rail inset and centering **Exclude from AI** above the note timestamps footer.
+- Frame uploaded organization logos in an adaptive circular badge so transparent dark logos stay legible in dark mode while white logos get a dark backing and opaque icons fill the circle cleanly.
+
+### Fixed
+- Full calendar account email addresses now stay visible in **Settings → Calendar Accounts** instead of truncating when reconnect status is shown.
+- Reconnecting a calendar account with an inline Google sign-in picker now labels its submit button **Reconnect Calendar** and hides the duplicate header **Reconnect** button while the picker is open.
+- Meeting suggestion cards no longer show “Time not specified” when a start time or date has already been extracted from the email.
+- The Notes search field, list errors, and Trash footer now line up on the same left edge as the **Notes** heading, tabs, and note titles.
+
 ## 0.217.0 — 2026-12-18
 
 ### New
