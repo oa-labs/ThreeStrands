@@ -1,3 +1,4 @@
+import { useWorkspaceBackdrop } from "./TodayBackdrop";
 import { useOutboxDetails } from "./useOutboxDetails";
 import { formatDateTime } from "./dateFormatting";
 import { nextUndoOrder } from "./undoOrder";
@@ -752,6 +753,7 @@ export function OutboxDetail({
   const [rescheduling, setRescheduling] = useState<OutboxMetadata | null>(null);
   const [actionError, setActionError] = useState("");
   const actions = useRef(new Set<string>());
+  const sky = useWorkspaceBackdrop("mail");
   const runScheduleAction = async (item: OutboxMetadata) => {
     if (actions.current.has(item.id)) return;
     actions.current.add(item.id); setActionError("");
@@ -765,7 +767,8 @@ export function OutboxDetail({
     const peerAccountColor = accountColors?.get(s.account);
     return (
       <div className="outbox-detail" role="region" aria-label="Outgoing message">
-        <header className="reader-header">
+        <header className="reader-header" data-sky={sky.skyAttr}>
+          {sky.backdrop}
           <div>
             <span className="reader-account-scope">
               {peerAccountColor ? <span className="account-dot" aria-hidden="true" style={{ background: peerAccountColor }} /> : null}
@@ -798,7 +801,8 @@ export function OutboxDetail({
       {rescheduling?.schedule && <ScheduleSendPicker initialAt={rescheduling.schedule.report.scheduledAt} initialZone={rescheduling.schedule.report.timeZone} onClose={() => setRescheduling(null)} onSchedule={async (selection) => {
         await mailClient.rescheduleSend(rescheduling.id,rescheduling.schedule!.report.reportRevision,selection); setRescheduling(null); await onChanged?.();
       }} />}
-      <header className="reader-header">
+      <header className="reader-header" data-sky={sky.skyAttr}>
+        {sky.backdrop}
         <div>
           <span className="reader-account-scope">
             {localAccountColor ? <span className="account-dot" aria-hidden="true" style={{ background: localAccountColor }} /> : null}

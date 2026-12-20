@@ -67,6 +67,14 @@ function stubClipboard(write: (items: FakeClipboardItem[]) => Promise<void>, wri
 describe("Notes workspace", () => {
   afterEach(() => { cleanup(); vi.restoreAllMocks(); restoreClipboard(); vi.mocked(replicatedSyncConflicts).mockResolvedValue([]); localStorage.clear(); sessionStorage.clear(); });
 
+  it("renders the Notebook eyebrow and shows the panoramic backdrop when enabled for all workspaces", () => {
+    localStorage.setItem("threestrands.today.backdrop", "all");
+    const { container } = render(<NotesWorkspace />);
+    const header = container.querySelector(".notes-header")!;
+    expect(header.querySelector(".eyebrow")).toHaveTextContent("Notebook");
+    expect(header.querySelector(".today-backdrop")).toHaveAttribute("data-scene", "notes");
+  });
+
   it("saves an unfinished note before confirmation and publishes only the confirmed snapshot", async () => {
     const note = await mailClient.createNote(uniqueTitle("Public recipe"), "Original draft");
     const destination = {

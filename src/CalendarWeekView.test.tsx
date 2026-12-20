@@ -391,7 +391,26 @@ describe("CalendarWeekView", () => {
 
   it("says all calendar accounts when the only connected account contributes", () => {
     const { container } = renderWeek();
-    expect(container.querySelector(".calendar-week-header")).toHaveTextContent("Calendar · All calendar accounts");
+    const header = container.querySelector(".calendar-week-header")!;
+    expect(header).toHaveTextContent("Calendar · All calendar accounts");
+    expect(header.parentElement).toHaveClass("calendar-week");
+    expect(header.nextElementSibling).toHaveClass("calendar-week-body");
+    expect(header.nextElementSibling?.querySelector(".calendar-week-main")).not.toBeNull();
+    expect(header.nextElementSibling?.querySelector(".workspace-context-container")).not.toBeNull();
+  });
+
+  it("renders the panoramic backdrop on the calendar header only when scope is all", () => {
+    localStorage.setItem("threestrands.today.backdrop", "today");
+    const todayOnly = renderWeek();
+    expect(todayOnly.container.querySelector(".calendar-week-header .today-backdrop")).toBeNull();
+    todayOnly.unmount();
+
+    localStorage.setItem("threestrands.today.backdrop", "all");
+    vi.setSystemTime(new Date(2026, 8, 22, 22, 0));
+    const all = renderWeek();
+    const header = all.container.querySelector(".calendar-week-header")!;
+    expect(header).toHaveAttribute("data-sky", "dark");
+    expect(header.querySelector(".today-backdrop")).toHaveAttribute("data-scene", "calendar");
   });
 
   it("counts the accounts shown when another connected account has none selected, on the header and the Calendars button", () => {

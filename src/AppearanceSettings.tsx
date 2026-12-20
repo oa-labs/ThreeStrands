@@ -9,7 +9,7 @@ import {
   type FontFamily,
 } from "./settings";
 import { readLaunchView, writeLaunchView, type LaunchView } from "./lastWorkspace";
-import { readTodayBackdrop, writeTodayBackdrop } from "./backdropPreference";
+import { readBackdropScope, writeBackdropScope, type BackdropScope } from "./backdropPreference";
 import { EMAIL_MINIMUM_FONT_SIZE, EMAIL_ZOOM, parseEmailTextColors, type EmailTextColors } from "./emailRenderingPolicy";
 import { listSystemFontFamilies } from "./systemFonts";
 import { ICON_SIZE } from "./iconSizes";
@@ -307,20 +307,31 @@ export function StartupSettings() {
 
 /** Device-only, like Start With: nothing here syncs or goes into a settings export. */
 export function TodayBackdropSettings() {
-  const [on, setOn] = useState(readTodayBackdrop);
+  const [scope, setScope] = useState<BackdropScope>(readBackdropScope);
+  const options: { value: BackdropScope; label: string }[] = [
+    { value: "off", label: "Off" },
+    { value: "today", label: "Today Only" },
+    { value: "all", label: "All Workspaces" },
+  ];
   return (
-    <section className="settings-section" aria-label="Today Backdrop">
-      <h3>Today Backdrop</h3>
-      <label>
-        <input
-          type="checkbox"
-          checked={on}
-          aria-describedby="today-backdrop-hint"
-          onChange={(event) => { setOn(event.target.checked); writeTodayBackdrop(event.target.checked); }}
-        />
-        Show a Day and Evening Backdrop
-      </label>
-      <p className="settings-hint" id="today-backdrop-hint">A soft sky behind the top of Today: a daytime scene while you work, and a dusk scene with a moon in the evening view. It is decoration only, and it stays on this device.</p>
+    <section className="settings-section" aria-label="Header Backdrop">
+      <h3>Header Backdrop</h3>
+      <div className="settings-radio-row" role="radiogroup" aria-label="Header Backdrop" aria-describedby="today-backdrop-hint">
+        {options.map((option) => (
+          <label key={option.value}>
+            <input
+              type="radio"
+              name="header-backdrop"
+              value={option.value}
+              checked={scope === option.value}
+              aria-describedby="today-backdrop-hint"
+              onChange={() => { setScope(option.value); writeBackdropScope(option.value); }}
+            />
+            {option.label}
+          </label>
+        ))}
+      </div>
+      <p className="settings-hint" id="today-backdrop-hint">A soft sky behind workspace headers: a daytime scene while you work, a dusk scene with a moon in the evening, and a night sky late at night. Across all workspaces it continues horizontally as one sky, with a quiet gradient in Mail. It is decoration only, and it stays on this device.</p>
     </section>
   );
 }

@@ -3,22 +3,29 @@ import { subscribeStorageKey } from "./clientStorage";
 import { readLocalStorage, writeLocalStorage } from "./useLocalStorageState";
 
 /**
- * Settings → Appearance → Today Backdrop: an optional decorative band behind
- * Today's header. Like Start With, it is a device-only preference kept in
+ * Settings → Appearance → Header Backdrop: an optional decorative band behind
+ * workspace headers. Like Start With, it is a device-only preference kept in
  * local storage; it is not part of the user preferences that sync or go into a
  * settings export.
  */
 export const TODAY_BACKDROP_KEY = "threestrands.today.backdrop";
 
+export type BackdropScope = "off" | "today" | "all";
+export type BackdropScene = "today" | "mail" | "calendar" | "tasks" | "notes" | "contacts" | "files" | "agents";
+
 const listeners = new Set<() => void>();
 
-/** Off unless the user turned it on; unreadable storage reads as off. */
-export function readTodayBackdrop(): boolean {
-  return readLocalStorage(TODAY_BACKDROP_KEY, (raw) => raw === "on", false);
+/** Off unless the user turned it on; legacy "on" reads as "today"; unreadable storage reads as off. */
+export function readBackdropScope(): BackdropScope {
+  return readLocalStorage<BackdropScope>(
+    TODAY_BACKDROP_KEY,
+    (raw) => (raw === "all" ? "all" : raw === "today" || raw === "on" ? "today" : "off"),
+    "off",
+  );
 }
 
-export function writeTodayBackdrop(on: boolean): void {
-  writeLocalStorage(TODAY_BACKDROP_KEY, on ? "on" : "off");
+export function writeBackdropScope(scope: BackdropScope): void {
+  writeLocalStorage(TODAY_BACKDROP_KEY, scope);
   for (const listener of listeners) listener();
 }
 
@@ -28,9 +35,28 @@ function subscribe(listener: () => void): () => void {
   return () => { listeners.delete(listener); unsubscribeStorage(); };
 }
 
+/** The scope preference, read again when Settings changes it. */
+export function useBackdropScope(): BackdropScope {
+  return useSyncExternalStore(subscribe, readBackdropScope, () => "off");
+}
+
+/** Whether the backdrop shows for `scene` under `scope`. */
+export function backdropShowsIn(scope: BackdropScope, scene: BackdropScene): boolean {
+  return scope === "all" || (scope === "today" && scene === "today");
+}
+
+/** Off unless the user turned it on; unreadable storage reads as off. */
+export function readTodayBackdrop(): boolean {
+  return readBackdropScope() !== "off";
+}
+
+export function writeTodayBackdrop(on: boolean): void {
+  writeBackdropScope(on ? "today" : "off");
+}
+
 /** The preference, read again when Settings changes it. */
 export function useTodayBackdrop(): boolean {
-  return useSyncExternalStore(subscribe, readTodayBackdrop, () => false);
+  return useBackdropScope() !== "off";
 }
 
 /** The hours the sky turns to twilight before sunrise, and to full night after sunset. */

@@ -13,8 +13,7 @@ import type { Account, CalendarAccount, CalendarOption, CommitmentReply, Schedul
 import { agendaEventsFor, isDeclined, isPastEvent } from "./agendaEvents";
 import { addDays, dateInputValue, eventDate, isSameDay, startOfLocalDay } from "./calendarTime";
 import { ICON_SIZE } from "./iconSizes";
-import { TodayBackdrop } from "./TodayBackdrop";
-import { skyPhase, useTodayBackdrop } from "./backdropPreference";
+import { useWorkspaceBackdrop } from "./TodayBackdrop";
 import { useCalendarSchedule } from "./useCalendarSchedule";
 import { todayTarget } from "./noteDrafts";
 import { bookedTaskFor } from "./taskBooking";
@@ -205,7 +204,7 @@ function TodayLayout({
   const shownEvents = showingToday ? todaysEvents : agendaEventsFor(displaySchedule?.events ?? [], shownDay, calendars).filter((event) => !isWorkingLocation(event));
   // Meeting preparation lives with the linked note. Event titles open Calendar;
   // note actions and the Prepare shortcut open the meeting's note.
-  const backdrop = useTodayBackdrop();
+  const sky = useWorkspaceBackdrop("today", now);
   const next = nextMeeting(shownEvents, now);
   const meetings = shownEvents.filter((event) => isPreparable(event) && !isDeclined(event));
   const chooseEvent = (event: ScheduleEvent) => onOpenEvent(event);
@@ -321,15 +320,17 @@ function TodayLayout({
     },
   });
 
-  return <section ref={pageRef} className="today-workspace" data-backdrop={backdrop ? skyPhase(now) : undefined} aria-label="Today" aria-busy={pull.refreshing}>
+  return <section ref={pageRef} className="today-workspace" data-backdrop={sky.enabled ? sky.phase : undefined} aria-label="Today" aria-busy={pull.refreshing}>
     <div className="today-page today-page-planning">
     <PullToRefreshStatus {...pull} />
-    <header className="today-header" data-sky={backdrop && skyPhase(now) !== "day" ? "dark" : undefined}>
-      {backdrop ? <TodayBackdrop now={now} /> : null}
+    <header className="today-header" data-sky={sky.skyAttr}>
+      {sky.backdrop}
       <div className="today-heading">
-        <span className="eyebrow">{now.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</span>
+        <span className="eyebrow">
+          {now.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}
+          {mailAccountCount > 1 ? <AccountScopeChip accountId={accountId} /> : null}
+        </span>
         <h1>Plan Your Day</h1>
-        {mailAccountCount > 1 ? <AccountScopeChip accountId={accountId} /> : null}
       </div>
     </header>
     <div className="today-columns">

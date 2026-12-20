@@ -20,6 +20,7 @@ import {
   Unlink,
   X,
 } from "lucide-react";
+import { useWorkspaceBackdrop } from "./TodayBackdrop";
 import { AccountScopeChip } from "./AccountScope";
 import { ActionButton, FiltersButton, HoverTooltip } from "./AppChrome";
 import type { MailboxKind } from "./commands";
@@ -263,13 +264,15 @@ export function MailWorkspace({
     (contactQuery: string) => loadSearchContacts(searchAccountIds, contactQuery),
     [searchAccountIds],
   );
+  const sky = useWorkspaceBackdrop("mail");
 
   return (
     <>
       <section id="inbox-panel" className="thread-column" aria-label="Inbox">
         <PanelResizeHandle {...inboxSize} label="Resize Inbox" controlsId="inbox-panel" title="Drag to resize inbox. Use arrow keys to adjust; double-click to reset." />
         <ErrorBoundary area="the inbox" resetKey={`${activeAccountId ?? "all"}:${mailbox}`}>
-        <header className="thread-header">
+        <header className="thread-header" data-sky={sky.skyAttr}>
+          {sky.backdrop}
           {mailbox === "drafts" && draftSelection.checkedIds.size > 0 ? (
             <div className="batch-toolbar" role="toolbar" aria-label="Batch actions">
               <label className="select-all">
@@ -558,7 +561,8 @@ export function MailWorkspace({
         <ErrorBoundary area="this conversation" resetKey={`${mailbox}:${selectedId ?? ""}:${correspondence.activeDraft?.id ?? ""}`}>
         {visibleDetail && (!correspondence.activeDraft || composerBelongsToVisibleThread) ? (
           <>
-            <header className="reader-header">
+            <header className="reader-header" data-sky={sky.skyAttr}>
+              {sky.backdrop}
               <div>
                 {returnStep ? (
                   <HoverTooltip label={`Back to ${returnStep.origin.label}`} shortcut="Escape" placement="bottom">

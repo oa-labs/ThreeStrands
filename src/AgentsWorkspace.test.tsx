@@ -238,6 +238,9 @@ describe("AgentsWorkspace", () => {
     expect(heading).toBeInTheDocument();
     const titleGroup = heading.closest(".agents-toolbar-title");
     expect(titleGroup).not.toBeNull();
+    const eyebrow = titleGroup?.querySelector(".eyebrow");
+    expect(eyebrow).toHaveTextContent("Assistants");
+    expect(eyebrow?.querySelector(".account-scope-chip")).not.toBeNull();
     expect(titleGroup?.querySelector(".account-scope-chip")).not.toBeNull();
     const actionsGroup = titleGroup?.parentElement?.querySelector(".agents-toolbar-actions");
     expect(actionsGroup).not.toBeNull();

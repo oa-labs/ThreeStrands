@@ -9,7 +9,10 @@ const headers = [
   ".thread-header",
   ".calendar-week-header",
   ".tasks-workspace .tasks-sidebar-header",
+  ".notes-header",
   ".contacts-header",
+  ".files-header",
+  ".agents-toolbar",
 ];
 
 /** Every <button ...> opening tag in the app's components, read with JSX braces balanced. */
@@ -68,7 +71,7 @@ function lastDeclaration(selector: string, property: string) {
 }
 
 describe("primary workspace headers", () => {
-  it("uses the same top, left, and right inset, height, and title spacing in all four views", () => {
+  it("uses the same top, left, and right inset, height, and title spacing in all primary views", () => {
     const positions = headers.map((header) => ({
       padding: lastDeclaration(header, "padding"),
       topOverride: lastDeclaration(header, "padding-top"),
@@ -95,6 +98,9 @@ describe("primary workspace headers", () => {
       titleTracking: "var(--tracking-tight)",
     });
     for (const position of positions.slice(1)) expect(position).toEqual(positions[0]);
+    // Today stays inset to align with its cards below, while sharing the same header height and title spacing.
+    expect(lastDeclaration(".today-header", "min-height")).toBe("90px");
+    expect(lastDeclaration(".today-header h1", "margin")).toBe("var(--space-1) 0 0");
   });
 
   it("gives the reader and side-pane headers the same inset as the workspace headers", () => {
@@ -170,7 +176,7 @@ describe("primary workspace headers", () => {
     }
   });
 
-  it("matches eyebrow and Inbox Assistants account badge spacing and alignment to Mail", () => {
+  it("matches eyebrow and Inbox Assistants header alignment to Mail", () => {
     const mailGap = lastDeclaration(".mailbox-heading-context", "gap");
     expect(lastDeclaration(".eyebrow:has(.account-scope-chip)", "display")).toBe("flex");
     expect(lastDeclaration(".eyebrow:has(.account-scope-chip)", "align-items")).toBe("center");
@@ -178,10 +184,8 @@ describe("primary workspace headers", () => {
     expect(lastDeclaration(".eyebrow:has(.account-scope-chip)", "min-width")).toBe("0");
 
     expect(lastDeclaration(".agents-toolbar", "justify-content")).toBe("space-between");
-    expect(lastDeclaration(".agents-toolbar-title", "display")).toBe("flex");
-    expect(lastDeclaration(".agents-toolbar-title", "align-items")).toBe("center");
-    expect(lastDeclaration(".agents-toolbar-title", "gap")).toBe(mailGap);
-    expect(lastDeclaration(".agents-toolbar h1", "margin")).toBe("0");
+    expect(lastDeclaration(".agents-toolbar-title", "min-width")).toBe("0");
+    expect(lastDeclaration(".agents-toolbar h1", "margin")).toBe("var(--space-1) 0 0");
   });
 });
 

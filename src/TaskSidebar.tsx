@@ -1,3 +1,4 @@
+import { useWorkspaceBackdrop } from "./TodayBackdrop";
 import { AccountScopeChip } from "./AccountScope";
 import { refreshSyncedData } from "./refreshSyncedData";
 import { usePullToRefresh } from "./usePullToRefresh";
@@ -162,6 +163,7 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
   const goalsDismiss = useDrawerDismiss(goalsOpen, setGoalsOpen, goalsToggle);
   const taskDrafts = useRef(restored.current?.drafts ?? new Map<string, TaskDetailDrafts>());
   const [now, setNow] = useState(() => new Date());
+  const sky = useWorkspaceBackdrop("tasks", now);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(restored.current?.selectedId ?? null);
@@ -759,7 +761,8 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
 
   return (
     <section ref={root} className="tasks-workspace" aria-label="Tasks">
-      <header className="tasks-sidebar-header">
+      <header className="tasks-sidebar-header" data-sky={sky.skyAttr}>
+        {sky.backdrop}
         <div className="thread-header-title">
           <div>
             <span className="eyebrow">

@@ -3,10 +3,10 @@ import { readFileSync } from "node:fs";
 import postcss from "postcss";
 import sharp from "sharp";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { isDaytime, readTodayBackdrop, skyPhase, sunHeight, TODAY_BACKDROP_KEY, useTodayBackdrop, writeTodayBackdrop } from "./backdropPreference";
+import { backdropShowsIn, isDaytime, readBackdropScope, readTodayBackdrop, skyPhase, sunHeight, TODAY_BACKDROP_KEY, useBackdropScope, useTodayBackdrop, writeBackdropScope, writeTodayBackdrop } from "./backdropPreference";
 import { TodayBackdropSettings } from "./AppearanceSettings";
 import { readExportablePreferences } from "./userPreferences";
-import { TodayBackdrop } from "./TodayBackdrop";
+import { PANORAMA_OFFSETS, TodayBackdrop } from "./TodayBackdrop";
 import { SettingsHarness } from "./test/settingsHarness";
 import { readStylesheet } from "./test/readStylesheet";
 
@@ -17,24 +17,52 @@ afterEach(() => { cleanup(); localStorage.clear(); vi.restoreAllMocks(); });
 const at = (hours: number, minutes = 0) => new Date(2026, 10, 17, hours, minutes);
 
 describe("Today Backdrop preference", () => {
-  it("is off by default, persists on this device, and reads as off when storage fails", () => {
+  it("is off by default, migrates legacy on to today, persists on this device, and reads as off when storage fails", () => {
+    expect(readBackdropScope()).toBe("off");
     expect(readTodayBackdrop()).toBe(false);
-    writeTodayBackdrop(true);
-    expect(localStorage.getItem(TODAY_BACKDROP_KEY)).toBe("on");
+    localStorage.setItem(TODAY_BACKDROP_KEY, "on");
+    expect(readBackdropScope()).toBe("today");
     expect(readTodayBackdrop()).toBe(true);
+    writeBackdropScope("all");
+    expect(localStorage.getItem(TODAY_BACKDROP_KEY)).toBe("all");
+    expect(readBackdropScope()).toBe("all");
+    expect(readTodayBackdrop()).toBe(true);
+    writeTodayBackdrop(true);
+    expect(localStorage.getItem(TODAY_BACKDROP_KEY)).toBe("today");
+    expect(readBackdropScope()).toBe("today");
     writeTodayBackdrop(false);
+    expect(readBackdropScope()).toBe("off");
     expect(readTodayBackdrop()).toBe(false);
     vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("blocked"); });
+    expect(readBackdropScope()).toBe("off");
     expect(readTodayBackdrop()).toBe(false);
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("blocked"); });
-    expect(() => writeTodayBackdrop(true)).not.toThrow();
+    expect(() => writeBackdropScope("all")).not.toThrow();
+  });
+
+  it("controls which scenes show under each scope", () => {
+    expect(backdropShowsIn("off", "today")).toBe(false);
+    expect(backdropShowsIn("off", "mail")).toBe(false);
+    expect(backdropShowsIn("today", "today")).toBe(true);
+    expect(backdropShowsIn("today", "calendar")).toBe(false);
+    expect(backdropShowsIn("today", "mail")).toBe(false);
+    expect(backdropShowsIn("all", "today")).toBe(true);
+    expect(backdropShowsIn("all", "calendar")).toBe(true);
+    expect(backdropShowsIn("all", "mail")).toBe(true);
+    expect(backdropShowsIn("all", "agents")).toBe(true);
   });
 
   it("updates every reader when Settings changes it", () => {
     const { result } = renderHook(() => useTodayBackdrop());
+    const scope = renderHook(() => useBackdropScope());
     expect(result.current).toBe(false);
-    act(() => writeTodayBackdrop(true));
+    expect(scope.result.current).toBe("off");
+    act(() => writeBackdropScope("all"));
     expect(result.current).toBe(true);
+    expect(scope.result.current).toBe("all");
+    act(() => writeTodayBackdrop(false));
+    expect(result.current).toBe(false);
+    expect(scope.result.current).toBe("off");
   });
 
   it("is not a synced or exported preference: the settings export neither reads nor carries it, and the transfer code never names it", () => {
@@ -47,19 +75,25 @@ describe("Today Backdrop preference", () => {
     }
   });
 
-  it("is chosen under Settings → Appearance → Today Backdrop, with its help attached", () => {
+  it("is chosen under Settings → Appearance → Header Backdrop, with its help attached", () => {
     render(<SettingsHarness initialSection="appearance" />);
-    const box = screen.getByRole("checkbox", { name: "Show a Day and Evening Backdrop" });
-    expect(box).not.toBeChecked();
-    expect(box).toHaveAccessibleDescription();
-    fireEvent.click(box);
-    expect(box).toBeChecked();
-    expect(localStorage.getItem(TODAY_BACKDROP_KEY)).toBe("on");
+    const group = screen.getByRole("radiogroup", { name: "Header Backdrop" });
+    expect(group).toHaveAccessibleDescription();
+    const off = screen.getByRole("radio", { name: "Off" });
+    const todayOnly = screen.getByRole("radio", { name: "Today Only" });
+    const all = screen.getByRole("radio", { name: "All Workspaces" });
+    expect(off).toBeChecked();
+    expect(todayOnly).toHaveAccessibleDescription();
+    fireEvent.click(all);
+    expect(all).toBeChecked();
+    expect(localStorage.getItem(TODAY_BACKDROP_KEY)).toBe("all");
     cleanup();
     render(<TodayBackdropSettings />);
-    expect(screen.getByRole("checkbox", { name: "Show a Day and Evening Backdrop" })).toBeChecked();
-    fireEvent.click(screen.getByRole("checkbox", { name: "Show a Day and Evening Backdrop" }));
-    expect(readTodayBackdrop()).toBe(false);
+    expect(screen.getByRole("radio", { name: "All Workspaces" })).toBeChecked();
+    fireEvent.click(screen.getByRole("radio", { name: "Today Only" }));
+    expect(readBackdropScope()).toBe("today");
+    fireEvent.click(screen.getByRole("radio", { name: "Off" }));
+    expect(readBackdropScope()).toBe("off");
   });
 });
 
@@ -195,6 +229,40 @@ describe("TodayBackdrop", () => {
         expect(left + (cx - radius) * scale).toBeGreaterThan(0);
         expect(left + (cx + radius) * scale).toBeLessThan(headerWidth);
       }
+    }
+  });
+
+  it("renders a quiet gradient-only strip for Mail with no SVG art", () => {
+    const { rerender } = render(<TodayBackdrop now={at(12)} scene="mail" />);
+    expect(scene()).toHaveClass("today-backdrop-gradient");
+    expect(scene()).toHaveAttribute("data-scene", "mail");
+    expect(scene()).toHaveAttribute("data-phase", "day");
+    expect(scene()).toHaveAttribute("aria-hidden", "true");
+    expect(scene().querySelector("svg")).toBeNull();
+    rerender(<TodayBackdrop now={at(22)} scene="mail" />);
+    expect(scene()).toHaveAttribute("data-phase", "night");
+    expect(scene().querySelector("svg")).toBeNull();
+  });
+
+  it("steps horizontally across the panoramic sky in sidebar order with overlapping stars and the moon only on Today", () => {
+    const order = ["today", "calendar", "tasks", "notes", "contacts", "files", "agents"] as const;
+    const offsets = order.map((name) => PANORAMA_OFFSETS[name]);
+    for (let index = 1; index < offsets.length; index += 1) {
+      expect(offsets[index]).toBeGreaterThan(offsets[index - 1]);
+      expect(offsets[index] - offsets[index - 1]).toBeLessThan(1200);
+    }
+    for (const name of order) {
+      const { unmount } = render(<TodayBackdrop now={at(19, 30)} scene={name} />);
+      expect(scene().querySelector("svg")?.getAttribute("viewBox")).toBe(`${PANORAMA_OFFSETS[name]} 0 1200 200`);
+      const duskStars = scene().querySelectorAll(".today-backdrop-star").length;
+      expect(duskStars, `${name} dusk stars`).toBeGreaterThanOrEqual(3);
+      if (name === "today") expect(scene().querySelector(".today-backdrop-moon")).not.toBeNull();
+      else expect(scene().querySelector(".today-backdrop-moon")).toBeNull();
+      unmount();
+
+      const night = render(<TodayBackdrop now={at(0)} scene={name} />);
+      expect(scene().querySelectorAll(".today-backdrop-star").length, `${name} night stars`).toBeGreaterThan(duskStars);
+      night.unmount();
     }
   });
 

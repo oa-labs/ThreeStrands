@@ -21,11 +21,14 @@
   padding: var(--pane-header-padding);
 }
 
-/* Keep the four primary workspace titles anchored to the same top-left inset. */
+/* Keep the primary workspace titles anchored to the same top-left inset. */
 .thread-header,
 .calendar-week-header,
 .tasks-workspace .tasks-sidebar-header,
-.contacts-header {
+.notes-header,
+.contacts-header,
+.files-header,
+.agents-toolbar {
   min-height: 90px;
   display: flex;
   align-items: flex-start;
@@ -35,7 +38,10 @@
 .thread-header h1,
 .calendar-week-header h1,
 .tasks-workspace .tasks-sidebar-header h1,
+.notes-header h1,
 .contacts-header h1,
+.files-header h1,
+.agents-toolbar h1,
 .settings-page-header h2 {
   margin: var(--space-1) 0 0;
   font-size: var(--text-page-title);
@@ -45,7 +51,10 @@
 }
 .calendar-week-controls,
 .tasks-workspace .tasks-sidebar-header-actions,
-.contacts-header-actions { align-self: center; }
+.notes-header-actions,
+.contacts-header-actions,
+.files-header-actions,
+.agents-toolbar-actions { align-self: center; }
 
 .thread-header-title { display: flex; align-items: center; gap: var(--space-3); }
 .thread-header > .thread-header-title { flex: 1 1 auto; min-width: 0; }

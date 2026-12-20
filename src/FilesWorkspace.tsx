@@ -1,3 +1,4 @@
+import { useWorkspaceBackdrop } from "./TodayBackdrop";
 import { formatDateTime, formatFullDate } from "./dateFormatting";
 import { localDayStart } from "./calendarTime";
 import { readLocalStorage, useLocalStorageState } from "./useLocalStorageState";
@@ -75,6 +76,7 @@ function FileSender({ file, own, onOpenContact }: { file: WorkspaceFile; own: st
 
 export function FilesWorkspace({ accountId, accountIds, onOpenThread, onOpenNote, onOpenContact, onReportSpam, sessions, refreshKey = "" }: { refreshKey?: string; sessions?: RefObject<Map<string, FilesWorkspaceSnapshot>>; accountId: string | null; accountIds: string[]; onOpenThread(id: string): void; /** Opens the note a note's file is attached to. */ onOpenNote?(id: string): void; onOpenContact?(id: string): void; /** Marks the file's source conversation as spam, which removes its files from Files. */ onReportSpam?(threadId: string): void }) {
   const sessionKey=accountId ?? "all";
+  const sky = useWorkspaceBackdrop("files");
   const restored=useRef(sessions?.current.get(sessionKey));
   const main=useRef<HTMLDivElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
@@ -172,8 +174,12 @@ export function FilesWorkspace({ accountId, accountIds, onOpenThread, onOpenNote
       if (next) { setSelected(keyFor(next)); rows.current.get(keyFor(next))?.focus(); }
     }
   }}>
-    <header className="files-header"><div><span className="eyebrow">Files <AccountScopeChip accountId={accountId} /></span><h1>{total} {total===1 ? "file" : "files"}</h1></div>
-      <div className="segmented" role="group" aria-label="File views"><button type="button" className="segment" aria-pressed={!starred} onClick={() => setStarred(false)}>All</button><button type="button" className="segment" aria-pressed={starred} onClick={() => setStarred(true)}>Starred</button></div>
+    <header className="files-header" data-sky={sky.skyAttr}>
+      {sky.backdrop}
+      <div><span className="eyebrow">Files <AccountScopeChip accountId={accountId} /></span><h1>{total} {total===1 ? "file" : "files"}</h1></div>
+      <div className="files-header-actions">
+        <div className="segmented" role="group" aria-label="File views"><button type="button" className="segment" aria-pressed={!starred} onClick={() => setStarred(false)}>All</button><button type="button" className="segment" aria-pressed={starred} onClick={() => setStarred(true)}>Starred</button></div>
+      </div>
     </header>
     <div className="files-workspace-body">
       <div ref={main} className="files-main">

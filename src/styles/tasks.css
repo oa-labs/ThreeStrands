@@ -92,7 +92,7 @@
 .side-drawer-close { border: 1px solid var(--border); background: var(--raised); box-shadow: var(--shadow-raised); }
 @media (max-width: 1100px) {
   .app-shell.contacts-open { grid-template-columns:58px minmax(0,1fr); }
-  .calendar-week { grid-template-columns: minmax(0, 1fr); }
+  .calendar-week-body { grid-template-columns: minmax(0, 1fr); }
   .calendar-week-side { display: none; }
 }
 @media (hover: none) {

@@ -1952,6 +1952,19 @@ describe("account selection persistence", () => {
     });
   });
 
+  it("renders a gradient-only backdrop strip in Mail headers when Header Backdrop is set to All Workspaces", async () => {
+    localStorage.setItem("threestrands.today.backdrop", "all");
+    const { container } = render(<App />);
+    await waitFor(() => {
+      const threadBackdrop = container.querySelector(".thread-header .today-backdrop");
+      const readerBackdrop = container.querySelector(".reader-header .today-backdrop");
+      expect(threadBackdrop).toHaveClass("today-backdrop-gradient");
+      expect(threadBackdrop?.querySelector("svg")).toBeNull();
+      expect(readerBackdrop).toHaveClass("today-backdrop-gradient");
+      expect(readerBackdrop?.querySelector("svg")).toBeNull();
+    });
+  });
+
 });
 
 describe("returning from a jump", () => {

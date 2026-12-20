@@ -1,3 +1,4 @@
+import { useWorkspaceBackdrop } from "./TodayBackdrop";
 import { EventNoteAction, EventNoteBacklinks } from "./NoteEntityContext";
 import { RecordMeetingButton } from "./RecordMeetingButton";
 import { EventRecordings } from "./EventRecordings";
@@ -396,38 +397,41 @@ export function CalendarWeekView({
   const snapshot=useRef<CalendarWorkspaceSnapshot | null>(null);
   snapshot.current={selected:selectedEvent,initialEvent,mode,navigationOpen};
   useLayoutEffect(() => () => { if (session) session.current=snapshot.current; }, [session]);
+  const sky = useWorkspaceBackdrop("calendar", now);
 
   return (
     <section className={`calendar-week${taskDrag.draggingId ? " calendar-week-task-drag" : ""}`} aria-label="Calendar week" style={{ "--calendar-day-count": days.length } as CSSProperties}>
-      <div className="calendar-week-main">
-        <header className="calendar-week-header">
-          <div className="calendar-week-heading">
-            <span className="eyebrow">Calendar <span className="eyebrow-account" title={selectedAccountEmails.join(", ") || undefined}>· {accountScope}</span></span>
-            <div className="calendar-go-to-date-anchor">
-              {/* The tooltip wraps the heading so its text stays out of the heading's name. */}
-              <HoverTooltip label="Go to date" shortcut="Shift+t" placement="bottom">
-                <h1>
-                  <button ref={goToDateTrigger} type="button" className="calendar-month-title" aria-haspopup="dialog" aria-expanded={goToDateOpen} aria-controls={goToDateOpen ? goToDateId : undefined} aria-keyshortcuts="Shift+T" onClick={() => setGoToDateOpen((open) => !open)}>
-                    {monthTitle(weekStart)}
-                    <ChevronDown size={ICON_SIZE.sm} aria-hidden="true" />
-                  </button>
-                </h1>
-              </HoverTooltip>
-              {goToDateOpen ? <CalendarGoToDate id={goToDateId} anchor={anchor} weekStart={0} triggerRef={goToDateTrigger} onSelect={selectDate} onClose={() => setGoToDateOpen(false)} /> : null}
-            </div>
-            <p className="calendar-visible-range">{weekStart.toLocaleDateString(undefined, { month: "short", day: "numeric" })}{days.length > 1 ? ` – ${days.at(-1)!.toLocaleDateString(undefined, { month: "short", day: "numeric" })}` : ""}</p>
+      <header className="calendar-week-header" data-sky={sky.skyAttr}>
+        {sky.backdrop}
+        <div className="calendar-week-heading">
+          <span className="eyebrow">Calendar <span className="eyebrow-account" title={selectedAccountEmails.join(", ") || undefined}>· {accountScope}</span></span>
+          <div className="calendar-go-to-date-anchor">
+            {/* The tooltip wraps the heading so its text stays out of the heading's name. */}
+            <HoverTooltip label="Go to date" shortcut="Shift+t" placement="bottom">
+              <h1>
+                <button ref={goToDateTrigger} type="button" className="calendar-month-title" aria-haspopup="dialog" aria-expanded={goToDateOpen} aria-controls={goToDateOpen ? goToDateId : undefined} aria-keyshortcuts="Shift+T" onClick={() => setGoToDateOpen((open) => !open)}>
+                  {monthTitle(weekStart)}
+                  <ChevronDown size={ICON_SIZE.sm} aria-hidden="true" />
+                </button>
+              </h1>
+            </HoverTooltip>
+            {goToDateOpen ? <CalendarGoToDate id={goToDateId} anchor={anchor} weekStart={0} triggerRef={goToDateTrigger} onSelect={selectDate} onClose={() => setGoToDateOpen(false)} /> : null}
           </div>
-          <div className="calendar-week-controls">
-            <div className="segmented" role="group" aria-label="Calendar Range">{CALENDAR_RANGES.map((item) => <button key={item.value} type="button" className="segment" aria-pressed={mode === item.value} onClick={() => { setMode(item.value); writeLocalStorage(CALENDAR_RANGE_KEY,item.value); }}>{item.label}</button>)}</div>
-            <button ref={navigationToggle} type="button" className="btn" aria-expanded={navigationOpen} aria-label={showsHiddenCount ? `Calendars, ${visibility.shown} of ${visibility.total} accounts shown` : undefined} onClick={() => setNavigationOpen((value) => !value)}><CalendarDays size={ICON_SIZE.sm} />Calendars{showsHiddenCount ? <span className="calendar-shown-count" aria-hidden="true">{visibility.shown}/{visibility.total}</span> : null}</button>
-            <button type="button" className="btn" title={`Today (${formatShortcut("t")})`} aria-keyshortcuts="t" onClick={goToToday}>Today</button>
-            <div className="calendar-week-nav">
-              <HoverTooltip label={`Previous ${mode === "week" || mode === "workweek" ? "week" : "range"}`} shortcut="-"><button type="button" className="btn-icon" aria-label={`Previous ${mode === "week" || mode === "workweek" ? "Week" : "Range"} (${formatShortcut("-")})`} onClick={() => moveWeek(-1)}><ChevronLeft size={ICON_SIZE.lg} /></button></HoverTooltip>
-              <HoverTooltip label={`Next ${mode === "week" || mode === "workweek" ? "week" : "range"}`} shortcut="="><button type="button" className="btn-icon" aria-label={`Next ${mode === "week" || mode === "workweek" ? "Week" : "Range"} (${formatShortcut("=")})`} onClick={() => moveWeek(1)}><ChevronRight size={ICON_SIZE.lg} /></button></HoverTooltip>
-            </div>
-            <button type="button" className="btn" title={`New event (${formatShortcut("b")}, ${formatShortcut("Shift+n")})`} aria-keyshortcuts="b Shift+N" onClick={newEventAtAnchor}><Plus size={ICON_SIZE.md} />New Event…</button>
+          <p className="calendar-visible-range">{weekStart.toLocaleDateString(undefined, { month: "short", day: "numeric" })}{days.length > 1 ? ` – ${days.at(-1)!.toLocaleDateString(undefined, { month: "short", day: "numeric" })}` : ""}</p>
+        </div>
+        <div className="calendar-week-controls">
+          <div className="segmented" role="group" aria-label="Calendar Range">{CALENDAR_RANGES.map((item) => <button key={item.value} type="button" className="segment" aria-pressed={mode === item.value} onClick={() => { setMode(item.value); writeLocalStorage(CALENDAR_RANGE_KEY,item.value); }}>{item.label}</button>)}</div>
+          <button ref={navigationToggle} type="button" className="btn" aria-expanded={navigationOpen} aria-label={showsHiddenCount ? `Calendars, ${visibility.shown} of ${visibility.total} accounts shown` : undefined} onClick={() => setNavigationOpen((value) => !value)}><CalendarDays size={ICON_SIZE.sm} />Calendars{showsHiddenCount ? <span className="calendar-shown-count" aria-hidden="true">{visibility.shown}/{visibility.total}</span> : null}</button>
+          <button type="button" className="btn" title={`Today (${formatShortcut("t")})`} aria-keyshortcuts="t" onClick={goToToday}>Today</button>
+          <div className="calendar-week-nav">
+            <HoverTooltip label={`Previous ${mode === "week" || mode === "workweek" ? "week" : "range"}`} shortcut="-"><button type="button" className="btn-icon" aria-label={`Previous ${mode === "week" || mode === "workweek" ? "Week" : "Range"} (${formatShortcut("-")})`} onClick={() => moveWeek(-1)}><ChevronLeft size={ICON_SIZE.lg} /></button></HoverTooltip>
+            <HoverTooltip label={`Next ${mode === "week" || mode === "workweek" ? "week" : "range"}`} shortcut="="><button type="button" className="btn-icon" aria-label={`Next ${mode === "week" || mode === "workweek" ? "Week" : "Range"} (${formatShortcut("=")})`} onClick={() => moveWeek(1)}><ChevronRight size={ICON_SIZE.lg} /></button></HoverTooltip>
           </div>
-        </header>
+          <button type="button" className="btn" title={`New event (${formatShortcut("b")}, ${formatShortcut("Shift+n")})`} aria-keyshortcuts="b Shift+N" onClick={newEventAtAnchor}><Plus size={ICON_SIZE.md} />New Event…</button>
+        </div>
+      </header>
+      <div className="calendar-week-body">
+        <div className="calendar-week-main">
         {error ? (
           <div className="calendar-error-notice" role="alert">
             <p>Calendar couldn’t be loaded. Try again or reconnect in Calendar Accounts.</p>
@@ -526,6 +530,7 @@ export function CalendarWeekView({
           />
         </>}
       </WorkspaceContextRail>
+      </div>
     </section>
   );
 }

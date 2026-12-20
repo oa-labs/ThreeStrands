@@ -46,6 +46,15 @@ describe("Files workspace", () => {
     modal.remove();
   });
   describe("files in notes", () => {
+    it("shows the panoramic backdrop in Files only when scope is all", () => {
+      vi.spyOn(mailClient, "listFiles").mockResolvedValue({ files: [], total: 0 });
+      localStorage.setItem("threestrands.today.backdrop", "all");
+      const { container } = render(<FilesWorkspace accountId={null} accountIds={[report.accountId]} onOpenThread={vi.fn()} />);
+      const header = container.querySelector(".files-header")!;
+      expect(header.querySelector(".today-backdrop")).toHaveAttribute("data-scene", "files");
+      expect(header.querySelector(".files-header-actions .segmented")).not.toBeNull();
+    });
+
     it("are asked for under both all-accounts and single-account scopes", async () => {
       const list = vi.spyOn(mailClient, "listFiles").mockResolvedValue({ files: [], total: 0 });
       render(<FilesWorkspace accountId={null} accountIds={[report.accountId, "other@example.com"]} onOpenThread={vi.fn()} />);

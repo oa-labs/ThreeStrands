@@ -1,6 +1,7 @@
 import { refreshSyncedData } from "./refreshSyncedData";
 import { usePullToRefresh } from "./usePullToRefresh";
 import { PullToRefreshStatus } from "./PullToRefreshStatus";
+import { useWorkspaceBackdrop } from "./TodayBackdrop";
 import { formatDateTime, formatTimeOrDate } from "./dateFormatting";
 import { NoteLinkPicker } from "./NoteLinkPicker";
 import { markdownEntityLink, parseNoteReference, type NoteDocument } from "./noteEntities";
@@ -130,6 +131,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   onMeetingPreparationChange?(next: { noteId: string; event: ScheduleEvent } | null): void;
 }) {
   const [target, setTarget] = useState<NoteTarget>(() => readLastNoteTarget() ?? todayTarget());
+  const sky = useWorkspaceBackdrop("notes");
   const [initialSearch] = useState(readNotesSearchState);
   const [selectedView, setListView] = useState<NotesListView>(initialSearch.listView);
   const [includeTrash, setIncludeTrash] = useState(initialSearch.includeTrash);
@@ -693,9 +695,15 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
     event.preventDefault(); event.stopPropagation();
     moveSelection(["j", "ArrowDown"].includes(event.key) ? 1 : -1);
   }}>
-    <header className="notes-header">
-      <h1>Notes</h1>
-      {onReturn ? <button type="button" className="btn-link" onClick={onReturn}>Back to Mail</button> : null}
+    <header className="notes-header" data-sky={sky.skyAttr}>
+      {sky.backdrop}
+      <div className="notes-header-title">
+        <span className="eyebrow">Notebook</span>
+        <div className="notes-title-row">
+          <h1>Notes</h1>
+          {onReturn ? <button type="button" className="btn-link" onClick={onReturn}>Back to Mail</button> : null}
+        </div>
+      </div>
       <div className="notes-header-actions">
         <button type="button" className="btn" disabled={busy} title={`New note (${formatShortcut("Shift+n")})`} aria-keyshortcuts="Shift+N" onClick={() => setCreating(true)}><Plus size={ICON_SIZE.md} aria-hidden="true" />New Note</button>
         <button type="button" className="btn" disabled={busy || editor.loading} title="Import a Markdown file" onClick={() => void importNote()}><FileUp size={ICON_SIZE.md} aria-hidden="true" />Import Note</button>

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import { PanelRightClose, PauseCircle, Play, Settings2, Sparkles } from "lucide-react";
 import { effectiveAiPrices } from "./aiSettings";
 import { getStorageItem } from "./clientStorage";
+import { useWorkspaceBackdrop } from "./TodayBackdrop";
 import { AccountScopeChip } from "./AccountScope";
 import { AssistantProposalDetail } from "./AssistantProposalDetail";
 import { isEditableTarget } from "./commands";
@@ -159,6 +160,7 @@ export function AgentsWorkspace({
   const anyEnabled = enabledCount > 0;
   const anyRunning = snapshot.activeRuns.length > 0;
   const showAccount = accountId === null && accounts.filter((a) => a.onThisDevice !== false).length > 1;
+  const sky = useWorkspaceBackdrop("agents");
 
   return (
     <section
@@ -214,10 +216,11 @@ export function AgentsWorkspace({
         }
       }}
     >
-      <header className="agents-toolbar">
+      <header className="agents-toolbar" data-sky={sky.skyAttr}>
+        {sky.backdrop}
         <div className="agents-toolbar-title">
+          <span className="eyebrow">Assistants <AccountScopeChip accountId={accountId} /></span>
           <h1>Inbox Assistants</h1>
-          <AccountScopeChip accountId={accountId} />
         </div>
         <div className="agents-toolbar-actions">
           <button
