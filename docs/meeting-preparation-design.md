@@ -202,14 +202,15 @@ export/import (`notes_export.rs` / `notes_import.rs`), and the Notes sidebar
 note exclusion natively at query and request time—excluded notes are never
 selectable or sent.
 
-**Prepare Agenda…** opens `MeetingPrepSourcesDialog` (`src/MeetingPrepBrief.tsx`),
-backed by `meeting_source_preview`. Nothing is sent until the user reviews the
-manifest and clicks **Generate Agenda**. Non-excluded notes, top related
-conversations, event description (`MAX_EVENT_DESCRIPTION_BYTES = 2048`), open
-commitments, promises, and file metadata are pre-selected within the 36,000-character
-budget (`meeting_policy.rs`) for one-step confirmation; attachment binary
-contents and linked web pages are excluded. Excluded notes, omissions, and size
-caps are disclosed explicitly.
+**Prepare Agenda…** opens `MeetingPrepAgendaDialog` (`src/MeetingPrepBrief.tsx`),
+a unified two-column dialog backed by `meeting_source_preview`. Nothing is sent
+until the user reviews the manifest on the left and clicks **Generate Agenda**.
+Non-excluded notes, top related conversations, event description
+(`MAX_EVENT_DESCRIPTION_BYTES = 2048`), open commitments, promises, and file
+metadata are pre-selected within the 36,000-character budget
+(`meeting_policy.rs`) for one-step confirmation; attachment binary contents and
+linked web pages are excluded. Excluded notes, omissions, and size caps are
+disclosed explicitly.
 
 On confirmation, `prepare_meeting_brief` (`commands/meetings.rs`,
 `src-tauri/src/ai/meeting.rs`) re-validates source revisions, privacy exclusions,
@@ -217,10 +218,14 @@ and `MAX_AI_PREP_*` / `MAX_AGENDA_*` limits, builds a `PreparedContext` manifest
 treating all source text as untrusted evidence with no tool access, and logs
 usage via `ai::with_purpose("meeting_prep", ...)`. It returns `MeetingPrepBrief`
 (`payloadRevision`, `agendaItems`, `followUps`, `recentContext`, `withheldCount`),
-rendered in `MeetingPrepBriefCard`. Unverified citations are withheld individually
-and counted. Saving an accepted agenda uses `save_meeting_agenda` and
-`undo_meeting_agenda` (`src-tauri/src/db/meeting_agenda.rs`) with operation
-receipts and guarded writes.
+displayed inside the same dialog—read-only **Recent Context** in the left
+column above collapsible **Sources**, and editable, checkable agenda topics and
+follow-ups on the right—with a **Save To** footer picker. Unverified citations
+are withheld individually and counted. Clicking a citation closes the dialog and
+opens the cited item while keeping the draft resumable via **Resume Agenda…**.
+Saving an accepted agenda uses `save_meeting_agenda` and `undo_meeting_agenda`
+(`src-tauri/src/db/meeting_agenda.rs`) with operation receipts and guarded
+writes.
 
 Text-based AI **Suggest Follow-through** inside `MeetingFollowThroughDialog`
 (Stage 5b) remains unbuilt; transcript-based recap uses the same follow-through
@@ -230,7 +235,7 @@ dialog under [Meeting recording and transcription](meeting-recording-plan.md).
 
 | Layer | Implementation |
 | --- | --- |
-| UI/controller | `MeetingPreparation`, `useMeetingPreparation`, `MeetingPrepSourcesDialog`, `MeetingPrepBriefCard`, and `MeetingFollowThroughDialog` share the event view between Calendar Event Details and Notes' context rail. App wires navigation and compose handoff. |
+| UI/controller | `MeetingPreparation`, `useMeetingPreparation`, `MeetingPrepAgendaDialog`, and `MeetingFollowThroughDialog` share the event view between Calendar Event Details and Notes' context rail. App wires navigation and compose handoff. |
 | Typed client/demo | `src/domain.ts`, `src/data/client.ts`, and `src/data/demoClient.ts` (`src/data/demoMeetings.ts`) cover context, source preview, agenda brief synthesis, follow-through, and mutation results. |
 | Native retrieval & writes | `commands/meetings.rs`, `db/meetings.rs`, `db/meeting_agenda.rs`, `db/meeting_follow_through.rs`, `meeting_policy.rs`, and `meeting_excerpt.rs` query calendar, note-link, contact-history, mail, promise, file, and task data (`operation_receipts` and `draft_handoffs` in schema v109). |
 | Markdown | `meeting_excerpt.rs`, `meeting_follow_through.rs`, `src/meetingExcerpt.ts`, and `src/meetingFollowThrough.ts` share fixtures (`fixtures/meeting-excerpts.json`, `fixtures/meeting-follow-through.json`). |
@@ -538,8 +543,7 @@ enforcing exclusions natively.
 
 - **Stage 5a (Implemented):** On-demand preparation agenda brief via
   `meeting_source_preview`, `prepare_meeting_brief`, `src-tauri/src/ai/meeting.rs`,
-  `MeetingPrepSourcesDialog` / `MeetingPrepBriefCard`, and `save_meeting_agenda` /
-  `undo_meeting_agenda`.
+  `MeetingPrepAgendaDialog`, and `save_meeting_agenda` / `undo_meeting_agenda`.
 - **Stage 5b (Proposed):** Text-based AI **Suggest Follow-through** inside
   `MeetingFollowThroughDialog`. (Transcript-based AI recap is tracked in
   [Meeting recording and transcription](meeting-recording-plan.md).)
