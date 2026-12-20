@@ -47,9 +47,9 @@ export function FirstRunWelcome({
   const connectCalendarWithDefault = Boolean(authStatus?.bundledCalendar)
     || (hasDefaultClient && !hasImportedClients);
   const defaultCalendarClientLabel = authStatus?.bundledCalendar
-    ? "Google Calendar (built-in)"
+    ? "ThreeStrands (default)"
     : "Custom Google sign-in";
-  const showBuiltInCalendarConnect = Boolean(authStatus?.calendarConfigured) || !oauthClients;
+  const showBuiltInCalendarConnect = hasDefaultClient || !oauthClients;
 
   const connectGoogle = async (oauthClientId?: string) => {
     setError(null);
@@ -226,7 +226,7 @@ export function FirstRunWelcome({
                     {oauthClients ? (
                       <button
                         type="button"
-                        className="btn"
+                        className={showBuiltInCalendarConnect ? "btn" : "btn btn-primary"}
                         disabled={busy}
                         aria-expanded={addingCalendarWithPicker}
                         onClick={() => setAddingCalendarWithPicker((current) => !current)}

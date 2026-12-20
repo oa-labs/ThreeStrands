@@ -42,7 +42,7 @@ export function GoogleOAuthClientPicker({
     if (initialClientId && usableClients.some((client) => client.clientId === initialClientId)) {
       return initialClientId;
     }
-    if (allowDefaultOption && initialClientId == null) {
+    if (allowDefaultOption && (mode === "calendar" || initialClientId == null)) {
       return DEFAULT_OAUTH_CHOICE;
     }
     return usableClients[0]?.clientId ?? (allowDefaultOption ? DEFAULT_OAUTH_CHOICE : "");
@@ -293,7 +293,11 @@ export function GoogleOAuthClientPicker({
         <p className="settings-hint">
           {mode === "mail"
             ? "Work Gmail uses a join code or setup file from your organization’s administrator so your mail connects directly from this device. For a personal @gmail.com address, go back and choose Personal Gmail."
-            : "Use a join code or Google setup file from your administrator to connect Google Calendar."}{" "}
+            : authStatus?.bundledCalendar
+              ? "Only needed if your organization requires its own Google Calendar setup. Use a join code or setup file from your administrator for a Google Workspace account."
+              : authStatus !== null && !authStatus.bundledCalendar && !authStatus.envOverride
+                ? "Use a join code or Google setup file from your administrator to connect a Google Workspace calendar. Personal @gmail.com calendars require ThreeStrands’ default Google Calendar sign-in."
+                : "Use a join code or Google setup file from your administrator to connect Google Calendar."}{" "}
           <button
             type="button"
             className="btn-link"
@@ -303,49 +307,60 @@ export function GoogleOAuthClientPicker({
           </button>
         </p>
       ) : (
-        <fieldset className="oauth-client-choices">
-          <legend>Choose a Google Sign-In Setup</legend>
-          {allowDefaultOption ? (
-            <label className="oauth-client-choice">
-              <input
-                type="radio"
-                name={`oauth-client-${mode}`}
-                value={DEFAULT_OAUTH_CHOICE}
-                checked={selected === DEFAULT_OAUTH_CHOICE}
-                disabled={isDisabled}
-                onChange={() => setSelected(DEFAULT_OAUTH_CHOICE)}
-              />
-              <span>
-                <strong>{defaultOptionLabel}</strong>
-                {authStatus?.envOverride && !authStatus?.bundledCalendar ? (
-                  <small>Configured from runtime environment</small>
-                ) : (
-                  <small>For personal and work Google accounts</small>
-                )}
-              </span>
-            </label>
+        <>
+          {mode === "calendar" && !allowDefaultOption && authStatus?.bundledCalendar ? (
+            <p className="settings-hint">
+              Optional for Google Workspace accounts. Personal @gmail.com calendars use ThreeStrands’ default sign-in via Connect Calendar.
+            </p>
+          ) : mode === "calendar" && !allowDefaultOption && authStatus !== null && !authStatus.bundledCalendar && !authStatus.envOverride ? (
+            <p className="settings-hint">
+              Organization setups are for Google Workspace accounts. Personal @gmail.com calendars require ThreeStrands’ default sign-in, which isn’t configured in this build.
+            </p>
           ) : null}
-          {clients.map((client) => (
-            <label className="oauth-client-choice" key={client.clientId}>
-              <input
-                type="radio"
-                name={`oauth-client-${mode}`}
-                value={client.clientId}
-                checked={selected === client.clientId}
-                disabled={isDisabled || !client.secretAvailable}
-                onChange={() => setSelected(client.clientId)}
-              />
-              <span>
-                <strong>{client.displayName}</strong>
-                <small title={client.clientId}>
-                  {client.secretAvailable
-                    ? client.projectId ?? client.clientId
-                    : "Re-import the setup file to use it on this device"}
-                </small>
-              </span>
-            </label>
-          ))}
-        </fieldset>
+          <fieldset className="oauth-client-choices">
+            <legend>Choose a Google Sign-In Setup</legend>
+            {allowDefaultOption ? (
+              <label className="oauth-client-choice">
+                <input
+                  type="radio"
+                  name={`oauth-client-${mode}`}
+                  value={DEFAULT_OAUTH_CHOICE}
+                  checked={selected === DEFAULT_OAUTH_CHOICE}
+                  disabled={isDisabled}
+                  onChange={() => setSelected(DEFAULT_OAUTH_CHOICE)}
+                />
+                <span>
+                  <strong>{defaultOptionLabel}</strong>
+                  {authStatus?.envOverride && !authStatus?.bundledCalendar ? (
+                    <small>Configured from runtime environment</small>
+                  ) : (
+                    <small>Works for personal and work Google accounts</small>
+                  )}
+                </span>
+              </label>
+            ) : null}
+            {clients.map((client) => (
+              <label className="oauth-client-choice" key={client.clientId}>
+                <input
+                  type="radio"
+                  name={`oauth-client-${mode}`}
+                  value={client.clientId}
+                  checked={selected === client.clientId}
+                  disabled={isDisabled || !client.secretAvailable}
+                  onChange={() => setSelected(client.clientId)}
+                />
+                <span>
+                  <strong>{client.displayName}</strong>
+                  <small title={client.clientId}>
+                    {client.secretAvailable
+                      ? client.projectId ?? client.clientId
+                      : "Re-import the setup file to use it on this device"}
+                  </small>
+                </span>
+              </label>
+            ))}
+          </fieldset>
+        </>
       )}
       {error ? <p className="form-error" role="alert">{error}</p> : null}
       <div className="oauth-client-picker-actions">

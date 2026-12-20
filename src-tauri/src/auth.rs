@@ -223,6 +223,19 @@ fn delete_oauth_client_secret(client_id: &str) -> Result<(), String> {
     keychain::delete(KeychainDomain::OAuthClient, client_id)
 }
 
+/// Returns `true` for consumer Gmail addresses (`@gmail.com` / `@googlemail.com`),
+/// which cannot sign in through an organization's Internal Google Workspace OAuth client.
+pub fn is_public_gmail_address(email: &str) -> bool {
+    let trimmed = email.trim();
+    let Some((local, domain)) = trimmed.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.contains('@')
+        && (domain.eq_ignore_ascii_case("gmail.com")
+            || domain.eq_ignore_ascii_case("googlemail.com"))
+}
+
 pub fn scoped_keychain_account(email: &str, client_id: Option<&str>) -> String {
     match client_id {
         Some(id) => format!("{email}|{id}"),
@@ -565,6 +578,18 @@ impl AuthConfig {
 
     pub fn has_bundled_calendar(&self) -> bool {
         self.bundled_calendar.is_some()
+    }
+
+    /// Returns `true` when `client_id` matches the built-in Calendar OAuth client
+    /// or the runtime environment override (as opposed to an imported organization client).
+    pub fn is_default_calendar_client_id(&self, client_id: &str) -> bool {
+        self.bundled_calendar
+            .as_ref()
+            .is_some_and(|app| app.client_id == client_id)
+            || self
+                .env_override
+                .as_ref()
+                .is_some_and(|app| app.client_id == client_id)
     }
 
     pub fn has_env_override(&self) -> bool {

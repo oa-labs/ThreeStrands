@@ -24,33 +24,89 @@ use crate::{
     authorize_interactively, database_result, record_synced_value, AppError, AppResult, AppState,
 };
 
-#[tauri::command(async)]
-pub(crate) fn list_calendar_accounts(
-    state: State<'_, AppState>,
-) -> AppResult<Vec<CalendarAccount>> {
-    let mut accounts = state.database.list_calendar_accounts()?;
-    for account in &mut accounts {
-        let client_missing = state
-            .auth_config
-            .calendar_app_for(account.oauth_client_id.as_deref())
-            .is_err();
+const DEFAULT_CALENDAR_CLIENT_NAME: &str = "ThreeStrands (default)";
+
+fn validate_calendar_client_for_email(
+    email: &str,
+    client_id: Option<&str>,
+    auth_config: &auth::AuthConfig,
+) -> Result<(), String> {
+    if auth::is_public_gmail_address(email)
+        && client_id.is_some_and(|id| !auth_config.is_default_calendar_client_id(id))
+    {
+        return Err(
+            "Personal @gmail.com calendar accounts use ThreeStrands’ default Google Calendar sign-in, not an organization setup."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn annotate_calendar_accounts(accounts: &mut [CalendarAccount], auth_config: &auth::AuthConfig) {
+    for account in accounts {
+        let is_public_gmail = auth::is_public_gmail_address(&account.email);
+        let has_non_default_client = account
+            .oauth_client_id
+            .as_deref()
+            .is_some_and(|id| !auth_config.is_default_calendar_client_id(id));
+        let expected_client_id = if is_public_gmail && has_non_default_client {
+            None
+        } else {
+            account.oauth_client_id.as_deref()
+        };
+        let client_missing = auth_config.calendar_app_for(expected_client_id).is_err();
         account.oauth_client_missing = client_missing;
-        if account.oauth_client_id.is_none() {
-            if state.auth_config.has_bundled_calendar() {
-                account.oauth_client_name = Some("Google Calendar (built-in)".to_string());
-            } else if state.auth_config.has_env_override() {
+        if expected_client_id.is_none() {
+            if auth_config.has_bundled_calendar() {
+                account.oauth_client_name = Some(DEFAULT_CALENDAR_CLIENT_NAME.to_string());
+            } else if auth_config.has_env_override() {
                 account.oauth_client_name = Some("Environment OAuth client".to_string());
+            } else {
+                account.oauth_client_name = None;
             }
         }
         let available = !client_missing
-            && state
-                .auth_config
+            && !(is_public_gmail && has_non_default_client)
+            && auth_config
                 .calendar_account_with_client(&account.email, account.oauth_client_id.as_deref())
                 .is_ok_and(|credential| credential.available());
         if !available {
             account.status = "needs_reauth".to_string();
         }
     }
+}
+
+fn resolve_calendar_reconnect_target(
+    email: &str,
+    current_client_id: Option<&str>,
+    requested_client_id: Option<&str>,
+    use_default_client: Option<bool>,
+    auth_config: &auth::AuthConfig,
+) -> Result<(Option<String>, bool), String> {
+    validate_calendar_client_for_email(email, requested_client_id, auth_config)?;
+    if auth::is_public_gmail_address(email) {
+        return Ok((None, current_client_id.is_some()));
+    }
+    let replacing_to_default = use_default_client == Some(true) && current_client_id.is_some();
+    let replacing_to_client =
+        requested_client_id.is_some_and(|next| current_client_id != Some(next));
+    let target_client_id = if use_default_client == Some(true) {
+        None
+    } else {
+        requested_client_id.or(current_client_id).map(str::to_owned)
+    };
+    Ok((
+        target_client_id,
+        replacing_to_default || replacing_to_client,
+    ))
+}
+
+#[tauri::command(async)]
+pub(crate) fn list_calendar_accounts(
+    state: State<'_, AppState>,
+) -> AppResult<Vec<CalendarAccount>> {
+    let mut accounts = state.database.list_calendar_accounts()?;
+    annotate_calendar_accounts(&mut accounts, &state.auth_config);
     Ok(accounts)
 }
 
@@ -67,6 +123,11 @@ pub(crate) async fn add_calendar_account(
         .auth_config
         .pending_calendar_account_with_client(client_id)?;
     let email = authorize_interactively(&state, &auth).await?;
+    if let Err(message) = validate_calendar_client_for_email(&email, client_id, &state.auth_config)
+    {
+        let _ = auth.disconnect();
+        return Err(AppError::message(message));
+    }
     state
         .database
         .adopt_calendar_account_with_client(&email, client_id)?;
@@ -115,20 +176,18 @@ pub(crate) async fn reconnect_calendar_account(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned);
-    let replacing_to_default = use_default_client == Some(true) && current_client_id.is_some();
-    let replacing_to_client = requested_client_id
-        .as_deref()
-        .is_some_and(|next| current_client_id.as_deref() != Some(next));
-    let target_client_id = if use_default_client == Some(true) {
-        None
-    } else {
-        requested_client_id.or_else(|| current_client_id.clone())
-    };
+    let (target_client_id, should_replace_client) = resolve_calendar_reconnect_target(
+        &email,
+        current_client_id.as_deref(),
+        requested_client_id.as_deref(),
+        use_default_client,
+        &state.auth_config,
+    )?;
     let auth = state
         .auth_config
         .calendar_account_with_client(&email, target_client_id.as_deref())?;
     authorize_interactively(&state, &auth).await?;
-    if replacing_to_default || replacing_to_client {
+    if should_replace_client {
         state
             .database
             .adopt_calendar_account_with_client(&email, target_client_id.as_deref())?;
@@ -1099,5 +1158,184 @@ mod tests {
             vec!["you@example.com", "team@group.calendar.google.com"]
         );
         assert!(location_search_calendar_ids(Some(Vec::new()), "you@example.com").is_empty());
+    }
+
+    fn calendar_account(
+        email: &str,
+        oauth_client_id: Option<&str>,
+    ) -> crate::models::CalendarAccount {
+        crate::models::CalendarAccount {
+            email: email.into(),
+            connected_at: "2026-12-20T00:00:00Z".into(),
+            status: "connected".into(),
+            sort_order: 0,
+            provider: "google".into(),
+            oauth_client_id: oauth_client_id.map(str::to_owned),
+            oauth_client_name: oauth_client_id.map(|_| "OpenArc - ThreeStrands".to_string()),
+            oauth_client_missing: false,
+        }
+    }
+
+    fn bundled_and_org_auth_config() -> crate::auth::AuthConfig {
+        let bundled = crate::auth::OAuthApp::google_with_credentials(
+            "bundled-cal.apps.googleusercontent.com".into(),
+            "bundled-secret".into(),
+        )
+        .unwrap();
+        let org = crate::auth::OAuthApp::google_with_credentials(
+            "org-cal.apps.googleusercontent.com".into(),
+            "org-secret".into(),
+        )
+        .unwrap();
+        crate::auth::AuthConfig::with_clients_for_test(Some(bundled), None, vec![org])
+    }
+
+    #[test]
+    fn validates_calendar_oauth_client_by_email_domain() {
+        let config = bundled_and_org_auth_config();
+        assert!(super::validate_calendar_client_for_email("user@gmail.com", None, &config).is_ok());
+        assert!(super::validate_calendar_client_for_email(
+            "user@gmail.com",
+            Some("bundled-cal.apps.googleusercontent.com"),
+            &config
+        )
+        .is_ok());
+        assert!(super::validate_calendar_client_for_email(
+            "user@gmail.com",
+            Some("org-cal.apps.googleusercontent.com"),
+            &config
+        )
+        .is_err());
+        assert!(super::validate_calendar_client_for_email(
+            "user@googlemail.com",
+            Some("org-cal.apps.googleusercontent.com"),
+            &config
+        )
+        .is_err());
+        assert!(
+            super::validate_calendar_client_for_email("joelreed@openarc.net", None, &config)
+                .is_ok()
+        );
+        assert!(super::validate_calendar_client_for_email(
+            "joelreed@openarc.net",
+            Some("org-cal.apps.googleusercontent.com"),
+            &config
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn resolves_calendar_reconnect_target_for_gmail_and_workspace() {
+        let config = bundled_and_org_auth_config();
+
+        // Public Gmail cannot reconnect with an org client.
+        assert!(super::resolve_calendar_reconnect_target(
+            "user@gmail.com",
+            None,
+            Some("org-cal.apps.googleusercontent.com"),
+            None,
+            &config
+        )
+        .is_err());
+
+        // Legacy public Gmail row bound to an org client migrates back to default.
+        assert_eq!(
+            super::resolve_calendar_reconnect_target(
+                "user@gmail.com",
+                Some("org-cal.apps.googleusercontent.com"),
+                None,
+                None,
+                &config
+            )
+            .unwrap(),
+            (None, true)
+        );
+        assert_eq!(
+            super::resolve_calendar_reconnect_target("user@gmail.com", None, None, None, &config)
+                .unwrap(),
+            (None, false)
+        );
+
+        // Workspace accounts can keep current client, switch to default, or switch to an org client.
+        assert_eq!(
+            super::resolve_calendar_reconnect_target(
+                "joelreed@openarc.net",
+                Some("org-cal.apps.googleusercontent.com"),
+                None,
+                None,
+                &config
+            )
+            .unwrap(),
+            (Some("org-cal.apps.googleusercontent.com".into()), false)
+        );
+        assert_eq!(
+            super::resolve_calendar_reconnect_target(
+                "joelreed@openarc.net",
+                Some("org-cal.apps.googleusercontent.com"),
+                None,
+                Some(true),
+                &config
+            )
+            .unwrap(),
+            (None, true)
+        );
+        assert_eq!(
+            super::resolve_calendar_reconnect_target(
+                "joelreed@openarc.net",
+                None,
+                Some("org-cal.apps.googleusercontent.com"),
+                None,
+                &config
+            )
+            .unwrap(),
+            (Some("org-cal.apps.googleusercontent.com".into()), true)
+        );
+    }
+
+    #[test]
+    fn annotates_calendar_accounts_for_default_and_missing_clients() {
+        let with_bundled = bundled_and_org_auth_config();
+        let mut accounts = vec![
+            calendar_account("user@gmail.com", None),
+            calendar_account(
+                "legacy@gmail.com",
+                Some("org-cal.apps.googleusercontent.com"),
+            ),
+            calendar_account("joelreed@openarc.net", None),
+            calendar_account(
+                "missing@openarc.net",
+                Some("gone-org.apps.googleusercontent.com"),
+            ),
+        ];
+        super::annotate_calendar_accounts(&mut accounts, &with_bundled);
+
+        assert!(!accounts[0].oauth_client_missing);
+        assert_eq!(
+            accounts[0].oauth_client_name.as_deref(),
+            Some(super::DEFAULT_CALENDAR_CLIENT_NAME)
+        );
+
+        assert!(!accounts[1].oauth_client_missing);
+        assert_eq!(accounts[1].status, "needs_reauth");
+        assert_eq!(
+            accounts[1].oauth_client_name.as_deref(),
+            Some(super::DEFAULT_CALENDAR_CLIENT_NAME)
+        );
+
+        assert!(!accounts[2].oauth_client_missing);
+        assert_eq!(
+            accounts[2].oauth_client_name.as_deref(),
+            Some(super::DEFAULT_CALENDAR_CLIENT_NAME)
+        );
+
+        assert!(accounts[3].oauth_client_missing);
+        assert_eq!(accounts[3].status, "needs_reauth");
+
+        let no_default = crate::auth::AuthConfig::default();
+        let mut gmail_only = vec![calendar_account("user@gmail.com", None)];
+        super::annotate_calendar_accounts(&mut gmail_only, &no_default);
+        assert!(gmail_only[0].oauth_client_missing);
+        assert_eq!(gmail_only[0].status, "needs_reauth");
+        assert_eq!(gmail_only[0].oauth_client_name, None);
     }
 }

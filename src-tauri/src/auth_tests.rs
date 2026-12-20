@@ -418,6 +418,58 @@ fn bundled_calendar_client_cannot_be_used_for_gmail() {
 }
 
 #[test]
+fn detects_public_gmail_addresses_and_default_calendar_client_ids() {
+    for address in [
+        "user@gmail.com",
+        "User@GMAIL.COM",
+        "  user@googlemail.com  ",
+        "first.last+tag@GoogleMail.Com",
+    ] {
+        assert!(
+            is_public_gmail_address(address),
+            "expected public: {address}"
+        );
+    }
+    for address in [
+        "user@openarc.net",
+        "gmail.com@example.com",
+        "user@gmail.com.example.com",
+        "user@sub.gmail.com",
+        "@gmail.com",
+        "user@@gmail.com",
+        "not-an-email",
+        "",
+    ] {
+        assert!(
+            !is_public_gmail_address(address),
+            "expected non-public: {address}"
+        );
+    }
+
+    let bundled = OAuthApp::google_with_credentials(
+        "bundled-cal.apps.googleusercontent.com".into(),
+        "bundled-secret".into(),
+    )
+    .unwrap();
+    let env_app = OAuthApp::google_with_credentials(
+        "env-cal.apps.googleusercontent.com".into(),
+        "env-secret".into(),
+    )
+    .unwrap();
+    let imported = OAuthApp::google_with_credentials(
+        "org-cal.apps.googleusercontent.com".into(),
+        "org-secret".into(),
+    )
+    .unwrap();
+    let config = AuthConfig::with_clients_for_test(Some(bundled), Some(env_app), vec![imported]);
+
+    assert!(config.is_default_calendar_client_id("bundled-cal.apps.googleusercontent.com"));
+    assert!(config.is_default_calendar_client_id("env-cal.apps.googleusercontent.com"));
+    assert!(!config.is_default_calendar_client_id("org-cal.apps.googleusercontent.com"));
+    assert!(!config.is_default_calendar_client_id("unknown.apps.googleusercontent.com"));
+}
+
+#[test]
 fn scoped_keychain_accounts_isolate_imported_clients_from_legacy_keys() {
     assert_eq!(
         scoped_keychain_account("alice@acme.test", None),

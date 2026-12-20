@@ -7,10 +7,10 @@ reviewed: 0.217.1
 
 ## Connect Google Calendar {#connect-google-calendar}
 
-Calendar connects separately from mail. You can use it on its own or alongside Gmail or IMAP. The built-in Google sign-in asks for calendar access and the email address that identifies your Google account.
+Calendar connects separately from mail. You can use it on its own or alongside Gmail or IMAP. ThreeStrands’ default Google sign-in asks for calendar access and the email address that identifies your Google account.
 
 1. Open **Settings → Calendar Accounts**.
-2. Click **Connect Calendar** and allow calendar access in your browser. The built-in sign-in supports both personal and work Google accounts.
+2. Click **Connect Calendar** and allow calendar access in your browser. **ThreeStrands (default)** works for both personal and work Google accounts. Personal `@gmail.com` and `@googlemail.com` calendars always use ThreeStrands’ default sign-in.
 3. Under **Calendars shown in the sidebar**, choose which calendars to show and pick their colors.
 4. Expand **Calendars used for availability** to choose which calendars count when ThreeStrands looks for free time. Primary calendars are used by default, and holiday calendars are always included when available. This doesn't change which calendars are shown.
 
@@ -18,9 +18,9 @@ With two or more calendar accounts, use the **Reorder accounts** arrows to move 
 
 ### Connect a Workspace calendar with your organization’s app {#connect-workspace-calendar}
 
-If your organization requires its own OAuth app, ask your administrator for a client with the Google Calendar API enabled. Choose **Use Workspace Setup…** to select an existing organization client or import the OAuth JSON or organization join code from your administrator. If your build lacks a built-in client, **Connect Calendar** opens the same setup picker. Sign in with your Workspace account, even if you already use it for mail. See [Google Workspace setup](google-workspace.html#enable-google-calendar).
+Organization setups are optional for Google Workspace accounts. If your organization requires its own OAuth app, ask your administrator for a client with the Google Calendar API enabled. Choose **Use Workspace Setup…** to select an existing organization client or import the OAuth JSON or organization join code from your administrator. Personal `@gmail.com` and `@googlemail.com` calendars cannot use an organization setup. If your build lacks ThreeStrands’ default client, **Connect Calendar** opens the Workspace setup picker, and personal `@gmail.com` calendars report that ThreeStrands Calendar sign-in is unavailable in that build. Sign in with your Workspace account, even if you already use it for mail. See [Google Workspace setup](google-workspace.html#enable-google-calendar).
 
-For an existing calendar, open **More actions (`⋯`) → Change Google Sign-in Setup…** in **Settings → Calendar Accounts** and sign in again with the same Google account.
+For an existing Google Workspace calendar, open **More actions (`⋯`) → Change Google Sign-in Setup…** in **Settings → Calendar Accounts** and sign in again with the same Google account. **ThreeStrands (default)** is pre-selected when available.
 
 Google Calendar is the only calendar provider today. CalDAV is not yet supported.
 
