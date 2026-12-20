@@ -257,6 +257,8 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 .file-star-control { display: inline-flex; align-items: center; }
 .file-star-control [aria-pressed="true"] { color: var(--accent); }
 .file-star-control .form-error { font-size: var(--text-meta); }
+.notes-meeting-preparation:focus { outline: none; }
+.notes-meeting-preparation:focus-visible { box-shadow: var(--focus-ring); border-radius: var(--radius-sm); }
 @media (max-width: 900px) {
   .tasks-workspace-body, .calendar-week, .files-workspace-body { grid-template-columns: minmax(0, 1fr) 36px; }
   .notes-workspace-body { grid-template-columns: minmax(160px, 220px) minmax(0, 1fr) 36px; }
