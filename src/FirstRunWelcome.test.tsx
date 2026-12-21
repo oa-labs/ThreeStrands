@@ -25,7 +25,7 @@ describe("FirstRunWelcome", () => {
   it("offers the four provider choices and secondary setup paths", () => {
     const { props } = renderWelcome();
     expect(screen.getByRole("heading", { name: "Welcome to ThreeStrands" })).toBeInTheDocument();
-    expect(screen.getByText("Fast, private mail and calendar stored on this device — built for the keyboard.")).toBeInTheDocument();
+    expect(screen.getByText("Fast, private mail, notes, and calendar stored on this device — built for the keyboard.")).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Connect Your First Account" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Connect Your First Account" })).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "Account Providers" })).toBeInTheDocument();

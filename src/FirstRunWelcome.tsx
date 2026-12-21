@@ -105,7 +105,7 @@ export function FirstRunWelcome({
             <Mail size={ICON_SIZE.display} />
           </div>
           <h1>Welcome to ThreeStrands</h1>
-          <p className="welcome-subtitle">Fast, private mail and calendar stored on this device — built for the keyboard.</p>
+          <p className="welcome-subtitle">Fast, private mail, notes, and calendar stored on this device — built for the keyboard.</p>
         </header>
 
         <section className="welcome-card" aria-label="Connect Your First Account">
