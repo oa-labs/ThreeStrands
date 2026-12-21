@@ -78,7 +78,7 @@ Settled by the developer on 2026-12-21:
 | DKIM verifier (Stage 0) | **In-house RFC 6376 verifier** on the approved S/MIME crates (`rsa`, `ed25519-dalek`, `sha2`); not `mail-auth`. | `mail-auth` 0.17's pure-Rust mode needs `rsa ^0.9` (the older `der 0.7` RustCrypto generation, so two stacks would ship), its default mode builds `aws-lc-rs` (C/assembly), and it brings SPF, ARC, ML-DSA, and `mail-parser` that Phase 1 does not use. |
 | DNS resolution (Stage 0) | **OS resolver APIs**, no new crates: macOS `DNSServiceQueryRecord` (`dns_sd` in libSystem), Windows `DnsQuery_W` (`windows = "=0.62.2"`, feature `Win32_NetworkManagement_Dns`), Linux `res_nquery` (libresolv). | `hickory-resolver` 0.26 added 17 unvetted crates (about 187k lines to review, much of it a cache we would not use). OS resolvers follow system DNS settings (VPN split DNS, encrypted DNS profiles). Cost: a small `unsafe` FFI shim per platform and an in-house TXT answer parser, which must refuse malformed wire data without panicking. |
 | DMARC alignment without a Public Suffix List | A passing DKIM signature is aligned only when the `From:` domain equals `d=` or is a subdomain of it; the DMARC record is found by a DNS tree walk (at most 8 `_dmarc` queries) and `adkim=s` is honoured. Revisit with a PSL crate later if needed. | No PSL is available without a new crate. Publishing a key for `d=` requires control of its DNS, which covers its subdomains, so this rule never yields a false pass. Cost: subdomain or sibling signers (`d=mail.example.com` for `From: …@example.com`) show as unaligned "partly verified" rather than DMARC pass. The rule lives in one function so a PSL-based relaxed rule can replace it. |
-| Gmail DKIM source and fetch policy | Our own verification only; Gmail's `Authentication-Results` stay untrusted, not even shown as a hint. Fetch `format=raw` only on open or when the Trust section / one-click unsubscribe needs it, no background sweep, skip `sizeEstimate` over 5 MB as "not checked", persist the verdict once. | The API cannot show which `Authentication-Results` Gmail wrote (see [Gmail's own DKIM results](#gmail-s-own-dkim-results)); the limits bound quota and the attachment re-download that `format=raw` costs. |
+| Gmail DKIM source and fetch policy | Our own verification only; Gmail's `Authentication-Results` stay untrusted, not even shown as a hint. Fetch `format=raw` only on open or when the Trust section / one-click unsubscribe needs it, no background sweep, skip messages estimated over 5 MB as "not checked", persist the verdict once. | The API cannot show which `Authentication-Results` Gmail wrote (see [Gmail's own DKIM results](#gmail-s-own-dkim-results)); the limits bound quota and the attachment re-download that `format=raw` costs. |
 | Encrypted mail storage and AI boundary (Phase 3 invariant) | Decrypt encrypted mail **in memory only** (never persist plaintext to SQLite or FTS search indexes) and **hard-exclude** encrypted mail from all AI features (Brief, Thread Chat, Inbox Assistants, contact enrichment, etc.). | Locks in the privacy boundary now so future Phase 3 work cannot leak decrypted plaintext into local indexes, replicated sync, or remote AI providers. |
 
 ## Security and privacy invariants
@@ -134,10 +134,12 @@ These invariants apply across all phases of Mail Verification:
     [Gmail's own DKIM results](#gmail-s-own-dkim-results)). To bound quota
     and bandwidth, fetch `format=raw` only when the user opens a message or
     when the Trust section or one-click unsubscribe needs a verdict for it;
-    never in a background sweep. Skip messages whose `sizeEstimate` (from the
-    `format=full` payload already synced) is over **5 MB** and report them as
-    "not checked" rather than as a warning: `format=raw` re-downloads
-    attachments that `format=full` leaves out. Persist the compact verdict,
+    never in a background sweep. Skip messages whose estimated raw size is
+    over **5 MB** and report them as "not checked" rather than as a warning:
+    `format=raw` re-downloads attachments that `format=full` leaves out. Sync
+    does not keep Gmail's `sizeEstimate`, so the estimate comes from the
+    stored `format=full` payload: every part's `body.size` times 4/3 (base64)
+    plus the header bytes. Persist the compact verdict,
     never the raw bytes for ordinary non-S/MIME mail, so a message is fetched
     at most once.
   - IMAP needs none of this: its raw bytes are already in the body cache, so
