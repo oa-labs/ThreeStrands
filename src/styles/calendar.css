@@ -200,10 +200,38 @@ body.calendar-event-dragging-invalid, body.calendar-event-dragging-invalid * { c
 .calendar-move-confirm-title { margin: 0; font-size: var(--text-body); color: var(--text); }
 .calendar-move-confirm-time { margin: 0; font-size: var(--text-secondary); color: var(--secondary); }
 .calendar-delete-confirm-modal { width: min(var(--dialog-w-sm), calc(100vw - var(--dialog-edge))); }
-.calendar-delete-confirm-title { margin: 0; font-size: var(--text-body); color: var(--text); }
+.calendar-delete-confirm-event { display: grid; gap: var(--space-0-5); }
+.calendar-delete-confirm-title { margin: 0; font-size: var(--text-card-title); color: var(--text); }
+.calendar-delete-confirm-time { margin: 0; font-size: var(--text-secondary); color: var(--secondary); }
 .calendar-delete-scope { display: grid; gap: var(--space-2); }
-.modal-form .calendar-delete-scope-option { display: flex; align-items: center; gap: var(--space-2-5); color: var(--text); font-size: var(--text-body); cursor: pointer; }
-.modal-form .calendar-delete-scope-option input[type="radio"] { width: auto; flex: 0 0 auto; margin: 0; padding: 0; }
+/* Bordered radio cards matching Settings (.transcription-model), so the removal choices read clearly apart from the event summary above them. */
+.modal-form .calendar-delete-scope-option {
+  box-sizing: border-box;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2-5);
+  width: 100%;
+  padding: var(--space-2-5) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--text-body);
+  cursor: pointer;
+  transition: border-color var(--duration-base) ease, background-color var(--duration-base) ease;
+}
+.modal-form .calendar-delete-scope-option:hover:not(:has(input:disabled)) { border-color: var(--border-strong); }
+.modal-form .calendar-delete-scope-option.is-selected {
+  border-color: var(--primary-border);
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+.modal-form .calendar-delete-scope-option:has(input:focus-visible) { box-shadow: var(--focus-ring); }
+.modal-form .calendar-delete-scope-option:has(input:disabled) { opacity: var(--opacity-disabled); cursor: default; }
+.modal-form .calendar-delete-scope-option input[type="radio"] { width: auto; flex: 0 0 auto; margin: var(--space-0-5) 0 0; padding: 0; cursor: pointer; }
+.modal-form .calendar-delete-scope-option input[type="radio"]:disabled { cursor: default; }
+.calendar-delete-scope-text { display: grid; gap: var(--space-0-5); min-width: 0; }
+.calendar-delete-scope-label { color: var(--text); font-size: var(--text-body); font-weight: var(--weight-medium); line-height: var(--leading-normal); }
+.calendar-delete-scope-description { color: var(--muted); font-size: var(--text-secondary); line-height: var(--leading-normal); }
 .calendar-task .context-row-main { cursor: grab; touch-action: none; user-select: none; }
 .calendar-task-dragging { opacity: var(--opacity-dragging); }
 .calendar-week-task-drag, .calendar-week-task-drag * { cursor: grabbing; user-select: none; }

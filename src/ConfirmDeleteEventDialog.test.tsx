@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { formatEventDate, formatEventTime } from "./calendarTime";
 import { ConfirmDeleteEventDialog } from "./ConfirmDeleteEventDialog";
 import type { ScheduleEvent } from "./domain";
 
@@ -17,7 +18,7 @@ const repeatingEvent: ScheduleEvent = {
 };
 
 describe("ConfirmDeleteEventDialog", () => {
-  it("opens with This Event selected, focuses Cancel, and updates copy and button style per scope", () => {
+  it("opens with This Event selected, focuses Cancel, and updates card selection and button style per scope", () => {
     const { rerender } = render(
       <div>
         <button type="button">Background control</button>
@@ -26,28 +27,44 @@ describe("ConfirmDeleteEventDialog", () => {
     );
     const dialog = screen.getByRole("dialog", { name: "Delete Repeating Event" });
     expect(within(dialog).getByText("Weekly sync")).toBeVisible();
+    expect(within(dialog).getByText(`${formatEventDate(repeatingEvent)} · ${formatEventTime(repeatingEvent)}`)).toBeVisible();
     const cancel = within(dialog).getByRole("button", { name: "Cancel" });
     expect(cancel).toHaveFocus();
     expect(screen.getByRole("button", { name: "Background control", hidden: true }).closest("[aria-hidden='true']")).not.toBeNull();
 
     const scopeGroup = within(dialog).getByRole("radiogroup", { name: "Delete scope" });
-    expect(within(scopeGroup).getByRole("radio", { name: "This Event" })).toBeChecked();
-    expect(within(scopeGroup).getByRole("radio", { name: "This and Following Events" })).not.toBeChecked();
-    expect(within(scopeGroup).getByRole("radio", { name: "All Events" })).not.toBeChecked();
+    const instanceRadio = within(scopeGroup).getByRole("radio", { name: "This Event" });
+    const followingRadio = within(scopeGroup).getByRole("radio", { name: "This and Following Events" });
+    const seriesRadio = within(scopeGroup).getByRole("radio", { name: "All Events" });
 
-    expect(scopeGroup).toHaveAccessibleDescription("Only this occurrence will be removed from your calendar. Guests will be notified.");
+    expect(instanceRadio).toBeChecked();
+    expect(followingRadio).not.toBeChecked();
+    expect(seriesRadio).not.toBeChecked();
+    expect(instanceRadio.closest("label")).toHaveClass("is-selected");
+    expect(followingRadio.closest("label")).not.toHaveClass("is-selected");
+    expect(seriesRadio.closest("label")).not.toHaveClass("is-selected");
+
+    expect(instanceRadio).toHaveAccessibleDescription("Only this occurrence will be removed from your calendar.");
+    expect(followingRadio).toHaveAccessibleDescription("This and all later occurrences will be removed from your calendar. Earlier occurrences stay.");
+    expect(seriesRadio).toHaveAccessibleDescription("Every occurrence in this series, including past ones, will be removed from your calendar.");
+    expect(scopeGroup).toHaveAccessibleDescription("Guests will be notified.");
+
     const instanceButton = within(dialog).getByRole("button", { name: "Delete Event" });
     expect(instanceButton).toHaveClass("btn-danger");
     expect(instanceButton).not.toHaveClass("btn-danger-strong");
 
-    fireEvent.click(within(scopeGroup).getByRole("radio", { name: "This and Following Events" }));
-    expect(scopeGroup).toHaveAccessibleDescription("This and all later occurrences will be removed from your calendar. Earlier occurrences stay. Guests will be notified.");
+    fireEvent.click(followingRadio);
+    expect(instanceRadio.closest("label")).not.toHaveClass("is-selected");
+    expect(followingRadio.closest("label")).toHaveClass("is-selected");
+    expect(seriesRadio.closest("label")).not.toHaveClass("is-selected");
     const followingButton = within(dialog).getByRole("button", { name: "Delete Following Events" });
     expect(followingButton).toHaveClass("btn-danger");
     expect(followingButton).not.toHaveClass("btn-danger-strong");
 
-    fireEvent.click(within(scopeGroup).getByRole("radio", { name: "All Events" }));
-    expect(scopeGroup).toHaveAccessibleDescription("Every occurrence in this series, including past ones, will be removed from your calendar. Guests will be notified.");
+    fireEvent.click(seriesRadio);
+    expect(instanceRadio.closest("label")).not.toHaveClass("is-selected");
+    expect(followingRadio.closest("label")).not.toHaveClass("is-selected");
+    expect(seriesRadio.closest("label")).toHaveClass("is-selected");
     expect(within(dialog).getByRole("button", { name: "Delete All Events" })).toHaveClass("btn-danger-strong");
 
     rerender(
@@ -56,8 +73,7 @@ describe("ConfirmDeleteEventDialog", () => {
         <ConfirmDeleteEventDialog event={{ ...repeatingEvent, attendees: [] }} onClose={vi.fn()} onConfirm={vi.fn().mockResolvedValue(undefined)} />
       </div>,
     );
-    expect(within(dialog).getByRole("radiogroup", { name: "Delete scope" }))
-      .toHaveAccessibleDescription("Every occurrence in this series, including past ones, will be removed from your calendar.");
+    expect(within(dialog).getByRole("radiogroup", { name: "Delete scope" })).not.toHaveAccessibleDescription();
   });
 
   it("closes on Escape and restores focus to the trigger", () => {
