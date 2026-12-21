@@ -688,6 +688,13 @@ impl MailSync for GmailClient {
 /// characters, or `None` when the length is impossible (`len % 4 == 1`).
 /// Modelled on `mime::decode_attachment_data`'s arithmetic so oversize
 /// input is refused before anything is decoded.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "first caller lands in Mail Verification Stage 2c (threestrands-u2z.5)"
+    )
+)]
 fn decoded_base64url_len(encoded_len: usize) -> Option<usize> {
     let trailing_bytes = match encoded_len % 4 {
         0 => 0,
@@ -703,10 +710,20 @@ fn decoded_base64url_len(encoded_len: usize) -> Option<usize> {
 /// Decode Gmail's `raw` field (`format=raw`) into the exact RFC 5322 wire
 /// bytes. Accepts padded or unpadded base64url. The decoded length is
 /// derived from the encoded length and refused over `max_bytes` BEFORE
-/// decoding, so an oversize payload costs no allocation; a missing
+/// decoding, so an oversize payload is never decoded. (The JSON reply
+/// itself is still read whole, as for every Gmail call, so callers should
+/// skip messages whose `sizeEstimate` is over their own limit before
+/// fetching.) A missing
 /// field, invalid base64url, and an empty message are typed errors,
 /// never panics. Production passes IMAP's `MAX_RAW_MESSAGE_BYTES`, the
 /// one raw-size policy both providers share.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "first caller lands in Mail Verification Stage 2c (threestrands-u2z.5)"
+    )
+)]
 fn decode_raw_message(raw: Option<&str>, max_bytes: usize) -> ProviderResult<Vec<u8>> {
     use base64::Engine;
 
