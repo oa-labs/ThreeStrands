@@ -708,13 +708,6 @@ pub trait MailFetch: Send + Sync {
     /// do not persist them for ordinary mail. A provider may serve them
     /// from a cache it already maintains for other purposes, but this
     /// method must not add new indefinite retention of ordinary mail.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "first caller lands in Mail Verification Stage 2c (threestrands-u2z.5)"
-        )
-    )]
     async fn raw_message(&self, id: &str) -> ProviderResult<Vec<u8>>;
 }
 

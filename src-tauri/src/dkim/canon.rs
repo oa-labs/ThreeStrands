@@ -3,14 +3,6 @@
 //! Everything here is byte-oriented: header and body bytes are never
 //! decoded as text, so non-ASCII content canonicalizes by the same rules.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "first caller (Stage 2c verdict persistence) lands in threestrands-u2z.5"
-    )
-)]
-
 use super::parse::HeaderField;
 
 /// Which canonicalization algorithm a `c=` tag (or one half of it) names.

@@ -5,14 +5,6 @@
 //! limits below so a hostile message cannot make verification scan or
 //! allocate without limit beyond the message itself.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "first caller (Stage 2c verdict persistence) lands in threestrands-u2z.5"
-    )
-)]
-
 use std::collections::HashMap;
 
 use super::canon::normalize_line_endings;

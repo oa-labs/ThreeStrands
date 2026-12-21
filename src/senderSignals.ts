@@ -249,10 +249,10 @@ export type TrustFinding = {
 
 /**
  * What the Trust section shows. `summary` heads the section: "careful" when
- * anything warns, "known" for someone the user writes to or saved whose mail
- * passed DMARC (or, with no DMARC result, SPF or DKIM for its own domain),
- * otherwise none. `rows` are the warnings and the sender's
- * history; `details` holds the rest, folded under Details.
+ * anything warns, "known" for someone the user writes to or saved whose
+ * mail ThreeStrands verified (a DMARC pass, or an aligned DKIM pass when
+ * no DMARC policy exists), otherwise none. `rows` are the warnings and
+ * the sender's history; `details` holds the rest, folded under Details.
  */
 export type TrustReport = {
   summary: "careful" | "known" | null;
@@ -296,51 +296,46 @@ export function deliveryLinkOrigins(links: LinkAnalysis): string[] {
   return [...new Set(links.links.map((fact) => new URL(fact.link.href).origin))].sort();
 }
 
-const METHOD_NAMES = { dmarc: "DMARC", dkim: "DKIM", spf: "SPF" } as const;
-/** Results that are a check's real conclusion against the sender, not a missing or neutral one. */
-const FAILING = new Set(["fail", "softfail", "permerror"]);
-
 function joinNames(names: string[]): string {
   if (names.length <= 1) return names.join("");
   if (names.length === 2) return `${names[0]} and ${names[1]}`;
   return `${names.slice(0, -1).join(", ")}, and ${names.at(-1)}`;
 }
 
-function sameOrganization(left: string, right: string): boolean {
-  return left === right || left.endsWith(`.${right}`) || right.endsWith(`.${left}`);
-}
-
+/**
+ * ThreeStrands' own DKIM verdict for the message. Alignment comes from
+ * `dkimAligned`, computed during verification — never recomputed here
+ * from the signer domains, whose organization match is a looser rule
+ * than the verifier's. SPF is not checked client-side and DMARC is
+ * never a failure without it, so neither is claimed here.
+ */
 function authenticationFinding(trust: MessageTrust): TrustFinding {
   const domain = trust.fromDomain || "the sender";
   const verdicts = trust.authentication;
   const base = { key: "authentication", kind: "authentication" as const };
   if (!verdicts) {
-    return { ...base, tone: "info", title: "No sender checks", detail: "Verified SPF, DKIM, or DMARC results are unavailable for this message" };
+    return { ...base, tone: "info", title: "No sender checks", detail: "ThreeStrands has not checked this sender yet" };
   }
-  const passed = (["dmarc", "dkim", "spf"] as const).filter((method) => verdicts[method] === "pass").map((method) => METHOD_NAMES[method]);
   if (verdicts.dmarc === "pass") {
-    return { ...base, tone: "verified", title: "Sender verified", detail: `${domain} passed ${joinNames(passed)}` };
+    return { ...base, tone: "verified", title: "Sender verified", detail: `${domain} passed a DMARC-aligned DKIM check` };
   }
-  // Without a DMARC result, a pass for the From domain's own organization is
-  // what DMARC would have checked (relaxed alignment), so it verifies too.
-  const aligned = ([["dkim", verdicts.dkimDomains], ["spf", verdicts.spfDomains]] as const)
-    .filter(([, domains]) => trust.fromDomain && domains.some((signer) => sameOrganization(signer, trust.fromDomain)))
-    .map(([method]) => METHOD_NAMES[method]);
-  if (!verdicts.dmarc && aligned.length > 0) {
-    return { ...base, tone: "verified", title: "Sender verified", detail: `${domain} passed ${joinNames(aligned)} for its own domain` };
+  if (verdicts.dkim === "pass" && verdicts.dkimAligned) {
+    return { ...base, tone: "verified", title: "Sender verified", detail: `${domain} passed DKIM for its own domain` };
   }
-  if (verdicts.dmarc && FAILING.has(verdicts.dmarc)) {
-    return { ...base, tone: "warning", title: "Sender not verified", detail: `${domain} failed DMARC` };
+  if (verdicts.dkim === "fail") {
+    return { ...base, tone: "warning", title: "Sender not verified", detail: "The DKIM signature on this message didn't verify" };
   }
-  if (passed.length > 0) {
-    const signers = verdicts.dkimDomains.filter((signer) => !sameOrganization(signer, trust.fromDomain));
-    const signedBy = verdicts.dkim === "pass" && signers.length > 0 ? `; signed by ${signers.join(", ")}` : "";
-    return { ...base, tone: "info", title: "Partly verified", detail: `${joinNames(passed)} passed, no DMARC result${signedBy}` };
+  if (verdicts.dkim === "pass") {
+    const signers = verdicts.dkimDomains;
+    return {
+      ...base, tone: "info", title: "Partly verified",
+      detail: signers.length > 0 ? `Signed by ${joinNames(signers)}` : "DKIM passed, but not for this sender",
+    };
   }
-  if ((verdicts.dkim && FAILING.has(verdicts.dkim)) || (verdicts.spf && FAILING.has(verdicts.spf))) {
-    return { ...base, tone: "warning", title: "Sender not verified", detail: `Neither SPF nor DKIM passed for ${domain}` };
+  if (verdicts.dkim === "none") {
+    return { ...base, tone: "info", title: "No sender checks", detail: "This message has no DKIM signature" };
   }
-  return { ...base, tone: "info", title: "No sender checks", detail: "Your mail server reported no passing or failing result" };
+  return { ...base, tone: "info", title: "No sender checks", detail: "ThreeStrands couldn't verify a DKIM signature for this message" };
 }
 
 /** A host in its ASCII (Punycode) form, as the URL parser writes it. */
@@ -488,7 +483,7 @@ function linkTrick(fact: LinkFact, known: KnownSites | null): Omit<TrustFinding,
 }
 
 /**
- * What the Trust section shows, warnings first: the receiving server's
+ * What the Trust section shows, warnings first: ThreeStrands' own DKIM
  * verdict on the sender; a display name that belongs to someone the user
  * knows at another address, or that spells out another organization; a
  * From domain or link that imitates one the user corresponds with; subject

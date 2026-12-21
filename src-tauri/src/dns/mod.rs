@@ -2,17 +2,14 @@
 //!
 //! Self-contained on purpose: this module uses only `std`, `libc` (unix),
 //! `windows` (Windows), `tokio`, `async-trait`, and `thiserror`, and never
-//! imports anything else from the app crate. Stage 2b (the DKIM verifier) is
-//! the first consumer; nothing calls this yet.
+//! imports anything else from the app crate. The DKIM verifier (Stage 2b)
+//! consumes it through [`TxtResolver`]; the mail verification service
+//! (Stage 2c) keeps one [`CachingResolver`] over [`system_resolver`] for
+//! the app's life.
 //!
 //! Privacy: a queried name reveals which sender's mail is being checked, so
 //! nothing here logs names or answers, and [`DnsError`] messages never embed
 //! the queried name.
-
-#![expect(
-    dead_code,
-    reason = "first caller lands in Mail Verification Stage 2b (threestrands-u2z.4)"
-)]
 
 use std::collections::HashMap;
 #[cfg(test)]
@@ -117,12 +114,14 @@ impl DnsName {
         &self.name
     }
 
+    #[cfg(test)]
     pub fn labels(&self) -> impl Iterator<Item = &str> {
         self.name.split('.')
     }
 
     /// Prepend one label, e.g. `_dmarc` in front of a domain. The result is
     /// re-validated as a whole.
+    #[cfg(test)]
     pub fn prepend_label(&self, label: &str) -> Result<Self, DnsNameError> {
         Self::parse(&format!("{label}.{}", self.name))
     }
@@ -191,14 +190,6 @@ pub enum TxtAnswer {
     },
 }
 
-impl TxtAnswer {
-    pub fn ttl(&self) -> Duration {
-        match self {
-            TxtAnswer::Found { ttl, .. } | TxtAnswer::NoRecords { ttl } => *ttl,
-        }
-    }
-}
-
 /// A failed TXT lookup. Variant messages are fixed text: they never embed
 /// the queried name or any answer data. Temporary failures ([`Timeout`],
 /// [`Unavailable`]) must not be cached by callers.
@@ -232,19 +223,17 @@ impl DnsClock for SystemDnsClock {
 }
 
 /// A clock tests set and advance by hand.
+#[cfg(test)]
 pub struct ManualClock {
     current: Mutex<SystemTime>,
 }
 
+#[cfg(test)]
 impl ManualClock {
     pub fn new(start: SystemTime) -> Self {
         Self {
             current: Mutex::new(start),
         }
-    }
-
-    pub fn set(&self, time: SystemTime) {
-        *self.lock() = time;
     }
 
     pub fn advance(&self, by: Duration) {
@@ -260,6 +249,7 @@ impl ManualClock {
     }
 }
 
+#[cfg(test)]
 impl DnsClock for ManualClock {
     fn now(&self) -> SystemTime {
         *self.lock()
@@ -277,6 +267,13 @@ pub trait TxtResolver: Send + Sync {
 
 /// A shared resolver, such as the one [`system_resolver`] returns.
 pub type SharedTxtResolver = Arc<dyn TxtResolver>;
+
+#[async_trait::async_trait]
+impl TxtResolver for Arc<dyn TxtResolver> {
+    async fn lookup_txt(&self, name: &DnsName) -> Result<TxtAnswer, DnsError> {
+        (**self).lookup_txt(name).await
+    }
+}
 
 /// Run blocking resolver work on Tokio's blocking pool with an overall
 /// timeout. On timeout the blocking call itself keeps running in the
@@ -326,14 +323,6 @@ impl<R: TxtResolver> CachingResolver<R> {
         Self::with_clock_and_max_entries(inner, Arc::new(SystemDnsClock), DEFAULT_MAX_CACHE_ENTRIES)
     }
 
-    pub fn with_clock(inner: R, clock: Arc<dyn DnsClock>) -> Self {
-        Self::with_clock_and_max_entries(inner, clock, DEFAULT_MAX_CACHE_ENTRIES)
-    }
-
-    pub fn with_max_entries(inner: R, max_entries: usize) -> Self {
-        Self::with_clock_and_max_entries(inner, Arc::new(SystemDnsClock), max_entries)
-    }
-
     /// A `max_entries` of 0 still caches the single most recent entry.
     pub fn with_clock_and_max_entries(
         inner: R,
@@ -348,6 +337,7 @@ impl<R: TxtResolver> CachingResolver<R> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn cached_len(&self) -> usize {
         self.lock_entries().len()
     }

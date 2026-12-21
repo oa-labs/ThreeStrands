@@ -18,14 +18,6 @@
 //! Privacy: nothing here logs addresses, domains, selectors, or header
 //! contents.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "first caller (Stage 2c verdict persistence) lands in threestrands-u2z.5"
-    )
-)]
-
 mod canon;
 mod key;
 mod parse;

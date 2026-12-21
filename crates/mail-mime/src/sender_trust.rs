@@ -1,14 +1,18 @@
-//! Sender trust signals read from a message's stored headers: the receiving
-//! server's authentication verdicts and a Reply-To that leaves the sender's
-//! domain. Nothing here contacts the network or re-verifies a signature; the
-//! context panel reports what the user's mail server already concluded.
+//! Sender trust signals read from a message's stored headers, plus the
+//! authentication verdicts ThreeStrands verified itself. Raw
+//! `Authentication-Results` headers never populate `authentication`: nothing
+//! in a stored payload proves which receiving server wrote them. The app's
+//! own client-side DKIM verification (persisted per message) is the only
+//! source of verdicts; [`authentication_verdicts`] stays as the parser for
+//! a header value whose provenance a caller has already established.
 
 use crate::mime::{MimePart, RawMessage};
 use serde::Serialize;
 
-/// Authentication verdicts from one `Authentication-Results` header
-/// (RFC 8601). Each verdict is `pass` when any result for that method
-/// passed, otherwise the first result reported, lowercased.
+/// Authentication verdicts for one message. Each verdict is `pass` when
+/// any result for that method passed, otherwise the first result reported,
+/// lowercased. ThreeStrands never checks SPF client-side, so `spf` stays
+/// `None` and `spf_domains` empty for verdicts it computed itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuthenticationVerdicts {
@@ -20,6 +24,11 @@ pub struct AuthenticationVerdicts {
     /// Envelope sender (`smtp.mailfrom`) domains of the SPF checks that
     /// passed, lowercased.
     pub spf_domains: Vec<String>,
+    /// Whether a passing DKIM signature aligns with the From domain under
+    /// ThreeStrands' own verification. Readers take alignment from this
+    /// flag rather than recomputing it from the signer domains.
+    #[serde(default)]
+    pub dkim_aligned: bool,
 }
 
 /// What the context panel's Trust section reads about one message.
@@ -28,7 +37,8 @@ pub struct AuthenticationVerdicts {
 pub struct MessageTrust {
     /// The From address's domain, lowercased; empty when From has no address.
     pub from_domain: String,
-    /// Absent when the receiving server reported no authentication results.
+    /// Absent until ThreeStrands has run its own DKIM verification for
+    /// this message; raw `Authentication-Results` headers never fill it.
     pub authentication: Option<AuthenticationVerdicts>,
     /// The Reply-To address, only when it belongs to another organization
     /// than From (a subdomain of the same domain does not count).
@@ -145,6 +155,8 @@ pub fn authentication_verdicts(value: &str) -> Option<AuthenticationVerdicts> {
         dmarc: verdict(dmarc),
         dkim_domains,
         spf_domains,
+        // A parsed header carries no verified alignment evidence.
+        dkim_aligned: false,
     })
 }
 

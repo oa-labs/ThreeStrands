@@ -688,13 +688,6 @@ impl MailSync for GmailClient {
 /// characters, or `None` when the length is impossible (`len % 4 == 1`).
 /// Modelled on `mime::decode_attachment_data`'s arithmetic so oversize
 /// input is refused before anything is decoded.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "first caller lands in Mail Verification Stage 2c (threestrands-u2z.5)"
-    )
-)]
 fn decoded_base64url_len(encoded_len: usize) -> Option<usize> {
     let trailing_bytes = match encoded_len % 4 {
         0 => 0,
@@ -717,13 +710,6 @@ fn decoded_base64url_len(encoded_len: usize) -> Option<usize> {
 /// field, invalid base64url, and an empty message are typed errors,
 /// never panics. Production passes IMAP's `MAX_RAW_MESSAGE_BYTES`, the
 /// one raw-size policy both providers share.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "first caller lands in Mail Verification Stage 2c (threestrands-u2z.5)"
-    )
-)]
 fn decode_raw_message(raw: Option<&str>, max_bytes: usize) -> ProviderResult<Vec<u8>> {
     use base64::Engine;
 

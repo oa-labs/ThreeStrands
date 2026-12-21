@@ -47,6 +47,7 @@ mod keychain;
 mod launch_args;
 mod limits;
 mod mail_links;
+mod mail_verification;
 mod mail_work;
 #[cfg(desktop)]
 pub(crate) mod mcp;
@@ -225,6 +226,9 @@ struct AppState {
     /// from the account catalog by `Database::primary_account_id`.
     accounts: AccountRegistry,
     correspondence: correspondence::Correspondence,
+    /// Client-side DKIM verification: the shared DNS cache and the
+    /// per-message in-flight guards live here for the app's life.
+    mail_verification: mail_verification::MailVerificationService,
     /// Serializes interactive "sign in with Google" flows (connect/add/
     /// reconnect) so two never race two loopback listeners at once — without
     /// blocking unrelated work like outbox delivery, which used to share a
@@ -912,9 +916,12 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         active_profile.is_default_storage,
     )?;
     let window_title = active_profile.window_title();
+    let mail_verification =
+        mail_verification::MailVerificationService::production(database.clone());
     app.manage(AppState {
         agent_runner,
         database,
+        mail_verification,
         replicated_sync,
         auth_config,
         accounts,
