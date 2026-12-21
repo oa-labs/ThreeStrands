@@ -57,6 +57,49 @@ function Harness({ active }: { active: boolean }) {
   );
 }
 
+/** The same three headers with no backdrop element anywhere, in each Mail state. */
+function HarnessNoBackdrop({ state }: { state: "conversation" | "empty" | "compose" | "outbox" }) {
+  const ref = useRef<HTMLElement | null>(null);
+  useMailHeaderSync(ref, true);
+  return (
+    <main ref={ref} className="app-shell">
+      <section className="thread-column">
+        <header className="thread-header">
+          <div className="thread-header-title" />
+        </header>
+      </section>
+      <section className="reader">
+        {state === "empty" ? <header className="reader-header reader-header-empty" /> : null}
+        {state === "outbox" ? (
+          <div className="outbox-detail">
+            <header className="reader-header">
+              <div className="reader-subject" />
+            </header>
+          </div>
+        ) : state === "empty" ? null : (
+          <header className="reader-header">
+            <div className="reader-subject" />
+          </header>
+        )}
+      </section>
+      <aside className="context-panel mail-context-panel">
+        {state === "conversation" ? (
+          <div className="context-ai-row">
+            <section className="context-person" />
+            <section className="context-ai-launcher" />
+          </div>
+        ) : state === "compose" ? (
+          <div className="compose-context-header">
+            <section className="context-person" />
+          </div>
+        ) : state === "empty" ? (
+          <div className="context-panel-sky-cap" aria-hidden="true" />
+        ) : null}
+      </aside>
+    </main>
+  );
+}
+
 describe("useMailHeaderSync", () => {
   beforeEach(() => {
     resizeCallbacks = [];
@@ -132,6 +175,63 @@ describe("useMailHeaderSync", () => {
     expect(contextRow.style.getPropertyValue("--context-sky-height")).toBe("128px");
     // Gap = synced (128) - contentBottom (88) - rowGap (8) = 32px
     expect(contextRow.style.getPropertyValue("--context-sky-gap")).toBe("32px");
+  });
+
+  it("syncs --mail-header-height with the backdrop off (no .today-backdrop child)", () => {
+    const { container } = render(<HarnessNoBackdrop state="conversation" />);
+    const shell = container.querySelector<HTMLElement>("main.app-shell")!;
+    const threadTitle = container.querySelector<HTMLElement>(".thread-header-title")!;
+    const readerSubject = container.querySelector<HTMLElement>(".reader-subject")!;
+    const person = container.querySelector<HTMLElement>(".context-person")!;
+    const launcher = container.querySelector<HTMLElement>(".context-ai-launcher")!;
+
+    setBox(threadTitle, { offsetTop: 20, offsetHeight: 50 });
+    setBox(readerSubject, { offsetTop: 20, offsetHeight: 96 }); // 116 + paddingBottom 0
+    setBox(person, { offsetTop: 20, offsetHeight: 34 });
+    setBox(launcher, { offsetTop: 62, offsetHeight: 28 }); // 90
+
+    act(() => { resizeCallbacks.forEach((cb) => cb([], {} as ResizeObserver)); });
+    expect(shell.style.getPropertyValue("--mail-header-height")).toBe("116px");
+  });
+
+  it("shares the floor height across the empty reader and sky-cap states without a backdrop", () => {
+    const { container } = render(<HarnessNoBackdrop state="empty" />);
+    const shell = container.querySelector<HTMLElement>("main.app-shell")!;
+    expect(container.querySelector(".today-backdrop")).toBeNull();
+    expect(shell.style.getPropertyValue("--mail-header-height")).toBe("90px");
+  });
+
+  it("syncs the compose-context header without a backdrop", () => {
+    const { container } = render(<HarnessNoBackdrop state="compose" />);
+    const shell = container.querySelector<HTMLElement>("main.app-shell")!;
+    const composeHeader = container.querySelector<HTMLElement>(".compose-context-header")!;
+    const person = composeHeader.querySelector<HTMLElement>(".context-person")!;
+    setBox(composeHeader, { paddingBottom: "12px" });
+    setBox(person, { offsetTop: 20, offsetHeight: 80 }); // 112
+    act(() => { resizeCallbacks.forEach((cb) => cb([], {} as ResizeObserver)); });
+    expect(shell.style.getPropertyValue("--mail-header-height")).toBe("112px");
+  });
+
+  it("syncs the outbox detail reader header without a backdrop", () => {
+    const { container } = render(<HarnessNoBackdrop state="outbox" />);
+    const shell = container.querySelector<HTMLElement>("main.app-shell")!;
+    const readerSubject = container.querySelector<HTMLElement>(".reader-subject")!;
+    setBox(readerSubject, { offsetTop: 20, offsetHeight: 96 }); // 116
+    act(() => { resizeCallbacks.forEach((cb) => cb([], {} as ResizeObserver)); });
+    expect(shell.style.getPropertyValue("--mail-header-height")).toBe("116px");
+  });
+
+  it("ignores a hidden reader header (narrow layout) in favour of the visible headers", () => {
+    const { container } = render(<HarnessNoBackdrop state="conversation" />);
+    const shell = container.querySelector<HTMLElement>("main.app-shell")!;
+    const reader = container.querySelector<HTMLElement>(".reader")!;
+    const readerSubject = container.querySelector<HTMLElement>(".reader-subject")!;
+    const launcher = container.querySelector<HTMLElement>(".context-ai-launcher")!;
+    reader.style.display = "none";
+    setBox(readerSubject, { offsetTop: 20, offsetHeight: 200 }); // 220 if measured, must be ignored
+    setBox(launcher, { offsetTop: 62, offsetHeight: 28 }); // bottom 90 + default bottom padding 12 = 102
+    act(() => { resizeCallbacks.forEach((cb) => cb([], {} as ResizeObserver)); });
+    expect(shell.style.getPropertyValue("--mail-header-height")).toBe("102px");
   });
 
   it("clears --mail-header-height when inactive", () => {

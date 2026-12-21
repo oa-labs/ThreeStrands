@@ -88,7 +88,7 @@ it("opens the sender's editable record in Contacts from the conversation sidebar
   await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
   const panel = screen.getByRole("complementary", { name: "Conversation context" });
   const about = await within(panel).findByRole("region", { name: "About Taylor Morgan" });
-  fireEvent.click(within(about).getByRole("button", { name: "Open in Contacts" }));
+  fireEvent.click(within(about).getByRole("button", { name: "Taylor Morgan" }));
 
   const details = await screen.findByRole("region", { name: "Contact details" });
   expect(await within(details).findByRole("heading", { name: sender.displayName! })).toBeInTheDocument();
