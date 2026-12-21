@@ -12,6 +12,7 @@
 pub mod cms;
 pub mod detect;
 pub mod policy;
+pub mod sign;
 pub mod trust;
 
 pub use trust::{SmimeTrustVerifier, TrustResult};
