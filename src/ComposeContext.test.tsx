@@ -131,6 +131,42 @@ describe("ComposeContext", () => {
     if (!role) expect(about.querySelector(".context-person-email")).toHaveTextContent(ann.addresses[0]);
   });
 
+  it("shows an initial avatar and the detail line without a contact link", () => {
+    render(<PersonSummary email={ann.addresses[0]} name={null} profile={ann} />);
+    const about = screen.getByRole("region", { name: "About Ann Lee" });
+    const avatar = about.querySelector(".contact-avatar.context-person-avatar");
+    expect(avatar).toHaveAttribute("aria-hidden", "true");
+    expect(avatar?.textContent).toBe("A");
+    expect(within(about).getByRole("heading", { name: "Ann Lee" })).toBeInTheDocument();
+    expect(about.querySelector(".context-person-role")).toHaveTextContent("CTO · Partner Co");
+    expect(about.querySelector(".context-person-notes")).toHaveTextContent("Prefers short emails");
+  });
+
+  it("shows an initial avatar and notes but no detail line when the name opens the contact card", () => {
+    render(<PersonSummary email={ann.addresses[0]} name={null} profile={ann} onOpenContact={vi.fn()} />);
+    const about = screen.getByRole("region", { name: "About Ann Lee" });
+    const avatar = about.querySelector(".contact-avatar.context-person-avatar");
+    expect(avatar).toHaveAttribute("aria-hidden", "true");
+    expect(avatar?.textContent).toBe("A");
+    expect(within(about).getByRole("heading", { name: "Ann Lee" })).toBeInTheDocument();
+    expect(within(about).getByRole("button", { name: "Ann Lee" })).toBeInTheDocument();
+    // The hover card shows the address and role, so the rail keeps neither line.
+    expect(about.querySelector(".context-person-role")).toBeNull();
+    expect(about.querySelector(".context-person-email")).toBeNull();
+    expect(about.querySelector(".context-person-notes")).toHaveTextContent("Prefers short emails");
+  });
+
+  it("shows the saved photo in the avatar when there is one", () => {
+    render(<PersonSummary email={ann.addresses[0]} name={null} profile={{ ...ann, photoData: "abc123" }} onOpenContact={vi.fn()} />);
+    const about = screen.getByRole("region", { name: "About Ann Lee" });
+    const avatar = about.querySelector(".contact-avatar.context-person-avatar");
+    expect(avatar).toHaveAttribute("aria-hidden", "true");
+    const photo = avatar?.querySelector("img");
+    expect(photo).toHaveAttribute("src", "data:image/jpeg;base64,abc123");
+    expect(photo).toHaveAttribute("alt", "");
+    expect(avatar?.textContent).toBe("");
+  });
+
   it("keys the recipient's tasks and files sections distinctly", async () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
