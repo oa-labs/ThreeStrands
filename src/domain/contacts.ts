@@ -177,6 +177,59 @@ export type MessageTrust = {
   authentication: AuthenticationVerdicts | null;
   /** The Reply-To address, only when it belongs to another organization than From. */
   replyTo: string | null;
+  /**
+   * ThreeStrands' own S/MIME verdict; null unless the message's outermost
+   * MIME layer is S/MIME (a nested signed part never counts).
+   */
+  smime: SmimeVerdict | null;
+};
+
+/** Where a message's S/MIME verification stands. */
+export type SmimeStatus =
+  | "notChecked"
+  | "trusted"
+  | "expired"
+  | "untrustedIssuer"
+  | "revoked"
+  | "trustUnavailable"
+  | "emailMismatch"
+  | "wrongUsage"
+  | "invalidSignature"
+  | "weakAlgorithm"
+  | "malformed"
+  | "certificateMissing"
+  | "unsupportedEncrypted";
+
+/** ThreeStrands' own verdict on a message's outermost S/MIME layer. */
+export type SmimeVerdict = {
+  kind: "detachedSigned" | "opaqueSigned" | "encrypted";
+  status: SmimeStatus;
+  /** The signer certificate the status is about, when one was found (failures included). */
+  certificate: SmimeCertificate | null;
+  /** e.g. "SHA-256". */
+  digestAlgorithm: string | null;
+  /** e.g. "RSASSA-PKCS1-v1_5", "ECDSA". */
+  signatureAlgorithm: string | null;
+  /** The sender-claimed signing time (ISO 8601); informational, never used for validity. */
+  signingTime: string | null;
+  /** When ThreeStrands verified the signature (ISO 8601). */
+  verifiedAt: string | null;
+};
+
+/** Display metadata for an S/MIME signer certificate. */
+export type SmimeCertificate = {
+  /** Subject distinguished name. */
+  subject: string;
+  /** Issuer distinguished name. */
+  issuer: string;
+  /** Email addresses the certificate names (subjectAltName rfc822Name). */
+  sanEmails: string[];
+  /** ISO 8601. */
+  notBefore: string;
+  /** ISO 8601. */
+  notAfter: string;
+  /** Lower-case hex SHA-256 of the certificate. */
+  sha256Fingerprint: string;
 };
 
 /** How well the user knows a message's sender, read from the local cache and contacts. */

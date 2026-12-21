@@ -43,6 +43,53 @@ pub struct MessageTrust {
     /// The Reply-To address, only when it belongs to another organization
     /// than From (a subdomain of the same domain does not count).
     pub reply_to: Option<String>,
+    /// The S/MIME verdict, present only when the message's root MIME
+    /// entity is S/MIME (a nested signed part never counts). Filled by the
+    /// app from its own verification, never from message headers.
+    pub smime: Option<SmimeVerdict>,
+}
+
+/// ThreeStrands' own verdict on a message's outermost S/MIME layer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmimeVerdict {
+    /// `detachedSigned`, `opaqueSigned`, or `encrypted`.
+    pub kind: String,
+    /// `notChecked` until verified, then one of `trusted`, `expired`,
+    /// `untrustedIssuer`, `revoked`, `trustUnavailable`, `emailMismatch`,
+    /// `wrongUsage`, `invalidSignature`, `weakAlgorithm`, `malformed`,
+    /// `certificateMissing`, or `unsupportedEncrypted`.
+    pub status: String,
+    /// The signer certificate the status is about, when one was found
+    /// (also for failures, so the user can see what was presented).
+    pub certificate: Option<SmimeCertificate>,
+    /// e.g. `SHA-256`.
+    pub digest_algorithm: Option<String>,
+    /// e.g. `RSASSA-PKCS1-v1_5`, `ECDSA`.
+    pub signature_algorithm: Option<String>,
+    /// The sender-claimed `signingTime` (RFC 3339). Informational only:
+    /// validity is always judged at verification time.
+    pub signing_time: Option<String>,
+    /// When ThreeStrands verified the signature (RFC 3339).
+    pub verified_at: Option<String>,
+}
+
+/// Display metadata for an S/MIME signer certificate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmimeCertificate {
+    /// Subject distinguished name (RFC 4514).
+    pub subject: String,
+    /// Issuer distinguished name (RFC 4514).
+    pub issuer: String,
+    /// `rfc822Name` subjectAltName values.
+    pub san_emails: Vec<String>,
+    /// RFC 3339.
+    pub not_before: String,
+    /// RFC 3339.
+    pub not_after: String,
+    /// Lower-case hex SHA-256 of the certificate DER.
+    pub sha256_fingerprint: String,
 }
 
 /// Reads sender and reply information from a stored provider payload. The
@@ -65,6 +112,7 @@ pub fn message_trust(message: &RawMessage) -> MessageTrust {
         from_domain,
         authentication: None,
         reply_to,
+        smime: None,
     }
 }
 
@@ -410,7 +458,8 @@ mod tests {
             MessageTrust {
                 from_domain: String::new(),
                 authentication: None,
-                reply_to: None
+                reply_to: None,
+                smime: None,
             }
         );
     }

@@ -230,7 +230,7 @@ describe("link analysis", () => {
 describe("trust findings", () => {
   const noLinks: LinkAnalysis = { sites: [], mismatches: [], links: [], trackingImages: 0 };
   const trust = (authentication: MessageTrust["authentication"], extra: Partial<MessageTrust> = {}): MessageTrust =>
-    ({ fromDomain: "launch.example", authentication, replyTo: null, ...extra });
+    ({ fromDomain: "launch.example", authentication, replyTo: null, smime: null, ...extra });
   const verdicts = (dkim: string | null, dmarc: string | null, dkimAligned = false, dkimDomains: string[] = []) =>
     ({ spf: null, dkim, dmarc, dkimDomains, spfDomains: [], dkimAligned });
   const report = (value: MessageTrust | null, links = noLinks) =>
@@ -309,7 +309,7 @@ describe("trust findings", () => {
 });
 
 describe("trust signals from the user's own history", () => {
-  const verified: MessageTrust = { fromDomain: "partner.example", authentication: { spf: null, dkim: "pass", dmarc: "pass", dkimDomains: ["partner.example"], spfDomains: [], dkimAligned: true }, replyTo: null };
+  const verified: MessageTrust = { fromDomain: "partner.example", authentication: { spf: null, dkim: "pass", dmarc: "pass", dkimDomains: ["partner.example"], spfDomains: [], dkimAligned: true }, replyTo: null, smime: null };
   const stranger: SenderFamiliarity = { sentCount: 0, firstSentAt: null, receivedBefore: false, firstReceivedAt: null, contactName: null, nameMatches: [], knownDomains: ["partner.example", "studio.example", "example.co.uk"] };
   const input = (overrides: Partial<TrustInput> = {}): TrustInput => ({
     trust: verified,

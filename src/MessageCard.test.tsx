@@ -513,7 +513,7 @@ describe("MessageCard", () => {
   });
 
   describe("trust beside the sender", () => {
-    const verified: MessageTrust = { fromDomain: "example.com", authentication: { spf: null, dkim: "pass", dmarc: "pass", dkimDomains: ["example.com"], spfDomains: [], dkimAligned: true }, replyTo: null };
+    const verified: MessageTrust = { fromDomain: "example.com", authentication: { spf: null, dkim: "pass", dmarc: "pass", dkimDomains: ["example.com"], spfDomains: [], dkimAligned: true }, replyTo: null, smime: null };
     const stranger: SenderFamiliarity = { sentCount: 0, firstSentAt: null, receivedBefore: true, firstReceivedAt: "2026-01-01T00:00:00Z", contactName: null, nameMatches: [], knownDomains: ["partner.example"] };
     const reads = (familiarity: SenderFamiliarity, trust: MessageTrust | null = verified) => ({
       trust: vi.spyOn(mailClient, "messageTrust").mockResolvedValue(trust),

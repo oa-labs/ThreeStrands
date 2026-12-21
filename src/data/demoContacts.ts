@@ -628,6 +628,7 @@ export function createDemoContacts(sources: ContactsSources, seed: { contacts: D
         fromDomain: domain,
         authentication: { spf: null, dkim: "pass", dmarc: "pass", dkimDomains: [domain], spfDomains: [], dkimAligned: true },
         replyTo: null,
+        smime: null,
       };
     },
     /** Read from the sample conversations and saved contacts, as the app reads its cache. */
