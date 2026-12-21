@@ -1,0 +1,21 @@
+From: Alice Example <alice@example.com>
+To: Bob Example <bob@example.com>
+Subject: Encrypted S/MIME fixture
+Date: Thu, 01 Jan 2026 12:00:00 +0000
+Message-ID: <enveloped@fixtures.threestrands.invalid>
+MIME-Version: 1.0
+Content-Type: application/pkcs7-mime; smime-type=enveloped-data; name="smime.p7m"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="smime.p7m"
+
+MIIB3QYJKoZIhvcNAQcDoIIBzjCCAcoCAQAxggF1MIIBcQIBADBZMEwxKjAoBgNV
+BAMMIVRocmVlU3RyYW5kcyBUZXN0IEludGVybWVkaWF0ZSBDQTEeMBwGA1UECgwV
+VGhyZWVTdHJhbmRzIEZpeHR1cmVzAgkAnXqUjpysmWEwDQYJKoZIhvcNAQEBBQAE
+ggEAiFzQv+fitGCiRVpeR/iuTSfiN/1Q2zsz6orTMxu4ZJuN3cDPBLuBTm675w8d
+c1MCXM+sz4WAAl0SK9cZBdO4LzqHFM6tz5ZckBeGtvbvgICtav6s3/GUaljt+UyW
+aPYzFpAo724shgHgxu7uu4sGpEZXfg2I7m2bgbFVAMowFfKaqZvi2hReV4Vorxe8
+SuboNGphchUchE+yaZmdZzQztYHu/MfMKz1vUwRQAbhuB2wsZ3QCJiDZClXbBiRd
+Rje9KOpwqxvwTjyPyBkdjPdx7a6lh5pYncvlcXJa+VqpAo/J+s0nflVr1uYZ4tTW
+sp1fv9RTG3Hs1NNcn3b8nrIXWzBMBgkqhkiG9w0BBwEwHQYJYIZIAWUDBAEqBBC2
+WUYW+u69MzQ/2OaUgbYvgCC9Bd2QK1gOWtXyVhLSlCF17gM4ns/4TO4dp714X1qC
+cw==

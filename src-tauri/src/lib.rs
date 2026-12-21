@@ -65,6 +65,7 @@ mod profiles_cli;
 mod proposed_times;
 mod scheduled_send;
 mod signatures;
+pub(crate) mod smime;
 mod storage_maintenance;
 mod system_contacts;
 mod transport_limits;
