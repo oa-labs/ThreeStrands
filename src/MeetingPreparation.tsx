@@ -1,4 +1,4 @@
-import { CheckSquare, ClipboardCheck, Handshake, Mail, MessageSquareText, NotebookPen, NotebookText, X } from "lucide-react";
+import { CheckSquare, ClipboardCheck, Handshake, Mail, MessageSquareText, NotebookPen, NotebookText, UserRound, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Modal } from "./AppChrome";
 import { aiAreaEnabled, readAiFeatures, readAiProvider } from "./aiSettings";
@@ -34,6 +34,7 @@ type Props = {
   onOpenNote(noteId: string, href?: string): void;
   onOpenThread(threadId: string): void;
   onOpenTask(commitment: MeetingCommitment): void;
+  onOpenContact?(contactId: string): void;
   onClose(): void;
   /** What to do next for this meeting, such as Add Note and Join, under the title. */
   actions?: ReactNode;
@@ -95,6 +96,14 @@ function noteTitle(source: MeetingNoteSource): string {
 const VISIBLE_ATTENDEE_LIMIT = 5;
 /** Maximum attendee addresses looked up against contacts for display names. */
 const MAX_ATTENDEE_NAME_LOOKUPS = 20;
+/** External attendee threshold above which Contact notes start collapsed. */
+const MAX_EXPANDED_CONTACT_NOTE_ATTENDEES = 4;
+
+type AttendeeContactNote = {
+  contactId: string;
+  title: string;
+  notes: string;
+};
 
 /**
  * Read-only preparation for one meeting: its own notes, earlier meetings in
@@ -102,7 +111,7 @@ const MAX_ATTENDEE_NAME_LOOKUPS = 20;
  * opening its source. Opening it reads only local data; nothing is written,
  * and nothing takes focus on its own.
  */
-export function MeetingPreparation({ event, mailAccounts, refreshKey, onOpenNote, onOpenThread, onOpenTask, onClose, actions, onAddNote, ownAddresses = [], onFollowThroughSaved, onAgendaSaved, onOpenAiSettings, onAddMailAccount, onOpenFollowUp, today }: Props) {
+export function MeetingPreparation({ event, mailAccounts, refreshKey, onOpenNote, onOpenThread, onOpenTask, onOpenContact, onClose, actions, onAddNote, ownAddresses = [], onFollowThroughSaved, onAgendaSaved, onOpenAiSettings, onAddMailAccount, onOpenFollowUp, today }: Props) {
   const reference = meetingEventReference(event);
   const prep = useMeetingPreparation(reference, refreshKey);
   const [choosingScope, setChoosingScope] = useState(false);
@@ -111,7 +120,9 @@ export function MeetingPreparation({ event, mailAccounts, refreshKey, onOpenNote
   const [reviewing, setReviewing] = useState(false);
   const [drafting, setDrafting] = useState(false);
   const [expandedAttendeesFor, setExpandedAttendeesFor] = useState<string | null>(null);
-  const [contactNames, setContactNames] = useState<Map<string, string>>(() => new Map());
+  const [attendeeContacts, setAttendeeContacts] = useState<{ names: Map<string, string>; notes: AttendeeContactNote[] }>(() => ({ names: new Map(), notes: [] }));
+  const contactNames = attendeeContacts.names;
+  const contactNotes = attendeeContacts.notes;
   const [fileError, setFileError] = useState<string | null>(null);
   const context = prep.context;
   const occurrenceHref = reference ? noteReferenceHref(reference) : undefined;
@@ -130,24 +141,39 @@ export function MeetingPreparation({ event, mailAccounts, refreshKey, onOpenNote
     () => (context ? (context.event?.attendees ?? []) : (event.attendees ?? [])),
     [context, event.attendees],
   );
+  const ownKey = ownAddresses.join("\u0000");
+  const ownSet = useMemo(
+    () => new Set(ownKey ? ownKey.split("\u0000").map(normalizeContactAddress).filter(Boolean) : []),
+    [ownKey],
+  );
   const attendeeKey = attendees.join("\u0000");
   useEffect(() => {
     const list = attendees.slice(0, MAX_ATTENDEE_NAME_LOOKUPS);
-    if (!list.length) { setContactNames(new Map()); return; }
+    if (!list.length) { setAttendeeContacts({ names: new Map(), notes: [] }); return; }
     let active = true;
     void Promise.all(list.map(async (address) => {
       const normalized = normalizeContactAddress(address);
       const profiles = await mailClient.listContactProfiles(normalized, 5).catch(() => []);
       const match = profiles.find((profile) => profile.addresses.some((other) => normalizeContactAddress(other) === normalized));
-      return [address, match?.displayName?.trim() ?? ""] as const;
+      return { address, normalized, match };
     })).then((entries) => {
       if (!active) return;
-      const next = new Map<string, string>();
-      for (const [address, name] of entries) if (name) next.set(address, name);
-      setContactNames(next);
+      const names = new Map<string, string>();
+      const notes: AttendeeContactNote[] = [];
+      const seenContactIds = new Set<string>();
+      for (const { address, normalized, match } of entries) {
+        const displayName = match?.displayName?.trim() ?? "";
+        if (displayName) names.set(address, displayName);
+        if (!match || ownSet.has(normalized) || match.id.startsWith("derived:") || seenContactIds.has(match.id)) continue;
+        const trimmedNotes = match.notes?.trim() ?? "";
+        if (!trimmedNotes) continue;
+        seenContactIds.add(match.id);
+        notes.push({ contactId: match.id, title: displayName || address, notes: trimmedNotes });
+      }
+      setAttendeeContacts({ names, notes });
     });
     return () => { active = false; };
-  }, [attendeeKey, attendees]);
+  }, [attendeeKey, attendees, ownKey, ownSet, refreshKey]);
 
   const sourceRows = (sources: readonly MeetingNoteSource[], keyPrefix: string, link?: NoteReference) => sources.map((source, index) => <ContextRow
     key={`${keyPrefix}:${source.noteId}:${source.start}:${index}`}
@@ -244,6 +270,8 @@ export function MeetingPreparation({ event, mailAccounts, refreshKey, onOpenNote
     ? <button type="button" className="btn-link" onClick={() => setChoosingScope(true)}>{conversations?.status === "scopeRequired" ? "Choose Accounts…" : "Mail Accounts…"}</button>
     : null;
   const attendeesOmitted = context?.event?.attendeesOmitted ?? 0;
+  const externalAttendeeCount = new Set(attendees.map(normalizeContactAddress).filter((address) => address && !ownSet.has(address))).size + attendeesOmitted;
+  const collapseContactNotes = externalAttendeeCount > MAX_EXPANDED_CONTACT_NOTE_ATTENDEES;
   const hiddenAttendees = !showAllAttendees && attendees.length > VISIBLE_ATTENDEE_LIMIT
     ? attendees.length - (VISIBLE_ATTENDEE_LIMIT - 1)
     : 0;
@@ -311,6 +339,20 @@ export function MeetingPreparation({ event, mailAccounts, refreshKey, onOpenNote
     {context ? <>
       {!context.event ? <p className="context-status">This meeting isn't in this device's calendar cache, so only its notes are shown.</p> : null}
       {ended ? followThroughSection : null}
+      {contactNotes.length ? <ContextSection
+        key={collapseContactNotes ? "contact-notes-collapsed" : "contact-notes-open"}
+        id={collapseContactNotes ? "meeting-prep-contact-notes-large" : "meeting-prep-contact-notes"}
+        title="Contact notes"
+        count={contactNotes.length}
+        defaultCollapsed={collapseContactNotes}
+        rows={contactNotes.map((item) => <ContextRow
+          key={item.contactId}
+          className="meeting-prep-contact-note"
+          icon={<UserRound size={ICON_SIZE.sm} />}
+          title={item.title}
+          detail={item.notes}
+          onActivate={onOpenContact ? () => onOpenContact(item.contactId) : undefined}
+        />)} /> : null}
       {promises.length ? <ContextSection id="meeting-prep-promises" title="Open promises" count={promises.length}
         rows={promiseRows(promises)}
         footer={context.promises?.omitted ? <p className="context-status">{context.promises.omitted} more not shown.</p> : null} /> : null}

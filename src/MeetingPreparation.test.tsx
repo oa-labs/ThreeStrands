@@ -249,6 +249,7 @@ describe("MeetingPreparation", () => {
     const view = within(await screen.findByRole("region", { name: "Preparation for Meeting evt" }));
     expect(await view.findByText("Review Q4 campaign metrics")).toBeInTheDocument();
     expect(await within(view.getByRole("list", { name: "Attendees" })).findByText("Ann Lee")).toBeInTheDocument();
+    expect(view.queryByRole("region", { name: "Contact notes" })).not.toBeInTheDocument();
 
     // Open promises and Files render and activate cleanly.
     const promises = within(view.getByRole("region", { name: "Open promises" }));
@@ -266,6 +267,94 @@ describe("MeetingPreparation", () => {
     // Because no higher-confidence threads matched, Other mail with attendees starts expanded with its snippet.
     const other = within(view.getByRole("region", { name: "Other mail with attendees" }));
     expect(other.getByText(/Attached the updated slide deck/)).toBeVisible();
+  });
+
+  it("shows saved Contact notes for external attendees, deduplicates multi-address contacts, and opens the contact", async () => {
+    const base = context();
+    const profiles = [
+      { id: "c-me", displayName: "Me", addresses: [ME], notes: "My own private note", links: [], photoData: null, favorite: false, sentCount: 0, receivedCount: 0, keepInTouch: {} },
+      { id: "c-ann", displayName: "Ann Lee", addresses: ["ann@example.org", "ann.alt@example.org"], notes: "Lunch: my turn\nPrefers quiet tables", links: [], photoData: null, favorite: false, sentCount: 0, receivedCount: 0, keepInTouch: {} },
+      { id: "c-bo", displayName: "Bo", addresses: ["bo@example.org"], notes: "   ", links: [], photoData: null, favorite: false, sentCount: 0, receivedCount: 0, keepInTouch: {} },
+      { id: "derived:guest@example.org", displayName: "Guest", addresses: ["guest@example.org"], notes: "Should not appear", links: [], photoData: null, favorite: false, sentCount: 0, receivedCount: 0, keepInTouch: {} },
+      { id: "c-cy", displayName: null, addresses: ["cy@example.org"], notes: "Always splits the check", links: [], photoData: null, favorite: false, sentCount: 0, receivedCount: 0, keepInTouch: {} },
+    ];
+    vi.spyOn(mailClient, "listContactProfiles").mockImplementation(async (query = "") =>
+      profiles.filter((profile) => profile.addresses.some((address) => address.includes(query))) as never);
+    vi.spyOn(mailClient, "meetingContext").mockResolvedValue(context({
+      event: { ...base.event!, attendees: [ME, "ann@example.org", "ann.alt@example.org", "bo@example.org", "guest@example.org", "cy@example.org"] },
+    }));
+    const onOpenContact = vi.fn();
+    renderPrep({ ownAddresses: [ME], onOpenContact });
+    const view = within(await screen.findByRole("region", { name: "Preparation for Meeting evt" }));
+    const notes = within(await view.findByRole("region", { name: "Contact notes" }));
+    // Five external addresses auto-collapse the section until expanded.
+    fireEvent.click(notes.getByRole("button", { name: /Contact notes/ }));
+    expect(notes.getByText("Ann Lee")).toBeVisible();
+    expect(notes.getByText(/Lunch: my turn\s+Prefers quiet tables/)).toBeVisible();
+    expect(notes.getAllByRole("button", { name: /Ann Lee/ })).toHaveLength(1);
+    expect(notes.getByText("cy@example.org")).toBeVisible();
+    expect(notes.getByText("Always splits the check")).toBeVisible();
+    expect(notes.queryByText("My own private note")).not.toBeInTheDocument();
+    expect(notes.queryByText("Should not appear")).not.toBeInTheDocument();
+    expect(notes.queryByText("Bo")).not.toBeInTheDocument();
+
+    fireEvent.click(notes.getByRole("button", { name: /Ann Lee/ }));
+    expect(onOpenContact).toHaveBeenCalledWith("c-ann");
+  });
+
+  it("omits Contact notes when no external attendees have saved notes", async () => {
+    const base = context();
+    vi.spyOn(mailClient, "listContactProfiles").mockResolvedValue([
+      { id: "c-me", displayName: "Me", addresses: [ME], notes: "Own note", links: [], photoData: null, favorite: false, sentCount: 0, receivedCount: 0, keepInTouch: {} },
+    ] as never);
+    vi.spyOn(mailClient, "meetingContext").mockResolvedValue(context({
+      event: { ...base.event!, attendees: [ME, "ann@example.org"] },
+    }));
+    renderPrep({ ownAddresses: [ME] });
+    const view = within(await screen.findByRole("region", { name: "Preparation for Meeting evt" }));
+    await view.findByRole("region", { name: "This meeting" });
+    await waitFor(() => expect(mailClient.listContactProfiles).toHaveBeenCalled());
+    expect(view.queryByRole("region", { name: "Contact notes" })).not.toBeInTheDocument();
+  });
+
+  it("auto-collapses Contact notes only when there are more than four external attendees", async () => {
+    const base = context();
+    const ann = { id: "c-ann", displayName: "Ann Lee", addresses: ["ann@example.org"], notes: "Lunch: her turn", links: [], photoData: null, favorite: false, sentCount: 0, receivedCount: 0, keepInTouch: {} };
+    vi.spyOn(mailClient, "listContactProfiles").mockImplementation(async (query = "") =>
+      (query === "ann@example.org" ? [ann] : []) as never);
+
+    // 4 external attendees + own address -> expanded.
+    const load = vi.spyOn(mailClient, "meetingContext").mockResolvedValue(context({
+      event: { ...base.event!, attendees: [ME, "ann@example.org", "b@example.org", "c@example.org", "d@example.org"], attendeesOmitted: 0 },
+    }));
+    renderPrep({ ownAddresses: [ME] });
+    const view = within(await screen.findByRole("region", { name: "Preparation for Meeting evt" }));
+    expect(await within(await view.findByRole("region", { name: "Contact notes" })).findByText("Lunch: her turn")).toBeVisible();
+    cleanup();
+
+    // 5 listed external attendees -> collapsed until toggled.
+    load.mockResolvedValue(context({
+      event: { ...base.event!, attendees: ["ann@example.org", "b@example.org", "c@example.org", "d@example.org", "e@example.org"], attendeesOmitted: 0 },
+    }));
+    renderPrep({ ownAddresses: [ME] });
+    const largeView = within(await screen.findByRole("region", { name: "Preparation for Meeting evt" }));
+    const largeNotes = await largeView.findByRole("region", { name: "Contact notes" });
+    expect(within(largeNotes).getByText("Lunch: her turn")).not.toBeVisible();
+    fireEvent.click(within(largeNotes).getByRole("button", { name: /Contact notes/ }));
+    expect(within(largeNotes).getByText("Lunch: her turn")).toBeVisible();
+    cleanup();
+    localStorage.clear();
+
+    // 3 listed external attendees + 2 omitted -> 5 total -> collapsed.
+    load.mockResolvedValue(context({
+      event: { ...base.event!, attendees: ["ann@example.org", "b@example.org", "c@example.org"], attendeesOmitted: 2 },
+    }));
+    renderPrep({ ownAddresses: [ME] });
+    const omittedView = within(await screen.findByRole("region", { name: "Preparation for Meeting evt" }));
+    const omittedNotes = await omittedView.findByRole("region", { name: "Contact notes" });
+    expect(within(omittedNotes).getByText("Lunch: her turn")).not.toBeVisible();
+    fireEvent.click(within(omittedNotes).getByRole("button", { name: /Contact notes/ }));
+    expect(within(omittedNotes).getByText("Lunch: her turn")).toBeVisible();
   });
 
   it("offers Try Again after a failure", async () => {

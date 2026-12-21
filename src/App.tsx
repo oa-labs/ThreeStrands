@@ -419,6 +419,7 @@ export function App() {
   const mcpApprovals = useMcpApprovals();
   const { resolveProposal: resolveInboxProposal } = inboxAgents;
   const { openTaskThreadIds, taskRevision, setTaskRevision, refreshTaskIndicators } = useTaskIndicators(activeAccountId);
+  const [contactRevision, setContactRevision] = useState(0);
   const senderRuleCatalog = useSenderRules();
   // A linked send finishes its task natively once the message leaves.
   const linkedSendRevision = correspondence.linkedSendRevision;
@@ -808,10 +809,11 @@ export function App() {
   const renderPreparation = (origin: "calendar" | "today" | "notes", returnNoteId?: string) => (event: ScheduleEvent, close: () => void) => <Suspense fallback={<p className="context-status" role="status">Loading preparation…</p>}><MeetingPreparation
     event={event}
     mailAccounts={prepMailAccounts}
-    refreshKey={`${syncStatus?.lastSuccessfulSync ?? ""}:${taskRevision}`}
+    refreshKey={`${syncStatus?.lastSuccessfulSync ?? ""}:${taskRevision}:${contactRevision}`}
     onOpenNote={(noteId, href) => openFromPreparation(origin, event, () => openNote(noteId, undefined, href), returnNoteId)}
     onOpenThread={(threadId) => openFromPreparation(origin, event, () => jumpToThread(threadId), returnNoteId)}
     onOpenTask={(commitment) => openFromPreparation(origin, event, () => openEntityReference(commitmentHref(commitment)), returnNoteId)}
+    onOpenContact={(contactId) => openFromPreparation(origin, event, () => contactCardActions.onOpenContact(contactId), returnNoteId)}
     onClose={close}
     onAddNote={() => { void openMeetingNote(event); }}
     ownAddresses={meetingOwnAddresses}
@@ -1548,7 +1550,7 @@ export function App() {
         renderMeetingPreparation={(event, close, noteId) => renderPreparation("notes", noteId)(event, close)}
         calendars={calendar.calendars} onOpenEvent={(event) => openCalendarView(eventDate(event), event)} onAddNote={(event) => { void openMeetingNote(event); }} /></Suspense></ErrorBoundary> : null}
       {rightWorkspace === "files" ? <ErrorBoundary area="Files" variant="side" resetKey={activeAccountId}><Suspense fallback={null}><FilesWorkspace refreshKey={syncStatus?.lastSuccessfulSync ?? ""} key={activeAccountId ?? "all"} sessions={fileSessions} accountId={activeAccountId} accountIds={accounts.map((account) => account.email)} onOpenThread={jumpToThread} onOpenNote={openNote} onOpenContact={contactCardActions.onOpenContact} onReportSpam={markFileSourceSpam} /></Suspense></ErrorBoundary> : null}
-      {rightWorkspace === "contacts" ? <ErrorBoundary area="Contacts" variant="side" resetKey={activeAccountId}><Suspense fallback={null}><ContactsWorkspace key={`${activeAccountId ?? "all"}:${contactAddressBookTarget ?? ""}`} accountId={activeAccountId} onOpenThread={jumpToThread} onOpenNote={openNote} onCompose={(to) => { if (!calendarOnly) setRightWorkspace(null); guardedComposeMailto({ to, cc: "", bcc: "", subject: "", body: "" }); }} onSaved={() => { setNotice({ message: "Contact saved" }); void refreshKeepInTouchCount(); }} initialContactId={contactAddressBookTarget} view={contactsView} onViewChange={setContactsView} onKeepInTouchChanged={() => void refreshKeepInTouchCount()} onOpenAiSettings={() => { setRightWorkspace(null); openSettingsAt("ai"); }} /></Suspense></ErrorBoundary> : null}
+      {rightWorkspace === "contacts" ? <ErrorBoundary area="Contacts" variant="side" resetKey={activeAccountId}><Suspense fallback={null}><ContactsWorkspace key={`${activeAccountId ?? "all"}:${contactAddressBookTarget ?? ""}`} accountId={activeAccountId} onOpenThread={jumpToThread} onOpenNote={openNote} onCompose={(to) => { if (!calendarOnly) setRightWorkspace(null); guardedComposeMailto({ to, cc: "", bcc: "", subject: "", body: "" }); }} onSaved={() => { setNotice({ message: "Contact saved" }); setContactRevision((current) => current + 1); void refreshKeepInTouchCount(); }} initialContactId={contactAddressBookTarget} view={contactsView} onViewChange={setContactsView} onKeepInTouchChanged={() => void refreshKeepInTouchCount()} onOpenAiSettings={() => { setRightWorkspace(null); openSettingsAt("ai"); }} /></Suspense></ErrorBoundary> : null}
       {rightWorkspace === "tasks" ? (
         <ErrorBoundary area="Tasks" variant="side" resetKey={activeAccountId}>
         <TaskSidebar
