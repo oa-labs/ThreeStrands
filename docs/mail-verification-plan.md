@@ -1,8 +1,8 @@
 # Mail verification (S/MIME and client-side DKIM)
 
-**Status:** Planned (design decisions settled 2026-12-21; Stage 0 supply-chain
-spike done 2026-12-21, Phase 1 crates approved and locked; ready for Beads
-decomposition).
+**Status:** Phase 1 implemented 2026-12-21 (Stages 0–4 and the follow-ups in
+[Stage breakdown](#stage-breakdown-for-phase-1)). Windows and Linux trust
+backends are compile-checked only. Phases 2 and 3 are not started.
 **Baseline:** `0.217.1`, reviewed 2026-12-21.
 **Builds on:** [Mail safety and privacy invariants](mail-safety-invariants.md),
 [Email rendering policy](email-rendering-policy.md),
@@ -73,12 +73,14 @@ Settled by the developer on 2026-12-21:
 | Track scope | Combine S/MIME and client-side DKIM under one **Mail Verification** track. Build **Phase 1 only** (inbound S/MIME signature verification + opaque-signed rendering + client-side DKIM) first; defer outbound signing (Phase 2) and encrypt/decrypt (Phase 3). | Restores cryptographic sender verification for incoming mail first without committing to private-key UX or encryption workflows before Phase 1 lands. |
 | Platform priority | Desktop first (**macOS, Windows, Linux**). Android follows later. | Covers the primary desktop builds first; mobile OS trust and `KeyChain` JNI bridges are a separate follow-up. |
 | CMS implementation (Option A) | Pure-Rust CMS parsing and cryptographic signature verification (`cms`, `x509-cert`, `rsa`, `p256`, `p384`, subject to `pnpm supply-chain` / `cargo vet` / `cargo deny` and 7-day release age) paired with OS trust stores (and later OS private-key stores). | One memory-safe, fuzzable CMS implementation across all platforms, reusing crates already in `src-tauri/Cargo.lock` (`der`, `spki`, `const-oid`, `aes`, `cbc`, `sha1`, `sha2`, `x509-parser`, `security-framework`, `rustls-native-certs`, `windows = "=0.62.2"`). |
-| Revocation checking | Use **OS default revocation behavior** for now (macOS `SecTrust` / Windows `CertGetCertificateChain` defaults). | Matches standard desktop OS mail clients without custom revocation stacks. Note: network OCSP/CRL checks contact the issuing CA when evaluating a certificate, revealing that mail from that sender is being checked; an offline/cached-only option can be considered later if needed. |
+| Revocation checking | Use **OS default revocation behavior** for now (macOS `SecTrust` / Windows `CertGetCertificateChain` defaults, soft-failing when revocation status is unknown or offline). Linux has no such OS service, so its backend does not check revocation. | Matches standard desktop OS mail clients without custom revocation stacks. Note: network OCSP/CRL checks contact the issuing CA when evaluating a certificate, revealing that mail from that sender is being checked; an offline/cached-only option can be considered later if needed. |
 | Expired certificates on historical mail | Strict **current-time validity check**: a message signed in the past with a certificate that has since expired is reported as **"Expired certificate"**. | Avoids relying on untrusted sender-chosen `Date:` or `signingTime` claims to grant a green verified badge. |
 | DKIM verifier (Stage 0) | **In-house RFC 6376 verifier** on the approved S/MIME crates (`rsa`, `ed25519-dalek`, `sha2`); not `mail-auth`. | `mail-auth` 0.17's pure-Rust mode needs `rsa ^0.9` (the older `der 0.7` RustCrypto generation, so two stacks would ship), its default mode builds `aws-lc-rs` (C/assembly), and it brings SPF, ARC, ML-DSA, and `mail-parser` that Phase 1 does not use. |
 | DNS resolution (Stage 0) | **OS resolver APIs**, no new crates: macOS `DNSServiceQueryRecord` (`dns_sd` in libSystem), Windows `DnsQuery_W` (`windows = "=0.62.2"`, feature `Win32_NetworkManagement_Dns`), Linux `res_nquery` (libresolv). | `hickory-resolver` 0.26 added 17 unvetted crates (about 187k lines to review, much of it a cache we would not use). OS resolvers follow system DNS settings (VPN split DNS, encrypted DNS profiles). Cost: a small `unsafe` FFI shim per platform and an in-house TXT answer parser, which must refuse malformed wire data without panicking. |
 | DMARC alignment without a Public Suffix List | A passing DKIM signature is aligned only when the `From:` domain equals `d=` or is a subdomain of it; the DMARC record is found by a DNS tree walk (at most 8 `_dmarc` queries) and `adkim=s` is honoured. Revisit with a PSL crate later if needed. | No PSL is available without a new crate. Publishing a key for `d=` requires control of its DNS, which covers its subdomains, so this rule never yields a false pass. Cost: subdomain or sibling signers (`d=mail.example.com` for `From: …@example.com`) show as unaligned "partly verified" rather than DMARC pass. The rule lives in one function so a PSL-based relaxed rule can replace it. |
 | Gmail DKIM source and fetch policy | Our own verification only; Gmail's `Authentication-Results` stay untrusted, not even shown as a hint. Fetch `format=raw` only on open or when the Trust section / one-click unsubscribe needs it, no background sweep, skip messages estimated over 5 MB as "not checked", persist the verdict once. | The API cannot show which `Authentication-Results` Gmail wrote (see [Gmail's own DKIM results](#gmail-s-own-dkim-results)); the limits bound quota and the attachment re-download that `format=raw` costs. |
+| S/MIME and delivery confirmations | A **trusted** S/MIME signature authenticates a delivery confirmation the same way a DMARC pass does, so it can teach a reusable delivery pattern. Every other S/MIME status leaves the confirmation message-specific. | The certificate chains to a trusted root and binds the `From:` address, which proves the sender at least as strongly as an aligned DKIM signature. |
+| Sender certificate harvest | Keep the leaf certificate of **every trusted signer**, not only people the user has corresponded with. Store it per account, at most 8 per address, kept after its message is deleted, purged with the account, never exported or synced. | A correspondent's first signed message is often the only chance to get their certificate, and a reply-history gate would miss it. Gmail hosted S/MIME, Apple Mail, and Thunderbird keep certificates from signed mail the same way. Signed mail is mostly person-to-person, and the caps bound what is kept. |
 | Encrypted mail storage and AI boundary (Phase 3 invariant) | Decrypt encrypted mail **in memory only** (never persist plaintext to SQLite or FTS search indexes) and **hard-exclude** encrypted mail from all AI features (Brief, Thread Chat, Inbox Assistants, contact enrichment, etc.). | Locks in the privacy boundary now so future Phase 3 work cannot leak decrypted plaintext into local indexes, replicated sync, or remote AI providers. |
 
 ## Security and privacy invariants
@@ -288,21 +290,33 @@ Define a platform-neutral `SmimeTrustVerifier` trait returning typed outcomes:
 
 Platform backends (desktop first):
 
-- **macOS:** `Security.framework` (`SecPolicyCreateSMIME`,
+- **macOS:** `Security.framework`: the public
+  `SecPolicyCreateWithProperties(kSecPolicyAppleSMIME)` policy,
   `SecTrustCreateWithCertificates` passing embedded CMS intermediates,
-  `SecTrustEvaluateWithError`, current-time evaluation, OS default revocation).
-  Reuses `security-framework` and `objc2-core-foundation` already present in
-  `src-tauri/Cargo.lock`.
+  `SecTrustEvaluateWithError`, current-time evaluation, and OS default
+  revocation. Uses `security-framework`, `security-framework-sys`, and
+  `core-foundation`, which were already in `src-tauri/Cargo.lock`.
 - **Windows:** Win32 CryptoAPI via the already-pinned `windows = "=0.62.2"`
   crate (enable `Win32_Security_Cryptography`): load embedded CMS intermediates
   into an in-memory `CERT_STORE_PROV_MEMORY` store, call
   `CertGetCertificateChain` with `szOID_PKIX_KP_EMAIL_PROTECTION` and OS
   default revocation, and verify via
-  `CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_BASE)`.
-- **Linux:** Load system trust roots (`rustls-native-certs` / `p11-kit`
-  email-protection trust policy) and perform X.509 path validation in Rust with
-  explicit EKU (`1.3.6.1.5.5.7.3.4`), KeyUsage, NameConstraints, strict
-  current-time validity, and `rfc822Name` SAN matching.
+  `CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_BASE)`. Revocation is
+  checked on the chain excluding the root and soft-fails when the status is
+  unknown or offline.
+- **Linux:** Load the p11-kit email-protection bundle
+  (`/etc/pki/ca-trust/extracted/pem/email-ca-bundle.pem` or
+  `/etc/ca-certificates/extracted/email-ca-bundle.pem`). Where neither exists
+  (Debian, Ubuntu), fall back to the TLS roots from `rustls-native-certs`.
+  Validate the path in Rust with `rustls-webpki` (`smime/trust/pathval.rs`),
+  with strict current-time validity and `rfc822Name` SAN matching. Known
+  limits:
+  - Revocation is not checked.
+  - The chain EKU check is `required_if_present`: an intermediate without an
+    EKU extension passes. The shared policy layer still requires Email
+    Protection (`1.3.6.1.5.5.7.3.4`) on the leaf.
+  - `rfc822Name` name constraints, which webpki cannot evaluate, fail closed
+    as an untrusted issuer.
 - **Android (future follow-up):** Add a JNI/Kotlin helper in
   `NativeServices.kt` validating against `AndroidCAStore` via PKIX
   `CertPathValidator` plus explicit Email Protection EKU and SAN checks.
@@ -312,9 +326,14 @@ Platform backends (desktop first):
 - Persist the verification outcome and certificate metadata (`subject`,
   `san_emails`, `issuer`, `not_before`, `not_after`, `sha256_fingerprint`,
   `algorithm`, `verified_at`).
-- Optionally harvest verified sender leaf certificates into a
-  `smime_certificates` table keyed by `(email, sha256_fingerprint)` so future
-  Phase 3 encryption has known recipient certs ready.
+- Harvest the leaf certificate of each trusted signer into a
+  `smime_certificates` table keyed by `(account_id, email,
+  sha256_fingerprint)`, so Phase 3 encryption has recipient certificates ready.
+  Only a message whose overall S/MIME status is trusted contributes. The policy
+  is the [Sender certificate harvest](#decisions) decision: per account, at
+  most 8 per address (the least recently seen is dropped), kept after the
+  source message is deleted, purged with the account, and never exported or
+  synced.
 - Hide the processed detached `smime.p7s` signature part from the ordinary
   downloadable attachments tray while exposing certificate inspection from the
   Trust UI.
@@ -435,7 +454,9 @@ dependency-list lines on the `threestrands` entry (developer approval
 | --- | --- | --- |
 | `security-framework` 3, `security-framework-sys` 2, `core-foundation` 0.10 | macOS | `smime/trust/macos.rs` (Security.framework trust evaluation; already in the tree through `keyring` and `rustls-platform-verifier`) |
 | `rustls-webpki` 0.103 (`std`, `ring`), `rustls-pki-types` 1 (`std`) | all | `smime/trust/pathval.rs` (X.509 path validation; compiled everywhere so its tests run on every platform; already in the tree through `rustls`) |
-| `rustls-native-certs` 0.8 | Linux | `smime/trust/linux.rs` (system roots; already in the tree through `rustls-platform-verifier`) | DKIM verification and DNS lookups add no crates (see
+| `rustls-native-certs` 0.8 | Linux | `smime/trust/linux.rs` (system roots; already in the tree through `rustls-platform-verifier`) |
+
+DKIM verification and DNS lookups add no crates (see
 [Decisions](#decisions)); `mail-auth` and `hickory-resolver` were evaluated and
 rejected.
 
@@ -489,7 +510,7 @@ Before adding any dependency or dispatching implementation subtasks:
    resolvers plus an in-house DKIM verifier. Manifest, lockfile, and `cargo vet`
    exemptions are committed (see
    [Phase 1 crates](#phase-1-crates-stage-0-outcome)).
-2. **Stage 1 — Raw RFC 5322 retrieval and caching:** Add
+2. **Stage 1 — Raw RFC 5322 retrieval and caching (done 2026-12-21):** Add
    `MailFetch::raw_message` (Gmail `format=raw` with quota accounting) as
    shared raw-byte access across IMAP (`body_fetch.rs`) and Gmail.
 3. **Stage 2 — Client-side DKIM and DKIM-aligned DMARC (done 2026-12-21):**
@@ -507,3 +528,15 @@ Before adding any dependency or dispatching implementation subtasks:
    with S/MIME state, add Trust section rows, reader badge, and **View
    certificate** modal, suppress processed `smime.p7s` from the download tray,
    and update [mail-safety-invariants.md](mail-safety-invariants.md).
+6. **Follow-ups (done 2026-12-21):** Trusted S/MIME signatures authenticate
+   delivery confirmations, and trusted signers' certificates are harvested
+   into `smime_certificates` (see [Decisions](#decisions)).
+
+### Known limits after Phase 1
+
+- Mail synced before Stage 4 keeps the form it was stored in: an
+  opaque-signed message ingested earlier stays wrapped.
+- A Gmail opaque-signed message that fails to unwrap at ingest is fetched raw
+  again each time it is re-ingested.
+- Windows and Linux trust backends have only been compile-checked and unit
+  tested; they have not been run against real mail on those platforms.
