@@ -26,6 +26,14 @@
 //! (above debug), signature bytes, or digests; error messages are
 //! static literals and never embed input bytes.
 
+#![cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "the send path wires signing up in threestrands-9b9.4"
+    )
+)]
+
 use std::time::SystemTime;
 
 use cms::cert::{CertificateChoices, IssuerAndSerialNumber};
@@ -244,10 +252,11 @@ pub fn platform_store() -> Option<Box<dyn SigningIdentityStore>> {
 
 /// Whether `leaf_der` may sign mail sent as `address` at `now`,
 /// under the same policy the Phase 1 verifier applies to a sender:
-/// mailbox match against the certificate's email identity
-/// (`policy::email_matches` — an `rfc822Name` SAN, falling back to
-/// the subject `emailAddress` only when no SAN extension exists,
-/// exactly as the verifier does), explicit Email Protection EKU,
+/// an `rfc822Name` SAN equal to the address (stricter than the
+/// verifier, which falls back to the subject `emailAddress` when no
+/// SAN exists: RFC 8550 puts new certificates' addresses in the SAN,
+/// and recipients that harvest certificates, ThreeStrands included,
+/// require it), explicit Email Protection EKU,
 /// signing KeyUsage when present, current validity, and a supported
 /// key type/size. Platform stores call this for every enumerated
 /// identity so the UI only ever shows signable candidates.
@@ -257,7 +266,10 @@ pub fn signing_candidate(
     now: SystemTime,
 ) -> Result<SigningCandidate, NotSignable> {
     let cert = Certificate::from_der(leaf_der).map_err(|_| NotSignable::MalformedCertificate)?;
-    if !policy::email_matches(&cert, Some(address)) {
+    if !policy::san_emails(&cert)
+        .iter()
+        .any(|san| policy::addresses_equal(san, address))
+    {
         return Err(NotSignable::EmailMismatch);
     }
     match cert.tbs_certificate().get_extension::<ExtendedKeyUsage>() {
@@ -320,20 +332,17 @@ fn key_kind_of_cert(cert: &Certificate) -> Result<SigningKeyKind, NotSignable> {
             let curve_oid: ObjectIdentifier = params
                 .decode_as()
                 .map_err(|_| NotSignable::MalformedCertificate)?;
-            let kind = match curve_oid {
-                OID_CURVE_P256 => SigningKeyKind::EcP256,
-                OID_CURVE_P384 => SigningKeyKind::EcP384,
-                _ => return Err(NotSignable::UnsupportedKey),
-            };
             let point = spki_key_bytes(cert).ok_or(NotSignable::MalformedCertificate)?;
-            let point_ok = match kind {
-                SigningKeyKind::EcP256 => {
-                    p256::ecdsa::VerifyingKey::from_sec1_bytes(&point).is_ok()
-                }
-                SigningKeyKind::EcP384 => {
-                    p384::ecdsa::VerifyingKey::from_sec1_bytes(&point).is_ok()
-                }
-                SigningKeyKind::Rsa => unreachable!("EC branch"),
+            let (kind, point_ok) = match curve_oid {
+                OID_CURVE_P256 => (
+                    SigningKeyKind::EcP256,
+                    p256::ecdsa::VerifyingKey::from_sec1_bytes(&point).is_ok(),
+                ),
+                OID_CURVE_P384 => (
+                    SigningKeyKind::EcP384,
+                    p384::ecdsa::VerifyingKey::from_sec1_bytes(&point).is_ok(),
+                ),
+                _ => return Err(NotSignable::UnsupportedKey),
             };
             if !point_ok {
                 return Err(NotSignable::MalformedCertificate);
@@ -1076,7 +1085,7 @@ fn qp_encode_line(line: &[u8]) -> Vec<u8> {
     let from_line = line.starts_with(b"From ");
     let mut out = Vec::with_capacity(line.len() + 8);
     let mut col = 0usize;
-    let mut push_token = |out: &mut Vec<u8>, col: &mut usize, token: &[u8]| {
+    let push_token = |out: &mut Vec<u8>, col: &mut usize, token: &[u8]| {
         if *col + token.len() > 75 {
             out.extend_from_slice(b"=\r\n");
             *col = 0;
@@ -1812,6 +1821,20 @@ From the archive\r\nplain line\r\n";
         let wrong_san = self_signed_der(&key, "bob@example.com");
         assert_eq!(
             signing_candidate(&wrong_san, "alice@example.com", now),
+            Err(NotSignable::EmailMismatch)
+        );
+
+        // Address only in the subject emailAddress, no SAN extension:
+        // the verifier would accept it, but signing requires the SAN.
+        let mut params = cert_params("alice@example.com");
+        params.subject_alt_names = vec![];
+        params.distinguished_name.push(
+            rcgen::DnType::CustomDnType(vec![1, 2, 840, 113549, 1, 9, 1]),
+            "alice@example.com",
+        );
+        let subject_only = params.self_signed(&key).expect("cert").der().to_vec();
+        assert_eq!(
+            signing_candidate(&subject_only, "alice@example.com", now),
             Err(NotSignable::EmailMismatch)
         );
 
