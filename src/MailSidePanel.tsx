@@ -36,6 +36,7 @@ import type { useSchedulingSession } from "./schedulingSession";
 import type { useTaskActions } from "./useTaskActions";
 import type { useThreadIntelligence } from "./useThreadIntelligence";
 import { MAIL_SIDE_PANEL_ID } from "./useWorkspaces";
+import { useWorkspaceBackdrop } from "./TodayBackdrop";
 
 type MailSidePanelProps = {
   calendar: { accounts: CalendarAccount[]; calendars: CalendarOption[] };
@@ -172,9 +173,10 @@ export function MailSidePanel({
     actionHiddenCount, actionExtraCount, chatByThread, chatPendingThreads, chatFailures,
     chatFocusRequest, askThread, discardActionProposal, proactivePending,
   } = intelligence;
+  const sky = useWorkspaceBackdrop("mail");
   return (
     <>
-      {!narrowLayout ? <SidePanelControls panel={mailPanel} label={scheduleShown ? "Schedule" : "Context"} controlsId={MAIL_SIDE_PANEL_ID} /> : null}
+      {!narrowLayout ? <SidePanelControls panel={mailPanel} label={scheduleShown ? "Schedule" : "Context"} controlsId={MAIL_SIDE_PANEL_ID} stripBackdrop={sky.enabled ? { skyAttr: sky.skyAttr, backdrop: sky.backdrop } : undefined} /> : null}
       {sideDrawerShown ? (
         <HoverTooltip label={`Hide ${scheduleShown ? "schedule" : "context"}`} shortcut="Escape" placement="bottom">
           <button type="button" className="btn-icon side-drawer-close" aria-label={`Hide ${scheduleShown ? "Schedule" : "Context"}`} onClick={onHideSideDrawer}>

@@ -936,6 +936,22 @@ describe("calendar sidebar opened on a day", () => {
     expect(within(sidebar).queryByRole("button", { name: "Check Schedule" })).not.toBeInTheDocument();
     expect(find).not.toHaveBeenCalled();
   });
+
+  it("renders the Mail gradient backdrop when docked in Mail and omits it when embedded", () => {
+    localStorage.setItem("threestrands.today.backdrop", "all");
+    vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
+    try {
+      const { container, rerender } = render(<CalendarSidebar onClose={vi.fn()} onOpenSettings={vi.fn()} />);
+      const docked = container.querySelector(".calendar-sidebar-header > .today-backdrop");
+      expect(docked).toHaveClass("today-backdrop-gradient");
+      expect(docked?.querySelector("svg")).toBeNull();
+
+      rerender(<CalendarSidebar embedded onClose={vi.fn()} onOpenSettings={vi.fn()} />);
+      expect(container.querySelector(".calendar-sidebar-header > .today-backdrop")).toBeNull();
+    } finally {
+      localStorage.removeItem("threestrands.today.backdrop");
+    }
+  });
 });
 
 });

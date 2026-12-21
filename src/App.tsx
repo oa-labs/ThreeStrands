@@ -77,6 +77,7 @@ import { threadSessionKey, useSchedulingSession } from "./schedulingSession";
 import { recordRecentSearch } from "./recentSearches";
 import { MailSidePanel } from "./MailSidePanel";
 import { MailWorkspace } from "./MailWorkspace";
+import { useMailHeaderSync } from "./useMailHeaderSync";
 import type { SavedSearch } from "./savedSearches";
 import { isSavedSearchView, mailViewMatchesAccount } from "./mailViews";
 import { useSavedSearchCounts } from "./useSavedSearchCounts";
@@ -1071,6 +1072,8 @@ export function App() {
   };
   const composeInView = rightWorkspace === null && Boolean(correspondence.activeDraft);
   const mailInView = rightWorkspace === null;
+  const shellRef = useRef<HTMLElement | null>(null);
+  useMailHeaderSync(shellRef, mailInView && !showSampleInbox && !showWelcomeCanvas);
   const requestedOutboxIds = JSON.stringify(mailInView ? correspondence.outbox.filter((item) => item.id === selectedOutboxSummary?.id || (!composingApart && visibleDetail && outboxBelongsToThread(item, visibleDetail))).map((item) => item.id) : []);
   const { requestOutboxDetails } = correspondence;
   useEffect(() => { requestOutboxDetails(JSON.parse(requestedOutboxIds)); }, [requestedOutboxIds, requestOutboxDetails, correspondence.outbox]);
@@ -1150,7 +1153,7 @@ export function App() {
         onExploreSample={() => setExploringSample(true)}
       />
     ) : (
-    <main className={`app-shell${rightWorkspace === "agents" ? " agents-open" : rightWorkspace === "today" ? " today-open" : rightWorkspace === "files" ? " files-open" : rightWorkspace === "notes" ? " notes-open" : rightWorkspace === "tasks" ? " tasks-open" : rightWorkspace === "contacts" ? " contacts-open" : rightWorkspace === "week" ? " week-open" : ""}${sideDrawerShown ? " side-drawer-open" : ""}${mailInView && !narrowLayout && mailPanelCollapsed ? " side-panel-collapsed" : ""}`} style={{ "--inbox-width": `${inboxSize.width}px`, "--side-panel-width": `${mailPanel.size.width}px` } as CSSProperties}>
+    <main ref={shellRef} className={`app-shell${rightWorkspace === "agents" ? " agents-open" : rightWorkspace === "today" ? " today-open" : rightWorkspace === "files" ? " files-open" : rightWorkspace === "notes" ? " notes-open" : rightWorkspace === "tasks" ? " tasks-open" : rightWorkspace === "contacts" ? " contacts-open" : rightWorkspace === "week" ? " week-open" : ""}${sideDrawerShown ? " side-drawer-open" : ""}${mailInView && !narrowLayout && mailPanelCollapsed ? " side-panel-collapsed" : ""}`} style={{ "--inbox-width": `${inboxSize.width}px`, "--side-panel-width": `${mailPanel.size.width}px` } as CSSProperties}>
       <nav className="sidebar" aria-label="Mailboxes">
         <AccountSwitcher
           showAllAccounts={rightWorkspace === "tasks" || splitInboxCatalog.views.some(isSavedSearchView)}

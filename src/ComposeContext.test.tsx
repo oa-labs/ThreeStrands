@@ -684,5 +684,20 @@ describe("group recipient checks", () => {
     await waitFor(() => expect(mailClient.listContactGroupRecipients).toHaveBeenCalledTimes(2));
     expect(screen.queryByText(/people from Board/)).not.toBeInTheDocument();
   });
+
+  it("renders a gradient-only backdrop in the compose context header when Header Backdrop is set to All Workspaces", () => {
+    localStorage.setItem("threestrands.today.backdrop", "all");
+    try {
+      const { container } = renderPanel();
+      const header = container.querySelector(".compose-context-header")!;
+      expect(header).not.toBeNull();
+      const backdrop = header.querySelector(":scope > .today-backdrop");
+      expect(backdrop).toHaveClass("today-backdrop-gradient");
+      expect(backdrop?.querySelector("svg")).toBeNull();
+      expect(container.querySelector(".mail-context-panel")).not.toBeNull();
+    } finally {
+      localStorage.removeItem("threestrands.today.backdrop");
+    }
+  });
 });
 

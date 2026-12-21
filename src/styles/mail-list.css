@@ -49,6 +49,7 @@
   line-height: var(--leading-tight);
   letter-spacing: var(--tracking-tight);
 }
+.thread-header { border-bottom: 1px solid var(--border); }
 .calendar-week-controls,
 .tasks-workspace .tasks-sidebar-header-actions,
 .notes-header-actions,
@@ -200,6 +201,11 @@
   justify-content: space-between;
   gap: var(--space-3);
   margin-top: var(--space-1-5);
+}
+.thread-column > .mailbox-tabs {
+  margin-top: 0;
+  padding: var(--space-2) var(--pane-inset);
+  border-bottom: 1px solid var(--border);
 }
 .mailbox-tab-list {
   display: flex;

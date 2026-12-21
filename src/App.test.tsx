@@ -1952,16 +1952,46 @@ describe("account selection persistence", () => {
     });
   });
 
-  it("renders a gradient-only backdrop strip in Mail headers when Header Backdrop is set to All Workspaces", async () => {
+  it("renders a gradient-only backdrop strip across all Mail columns when Header Backdrop is set to All Workspaces and places split tabs below the header", async () => {
     localStorage.setItem("threestrands.today.backdrop", "all");
+    vi.spyOn(mailClient, "listSplitInboxes").mockResolvedValue([{
+      id: "work-split", name: "Work", matchKind: "label", matchValue: "work", sortOrder: 0,
+      createdAt: "2026-03-01T00:00:00Z", accountId: "demo@example.com",
+    }]);
+    vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([
+      { email: "calendar@example.com", connectedAt: "2026-10-01T00:00:00Z", status: "connected" },
+    ]);
+    vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
     const { container } = render(<App />);
     await waitFor(() => {
-      const threadBackdrop = container.querySelector(".thread-header .today-backdrop");
-      const readerBackdrop = container.querySelector(".reader-header .today-backdrop");
-      expect(threadBackdrop).toHaveClass("today-backdrop-gradient");
-      expect(threadBackdrop?.querySelector("svg")).toBeNull();
-      expect(readerBackdrop).toHaveClass("today-backdrop-gradient");
-      expect(readerBackdrop?.querySelector("svg")).toBeNull();
+      for (const selector of [".thread-header", ".reader-header", ".context-ai-row"]) {
+        const backdrop = container.querySelector(`${selector} > .today-backdrop`);
+        expect(backdrop, selector).toHaveClass("today-backdrop-gradient");
+        expect(backdrop?.querySelector("svg"), selector).toBeNull();
+      }
+    });
+
+    // Split tabs sit outside .thread-header so the left sky band stays aligned with the reader.
+    const tabs = container.querySelector(".mailbox-tabs");
+    expect(tabs).not.toBeNull();
+    expect(container.querySelector(".thread-header .mailbox-tabs")).toBeNull();
+    fireEvent.click(within(tabs as HTMLElement).getByRole("tab", { name: "Work" }));
+    await waitFor(() => expect(within(tabs as HTMLElement).getByRole("tab", { name: "Work" })).toHaveAttribute("aria-selected", "true"));
+
+    // Schedule sidebar keeps the Mail gradient backdrop when toggled open.
+    fireEvent.keyDown(window, { key: "t" });
+    await waitFor(() => {
+      const scheduleBackdrop = container.querySelector(".calendar-sidebar-header > .today-backdrop");
+      expect(scheduleBackdrop).toHaveClass("today-backdrop-gradient");
+      expect(scheduleBackdrop?.querySelector("svg")).toBeNull();
+    });
+
+    // Collapsed right-panel strip keeps the sky band across the 36px column.
+    fireEvent.keyDown(window, { key: "\\" });
+    await waitFor(() => {
+      const stripBackdrop = container.querySelector(".side-panel-strip-header > .today-backdrop");
+      expect(stripBackdrop).toHaveClass("today-backdrop-gradient");
+      expect(stripBackdrop?.querySelector("svg")).toBeNull();
     });
   });
 

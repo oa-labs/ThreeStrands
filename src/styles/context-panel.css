@@ -265,3 +265,50 @@
 .context-ai-row > .context-section { order:1; flex:1 1 100%; min-width:0; margin-top:var(--space-2); padding:var(--space-3) 0 0; border-top:1px solid var(--border); border-bottom:0; }
 .context-ai-row > .context-section:first-child { margin-top:0; padding-top:0; border-top:0; }
 .compose-context-empty { padding:var(--space-3) 0; }
+
+/* Mail right-rail sky header (Option B): spans the top of the panel while keeping
+   expanded Brief/Availability cards on the neutral surface below the sky line. */
+.mail-context-panel:has(> :is(.context-ai-row, .compose-context-header, .context-panel-sky-cap) > .today-backdrop) { padding-top: 0; }
+.mail-context-panel > :is(.context-ai-row, .compose-context-header, .context-panel-sky-cap):has(> .today-backdrop) {
+  position: relative;
+  order: -1;
+  flex-shrink: 0;
+  margin: 0 calc(var(--side-pane-inset) * -1);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.mail-context-panel > :is(.context-ai-row, .compose-context-header):has(> .today-backdrop) {
+  padding: var(--space-5) var(--side-pane-inset) var(--space-3);
+}
+.mail-context-panel > .context-panel-sky-cap { padding: 0; }
+.mail-context-panel > .context-ai-row:has(> .today-backdrop) { --context-sky-gap: var(--space-2); align-content: flex-start; gap: var(--space-2) var(--space-1); }
+.mail-context-panel > .compose-context-header:has(> .today-backdrop) { display: flex; flex-direction: column; justify-content: flex-start; }
+.mail-context-panel > :is(.context-ai-row:not(:has(> .context-section)), .compose-context-header, .context-panel-sky-cap):has(> .today-backdrop) {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-local-front);
+}
+.mail-context-panel > :is(.context-ai-row, .compose-context-header):has(> .today-backdrop) > :not(.today-backdrop) { position: relative; }
+.mail-context-panel > .context-ai-row:has(> .today-backdrop) > .today-backdrop { bottom: auto; height: var(--context-sky-height, 100%); }
+.mail-context-panel > .context-ai-row:has(> .today-backdrop) > .context-person { padding: 0 var(--context-row-inset) var(--space-1); }
+.mail-context-panel > .compose-context-header:has(> .today-backdrop) > .context-person { padding: 0 var(--context-row-inset); border-bottom: 0; }
+.mail-context-panel > .compose-context-header:has(> .today-backdrop) > .compose-context-empty { margin: 0; padding: 0 var(--context-row-inset); }
+.mail-context-panel > .context-ai-row:has(> .today-backdrop):has(> .context-section) {
+  padding-bottom: 0;
+  border-bottom: 1px solid var(--border);
+}
+.mail-context-panel > .context-ai-row:has(> .today-backdrop) > .context-section {
+  margin-top: var(--context-sky-gap);
+  margin-inline: calc(var(--side-pane-inset) * -1);
+  padding: var(--space-3) var(--side-pane-inset) var(--context-section-pad-end);
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+.mail-context-panel > .context-ai-row:has(> .today-backdrop) > .context-section ~ .context-section { margin-top: 0; }
+.mail-context-panel > :is(.context-ai-row, .compose-context-header)[data-sky="dark"] > .context-person .context-person-name { color: var(--backdrop-ink); }
+.mail-context-panel > :is(.context-ai-row, .compose-context-header)[data-sky="dark"] > .context-person :is(.context-person-role, .context-person-email, .context-person-notes) { color: var(--backdrop-ink-soft); }
+.mail-context-panel > :is(.context-ai-row, .compose-context-header)[data-sky="dark"] > .context-person .context-person-header > .btn-icon { color: var(--backdrop-ink-soft); }
+.mail-context-panel > :is(.context-ai-row, .compose-context-header)[data-sky="dark"] > .context-person .context-person-header > .btn-icon:hover:not(:disabled) { color: var(--backdrop-ink); background: color-mix(in srgb, var(--backdrop-ink) 16%, transparent); }
+.mail-context-panel > .compose-context-header[data-sky="dark"] > .compose-context-empty { color: var(--backdrop-ink-soft); }
+.mail-context-panel > .context-ai-row[data-sky="dark"] > .context-ai-launcher .btn { background: color-mix(in srgb, var(--backdrop-ink) 14%, transparent); border-color: color-mix(in srgb, var(--backdrop-ink) 28%, transparent); color: var(--backdrop-ink); }
+.mail-context-panel > .context-ai-row[data-sky="dark"] > .context-ai-launcher .btn:hover:not(:disabled) { background: color-mix(in srgb, var(--backdrop-ink) 22%, transparent); border-color: color-mix(in srgb, var(--backdrop-ink) 50%, transparent); }

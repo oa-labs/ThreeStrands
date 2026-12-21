@@ -1,0 +1,145 @@
+import { useRef } from "react";
+import { act, cleanup, render } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useMailHeaderSync } from "./useMailHeaderSync";
+
+let resizeCallbacks: ResizeObserverCallback[] = [];
+let mutationCallbacks: MutationCallback[] = [];
+
+class MockResizeObserver {
+  constructor(callback: ResizeObserverCallback) {
+    resizeCallbacks.push(callback);
+  }
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+
+class MockMutationObserver {
+  constructor(callback: MutationCallback) {
+    mutationCallbacks.push(callback);
+  }
+  observe() {}
+  disconnect() {}
+}
+
+function setBox(element: HTMLElement, { offsetTop = 0, offsetHeight = 0, paddingBottom = "" }: { offsetTop?: number; offsetHeight?: number; paddingBottom?: string }) {
+  Object.defineProperty(element, "offsetTop", { configurable: true, get: () => offsetTop });
+  Object.defineProperty(element, "offsetHeight", { configurable: true, get: () => offsetHeight });
+  if (paddingBottom) element.style.paddingBottom = paddingBottom;
+}
+
+function Harness({ active }: { active: boolean }) {
+  const ref = useRef<HTMLElement | null>(null);
+  useMailHeaderSync(ref, active);
+  return (
+    <main ref={ref} className="app-shell">
+      <section className="thread-column">
+        <header className="thread-header">
+          <div className="today-backdrop" />
+          <div className="thread-header-title" />
+        </header>
+      </section>
+      <section className="reader">
+        <header className="reader-header">
+          <div className="today-backdrop" />
+          <div className="reader-subject" />
+        </header>
+      </section>
+      <aside className="context-panel mail-context-panel">
+        <div className="context-ai-row">
+          <div className="today-backdrop" />
+          <section className="context-person" />
+          <section className="context-ai-launcher" />
+        </div>
+      </aside>
+    </main>
+  );
+}
+
+describe("useMailHeaderSync", () => {
+  beforeEach(() => {
+    resizeCallbacks = [];
+    mutationCallbacks = [];
+    vi.stubGlobal("ResizeObserver", MockResizeObserver);
+    vi.stubGlobal("MutationObserver", MockMutationObserver);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("syncs --mail-header-height to the tallest header natural height (>= 90px) and shrinks back when it shortens", () => {
+    const { container } = render(<Harness active />);
+    const shell = container.querySelector<HTMLElement>("main.app-shell")!;
+    const threadHeader = container.querySelector<HTMLElement>(".thread-header")!;
+    const threadTitle = container.querySelector<HTMLElement>(".thread-header-title")!;
+    const readerHeader = container.querySelector<HTMLElement>(".reader-header")!;
+    const readerSubject = container.querySelector<HTMLElement>(".reader-subject")!;
+    const contextRow = container.querySelector<HTMLElement>(".context-ai-row")!;
+    const person = container.querySelector<HTMLElement>(".context-person")!;
+    const launcher = container.querySelector<HTMLElement>(".context-ai-launcher")!;
+
+    setBox(threadHeader, { paddingBottom: "12px" });
+    setBox(threadTitle, { offsetTop: 20, offsetHeight: 50 }); // 82 -> floor 90
+    setBox(readerHeader, { paddingBottom: "12px" });
+    setBox(readerSubject, { offsetTop: 20, offsetHeight: 96 }); // 128
+    setBox(contextRow, { paddingBottom: "12px" });
+    setBox(person, { offsetTop: 20, offsetHeight: 34 });
+    setBox(launcher, { offsetTop: 62, offsetHeight: 28 }); // 102
+
+    act(() => { resizeCallbacks.forEach((cb) => cb([], {} as ResizeObserver)); });
+    expect(shell.style.getPropertyValue("--mail-header-height")).toBe("128px");
+
+    setBox(readerSubject, { offsetTop: 20, offsetHeight: 44 }); // 76 -> back to floor 102 from contextRow
+    act(() => { resizeCallbacks.forEach((cb) => cb([], {} as ResizeObserver)); });
+    expect(shell.style.getPropertyValue("--mail-header-height")).toBe("102px");
+
+    setBox(launcher, { offsetTop: 62, offsetHeight: 0 });
+    setBox(person, { offsetTop: 20, offsetHeight: 30 });
+    act(() => { resizeCallbacks.forEach((cb) => cb([], {} as ResizeObserver)); });
+    expect(shell.style.getPropertyValue("--mail-header-height")).toBe("90px");
+  });
+
+  it("caps .context-ai-row sky height to the header band when an expanded .context-section is present", () => {
+    const { container } = render(<Harness active />);
+    const shell = container.querySelector<HTMLElement>("main.app-shell")!;
+    const threadHeader = container.querySelector<HTMLElement>(".thread-header")!;
+    const threadTitle = container.querySelector<HTMLElement>(".thread-header-title")!;
+    const readerHeader = container.querySelector<HTMLElement>(".reader-header")!;
+    const readerSubject = container.querySelector<HTMLElement>(".reader-subject")!;
+    const contextRow = container.querySelector<HTMLElement>(".context-ai-row")!;
+    const person = container.querySelector<HTMLElement>(".context-person")!;
+    const launcher = container.querySelector<HTMLElement>(".context-ai-launcher")!;
+
+    setBox(threadHeader, { paddingBottom: "12px" });
+    setBox(threadTitle, { offsetTop: 20, offsetHeight: 50 });
+    setBox(readerHeader, { paddingBottom: "12px" });
+    setBox(readerSubject, { offsetTop: 20, offsetHeight: 96 }); // 128px tall subject
+    setBox(contextRow, { paddingBottom: "0px" });
+    setBox(person, { offsetTop: 20, offsetHeight: 32 });
+    setBox(launcher, { offsetTop: 60, offsetHeight: 28 }); // contentBottom = 88 -> natural 100
+
+    const brief = document.createElement("section");
+    brief.className = "context-section";
+    setBox(brief, { offsetTop: 128, offsetHeight: 420 });
+    contextRow.appendChild(brief);
+
+    act(() => { mutationCallbacks.forEach((cb) => cb([], {} as MutationObserver)); });
+
+    expect(shell.style.getPropertyValue("--mail-header-height")).toBe("128px");
+    expect(contextRow.style.getPropertyValue("--context-sky-height")).toBe("128px");
+    // Gap = synced (128) - contentBottom (88) - rowGap (8) = 32px
+    expect(contextRow.style.getPropertyValue("--context-sky-gap")).toBe("32px");
+  });
+
+  it("clears --mail-header-height when inactive", () => {
+    const { container, rerender } = render(<Harness active />);
+    const shell = container.querySelector<HTMLElement>("main.app-shell")!;
+    expect(shell.style.getPropertyValue("--mail-header-height")).toBe("90px");
+
+    rerender(<Harness active={false} />);
+    expect(shell.style.getPropertyValue("--mail-header-height")).toBe("");
+  });
+});

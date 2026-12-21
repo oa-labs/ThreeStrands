@@ -265,6 +265,10 @@ export function MailWorkspace({
     [searchAccountIds],
   );
   const sky = useWorkspaceBackdrop("mail");
+  const hasReaderHeader = Boolean(
+    (visibleDetail && (!correspondence.activeDraft || composerBelongsToVisibleThread)) ||
+    (!correspondence.activeDraft && !visibleDetail && mailbox === "outbox" && outboxSelection.selectedEntry),
+  );
 
   return (
     <>
@@ -415,57 +419,57 @@ export function MailWorkspace({
                       </div>
                     ) : null}
                   </div>
-                  {/* One tab is not a choice, so Main appears only beside at least one split. */}
-                  {isTabbedMailbox && accountSplitInboxes.length > 0 ? (
-                    <div className="mailbox-tabs">
-                      <div className="mailbox-tab-list" role="tablist" aria-label="Mailbox views">
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-label="Main"
-                          aria-description={mailboxCountsLoaded ? plural(mailboxUnreadCounts.inboxTotal, "conversation") : undefined}
-                          aria-selected={mailbox === "inbox"}
-                          className={`mailbox-tab ${mailbox === "inbox" ? "active" : ""}`}
-                          onClick={goToInboxTab}
-                        >
-                          Main{mailboxCountsLoaded && ` · ${mailboxUnreadCounts.inboxTotal}`}
-                        </button>
-                        {accountSplitInboxes.map((splitInbox) => {
-                          const isStarred = splitInbox.id === STARRED_INBOX_ID;
-                          const isSavedSearch = "savedSearch" in splitInbox;
-                          const count = isSavedSearch
-                            ? savedSearchCounts?.[splitInbox.id]
-                            : mailboxCountsLoaded
-                              ? isStarred ? mailboxUnreadCounts.starred ?? 0 : mailboxUnreadCounts.splitTotals[splitInbox.id] ?? 0
-                              : undefined;
-                          const active = mailbox === "split" && activeSplitInboxId === splitInbox.id;
-                          return (
-                            <button
-                              key={splitInbox.id}
-                              type="button"
-                              role="tab"
-                              aria-label={splitInbox.name}
-                              aria-description={count === undefined ? undefined : plural(count, "conversation")}
-                              title={isSavedSearch ? "Saved Search — does not route mail out of Main" : undefined}
-                              aria-selected={active}
-                              className={`mailbox-tab ${active ? "active" : ""}`}
-                              onClick={() => {
-                                if (isSavedSearch) onRestoreSavedSearch(splitInbox.savedSearch);
-                                goToSplitTab(splitInbox.id);
-                              }}
-                            >
-                              {isStarred && "★ "}{splitInbox.name}{count !== undefined && ` · ${count}`}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ) : null}
                 </div>
               </div>
             </>
           )}
         </header>
+        {/* One tab is not a choice, so Main appears only beside at least one split. */}
+        {isTabbedMailbox && accountSplitInboxes.length > 0 ? (
+          <div className="mailbox-tabs">
+            <div className="mailbox-tab-list" role="tablist" aria-label="Mailbox views">
+              <button
+                type="button"
+                role="tab"
+                aria-label="Main"
+                aria-description={mailboxCountsLoaded ? plural(mailboxUnreadCounts.inboxTotal, "conversation") : undefined}
+                aria-selected={mailbox === "inbox"}
+                className={`mailbox-tab ${mailbox === "inbox" ? "active" : ""}`}
+                onClick={goToInboxTab}
+              >
+                Main{mailboxCountsLoaded && ` · ${mailboxUnreadCounts.inboxTotal}`}
+              </button>
+              {accountSplitInboxes.map((splitInbox) => {
+                const isStarred = splitInbox.id === STARRED_INBOX_ID;
+                const isSavedSearch = "savedSearch" in splitInbox;
+                const count = isSavedSearch
+                  ? savedSearchCounts?.[splitInbox.id]
+                  : mailboxCountsLoaded
+                    ? isStarred ? mailboxUnreadCounts.starred ?? 0 : mailboxUnreadCounts.splitTotals[splitInbox.id] ?? 0
+                    : undefined;
+                const active = mailbox === "split" && activeSplitInboxId === splitInbox.id;
+                return (
+                  <button
+                    key={splitInbox.id}
+                    type="button"
+                    role="tab"
+                    aria-label={splitInbox.name}
+                    aria-description={count === undefined ? undefined : plural(count, "conversation")}
+                    title={isSavedSearch ? "Saved Search — does not route mail out of Main" : undefined}
+                    aria-selected={active}
+                    className={`mailbox-tab ${active ? "active" : ""}`}
+                    onClick={() => {
+                      if (isSavedSearch) onRestoreSavedSearch(splitInbox.savedSearch);
+                      goToSplitTab(splitInbox.id);
+                    }}
+                  >
+                    {isStarred && "★ "}{splitInbox.name}{count !== undefined && ` · ${count}`}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
         {isTabbedMailbox && searchOpen ? (
           <div className="list-toolbar">
             <MailSearch
@@ -559,6 +563,11 @@ export function MailWorkspace({
 
       <section className="reader" aria-label="Conversation">
         <ErrorBoundary area="this conversation" resetKey={`${mailbox}:${selectedId ?? ""}:${correspondence.activeDraft?.id ?? ""}`}>
+        {sky.enabled && !hasReaderHeader ? (
+          <div className="reader-header reader-header-empty" data-sky={sky.skyAttr} aria-hidden="true">
+            {sky.backdrop}
+          </div>
+        ) : null}
         {visibleDetail && (!correspondence.activeDraft || composerBelongsToVisibleThread) ? (
           <>
             <header className="reader-header" data-sky={sky.skyAttr}>

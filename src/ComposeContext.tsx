@@ -10,6 +10,7 @@ import { isColleagueAddress, KNOWN_ADDRESS_LIMIT } from "./contactContext";
 import { ThreadTasks } from "./ThreadTasks";
 import { ContactMeetings } from "./ContactMeetings";
 import { errorMessage, logBackgroundFailure } from "./errors";
+import { useWorkspaceBackdrop } from "./TodayBackdrop";
 
 /**
  * Every address the user has corresponded with, per account, loaded once
@@ -206,8 +207,10 @@ export function ComposeContext({
     name: (person?.email === recipient.email ? person.profile?.displayName : null) || recipient.name || recipient.email,
   }));
 
+  const sky = useWorkspaceBackdrop("mail");
+
   return (
-    <aside id="mail-side-panel" className="context-panel compose-context" aria-label="Compose context" tabIndex={-1} onKeyDown={onKeyDown}>
+    <aside id="mail-side-panel" className="context-panel mail-context-panel compose-context" aria-label="Compose context" tabIndex={-1} onKeyDown={onKeyDown}>
       <ComposeChecksSection
         draft={draft}
         accounts={accounts}
@@ -217,9 +220,12 @@ export function ComposeContext({
         onSwitchAccount={onSwitchAccount}
         onMoveToBcc={onMoveToBcc}
       />
-      {selected ? <PersonSummary key={selected.email} email={selected.email} name={selected.name} profile={person?.profile ?? null} /> : (
-        <p className="context-status compose-context-empty">Add a recipient to see your history with them.</p>
-      )}
+      <div className="compose-context-header" data-sky={sky.skyAttr}>
+        {sky.backdrop}
+        {selected ? <PersonSummary key={selected.email} email={selected.email} name={selected.name} profile={person?.profile ?? null} /> : (
+          <p className="context-status compose-context-empty">Add a recipient to see your history with them.</p>
+        )}
+      </div>
       {calendarConnected ? (
         <AvailabilitySection
           // A reply shares its conversation's search; a new message has its own.

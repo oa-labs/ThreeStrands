@@ -809,4 +809,44 @@ describe("ContextPanel",()=>{
       expect(screen.queryByRole("region",{name:TRUST_TITLES})).not.toBeInTheDocument();
     });
   });
+
+  describe("Mail Header Backdrop", () => {
+    it("renders the gradient-only backdrop in .context-ai-row when All Workspaces is set and marks dark sky at night", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        vi.setSystemTime(new Date(2026, 10, 17, 22, 0));
+        localStorage.setItem("threestrands.today.backdrop", "all");
+        vi.mocked(mailClient.getContactProfile).mockResolvedValue(bob);
+        vi.mocked(mailClient.contactTimeline).mockResolvedValue([]);
+        const { container } = renderPanel();
+        const row = container.querySelector(".context-ai-row")!;
+        expect(row).toHaveAttribute("data-sky", "dark");
+        const backdrop = row.querySelector(":scope > .today-backdrop");
+        expect(backdrop).toHaveClass("today-backdrop-gradient");
+        expect(backdrop).toHaveAttribute("data-scene", "mail");
+        expect(backdrop?.querySelector("svg")).toBeNull();
+        expect(container.querySelector(".mail-context-panel")).not.toBeNull();
+        await personLoaded(bob.id);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("renders a sky cap when no conversation is open and omits the backdrop for off or today scopes", () => {
+      localStorage.setItem("threestrands.today.backdrop", "all");
+      const { container, rerender } = render(<ContextPanel detail={null} accounts={[account]} onOpenThread={vi.fn()} />);
+      const cap = container.querySelector(".context-panel-sky-cap");
+      expect(cap).not.toBeNull();
+      expect(cap?.querySelector(".today-backdrop")).toHaveClass("today-backdrop-gradient");
+      expect(cap?.querySelector("svg")).toBeNull();
+
+      localStorage.setItem("threestrands.today.backdrop", "today");
+      rerender(<ContextPanel detail={detail} accounts={[account]} onOpenThread={vi.fn()} />);
+      expect(container.querySelector(".today-backdrop")).toBeNull();
+
+      localStorage.setItem("threestrands.today.backdrop", "off");
+      rerender(<ContextPanel detail={null} accounts={[account]} onOpenThread={vi.fn()} />);
+      expect(container.querySelector(".context-panel-sky-cap")).toBeNull();
+    });
+  });
 });

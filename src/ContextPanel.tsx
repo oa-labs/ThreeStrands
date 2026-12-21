@@ -11,6 +11,7 @@ import { logBackgroundFailure } from "./errors";
 import { SenderRecentEmails, TrustSection, useSenderHistory, type SenderActions, type SenderTarget } from "./SenderSections";
 import { bulkMessage, latestInbound, type TrustLink } from "./senderSignals";
 import { threadTextIndex } from "./threadTextIndex";
+import { useWorkspaceBackdrop } from "./TodayBackdrop";
 
 /** A reply in the open conversation, as the context panel shows it. */
 export type ReplyContext = {
@@ -236,12 +237,19 @@ export function ContextPanel({ detail, accounts, selectedEmail = null, readingMe
     return [...merged.values()].sort((left, right) => right.sentAt.localeCompare(left.sentAt));
   }, [timeline, senderHistory.history, detail?.thread.id]);
   const showMessage = onShowMessage ?? ((threadId: string) => onOpenThread(threadId));
+  const sky = useWorkspaceBackdrop("mail");
   return (
-    <aside id="mail-side-panel" className="context-panel" aria-label="Conversation context" tabIndex={-1} onKeyDown={onKeyDown}>
+    <aside id="mail-side-panel" className="context-panel mail-context-panel" aria-label="Conversation context" tabIndex={-1} onKeyDown={onKeyDown}>
       {onboarding}
       {detail && reply ? reply.checks : null}
+      {detail ? null : sky.enabled ? (
+        <div className="context-panel-sky-cap" data-sky={sky.skyAttr} aria-hidden="true">
+          {sky.backdrop}
+        </div>
+      ) : null}
       {detail ? null : idle}
-      {detail ? <div className="context-ai-row">
+      {detail ? <div className="context-ai-row" data-sky={sky.skyAttr}>
+        {sky.backdrop}
         {email ? <PersonSummary key={email} email={email} name={selected?.name ?? recipient?.name ?? null} profile={loadedEmail === email ? profile : null} onOpenContact={onOpenContact} /> : null}
         {bulk && !reply && !hasProposedTimes ? null : availability}{actions}{assist}
       </div> : null}

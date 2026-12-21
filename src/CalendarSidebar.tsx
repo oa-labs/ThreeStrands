@@ -33,6 +33,7 @@ import { DayTimeGrid, eventRangeFromSlots, sameEvent, slotAt, type DayGridPrevie
 import { writableCalendars } from "./taskBooking";
 import { CalendarResponseControls } from "./CalendarResponseControls";
 import { distinctWorkingLocations, isWorkingLocation, WorkingLocationChip } from "./WorkingLocation";
+import { useWorkspaceBackdrop } from "./TodayBackdrop";
 
 export const CALENDAR_SCROLL_TOP_KEY = "threestrands.calendar.scrollTop";
 const DEFAULT_CALENDAR_SCROLL_TOP = 7 * HOUR_HEIGHT;
@@ -468,9 +469,13 @@ export function CalendarSidebar({
     onPointerCancel: () => { selecting.current = null; setSelection(null); },
   }) : undefined;
 
+  const mailSky = useWorkspaceBackdrop("mail");
+  const sky = embedded ? null : mailSky;
+
   return (
     <aside id="mail-side-panel" className={`calendar-sidebar${canCreate ? "" : " calendar-sidebar-no-create"}`} aria-label="Schedule" ref={sidebarRef}>
-      <header className="calendar-sidebar-header">
+      <header className="calendar-sidebar-header" data-sky={sky?.skyAttr}>
+        {sky?.backdrop}
         <div className="calendar-sidebar-heading">
           {visibility ? (
             <span className="eyebrow">
