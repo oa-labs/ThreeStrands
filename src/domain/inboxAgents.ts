@@ -1,9 +1,9 @@
 /** Standing, configurable Inbox Assistants backed by local SQLite state. */
-export type InboxAgentId = "stale_reads" | "resolved_and_expired" | "aging_replies" | "sender_hygiene" | "stale_reads_digest";
+export type InboxAgentId = "stale_reads" | "resolved_and_expired" | "aging_replies" | "sender_hygiene" | "stale_reads_digest" | "unanswered_sent";
 
 export type InboxAgentRunState = "queued" | "running" | "paused" | "completed" | "failed" | "cancelled";
 
-export type ProposalKind = "archive_with_summary" | "archive_as_resolved" | "archive_as_expired" | "draft_reply" | "sender_hygiene" | "digest_item";
+export type ProposalKind = "archive_with_summary" | "archive_as_resolved" | "archive_as_expired" | "draft_reply" | "sender_hygiene" | "digest_item" | "draft_follow_up";
 
 export type ProposalState = "pending" | "accepted" | "dismissed" | "superseded" | "expired";
 
@@ -118,6 +118,12 @@ export type ProposalPayload = {
   /** The sender's conversations still in the Inbox. */
   inboxThreadIds?: string[];
   recommendation?: "unsubscribe" | "mute";
+  /** Unanswered Sent Follow-Up: consecutive own messages at the tail of the thread. */
+  consecutiveOwnCount?: number | null;
+  /** Unanswered Sent Follow-Up: warning when an offered meeting slot passed or conflicted. */
+  offeredHoldStatus?: string | null;
+  /** Unanswered Sent Follow-Up: external To/Cc recipients on the latest sent message. */
+  recipients?: string[] | null;
 };
 
 export type InboxAgentProposal = {

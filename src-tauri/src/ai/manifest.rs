@@ -29,6 +29,7 @@ pub enum Feature {
     AgentResolvedSweeper,
     AgentAgingReplies,
     AgentStaleReadsDigest,
+    AgentUnansweredSent,
     CommitmentVerification,
 }
 impl Feature {
@@ -52,6 +53,7 @@ impl Feature {
             Self::AgentResolvedSweeper => "agent_resolved_sweeper",
             Self::AgentAgingReplies => "agent_aging_replies",
             Self::AgentStaleReadsDigest => "agent_stale_reads_digest",
+            Self::AgentUnansweredSent => "agent_unanswered_sent",
             Self::CommitmentVerification => "commitment_verification",
         }
     }
@@ -71,7 +73,7 @@ impl Feature {
             Self::MeetingPrep => 4,
             Self::MeetingRecap => 3,
             Self::CloudTranscription => 1,
-            Self::CommitmentVerification => 1,
+            Self::CommitmentVerification | Self::AgentUnansweredSent => 1,
             Self::Connection => 1,
             Self::AgentResolvedSweeper | Self::AgentAgingReplies | Self::AgentStaleReadsDigest => 4,
             Self::AgentStaleReads => 3,

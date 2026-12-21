@@ -964,4 +964,48 @@ describe("AgentsWorkspace", () => {
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     });
   });
+
+  it("ignores archive (e) and opens follow-up draft (r) on draft_follow_up proposals", () => {
+    const onArchiveProposal = vi.fn();
+    const onReviewDraft = vi.fn();
+    const followUp: InboxAgentProposal = {
+      ...makeSnapshot().proposals[0],
+      id: "fu-1",
+      agentId: "unanswered_sent",
+      kind: "draft_follow_up",
+      threadSender: "Stan <stan@example.com>",
+      headline: "Follow up with Stan",
+      payload: {
+        messageId: "m-own",
+        replyDraft: "Checking in on Tuesday.",
+        consecutiveOwnCount: 2,
+        recipients: ["Stan <stan@example.com>", "Ana <ana@example.com>"],
+      },
+    };
+    const controller = makeController(makeSnapshot({ proposals: [followUp] }));
+    render(
+      <AgentsWorkspace
+        controller={controller}
+        accounts={ACCOUNTS}
+        accountId={null}
+        onOpenThread={vi.fn()}
+        onOpenTask={vi.fn()}
+        onArchiveProposal={onArchiveProposal}
+        onArchiveBatch={vi.fn()}
+        onSaveToNoteAndArchive={vi.fn()}
+        onCreateTask={vi.fn()}
+        onReopenTask={vi.fn()}
+        onReviewDraft={onReviewDraft}
+        onOpenAiSettings={vi.fn()}
+        senderHygiene={hygieneHandlers()}
+      />,
+    );
+    const region = screen.getByRole("region", { name: "Inbox Assistants" });
+    expect(screen.getAllByText("Follow Up #2").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("To: Stan, Ana").length).toBeGreaterThanOrEqual(1);
+    fireEvent.keyDown(region, { key: "e" });
+    expect(onArchiveProposal).not.toHaveBeenCalled();
+    fireEvent.keyDown(region, { key: "r" });
+    expect(onReviewDraft).toHaveBeenCalledWith(followUp, "Checking in on Tuesday.");
+  });
 });

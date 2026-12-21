@@ -1,7 +1,7 @@
 import { Bot } from "lucide-react";
 import type { InboxAgentProposal } from "./domain";
 import { ICON_SIZE } from "./iconSizes";
-import { ASSISTANT_KIND_LABELS, digestGist, proposalTakeaways } from "./inboxAssistantCard";
+import { digestGist, proposalKindLabel, proposalTakeaways } from "./inboxAssistantCard";
 import { SenderHygieneActions, type SenderHygieneHandlers } from "./SenderHygieneActions";
 
 export function InboxAssistantBanner({
@@ -41,13 +41,15 @@ export function InboxAssistantBanner({
         const linkedThread = proposal.evidence.find((e) => e.kind === "thread");
         const linkedTask = proposal.evidence.find((e) => e.kind === "task");
         const isSummary = proposal.kind === "archive_with_summary";
+        const isFollowUp = proposal.kind === "draft_follow_up";
         const takeaways = isSummary ? proposalTakeaways(proposal) : [];
         const deadline = proposal.payload.deadline?.trim();
+        const holdStatus = proposal.payload.offeredHoldStatus?.trim();
         return (
           <div className="assistant-context-card" key={proposal.id}>
             <div className="assistant-card-meta">
               <Bot size={ICON_SIZE.xs} aria-hidden="true" />
-              <span>{ASSISTANT_KIND_LABELS[proposal.kind]}</span>
+              <span>{proposalKindLabel(proposal)}</span>
               {deadline ? <span className="assistant-deadline-badge">Deadline: {deadline}</span> : null}
             </div>
             <strong className="assistant-card-headline">{proposal.headline}</strong>
@@ -64,6 +66,9 @@ export function InboxAssistantBanner({
             ) : (
               <p className="assistant-card-reason">{proposal.reason}</p>
             )}
+            {holdStatus ? (
+              <p className="assistant-card-reason" role="note">{holdStatus}</p>
+            ) : null}
             {proposal.payload.replyDraft ? (
               <div className="assistant-card-preview">{proposal.payload.replyDraft}</div>
             ) : null}
@@ -129,6 +134,31 @@ export function InboxAssistantBanner({
                       Quick Check-In
                     </button>
                   ) : null}
+                </>
+              ) : null}
+              {isFollowUp && proposal.payload.replyDraft ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    disabled={busy}
+                    onClick={() => onReviewDraft(proposal, proposal.payload.replyDraft!)}
+                  >
+                    Review Follow-Up
+                  </button>
+                  {proposal.payload.gentleOutDraft ? (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={busy}
+                      onClick={() => onReviewDraft(proposal, proposal.payload.gentleOutDraft!)}
+                    >
+                      Gentle Close
+                    </button>
+                  ) : null}
+                  <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onCreateTask(proposal)}>
+                    Add Waiting Task
+                  </button>
                 </>
               ) : null}
               {proposal.kind === "digest_item" ? (

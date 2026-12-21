@@ -409,7 +409,8 @@ async fn execute(case: &Case, provider: AiProvider, options: &Options) -> Result
         Feature::AgentStaleReads
         | Feature::AgentResolvedSweeper
         | Feature::AgentAgingReplies
-        | Feature::AgentStaleReadsDigest => {
+        | Feature::AgentStaleReadsDigest
+        | Feature::AgentUnansweredSent => {
             Err("Inbox assistants do not use offline replay evaluations".into())
         }
     }

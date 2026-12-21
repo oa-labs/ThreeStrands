@@ -96,10 +96,43 @@ describe("useInboxAssistantActions", () => {
     const { result, options } = setup();
     options.openReplyDraft.mockResolvedValueOnce(false);
     await result.current.reviewProposalDraft(proposal, "Thanks for the update.");
-    expect(options.openReplyDraft).toHaveBeenCalledWith("source-message", summary.accountId, "Thanks for the update.");
+    expect(options.openReplyDraft).toHaveBeenCalledWith("source-message", summary.accountId, "Thanks for the update.", "reply");
     expect(options.resolveProposal).not.toHaveBeenCalled();
 
     await result.current.reviewProposalDraft(proposal, "Thanks for the update.");
     expect(options.resolveProposal).toHaveBeenCalledExactlyOnceWith(proposal.id, "accepted");
+  });
+
+  it("opens replyAll for multi-recipient follow-ups and reply for single-recipient ones", async () => {
+    const { result, options } = setup();
+    const single: InboxAgentProposal = {
+      ...summary, id: "fu-single", agentId: "unanswered_sent", kind: "draft_follow_up",
+      payload: { messageId: "m-1", recipients: ["stan@example.com"] },
+    };
+    const multi: InboxAgentProposal = {
+      ...summary, id: "fu-multi", agentId: "unanswered_sent", kind: "draft_follow_up",
+      payload: { messageId: "m-2", recipients: ["stan@example.com", "ana@example.com"] },
+    };
+
+    await result.current.reviewProposalDraft(single, "Bumping this.");
+    expect(options.openReplyDraft).toHaveBeenLastCalledWith("m-1", summary.accountId, "Bumping this.", "reply");
+    await result.current.reviewProposalDraft(multi, "Bumping this.");
+    expect(options.openReplyDraft).toHaveBeenLastCalledWith("m-2", summary.accountId, "Bumping this.", "replyAll");
+  });
+
+  it("prefills a waiting_for task when adding a waiting task from a follow-up proposal", async () => {
+    const thread = await mailClient.getThread("welcome");
+    vi.spyOn(mailClient, "getThread").mockResolvedValue(thread);
+    const { result, options } = setup();
+    const followUp: InboxAgentProposal = {
+      ...summary, id: "fu-task", agentId: "unanswered_sent", kind: "draft_follow_up",
+      headline: "Follow up with Stan",
+    };
+
+    await act(async () => { await result.current.createTaskFromProposal(followUp); });
+    const editor = options.openTaskEditor.mock.lastCall?.[0];
+    expect(editor).toMatchObject({ kind: "new", thread, initial: { title: "Follow up with Stan", kind: "waiting_for" } });
+    if (editor?.kind === "new") editor.onSaved?.(threadTask());
+    expect(options.resolveProposal).toHaveBeenCalledExactlyOnceWith(followUp.id, "accepted");
   });
 });

@@ -265,6 +265,11 @@ mod tests {
                 false,
             ),
             (
+                "agent_unanswered_sent",
+                crate::agents::analyzer::UNANSWERED_SENT_SYSTEM_PROMPT.to_string(),
+                false,
+            ),
+            (
                 "commitment_verification",
                 crate::ai::commitment::SYSTEM_PROMPT.to_string(),
                 false,

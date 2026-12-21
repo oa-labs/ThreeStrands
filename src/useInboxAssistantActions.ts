@@ -16,7 +16,7 @@ type Options = Pick<InboxAgentsController, "resolveProposal" | "resolveProposals
   openNote(id: string): void;
   openTaskEditor(state: Extract<TaskEditorState, { kind: "new" | "edit" }>): void;
   tasksChanged(): Promise<void>;
-  openReplyDraft(messageId: string, accountId: string, draftText: string): Promise<boolean>;
+  openReplyDraft(messageId: string, accountId: string, draftText: string, mode?: "reply" | "replyAll"): Promise<boolean>;
   setNotice(notice: Notice): void;
   splits: SenderHygieneHandlers["splits"];
   openThread(threadId: string): void;
@@ -128,15 +128,16 @@ export function useInboxAssistantActions({
         thread,
         initial: {
           title:
-            proposal.kind === "archive_with_summary"
+            proposal.kind === "archive_with_summary" || proposal.kind === "draft_follow_up"
               ? (proposal.headline || proposal.threadSubject)
               : (proposal.threadSubject || proposal.headline),
           notes: formatProposalNoteBody(proposal),
+          ...(proposal.kind === "draft_follow_up" ? { kind: "waiting_for" as const } : {}),
         },
         onSaved: () => {
           void resolveProposal(
             proposal.id,
-            proposal.kind === "archive_with_summary" ? "accepted" : "dismissed",
+            proposal.kind === "archive_with_summary" || proposal.kind === "draft_follow_up" ? "accepted" : "dismissed",
           );
         },
       });
@@ -176,7 +177,8 @@ export function useInboxAssistantActions({
         setNotice({ message: "That conversation is no longer available" });
         return;
       }
-      if (await openReplyDraft(messageId, proposal.accountId, draftText)) {
+      const mode = proposal.kind === "draft_follow_up" && (proposal.payload.recipients?.length ?? 0) > 1 ? "replyAll" : "reply";
+      if (await openReplyDraft(messageId, proposal.accountId, draftText, mode)) {
         await resolveProposal(proposal.id, "accepted");
       }
     } catch (reason) {

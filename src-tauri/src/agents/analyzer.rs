@@ -60,6 +60,21 @@ Return only a JSON object matching the schema with no markdown fences.
 - Always cite the sourceMessageId being replied to and a short exact excerpt from it."#
 );
 
+pub(crate) const UNANSWERED_SENT_SYSTEM_PROMPT: &str = concat!(
+    "You check whether an unanswered email the user sent expects a reply and draft a concise follow-up.\n",
+    crate::ai::prompts::untrusted_data_guard!("Email, event, and hold texts in the input JSON"),
+    r#"
+Return only a JSON object matching the schema with no markdown fences.
+- Set needsFollowUp=true only when the user's latest sent message (isOwn=true) contains an unanswered question, request, proposal, or offered meeting times expecting a reply from externalRecipients.
+- Set needsFollowUp=false for thank-yous, FYIs, confirmations, receipts, clean handoffs, or when relatedThreads (a newer inbound reply from the recipient) or relatedEvents (a calendar event with the recipient after the email) shows the request or scheduling is already resolved.
+- Check offeredHolds: if any offered meeting time has passed=true or a non-null conflictTitle, acknowledge that in replyDraft (for example, ask what new times work) rather than re-pitching a dead or conflicted slot. Never invent replacement calendar times or availability.
+- Use currentTime, ageDays, and consecutiveOwnCount: write replyDraft as a concise, polite bump referencing the concrete question or offered times (shorter and lower-pressure when consecutiveOwnCount >= 2). When ageDays >= 5 or consecutiveOwnCount >= 2, also write gentleOutDraft (a brief close-the-loop check-in asking if timing changed or if this is still relevant); otherwise set gentleOutDraft to null.
+- "#,
+    crate::ai::prompts::reply_grounding_rule!("the supplied messages and offeredHolds"),
+    r#" Apply this to both draft variants. Do not claim the user has done something new or promise anything not stated.
+- Always cite a sourceMessageId where isOwn=true in messages and a short verbatim excerpt from that message showing what was asked or offered."#
+);
+
 pub(super) fn stale_reads_schema() -> OutputSchema {
     OutputSchema {
         name: "stale_read_summary",
@@ -81,6 +96,14 @@ pub(super) fn aging_replies_schema() -> OutputSchema {
         name: "aging_reply_draft",
         description: "Reply-need check and draft response for an aging email.",
         schema: schema_value::<RawAgingReply>(),
+    }
+}
+
+pub(super) fn unanswered_sent_schema() -> OutputSchema {
+    OutputSchema {
+        name: "unanswered_sent_follow_up",
+        description: "Follow-up need check and draft bump for an unanswered sent email.",
+        schema: schema_value::<RawUnansweredSent>(),
     }
 }
 
@@ -451,6 +474,20 @@ struct RawAgingReply {
     excerpt: String,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+struct RawUnansweredSent {
+    needs_follow_up: bool,
+    confidence: f64,
+    headline: String,
+    reason: String,
+    reply_draft: String,
+    gentle_out_draft: Option<String>,
+    source_message_id: String,
+    excerpt: String,
+}
+
 fn find_excerpt<'a>(
     candidate: &'a CandidateThread,
     message_id: &str,
@@ -498,7 +535,10 @@ fn build_prompt_json(
         prompt["currentTime"] = json!(now.to_rfc3339());
         prompt["userAddresses"] = json!(candidate.user_addresses);
     }
-    if agent_id == AgentId::ResolvedAndExpired {
+    if matches!(
+        agent_id,
+        AgentId::ResolvedAndExpired | AgentId::UnansweredSent
+    ) {
         prompt["relatedThreads"] = json!(candidate
             .related_threads
             .iter()
@@ -518,6 +558,21 @@ fn build_prompt_json(
                 "description": event.description,
                 "start": event.start,
                 "end": event.end,
+            }))
+            .collect::<Vec<_>>());
+    }
+    if agent_id == AgentId::UnansweredSent {
+        prompt["consecutiveOwnCount"] = json!(candidate.consecutive_own_count);
+        prompt["externalRecipients"] = json!(candidate.external_recipients);
+        prompt["offeredHolds"] = json!(candidate
+            .offered_holds
+            .iter()
+            .map(|hold| json!({
+                "start": hold.start,
+                "end": hold.end,
+                "expiresAt": hold.expires_at,
+                "passed": hold.passed,
+                "conflictTitle": hold.conflict_title,
             }))
             .collect::<Vec<_>>());
     }
@@ -794,6 +849,101 @@ pub(crate) fn validate_aging_reply_response(
     })
 }
 
+fn summarize_offered_hold_status(
+    holds: &[super::candidates::OfferedHoldContext],
+) -> Option<String> {
+    if holds.is_empty() {
+        return None;
+    }
+    let conflicts: Vec<&str> = holds
+        .iter()
+        .filter_map(|hold| {
+            hold.conflict_title
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+        })
+        .collect();
+    let passed = holds.iter().filter(|hold| hold.passed).count();
+    let mut parts = Vec::new();
+    if let Some(title) = conflicts.first() {
+        if conflicts.len() == 1 {
+            parts.push(format!("1 offered time is now booked: {title}"));
+        } else {
+            parts.push(format!(
+                "{} offered times conflict with booked events",
+                conflicts.len()
+            ));
+        }
+    }
+    if passed == 1 {
+        parts.push("1 offered time has passed".to_string());
+    } else if passed > 1 {
+        parts.push(format!("{passed} offered times have passed"));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" · "))
+    }
+}
+
+pub(crate) fn validate_unanswered_sent_response(
+    candidate: &CandidateThread,
+    raw: &str,
+) -> Option<AnalyzedProposal> {
+    let parsed: RawUnansweredSent = serde_json::from_str(strip_markdown_fences(raw)).ok()?;
+    if !parsed.needs_follow_up || !(MIN_FOLLOW_UP_CONFIDENCE..=1.0).contains(&parsed.confidence) {
+        return None;
+    }
+    let headline = parsed.headline.trim().to_string();
+    let reason = parsed.reason.trim().to_string();
+    let reply_draft = parsed.reply_draft.trim().to_string();
+    if headline.is_empty() || reason.is_empty() || reply_draft.is_empty() {
+        return None;
+    }
+    let source = candidate
+        .messages
+        .iter()
+        .find(|message| message.id == parsed.source_message_id)?;
+    if !source.is_own {
+        return None;
+    }
+    let excerpt = exact_excerpt(&source.body_text, &parsed.excerpt)?;
+    let latest_id = candidate.messages.last()?.id.clone();
+    let gentle_out = parsed
+        .gentle_out_draft
+        .map(|d| d.trim().to_string())
+        .filter(|d| {
+            !d.is_empty() && (candidate.age_days >= 5 || candidate.consecutive_own_count >= 2)
+        });
+    let offered_hold_status = summarize_offered_hold_status(&candidate.offered_holds);
+    let consecutive_own_count =
+        (candidate.consecutive_own_count > 0).then_some(candidate.consecutive_own_count as i64);
+    let recipients =
+        (!candidate.external_recipients.is_empty()).then(|| candidate.external_recipients.clone());
+    Some(AnalyzedProposal {
+        kind: ProposalKind::DraftFollowUp,
+        headline,
+        reason,
+        payload: ProposalPayload {
+            message_id: Some(latest_id),
+            reply_draft: Some(reply_draft),
+            gentle_out_draft: gentle_out,
+            consecutive_own_count,
+            offered_hold_status,
+            recipients,
+            ..Default::default()
+        },
+        evidence: vec![ProposalEvidence {
+            kind: "message".into(),
+            id: source.id.clone(),
+            label: candidate.subject.clone(),
+            excerpt: Some(excerpt.to_owned()),
+        }],
+    })
+}
+
 pub(crate) async fn analyze_candidate(
     agent_id: AgentId,
     candidate: &CandidateThread,
@@ -825,6 +975,12 @@ pub(crate) async fn analyze_candidate(
             Feature::AgentAgingReplies,
             AGING_REPLIES_SYSTEM_PROMPT,
             aging_replies_schema(),
+            ai.fast_or_main_model(),
+        ),
+        AgentId::UnansweredSent => (
+            Feature::AgentUnansweredSent,
+            UNANSWERED_SENT_SYSTEM_PROMPT,
+            unanswered_sent_schema(),
             ai.fast_or_main_model(),
         ),
         AgentId::SenderHygiene | AgentId::StaleReadsDigest => return Ok(None),
@@ -859,6 +1015,7 @@ pub(crate) async fn analyze_candidate(
         AgentId::StaleReads => validate_stale_reads_response(candidate, &reply.content),
         AgentId::ResolvedAndExpired => validate_resolved_response(candidate, &reply.content, now),
         AgentId::AgingReplies => validate_aging_reply_response(candidate, &reply.content),
+        AgentId::UnansweredSent => validate_unanswered_sent_response(candidate, &reply.content),
         AgentId::SenderHygiene | AgentId::StaleReadsDigest => None,
     };
     Ok(validated)
@@ -911,6 +1068,9 @@ mod tests {
                 start: "2026-11-11T14:00:00Z".into(),
                 end: "2026-11-11T15:00:00Z".into(),
             }],
+            consecutive_own_count: 0,
+            external_recipients: vec![],
+            offered_holds: vec![],
         }
     }
 
@@ -946,6 +1106,9 @@ mod tests {
             }],
             related_threads: vec![],
             related_events: vec![],
+            consecutive_own_count: 0,
+            external_recipients: vec![],
+            offered_holds: vec![],
         }
     }
 
@@ -1046,6 +1209,157 @@ mod tests {
         let body = prompt["items"][0]["bodyText"].as_str().unwrap();
         assert_eq!(body.chars().count(), DIGEST_ITEM_BODY_CHARS);
         assert_eq!(prompt["items"][0]["candidateId"], "t1");
+    }
+
+    fn unanswered_sent_candidate(
+        age_days: i64,
+        consecutive_own_count: usize,
+        offered_holds: Vec<crate::agents::candidates::OfferedHoldContext>,
+    ) -> CandidateThread {
+        CandidateThread {
+            thread_id: "sent-1".into(),
+            account_id: "me@example.com".into(),
+            subject: "Coffee next week?".into(),
+            last_message_at: "2026-11-20T10:00:00Z".into(),
+            age_days,
+            has_unsubscribe: false,
+            user_addresses: ["me@example.com".into()].into(),
+            messages: vec![
+                CandidateMessage {
+                    id: "m-in".into(),
+                    sender: "Stan <stan@partner.example>".into(),
+                    recipients: vec!["me@example.com".into()],
+                    sent_at: "2026-11-19T09:00:00Z".into(),
+                    body_text: "Would love to catch up soon!".into(),
+                    is_own: false,
+                    has_unsubscribe: false,
+                },
+                CandidateMessage {
+                    id: "m-own".into(),
+                    sender: "me@example.com".into(),
+                    recipients: vec!["Stan <stan@partner.example>".into()],
+                    sent_at: "2026-11-20T10:00:00Z".into(),
+                    body_text: "Does Tuesday at 10am or Wednesday at 2pm work for you?".into(),
+                    is_own: true,
+                    has_unsubscribe: false,
+                },
+            ],
+            related_threads: vec![],
+            related_events: vec![],
+            consecutive_own_count,
+            external_recipients: vec!["Stan <stan@partner.example>".into()],
+            offered_holds,
+        }
+    }
+
+    #[test]
+    fn unanswered_sent_validation_grounds_own_message_and_gates_gentle_out() {
+        let valid_json = json!({
+            "needsFollowUp": true,
+            "confidence": 0.9,
+            "headline": "Follow up with Stan on meeting times",
+            "reason": "You offered two meeting times and haven't heard back.",
+            "replyDraft": "Hi Stan, just bumping this — do either of those times still work?",
+            "gentleOutDraft": "No rush if this week got busy — let me know if next week is better.",
+            "sourceMessageId": "m-own",
+            "excerpt": "Tuesday at 10am or Wednesday at 2pm"
+        })
+        .to_string();
+
+        // Day 3, first follow-up: gentleOutDraft is stripped.
+        let young = unanswered_sent_candidate(3, 1, vec![]);
+        let proposal = validate_unanswered_sent_response(&young, &valid_json).unwrap();
+        assert_eq!(proposal.kind, ProposalKind::DraftFollowUp);
+        assert_eq!(proposal.payload.message_id.as_deref(), Some("m-own"));
+        assert_eq!(proposal.payload.consecutive_own_count, Some(1));
+        assert_eq!(proposal.payload.gentle_out_draft, None);
+        assert_eq!(proposal.payload.offered_hold_status, None);
+        assert_eq!(
+            proposal.payload.recipients.as_deref(),
+            Some(&["Stan <stan@partner.example>".to_string()][..])
+        );
+
+        // Day 5 or consecutiveOwnCount >= 2 keeps gentleOutDraft and formats hold status.
+        let aged = unanswered_sent_candidate(
+            5,
+            2,
+            vec![
+                crate::agents::candidates::OfferedHoldContext {
+                    start: "2026-11-24T10:00:00Z".into(),
+                    end: "2026-11-24T10:30:00Z".into(),
+                    expires_at: "2026-11-27T10:00:00Z".into(),
+                    passed: true,
+                    conflict_title: None,
+                },
+                crate::agents::candidates::OfferedHoldContext {
+                    start: "2026-11-25T14:00:00Z".into(),
+                    end: "2026-11-25T14:30:00Z".into(),
+                    expires_at: "2026-11-27T10:00:00Z".into(),
+                    passed: false,
+                    conflict_title: Some("Design Sync".into()),
+                },
+            ],
+        );
+        let proposal = validate_unanswered_sent_response(&aged, &valid_json).unwrap();
+        assert!(proposal.payload.gentle_out_draft.is_some());
+        assert_eq!(proposal.payload.consecutive_own_count, Some(2));
+        assert_eq!(
+            proposal.payload.offered_hold_status.as_deref(),
+            Some("1 offered time is now booked: Design Sync · 1 offered time has passed")
+        );
+
+        // Rejects non-own citation, hallucinated excerpt, low confidence, and needsFollowUp=false.
+        let non_own = json!({
+            "needsFollowUp": true,
+            "confidence": 0.9,
+            "headline": "H",
+            "reason": "R",
+            "replyDraft": "D",
+            "gentleOutDraft": null,
+            "sourceMessageId": "m-in",
+            "excerpt": "Would love to catch up"
+        })
+        .to_string();
+        assert!(validate_unanswered_sent_response(&young, &non_own).is_none());
+
+        let hallucinated = json!({
+            "needsFollowUp": true,
+            "confidence": 0.9,
+            "headline": "H",
+            "reason": "R",
+            "replyDraft": "D",
+            "gentleOutDraft": null,
+            "sourceMessageId": "m-own",
+            "excerpt": "Friday at 4pm"
+        })
+        .to_string();
+        assert!(validate_unanswered_sent_response(&young, &hallucinated).is_none());
+
+        let low_conf = json!({
+            "needsFollowUp": true,
+            "confidence": 0.5,
+            "headline": "H",
+            "reason": "R",
+            "replyDraft": "D",
+            "gentleOutDraft": null,
+            "sourceMessageId": "m-own",
+            "excerpt": "Tuesday at 10am"
+        })
+        .to_string();
+        assert!(validate_unanswered_sent_response(&young, &low_conf).is_none());
+
+        let not_needed = json!({
+            "needsFollowUp": false,
+            "confidence": 0.95,
+            "headline": "H",
+            "reason": "R",
+            "replyDraft": "D",
+            "gentleOutDraft": null,
+            "sourceMessageId": "m-own",
+            "excerpt": "Tuesday at 10am"
+        })
+        .to_string();
+        assert!(validate_unanswered_sent_response(&young, &not_needed).is_none());
     }
 
     #[test]

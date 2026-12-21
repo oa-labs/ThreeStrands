@@ -394,8 +394,8 @@ fn list_proposals_conn(
     account_id: Option<&str>,
     now: i64,
 ) -> DbResult<Vec<InboxAgentProposal>> {
-    // Supersede proposals whose underlying thread moved out of Inbox, received a new
-    // message, or is currently snoozed.
+    // Supersede proposals whose underlying thread moved out of Inbox (for
+    // inbox-bound kinds), received a new message, or is currently snoozed.
     conn.execute(
         "UPDATE inbox_agent_proposals
          SET state = 'superseded', updated_at = ?1
@@ -403,13 +403,41 @@ fn list_proposals_conn(
            AND NOT EXISTS (
                SELECT 1 FROM threads t
                WHERE t.id = inbox_agent_proposals.thread_id
-                 AND t.archived = 0
+                 AND (inbox_agent_proposals.kind = 'draft_follow_up' OR t.archived = 0)
                  AND t.trashed = 0
                  AND t.last_message_at = inbox_agent_proposals.thread_revision
                  AND NOT EXISTS (
                      SELECT 1 FROM conversation_snoozes s
                      WHERE s.id = t.id AND json_extract(s.record_json, '$.state') = 'active'
                  )
+           )",
+        [now],
+    )?;
+    // A waiting/follow-up task or a booked offered-time hold settles an
+    // unanswered-sent follow-up suggestion.
+    conn.execute(
+        "UPDATE inbox_agent_proposals
+         SET state = 'superseded', updated_at = ?1
+         WHERE state = 'pending' AND kind = 'draft_follow_up'
+           AND (
+               EXISTS (
+                   SELECT 1 FROM tasks k
+                   WHERE k.thread_id = inbox_agent_proposals.thread_id
+                     AND k.status IN ('open', 'in_progress')
+                     AND k.kind IN ('waiting_for', 'follow_up')
+               )
+               OR EXISTS (
+                   SELECT 1 FROM offered_time_holds h
+                   JOIN threads t ON t.id = inbox_agent_proposals.thread_id
+                   WHERE h.account_id = inbox_agent_proposals.account_id
+                     AND h.release_reason = 'booked'
+                     AND (
+                         h.thread_id = t.provider_thread_id
+                         OR (h.thread_id IS NULL
+                             AND h.sent_message_id IN (SELECT id FROM messages WHERE thread_id = t.id))
+                     )
+                     AND julianday(h.released_at) >= julianday(inbox_agent_proposals.thread_revision)
+               )
            )",
         [now],
     )?;
@@ -446,6 +474,7 @@ fn list_proposals_conn(
                WHEN 'archive_as_resolved' THEN ?5
                WHEN 'sender_hygiene' THEN ?6
                WHEN 'digest_item' THEN ?7
+               WHEN 'draft_follow_up' THEN ?8
                ELSE NULL END",
         params![
             now,
@@ -455,13 +484,17 @@ fn list_proposals_conn(
             ProposalKind::ArchiveAsResolved.expires_after_secs(),
             ProposalKind::SenderHygiene.expires_after_secs(),
             ProposalKind::DigestItem.expires_after_secs(),
+            ProposalKind::DraftFollowUp.expires_after_secs(),
         ],
     )?;
 
     let mut sql = String::from(
         "SELECT p.id, p.agent_id, p.account_id, p.thread_id, p.thread_revision,
                 t.subject, t.participants_json,
-                COALESCE(NULLIF(t.last_received_at, ''), t.last_message_at),
+                CASE WHEN p.kind = 'draft_follow_up'
+                     THEN t.last_message_at
+                     ELSE COALESCE(NULLIF(t.last_received_at, ''), t.last_message_at)
+                END,
                 t.snippet, t.unread, t.starred,
                 p.kind, p.state, p.headline, p.reason,
                 p.payload_json, p.evidence_json, p.created_at, p.updated_at,
@@ -548,6 +581,17 @@ fn list_proposals_conn(
         let Some(state) = ProposalState::parse(&raw_state) else {
             continue;
         };
+        let payload: ProposalPayload = decode(&payload_json)?;
+        let display_sender = if kind == ProposalKind::DraftFollowUp {
+            payload
+                .recipients
+                .as_ref()
+                .and_then(|list| list.first())
+                .cloned()
+                .unwrap_or(thread_sender)
+        } else {
+            thread_sender
+        };
         proposals.push(InboxAgentProposal {
             id,
             agent_id,
@@ -555,7 +599,7 @@ fn list_proposals_conn(
             thread_id,
             thread_revision,
             thread_subject,
-            thread_sender,
+            thread_sender: display_sender,
             thread_last_received_at,
             thread_snippet,
             thread_unread,
@@ -564,7 +608,7 @@ fn list_proposals_conn(
             state,
             headline,
             reason,
-            payload: decode(&payload_json)?,
+            payload,
             evidence: decode(&evidence_json)?,
             created_at,
             updated_at,
@@ -1094,7 +1138,7 @@ mod tests {
         let db = Database::open_memory();
         let snapshot = db.inbox_agents_snapshot(None).unwrap();
         assert!(snapshot.runner_enabled);
-        assert_eq!(snapshot.agents.len(), 5);
+        assert_eq!(snapshot.agents.len(), 6);
         assert!(snapshot.agents.iter().all(|a| !a.enabled));
 
         assert!(db
@@ -2342,6 +2386,7 @@ mod tests {
     fn save_kind(db: &Database, thread: &str, rev: &str, kind: ProposalKind, created: i64) {
         let agent = match kind {
             ProposalKind::DraftReply => AgentId::AgingReplies,
+            ProposalKind::DraftFollowUp => AgentId::UnansweredSent,
             ProposalKind::SenderHygiene => AgentId::SenderHygiene,
             ProposalKind::DigestItem => AgentId::StaleReadsDigest,
             ProposalKind::ArchiveAsExpired | ProposalKind::ArchiveAsResolved => {
@@ -3051,5 +3096,342 @@ mod tests {
         );
         db.enqueue_due_scheduled_inbox_agents(now).unwrap();
         assert_eq!(queued_runs(&db), 1);
+    }
+
+    fn seed_sent_thread(
+        db: &Database,
+        thread_id: &str,
+        sent_at: &str,
+        recipients: &[&str],
+        cc: &[&str],
+        archived: bool,
+    ) {
+        let conn = db.connection().unwrap();
+        let participants_json = serde_json::to_string(
+            &std::iter::once("me@example.com")
+                .chain(recipients.iter().copied())
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO threads(id, provider_thread_id, subject, snippet, participants_json, last_message_at, last_received_at, labels_json, account_id, archived, trashed, starred)
+             VALUES(?1, ?1, ?2, 'Sent question', ?3, ?4, '', '[\"SENT\"]', 'me@example.com', ?5, 0, 0)",
+            params![thread_id, format!("Subject {thread_id}"), participants_json, sent_at, archived as i64],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO messages(id, thread_id, sender, recipients_json, cc_json, sent_at, body_html, body_text, unread)
+             VALUES(?1, ?2, 'me@example.com', ?3, ?4, ?5, '', 'Can you confirm Tuesday or Wednesday?', 0)",
+            params![
+                format!("msg-{thread_id}"),
+                thread_id,
+                serde_json::to_string(recipients).unwrap(),
+                serde_json::to_string(cc).unwrap(),
+                sent_at
+            ],
+        )
+        .unwrap();
+    }
+
+    fn seed_hold(
+        db: &Database,
+        id: &str,
+        provider_thread_id: &str,
+        start_at: &str,
+        end_at: &str,
+        expires_at: &str,
+        released_at: Option<&str>,
+        release_reason: Option<&str>,
+        conflict_json: Option<&str>,
+    ) {
+        db.connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO offered_time_holds(id, account_id, thread_id, recipients_json, start_at, end_at, offered_at, expires_at, released_at, release_reason, conflict_json)
+                 VALUES(?1, 'me@example.com', ?2, '[{\"email\":\"stan@example.com\",\"name\":\"Stan\"}]', ?3, ?4, '2026-11-20T10:00:00Z', ?5, ?6, ?7, ?8)",
+                params![id, provider_thread_id, start_at, end_at, expires_at, released_at, release_reason, conflict_json],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn unanswered_sent_defaults_are_daily_and_include_starred() {
+        let db = hygiene_db();
+        let cfg = db.get_inbox_agent_config(AgentId::UnansweredSent).unwrap();
+        assert!(!cfg.enabled);
+        assert_eq!(cfg.age_days, 3);
+        assert_eq!(cfg.max_threads_per_run, 10);
+        assert!(cfg.include_starred);
+        assert_eq!(cfg.schedule_hours, Some(24));
+    }
+
+    #[test]
+    fn unanswered_sent_selects_archived_outbound_and_applies_filters_and_hold_priority() {
+        let db = hygiene_db();
+        let now = digest_now(); // 2026-11-25T10:00:00Z
+                                // Eligible archived thread with Cc (multi-recipient)
+        seed_sent_thread(
+            &db,
+            "eligible-archived",
+            "2026-11-21T10:00:00Z",
+            &["Stan <stan@example.com>"],
+            &["Ana <ana@example.com>"],
+            true,
+        );
+        // Eligible older thread WITH active offered-time hold (should sort first!)
+        seed_sent_thread(
+            &db,
+            "held-thread",
+            "2026-11-20T10:00:00Z",
+            &["Stan <stan@example.com>"],
+            &[],
+            true,
+        );
+        seed_hold(
+            &db,
+            "h1",
+            "held-thread",
+            "2026-11-24T10:00:00Z",
+            "2026-11-24T10:30:00Z",
+            "2026-11-27T10:00:00Z",
+            None,
+            None,
+            Some("{\"title\":\"Lunch\",\"start\":\"2026-11-24T10:00:00Z\",\"end\":\"2026-11-24T10:30:00Z\"}"),
+        );
+        // Too recent (1 day old)
+        seed_sent_thread(
+            &db,
+            "too-new",
+            "2026-11-24T10:00:00Z",
+            &["a@example.com"],
+            &[],
+            true,
+        );
+        // Too old (>30 day lookback)
+        seed_sent_thread(
+            &db,
+            "too-old",
+            "2026-10-15T10:00:00Z",
+            &["a@example.com"],
+            &[],
+            true,
+        );
+        // Automated recipient only
+        seed_sent_thread(
+            &db,
+            "auto",
+            "2026-11-20T10:00:00Z",
+            &["noreply@example.com"],
+            &[],
+            true,
+        );
+        // Self-only
+        seed_sent_thread(
+            &db,
+            "self",
+            "2026-11-20T10:00:00Z",
+            &["me@example.com"],
+            &[],
+            true,
+        );
+        // Broadcast (>8 recipients)
+        let many: Vec<String> = (0..9).map(|i| format!("u{i}@example.com")).collect();
+        let many_refs: Vec<&str> = many.iter().map(String::as_str).collect();
+        seed_sent_thread(
+            &db,
+            "broadcast",
+            "2026-11-20T10:00:00Z",
+            &many_refs,
+            &[],
+            true,
+        );
+        // Booked hold released after send
+        seed_sent_thread(
+            &db,
+            "booked-thread",
+            "2026-11-20T10:00:00Z",
+            &["b@example.com"],
+            &[],
+            true,
+        );
+        seed_hold(
+            &db,
+            "h2",
+            "booked-thread",
+            "2026-11-26T10:00:00Z",
+            "2026-11-26T10:30:00Z",
+            "2026-11-27T10:00:00Z",
+            Some("2026-11-21T12:00:00Z"),
+            Some("booked"),
+            None,
+        );
+        // Open waiting_for task excludes thread
+        seed_sent_thread(
+            &db,
+            "tracked",
+            "2026-11-20T10:00:00Z",
+            &["c@example.com"],
+            &[],
+            true,
+        );
+        db.connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO tasks(id, account_id, thread_id, title, kind, due_kind, status, created_at, updated_at)
+                 VALUES('task-w', 'me@example.com', 'tracked', 'Wait', 'waiting_for', 'none', 'open', '2026-11-20T11:00:00Z', '2026-11-20T11:00:00Z')",
+                [],
+            )
+            .unwrap();
+        // >3 consecutive own messages excludes thread
+        seed_sent_thread(
+            &db,
+            "nag-cap",
+            "2026-11-20T10:00:00Z",
+            &["d@example.com"],
+            &[],
+            true,
+        );
+        for i in 1..=3 {
+            db.connection()
+                .unwrap()
+                .execute(
+                    "INSERT INTO messages(id, thread_id, sender, recipients_json, cc_json, sent_at, body_html, body_text, unread)
+                     VALUES(?1, 'nag-cap', 'me@example.com', '[\"d@example.com\"]', '[]', ?2, '', 'Bump', 0)",
+                    params![format!("nag-{i}"), format!("2026-11-1{i}T10:00:00Z")],
+                )
+                .unwrap();
+        }
+        // Attach a related inbound thread & a description-less booking event for eligible-archived
+        db.connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO threads(id, provider_thread_id, subject, snippet, participants_json, last_message_at, last_received_at, labels_json, account_id, archived, trashed, starred)
+                 VALUES('reply-other', 'reply-other', 'Different subject', 'Sure!', '[\"Stan <stan@example.com>\"]', '2026-11-22T10:00:00Z', '2026-11-22T10:00:00Z', '[\"INBOX\"]', 'me@example.com', 0, 0, 0)",
+                [],
+            )
+            .unwrap();
+        db.connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO messages(id, thread_id, sender, recipients_json, cc_json, sent_at, body_html, body_text, unread)
+                 VALUES('m-rel-in', 'reply-other', 'stan@example.com', '[\"me@example.com\"]', '[]', '2026-11-22T10:00:00Z', '', 'Wednesday works!', 1)",
+                [],
+            )
+            .unwrap();
+        db.connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO note_event_cache VALUES('me@example.com', 'primary', 'ev-booked', '2026-11-26T15:00:00Z', '2026-11-26T15:30:00Z', '{\"summary\":\"Catch-up\",\"attendees\":[{\"email\":\"stan@example.com\"}]}')",
+                [],
+            )
+            .unwrap();
+
+        let cfg = db.get_inbox_agent_config(AgentId::UnansweredSent).unwrap();
+        let batch = db.with_inbox_agent_candidates(&cfg, now).unwrap();
+        let ids: Vec<&str> = batch
+            .ai_candidates
+            .iter()
+            .map(|c| c.thread_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["held-thread", "eligible-archived"]);
+
+        let held = &batch.ai_candidates[0];
+        assert_eq!(held.offered_holds.len(), 1);
+        assert!(held.offered_holds[0].passed);
+        assert_eq!(
+            held.offered_holds[0].conflict_title.as_deref(),
+            Some("Lunch")
+        );
+        assert_eq!(held.related_threads.len(), 1);
+        assert_eq!(held.related_events.len(), 1);
+
+        let multi = &batch.ai_candidates[1];
+        assert_eq!(
+            multi.external_recipients,
+            vec![
+                "Stan <stan@example.com>".to_string(),
+                "Ana <ana@example.com>".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn unanswered_sent_supersede_keeps_archived_but_clears_on_task_or_booked_hold_or_reply() {
+        let db = hygiene_db();
+        let now = digest_now();
+        for id in ["keep-archived", "got-task", "got-booked", "got-reply"] {
+            seed_sent_thread(
+                &db,
+                id,
+                "2026-11-20T10:00:00Z",
+                &["Stan <stan@example.com>"],
+                &["Ana <ana@example.com>"],
+                true,
+            );
+            db.save_inbox_agent_proposal(
+                AgentId::UnansweredSent,
+                "me@example.com",
+                id,
+                "2026-11-20T10:00:00Z",
+                ProposalKind::DraftFollowUp,
+                "Follow up",
+                "No reply yet",
+                &ProposalPayload {
+                    recipients: Some(vec![
+                        "Stan <stan@example.com>".into(),
+                        "Ana <ana@example.com>".into(),
+                    ]),
+                    ..Default::default()
+                },
+                &[],
+                now,
+            )
+            .unwrap();
+        }
+        // Add waiting task to got-task
+        db.connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO tasks(id, account_id, thread_id, title, kind, due_kind, status, created_at, updated_at)
+                 VALUES('t-wait', 'me@example.com', 'got-task', 'Wait', 'waiting_for', 'none', 'open', '2026-11-25T10:00:00Z', '2026-11-25T10:00:00Z')",
+                [],
+            )
+            .unwrap();
+        // Add booked hold release to got-booked
+        seed_hold(
+            &db,
+            "h-booked",
+            "got-booked",
+            "2026-11-26T10:00:00Z",
+            "2026-11-26T10:30:00Z",
+            "2026-11-27T10:00:00Z",
+            Some("2026-11-25T10:00:00Z"),
+            Some("booked"),
+            None,
+        );
+        // Advance revision on got-reply (new reply or new own message)
+        db.connection()
+            .unwrap()
+            .execute(
+                "UPDATE threads SET last_message_at = '2026-11-25T11:00:00Z' WHERE id = 'got-reply'",
+                [],
+            )
+            .unwrap();
+
+        let remaining = db
+            .inbox_agents_snapshot_at(None, now + 60)
+            .unwrap()
+            .proposals;
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].thread_id, "keep-archived");
+        assert_eq!(remaining[0].thread_sender, "Stan <stan@example.com>");
+        assert_eq!(remaining[0].thread_last_received_at, "2026-11-20T10:00:00Z");
+
+        // Expires after 7 days.
+        let expired = db
+            .inbox_agents_snapshot_at(None, now + 7 * 86_400)
+            .unwrap()
+            .proposals;
+        assert!(expired.is_empty());
     }
 }

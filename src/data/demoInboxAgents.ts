@@ -88,9 +88,22 @@ const CATALOG: Record<InboxAgentId, Omit<InboxAgentConfig, "updatedAt">> = {
     lastRun: null,
     recentRuns: [],
   },
+  unanswered_sent: {
+    agentId: "unanswered_sent",
+    name: "Unanswered Sent Follow-Up",
+    description: "Spots sent emails with unanswered questions or offered meeting times and stages a follow-up draft for your review.",
+    enabled: false,
+    ageDays: 3,
+    maxThreadsPerRun: 10,
+    includeStarred: true,
+    accountId: null,
+    scheduleHours: 24,
+    lastRun: null,
+    recentRuns: [],
+  },
 };
 
-const AGENT_ORDER: InboxAgentId[] = ["stale_reads", "resolved_and_expired", "aging_replies", "sender_hygiene", "stale_reads_digest"];
+const AGENT_ORDER: InboxAgentId[] = ["stale_reads", "resolved_and_expired", "aging_replies", "sender_hygiene", "stale_reads_digest", "unanswered_sent"];
 /** The digest's gist is the preview text, as in the app without an AI provider. */
 const DEMO_GIST_MAX = 160;
 
@@ -107,6 +120,7 @@ const DEMO_EXPIRY_DAYS: Record<InboxAgentProposal["kind"], number> = {
   archive_as_resolved: 21,
   sender_hygiene: 30,
   digest_item: 14,
+  draft_follow_up: 7,
 };
 
 /** Dismissed and expired suggestions both stop the same conversation revision from being suggested again. */
@@ -120,6 +134,7 @@ export function createDemoInboxAgents(readState: () => DemoState) {
     aging_replies: { ...CATALOG.aging_replies, updatedAt: 0 },
     sender_hygiene: { ...CATALOG.sender_hygiene, updatedAt: 0 },
     stale_reads_digest: { ...CATALOG.stale_reads_digest, updatedAt: 0 },
+    unanswered_sent: { ...CATALOG.unanswered_sent, updatedAt: 0 },
   };
   let proposals: InboxAgentProposal[] = [];
 
@@ -129,7 +144,7 @@ export function createDemoInboxAgents(readState: () => DemoState) {
     proposals = proposals.map((p) => {
       if (p.state !== "pending") return p;
       const t = byId.get(p.threadId);
-      if (!t || t.archived || t.trashed || t.lastMessageAt !== p.threadRevision) {
+      if (!t || (p.kind !== "draft_follow_up" && t.archived) || t.trashed || t.lastMessageAt !== p.threadRevision) {
         return { ...p, state: "superseded" };
       }
       const nowSeconds = Math.floor(Date.now() / 1000);
@@ -260,6 +275,70 @@ export function createDemoInboxAgents(readState: () => DemoState) {
       configs[agentId] = {
         ...cfg,
       ...finishedRun(cfg, agentId, accountId, scanned, proposed, now),
+        updatedAt: now,
+      };
+      return;
+    }
+
+    if (agentId === "unanswered_sent") {
+      const ownAddresses = new Set(readState().accounts.map((a) => a.email.toLowerCase()));
+      const cutoff = Date.now() - cfg.ageDays * 86_400_000;
+      const lookback = Date.now() - 30 * 86_400_000;
+      const candidates = readState().threads
+        .filter((t) => !t.trashed && (cfg.includeStarred || !t.starred) && (!accountId || accountId === "all" || t.accountId === accountId))
+        .filter((t) => {
+          const lastAt = Date.parse(t.lastMessageAt);
+          if (!Number.isFinite(lastAt) || lastAt > cutoff || lastAt < lookback) return false;
+          const already = proposals.some(
+            (p) => p.agentId === agentId && p.threadId === t.id && p.threadRevision === t.lastMessageAt && (p.state === "pending" || settledWithoutAction(p)),
+          );
+          if (already) return false;
+          const msgs = readState().messagesFor(t);
+          const latest = msgs.at(-1);
+          return Boolean(latest && ownAddresses.has(parseAddress(latest.sender).email.toLowerCase()));
+        })
+        .slice(0, cfg.maxThreadsPerRun);
+      for (const t of candidates) {
+        const msgs = readState().messagesFor(t);
+        const latest = msgs.at(-1)!;
+        const recipients = [...new Set(latest.recipients.filter((r) => !ownAddresses.has(parseAddress(r).email.toLowerCase())))];
+        if (recipients.length === 0) continue;
+        scanned++;
+        proposed++;
+        const consecutiveOwnCount = [...msgs].reverse().findIndex((m) => !ownAddresses.has(parseAddress(m.sender).email.toLowerCase()));
+        const streak = consecutiveOwnCount === -1 ? msgs.length : consecutiveOwnCount;
+        const days = Math.max(1, Math.floor((Date.now() - Date.parse(t.lastMessageAt)) / 86_400_000));
+        proposals.unshift({
+          id: `demo-prop-${crypto.randomUUID()}`,
+          agentId,
+          accountId: t.accountId,
+          threadId: t.id,
+          threadRevision: t.lastMessageAt,
+          threadSubject: t.subject,
+          threadSender: recipients[0],
+          threadLastReceivedAt: t.lastMessageAt,
+          threadSnippet: t.snippet,
+          threadUnread: t.unread,
+          threadStarred: t.starred,
+          kind: "draft_follow_up",
+          state: "pending",
+          headline: `Follow up on ${t.subject}`,
+          reason: `No reply ${days} ${days === 1 ? "day" : "days"} after your last email.`,
+          payload: {
+            messageId: latest.id,
+            replyDraft: "Just checking in on this — let me know if you have any questions or if another time works better.",
+            ...(days >= 5 || streak >= 2 ? { gentleOutDraft: "No rush if priorities shifted — happy to revisit whenever timing is better." } : {}),
+            consecutiveOwnCount: streak,
+            recipients,
+          },
+          evidence: [{ kind: "message", id: latest.id, label: t.subject, excerpt: latest.bodyText.slice(0, 140) }],
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+      configs[agentId] = {
+        ...cfg,
+        ...finishedRun(cfg, agentId, accountId, scanned, proposed, now),
         updatedAt: now,
       };
       return;

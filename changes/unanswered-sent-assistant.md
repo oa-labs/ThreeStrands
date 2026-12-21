@@ -1,0 +1,2 @@
+### New
+- **Unanswered Sent Follow-Up** in **Agents** spots sent emails with unanswered questions or offered meeting times (defaulting to a 3-day wait and a **Daily** schedule once enabled) and stages a follow-up draft for your review, plus a **Gentle Close** option after 5 days or on repeat follow-ups. It warns when an offered meeting time has passed or conflicted with a booking, uses Reply All for multi-recipient threads, and lets you add a **Waiting for Reply** task directly.

@@ -2,10 +2,10 @@ import { useEffect, useState } from "react";
 import { AssistantThreadPreview } from "./AssistantThreadPreview";
 import type { InboxAgentProposal } from "./domain";
 import {
-  ASSISTANT_KIND_LABELS,
   formatAgeDays,
   formatEvidenceExcerpt,
-  formatProposalSender,
+  formatProposalParty,
+  proposalKindLabel,
   proposalTakeaways,
   shouldShowSubjectSubline,
 } from "./inboxAssistantCard";
@@ -52,9 +52,11 @@ export function AssistantProposalDetail({
   const evidenceExcerpt = proposal.evidence.find((e) => e.excerpt)?.excerpt;
   const isSummary = proposal.kind === "archive_with_summary";
   const isHygiene = proposal.kind === "sender_hygiene";
-  const sender = formatProposalSender(proposal.threadSender);
+  const isFollowUp = proposal.kind === "draft_follow_up";
+  const sender = formatProposalParty(proposal);
   const ageLabel = formatAgeDays(proposal.threadLastReceivedAt);
   const deadline = proposal.payload.deadline?.trim();
+  const holdStatus = proposal.payload.offeredHoldStatus?.trim();
   const takeaways = isSummary ? proposalTakeaways(proposal) : [];
   const primaryHeading = proposal.headline || proposal.threadSubject || "(No subject)";
   const replyDraft = proposal.payload.replyDraft;
@@ -68,7 +70,7 @@ export function AssistantProposalDetail({
         aria-label={proposal.threadSubject || primaryHeading}
       >
         <header className="assistant-proposal-header">
-          <span className="assistant-kind-badge">{ASSISTANT_KIND_LABELS[proposal.kind]}</span>
+          <span className="assistant-kind-badge">{proposalKindLabel(proposal)}</span>
           <span className="assistant-meta-sep" aria-hidden="true">·</span>
           <span className="assistant-sender-label" title={sender.title}>{sender.label}</span>
           {ageLabel ? (
@@ -109,6 +111,9 @@ export function AssistantProposalDetail({
         ) : (
           <>
             <p className="assistant-card-reason">{proposal.reason}</p>
+            {holdStatus ? (
+              <p className="assistant-note-hint" role="note">{holdStatus}</p>
+            ) : null}
             {isHygiene ? (
               <ul className="assistant-takeaways">
                 {proposal.evidence.filter((e) => e.kind === "thread").map((e) => (
@@ -125,14 +130,14 @@ export function AssistantProposalDetail({
           <div className="assistant-draft-workbench">
             {gentleOutDraft ? (
               <div className="assistant-draft-tabs">
-                <div className="segmented" role="group" aria-label="Reply draft option">
+                <div className="segmented" role="group" aria-label={isFollowUp ? "Follow-up draft option" : "Reply draft option"}>
                   <button
                     type="button"
                     className={`segment${draftMode === "full" ? " active" : ""}`}
                     aria-pressed={draftMode === "full"}
                     onClick={() => setDraftMode("full")}
                   >
-                    Full Reply
+                    {isFollowUp ? "Follow-Up" : "Full Reply"}
                   </button>
                   <button
                     type="button"
@@ -140,19 +145,23 @@ export function AssistantProposalDetail({
                     aria-pressed={draftMode === "checkin"}
                     onClick={() => setDraftMode("checkin")}
                   >
-                    Quick Check-In
+                    {isFollowUp ? "Gentle Close" : "Quick Check-In"}
                   </button>
                 </div>
                 {draftMode === "checkin" ? (
                   <span className="assistant-draft-hint">
-                    Brief, low-friction check-in asking if this thread is still needed.
+                    {isFollowUp
+                      ? "Brief close-the-loop check-in asking if timing changed or if this is still relevant."
+                      : "Brief, low-friction check-in asking if this thread is still needed."}
                   </span>
                 ) : null}
               </div>
             ) : null}
             <div className="assistant-card-preview">
               <span className="assistant-preview-label">
-                {draftMode === "checkin" && gentleOutDraft ? "Quick check-in draft:" : "Suggested reply:"}
+                {draftMode === "checkin" && gentleOutDraft
+                  ? (isFollowUp ? "Gentle close draft:" : "Quick check-in draft:")
+                  : (isFollowUp ? "Suggested follow-up:" : "Suggested reply:")}
               </span>
               {activeDraftText}
             </div>
@@ -219,6 +228,21 @@ export function AssistantProposalDetail({
               </button>
               <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onArchiveProposal(proposal)}>
                 Archive
+              </button>
+            </>
+          ) : null}
+          {isFollowUp && replyDraft ? (
+            <>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={busy}
+                onClick={() => onReviewDraft(proposal, activeDraftText!)}
+              >
+                {draftMode === "checkin" && gentleOutDraft ? "Review Gentle Close" : "Review Follow-Up"}
+              </button>
+              <button type="button" className="btn btn-sm" disabled={busy} onClick={() => onCreateTask(proposal)}>
+                Add Waiting Task
               </button>
             </>
           ) : null}

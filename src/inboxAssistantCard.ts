@@ -11,7 +11,27 @@ export const ASSISTANT_KIND_LABELS: Record<InboxAgentProposal["kind"], string> =
   draft_reply: "Suggested Reply",
   sender_hygiene: "Ignored Sender",
   digest_item: "Digest",
+  draft_follow_up: "Follow Up",
 };
+
+/** Badge label for a proposal, numbering repeated follow-ups ("Follow Up #2"). */
+export function proposalKindLabel(proposal: Pick<InboxAgentProposal, "kind" | "payload">): string {
+  if (proposal.kind === "draft_follow_up" && (proposal.payload.consecutiveOwnCount ?? 0) >= 2) {
+    return `Follow Up #${proposal.payload.consecutiveOwnCount}`;
+  }
+  return ASSISTANT_KIND_LABELS[proposal.kind];
+}
+
+/** Formats the sender (for inbound) or recipients (for outbound follow-ups) for queue and card headers. */
+export function formatProposalParty(proposal: Pick<InboxAgentProposal, "kind" | "threadSender" | "payload">): { label: string; title?: string } {
+  if (proposal.kind !== "draft_follow_up") return formatProposalSender(proposal.threadSender);
+  const recipients = proposal.payload.recipients?.filter((item) => item.trim().length > 0) ?? [];
+  if (recipients.length === 0) return { label: `To: ${formatProposalSender(proposal.threadSender).label}` };
+  const formatted = recipients.map((item) => formatProposalSender(item));
+  const label = `To: ${formatted.map((item) => item.label).join(", ")}`;
+  const full = recipients.join(", ");
+  return { label, ...(full !== formatted.map((item) => item.label).join(", ") ? { title: full } : {}) };
+}
 
 /** Extracts a concise sender display label and exposes the raw email in tooltip only when it adds info. */
 export function formatProposalSender(raw: string): { label: string; title?: string } {
@@ -112,6 +132,7 @@ export function proposalPriorityRank(proposal: InboxAgentProposal): number {
   if (proposal.payload.deadline?.trim()) return 0;
   switch (proposal.kind) {
     case "draft_reply":
+    case "draft_follow_up":
       return 1;
     case "archive_as_resolved":
     case "archive_as_expired":
