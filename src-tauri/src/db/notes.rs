@@ -938,15 +938,14 @@ impl Database {
         })
     }
 
-    /// Notes not in Trash, most recently opened or changed on this device
-    /// first.
+    /// Notes not in Trash, most recently changed first.
     pub fn list_recent_notes(&self, limit: usize) -> DbResult<Vec<NoteSummary>> {
         self.with_connection(|connection| {
             let mut statement = connection.prepare(
                 "SELECT n.id, n.title, n.daily_date, substr(n.body, 1, 1000), n.updated_at, v.visited_at, n.trashed_at, n.starred
                  FROM notes n LEFT JOIN note_visits v ON v.note_id=n.id
                  WHERE n.trashed=0
-                 ORDER BY max(COALESCE(v.visited_at, ''), n.updated_at) DESC, n.id
+                 ORDER BY n.updated_at DESC, n.id
                  LIMIT ?1",
             )?;
             let rows = statement.query_map([limit.min(MAX_LIST_ROWS) as i64], summary_from_row)?;
@@ -954,14 +953,14 @@ impl Database {
         })
     }
 
-    /// Starred notes outside Trash, independently of the recent-list limit.
+    /// Starred notes outside Trash, most recently changed first, independently of the recent-list limit.
     pub fn list_starred_notes(&self, limit: usize) -> DbResult<Vec<NoteSummary>> {
         self.with_connection(|connection| {
             let mut statement = connection.prepare(
                 "SELECT n.id, n.title, n.daily_date, substr(n.body, 1, 1000), n.updated_at, v.visited_at, n.trashed_at, n.starred
                  FROM notes n LEFT JOIN note_visits v ON v.note_id=n.id
                  WHERE n.trashed=0 AND n.starred=1
-                 ORDER BY max(COALESCE(v.visited_at, ''), n.updated_at) DESC, n.id LIMIT ?1",
+                 ORDER BY n.updated_at DESC, n.id LIMIT ?1",
             )?;
             let rows = statement.query_map([limit.min(MAX_LIST_ROWS) as i64], summary_from_row)?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)

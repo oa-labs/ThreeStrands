@@ -207,11 +207,12 @@ None of them travel through sync or settings export.
   sits on. `[[Title|shown text]]` links to Title. Links inside fenced code
   blocks or inline code, and escaped ones (`\[[`), don't count.
 - `note_search`: an FTS5 table over title and body, like `thread_search`.
-- `note_visits`: when this device last opened each note, for the
-  **Recent** list.
+- `note_visits`: when this device last opened each note, for search ranking
+  and `[[` link suggestions (while **All Notes** and **Starred** sort by
+  last edited).
 
 Recently opened order belongs to the device. Two devices show different
-Recent lists, and that is intended.
+visit recency, and that is intended.
 
 ### Compatibility
 
@@ -316,9 +317,9 @@ Notes follows the layout and command rules in [DESIGN.md](../DESIGN.md#workspace
   types, so browsing never writes an empty note.
 - **Starred** tab and filter (`s` shortcut, `Tab`/`Shift+Tab` list switching,
   `list_starred_notes`, `set_note_starred`) show starred notes.
-- **Recent** comes next: notes opened on this device, newest first. Each
-  row's preview is the note's text without Markdown syntax (`plain_text`
-  natively, `notePlainText` in the page, kept to the same cases).
+- **Recent** comes next: notes ordered by most recently edited, newest
+  first. Each row's preview is the note's text without Markdown syntax
+  (`plain_text` natively, `notePlainText` in the page, kept to the same cases).
 - A search box above the list searches titles and note text as the user
   types, through the local search index, and lists the matches in place of
   the list. The field uses the shared search styling and magnifying glass.

@@ -8,7 +8,7 @@ import { installTestShortcuts } from "./test/commandContext";
 import { runWorkspaceCommand } from "./workspaceCommands";
 import { mailClient } from "./data/client";
 import { notePublishingClient } from "./notePublishingClient";
-import { NotesWorkspace, relinkMessage } from "./NotesWorkspace";
+import { NOTE_VISIT_DELAY_MS, NotesWorkspace, relinkMessage } from "./NotesWorkspace";
 import { lastEditorProps } from "./test/NoteEditorStub";
 import { saveAiProvider } from "./aiSettings";
 import { formatDateTime, formatTimeOrDate } from "./dateFormatting";
@@ -925,6 +925,30 @@ describe("Notes workspace", () => {
       expect(screen.getByText("Saved")).toBeInTheDocument();
       await act(() => vi.advanceTimersByTimeAsync(1));
       expect(screen.queryByText("Saved")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("records a note visit only after staying on the note for the dwell delay", async () => {
+    const first = await mailClient.createNote(uniqueTitle("Skimmed"), "one");
+    const second = await mailClient.createNote(uniqueTitle("Stayed"), "two");
+    writeLastNoteTarget({ kind: "note", id: first.id });
+    const recordVisit = vi.spyOn(mailClient, "recordNoteVisit");
+    vi.useFakeTimers();
+    try {
+      render(<NotesWorkspace />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(NOTE_VISIT_DELAY_MS - 1); });
+      expect(recordVisit).not.toHaveBeenCalled();
+
+      fireEvent.click(noteList().getByRole("button", { name: new RegExp(second.title) }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(NOTE_VISIT_DELAY_MS - 1); });
+      expect(recordVisit).not.toHaveBeenCalled();
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(recordVisit).toHaveBeenCalledExactlyOnceWith(second.id);
     } finally {
       vi.useRealTimers();
     }
