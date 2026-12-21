@@ -90,7 +90,7 @@ export function AppWorkspaceDialogs({
         } : {
           title: taskEditor.initial?.title ?? taskEditor.thread.thread.subject,
           notes: taskEditor.initial?.notes ?? null,
-          kind: "action",
+          kind: taskEditor.initial?.kind ?? "action",
           dueKind: "none",
           timeZone,
         }}

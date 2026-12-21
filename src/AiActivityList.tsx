@@ -16,6 +16,7 @@ const FEATURE_LABELS: Record<string, string> = {
   agent_resolved_sweeper: "Expired & Handled Sweeper",
   agent_aging_replies: "Aging Reply Drafter",
   agent_stale_reads_digest: "Stale Reads Digest",
+  agent_unanswered_sent: "Unanswered Sent Follow-Up",
   brief: "Brief",
   summary: "Brief",
   suggestions: "Suggestions",

@@ -943,8 +943,8 @@ export function App() {
       setTaskRevision((current) => current + 1);
       return refreshTaskIndicators();
     },
-    openReplyDraft: async (messageId, accountId, draftText) => {
-      const opened = await correspondence.replyFromOutside(messageId, accountId, undefined, undefined, undefined, draftText);
+    openReplyDraft: async (messageId, accountId, draftText, mode = "reply") => {
+      const opened = await correspondence.replyFromOutside(messageId, accountId, undefined, undefined, undefined, draftText, mode);
       if (opened) setRightWorkspace(null);
       return Boolean(opened);
     },

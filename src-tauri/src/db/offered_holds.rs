@@ -302,6 +302,57 @@ fn conversation_of(connection: &Connection, hold: &OfferedTimeHold) -> DbResult<
         .optional()?)
 }
 
+/// What an assistant needs to know about a conversation's offered-time holds:
+/// unreleased, unexpired holds (including slots whose time has already passed
+/// so a follow-up draft can acknowledge them), and whether any hold on the
+/// thread was already released as `booked` after a given instant.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ThreadHoldsSummary {
+    pub unreleased: Vec<OfferedTimeHold>,
+    pub booked_after: bool,
+}
+
+pub(crate) fn thread_holds_for_agent(
+    connection: &Connection,
+    account_id: &str,
+    thread_id: &str,
+    provider_thread_id: &str,
+    since_rfc3339: &str,
+    now: DateTime<Utc>,
+) -> DbResult<ThreadHoldsSummary> {
+    let holds = query_holds(
+        connection,
+        "WHERE account_id = ?1
+           AND (thread_id = ?2
+                OR (thread_id IS NULL AND sent_message_id IN (SELECT id FROM messages WHERE thread_id = ?3)))
+         ORDER BY start_at, id",
+        params![account_id, provider_thread_id, thread_id],
+    )?;
+    let since = parse_time(since_rfc3339).ok();
+    let mut summary = ThreadHoldsSummary::default();
+    for hold in holds {
+        if hold.release_reason.as_deref() == Some("booked") {
+            let after = match (
+                hold.released_at.as_deref().and_then(|v| parse_time(v).ok()),
+                since,
+            ) {
+                (Some(released), Some(cutoff)) => released >= cutoff,
+                _ => false,
+            };
+            if after {
+                summary.booked_after = true;
+            }
+            continue;
+        }
+        if hold.released_at.is_none()
+            && parse_time(&hold.expires_at).is_ok_and(|expires| expires > now)
+        {
+            summary.unreleased.push(hold);
+        }
+    }
+    Ok(summary)
+}
+
 /// Active holds, soonest-ending first, each with its local conversation.
 fn active_holds(
     connection: &Connection,

@@ -22,6 +22,16 @@ pub(crate) const MAX_EXCERPT_CHARS: usize = 240;
 
 pub(crate) const MIN_RESOLVED_CONFIDENCE: f64 = 0.75;
 pub(crate) const MIN_REPLY_CONFIDENCE: f64 = 0.70;
+pub(crate) const MIN_FOLLOW_UP_CONFIDENCE: f64 = 0.75;
+
+/// Unanswered Sent Follow-Up: ignore sent mail older than this window so
+/// enabling the assistant never dredges up stale history.
+pub(crate) const UNANSWERED_SENT_LOOKBACK_DAYS: i64 = 30;
+/// Stop proposing automatic follow-ups after this many consecutive own
+/// messages at the tail of a thread.
+pub(crate) const UNANSWERED_SENT_MAX_CONSECUTIVE_OWN: usize = 3;
+/// Skip outbound broadcasts with more external recipients than this.
+pub(crate) const UNANSWERED_SENT_MAX_RECIPIENTS: usize = 8;
 
 /// Sender Hygiene Advisor: how far back triage telemetry counts.
 pub(crate) const HYGIENE_LOOKBACK_DAYS: i64 = 90;
@@ -60,6 +70,7 @@ pub(crate) const EXPIRY_ARCHIVE_AS_EXPIRED_DAYS: i64 = 21;
 pub(crate) const EXPIRY_ARCHIVE_AS_RESOLVED_DAYS: i64 = 21;
 pub(crate) const EXPIRY_SENDER_HYGIENE_DAYS: i64 = 30;
 pub(crate) const EXPIRY_DIGEST_ITEM_DAYS: i64 = 14;
+pub(crate) const EXPIRY_DRAFT_FOLLOW_UP_DAYS: i64 = 7;
 
 pub(crate) fn valid_schedule_hours(hours: Option<i64>) -> bool {
     matches!(hours, None | Some(24) | Some(168))

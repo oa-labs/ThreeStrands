@@ -44,6 +44,15 @@ pub(crate) struct RelatedEventContext {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct OfferedHoldContext {
+    pub start: String,
+    pub end: String,
+    pub expires_at: String,
+    pub passed: bool,
+    pub conflict_title: Option<String>,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct CandidateThread {
     pub thread_id: String,
     pub account_id: String,
@@ -55,6 +64,9 @@ pub(crate) struct CandidateThread {
     pub messages: Vec<CandidateMessage>,
     pub related_threads: Vec<RelatedThreadContext>,
     pub related_events: Vec<RelatedEventContext>,
+    pub consecutive_own_count: usize,
+    pub external_recipients: Vec<String>,
+    pub offered_holds: Vec<OfferedHoldContext>,
 }
 
 #[derive(Clone, Debug)]

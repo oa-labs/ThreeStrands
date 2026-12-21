@@ -2,12 +2,15 @@ import { describe, expect, it } from "vitest";
 import type { InboxAgentRunCost, InboxAgentRunUsage, InboxAgentProposal } from "./domain";
 import {
   formatMessageExcerpt,
+  formatProposalParty,
   formatRelativeRunTime,
   formatScheduleLabel,
   describeRunCost,
   formatShortAge,
+  isSafeForBatchArchive,
   priceRunUsage,
   projectedMonthlyCost,
+  proposalKindLabel,
   proposalPriorityRank,
   sortProposals,
 } from "./inboxAssistantCard";
@@ -171,5 +174,36 @@ describe("assistant run cost", () => {
     expect(projectedMonthlyCost([run([])], prices, 24)).toMatchObject({ perRunUsd: 0, monthlyUsd: 0, noAiCalls: true });
     expect(projectedMonthlyCost([run([row()])], {}, 24)).toMatchObject({ perRunUsd: null, monthlyUsd: null, partlyUnpriced: true });
     expect(projectedMonthlyCost([run([row()]), run([row({ reportedCostRequests: 2, reportedCostUsd: 1 })])], {}, 24)).toMatchObject({ partlyUnpriced: true });
+  });
+});
+
+describe("unanswered sent follow-up helpers", () => {
+  it("labels repeated follow-ups, formats recipients, ranks with replies, and blocks batch archive", () => {
+    const first = makeProposal({
+      agentId: "unanswered_sent",
+      kind: "draft_follow_up",
+      threadSender: "Stan <stan@example.com>",
+      payload: { consecutiveOwnCount: 1, recipients: ["Stan <stan@example.com>"] },
+    });
+    const second = makeProposal({
+      agentId: "unanswered_sent",
+      kind: "draft_follow_up",
+      threadSender: "Stan <stan@example.com>",
+      payload: { consecutiveOwnCount: 2, recipients: ["Stan <stan@example.com>", "Ana <ana@example.com>"] },
+    });
+
+    expect(proposalKindLabel(first)).toBe("Follow Up");
+    expect(proposalKindLabel(second)).toBe("Follow Up #2");
+    expect(formatProposalParty(first)).toEqual({ label: "To: Stan", title: "Stan <stan@example.com>" });
+    expect(formatProposalParty(second)).toEqual({
+      label: "To: Stan, Ana",
+      title: "Stan <stan@example.com>, Ana <ana@example.com>",
+    });
+    expect(formatProposalParty(makeProposal({ kind: "draft_reply", threadSender: "Alice <alice@example.com>" }))).toEqual({
+      label: "Alice",
+      title: "alice@example.com",
+    });
+    expect(proposalPriorityRank(first)).toBe(1);
+    expect(isSafeForBatchArchive(first)).toBe(false);
   });
 });

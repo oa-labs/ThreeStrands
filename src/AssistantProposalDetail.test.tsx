@@ -83,4 +83,34 @@ describe("AssistantProposalDetail draft options", () => {
     fireEvent.click(screen.getByRole("button", { name: "Review Draft" }));
     expect(onReviewDraft).toHaveBeenLastCalledWith(second, "Full reply b");
   });
+
+  it("renders unanswered sent follow-up actions without Archive and supports Gentle Close", () => {
+    const onReviewDraft = vi.fn();
+    const followUp: InboxAgentProposal = {
+      ...proposal("f", "No rush if timing changed."),
+      agentId: "unanswered_sent",
+      kind: "draft_follow_up",
+      headline: "Follow up with Stan on meeting times",
+      reason: "You offered two times 5 days ago.",
+      payload: {
+        replyDraft: "Do either of those times still work?",
+        gentleOutDraft: "No rush if timing changed.",
+        consecutiveOwnCount: 2,
+        offeredHoldStatus: "1 offered time has passed",
+        recipients: ["Stan <stan@example.com>", "Ana <ana@example.com>"],
+      },
+    };
+    view(followUp, onReviewDraft);
+    expect(screen.getByText("Follow Up #2")).toBeInTheDocument();
+    expect(screen.getByText("To: Stan, Ana")).toBeInTheDocument();
+    expect(screen.getByText("1 offered time has passed")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Archive" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add Waiting Task" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Review Follow-Up" }));
+    expect(onReviewDraft).toHaveBeenLastCalledWith(followUp, "Do either of those times still work?");
+    fireEvent.click(screen.getByRole("button", { name: "Gentle Close" }));
+    fireEvent.click(screen.getByRole("button", { name: "Review Gentle Close" }));
+    expect(onReviewDraft).toHaveBeenLastCalledWith(followUp, "No rush if timing changed.");
+  });
 });

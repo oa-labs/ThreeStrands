@@ -19,15 +19,17 @@ pub(crate) enum AgentId {
     AgingReplies,
     SenderHygiene,
     StaleReadsDigest,
+    UnansweredSent,
 }
 
 impl AgentId {
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::StaleReads,
         Self::ResolvedAndExpired,
         Self::AgingReplies,
         Self::SenderHygiene,
         Self::StaleReadsDigest,
+        Self::UnansweredSent,
     ];
 
     pub(crate) fn as_str(self) -> &'static str {
@@ -37,6 +39,7 @@ impl AgentId {
             Self::AgingReplies => "aging_replies",
             Self::SenderHygiene => "sender_hygiene",
             Self::StaleReadsDigest => "stale_reads_digest",
+            Self::UnansweredSent => "unanswered_sent",
         }
     }
 
@@ -47,6 +50,7 @@ impl AgentId {
             "aging_replies" => Some(Self::AgingReplies),
             "sender_hygiene" => Some(Self::SenderHygiene),
             "stale_reads_digest" => Some(Self::StaleReadsDigest),
+            "unanswered_sent" => Some(Self::UnansweredSent),
             _ => None,
         }
     }
@@ -92,6 +96,14 @@ impl AgentId {
                 default_max_threads: 30,
                 default_include_starred: false,
                 default_schedule_hours: Some(168),
+            },
+            Self::UnansweredSent => AgentCatalogEntry {
+                name: "Unanswered Sent Follow-Up",
+                description: "Spots sent emails with unanswered questions or offered meeting times and stages a follow-up draft for your review.",
+                default_age_days: 3,
+                default_max_threads: 10,
+                default_include_starred: true,
+                default_schedule_hours: Some(24),
             },
         }
     }
@@ -247,6 +259,7 @@ pub(crate) enum ProposalKind {
     DraftReply,
     SenderHygiene,
     DigestItem,
+    DraftFollowUp,
 }
 
 impl ProposalKind {
@@ -258,6 +271,7 @@ impl ProposalKind {
             Self::DraftReply => "draft_reply",
             Self::SenderHygiene => "sender_hygiene",
             Self::DigestItem => "digest_item",
+            Self::DraftFollowUp => "draft_follow_up",
         }
     }
 
@@ -272,6 +286,7 @@ impl ProposalKind {
             Self::ArchiveAsResolved => policy::EXPIRY_ARCHIVE_AS_RESOLVED_DAYS,
             Self::SenderHygiene => policy::EXPIRY_SENDER_HYGIENE_DAYS,
             Self::DigestItem => policy::EXPIRY_DIGEST_ITEM_DAYS,
+            Self::DraftFollowUp => policy::EXPIRY_DRAFT_FOLLOW_UP_DAYS,
         };
         days * 86_400
     }
@@ -284,6 +299,7 @@ impl ProposalKind {
             "draft_reply" => Some(Self::DraftReply),
             "sender_hygiene" => Some(Self::SenderHygiene),
             "digest_item" => Some(Self::DigestItem),
+            "draft_follow_up" => Some(Self::DraftFollowUp),
             _ => None,
         }
     }
@@ -374,6 +390,12 @@ pub(crate) struct ProposalPayload {
     pub inbox_thread_ids: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommendation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consecutive_own_count: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offered_hold_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipients: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

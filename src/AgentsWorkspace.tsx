@@ -11,15 +11,15 @@ import { formatShortcut } from "./shortcutLabels";
 import type { Account, InboxAgentConfig, InboxAgentId, InboxAgentProposal } from "./domain";
 import { ICON_SIZE } from "./iconSizes";
 import {
-  ASSISTANT_KIND_LABELS,
   ASSISTANT_SORT_OPTIONS,
   describeRunCost,
   digestGist,
-  formatProposalSender,
+  formatProposalParty,
   formatRelativeRunTime,
   formatScheduleLabel,
   formatShortAge,
   isSafeForBatchArchive,
+  proposalKindLabel,
   proposalTakeaways,
   sortProposals,
   type AssistantSortOrder,
@@ -198,12 +198,13 @@ export function AgentsWorkspace({
         }
         if (!activeProposal) return;
         if (e.key === "e") {
+          if (activeProposal.kind === "draft_follow_up") return;
           e.preventDefault();
           onArchiveProposal(activeProposal);
         } else if (e.key === "n" && activeProposal.kind === "archive_with_summary") {
           e.preventDefault();
           onSaveToNoteAndArchive(activeProposal);
-        } else if (e.key === "r" && activeProposal.kind === "draft_reply" && activeProposal.payload.replyDraft) {
+        } else if (e.key === "r" && (activeProposal.kind === "draft_reply" || activeProposal.kind === "draft_follow_up") && activeProposal.payload.replyDraft) {
           e.preventDefault();
           onReviewDraft(activeProposal, activeProposal.payload.replyDraft);
         } else if (e.key === "x") {
@@ -366,7 +367,7 @@ export function AgentsWorkspace({
                   );
                 }
 
-                const sender = formatProposalSender(proposal.threadSender);
+                const sender = formatProposalParty(proposal);
                 const shortAge = formatShortAge(proposal.threadLastReceivedAt);
                 const deadline = proposal.payload.deadline?.trim();
                 const subject = proposal.headline || proposal.threadSubject || "(No subject)";
@@ -386,7 +387,7 @@ export function AgentsWorkspace({
                     onClick={() => selectEntry(proposal.id)}
                   >
                     <div className="assistant-queue-row-top">
-                      <span className="assistant-kind-badge">{ASSISTANT_KIND_LABELS[proposal.kind]}</span>
+                      <span className="assistant-kind-badge">{proposalKindLabel(proposal)}</span>
                       {deadline ? <span className="assistant-deadline-badge">{deadline}</span> : null}
                       {shortAge ? <span className="assistant-queue-age">{shortAge}</span> : null}
                     </div>

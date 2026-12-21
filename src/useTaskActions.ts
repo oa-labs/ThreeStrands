@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import type { ActionProposal, Goal, TaskProposal, ThreadDetail, ThreadTask } from "./domain";
+import type { ActionProposal, Goal, TaskKind, TaskProposal, ThreadDetail, ThreadTask } from "./domain";
 import { isTaskOwnerAccount } from "./taskAccounts";
 import type { TaskWorkspaceHandle } from "./TaskSidebar";
 import type { TaskEditorValues } from "./TaskEditorDialog";
@@ -16,7 +16,7 @@ type TaskEditorWaiter = { onSaved?(task: ThreadTask): void; onCancelled?(): void
 export type TaskFormRequest = { kind: "conversation"; threadId: string; accountId: string } | { kind: "goal"; goalId: string; accountId: string };
 
 export type TaskEditorState =
-  | ({ kind: "new"; thread: ThreadDetail; initial?: { title?: string; notes?: string | null } } & TaskEditorWaiter)
+  | ({ kind: "new"; thread: ThreadDetail; initial?: { title?: string; notes?: string | null; kind?: TaskKind } } & TaskEditorWaiter)
   | ({ kind: "goal"; accountId: string; goalId: string } & TaskEditorWaiter)
   | { kind: "edit"; task: ThreadTask }
   | {
