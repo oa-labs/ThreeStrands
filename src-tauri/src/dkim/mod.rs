@@ -127,6 +127,10 @@ pub enum SignatureOutcome {
 pub enum DmarcOutcome {
     Pass,
     NoPolicy,
+    /// A DNS error stopped the `_dmarc` tree walk, so whether the domain
+    /// publishes a policy (and its `adkim` mode) is unknown. Transient:
+    /// callers must not persist this as a final verdict.
+    Unavailable,
 }
 
 /// A DMARC `p=`/`sp=` value.
@@ -325,12 +329,9 @@ fn parse_signature(field: &HeaderField) -> Result<ParsedSignature, SignatureOutc
         Some(value) => {
             let cleaned = clean_token(value);
             let domain_part = match cleaned.rsplit_once('@') {
-                Some((local, dom)) => {
-                    if local.is_empty() {
-                        return Err(malformed);
-                    }
-                    dom.to_string()
-                }
+                // RFC 6376 3.5: i= is `[ Local-part ] "@" domain-name`; an
+                // empty local part (i=@example.com) is common and valid.
+                Some((_local, dom)) => dom.to_string(),
                 None => cleaned.clone(),
             };
             let Some(identity) = clean_domain(&domain_part) else {
@@ -347,8 +348,9 @@ fn parse_signature(field: &HeaderField) -> Result<ParsedSignature, SignatureOutc
     };
     let mut signed_headers: Vec<String> = Vec::new();
     for entry in headers_value.split(':') {
+        // h= may be folded across lines (FWS around the colons).
         let name = entry
-            .trim_matches(|c: char| c == ' ' || c == '\t')
+            .trim_matches(|c: char| matches!(c, ' ' | '\t' | '\r' | '\n'))
             .to_ascii_lowercase();
         if name.is_empty() {
             continue;
@@ -544,7 +546,13 @@ async fn evaluate_signature(
                 return SignatureOutcome::BadSignature;
             };
             let ed_signature = EdSignature::from_bytes(&sig_bytes);
-            if verifying_key.verify(&data, &ed_signature).is_err() {
+            // RFC 8463 section 3: ed25519-sha256 signs the SHA-256 hash of
+            // the canonicalized header data with PureEdDSA, not the data.
+            let header_hash = Sha256::digest(&data);
+            if verifying_key
+                .verify(header_hash.as_slice(), &ed_signature)
+                .is_err()
+            {
                 return SignatureOutcome::BadSignature;
             }
             SignatureOutcome::Pass(PassDetails {
@@ -640,7 +648,12 @@ fn parse_dmarc_record(bytes: &[u8], domain: &str) -> Option<DmarcPolicy> {
 /// a single-label name and after [`MAX_DMARC_QUERIES`] queries. The
 /// first record beginning `v=DMARC1` wins; a malformed such record
 /// means no policy (the walk stops), as does any DNS error.
-async fn lookup_dmarc_policy(from_domain: &str, resolver: &dyn TxtResolver) -> Option<DmarcPolicy> {
+/// `Err(())` when a DNS error interrupted the walk (unknown, retryable),
+/// `Ok(None)` when no name on the walk publishes a DMARC record.
+async fn lookup_dmarc_policy(
+    from_domain: &str,
+    resolver: &dyn TxtResolver,
+) -> Result<Option<DmarcPolicy>, ()> {
     let labels: Vec<&str> = from_domain.split('.').collect();
     let mut queries = 0usize;
     for start in 0..labels.len() {
@@ -650,7 +663,10 @@ async fn lookup_dmarc_policy(from_domain: &str, resolver: &dyn TxtResolver) -> O
         if start > 0 && labels.len() - start < 2 {
             break;
         }
-        let domain = labels.get(start..)?.join(".");
+        let Some(rest) = labels.get(start..) else {
+            return Ok(None);
+        };
+        let domain = rest.join(".");
         let query_name = format!("_dmarc.{domain}");
         let Ok(dns_name) = DnsName::parse(&query_name) else {
             continue;
@@ -658,7 +674,7 @@ async fn lookup_dmarc_policy(from_domain: &str, resolver: &dyn TxtResolver) -> O
         queries += 1;
         let answer = match resolver.lookup_txt(&dns_name).await {
             Ok(answer) => answer,
-            Err(_) => return None,
+            Err(_) => return Err(()),
         };
         let records = match answer {
             TxtAnswer::Found { records, .. } => records,
@@ -667,11 +683,11 @@ async fn lookup_dmarc_policy(from_domain: &str, resolver: &dyn TxtResolver) -> O
         for record in &records {
             let bytes = record.concatenated();
             if starts_with_dmarc1(&bytes) {
-                return parse_dmarc_record(&bytes, &domain);
+                return Ok(parse_dmarc_record(&bytes, &domain));
             }
         }
     }
-    None
+    Ok(None)
 }
 
 fn neutral_reason(signatures: &[SignatureOutcome], malformed_headers: bool) -> NeutralReason {
@@ -815,9 +831,13 @@ pub async fn verify_dkim(
             .as_ref()
             .is_some_and(|from| passes.iter().any(|pass| aligns_loosely(from, &pass.domain)));
         let mut policy: Option<DmarcPolicy> = None;
+        let mut dmarc_unavailable = false;
         if loose_align {
             if let Some(from) = from_domain.as_ref() {
-                policy = lookup_dmarc_policy(from, resolver).await;
+                match lookup_dmarc_policy(from, resolver).await {
+                    Ok(found) => policy = found,
+                    Err(()) => dmarc_unavailable = true,
+                }
             }
         }
         let dmarc_pass = policy.as_ref().is_some_and(|found| {
@@ -830,6 +850,11 @@ pub async fn verify_dkim(
         let summary = if dmarc_pass {
             VerificationSummary::AlignedPass {
                 dmarc: DmarcOutcome::Pass,
+                signer_domains: signer_domains.clone(),
+            }
+        } else if loose_align && dmarc_unavailable {
+            VerificationSummary::AlignedPass {
+                dmarc: DmarcOutcome::Unavailable,
                 signer_domains: signer_domains.clone(),
             }
         } else if loose_align && policy.is_none() {

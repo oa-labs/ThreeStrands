@@ -120,7 +120,11 @@ impl TestKey<'_> {
 
     fn sign(&self, data: &[u8]) -> Vec<u8> {
         match self {
-            TestKey::Ed(key) => key.sign(data).to_bytes().to_vec(),
+            // RFC 8463: Ed25519 signs the SHA-256 hash of the header data.
+            TestKey::Ed(key) => key
+                .sign(<sha2::Sha256 as sha2::Digest>::digest(data).as_slice())
+                .to_bytes()
+                .to_vec(),
             TestKey::Rsa(key) => Box::<[u8]>::from(key.sign(data)).to_vec(),
         }
     }
@@ -206,7 +210,12 @@ fn sign_message(
     key: &TestKey<'_>,
     opts: &SignOptions,
 ) -> Vec<u8> {
-    let normalized_body = canon::normalize_line_endings(body.as_bytes());
+    // Mirror parse_message: only an all-LF body is converted.
+    let normalized_body = if body.contains("\r\n") {
+        body.as_bytes().to_vec()
+    } else {
+        canon::normalize_line_endings(body.as_bytes())
+    };
     let canon_body = canon::canonicalize_body(&normalized_body, opts.body_canon);
     let effective_len = match opts.body_length {
         Some(length) if (length as usize) < canon_body.len() => length as usize,
@@ -1189,4 +1198,129 @@ async fn rfc6376_appendix_a_vector_passes() {
             signer_domains: vec!["example.com".to_string()],
         }
     );
+}
+
+#[tokio::test]
+async fn crlf_message_keeps_a_stray_bare_lf_in_the_body() {
+    // The signer hashed the bare LF as content; converting it to CRLF
+    // would turn a valid signature into a body-hash mismatch warning.
+    let key = ed_key(7);
+    let opts = SignOptions::new("example.com");
+    let message = sign_message(
+        &base_headers("joe@example.com"),
+        "line one\r\nhas a bare\nLF inside\r\n",
+        &TestKey::Ed(&key),
+        &opts,
+    );
+    let resolver = MockResolver::new();
+    script_key(
+        &resolver,
+        &opts.selector,
+        "example.com",
+        &ed_key_record(&key),
+    );
+    script_no_dmarc(&resolver, "example.com");
+    let outcome = verify(&message, &resolver).await;
+    assert!(
+        matches!(outcome.signatures.first(), Some(SignatureOutcome::Pass(_))),
+        "outcome: {outcome:?}"
+    );
+}
+
+#[tokio::test]
+async fn rfc8463_appendix_a_vector_passes_both_signatures() {
+    // RFC 8463 Appendix A.3: one ed25519-sha256 and one rsa-sha256
+    // (1024-bit) signature, relaxed/relaxed, with over-signed From, Subject
+    // and Date and spaces around the h= separators. The Ed25519 signature
+    // only verifies over the SHA-256 hash of the header data (RFC 8463
+    // section 3). Only the RFC's public keys are used here.
+    let message = concat!(
+        "DKIM-Signature: v=1; a=ed25519-sha256; c=relaxed/relaxed;\r\n",
+        " d=football.example.com; i=@football.example.com;\r\n",
+        " q=dns/txt; s=brisbane; t=1528637909; h=from : to :\r\n",
+        " subject : date : message-id : from : subject : date;\r\n",
+        " bh=2jUSOH9NhtVGCQWNr9BrIAPreKQjO6Sn7XIkfJVOzv8=;\r\n",
+        " b=/gCrinpcQOoIfuHNQIbq4pgh9kyIK3AQUdt9OdqQehSwhEIug4D11Bus\r\n",
+        " Fa3bT3FY5OsU7ZbnKELq+eXdp1Q1Dw==\r\n",
+        "DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed;\r\n",
+        " d=football.example.com; i=@football.example.com;\r\n",
+        " q=dns/txt; s=test; t=1528637909; h=from : to : subject :\r\n",
+        " date : message-id : from : subject : date;\r\n",
+        " bh=2jUSOH9NhtVGCQWNr9BrIAPreKQjO6Sn7XIkfJVOzv8=;\r\n",
+        " b=F45dVWDfMbQDGHJFlXUNB2HKfbCeLRyhDXgFpEL8GwpsRe0IeIixNTe3\r\n",
+        " DhCVlUrSjV4BwcVcOF6+FF3Zo9Rpo1tFOeS9mPYQTnGdaSGsgeefOsk2Jz\r\n",
+        " dA+L10TeYt9BgDfQNZtKdN1WO//KgIqXP7OdEFE4LjFYNcUxZQ4FADY+8=\r\n",
+        "From: Joe SixPack <joe@football.example.com>\r\n",
+        "To: Suzie Q <suzie@shopping.example.net>\r\n",
+        "Subject: Is dinner ready?\r\n",
+        "Date: Fri, 11 Jul 2003 21:00:37 -0700 (PDT)\r\n",
+        "Message-ID: <20030712040037.46341.5F8J@football.example.com>\r\n",
+        "\r\n",
+        "Hi.\r\n",
+        "\r\n",
+        "We lost the game.  Are you hungry yet?\r\n",
+        "\r\n",
+        "Joe.\r\n",
+        "\r\n",
+    );
+    let resolver = MockResolver::new();
+    script_key(
+        &resolver,
+        "brisbane",
+        "football.example.com",
+        "v=DKIM1; k=ed25519; p=11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=",
+    );
+    script_key(
+        &resolver,
+        "test",
+        "football.example.com",
+        concat!(
+            "v=DKIM1; k=rsa; p=MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDkHlOQoBTzWR",
+            "iGs5V6NpP3idY6Wk08a5qhdR6wy5bdOKb2jLQiY/J16JYi0Qvx/byYzCNb3W91y3FutAC",
+            "DfzwQ/BC/e/8uBsCR+yz1Lxj+PL6lHvqMKrM3rG4hstT5QjvHO9PzoxZyVYLzBfO2EeC3",
+            "Ip3G+2kryOTIKT+l/K4w3QIDAQAB",
+        ),
+    );
+    script_no_dmarc(&resolver, "football.example.com");
+    script_no_dmarc(&resolver, "example.com");
+    let outcome = verify(message.as_bytes(), &resolver).await;
+    assert_eq!(outcome.signatures.len(), 2, "outcome: {outcome:?}");
+    for (signature, selector) in outcome.signatures.iter().zip(["brisbane", "test"]) {
+        match signature {
+            SignatureOutcome::Pass(details) => assert_eq!(details.selector, selector),
+            other => panic!("expected Pass for {selector}, got {other:?}"),
+        }
+    }
+    assert!(
+        matches!(outcome.summary, VerificationSummary::AlignedPass { .. }),
+        "outcome: {outcome:?}"
+    );
+}
+
+#[tokio::test]
+async fn dmarc_dns_error_is_unavailable_not_no_policy() {
+    // A failed _dmarc lookup leaves adkim unknown: report it as retryable
+    // rather than as "no policy", which a caller would persist as final.
+    let opts = SignOptions::new("example.com");
+    let (message, key) = signed_ed_message("joe@example.com", &opts);
+    let resolver = MockResolver::new();
+    script_key(
+        &resolver,
+        &opts.selector,
+        "example.com",
+        &ed_key_record(&key),
+    );
+    resolver.error(&dns_name("_dmarc.example.com"), DnsError::Timeout);
+    let outcome = verify(&message, &resolver).await;
+    assert!(
+        matches!(
+            outcome.summary,
+            VerificationSummary::AlignedPass {
+                dmarc: DmarcOutcome::Unavailable,
+                ..
+            }
+        ),
+        "outcome: {outcome:?}"
+    );
+    assert_eq!(outcome.dmarc_policy, None);
 }

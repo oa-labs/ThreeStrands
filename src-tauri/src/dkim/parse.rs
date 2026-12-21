@@ -83,7 +83,14 @@ fn split_crlf(block: &[u8]) -> Vec<&[u8]> {
 /// problems set `malformed` and parsing continues on a best-effort basis
 /// within the limits above.
 pub fn parse_message(raw: &[u8]) -> ParsedMessage {
-    let normalized = normalize_line_endings(raw);
+    // Only a message stored with bare LF line endings throughout (a store
+    // that dropped CR) is converted. A CRLF message keeps any stray bare LF
+    // as content, exactly as the signer's canonicalization saw it.
+    let normalized = if raw.windows(2).any(|pair| pair == b"\r\n") {
+        raw.to_vec()
+    } else {
+        normalize_line_endings(raw)
+    };
     let (header_block, body) = match find_subslice(&normalized, b"\r\n\r\n") {
         Some(index) => (
             normalized.get(..index).unwrap_or(&[]).to_vec(),
