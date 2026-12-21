@@ -204,6 +204,11 @@ describe("primary workspace headers", () => {
     expect(lastDeclaration(person, "margin-top")).toBe("calc(var(--mail-header-eyebrow-height) + var(--space-1))");
     expect(lastDeclaration(`${person} .context-person-header`, "height")).toBe("calc(var(--text-page-title) * var(--leading-tight))");
     expect(lastDeclaration(`${person} .context-person-header`, "align-items")).toBe("center");
+    // A lone launcher shares that line instead of centring across the eyebrow and title rows.
+    const lone = ".mail-context-panel > .context-ai-row:not(:has(> .context-ai-launcher ~ .context-ai-launcher)) > .context-ai-launcher";
+    expect(lastDeclaration(lone, "align-self")).toBe("start");
+    expect(lastDeclaration(lone, "margin-top")).toBe(lastDeclaration(person, "margin-top"));
+    expect(lastDeclaration(lone, "height")).toBe(lastDeclaration(`${person} .context-person-header`, "height"));
     expect(lastDeclaration(".contact-avatar.context-person-avatar", "--avatar-size")).toBe("var(--control-h-sm)");
     // Detail and notes sit under the name, indented past the avatar and its gap.
     expect(lastDeclaration(".context-person-notes", "margin-left")).toBe("calc(var(--control-h-sm) + var(--space-2))");

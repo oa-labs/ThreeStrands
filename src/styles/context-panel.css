@@ -337,6 +337,15 @@
   grid-column: 1;
   justify-self: start;
 }
+/* A lone launcher sits on the title line with the person, rather than centred
+   across the eyebrow and title rows. */
+.mail-context-panel > .context-ai-row:not(:has(> .context-ai-launcher ~ .context-ai-launcher)) > .context-ai-launcher {
+  align-self: start;
+  display: flex;
+  align-items: center;
+  height: calc(var(--text-page-title) * var(--leading-tight));
+  margin-top: calc(var(--mail-header-eyebrow-height) + var(--space-1));
+}
 .mail-context-panel > .context-ai-row:has(> .context-ai-launcher ~ .context-ai-launcher) > .context-ai-launcher {
   align-self: start;
   justify-self: stretch;
