@@ -9,7 +9,6 @@ use crate::provider::{
 
 use crate::provider::imap::plan::SyncPlan;
 use crate::provider::imap::policy::{self};
-use crate::provider::imap::rfc822::to_raw_message;
 use crate::provider::imap::search::{
     self, render_imap, ImapSearchContext, ImapSearchOutcome, LocalFilter,
 };
@@ -406,10 +405,12 @@ impl ImapProvider {
             };
             // Reuse the ingest parser; a per-message oversize/parse failure is
             // not proof of an attachment, so skip it rather than fail.
-            let raw = match to_raw_message(&cached.raw, &message_id, Vec::new()) {
-                Ok(raw) => raw,
-                Err(_) => continue,
-            };
+            let raw =
+                match crate::smime::to_raw_message_for_ingest(&cached.raw, &message_id, Vec::new())
+                {
+                    Ok(raw) => raw,
+                    Err(_) => continue,
+                };
             match crate::mime::normalize(&raw) {
                 Ok(normalized) if !normalized.attachments.is_empty() => return Ok(true),
                 _ => {}

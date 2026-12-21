@@ -19,7 +19,7 @@ use crate::provider::imap::fetch::{
 use crate::provider::imap::labels::merge_label_sets;
 use crate::provider::imap::plan::{self, CatalogMailbox, SyncPlan};
 use crate::provider::imap::policy::{self, SyncLimits};
-use crate::provider::imap::rfc822::{self, to_raw_message};
+use crate::provider::imap::rfc822;
 use crate::provider::imap::session::ImapSession;
 use crate::provider::imap::threading::{self, ThreadState, ThreadingInput};
 use crate::provider::imap::{
@@ -896,7 +896,11 @@ impl ImapProvider {
             };
 
             let id = message_id.clone();
-            match mail_work::run(move || to_raw_message(&raw, &id, label_ids)).await {
+            match mail_work::run(move || {
+                crate::smime::to_raw_message_for_ingest(&raw, &id, label_ids)
+            })
+            .await
+            {
                 Ok(mut message) => {
                     // Point the message at the surviving thread id.
                     message.thread_id = thread_id.to_string();

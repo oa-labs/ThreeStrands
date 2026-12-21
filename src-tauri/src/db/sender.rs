@@ -9,9 +9,11 @@ use super::messages::resolve_body;
 use super::{serialization_error, Database, DbResult};
 use crate::mime::RawMessage;
 use crate::models::{SenderFamiliarity, SenderHistory, SenderThread};
-use crate::sender_trust::{message_trust, AuthenticationVerdicts, MessageTrust};
+use crate::sender_trust::{
+    message_trust, AuthenticationVerdicts, MessageTrust, SmimeCertificate, SmimeVerdict,
+};
 use rusqlite::{params, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Most conversations a sender history lists.
 pub(crate) const MAX_SENDER_THREADS: usize = 50;
@@ -64,6 +66,166 @@ pub(crate) struct StoredVerification {
     pub signatures: String,
     pub one_click_url: Option<String>,
     pub verified_at: String,
+}
+
+/// One evaluated S/MIME signer, as persisted in
+/// `message_smime_verification.signers`. `status` is the
+/// [`SmimeVerdict`] status vocabulary; the certificate is present
+/// whenever the signer certificate was located.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StoredSmimeSigner {
+    pub status: String,
+    pub certificate: Option<StoredSmimeCertificate>,
+    pub digest_algorithm: Option<String>,
+    pub signature_algorithm: Option<String>,
+    pub signing_time: Option<String>,
+}
+
+/// Display metadata for one S/MIME signer certificate, as persisted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StoredSmimeCertificate {
+    pub subject: String,
+    pub issuer: String,
+    pub san_emails: Vec<String>,
+    pub not_before: String,
+    pub not_after: String,
+    pub sha256_fingerprint: String,
+}
+
+/// The persisted S/MIME verdict for one message
+/// (`message_smime_verification`). `kind` and `status` are the table's
+/// CHECK vocabulary; `signers` holds [`StoredSmimeSigner`] records as
+/// JSON text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StoredSmimeVerification {
+    pub kind: String,
+    pub status: String,
+    pub signers: String,
+    pub verified_at: String,
+}
+
+/// Which S/MIME shape a stored payload's root MIME entity declares.
+/// Root only, like every S/MIME decision here: a nested signed part
+/// never makes a message S/MIME.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PayloadSmimeKind {
+    DetachedSigned,
+    OpaqueSigned,
+    Encrypted,
+}
+
+impl PayloadSmimeKind {
+    /// The `SmimeVerdict.kind` spelling for this shape.
+    pub(crate) fn as_str(&self) -> &'static str {
+        match self {
+            Self::DetachedSigned => "detachedSigned",
+            Self::OpaqueSigned => "opaqueSigned",
+            Self::Encrypted => "encrypted",
+        }
+    }
+
+    /// Whether this shape carries a signature to verify (encrypted
+    /// messages are detected only; decryption is Phase 3).
+    pub(crate) fn is_signed(&self) -> bool {
+        !matches!(self, Self::Encrypted)
+    }
+}
+
+/// Reads the S/MIME shape off a stored payload's root part. An
+/// unwrapped opaque message (`smime_unwrapped`, set only by our own
+/// ingest unwrapping) reads as opaque-signed; otherwise the root
+/// `Content-Type` decides, with a root `application/(x-)pkcs7-mime`
+/// of any other (or no) `smime-type` reading as opaque-signed.
+pub(crate) fn payload_smime_kind(message: &RawMessage) -> Option<PayloadSmimeKind> {
+    if message.smime_unwrapped {
+        return Some(PayloadSmimeKind::OpaqueSigned);
+    }
+    let root = &message.payload;
+    let header_type = root
+        .headers
+        .iter()
+        .find(|header| header.name.eq_ignore_ascii_case("Content-Type"))
+        .map(|header| crate::smime::detect::parse_content_type(&header.value));
+    let field_type = root
+        .mime_type
+        .contains(';')
+        .then(|| crate::smime::detect::parse_content_type(&root.mime_type));
+    let param = |name: &str| -> Option<String> {
+        header_type
+            .as_ref()
+            .and_then(|parsed| parsed.param(name))
+            .or_else(|| field_type.as_ref().and_then(|parsed| parsed.param(name)))
+            .map(str::to_string)
+    };
+    let media = root
+        .mime_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let media = if media.is_empty() {
+        header_type
+            .as_ref()
+            .map(|parsed| parsed.media.clone())
+            .unwrap_or_default()
+    } else {
+        media
+    };
+    match media.as_str() {
+        "multipart/signed" => match param("protocol") {
+            Some(protocol)
+                if protocol
+                    .trim()
+                    .eq_ignore_ascii_case("application/pkcs7-signature")
+                    || protocol
+                        .trim()
+                        .eq_ignore_ascii_case("application/x-pkcs7-signature") =>
+            {
+                Some(PayloadSmimeKind::DetachedSigned)
+            }
+            _ => None,
+        },
+        "application/pkcs7-mime" | "application/x-pkcs7-mime" => match param("smime-type") {
+            Some(kind)
+                if kind.trim().eq_ignore_ascii_case("enveloped-data")
+                    || kind.trim().eq_ignore_ascii_case("authenveloped-data") =>
+            {
+                Some(PayloadSmimeKind::Encrypted)
+            }
+            _ => Some(PayloadSmimeKind::OpaqueSigned),
+        },
+        _ => None,
+    }
+}
+
+/// Maps a stored (or freshly computed, not yet stored) S/MIME verdict
+/// onto the Trust section's verdict: the message-level outcome with
+/// the first signer whose outcome equals it (its certificate,
+/// algorithms, and signing time).
+pub(crate) fn smime_verdict_from_stored(row: &StoredSmimeVerification) -> SmimeVerdict {
+    let signers: Vec<StoredSmimeSigner> = serde_json::from_str(&row.signers).unwrap_or_default();
+    let signer = signers.iter().find(|signer| signer.status == row.status);
+    SmimeVerdict {
+        kind: row.kind.clone(),
+        status: row.status.clone(),
+        certificate: signer
+            .and_then(|signer| signer.certificate.as_ref())
+            .map(|certificate| SmimeCertificate {
+                subject: certificate.subject.clone(),
+                issuer: certificate.issuer.clone(),
+                san_emails: certificate.san_emails.clone(),
+                not_before: certificate.not_before.clone(),
+                not_after: certificate.not_after.clone(),
+                sha256_fingerprint: certificate.sha256_fingerprint.clone(),
+            }),
+        digest_algorithm: signer.and_then(|signer| signer.digest_algorithm.clone()),
+        signature_algorithm: signer.and_then(|signer| signer.signature_algorithm.clone()),
+        signing_time: signer.and_then(|signer| signer.signing_time.clone()),
+        verified_at: Some(row.verified_at.clone()),
+    }
 }
 
 /// Maps a stored (or freshly computed, not yet stored) verdict onto the
@@ -266,6 +428,21 @@ impl Database {
         message_id: &str,
         verdict: Option<&StoredVerification>,
     ) -> DbResult<Option<MessageTrust>> {
+        self.message_trust_with_verdicts(message_id, verdict, None)
+    }
+
+    /// [`Self::message_trust_with_verdict`] plus a freshly computed
+    /// S/MIME verdict on the same terms: when `smime_verdict` is present
+    /// it wins over the stored row (a transient `trustUnavailable`
+    /// ThreeStrands shows once but does not persist); when it is absent
+    /// the stored row decides, and a payload whose root is S/MIME with
+    /// no stored verdict reads `notChecked` with its kind.
+    pub fn message_trust_with_verdicts(
+        &self,
+        message_id: &str,
+        verdict: Option<&StoredVerification>,
+        smime_verdict: Option<&StoredSmimeVerification>,
+    ) -> DbResult<Option<MessageTrust>> {
         let stored = self.with_read_connection(|connection| {
             Ok(connection
                 .query_row(
@@ -277,19 +454,35 @@ impl Database {
         })?;
         // Decoded after the connection is released; a payload that no longer
         // parses leaves the section out rather than failing the panel.
-        let Some(mut trust) = stored
+        let Some(raw_message) = stored
             .and_then(|(legacy, compressed)| resolve_body(1, legacy, compressed).ok())
             .and_then(|payload| serde_json::from_str::<RawMessage>(&payload).ok())
             .filter(|message| !message.payload.headers.is_empty())
-            .map(|message| message_trust(&message))
         else {
             return Ok(None);
         };
+        let mut trust = message_trust(&raw_message);
         let row = match verdict {
             Some(row) => Some(row.clone()),
             None => self.stored_verification(message_id)?,
         };
         trust.authentication = row.as_ref().and_then(authentication_from_stored);
+        let smime_row = match smime_verdict {
+            Some(row) => Some(row.clone()),
+            None => self.stored_smime_verification(message_id)?,
+        };
+        trust.smime = match smime_row {
+            Some(row) => Some(smime_verdict_from_stored(&row)),
+            None => payload_smime_kind(&raw_message).map(|kind| SmimeVerdict {
+                kind: kind.as_str().to_string(),
+                status: "notChecked".to_string(),
+                certificate: None,
+                digest_algorithm: None,
+                signature_algorithm: None,
+                signing_time: None,
+                verified_at: None,
+            }),
+        };
         Ok(Some(trust))
     }
 
@@ -367,6 +560,68 @@ impl Database {
                     signer_domains,
                     verdict.signatures,
                     verdict.one_click_url,
+                    verdict.verified_at,
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// The persisted S/MIME verdict for one message, if ThreeStrands has
+    /// verified it. Stored verdicts are final: readers never re-verify.
+    pub fn stored_smime_verification(
+        &self,
+        message_id: &str,
+    ) -> DbResult<Option<StoredSmimeVerification>> {
+        self.with_read_connection(|connection| {
+            let found = connection
+                .query_row(
+                    "SELECT kind, status, signers, verified_at
+                     FROM message_smime_verification WHERE message_id = ?1",
+                    [message_id],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, String>(3)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            Ok(found.map(
+                |(kind, status, signers, verified_at)| StoredSmimeVerification {
+                    kind,
+                    status,
+                    signers,
+                    verified_at,
+                },
+            ))
+        })
+    }
+
+    /// Persists a final S/MIME verdict for one message. Callers only
+    /// store final outcomes; transient ones (trust unavailable) stay in
+    /// memory.
+    pub fn store_smime_verification(
+        &self,
+        message_id: &str,
+        verdict: &StoredSmimeVerification,
+    ) -> DbResult<()> {
+        self.with_connection(|connection| {
+            connection.execute(
+                "INSERT INTO message_smime_verification(message_id, kind, status, signers, verified_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(message_id) DO UPDATE SET
+                     kind = excluded.kind,
+                     status = excluded.status,
+                     signers = excluded.signers,
+                     verified_at = excluded.verified_at",
+                params![
+                    message_id,
+                    verdict.kind,
+                    verdict.status,
+                    verdict.signers,
                     verdict.verified_at,
                 ],
             )?;

@@ -318,6 +318,7 @@ mod tests {
                     .collect(),
                 ..MimePart::default()
             },
+            smime_unwrapped: false,
         }
     }
 

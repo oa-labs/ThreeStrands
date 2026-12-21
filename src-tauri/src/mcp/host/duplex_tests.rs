@@ -847,6 +847,7 @@ async fn fixture_with_attachment(
             ],
             ..Default::default()
         },
+        smime_unwrapped: false,
     };
     let mut message = mail_message(
         "att-msg",

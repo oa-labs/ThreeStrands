@@ -76,6 +76,7 @@ pub fn to_raw_message(
         snippet: String::new(),
         internal_date: String::new(),
         payload,
+        smime_unwrapped: false,
     })
 }
 

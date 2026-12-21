@@ -22,13 +22,44 @@ approval and boundary-level regression tests.
   mail; retryable DNS failures stay transient instead of being stored.
 - **Verification fetches are on-demand only**: Gmail `format=raw` is
   fetched only when the user opens a message or the Trust section /
-  one-click unsubscribe needs a verdict — never in a background sweep
-  and never at sync — and messages whose estimated raw size exceeds
-  5 MB are skipped as "not checked". IMAP verifies from its body cache
-  with no extra traffic. Raw bytes are never persisted for ordinary
-  mail. One-click unsubscribe additionally requires a verified
-  signature covering both `List-Unsubscribe` and
-  `List-Unsubscribe-Post`, with exactly one copy of each header.
+  one-click unsubscribe needs a verdict — never in a background sweep —
+  and messages whose estimated raw size exceeds 5 MB are skipped as
+  "not checked" for DKIM. The one exception is sync-time opaque S/MIME
+  (next bullet), whose raw fetch is exempt from the 5 MB gate up to
+  the provider's raw cap. IMAP verifies from its body cache with no
+  extra traffic. Raw bytes are never persisted for ordinary mail.
+  One-click unsubscribe additionally requires a verified signature
+  covering both `List-Unsubscribe` and `List-Unsubscribe-Post`, with
+  exactly one copy of each header.
+- **Client-side S/MIME verification**: Only the root MIME entity can
+  make a message S/MIME-signed (a nested signed part never earns a
+  verdict or hides an attachment). Detached `multipart/signed` and
+  opaque-signed messages are verified from the raw bytes with strict
+  current-time certificate validity (never the sender's `signingTime`
+  or `Date:`), the Email Protection EKU required, and the single
+  `From:` address matched against the signer's `rfc822Name` SANs.
+  Chain trust uses the OS store per platform (macOS Security.framework,
+  Windows CryptoAPI, Linux Rust path validation against system roots);
+  the Linux backend checks no revocation, falls back to TLS roots
+  where the distribution publishes no email-protection roots
+  (Debian/Ubuntu), and fails closed on `rfc822Name` name constraints.
+  A final verdict is persisted once per message in
+  `message_smime_verification` and never re-verified;
+  `trustUnavailable` is transient and never stored. Opaque-signed
+  messages are unwrapped at ingest (IMAP from the body cache; Gmail
+  with one sync-time `format=raw` fetch, because an opaque message is
+  unreadable until unwrapped — the stored unwrapped payload is kept
+  on later syncs instead of fetching raw again, and a failed fetch or
+  unwrap keeps the provider copy). The unwrapped inner message then
+  renders through the ordinary sandboxed pipeline under the outer
+  identity headers, within the usual MIME limits; mail synced before
+  opaque unwrapping keeps its `.p7m` form. The processed root
+  `smime.p7s` signature part is hidden from the attachment tray in
+  newly normalized messages (messages already stored keep their
+  attachment list until re-synced); a signature part nested anywhere
+  else stays visible. Encrypted (`enveloped-data`) messages are
+  detected only: `unsupportedEncrypted` is persisted without fetching
+  raw bytes, and decryption remains Phase 3.
 - **Phishing and tracking warnings**: Flag a `Reply-To` at another
   organization, links whose visible text names a different site than they
   open, destination link sites, and tracking images.

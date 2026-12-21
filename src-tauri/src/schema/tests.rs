@@ -347,6 +347,7 @@ const ABOVE_BASELINE_OBJECTS: &[&str] = &[
     "table:attachment_sharing_privacy",
     "table:client_storage",
     "table:message_verification",
+    "table:message_smime_verification",
 ];
 
 #[test]
@@ -1302,6 +1303,84 @@ fn v161_adds_message_verification_with_cascade() {
     let remaining: i64 = connection
         .query_row(
             "SELECT count(*) FROM message_verification WHERE message_id='m161b'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, 0, "the verdict goes with its account");
+    super::migrate(&mut connection).unwrap();
+}
+
+#[test]
+fn v162_adds_message_smime_verification_with_cascade() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
+    super::migrate(&mut connection).unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO accounts(email, color, status, sort_order, connected_at, provider) VALUES('me@example.com','#000','connected',0,'2026-01-01T00:00:00Z','gmail');
+             INSERT INTO threads(id, provider_thread_id, subject, snippet, participants_json, last_message_at, labels_json, account_id)
+                 VALUES('t162','t162','Hi','','[]','2026-11-01T00:00:00Z','[]','me@example.com');
+             INSERT INTO messages(id, thread_id, sender, recipients_json, sent_at, body_html, body_text)
+                 VALUES('m162','t162','alice@example.com','[]','2026-11-01T00:00:00Z','','');
+             INSERT INTO messages(id, thread_id, sender, recipients_json, sent_at, body_html, body_text)
+                 VALUES('m162c','t162','alice@example.com','[]','2026-11-01T00:00:00Z','','');
+             PRAGMA user_version=161;",
+        )
+        .unwrap();
+    super::migrate(&mut connection).unwrap();
+    connection
+        .execute(
+            "INSERT INTO message_smime_verification(message_id, kind, status, signers, verified_at)
+             VALUES('m162','detachedSigned','trusted','[]','2026-11-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+    let (kind, status): (String, String) = connection
+        .query_row(
+            "SELECT kind, status FROM message_smime_verification WHERE message_id='m162'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (kind.as_str(), status.as_str()),
+        ("detachedSigned", "trusted")
+    );
+    for bad in [
+        "INSERT INTO message_smime_verification(message_id, kind, status, signers, verified_at) VALUES('m162c','signed','trusted','[]','2026-11-01T00:00:00Z')",
+        "INSERT INTO message_smime_verification(message_id, kind, status, signers, verified_at) VALUES('m162c','encrypted','notChecked','[]','2026-11-01T00:00:00Z')",
+        "INSERT INTO message_smime_verification(message_id, kind, status, signers, verified_at) VALUES('m162c','opaqueSigned','bogus','[]','2026-11-01T00:00:00Z')",
+    ] {
+        assert!(connection.execute(bad, []).is_err(), "{bad}");
+    }
+    connection.execute_batch("PRAGMA foreign_keys=ON").unwrap();
+    connection
+        .execute("DELETE FROM messages WHERE id='m162'", [])
+        .unwrap();
+    let remaining: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM message_smime_verification WHERE message_id='m162'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, 0, "the verdict goes with its message");
+
+    // Account removal deletes the thread, which cascades to the message
+    // and on to the verdict.
+    connection
+        .execute_batch(
+            "INSERT INTO messages(id, thread_id, sender, recipients_json, sent_at, body_html, body_text)
+                 VALUES('m162b','t162','alice@example.com','[]','2026-11-01T00:00:00Z','','');
+             INSERT INTO message_smime_verification(message_id, kind, status, signers, verified_at)
+                 VALUES('m162b','opaqueSigned','invalidSignature','[]','2026-11-01T00:00:00Z');
+             DELETE FROM threads WHERE id='t162';",
+        )
+        .unwrap();
+    let remaining: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM message_smime_verification WHERE message_id='m162b'",
             [],
             |r| r.get(0),
         )

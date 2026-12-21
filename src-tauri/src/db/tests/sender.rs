@@ -1,4 +1,6 @@
-use super::StoredVerification;
+use super::{
+    StoredSmimeCertificate, StoredSmimeSigner, StoredSmimeVerification, StoredVerification,
+};
 use crate::db::test_support::{database, message};
 use crate::mime::{MimeHeader, MimePart, NormalizedMessage, RawMessage};
 
@@ -184,6 +186,7 @@ fn message_trust_reports_sender_details_but_does_not_attest_stored_headers() {
             ],
             ..MimePart::default()
         },
+        smime_unwrapped: false,
     };
     let mut signed = from(
         "signed",
@@ -222,6 +225,7 @@ fn delivery_message(id: &str, sender: &str, reply_to: &str, dmarc: &str) -> Norm
             MimeHeader { name: "Reply-To".into(), value: reply_to.into() },
             MimeHeader { name: "Authentication-Results".into(), value: format!("mx.example; dmarc={dmarc} header.from={domain}; dkim=pass header.d={domain}") },
         ], ..MimePart::default() },
+        smime_unwrapped: false,
     };
     let mut item = from(id, id, "2026-10-01T00:00:00Z", sender, &["INBOX"]);
     item.metadata_json = serde_json::to_string(&raw).unwrap();
@@ -1068,4 +1072,229 @@ fn sender_familiarity_reports_the_earliest_earlier_message_from_the_exact_addres
         .unwrap();
     assert!(!first.received_before);
     assert_eq!(first.first_received_at, None);
+}
+
+fn smime_payload(
+    id: &str,
+    mime_type: &str,
+    headers: &[(&str, &str)],
+    parts: Vec<MimePart>,
+    smime_unwrapped: bool,
+) -> NormalizedMessage {
+    let raw = RawMessage {
+        id: id.into(),
+        thread_id: format!("{id}-thread"),
+        label_ids: vec!["INBOX".into()],
+        snippet: String::new(),
+        internal_date: String::new(),
+        smime_unwrapped,
+        payload: MimePart {
+            mime_type: mime_type.into(),
+            headers: vec![
+                MimeHeader {
+                    name: "From".into(),
+                    value: "Alice Example <alice@example.com>".into(),
+                },
+                MimeHeader {
+                    name: "Subject".into(),
+                    value: "Signed".into(),
+                },
+            ]
+            .into_iter()
+            .chain(headers.iter().map(|(name, value)| MimeHeader {
+                name: (*name).into(),
+                value: (*value).into(),
+            }))
+            .collect(),
+            parts,
+            ..MimePart::default()
+        },
+    };
+    let mut item = from(
+        id,
+        &format!("{id}-thread"),
+        "2026-10-01T00:00:00Z",
+        "alice@example.com",
+        &["INBOX"],
+    );
+    item.metadata_json = serde_json::to_string(&raw).unwrap();
+    item
+}
+
+#[test]
+fn message_trust_reads_the_smime_shape_from_the_payload_root_only() {
+    let database = database();
+    // Root detached-signed: not checked yet, with its kind.
+    database
+        .upsert_thread(
+            ACCOUNT,
+            &[smime_payload(
+                "detached",
+                "multipart/signed",
+                &[(
+                    "Content-Type",
+                    "multipart/signed; protocol=\"application/pkcs7-signature\"; boundary=\"b\"",
+                )],
+                vec![],
+                false,
+            )],
+        )
+        .unwrap();
+    // Our own unwrapped opaque payload: opaque-signed.
+    database
+        .upsert_thread(
+            ACCOUNT,
+            &[smime_payload("opaque", "text/plain", &[], vec![], true)],
+        )
+        .unwrap();
+    // Root enveloped-data: encrypted.
+    database
+        .upsert_thread(
+            ACCOUNT,
+            &[smime_payload(
+                "encrypted",
+                "application/pkcs7-mime",
+                &[(
+                    "Content-Type",
+                    "application/pkcs7-mime; smime-type=enveloped-data",
+                )],
+                vec![],
+                false,
+            )],
+        )
+        .unwrap();
+    // A signed part nested in an unsigned outer message never counts.
+    database
+        .upsert_thread(
+            ACCOUNT,
+            &[smime_payload(
+                "nested",
+                "multipart/mixed",
+                &[],
+                vec![MimePart {
+                    mime_type: "multipart/signed".into(),
+                    headers: vec![MimeHeader {
+                        name: "Content-Type".into(),
+                        value: "multipart/signed; protocol=\"application/pkcs7-signature\"".into(),
+                    }],
+                    ..MimePart::default()
+                }],
+                false,
+            )],
+        )
+        .unwrap();
+    // Plain mail: no S/MIME verdict at all.
+    database
+        .upsert_thread(
+            ACCOUNT,
+            &[smime_payload("plain", "text/plain", &[], vec![], false)],
+        )
+        .unwrap();
+
+    let detached = database.message_trust("detached").unwrap().unwrap();
+    let verdict = detached.smime.expect("detached reads smime");
+    assert_eq!(verdict.kind, "detachedSigned");
+    assert_eq!(verdict.status, "notChecked");
+    assert!(verdict.certificate.is_none());
+    assert!(verdict.verified_at.is_none());
+
+    let opaque = database.message_trust("opaque").unwrap().unwrap();
+    let verdict = opaque.smime.expect("unwrapped reads smime");
+    assert_eq!(verdict.kind, "opaqueSigned");
+    assert_eq!(verdict.status, "notChecked");
+
+    let encrypted = database.message_trust("encrypted").unwrap().unwrap();
+    let verdict = encrypted.smime.expect("enveloped reads smime");
+    assert_eq!(verdict.kind, "encrypted");
+    assert_eq!(verdict.status, "notChecked");
+
+    let nested = database.message_trust("nested").unwrap().unwrap();
+    assert!(nested.smime.is_none(), "nested signed part never counts");
+
+    let plain = database.message_trust("plain").unwrap().unwrap();
+    assert!(plain.smime.is_none());
+}
+
+#[test]
+fn stored_smime_verdict_shows_the_first_signer_matching_the_outcome() {
+    let database = database();
+    database
+        .upsert_thread(
+            ACCOUNT,
+            &[smime_payload(
+                "multi",
+                "multipart/signed",
+                &[(
+                    "Content-Type",
+                    "multipart/signed; protocol=\"application/pkcs7-signature\"; boundary=\"b\"",
+                )],
+                vec![],
+                false,
+            )],
+        )
+        .unwrap();
+    let certificate = |subject: &str, email: &str| StoredSmimeCertificate {
+        subject: subject.into(),
+        issuer: "CN=Test Intermediate CA".into(),
+        san_emails: vec![email.into()],
+        not_before: "2026-01-01T00:00:00Z".into(),
+        not_after: "2036-01-01T00:00:00Z".into(),
+        sha256_fingerprint: "ab".repeat(32),
+    };
+    let signers = serde_json::to_string(&vec![
+        StoredSmimeSigner {
+            status: "expired".into(),
+            certificate: Some(certificate("CN=Bob Example", "bob@example.com")),
+            digest_algorithm: Some("SHA-1".into()),
+            signature_algorithm: Some("RSASSA-PKCS1-v1_5".into()),
+            signing_time: Some("2026-01-01T00:00:00Z".into()),
+        },
+        StoredSmimeSigner {
+            status: "trusted".into(),
+            certificate: Some(certificate("CN=Alice Example", "alice@example.com")),
+            digest_algorithm: Some("SHA-256".into()),
+            signature_algorithm: Some("RSASSA-PKCS1-v1_5".into()),
+            signing_time: Some("2026-06-01T12:00:00Z".into()),
+        },
+    ])
+    .unwrap();
+    database
+        .store_smime_verification(
+            "multi",
+            &StoredSmimeVerification {
+                kind: "detachedSigned".into(),
+                status: "trusted".into(),
+                signers,
+                verified_at: "2026-10-01T00:00:00Z".into(),
+            },
+        )
+        .unwrap();
+
+    let trust = database.message_trust("multi").unwrap().unwrap();
+    let verdict = trust.smime.expect("stored verdict shown");
+    assert_eq!(verdict.status, "trusted");
+    assert_eq!(verdict.digest_algorithm.as_deref(), Some("SHA-256"));
+    assert_eq!(
+        verdict.signing_time.as_deref(),
+        Some("2026-06-01T12:00:00Z")
+    );
+    assert_eq!(verdict.verified_at.as_deref(), Some("2026-10-01T00:00:00Z"));
+    let shown = verdict.certificate.expect("matching signer certificate");
+    assert_eq!(shown.subject, "CN=Alice Example");
+    assert_eq!(shown.san_emails, vec!["alice@example.com".to_string()]);
+
+    // A freshly computed verdict wins over the stored row.
+    let fresh = StoredSmimeVerification {
+        kind: "detachedSigned".into(),
+        status: "invalidSignature".into(),
+        signers: "[]".into(),
+        verified_at: "2026-10-02T00:00:00Z".into(),
+    };
+    let trust = database
+        .message_trust_with_verdicts("multi", None, Some(&fresh))
+        .unwrap()
+        .unwrap();
+    let verdict = trust.smime.expect("fresh verdict shown");
+    assert_eq!(verdict.status, "invalidSignature");
+    assert!(verdict.certificate.is_none());
 }

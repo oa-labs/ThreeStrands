@@ -66,6 +66,8 @@ Folding requires `foldScoreThreshold` (four) points. When the boundary line begi
 
 The reader's fold toggle stays outside the message document. After sanitization, ThreeStrands inserts one empty `span[data-quoted-history-fold]` marker where the visible part ends, in both the folded and expanded documents. The iframe stylesheet gives that span a fixed height to make room, and the parent places the toggle over it. The toggle therefore stays in the same place when the quoted part is shown and can fold it again. Sanitization drops sender data attributes, and folding removes any existing marker attribute before inserting its own, so sender markup cannot supply or move the marker.
 
+Opaque-signed S/MIME messages render through exactly this pipeline: at ingest the signed inner MIME entity is unwrapped (under the outer message's identity headers, which win over same-named inner ones) and normalized within the same depth, part-count, and decoded-byte limits as ordinary mail, so its HTML reaches `SafeMessage`'s sandboxed iframe like any other sender HTML. Outer and inner HTML are never concatenated — the stored payload is the inner message alone — and a message whose unwrapping fails keeps its provider form (an ordinary `.p7m` attachment) rather than any partial rendering.
+
 ## Reader minimum font size
 
 The optional minimum email font size defaults to off. The shared policy accepts

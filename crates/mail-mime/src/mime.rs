@@ -36,6 +36,12 @@ pub struct RawMessage {
     pub snippet: String,
     #[serde(default)]
     pub internal_date: String,
+    /// Set only by ThreeStrands' own opaque S/MIME unwrapping at ingest:
+    /// this payload is the signed inner message, carried under the outer
+    /// message's identity headers. It never comes from message headers,
+    /// so a sender cannot claim it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub smime_unwrapped: bool,
     pub payload: MimePart,
 }
 
@@ -384,9 +390,99 @@ fn collect_attachments(
             inline,
         });
     }
+    // The root detached S/MIME signature (`smime.p7s`, the direct second
+    // child) is processed evidence, not a downloadable attachment. Root
+    // only: the same part nested anywhere else stays visible, so an
+    // unsigned outer message cannot hide an attachment behind a nested
+    // signed part (anti-MIME-smuggling).
+    let hide_root_signature = path == "0" && root_is_detached_smime(part);
     for (index, child) in part.parts.iter().enumerate() {
+        if hide_root_signature && index == 1 && is_pkcs7_signature_part(child) {
+            continue;
+        }
         collect_attachments(child, &format!("{path}.{index}"), body_html, attachments);
     }
+}
+
+/// Whether `part`'s media type (from its `mime_type`, falling back to its
+/// `Content-Type` header) is `media`.
+fn part_media_type(part: &MimePart, media: &str) -> bool {
+    let from_field = part
+        .mime_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .eq_ignore_ascii_case(media);
+    from_field
+        || header(part, "Content-Type").is_some_and(|value| {
+            value
+                .split(';')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .eq_ignore_ascii_case(media)
+        })
+}
+
+/// The `name` parameter of `part`'s `Content-Type` header, if present.
+/// Quoted parameter values keep their inner `;`s.
+fn content_type_param(part: &MimePart, name: &str) -> Option<String> {
+    let value = header(part, "Content-Type")?;
+    let mut segments: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for character in value.chars() {
+        if escaped {
+            current.push(character);
+            escaped = false;
+            continue;
+        }
+        if in_quotes && character == '\\' {
+            escaped = true;
+            continue;
+        }
+        match character {
+            '"' => {
+                in_quotes = !in_quotes;
+                current.push(character);
+            }
+            ';' if !in_quotes => segments.push(std::mem::take(&mut current)),
+            _ => current.push(character),
+        }
+    }
+    segments.push(current);
+    segments.into_iter().skip(1).find_map(|segment| {
+        let (param_name, param_value) = segment.split_once('=')?;
+        if !param_name.trim().eq_ignore_ascii_case(name) {
+            return None;
+        }
+        let param_value = param_value.trim();
+        let param_value = param_value
+            .strip_prefix('"')
+            .and_then(|rest| rest.strip_suffix('"'))
+            .unwrap_or(param_value);
+        Some(param_value.to_string())
+    })
+}
+
+/// Whether the root part is a detached S/MIME message: `multipart/signed`
+/// whose `protocol` names an S/MIME signature.
+fn root_is_detached_smime(part: &MimePart) -> bool {
+    part_media_type(part, "multipart/signed")
+        && content_type_param(part, "protocol")
+            .is_some_and(|protocol| is_pkcs7_signature_media(protocol.trim()))
+}
+
+fn is_pkcs7_signature_media(media: &str) -> bool {
+    media.eq_ignore_ascii_case("application/pkcs7-signature")
+        || media.eq_ignore_ascii_case("application/x-pkcs7-signature")
+}
+
+fn is_pkcs7_signature_part(part: &MimePart) -> bool {
+    part_media_type(part, "application/pkcs7-signature")
+        || part_media_type(part, "application/x-pkcs7-signature")
 }
 
 fn body_references_content_id(body_html: &str, content_id: &str) -> bool {
@@ -1048,6 +1144,7 @@ mod tests {
                 ],
                 ..Default::default()
             },
+            smime_unwrapped: false,
         };
         let normalized = normalize(&message).unwrap();
         assert_eq!(normalized.subject, "A subject");
@@ -1071,6 +1168,7 @@ mod tests {
             snippet: String::new(),
             internal_date: "0".into(),
             payload: part("text/html", "<p>Jody, this is the math.</p>"),
+            smime_unwrapped: false,
         };
         let normalized = normalize(&message).unwrap();
         assert_eq!(normalized.body_text.trim(), "Jody, this is the math.");
@@ -1091,6 +1189,7 @@ mod tests {
                     snippet: String::new(),
                     internal_date: "0".into(),
                     payload: part(mime_type, html),
+                    smime_unwrapped: false,
                 };
                 let normalized = normalize(&message).unwrap();
                 assert_eq!(
@@ -1143,6 +1242,7 @@ mod tests {
                 snippet: String::new(),
                 internal_date: "0".into(),
                 payload,
+                smime_unwrapped: false,
             };
             let text = normalize(&message).unwrap().body_text;
             assert!(text.contains(expected), "{text}");
@@ -1167,6 +1267,7 @@ mod tests {
             snippet: String::new(),
             internal_date: "0".into(),
             payload,
+            smime_unwrapped: false,
         };
         normalize(&message).unwrap().body_text
     }
@@ -1556,6 +1657,104 @@ mod tests {
     }
 
     #[test]
+    fn root_smime_signature_is_hidden_but_a_nested_one_stays_visible() {
+        // The processed root `smime.p7s` (direct second child of a root
+        // `multipart/signed` with a pkcs7-signature protocol) is not a
+        // downloadable attachment.
+        let detached: RawMessage = serde_json::from_value(serde_json::json!({
+            "id": "detached",
+            "threadId": "t",
+            "payload": {
+                "mimeType": "multipart/signed",
+                "headers": [
+                    { "name": "Content-Type", "value": "multipart/signed; protocol=\"application/pkcs7-signature\"; micalg=sha-256; boundary=\"b\"" },
+                    { "name": "From", "value": "alice@example.com" }
+                ],
+                "parts": [{
+                    "mimeType": "text/plain",
+                    "body": { "data": URL_SAFE_NO_PAD.encode("signed body") }
+                }, {
+                    "mimeType": "application/pkcs7-signature",
+                    "filename": "smime.p7s",
+                    "headers": [
+                        { "name": "Content-Disposition", "value": "attachment; filename=\"smime.p7s\"" }
+                    ],
+                    "body": { "data": URL_SAFE_NO_PAD.encode("DERBYTES") }
+                }]
+            }
+        }))
+        .unwrap();
+        let normalized = normalize(&detached).unwrap();
+        assert!(
+            normalized.attachments.is_empty(),
+            "root signature hidden: {:?}",
+            normalized.attachments
+        );
+        assert_eq!(normalized.body_text.trim(), "signed body");
+
+        // The same signature nested inside an unsigned outer message is
+        // an ordinary visible attachment: hiding it would let the outer
+        // message smuggle an attachment past the tray.
+        let nested: RawMessage = serde_json::from_value(serde_json::json!({
+            "id": "nested",
+            "threadId": "t",
+            "payload": {
+                "mimeType": "multipart/mixed",
+                "headers": [
+                    { "name": "From", "value": "alice@example.com" }
+                ],
+                "parts": [{
+                    "mimeType": "text/plain",
+                    "body": { "data": URL_SAFE_NO_PAD.encode("see attached") }
+                }, {
+                    "mimeType": "multipart/signed",
+                    "headers": [
+                        { "name": "Content-Type", "value": "multipart/signed; protocol=\"application/pkcs7-signature\"; boundary=\"b\"" }
+                    ],
+                    "parts": [{
+                        "mimeType": "text/plain",
+                        "body": { "data": URL_SAFE_NO_PAD.encode("inner") }
+                    }, {
+                        "mimeType": "application/x-pkcs7-signature",
+                        "filename": "smime.p7s",
+                        "body": { "data": URL_SAFE_NO_PAD.encode("DERBYTES") }
+                    }]
+                }]
+            }
+        }))
+        .unwrap();
+        let normalized = normalize(&nested).unwrap();
+        assert_eq!(normalized.attachments.len(), 1);
+        assert_eq!(normalized.attachments[0].filename, "smime.p7s");
+
+        // A root `multipart/signed` whose protocol is not an S/MIME
+        // signature keeps its second part visible.
+        let other_protocol: RawMessage = serde_json::from_value(serde_json::json!({
+            "id": "other",
+            "threadId": "t",
+            "payload": {
+                "mimeType": "multipart/signed",
+                "headers": [
+                    { "name": "Content-Type", "value": "multipart/signed; protocol=\"application/pgp-signature\"; boundary=\"b\"" },
+                    { "name": "From", "value": "alice@example.com" }
+                ],
+                "parts": [{
+                    "mimeType": "text/plain",
+                    "body": { "data": URL_SAFE_NO_PAD.encode("signed body") }
+                }, {
+                    "mimeType": "application/pkcs7-signature",
+                    "filename": "smime.p7s",
+                    "body": { "data": URL_SAFE_NO_PAD.encode("DERBYTES") }
+                }]
+            }
+        }))
+        .unwrap();
+        let normalized = normalize(&other_protocol).unwrap();
+        assert_eq!(normalized.attachments.len(), 1);
+        assert_eq!(normalized.attachments[0].filename, "smime.p7s");
+    }
+
+    #[test]
     fn rejects_invalid_base64_at_provider_boundary() {
         let mut message = RawMessage {
             id: "m".into(),
@@ -1564,6 +1763,7 @@ mod tests {
             snippet: String::new(),
             internal_date: String::new(),
             payload: part("text/plain", "ok"),
+            smime_unwrapped: false,
         };
         message.payload.body.data = Some("%%%".into());
         assert!(normalize(&message).is_err());
@@ -1578,6 +1778,7 @@ mod tests {
             snippet: String::new(),
             internal_date: String::new(),
             payload: part("text/plain", "ok"),
+            smime_unwrapped: false,
         };
         message.payload.headers = vec![
             MimeHeader { name: "List-Unsubscribe".into(), value: "<https://list.example/one>, <mailto:list@example.com?subject=unsubscribe>, <https://list.example/preferences>".into() },
@@ -1627,6 +1828,7 @@ mod tests {
             snippet: String::new(),
             internal_date: String::new(),
             payload: part("text/plain", "ok"),
+            smime_unwrapped: false,
         };
         message.payload.headers = vec![
             MimeHeader {
@@ -1736,6 +1938,7 @@ mod tests {
             snippet: String::new(),
             internal_date: String::new(),
             payload: part("text/plain", "ok"),
+            smime_unwrapped: false,
         };
         message.payload.headers = vec![
             MimeHeader {
@@ -1825,6 +2028,7 @@ mod tests {
             snippet: String::new(),
             internal_date: String::new(),
             payload,
+            smime_unwrapped: false,
         }
     }
 

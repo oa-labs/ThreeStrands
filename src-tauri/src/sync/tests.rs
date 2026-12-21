@@ -350,6 +350,10 @@ struct ContractProvider {
     /// `Some` makes the provider track label changes; `None` leaves the
     /// trait default (untracked, like Gmail).
     tracked_labels: Option<AtomicBool>,
+    /// Scripted raw RFC 5322 bytes by message id (the `format=raw`
+    /// stand-in), plus how many times they were fetched.
+    raw_messages: StdMutex<std::collections::HashMap<String, Vec<u8>>>,
+    raw_fetches: AtomicUsize,
 }
 
 impl ContractProvider {
@@ -367,6 +371,8 @@ impl ContractProvider {
             refused_mutation: false,
             thread_messages: None,
             tracked_labels: None,
+            raw_messages: StdMutex::new(std::collections::HashMap::new()),
+            raw_fetches: AtomicUsize::new(0),
         }
     }
 
@@ -395,6 +401,7 @@ impl ContractProvider {
                 },
                 ..Default::default()
             },
+            smime_unwrapped: false,
         }
     }
 }
@@ -456,6 +463,61 @@ impl MailSync for ContractProvider {
         })
     }
 }
+
+#[async_trait]
+impl MailFetch for ContractProvider {
+    async fn fetch_message(&self, id: &str) -> ProviderResult<RawMessage> {
+        self.thread_messages
+            .as_ref()
+            .and_then(|messages| messages.iter().find(|message| message.id == id).cloned())
+            .ok_or(ProviderError::NotFound)
+    }
+
+    async fn attachment_bytes(&self, _message: &str, _handle: &str) -> ProviderResult<Vec<u8>> {
+        Err(ProviderError::NotFound)
+    }
+
+    async fn raw_message(&self, id: &str) -> ProviderResult<Vec<u8>> {
+        self.raw_fetches.fetch_add(1, Ordering::SeqCst);
+        self.raw_messages
+            .lock()
+            .unwrap()
+            .get(id)
+            .cloned()
+            .ok_or(ProviderError::NotFound)
+    }
+}
+
+/// An inert `MailFetch` for sync fakes that never serve raw bytes:
+/// sync only reaches for them behind an opaque-S/MIME payload, which
+/// these fakes never produce.
+macro_rules! inert_mail_fetch {
+    ($ty:ty) => {
+        #[async_trait]
+        impl MailFetch for $ty {
+            async fn fetch_message(&self, _id: &str) -> ProviderResult<RawMessage> {
+                Err(ProviderError::NotFound)
+            }
+
+            async fn attachment_bytes(
+                &self,
+                _message: &str,
+                _handle: &str,
+            ) -> ProviderResult<Vec<u8>> {
+                Err(ProviderError::NotFound)
+            }
+
+            async fn raw_message(&self, _id: &str) -> ProviderResult<Vec<u8>> {
+                Err(ProviderError::NotFound)
+            }
+        }
+    };
+}
+
+inert_mail_fetch!(PagedProvider);
+inert_mail_fetch!(EndlessPagesProvider);
+inert_mail_fetch!(ReconcileProvider);
+inert_mail_fetch!(SentBackfillProvider);
 
 #[async_trait]
 impl MailMutate for ContractProvider {
@@ -1572,6 +1634,8 @@ async fn a_search_error_propagates_from_the_backfill_path() {
 
     struct FailingSearch;
 
+    inert_mail_fetch!(FailingSearch);
+
     #[async_trait::async_trait]
     impl MailSync for FailingSearch {
         async fn baseline_cursor(&self) -> ProviderResult<SyncCursor> {
@@ -1727,6 +1791,134 @@ async fn unsent_drafts_never_become_conversation_messages() {
     .await
     .unwrap();
     assert!(conversation(&database).is_none());
+}
+
+const OPAQUE_RSA: &[u8] = include_bytes!("../smime/fixtures/opaque-rsa.eml");
+
+/// A Gmail `format=full` copy of an opaque-signed message: the root is
+/// the `.p7m` blob and the readable content only exists inside it.
+fn gmail_opaque_message() -> RawMessage {
+    RawMessage {
+        id: "opaque-1".into(),
+        thread_id: "gmail-thread".into(),
+        label_ids: vec!["INBOX".into(), "UNREAD".into()],
+        snippet: "provider snippet".into(),
+        internal_date: "1700000000000".into(),
+        smime_unwrapped: false,
+        payload: MimePart {
+            mime_type: "application/pkcs7-mime".into(),
+            filename: "smime.p7m".into(),
+            headers: vec![
+                MimeHeader {
+                    name: "From".into(),
+                    value: "Alice Example <alice@example.com>".into(),
+                },
+                MimeHeader {
+                    name: "To".into(),
+                    value: "Bob <bob@example.com>".into(),
+                },
+                MimeHeader {
+                    name: "Subject".into(),
+                    value: "Opaque S/MIME fixture".into(),
+                },
+                MimeHeader {
+                    name: "Content-Type".into(),
+                    value: "application/pkcs7-mime; smime-type=signed-data; name=\"smime.p7m\""
+                        .into(),
+                },
+            ],
+            body: MimeBody {
+                data: Some(URL_SAFE_NO_PAD.encode("opaque-blob")),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    }
+}
+
+fn ingested_body_text(database: &Database) -> String {
+    let conversation = database
+        .list_threads(None)
+        .unwrap()
+        .into_iter()
+        .find(|thread| thread.provider_thread_id == "gmail-thread")
+        .expect("thread ingested");
+    let detail = database.get_thread(&conversation.id).unwrap();
+    detail.messages[0].body_text.clone()
+}
+
+#[tokio::test]
+async fn opaque_signed_gmail_message_is_unwrapped_once_and_never_raw_fetched_twice() {
+    let database = Arc::new(Database::open_memory());
+    let mut provider = ContractProvider::normal();
+    provider.thread_messages = Some(vec![gmail_opaque_message()]);
+    provider
+        .raw_messages
+        .lock()
+        .unwrap()
+        .insert("opaque-1".into(), OPAQUE_RSA.to_vec());
+
+    ingest_threads(&database, "default", &provider, vec!["gmail-thread".into()])
+        .await
+        .unwrap();
+    assert_eq!(provider.raw_fetches.load(Ordering::SeqCst), 1);
+    let body = ingested_body_text(&database);
+    assert!(body.contains("Opaque plain body."), "{body}");
+
+    let stored: RawMessage = serde_json::from_str(
+        &database
+            .message_metadata("opaque-1")
+            .unwrap()
+            .expect("stored metadata"),
+    )
+    .unwrap();
+    assert!(stored.smime_unwrapped);
+    assert_eq!(stored.thread_id, "gmail-thread");
+    assert_eq!(stored.snippet, "provider snippet");
+    assert_eq!(stored.internal_date, "1700000000000");
+    assert_eq!(
+        stored.label_ids,
+        vec!["INBOX".to_string(), "UNREAD".to_string()]
+    );
+
+    // Re-ingesting the same format=full thread keeps the stored
+    // unwrapped payload instead of raw-fetching a second time.
+    ingest_threads(&database, "default", &provider, vec!["gmail-thread".into()])
+        .await
+        .unwrap();
+    assert_eq!(
+        provider.raw_fetches.load(Ordering::SeqCst),
+        1,
+        "never raw-fetch twice for the same message"
+    );
+    let body = ingested_body_text(&database);
+    assert!(body.contains("Opaque plain body."), "{body}");
+}
+
+#[tokio::test]
+async fn opaque_unwrap_failure_keeps_the_provider_copy() {
+    let database = Arc::new(Database::open_memory());
+    let mut provider = ContractProvider::normal();
+    provider.thread_messages = Some(vec![gmail_opaque_message()]);
+    provider.raw_messages.lock().unwrap().insert(
+        "opaque-1".into(),
+        b"From: Alice <alice@example.com>\r\nContent-Type: application/pkcs7-mime; smime-type=signed-data\r\nContent-Transfer-Encoding: base64\r\n\r\n!!!not-a-cms-blob!!!\r\n".to_vec(),
+    );
+
+    ingest_threads(&database, "default", &provider, vec!["gmail-thread".into()])
+        .await
+        .unwrap();
+    assert_eq!(provider.raw_fetches.load(Ordering::SeqCst), 1);
+    let stored: RawMessage = serde_json::from_str(
+        &database
+            .message_metadata("opaque-1")
+            .unwrap()
+            .expect("stored metadata"),
+    )
+    .unwrap();
+    assert!(!stored.smime_unwrapped);
+    assert_eq!(stored.payload.mime_type, "application/pkcs7-mime");
+    assert_eq!(stored.payload.filename, "smime.p7m");
 }
 
 fn dated_message(id: &str, received_millis: u64) -> crate::mime::RawMessage {
@@ -1935,6 +2127,7 @@ async fn transient_token_failure_keeps_account_connected_and_retryable() {
         })
         .unwrap();
     struct TransientAuthProvider;
+    inert_mail_fetch!(TransientAuthProvider);
     #[async_trait]
     impl MailSync for TransientAuthProvider {
         async fn baseline_cursor(&self) -> ProviderResult<SyncCursor> {
@@ -2924,6 +3117,7 @@ async fn failed_reconciliation_remains_due_until_a_successful_retry() {
 #[tokio::test]
 async fn reconciliation_with_revoked_credentials_pauses_the_account() {
     struct RevokedProvider;
+    inert_mail_fetch!(RevokedProvider);
     #[async_trait]
     impl MailSync for RevokedProvider {
         async fn baseline_cursor(&self) -> ProviderResult<SyncCursor> {
@@ -3490,6 +3684,7 @@ async fn sent_backfill_stops_at_the_thread_limit() {
 #[tokio::test]
 async fn sent_backfill_surfaces_transient_failures_without_losing_progress() {
     struct FlakySearch;
+    inert_mail_fetch!(FlakySearch);
     #[async_trait]
     impl MailSync for FlakySearch {
         async fn baseline_cursor(&self) -> ProviderResult<SyncCursor> {
@@ -3548,6 +3743,7 @@ async fn imap_sent_backfill_finishes_at_once_because_the_negated_query_is_skippe
     struct ImapShapedSearch {
         searches: AtomicUsize,
     }
+    inert_mail_fetch!(ImapShapedSearch);
     #[async_trait]
     impl MailSync for ImapShapedSearch {
         async fn baseline_cursor(&self) -> ProviderResult<SyncCursor> {
