@@ -24,6 +24,8 @@ mod macos;
 mod pathval;
 #[cfg(target_os = "windows")]
 mod windows;
+#[cfg(any(target_os = "windows", test))]
+mod windows_status;
 
 /// The outcome of asking an OS trust store about a signer chain.
 ///
