@@ -77,6 +77,7 @@ Settled by the developer on 2026-12-21:
 | Expired certificates on historical mail | Strict **current-time validity check**: a message signed in the past with a certificate that has since expired is reported as **"Expired certificate"**. | Avoids relying on untrusted sender-chosen `Date:` or `signingTime` claims to grant a green verified badge. |
 | DKIM verifier (Stage 0) | **In-house RFC 6376 verifier** on the approved S/MIME crates (`rsa`, `ed25519-dalek`, `sha2`); not `mail-auth`. | `mail-auth` 0.17's pure-Rust mode needs `rsa ^0.9` (the older `der 0.7` RustCrypto generation, so two stacks would ship), its default mode builds `aws-lc-rs` (C/assembly), and it brings SPF, ARC, ML-DSA, and `mail-parser` that Phase 1 does not use. |
 | DNS resolution (Stage 0) | **OS resolver APIs**, no new crates: macOS `DNSServiceQueryRecord` (`dns_sd` in libSystem), Windows `DnsQuery_W` (`windows = "=0.62.2"`, feature `Win32_NetworkManagement_Dns`), Linux `res_nquery` (libresolv). | `hickory-resolver` 0.26 added 17 unvetted crates (about 187k lines to review, much of it a cache we would not use). OS resolvers follow system DNS settings (VPN split DNS, encrypted DNS profiles). Cost: a small `unsafe` FFI shim per platform and an in-house TXT answer parser, which must refuse malformed wire data without panicking. |
+| DMARC alignment without a Public Suffix List | A passing DKIM signature is aligned only when the `From:` domain equals `d=` or is a subdomain of it; the DMARC record is found by a DNS tree walk (at most 8 `_dmarc` queries) and `adkim=s` is honoured. Revisit with a PSL crate later if needed. | No PSL is available without a new crate. Publishing a key for `d=` requires control of its DNS, which covers its subdomains, so this rule never yields a false pass. Cost: subdomain or sibling signers (`d=mail.example.com` for `From: …@example.com`) show as unaligned "partly verified" rather than DMARC pass. The rule lives in one function so a PSL-based relaxed rule can replace it. |
 | Gmail DKIM source and fetch policy | Our own verification only; Gmail's `Authentication-Results` stay untrusted, not even shown as a hint. Fetch `format=raw` only on open or when the Trust section / one-click unsubscribe needs it, no background sweep, skip `sizeEstimate` over 5 MB as "not checked", persist the verdict once. | The API cannot show which `Authentication-Results` Gmail wrote (see [Gmail's own DKIM results](#gmail-s-own-dkim-results)); the limits bound quota and the attachment re-download that `format=raw` costs. |
 | Encrypted mail storage and AI boundary (Phase 3 invariant) | Decrypt encrypted mail **in memory only** (never persist plaintext to SQLite or FTS search indexes) and **hard-exclude** encrypted mail from all AI features (Brief, Thread Chat, Inbox Assistants, contact enrichment, etc.). | Locks in the privacy boundary now so future Phase 3 work cannot leak decrypted plaintext into local indexes, replicated sync, or remote AI providers. |
 
@@ -172,10 +173,14 @@ key was rotated before we first verified it cannot be verified.
 4. Verify RSA (SHA-256; reject SHA-1 or flag as weak) and Ed25519 signatures.
    Confirm `h=` covers `From`, and record whether `h=` also covers both
    `List-Unsubscribe` and `List-Unsubscribe-Post` (for RFC 8058).
-5. Evaluate DMARC alignment (RFC 7489) using relaxed organizational-domain
-   alignment between verified DKIM `d=` and `From:` domain, plus optional
-   `_dmarc.<domain>` `TXT` lookup (also cached locally):
-   - **Verified aligned DKIM pass:** Proves DMARC pass for DKIM-signed mail.
+5. Evaluate DMARC alignment between verified DKIM `d=` and the `From:`
+   domain without a Public Suffix List (see [Decisions](#decisions)): a
+   passing signature is aligned when the `From:` domain equals `d=` or is a
+   subdomain of it. Find the DMARC record by a DNS tree walk (DMARCbis
+   style: `_dmarc.<From domain>`, then each parent, at most 8 queries, also
+   cached locally) and honour `adkim=s` (exact match only):
+   - **Verified aligned DKIM pass:** DMARC pass when the domain publishes a
+     DMARC record; otherwise an aligned DKIM pass with no DMARC policy.
    - **Verified unaligned third-party DKIM pass** (e.g., an ESP signer):
      Report as neutral / partly verified, **not** a DMARC failure, because the
      client cannot check whether SPF passed.
