@@ -188,18 +188,20 @@
 .agents-toolbar > :not(.today-backdrop) { position: relative; }
 
 /* Mail full-width sky band (Option B): synchronize the three header heights and
-   keep column divider lines below the sky horizon so there are no vertical seams. */
-.app-shell > .thread-column > .thread-header:has(> .today-backdrop),
-.reader-header:has(> .today-backdrop),
-.calendar-sidebar-header:has(> .today-backdrop),
-.mail-context-panel > .context-ai-row:has(> .today-backdrop):not(:has(> :is(.context-section, .assistant-context-section))),
-.mail-context-panel > .compose-context-header:has(> .today-backdrop),
-.mail-context-panel > .context-panel-sky-cap:has(> .today-backdrop),
-.side-panel-strip-header:has(> .today-backdrop) {
+   keep column divider lines below the sky horizon so there are no vertical seams.
+   The shared height and every other layout rule apply with the backdrop off as
+   well as on — only the sky paint and the seam handling below stay gated. */
+.app-shell > .thread-column > .thread-header,
+.reader-header,
+.calendar-sidebar-header,
+.mail-context-panel > .context-ai-row:not(:has(> :is(.context-section, .assistant-context-section))),
+.mail-context-panel > .compose-context-header,
+.mail-context-panel > .context-panel-sky-cap,
+.side-panel-strip-header {
   min-height: var(--mail-header-height, 90px);
 }
-.calendar-sidebar-header:has(> .today-backdrop) { align-items: flex-start; }
-.side-panel-strip:has(> .side-panel-strip-header > .today-backdrop) { padding-top: 0; }
+.calendar-sidebar-header { align-items: flex-start; }
+.side-panel-strip:has(> .side-panel-strip-header) { padding-top: 0; }
 .side-panel-strip-header {
   position: relative;
   width: 100%;
@@ -243,6 +245,8 @@
 :is(.thread-header, .reader-header, .calendar-sidebar-header, .calendar-week-header, .tasks-workspace .tasks-sidebar-header, .notes-header, .contacts-header, .files-header, .agents-toolbar)[data-sky="dark"] :is(h1, h2) { color: var(--backdrop-ink); }
 :is(.thread-header, .reader-header, .calendar-sidebar-header, .calendar-week-header, .tasks-workspace .tasks-sidebar-header, .notes-header, .contacts-header, .files-header, .agents-toolbar)[data-sky="dark"] :is(.eyebrow, .eyebrow-account, .reader-account-scope, .mailbox-heading-context, .calendar-visible-range, .calendar-shown-count, .batch-count, .outbox-detail-status) { color: var(--backdrop-ink-soft); }
 :is(.thread-header, .reader-header, .calendar-sidebar-header, .calendar-week-header, .tasks-workspace .tasks-sidebar-header, .notes-header, .contacts-header, .files-header, .agents-toolbar)[data-sky="dark"] .account-scope-chip { background: color-mix(in srgb, var(--backdrop-ink) 16%, transparent); color: var(--backdrop-ink); }
+/* On a light sky the Mail account chip needs a solid fill and border to read as a control on the gradient. */
+:is(.thread-header, .reader-header):has(> .today-backdrop):not([data-sky="dark"]) .account-scope-chip { background: var(--surface); border: 1px solid var(--border-strong); }
 :is(.thread-header, .reader-header, .calendar-sidebar-header, .calendar-week-header, .tasks-workspace .tasks-sidebar-header, .notes-header, .contacts-header, .files-header, .agents-toolbar)[data-sky="dark"] :is(.account-scope-dot, .reader-account-scope .account-dot) { box-shadow: 0 0 0 1px var(--backdrop-ink-soft); }
 :is(.thread-header, .reader-header, .calendar-sidebar-header, .calendar-week-header, .tasks-workspace .tasks-sidebar-header, .notes-header, .contacts-header, .files-header, .agents-toolbar)[data-sky="dark"] :is(.folder-trigger, .calendar-month-title, .reader-back, .calendar-sidebar-show-all) { color: var(--backdrop-ink); }
 :is(.thread-header, .reader-header, .calendar-week-header, .tasks-workspace .tasks-sidebar-header, .notes-header, .contacts-header, .files-header, .agents-toolbar)[data-sky="dark"] .notes-title-row > .btn-link { color: var(--backdrop-ink); }

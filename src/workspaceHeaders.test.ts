@@ -128,15 +128,54 @@ describe("primary workspace headers", () => {
     expect(lastDeclaration(".reader-actions", "flex-shrink")).toBe("0");
   });
 
-  it("places right-rail launchers beside the contact inside the Mail sky header grid", () => {
-    const rowSelector = ".mail-context-panel > .context-ai-row:has(> .today-backdrop)";
+  it("places right-rail launchers beside the contact inside the Mail header grid in both backdrop modes", () => {
+    const rowSelector = ".mail-context-panel > .context-ai-row";
     expect(lastDeclaration(rowSelector, "display")).toBe("grid");
     expect(lastDeclaration(rowSelector, "grid-template-columns")).toBe("minmax(0, 1fr) auto");
     expect(lastDeclaration(`${rowSelector} > .context-ai-launcher`, "grid-column")).toBe("2");
-    const detailSelector = ".mail-context-panel > :is(.context-ai-row, .compose-context-header):has(> .today-backdrop) > .context-person :is(.context-person-role, .context-person-email)";
+    const detailSelector = ".mail-context-panel > :is(.context-ai-row, .compose-context-header) > .context-person :is(.context-person-role, .context-person-email)";
     expect(lastDeclaration(detailSelector, "white-space")).toBe("nowrap");
     expect(lastDeclaration(detailSelector, "overflow")).toBe("hidden");
     expect(lastDeclaration(detailSelector, "text-overflow")).toBe("ellipsis");
+  });
+
+  it("keeps every Mail header layout rule ungated by the backdrop, so paint alone changes with the sky", () => {
+    // Layout properties that must not depend on the Header Backdrop being on.
+    const layoutProperty = /^(min-height|height|padding(-.+)?|margin(-.+)?|display|grid-.+|flex(-.+)?|align-.+|justify-.+|order|top)$/;
+    // Mail header classes whose rules form the aligned band.
+    const mailHeader = /\.(thread-header|reader-header|mail-context-panel|context-ai-row|compose-context-header|context-panel-sky-cap)(?![\w-])/;
+    // The backdrop element's own sizing, and the seam lines that only exist
+    // to hide column dividers under the sky, are paint: gated on purpose.
+    const allowListed = (selector: string): boolean =>
+      /(^|[\s>+~])\.today-backdrop(?![\w-])/.test(selector.replace(/:not\([^)]*\)/g, ""))
+      || (/::(after|before)$/.test(selector) && selector.includes(".today-backdrop"));
+    const gatedLayout: string[] = [];
+    css.walkRules((rule) => {
+      for (const selector of rule.selectors) {
+        if (!mailHeader.test(selector)) continue;
+        const gated = (selector.includes(":has(") && selector.includes(".today-backdrop")) || selector.includes("[data-sky");
+        if (!gated || allowListed(selector)) continue;
+        rule.walkDecls((declaration) => {
+          if (layoutProperty.test(declaration.prop)) gatedLayout.push(`${selector} { ${declaration.prop} }`);
+        });
+      }
+    });
+    expect(gatedLayout).toEqual([]);
+    // The shared height reaches every Mail header state without the backdrop.
+    expect(lastDeclaration(".app-shell > .thread-column > .thread-header", "min-height")).toBe("var(--mail-header-height, 90px)");
+    expect(lastDeclaration(".reader-header", "min-height")).toBe("var(--mail-header-height, 90px)");
+    expect(lastDeclaration(".mail-context-panel > .context-ai-row:not(:has(> :is(.context-section, .assistant-context-section)))", "min-height")).toBe("var(--mail-header-height, 90px)");
+    expect(lastDeclaration(".mail-context-panel > .compose-context-header", "min-height")).toBe("var(--mail-header-height, 90px)");
+    expect(lastDeclaration(".mail-context-panel > .context-panel-sky-cap", "min-height")).toBe("var(--mail-header-height, 90px)");
+  });
+
+  it("fills the account chip and rail launchers on a light sky so they read as controls", () => {
+    const chipSelector = `:is(.thread-header, .reader-header):has(> .today-backdrop):not([data-sky="dark"]) .account-scope-chip`;
+    expect(lastDeclaration(chipSelector, "background")).toBe("var(--surface)");
+    expect(lastDeclaration(chipSelector, "border")).toBe("1px solid var(--border-strong)");
+    const launcherSelector = `.mail-context-panel > .context-ai-row:has(> .today-backdrop):not([data-sky="dark"]) > .context-ai-launcher .btn`;
+    expect(lastDeclaration(launcherSelector, "background")).toBe("var(--surface)");
+    expect(lastDeclaration(launcherSelector, "border-color")).toBe("var(--border-strong)");
   });
 
   it("centers the message reply and forward icons on the sender's name", () => {

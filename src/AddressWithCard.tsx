@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent } from "react";
 import { createPortal } from "react-dom";
 import { ContactCard, useContactLookup } from "./ContactCard";
+import { mailClient } from "./data/client";
 
 /** Gap between a name and its card, and the margin kept from the window edges. */
 const HOVER_CARD_GAP = 8;
@@ -24,6 +25,18 @@ export function placeHoverCard(
   const top = fitsBelow || viewport.height - anchor.bottom >= anchor.top ? below : Math.max(HOVER_CARD_MARGIN, above);
   const left = Math.max(HOVER_CARD_MARGIN, Math.min(anchor.left, viewport.width - HOVER_CARD_MARGIN - card.width));
   return { top, left };
+}
+
+/**
+ * Resolves an address to the contact that owns it — a saved contact id when
+ * there is one, otherwise the derived `derived:<email>` id — and opens that
+ * contact. A failed lookup still opens the derived contact.
+ */
+export function openContactByEmail(email: string, onOpenContact: (id: string) => void): Promise<void> {
+  const address = email.toLocaleLowerCase();
+  return mailClient.resolveContactIds([address])
+    .then((owners) => owners[address], () => undefined)
+    .then((id) => onOpenContact(id ?? `derived:${address}`));
 }
 
 /**

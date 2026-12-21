@@ -62,7 +62,13 @@ describe("ContextPanel",()=>{
     expect(within(screen.getByRole("region",{name:"About Bob Lee"})).getByRole("heading",{name:"Bob Lee"})).toBeInTheDocument();
     expect(screen.queryByRole("group",{name:"Conversation participants"})).not.toBeInTheDocument();
     expect(screen.queryByRole("heading",{name:"Participants"})).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button",{name:"Open in Contacts"}));
+    // The name itself is the contact link now: no separate icon button, and no email tooltip on the name.
+    const bobName=screen.getByRole("button",{name:"Bob Lee"});
+    expect(screen.queryByRole("button",{name:"Open in Contacts"})).not.toBeInTheDocument();
+    expect(screen.getByRole("heading",{name:"Bob Lee"})).not.toHaveAttribute("title");
+    fireEvent.mouseEnter(bobName.closest(".address-contact")!);
+    expect(await screen.findByRole("group",{name:"Contact card for Bob Lee"})).toBeInTheDocument();
+    fireEvent.click(bobName);
     expect(onOpenContact).toHaveBeenLastCalledWith(bob.id);
 
     rerender(<ContextPanel detail={detail} accounts={[account]} selectedEmail="Jane@Example.com" onOpenThread={vi.fn()} onOpenContact={onOpenContact}/>);
@@ -71,7 +77,7 @@ describe("ContextPanel",()=>{
     expect(mailClient.resolveContactIds).toHaveBeenCalledWith(["jane@example.com"]);
     expect(await screen.findByRole("heading",{name:"Jane Doe"})).toBeInTheDocument();
     expect(screen.queryByRole("heading",{name:"Bob Lee"})).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button",{name:"Open in Contacts"}));
+    fireEvent.click(screen.getByRole("button",{name:"Jane Doe"}));
     expect(onOpenContact).toHaveBeenLastCalledWith(jane.id);
 
     // Someone who is not on this conversation falls back to the latest sender.
@@ -102,7 +108,9 @@ describe("ContextPanel",()=>{
 
       rerender(panel({readingMessageId:"b",onOpenContact}));
       await personLoaded("derived:lee@vendor.net");
+      // Even without a saved contact, the name links to their (derived) contact.
       expect(screen.queryByRole("button",{name:"Open in Contacts"})).not.toBeInTheDocument();
+      expect(screen.getByRole("button",{name:"Lee Ong"})).toBeInTheDocument();
 
       // Without a message being read, the latest outside sender stays the default.
       rerender(panel({readingMessageId:null}));
@@ -172,8 +180,8 @@ describe("ContextPanel",()=>{
     renderPanel({detail:andyDetail,related,onOpenContact,readingMessageId:"1"});
     await waitFor(()=>expect(related).toHaveBeenLastCalledWith(expect.anything(),expect.arrayContaining([{email:"andy@example.com",name:"Andy Example"}])));
     expect(mailClient.getContactProfile).toHaveBeenCalledWith("derived:andy@example.com");
-    fireEvent.click(await screen.findByRole("button",{name:"Open in Contacts"}));
-    expect(onOpenContact).toHaveBeenCalledWith(derived.id);
+    fireEvent.click(await screen.findByRole("button",{name:"Andy Example"}));
+    await waitFor(()=>expect(onOpenContact).toHaveBeenCalledWith(derived.id));
   });
 
   it("keeps an unquoted comma in a recipient's display name instead of naming them by the suffix",async()=>{

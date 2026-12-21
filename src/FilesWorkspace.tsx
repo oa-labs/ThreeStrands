@@ -20,7 +20,7 @@ import { fileTypeLabel } from "./attachmentKind";
 import { formatDisplayName, parseAddress } from "./emailAddress";
 import { SEARCH_INPUT_ATTRIBUTES } from "./searchInputAttributes";
 import { attachmentMeetingTitle } from "./invitationTitle";
-import { AddressWithCard } from "./AddressWithCard";
+import { AddressWithCard, openContactByEmail } from "./AddressWithCard";
 import { attachmentRisk } from "./attachmentRisk";
 import { FilePreview } from "./FilePreview";
 import { formatNoteDate } from "./noteDates";
@@ -68,9 +68,7 @@ type FileLoad = { offset: number; count: number; attempt: number };
 function FileSender({ file, own, onOpenContact }: { file: WorkspaceFile; own: string[]; onOpenContact?(id: string): void }) {
   const email = parseAddress(file.sender).email.toLocaleLowerCase();
   if (!onOpenContact || !email.includes("@") || own.some((address) => address.toLocaleLowerCase() === email)) return <>{senderName(file)}</>;
-  const open = () => void mailClient.resolveContactIds([email])
-    .then((owners) => owners[email], () => undefined)
-    .then((id) => onOpenContact(id ?? `derived:${email}`));
+  const open = () => void openContactByEmail(email, onOpenContact);
   return <AddressWithCard email={email} displayName={senderName(file)} hint="Opens in Contacts" onActivate={open} onOpenContact={onOpenContact} />;
 }
 

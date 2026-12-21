@@ -94,9 +94,10 @@ function measureHeaderContent(header: HTMLElement): {
 
 /**
  * Synchronizes the three Mail column header heights onto `--mail-header-height`
- * on the app shell whenever the Mail Header Backdrop is active, and caps the
- * context panel's `.context-ai-row` sky strip to that exact horizon height so
- * expanded Brief or Availability cards stay below the sky.
+ * on the app shell whenever Mail is in view, with or without the Header
+ * Backdrop, and caps the context panel's `.context-ai-row` sky strip to that
+ * exact horizon height so expanded Brief or Availability cards stay below the
+ * sky. The backdrop is paint only: it must not change any header's size.
  */
 export function useMailHeaderSync(shellRef: RefObject<HTMLElement | null>, active: boolean) {
   useEffect(() => {
@@ -124,7 +125,7 @@ export function useMailHeaderSync(shellRef: RefObject<HTMLElement | null>, activ
       const headers: HTMLElement[] = [];
       for (const selector of [LEFT_HEADER_SELECTOR, MIDDLE_HEADER_SELECTOR, RIGHT_HEADER_SELECTOR]) {
         for (const element of shell.querySelectorAll<HTMLElement>(selector)) {
-          if (element.querySelector(":scope > .today-backdrop") && isVisibleHeader(element)) {
+          if (isVisibleHeader(element)) {
             headers.push(element);
             break;
           }
