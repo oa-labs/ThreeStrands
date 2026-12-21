@@ -1,0 +1,416 @@
+# Mail verification (S/MIME and client-side DKIM)
+
+**Status:** Planned (design decisions settled 2026-12-21; Phase 1 ready for crate vetting and Beads decomposition).
+**Baseline:** `0.217.1`, reviewed 2026-12-21.
+**Builds on:** [Mail safety and privacy invariants](mail-safety-invariants.md),
+[Email rendering policy](email-rendering-policy.md),
+[AI requests and evaluations](ai-request-foundations.md),
+[IMAP design](imap-design.md), and
+[Settings transfer](settings-transfer.md).
+
+## Outcome and scope
+
+Restore cryptographic sender verification in ThreeStrands without trusting
+unattested `Authentication-Results` headers. Since commit `46cc1648`,
+`crates/mail-mime/src/sender_trust.rs` deliberately sets
+`authentication: None` on stored Gmail and IMAP payloads because raw message
+headers do not prove which receiving server inserted an `Authentication-Results`
+entry, and `crates/mail-mime/src/mime.rs` withholds RFC 8058 one-click
+unsubscribe without verified DKIM evidence. This **Mail Verification** track
+replaces reliance on unattested headers with client-side cryptographic checks.
+
+### Phase 1 (first delivery, desktop-first)
+
+- **Phase 1A — Client-side DKIM verification (and DKIM-aligned DMARC):**
+  Verify DKIM signatures locally against raw RFC 5322 bytes and DNS `TXT`
+  lookups (`<selector>._domainkey.<d>`), evaluate DMARC alignment between the
+  `From:` domain and verified DKIM `d=` (plus `_dmarc.<domain>`), persist
+  timestamped results in SQLite so later DNS key rotation does not invalidate
+  historical mail, and unlock RFC 8058 one-click `List-Unsubscribe-Post` when
+  verified DKIM covers the unsubscribe headers (`crates/mail-mime/src/mime.rs`).
+- **Phase 1B — Inbound S/MIME signature verification and opaque-signed rendering:**
+  Verify outermost `multipart/signed` messages
+  (`protocol="application/pkcs7-signature"` or `application/x-pkcs7-signature`)
+  and unwrap, render, and verify outermost opaque
+  `application/pkcs7-mime; smime-type=signed-data` /
+  `application/x-pkcs7-mime` messages using pure-Rust CMS parsing (Option A)
+  and OS trust stores on desktop (**macOS, Windows, Linux**).
+
+### Future phases (out of Phase 1 scope)
+
+- **Phase 2 — Outbound S/MIME signing:** OS identity discovery and private-key
+  signing (macOS Keychain, Windows `"MY"` store + CNG, encrypted PKCS#12 via
+  `keyring` on Linux), `multipart/signed` wrapping in
+  `src-tauri/src/correspondence/mime.rs`, account/identity settings, and a
+  Compose signing toggle.
+- **Phase 3 — S/MIME decryption and encryption:** `EnvelopedData` /
+  `AuthEnvelopedData` decryption and sign-then-encrypt outbound mail,
+  in-memory-only decryption, hard-exclusion from all AI features, recipient
+  certificate harvesting/import, and safe `Bcc:` handling.
+- **Mobile follow-up:** Android `AndroidCAStore` / `KeyChain` bridge in
+  `src-tauri/gen/android/app/src/main/java/app/threestrands/mail/NativeServices.kt`.
+
+### Explicit non-goals
+
+- **Client-side SPF:** Fundamentally impossible for a mail client. SPF
+  validates the SMTP connecting IP at delivery time, which a client never
+  observes; `Received:` and `Return-Path` headers ahead of the receiving MX
+  can be forged.
+- **Client-side BIMI (deferred):** Requires DMARC enforcement
+  (`p=quarantine`/`reject`), fetching untrusted remote SVG Tiny PS logos and
+  VMC/CMC PEM certificates over HTTPS, strict SVG sanitization, and maintaining
+  separate Mark Verifying Authority roots. Out of scope for Phase 1.
+- **OpenPGP:** Out of scope for this track.
+
+## Decisions
+
+Settled by the developer on 2026-12-21:
+
+| Question | Decision | Why |
+| --- | --- | --- |
+| Track scope | Combine S/MIME and client-side DKIM under one **Mail Verification** track. Build **Phase 1 only** (inbound S/MIME signature verification + opaque-signed rendering + client-side DKIM) first; defer outbound signing (Phase 2) and encrypt/decrypt (Phase 3). | Restores cryptographic sender verification for incoming mail first without committing to private-key UX or encryption workflows before Phase 1 lands. |
+| Platform priority | Desktop first (**macOS, Windows, Linux**). Android follows later. | Covers the primary desktop builds first; mobile OS trust and `KeyChain` JNI bridges are a separate follow-up. |
+| CMS implementation (Option A) | Pure-Rust CMS parsing and cryptographic signature verification (`cms`, `x509-cert`, `rsa`, `p256`, `p384`, subject to `pnpm supply-chain` / `cargo vet` / `cargo deny` and 7-day release age) paired with OS trust stores (and later OS private-key stores). | One memory-safe, fuzzable CMS implementation across all platforms, reusing crates already in `src-tauri/Cargo.lock` (`der`, `spki`, `const-oid`, `aes`, `cbc`, `sha1`, `sha2`, `x509-parser`, `security-framework`, `rustls-native-certs`, `windows = "=0.62.2"`). |
+| Revocation checking | Use **OS default revocation behavior** for now (macOS `SecTrust` / Windows `CertGetCertificateChain` defaults). | Matches standard desktop OS mail clients without custom revocation stacks. Note: network OCSP/CRL checks contact the issuing CA when evaluating a certificate, revealing that mail from that sender is being checked; an offline/cached-only option can be considered later if needed. |
+| Expired certificates on historical mail | Strict **current-time validity check**: a message signed in the past with a certificate that has since expired is reported as **"Expired certificate"**. | Avoids relying on untrusted sender-chosen `Date:` or `signingTime` claims to grant a green verified badge. |
+| Encrypted mail storage and AI boundary (Phase 3 invariant) | Decrypt encrypted mail **in memory only** (never persist plaintext to SQLite or FTS search indexes) and **hard-exclude** encrypted mail from all AI features (Brief, Thread Chat, Inbox Assistants, contact enrichment, etc.). | Locks in the privacy boundary now so future Phase 3 work cannot leak decrypted plaintext into local indexes, replicated sync, or remote AI providers. |
+
+## Security and privacy invariants
+
+These invariants apply across all phases of Mail Verification:
+
+- **Outermost-scope binding (anti-MIME-smuggling):** Only treat a message as
+  S/MIME-signed (or encrypted) when the **root** MIME entity is
+  `multipart/signed` (`application/pkcs7-signature` or
+  `application/x-pkcs7-signature`) or `application/(x-)pkcs7-mime` (or a signed
+  payload sitting directly inside an outermost encrypted envelope in Phase 3).
+  Never promote a nested signed part inside an unsigned `multipart/mixed` to a
+  message-level verified badge.
+- **EFAIL defenses:** Relevant to opaque-signed unwrapping in Phase 1 and
+  decryption in Phase 3. Keep unwrapped and decrypted HTML strictly inside
+  `SafeMessage`'s CSP-scoped sandboxed iframe with remote images behind the
+  native proxy and blocked-source flow ([email rendering policy](email-rendering-policy.md)).
+  Never concatenate untrusted outer HTML with unwrapped or decrypted content.
+  Enforce `MAX_MIME_DEPTH`, `MAX_MIME_PARTS`, `MAX_DECODED_BODY_BYTES`, and
+  raw-size limits on unwrapped/decrypted inner MIME trees.
+- **Strict S/MIME EKU, KeyUsage, algorithm, and identity checks:** Require the
+  Email Protection EKU (`1.3.6.1.5.5.7.3.4`) rather than TLS server auth;
+  require appropriate KeyUsage (`digitalSignature` / `nonRepudiation` for
+  signing; `keyEncipherment` / `keyAgreement` for encryption); match the
+  single `From:` address against `subjectAltName` (`rfc822Name`, RFC 8550);
+  evaluate validity against the current time; reject MD5 and weak RSA keys
+  (`< 2048`-bit); and explicitly flag legacy SHA-1.
+- **Untrusted input safety:** Zero `panic!`, `unwrap`, `expect`, `assert!`, or
+  unchecked indexing on ASN.1, DER, CMS, DNS, or DKIM inputs. Return typed
+  errors and test refusals at the boundary.
+- **Preserve existing Mail Trust invariants:** Keep refusing unattested raw
+  `Authentication-Results` headers in `crates/mail-mime/src/sender_trust.rs`.
+  During Phase 1 implementation, update
+  [mail-safety-invariants.md](mail-safety-invariants.md) to document
+  cryptographic client-side DKIM and S/MIME verification alongside the existing
+  header-provenance rules.
+
+## Phase 1A — Client-side DKIM and DKIM-aligned DMARC
+
+### Raw RFC 5322 byte sourcing
+
+- **IMAP:** Already fetches and caches raw `BODY.PEEK[]` bytes in
+  `src-tauri/src/provider/imap/provider/body_fetch.rs`. Verification reads
+  directly from that cache with no extra server fetch.
+- **Gmail:** Currently syncs via `GET /threads/{id}?format=full`
+  (`src-tauri/src/provider/gmail.rs`), which normalizes MIME parts and cannot
+  verify DKIM signatures. Add `GmailClient::fetch_raw_message(id)` calling
+  `GET /messages/{id}?format=raw` (5 quota units per call; Gmail has no
+  `threads.get?format=raw`).
+  - Run raw fetch lazily (on first view or queued background verification) and
+    persist the compact verification verdict rather than retaining multi-MB raw
+    payloads indefinitely for ordinary non-S/MIME mail.
+  - Respect Gmail API quota accounting in `src-tauri/src/provider/gmail/quota.rs`.
+
+### DKIM verification and DNS lookup
+
+1. Parse `DKIM-Signature` headers (RFC 6376) from the raw wire bytes without
+   altering headers or line endings.
+2. Canonicalize headers and body (`relaxed` / `simple`) and check the body
+   hash (`bh=`) **before** issuing any DNS lookup so tampered or truncated
+   messages fail locally with zero network traffic.
+3. Resolve `<selector>._domainkey.<d>` `TXT` records using a local TTL-bounded
+   `(domain, selector)` cache to avoid repeated DNS lookups and reduce timing
+   exposure.
+4. Verify RSA (SHA-256; reject SHA-1 or flag as weak) and Ed25519 signatures.
+   Confirm `h=` covers `From`, and record whether `h=` also covers both
+   `List-Unsubscribe` and `List-Unsubscribe-Post` (for RFC 8058).
+5. Evaluate DMARC alignment (RFC 7489) using relaxed organizational-domain
+   alignment between verified DKIM `d=` and `From:` domain, plus optional
+   `_dmarc.<domain>` `TXT` lookup (also cached locally):
+   - **Verified aligned DKIM pass:** Proves DMARC pass for DKIM-signed mail.
+   - **Verified unaligned third-party DKIM pass** (e.g., an ESP signer):
+     Report as neutral / partly verified, **not** a DMARC failure, because the
+     client cannot check whether SPF passed.
+   - **Explicit cryptographic failure** (`bad signature` or `body hash mismatch`):
+     Report as a warning.
+   - **No DKIM signature or DNS unavailable:** Report as neutral
+     ("No sender checks" / unavailable).
+
+### Persistence
+
+Store a timestamped verification verdict per message in SQLite (e.g., a
+`message_verification` table referencing `messages(id) ON DELETE CASCADE` and
+cleaned up on account removal). Persist the verified status, signing domains,
+algorithm metadata, whether unsubscribe headers were covered, and verification
+timestamp so DNS key rotation or selector deletion months later never
+invalidates already-verified mail.
+
+### Integration with existing features
+
+- Populate `AuthenticationVerdicts` (`dkim`, `dkim_domains`, and
+  `dmarc: Some("pass")` when aligned DKIM passes) in `MessageTrust`
+  (`crates/mail-mime/src/sender_trust.rs`, `src-tauri/src/db/sender.rs`).
+  This restores verified verdicts in the existing Trust UI
+  (`src/senderSignals.ts`) and enables reusable delivery confirmations in
+  `src-tauri/src/db/sender_feedback.rs` using cryptographically verified
+  evidence instead of raw headers.
+- Enable RFC 8058 one-click `List-Unsubscribe-Post`
+  (`crates/mail-mime/src/mime.rs`) **only** when a verified DKIM signature
+  covers both `List-Unsubscribe` and `List-Unsubscribe-Post`. Otherwise keep
+  the current manual web link / `mailto:` draft fallback.
+
+### DNS privacy note
+
+Per-sender DNS lookups reveal to the configured DNS resolver/ISP which domains
+mail the user. Mitigations in Phase 1:
+
+- Verify at ingest/first-check time and cache `(domain, selector)` public keys
+  and `_dmarc.<domain>` records locally with TTL bounds.
+- Do not re-query DNS every time a message is reopened.
+- Leave room for a future user toggle or optional DNS-over-HTTPS (DoH)
+  resolver if stricter resolver privacy is requested.
+
+## Phase 1B — Inbound S/MIME verification and opaque-signed rendering
+
+### Detection and raw byte retrieval
+
+- Detect S/MIME candidates strictly from the **root** MIME entity:
+  - Outermost `multipart/signed` with `protocol="application/pkcs7-signature"`
+    or `application/x-pkcs7-signature`.
+  - Outermost `application/pkcs7-mime` or `application/x-pkcs7-mime` with
+    `smime-type=signed-data`, or heuristic CMS `SignedData` inspection when
+    `smime-type` is omitted.
+- **IMAP:** Read raw wire bytes directly from the existing body cache
+  (`src-tauri/src/provider/imap/provider/body_fetch.rs`).
+- **Gmail:** Lazily call `GmailClient::fetch_raw_message(id)` only when the
+  stored `RawMessage` root MIME type indicates S/MIME (zero extra quota for
+  ordinary mail). Cache compressed raw bytes locally in SQLite (e.g.,
+  `message_raw_smime`, cascaded on message/account deletion).
+
+### CMS parsing and signature verification (`src-tauri/src/smime/`)
+
+- **Detached `multipart/signed`:** Slice the exact raw wire bytes of child
+  part 1 using the outer MIME boundary without re-encoding or normalizing line
+  endings (RFC 1847 / RFC 8551), and decode the detached CMS `SignedData` from
+  part 2 (`smime.p7s`).
+- **Opaque `signed-data`:** Parse CMS `SignedData`, extract
+  `encapContentInfo.eContent`, and pass the inner MIME bytes through the
+  existing `rfc822::to_raw_message` and `mime::normalize` pipeline (enforcing
+  `MAX_MIME_DEPTH`, `MAX_MIME_PARTS`, and `MAX_DECODED_BODY_BYTES`) so bodies,
+  inline CID images, and attachments render normally through `SafeMessage`.
+- **Cryptographic verification:** Verify `SignerInfo` message digest and
+  signature across `RSASSA-PKCS1-v1_5`, `RSASSA-PSS`, `ECDSA` (P-256 / P-384),
+  and `Ed25519`. Extract the signer leaf certificate, embedded intermediate
+  certificates, digest/signature algorithm metadata, and optional `signingTime`
+  attribute (informational only — never used to override current-time expiry).
+
+### OS trust store verification (`src-tauri/src/smime/trust/`)
+
+Define a platform-neutral `SmimeTrustVerifier` trait returning typed outcomes:
+
+- `Trusted`
+- `Expired` (strict current-time check)
+- `UntrustedIssuer`
+- `Revoked`
+- `EmailMismatch`
+- `InvalidSignature`
+- `WeakAlgorithm`
+- `Malformed`
+
+Platform backends (desktop first):
+
+- **macOS:** `Security.framework` (`SecPolicyCreateSMIME`,
+  `SecTrustCreateWithCertificates` passing embedded CMS intermediates,
+  `SecTrustEvaluateWithError`, current-time evaluation, OS default revocation).
+  Reuses `security-framework` and `objc2-core-foundation` already present in
+  `src-tauri/Cargo.lock`.
+- **Windows:** Win32 CryptoAPI via the already-pinned `windows = "=0.62.2"`
+  crate (enable `Win32_Security_Cryptography`): load embedded CMS intermediates
+  into an in-memory `CERT_STORE_PROV_MEMORY` store, call
+  `CertGetCertificateChain` with `szOID_PKIX_KP_EMAIL_PROTECTION` and OS
+  default revocation, and verify via
+  `CertVerifyCertificateChainPolicy(CERT_CHAIN_POLICY_BASE)`.
+- **Linux:** Load system trust roots (`rustls-native-certs` / `p11-kit`
+  email-protection trust policy) and perform X.509 path validation in Rust with
+  explicit EKU (`1.3.6.1.5.5.7.3.4`), KeyUsage, NameConstraints, strict
+  current-time validity, and `rfc822Name` SAN matching.
+- **Android (future follow-up):** Add a JNI/Kotlin helper in
+  `NativeServices.kt` validating against `AndroidCAStore` via PKIX
+  `CertPathValidator` plus explicit Email Protection EKU and SAN checks.
+
+### Persistence, certificate harvesting, and attachments
+
+- Persist the verification outcome and certificate metadata (`subject`,
+  `san_emails`, `issuer`, `not_before`, `not_after`, `sha256_fingerprint`,
+  `algorithm`, `verified_at`).
+- Optionally harvest verified sender leaf certificates into a
+  `smime_certificates` table keyed by `(email, sha256_fingerprint)` so future
+  Phase 3 encryption has known recipient certs ready.
+- Hide the processed detached `smime.p7s` signature part from the ordinary
+  downloadable attachments tray while exposing certificate inspection from the
+  Trust UI.
+
+### UI integration
+
+Affected files: `src/domain/contacts.ts`, `src/senderSignals.ts`,
+`src/SenderSections.tsx`, `src/MessageCard.tsx`.
+
+Reuse shared design primitives from `DESIGN.md` (`Modal`,
+`ContextSectionHeader`, `ContextRow`, `ICON_SIZE`, and `src/styles/tokens.css`).
+Extend `MessageTrust` with an optional `smime` verification struct and surface
+outcomes in `trustReport`:
+
+| Status | Presentation |
+| --- | --- |
+| `Trusted` | Verified row in Trust section ("S/MIME verified", issuer CA + signer email), subtle badge in reader header, and **View certificate** modal (subject, SAN emails, issuer CA, validity dates, SHA-256 fingerprint, algorithm). |
+| `Expired` | Warning ("Expired certificate") showing the expiry date. |
+| `UntrustedIssuer` / `Revoked` / `EmailMismatch` / `WeakAlgorithm` | Warning with the specific reason. |
+| `InvalidSignature` | `strong: true` warning at the top of the message ("S/MIME signature invalid"). |
+
+## Future phases
+
+### Phase 2 — Outbound S/MIME signing
+
+- **OS identity discovery and private-key signing (`src-tauri/src/smime/identity/`):**
+  - **macOS:** Query Keychain (`SecItemCopyMatching` for `kSecClassIdentity`
+    matching the sending email + Email Protection EKU) and sign hashes via
+    `SecKeyCreateSignature` so private keys never leave Keychain / Secure
+    Enclave / smartcards.
+  - **Windows:** Enumerate the `"MY"` user store via CryptoAPI and sign via CNG
+    (`NCryptSignHash` / `CryptAcquireCertificatePrivateKey`), supporting TPM
+    and smartcards/YubiKeys.
+  - **Linux:** Import PKCS#12 (`.p12` / `.pfx`) bundles encrypted locally with
+    the wrapping key stored in `keyring` (optional PKCS#11 later).
+- **MIME wrapping:** Split `build_mime` in `src-tauri/src/correspondence/mime.rs`
+  into inner MIME construction plus optional `multipart/signed` wrapping
+  (`micalg=sha-256`, `protocol="application/pkcs7-signature"`, attaching leaf +
+  intermediate certs). Works uniformly for both Gmail API send and IMAP/SMTP
+  because both transmit raw RFC 5322 bytes from `build_mime`.
+- **Settings and Compose UI:** Account/identity picker for signing certificate
+  (or auto-match by address), "Sign outgoing messages by default" toggle, and
+  Compose toolbar toggle with clear feedback if no valid identity matches the
+  chosen `From` alias.
+- **Settings transfer:** Follow [settings-transfer.md](settings-transfer.md).
+  Export only non-secret preferences (e.g., sign-by-default flag and
+  certificate fingerprint hint) — never private keys.
+
+### Phase 3 — S/MIME decryption and encryption
+
+- **Inbound decryption:** Detect outermost
+  `application/(x-)pkcs7-mime; smime-type=enveloped-data` (or
+  `authEnvelopedData`). Match CMS `RecipientInfo` (`KeyTransRecipientInfo`
+  RSA-OAEP / PKCS#1 v1.5, `KeyAgreeRecipientInfo` ECDH) against OS identities
+  and decrypt via OS key APIs (`SecKeyCreateDecryptedData` / `NCryptDecrypt`).
+  Support `AES-128/256-GCM` (`AuthEnvelopedData`) and `AES-128/256-CBC`
+  (`EnvelopedData`). If the decrypted payload is itself signed, run Phase 1B
+  verification on it ("Signed and encrypted").
+- **In-memory-only decryption (hard invariant):** Decrypt message bodies and
+  attachments on demand **in memory only**. Never write decrypted plaintext to
+  SQLite, FTS search indexes, caches, logs, or replicated sync.
+- **Hard exclusion from AI features (hard invariant):** Exclude encrypted mail
+  from every AI pipeline (`ai::requests`, Brief, Thread Chat, Inbox Assistants,
+  contact enrichment, task/meeting suggestions). Do not send decrypted plaintext
+  or encrypted envelopes to remote AI providers.
+- **Outbound encryption:** Resolve recipient certificates from (a) OS
+  certificate stores (macOS Keychain / Windows `"AddressBook"`), (b) verified
+  certs harvested during Phase 1B, and (c) manually imported `.cer` / `.pem` /
+  `.p7b`. Sign-then-encrypt (RFC 8551) to all recipients plus the sender's own
+  cert (so Sent mail stays readable). Handle `Bcc:` safely via per-recipient
+  envelopes or an explicit warning before sending, since a shared CMS
+  `RecipientInfos` block exposes recipient certificate identifiers. Add a
+  Compose lock toggle showing per-recipient certificate readiness.
+
+## Dependencies and supply chain
+
+### Candidate crates for Phase 1
+
+- **S/MIME CMS / X.509 (Option A):** `cms`, `x509-cert`, `rsa`, `p256`, `p384`
+  (and `ed25519-dalek` if not already transitive). Reuse existing crates
+  already in `src-tauri/Cargo.lock`: `der`, `spki`, `const-oid`, `aes`, `cbc`,
+  `sha1`, `sha2`, `x509-parser`, `security-framework`, `rustls-native-certs`,
+  and `windows = "=0.62.2"` (enabling `Win32_Security_Cryptography`).
+- **Client-side DKIM / DNS:** Evaluate in Stage 0:
+  - DNS resolution: pure-Rust resolver (`hickory-resolver`) vs a minimal
+    UDP/DoH TXT lookup helper.
+  - DKIM verification: `mail-auth` vs a focused in-house RFC 6376 verifier
+    reusing the same `rsa` / `ed25519` / `sha2` crates already vetted for
+    S/MIME.
+
+### Supply-chain gate
+
+Before adding any dependency or dispatching implementation subtasks:
+
+1. Run `pnpm supply-chain` (`cargo vet`, `cargo deny`, and the 7-day release
+   age check).
+2. Never add `cargo vet` exemptions/certifications, ignore advisories, relax
+   `pnpm-workspace.yaml`, or add release-age exclusions without explicit
+   developer approval.
+3. Name every unvetted package and exact version for developer review.
+
+## Verification plan
+
+- **Rust unit and integration tests:** Use `rcgen` (already in `src-tauri`
+  `[dev-dependencies]`) to generate real CA, intermediate, and leaf fixtures
+  covering:
+  - Valid trusted chains (detached `multipart/signed` and opaque
+    `signed-data`).
+  - Expired certificates (must report **"Expired certificate"** even when
+    `signingTime` / `Date:` is in the past).
+  - Wrong EKU (TLS server cert rejected for Email Protection).
+  - SAN `rfc822Name` mismatch against `From:`.
+  - Tampered body or headers (invalid signature).
+  - Nested non-root signed part inside unsigned `multipart/mixed` (must not
+    verify the message).
+  - Opaque `signed-data` unwrapping and rendering (body, inline CID, and
+    attachments within MIME depth/part/byte limits).
+  - Malformed ASN.1 / DER / CMS and weak algorithm (MD5, `< 2048`-bit RSA,
+    SHA-1 flagging) boundary refusals with no panics.
+  - DKIM canonicalization (`relaxed`/`simple`), body-hash pre-check skipping
+    DNS on mismatch, aligned pass (proving DMARC pass), unaligned third-party
+    signer (neutral, not DMARC fail), bad signature warning, DNS unavailable,
+    persisted verdict surviving simulated key rotation, and RFC 8058 header
+    coverage check — driven by a mock DNS resolver.
+- **Frontend unit tests:** Extend `src/senderSignals.test.ts`,
+  `src/MessageCard.test.tsx`, and `src/ContextPanel.test.tsx`.
+- **Browser tests:** When Phase 1 UI lands, run affected Playwright specs for
+  reading and Trust panel workflows.
+- **Formatting and full suite:** Run `cargo fmt --all`,
+  `cargo fmt --all --manifest-path src-tauri/Cargo.toml`, and every `validate`
+  command in `agents.toml` before landing.
+
+## Stage breakdown for Phase 1
+
+1. **Stage 0 — Supply-chain spike:** Check `cms`, `x509-cert`, `rsa`, `p256`,
+   `p384`, and DNS/DKIM crate candidates against `pnpm supply-chain`; get
+   developer sign-off on any unvetted crates and commit approved
+   manifest + lockfile changes before dispatching subtasks.
+2. **Stage 1 — Raw RFC 5322 retrieval and caching:** Add
+   `GmailClient::fetch_raw_message` with quota accounting and build shared
+   raw-byte access across IMAP (`body_fetch.rs`) and Gmail.
+3. **Stage 2 — Client-side DKIM and DKIM-aligned DMARC:** Implement RFC 6376
+   verification, TTL-cached DNS TXT resolution, SQLite verdict persistence,
+   `AuthenticationVerdicts` population, and RFC 8058 one-click unsubscribe
+   integration.
+4. **Stage 3 — S/MIME CMS `SignedData` verifier and OS trust backends:**
+   Implement detached and opaque CMS parsing/verification, opaque-signed MIME
+   unwrapping, and desktop OS trust verifiers (macOS, Windows, Linux).
+5. **Stage 4 — Trust UI, attachment handling, and docs:** Wire `MessageTrust`
+   with S/MIME state, add Trust section rows, reader badge, and **View
+   certificate** modal, suppress processed `smime.p7s` from the download tray,
+   and update [mail-safety-invariants.md](mail-safety-invariants.md).
