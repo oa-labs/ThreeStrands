@@ -249,7 +249,7 @@ export function MailWorkspace({
     ? conversationLabelGroups(
       visibleDetail.thread.labels,
       labelsByAccount[visibleDetail.thread.accountId],
-      query.trim() ? [] : openMailboxSystemLabelIds(mailbox, selectedSpam),
+      query.trim() ? [] : openMailboxSystemLabelIds(mailbox),
     )
     : { systemLabelNames: [], userLabels: [] };
   const visibleSubject = visibleDetail ? splitSubjectPrefix(visibleDetail.thread.subject) : null;

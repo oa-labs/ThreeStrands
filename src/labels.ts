@@ -106,9 +106,10 @@ export function conversationLabelGroups(
 /** The system label ids that merely name the folder currently open, so the
  * reader eyebrow can omit them as repeated information (a conversation in the
  * Inbox view need not say "INBOX"). Split tabs show inbox mail, so they omit
- * INBOX too; a Spam conversation omits SPAM wherever it is opened. Mailboxes
- * with no single system label (All Mail, Snoozed, Outbox) omit nothing. */
-export function openMailboxSystemLabelIds(mailbox: MailboxKind, selectedSpam: boolean): string[] {
+ * INBOX too. Mailboxes with no single system label (All Mail, Snoozed,
+ * Outbox) omit nothing. SPAM is never omitted: Mail has no Spam folder, so
+ * the label is the eyebrow's only statement that a conversation is spam. */
+export function openMailboxSystemLabelIds(mailbox: MailboxKind): string[] {
   const ids = new Set<string>();
   switch (mailbox) {
     case "inbox":
@@ -127,7 +128,6 @@ export function openMailboxSystemLabelIds(mailbox: MailboxKind, selectedSpam: bo
     default:
       break;
   }
-  if (selectedSpam) ids.add("SPAM");
   return [...ids];
 }
 

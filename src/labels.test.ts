@@ -151,7 +151,7 @@ describe("conversationLabelGroups", () => {
     const result = conversationLabelGroups(
       ["INBOX", "CATEGORY_PERSONAL", "Label_1"],
       catalog,
-      openMailboxSystemLabelIds("inbox", false),
+      openMailboxSystemLabelIds("inbox"),
     );
     expect(result.systemLabelNames).toEqual(["PERSONAL"]);
     expect(result.userLabels).toEqual([{ id: "Label_1", name: "Todo", kind: "user" }]);
@@ -163,22 +163,25 @@ describe("conversationLabelGroups", () => {
 
 describe("openMailboxSystemLabelIds", () => {
   it("names the system label of the folder currently open", () => {
-    expect(openMailboxSystemLabelIds("inbox", false)).toEqual(["INBOX"]);
-    expect(openMailboxSystemLabelIds("split", false)).toEqual(["INBOX"]);
-    expect(openMailboxSystemLabelIds("sent", false)).toEqual(["SENT"]);
-    expect(openMailboxSystemLabelIds("trash", false)).toEqual(["TRASH"]);
-    expect(openMailboxSystemLabelIds("drafts", false)).toEqual(["DRAFT"]);
+    expect(openMailboxSystemLabelIds("inbox")).toEqual(["INBOX"]);
+    expect(openMailboxSystemLabelIds("split")).toEqual(["INBOX"]);
+    expect(openMailboxSystemLabelIds("sent")).toEqual(["SENT"]);
+    expect(openMailboxSystemLabelIds("trash")).toEqual(["TRASH"]);
+    expect(openMailboxSystemLabelIds("drafts")).toEqual(["DRAFT"]);
   });
 
   it("omits nothing for mailboxes with no single system label", () => {
-    expect(openMailboxSystemLabelIds("allMail", false)).toEqual([]);
-    expect(openMailboxSystemLabelIds("snoozed", false)).toEqual([]);
-    expect(openMailboxSystemLabelIds("outbox", false)).toEqual([]);
+    expect(openMailboxSystemLabelIds("allMail")).toEqual([]);
+    expect(openMailboxSystemLabelIds("snoozed")).toEqual([]);
+    expect(openMailboxSystemLabelIds("outbox")).toEqual([]);
   });
 
-  it("adds SPAM for a spam conversation in any mailbox", () => {
-    expect(openMailboxSystemLabelIds("inbox", true)).toEqual(["INBOX", "SPAM"]);
-    expect(openMailboxSystemLabelIds("allMail", true)).toEqual(["SPAM"]);
+  it("never omits SPAM, the only place the eyebrow says a conversation is spam", () => {
+    const spamLabels = [{ id: "SPAM", name: "SPAM", kind: "system" as const }];
+    for (const mailbox of ["inbox", "split", "allMail", "sent", "trash", "drafts", "snoozed", "outbox"] as const) {
+      expect(openMailboxSystemLabelIds(mailbox)).not.toContain("SPAM");
+      expect(conversationLabelGroups(["SPAM"], spamLabels, openMailboxSystemLabelIds(mailbox)).systemLabelNames).toEqual(["SPAM"]);
+    }
   });
 });
 
