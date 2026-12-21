@@ -94,6 +94,17 @@ threestrands-sync-envelope = { path = "../crates/sync-envelope" }
 threestrands-sync-protocol = { path = "../crates/sync-protocol" }
 threestrands-sync-transport = { path = "../crates/sync-transport" }
 csv = "1"
+# --- Mail Verification (docs/mail-verification-plan.md) -------------------
+# Phase 1 verifies inbound S/MIME signatures and DKIM; nothing here signs,
+# decrypts, or generates keys, so builder/encryption features stay off.
+# `cms` has no stable release on the der 0.8 stack yet: keep the exact
+# pre-release pinned and re-vet on every bump.
+cms = { version = "=0.3.0-rc.2", default-features = false, features = ["std"] }
+x509-cert = { version = "0.3", default-features = false, features = ["std"] }
+rsa = { version = "0.10", default-features = false, features = ["std", "encoding"] }
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
+p384 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
+ed25519-dalek = "3"
 # --- Phase 2 IMAP (Slice 1: connection + STARTTLS cert pinning) ----------
 # Promoted from [dev-dependencies] (where they backed the Slice 0 spike) to
 # real dependencies now that the connection layer ships. `async-imap` is the

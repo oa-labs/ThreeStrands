@@ -1,6 +1,8 @@
 # Mail verification (S/MIME and client-side DKIM)
 
-**Status:** Planned (design decisions settled 2026-12-21; Phase 1 ready for crate vetting and Beads decomposition).
+**Status:** Planned (design decisions settled 2026-12-21; Stage 0 supply-chain
+spike done 2026-12-21, Phase 1 crates approved and locked; ready for Beads
+decomposition).
 **Baseline:** `0.217.1`, reviewed 2026-12-21.
 **Builds on:** [Mail safety and privacy invariants](mail-safety-invariants.md),
 [Email rendering policy](email-rendering-policy.md),
@@ -73,6 +75,8 @@ Settled by the developer on 2026-12-21:
 | CMS implementation (Option A) | Pure-Rust CMS parsing and cryptographic signature verification (`cms`, `x509-cert`, `rsa`, `p256`, `p384`, subject to `pnpm supply-chain` / `cargo vet` / `cargo deny` and 7-day release age) paired with OS trust stores (and later OS private-key stores). | One memory-safe, fuzzable CMS implementation across all platforms, reusing crates already in `src-tauri/Cargo.lock` (`der`, `spki`, `const-oid`, `aes`, `cbc`, `sha1`, `sha2`, `x509-parser`, `security-framework`, `rustls-native-certs`, `windows = "=0.62.2"`). |
 | Revocation checking | Use **OS default revocation behavior** for now (macOS `SecTrust` / Windows `CertGetCertificateChain` defaults). | Matches standard desktop OS mail clients without custom revocation stacks. Note: network OCSP/CRL checks contact the issuing CA when evaluating a certificate, revealing that mail from that sender is being checked; an offline/cached-only option can be considered later if needed. |
 | Expired certificates on historical mail | Strict **current-time validity check**: a message signed in the past with a certificate that has since expired is reported as **"Expired certificate"**. | Avoids relying on untrusted sender-chosen `Date:` or `signingTime` claims to grant a green verified badge. |
+| DKIM verifier (Stage 0) | **In-house RFC 6376 verifier** on the approved S/MIME crates (`rsa`, `ed25519-dalek`, `sha2`); not `mail-auth`. | `mail-auth` 0.17's pure-Rust mode needs `rsa ^0.9` (the older `der 0.7` RustCrypto generation, so two stacks would ship), its default mode builds `aws-lc-rs` (C/assembly), and it brings SPF, ARC, ML-DSA, and `mail-parser` that Phase 1 does not use. |
+| DNS resolution (Stage 0) | **OS resolver APIs**, no new crates: macOS `DNSServiceQueryRecord` (`dns_sd` in libSystem), Windows `DnsQuery_W` (`windows = "=0.62.2"`, feature `Win32_NetworkManagement_Dns`), Linux `res_nquery` (libresolv). | `hickory-resolver` 0.26 added 17 unvetted crates (about 187k lines to review, much of it a cache we would not use). OS resolvers follow system DNS settings (VPN split DNS, encrypted DNS profiles). Cost: a small `unsafe` FFI shim per platform and an in-house TXT answer parser, which must refuse malformed wire data without panicking. |
 | Encrypted mail storage and AI boundary (Phase 3 invariant) | Decrypt encrypted mail **in memory only** (never persist plaintext to SQLite or FTS search indexes) and **hard-exclude** encrypted mail from all AI features (Brief, Thread Chat, Inbox Assistants, contact enrichment, etc.). | Locks in the privacy boundary now so future Phase 3 work cannot leak decrypted plaintext into local indexes, replicated sync, or remote AI providers. |
 
 ## Security and privacy invariants
@@ -134,9 +138,10 @@ These invariants apply across all phases of Mail Verification:
 2. Canonicalize headers and body (`relaxed` / `simple`) and check the body
    hash (`bh=`) **before** issuing any DNS lookup so tampered or truncated
    messages fail locally with zero network traffic.
-3. Resolve `<selector>._domainkey.<d>` `TXT` records using a local TTL-bounded
-   `(domain, selector)` cache to avoid repeated DNS lookups and reduce timing
-   exposure.
+3. Resolve `<selector>._domainkey.<d>` `TXT` records through the OS resolver
+   (see [Decisions](#decisions)) behind a resolver trait that tests replace
+   with a mock, using a local TTL-bounded `(domain, selector)` cache to avoid
+   repeated DNS lookups and reduce timing exposure.
 4. Verify RSA (SHA-256; reject SHA-1 or flag as weak) and Ed25519 signatures.
    Confirm `h=` covers `From`, and record whether `h=` also covers both
    `List-Unsubscribe` and `List-Unsubscribe-Post` (for RFC 8058).
@@ -183,6 +188,9 @@ mail the user. Mitigations in Phase 1:
 - Verify at ingest/first-check time and cache `(domain, selector)` public keys
   and `_dmarc.<domain>` records locally with TTL bounds.
 - Do not re-query DNS every time a message is reopened.
+- Use the OS resolver, so lookups go wherever the user's system DNS
+  configuration already sends them (including VPN and encrypted DNS
+  profiles) rather than to a resolver ThreeStrands picks.
 - Leave room for a future user toggle or optional DNS-over-HTTPS (DoH)
   resolver if stricter resolver privacy is requested.
 
@@ -338,19 +346,43 @@ outcomes in `trustReport`:
 
 ## Dependencies and supply chain
 
-### Candidate crates for Phase 1
+### Phase 1 crates (Stage 0 outcome)
 
-- **S/MIME CMS / X.509 (Option A):** `cms`, `x509-cert`, `rsa`, `p256`, `p384`
-  (and `ed25519-dalek` if not already transitive). Reuse existing crates
-  already in `src-tauri/Cargo.lock`: `der`, `spki`, `const-oid`, `aes`, `cbc`,
-  `sha1`, `sha2`, `x509-parser`, `security-framework`, `rustls-native-certs`,
-  and `windows = "=0.62.2"` (enabling `Win32_Security_Cryptography`).
-- **Client-side DKIM / DNS:** Evaluate in Stage 0:
-  - DNS resolution: pure-Rust resolver (`hickory-resolver`) vs a minimal
-    UDP/DoH TXT lookup helper.
-  - DKIM verification: `mail-auth` vs a focused in-house RFC 6376 verifier
-    reusing the same `rsa` / `ed25519` / `sha2` crates already vetted for
-    S/MIME.
+Approved by the developer on 2026-12-21 and added to `src-tauri/Cargo.toml`
+with verification-only features (no `builder`, encryption, or key
+generation):
+
+| Crate | Locked version | Notes |
+| --- | --- | --- |
+| `cms` | `=0.3.0-rc.2` | No stable release on the `der 0.8` stack (0.2.x uses `der 0.7`). Pinned exactly; re-vet every bump and move to 0.3.0 when it ships. |
+| `x509-cert` | `0.3.1` | 0.3.2 (2026-12-16) was under the 7-day release age; a later `cargo update` may take it once eligible. |
+| `rsa` | `0.10.0` | `std` + `encoding`; no open RustSec advisory at lock time. |
+| `p256`, `p384` | `0.14.0` | `ecdsa` + `std`. |
+| `ed25519-dalek` | `3.0.0` | Already locked through `threestrands-sync-envelope`; now a direct dependency. |
+
+They lock 25 new crates and move `ctutils` 0.4.7 → 0.4.9 (required by
+`crypto-bigint 0.7.12`). None was covered by an imported audit, so each is a
+`safe-to-deploy` **exemption** in `src-tauri/supply-chain/config.toml`, not a
+certification: `base16ct 1.0.0`, `cms 0.3.0-rc.2`, `crypto-bigint 0.7.12`,
+`crypto-primes 0.7.2`, `ctutils 0.4.9`, `der_derive 0.8.0`, `ecdsa 0.17.1`,
+`elliptic-curve 0.14.3`, `ff 0.14.0`, `flagset 0.4.7`, `group 0.14.0`,
+`p256 0.14.0`, `p384 0.14.0`, `pem-rfc7468 1.0.0`, `pkcs1 0.8.0`,
+`primefield 0.14.0`, `primeorder 0.14.0`, `rfc6979 0.6.0`, `rsa 0.10.0`,
+`sec1 0.8.1`, `serdect 0.4.3`, `tls_codec 0.4.2`, `tls_codec_derive 0.4.2`,
+`wnaf 0.14.1`, `x509-cert 0.3.1`, `zeroize_derive 1.5.0`. (`tls_codec*` and
+`serdect` are locked through optional features that are off and are not
+compiled, but `cargo vet` still counts them.) Review effort per
+`cargo vet suggest` is about 152k lines, dominated by `crypto-bigint`
+(54.7k).
+
+Later stages reuse crates already in `src-tauri/Cargo.lock` without lockfile
+changes: `der`, `spki`, `const-oid`, `sha1`, `sha2`, `x509-parser`,
+`security-framework`, `rustls-native-certs`, and `windows = "=0.62.2"`.
+Stage 2 enables the `Win32_NetworkManagement_Dns` feature and Stage 3
+`Win32_Security_Cryptography`; feature flags on the pinned `windows` crate
+add no crates. DKIM verification and DNS lookups add no crates (see
+[Decisions](#decisions)); `mail-auth` and `hickory-resolver` were evaluated and
+rejected.
 
 ### Supply-chain gate
 
@@ -396,15 +428,19 @@ Before adding any dependency or dispatching implementation subtasks:
 
 ## Stage breakdown for Phase 1
 
-1. **Stage 0 — Supply-chain spike:** Check `cms`, `x509-cert`, `rsa`, `p256`,
-   `p384`, and DNS/DKIM crate candidates against `pnpm supply-chain`; get
-   developer sign-off on any unvetted crates and commit approved
-   manifest + lockfile changes before dispatching subtasks.
+1. **Stage 0 — Supply-chain spike (done 2026-12-21):** Checked `cms`,
+   `x509-cert`, `rsa`, `p256`, `p384`, and DNS/DKIM crate candidates against
+   `pnpm supply-chain`; the developer approved the S/MIME crates and chose OS
+   resolvers plus an in-house DKIM verifier. Manifest, lockfile, and `cargo vet`
+   exemptions are committed (see
+   [Phase 1 crates](#phase-1-crates-stage-0-outcome)).
 2. **Stage 1 — Raw RFC 5322 retrieval and caching:** Add
    `GmailClient::fetch_raw_message` with quota accounting and build shared
    raw-byte access across IMAP (`body_fetch.rs`) and Gmail.
 3. **Stage 2 — Client-side DKIM and DKIM-aligned DMARC:** Implement RFC 6376
-   verification, TTL-cached DNS TXT resolution, SQLite verdict persistence,
+   verification, TTL-cached DNS TXT resolution through per-platform OS
+   resolver shims (macOS, Windows, Linux) and a bounds-checked TXT answer
+   parser, SQLite verdict persistence,
    `AuthenticationVerdicts` population, and RFC 8058 one-click unsubscribe
    integration.
 4. **Stage 3 — S/MIME CMS `SignedData` verifier and OS trust backends:**
