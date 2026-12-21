@@ -252,16 +252,61 @@ describe("TodayBackdrop", () => {
       expect(offsets[index] - offsets[index - 1]).toBeLessThan(1200);
     }
     for (const name of order) {
+      const safeMinX = PANORAMA_OFFSETS[name] + 1200 * 0.42;
+
+      const day = render(<TodayBackdrop now={at(12)} scene={name} />);
+      const clouds = [...scene().querySelectorAll(".today-backdrop-cloud")];
+      expect(clouds.length, `${name} day clouds`).toBeGreaterThanOrEqual(2);
+      for (const cloud of clouds) {
+        expect(Number(cloud.getAttribute("cx")) - Number(cloud.getAttribute("rx")), `${name} cloud`).toBeGreaterThanOrEqual(safeMinX);
+      }
+      const sun = scene().querySelector(".today-backdrop-sun");
+      if (sun) {
+        expect(Number(sun.getAttribute("cx")) - Number(sun.getAttribute("r")), `${name} sun`).toBeGreaterThanOrEqual(safeMinX);
+      }
+      day.unmount();
+
       const { unmount } = render(<TodayBackdrop now={at(19, 30)} scene={name} />);
       expect(scene().querySelector("svg")?.getAttribute("viewBox")).toBe(`${PANORAMA_OFFSETS[name]} 0 1200 200`);
-      const duskStars = scene().querySelectorAll(".today-backdrop-star").length;
-      expect(duskStars, `${name} dusk stars`).toBeGreaterThanOrEqual(3);
+      const duskOverlay = scene().querySelector(".today-backdrop-stars");
+      expect(duskOverlay).not.toBeNull();
+      expect(duskOverlay).not.toHaveAttribute("viewBox");
+      const duskStarNodes = [...scene().querySelectorAll(".today-backdrop-star")];
+      expect(duskStarNodes.length, `${name} dusk stars`).toBeGreaterThanOrEqual(3);
+      for (const star of duskStarNodes) {
+        expect(star.closest(".today-backdrop-stars")).toBe(duskOverlay);
+        const cx = Number.parseFloat(star.getAttribute("cx") ?? "");
+        const cy = Number.parseFloat(star.getAttribute("cy") ?? "");
+        expect(star.getAttribute("cx")).toMatch(/%$/);
+        expect(star.getAttribute("cy")).toMatch(/%$/);
+        expect(cx, `${name} dusk star cx`).toBeGreaterThanOrEqual(42);
+        expect(cx, `${name} dusk star cx`).toBeLessThanOrEqual(100);
+        expect(cy, `${name} dusk star cy`).toBeGreaterThan(0);
+        expect(cy, `${name} dusk star cy`).toBeLessThan(100);
+        expect(Number(star.getAttribute("r")), `${name} dusk star radius`).toBeLessThanOrEqual(1.5);
+      }
       if (name === "today") expect(scene().querySelector(".today-backdrop-moon")).not.toBeNull();
       else expect(scene().querySelector(".today-backdrop-moon")).toBeNull();
       unmount();
 
       const night = render(<TodayBackdrop now={at(0)} scene={name} />);
-      expect(scene().querySelectorAll(".today-backdrop-star").length, `${name} night stars`).toBeGreaterThan(duskStars);
+      const nightOverlay = scene().querySelector(".today-backdrop-stars");
+      expect(nightOverlay).not.toBeNull();
+      expect(nightOverlay).not.toHaveAttribute("viewBox");
+      const nightStarNodes = [...scene().querySelectorAll(".today-backdrop-star")];
+      expect(nightStarNodes.length, `${name} night stars`).toBeGreaterThan(duskStarNodes.length);
+      for (const star of nightStarNodes) {
+        expect(star.closest(".today-backdrop-stars")).toBe(nightOverlay);
+        const cx = Number.parseFloat(star.getAttribute("cx") ?? "");
+        const cy = Number.parseFloat(star.getAttribute("cy") ?? "");
+        expect(star.getAttribute("cx")).toMatch(/%$/);
+        expect(star.getAttribute("cy")).toMatch(/%$/);
+        expect(cx, `${name} night star cx`).toBeGreaterThanOrEqual(42);
+        expect(cx, `${name} night star cx`).toBeLessThanOrEqual(100);
+        expect(cy, `${name} night star cy`).toBeGreaterThan(0);
+        expect(cy, `${name} night star cy`).toBeLessThan(100);
+        expect(Number(star.getAttribute("r")), `${name} night star radius`).toBeLessThanOrEqual(1.5);
+      }
       night.unmount();
     }
   });

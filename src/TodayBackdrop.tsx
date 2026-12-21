@@ -11,6 +11,8 @@ const SUN_X = WIDTH * 0.86;
 const SUN_RADIUS = 26;
 /** The moon has its own square viewport on Today, so the wide sky's vertical crop cannot cut it off. */
 const MOON = { x: 32, y: 32, radius: 24 };
+/** Keep sky art out of the left-aligned heading text zone in every workspace header. */
+const TEXT_SAFE_X = WIDTH * 0.42;
 
 /** Horizontal offset of each workspace's slice into the shared panoramic sky (sidebar order). */
 export const PANORAMA_OFFSETS: Record<Exclude<BackdropScene, "mail">, number> = {
@@ -48,12 +50,12 @@ const PANORAMA_CLOUDS: ReadonlyArray<readonly [number, number, number, number]> 
 const DUSK_STARS = [[0.6, 0.55], [0.68, 0.28], [0.79, 0.16], [0.93, 0.62], [0.97, 0.22]] as const;
 const PANORAMA_DUSK_STARS: ReadonlyArray<readonly [number, number]> = [
   ...DUSK_STARS.map(([x, y]) => [WIDTH * x, HEIGHT * y] as const),
-  [1360, HEIGHT * 0.34], [1540, HEIGHT * 0.68], [1720, HEIGHT * 0.2],
-  [1990, HEIGHT * 0.56], [2180, HEIGHT * 0.24], [2410, HEIGHT * 0.7],
-  [2690, HEIGHT * 0.32], [2910, HEIGHT * 0.6], [3120, HEIGHT * 0.18],
-  [3380, HEIGHT * 0.52], [3610, HEIGHT * 0.26], [3830, HEIGHT * 0.66],
-  [4090, HEIGHT * 0.3], [4320, HEIGHT * 0.58], [4560, HEIGHT * 0.22],
-  [4810, HEIGHT * 0.64], [5010, HEIGHT * 0.36],
+  [1360, HEIGHT * 0.28], [1540, HEIGHT * 0.68], [1720, HEIGHT * 0.22],
+  [1990, HEIGHT * 0.56], [2180, HEIGHT * 0.24], [2410, HEIGHT * 0.72],
+  [2690, HEIGHT * 0.3], [2910, HEIGHT * 0.62], [3120, HEIGHT * 0.2],
+  [3380, HEIGHT * 0.54], [3610, HEIGHT * 0.26], [3830, HEIGHT * 0.7],
+  [4090, HEIGHT * 0.28], [4320, HEIGHT * 0.6], [4560, HEIGHT * 0.22],
+  [4810, HEIGHT * 0.66], [5010, HEIGHT * 0.34],
 ];
 
 /** Late-night sky keeps every dusk star and adds more, still at fixed places. */
@@ -89,20 +91,27 @@ export function TodayBackdrop({ now, scene = "today" }: { now: Date; scene?: Bac
     return <div className="today-backdrop today-backdrop-gradient" data-phase={phase} data-scene="mail" aria-hidden="true" />;
   }
   const offset = PANORAMA_OFFSETS[scene];
-  const minX = offset - 120;
-  const maxX = offset + WIDTH + 120;
-  const clouds = PANORAMA_CLOUDS.filter(([cx]) => cx >= minX && cx <= maxX);
-  const stars = (phase === "night" ? PANORAMA_NIGHT_STARS : PANORAMA_DUSK_STARS).filter(([cx]) => cx >= offset && cx <= offset + WIDTH);
-  const showSun = phase === "day" && SUN_X >= minX && SUN_X <= maxX;
+  const artMinX = offset + TEXT_SAFE_X;
+  const maxX = offset + WIDTH;
+  const clouds = PANORAMA_CLOUDS.filter(([cx, , rx]) => cx - rx >= artMinX && cx - rx <= maxX);
+  const stars = (phase === "night" ? PANORAMA_NIGHT_STARS : PANORAMA_DUSK_STARS).filter(([cx]) => cx >= artMinX && cx <= maxX);
+  const showSun = phase === "day" && SUN_X - SUN_RADIUS >= artMinX && SUN_X - SUN_RADIUS <= maxX;
   return <div className="today-backdrop" data-phase={phase} data-scene={scene} aria-hidden="true">
     <svg viewBox={`${offset} 0 ${WIDTH} ${HEIGHT}`} preserveAspectRatio="xMaxYMid slice" focusable="false">
       {phase === "day" ? <>
         {clouds.map(([cx, cy, rx, ry]) => <ellipse key={`${cx}:${cy}`} className="today-backdrop-cloud" cx={cx} cy={cy} rx={rx} ry={ry} />)}
         {showSun ? <circle className="today-backdrop-sun" data-height={sunHeight(now).toFixed(2)} cx={SUN_X} cy={HORIZON_Y - SUN_CLIMB * sunHeight(now)} r={SUN_RADIUS} /> : null}
-      </> : <>
-        {stars.map(([cx, cy]) => <circle key={`${cx}:${cy}`} className="today-backdrop-star" cx={cx} cy={cy} r={2} />)}
-      </>}
+      </> : null}
     </svg>
+    {phase !== "day" ? <svg className="today-backdrop-stars" focusable="false">
+      {stars.map(([cx, cy], index) => <circle
+        key={`${cx}:${cy}`}
+        className="today-backdrop-star"
+        cx={`${(((cx - offset) / WIDTH) * 100).toFixed(2)}%`}
+        cy={`${((cy / HEIGHT) * 100).toFixed(2)}%`}
+        r={index % 3 === 0 ? 1.4 : index % 3 === 1 ? 1.1 : 0.85}
+      />)}
+    </svg> : null}
     {phase !== "day" && scene === "today" ? <svg className="today-backdrop-moon-scene" viewBox="0 0 64 64" preserveAspectRatio="xMidYMid meet" focusable="false">
       <defs>
         <clipPath id={moonCutoutId} clipPathUnits="userSpaceOnUse">
