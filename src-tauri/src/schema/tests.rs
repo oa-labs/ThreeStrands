@@ -348,6 +348,7 @@ const ABOVE_BASELINE_OBJECTS: &[&str] = &[
     "table:client_storage",
     "table:message_verification",
     "table:message_smime_verification",
+    "table:smime_certificates",
 ];
 
 #[test]
@@ -1386,6 +1387,61 @@ fn v162_adds_message_smime_verification_with_cascade() {
         )
         .unwrap();
     assert_eq!(remaining, 0, "the verdict goes with its account");
+    super::migrate(&mut connection).unwrap();
+}
+
+#[test]
+fn v163_adds_smime_certificates_that_outlive_their_source_message() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
+    super::migrate(&mut connection).unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO accounts(email, color, status, sort_order, connected_at, provider) VALUES('me@example.com','#000','connected',0,'2026-01-01T00:00:00Z','gmail');
+             INSERT INTO threads(id, provider_thread_id, subject, snippet, participants_json, last_message_at, labels_json, account_id)
+                 VALUES('t163','t163','Hi','','[]','2026-11-01T00:00:00Z','[]','me@example.com');
+             INSERT INTO messages(id, thread_id, sender, recipients_json, sent_at, body_html, body_text)
+                 VALUES('m163','t163','alice@example.com','[]','2026-11-01T00:00:00Z','','');
+             PRAGMA user_version=162;",
+        )
+        .unwrap();
+    super::migrate(&mut connection).unwrap();
+    connection
+        .execute(
+            "INSERT INTO smime_certificates(account_id, email, sha256_fingerprint, certificate_der, subject, issuer, not_before, not_after, first_seen_at, last_seen_at, source_message_id)
+             VALUES('me@example.com','alice@example.com','ab',x'01','CN=Alice','CN=CA','2026-01-01T00:00:00Z','2036-01-01T00:00:00Z','2026-11-01T00:00:00Z','2026-11-01T00:00:00Z','m163')",
+            [],
+        )
+        .unwrap();
+    // The (account, email, fingerprint) key rejects a duplicate.
+    assert!(connection
+        .execute(
+            "INSERT INTO smime_certificates(account_id, email, sha256_fingerprint, certificate_der, subject, issuer, not_before, not_after, first_seen_at, last_seen_at, source_message_id)
+             VALUES('me@example.com','alice@example.com','ab',x'02','CN=Alice','CN=CA','2026-01-01T00:00:00Z','2036-01-01T00:00:00Z','2026-11-01T00:00:00Z','2026-11-01T00:00:00Z',NULL)",
+            [],
+        )
+        .is_err());
+    connection.execute_batch("PRAGMA foreign_keys=ON").unwrap();
+    // A source message that does not exist is rejected.
+    assert!(connection
+        .execute(
+            "INSERT INTO smime_certificates(account_id, email, sha256_fingerprint, certificate_der, subject, issuer, not_before, not_after, first_seen_at, last_seen_at, source_message_id)
+             VALUES('me@example.com','alice@example.com','cd',x'01','CN=Alice','CN=CA','2026-01-01T00:00:00Z','2036-01-01T00:00:00Z','2026-11-01T00:00:00Z','2026-11-01T00:00:00Z','ghost')",
+            [],
+        )
+        .is_err());
+    // Deleting the source message keeps the certificate, with a NULL source.
+    connection
+        .execute("DELETE FROM messages WHERE id='m163'", [])
+        .unwrap();
+    let source: Option<String> = connection
+        .query_row(
+            "SELECT source_message_id FROM smime_certificates WHERE sha256_fingerprint='ab'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(source, None, "the certificate outlives its source message");
     super::migrate(&mut connection).unwrap();
 }
 

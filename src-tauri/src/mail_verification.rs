@@ -20,8 +20,8 @@ use std::time::SystemTime;
 use chrono::Utc;
 
 use crate::db::{
-    payload_smime_kind, Database, PayloadSmimeKind, StoredSignature, StoredSmimeCertificate,
-    StoredSmimeSigner, StoredSmimeVerification, StoredVerification,
+    payload_smime_kind, Database, PayloadSmimeKind, SmimeCertificateRecord, StoredSignature,
+    StoredSmimeCertificate, StoredSmimeSigner, StoredSmimeVerification, StoredVerification,
 };
 use crate::dkim::{
     verify_dkim, DmarcOutcome, NeutralReason, SignatureOutcome, SigningAlgorithm,
@@ -164,6 +164,13 @@ impl MailVerificationService {
                             if !transient && self.store_smime(message_id, &row).await.is_err() {
                                 log::debug!("smime verdict computed but could not be stored");
                             }
+                            // Harvest trusted signers' certificates for
+                            // Phase 3 encryption. Only a freshly computed
+                            // message-level Trusted outcome qualifies, and
+                            // failure here never fails verification.
+                            if report.outcome == crate::smime::SmimeOutcome::Trusted {
+                                self.harvest_trusted_signers(message_id, raw, &report).await;
+                            }
                             fresh_smime = Some(row);
                         }
                     }
@@ -234,6 +241,77 @@ impl MailVerificationService {
         run_database_task(move || database.store_smime_verification(&message_id, &verdict))
             .await
             .map_err(|error| error.to_string())
+    }
+
+    /// Saves each Trusted signer's leaf certificate from a freshly
+    /// Trusted report, keyed by the message's account and its
+    /// lowercased From address, so Phase 3 encryption has recipient
+    /// certificates ready. Verification already matched the From
+    /// address against the signer's rfc822Name SANs for a Trusted
+    /// outcome; that match is rechecked here so a subject-name-only
+    /// match never harvests. Best-effort: failures log at debug and
+    /// never fail verification, and no address, subject, or
+    /// fingerprint is ever logged.
+    async fn harvest_trusted_signers(
+        &self,
+        message_id: &str,
+        raw: &[u8],
+        report: &crate::smime::VerificationReport,
+    ) {
+        let headers = crate::smime::detect::root_headers(raw);
+        let Some(from) = crate::smime::detect::single_from_address(&headers) else {
+            return;
+        };
+        let email = from.to_lowercase();
+        let now = Utc::now().to_rfc3339();
+        let mut certificates: Vec<SmimeCertificateRecord> = Vec::new();
+        for signer in &report.signers {
+            if signer.outcome != crate::smime::SmimeOutcome::Trusted {
+                continue;
+            }
+            let (Some(certificate), Some(certificate_der)) =
+                (&signer.certificate, &signer.certificate_der)
+            else {
+                continue;
+            };
+            if !certificate
+                .san_emails
+                .iter()
+                .any(|san| crate::smime::policy::addresses_equal(san, &from))
+            {
+                continue;
+            }
+            certificates.push(SmimeCertificateRecord {
+                account_id: String::new(),
+                email: email.clone(),
+                sha256_fingerprint: certificate.sha256_fingerprint.clone(),
+                certificate_der: certificate_der.clone(),
+                subject: certificate.subject.clone(),
+                issuer: certificate.issuer.clone(),
+                not_before: rfc3339(certificate.not_before),
+                not_after: rfc3339(certificate.not_after),
+                first_seen_at: now.clone(),
+                last_seen_at: now.clone(),
+                source_message_id: Some(message_id.to_string()),
+            });
+        }
+        if certificates.is_empty() {
+            return;
+        }
+        let database = self.database.clone();
+        let message_id = message_id.to_string();
+        let harvested = run_database_task(move || -> crate::db::DbResult<()> {
+            let account_id = database.message_account(&message_id)?;
+            for certificate in &mut certificates {
+                certificate.account_id = account_id.clone();
+                database.harvest_smime_certificate(certificate)?;
+            }
+            Ok(())
+        })
+        .await;
+        if harvested.is_err() {
+            log::debug!("trusted smime certificates could not be harvested");
+        }
     }
 
     /// The stored provider payload for one message, when it is cached
@@ -1188,6 +1266,129 @@ Content-Type: multipart/signed; protocol=\"application/pkcs7-signature\"; bounda
                 .expect("stored")
                 .status,
             "malformed"
+        );
+    }
+
+    #[tokio::test]
+    async fn trusted_smime_signer_certificate_is_harvested() {
+        use crate::smime::trust::TrustResult;
+        let database = database_with_wire_message("h1", DETACHED_RSA, 0);
+        let service = smime_service(database.clone(), MockResolver::new(), TrustResult::Trusted);
+        let fetch = FakeFetch::new(DETACHED_RSA.to_vec());
+
+        let (_, smime) = service.ensure_verdicts("h1", &fetch, false).await;
+        assert_eq!(smime.expect("computed").status, "trusted");
+
+        let harvested = database
+            .smime_certificates_for(ACCOUNT, "alice@example.com")
+            .unwrap();
+        assert_eq!(harvested.len(), 1, "the trusted signer was harvested");
+        let certificate = &harvested[0];
+        assert_eq!(certificate.account_id, ACCOUNT);
+        assert_eq!(certificate.email, "alice@example.com");
+        assert_eq!(certificate.source_message_id.as_deref(), Some("h1"));
+        assert!(!certificate.certificate_der.is_empty());
+        assert_eq!(certificate.sha256_fingerprint.len(), 64);
+        assert!(
+            certificate.subject.contains("Alice Example"),
+            "{}",
+            certificate.subject
+        );
+        assert_eq!(certificate.first_seen_at, certificate.last_seen_at);
+    }
+
+    #[tokio::test]
+    async fn second_trusted_message_upserts_the_same_certificate() {
+        use crate::smime::trust::TrustResult;
+        let database = database_with_wire_message("h1", DETACHED_RSA, 0);
+        database
+            .upsert_thread(
+                ACCOUNT,
+                &[NormalizedMessage {
+                    id: "h2".into(),
+                    thread_id: "h2-thread".into(),
+                    subject: "Fixture".into(),
+                    from: "Alice Example <alice@example.com>".into(),
+                    to: vec![ACCOUNT.into()],
+                    cc: Vec::new(),
+                    cc_bcc: Vec::new(),
+                    date: "2026-11-01T00:00:00Z".into(),
+                    body_html: String::new(),
+                    body_text: "fixture".into(),
+                    snippet: "fixture".into(),
+                    labels: vec!["INBOX".into()],
+                    metadata_json: database
+                        .message_metadata("h1")
+                        .unwrap()
+                        .expect("h1 payload"),
+                    unsubscribe: None,
+                    attachments: Vec::new(),
+                }],
+            )
+            .unwrap();
+        let service = smime_service(database.clone(), MockResolver::new(), TrustResult::Trusted);
+        let fetch = FakeFetch::new(DETACHED_RSA.to_vec());
+
+        for id in ["h1", "h2"] {
+            let (_, smime) = service.ensure_verdicts(id, &fetch, false).await;
+            assert_eq!(smime.expect("computed").status, "trusted", "{id}");
+        }
+
+        let harvested = database
+            .smime_certificates_for(ACCOUNT, "alice@example.com")
+            .unwrap();
+        assert_eq!(harvested.len(), 1, "one row per certificate");
+        assert_eq!(
+            harvested[0].source_message_id.as_deref(),
+            Some("h2"),
+            "the newest source message wins"
+        );
+    }
+
+    #[tokio::test]
+    async fn only_trusted_signers_harvest() {
+        use crate::smime::trust::TrustResult;
+        for (label, trust, status) in [
+            ("untrusted", TrustResult::UntrustedIssuer, "untrustedIssuer"),
+            ("expired", TrustResult::Expired, "expired"),
+            ("unavailable", TrustResult::Unavailable, "trustUnavailable"),
+        ] {
+            let id = format!("h-{label}");
+            let database = database_with_wire_message(&id, DETACHED_RSA, 0);
+            let service = smime_service(database.clone(), MockResolver::new(), trust);
+            let fetch = FakeFetch::new(DETACHED_RSA.to_vec());
+
+            let (_, smime) = service.ensure_verdicts(&id, &fetch, false).await;
+            assert_eq!(smime.expect("computed").status, status, "{label}");
+            assert!(
+                database
+                    .smime_certificates_for(ACCOUNT, "alice@example.com")
+                    .unwrap()
+                    .is_empty(),
+                "{label} must not harvest"
+            );
+        }
+
+        // A tampered signed body fails the signature: no harvest either.
+        let mut tampered = DETACHED_RSA.to_vec();
+        let needle = b"Hello from the signed fixture.";
+        let at = tampered
+            .windows(needle.len())
+            .position(|window| window == needle)
+            .expect("fixture body");
+        tampered[at] = b'X';
+        let database = database_with_wire_message("h-invalid", DETACHED_RSA, 0);
+        let service = smime_service(database.clone(), MockResolver::new(), TrustResult::Trusted);
+        let fetch = FakeFetch::new(tampered);
+
+        let (_, smime) = service.ensure_verdicts("h-invalid", &fetch, false).await;
+        assert_eq!(smime.expect("computed").status, "invalidSignature");
+        assert!(
+            database
+                .smime_certificates_for(ACCOUNT, "alice@example.com")
+                .unwrap()
+                .is_empty(),
+            "invalid signature must not harvest"
         );
     }
 }

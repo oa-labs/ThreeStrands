@@ -685,6 +685,13 @@ fn purge_mail_traces(transaction: &rusqlite::Transaction<'_>, account: &str) -> 
               WHERE t.account_id = ?1)",
         [account],
     )?;
+    // Harvested trusted-signer certificates are keyed by account, not
+    // by message (they outlive their source message), so purge by
+    // account here: they must not outlive the account either.
+    transaction.execute(
+        "DELETE FROM smime_certificates WHERE account_id = ?1",
+        [account],
+    )?;
     // The AI activity log has no account column; it keeps the token counts
     // but forgets which of this account's conversations a request was about.
     transaction.execute(

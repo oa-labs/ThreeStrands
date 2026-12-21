@@ -111,8 +111,9 @@ pub(crate) use notes::reconcile_titles;
 pub use recovery::{open_with_recovery, OpenError, RecoveryOutcome};
 pub(crate) use scheduled_send::{record_schedule_report, ScheduledDraftRow};
 pub(crate) use sender::{
-    payload_smime_kind, PayloadSmimeKind, StoredSignature, StoredSmimeCertificate,
-    StoredSmimeSigner, StoredSmimeVerification, StoredVerification, MAX_SENDER_THREADS,
+    payload_smime_kind, PayloadSmimeKind, SmimeCertificateRecord, StoredSignature,
+    StoredSmimeCertificate, StoredSmimeSigner, StoredSmimeVerification, StoredVerification,
+    MAX_SENDER_THREADS,
 };
 pub(crate) use threads::MailViewFlags;
 pub(crate) use today::PROMISE_LOOKBACK_DAYS;

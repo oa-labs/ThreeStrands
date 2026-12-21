@@ -60,6 +60,16 @@ approval and boundary-level regression tests.
   else stays visible. Encrypted (`enveloped-data`) messages are
   detected only: `unsupportedEncrypted` is persisted without fetching
   raw bytes, and decryption remains Phase 3.
+- **Harvested S/MIME sender certificates**: When a freshly verified
+  message is `Trusted`, each trusted signer's leaf certificate is saved
+  per account, keyed by the lowercased `From:` address and the
+  certificate's SHA-256 fingerprint, so Phase 3 encryption has
+  recipient certificates ready — at most 8 per address, oldest evicted.
+  Only trusted signers harvest (never expired, untrusted, mismatched,
+  or signature-invalid ones), the certificate is kept after its source
+  message is deleted, and it is purged with its account. Harvested
+  certificates are never exported, replicated to other devices, or
+  sent anywhere.
 - **Phishing and tracking warnings**: Flag a `Reply-To` at another
   organization, links whose visible text names a different site than they
   open, destination link sites, and tracking images.

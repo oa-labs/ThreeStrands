@@ -126,6 +126,11 @@ pub struct SignerReport {
     /// Present whenever the signer certificate was located, even when
     /// verification failed, so the UI can show what was presented.
     pub certificate: Option<SignerCertificateMetadata>,
+    /// DER encoding of the signer (leaf) certificate, when located and
+    /// encoded within the CMS size limit. Carried for harvest of
+    /// trusted senders' certificates (Phase 3 encryption); never
+    /// persisted as part of a verdict.
+    pub certificate_der: Option<Vec<u8>>,
     /// Digest algorithm name, e.g. `SHA-256` (`unsupported` if unknown).
     pub digest_algorithm: String,
     /// Signature algorithm name, e.g. `RSASSA-PKCS1-v1_5`.

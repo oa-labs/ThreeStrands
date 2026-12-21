@@ -88,6 +88,14 @@ fn detached_rsa_fixture_is_trusted() {
         .sha256_fingerprint
         .chars()
         .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+    // The leaf DER rides along for trusted-sender harvest, and the
+    // fingerprint is its SHA-256.
+    let der = signer.certificate_der.as_ref().expect("leaf DER present");
+    assert!(!der.is_empty());
+    assert_eq!(
+        cert.sha256_fingerprint,
+        hex::encode(sha2::Sha256::digest(der))
+    );
 }
 
 #[test]
