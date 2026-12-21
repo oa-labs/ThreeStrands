@@ -751,8 +751,9 @@ fn header<'a>(part: &'a MimePart, name: &str) -> Option<&'a str> {
 pub fn unsubscribe_metadata(part: &MimePart) -> Option<UnsubscribeMetadata> {
     let urls = parse_list_urls(header(part, "List-Unsubscribe")?);
     // RFC 8058 requires a verified DKIM signature covering both unsubscribe
-    // headers. Neither provider attests that evidence, so only manual
-    // alternatives are derived from the message.
+    // headers. This function never sees that evidence and so only derives
+    // manual alternatives; the verified path is
+    // [`one_click_unsubscribe_url`], gated on client-side DKIM results.
     let mailto_url = urls
         .iter()
         .filter(|url| !has_userinfo(url))
@@ -789,6 +790,32 @@ pub fn unsubscribe_metadata(part: &MimePart) -> Option<UnsubscribeMetadata> {
             .filter(|value| !value.is_empty())
             .map(str::to_owned),
     })
+}
+
+/// The RFC 8058 one-click POST endpoint a message advertises, when its
+/// headers offer one: `List-Unsubscribe-Post` must be exactly
+/// `List-Unsubscribe=One-Click`, and the endpoint is the first HTTPS URI in
+/// `List-Unsubscribe`, refused when it carries userinfo or a non-default
+/// port (mirroring [`unsubscribe_metadata`]'s endpoint pick). Callers must
+/// only act on the result after verifying that a DKIM signature covers
+/// both unsubscribe headers — this function checks the headers' shape, not
+/// their authenticity.
+pub fn one_click_unsubscribe_url(part: &MimePart) -> Option<String> {
+    let advertises_post = header(part, "List-Unsubscribe-Post").is_some_and(|value| {
+        value
+            .trim()
+            .eq_ignore_ascii_case("List-Unsubscribe=One-Click")
+    });
+    if !advertises_post {
+        return None;
+    }
+    let urls = parse_list_urls(header(part, "List-Unsubscribe")?);
+    let endpoint = urls
+        .iter()
+        .filter(|url| url.scheme().eq_ignore_ascii_case("https"))
+        .next()
+        .filter(|url| is_https(url))?;
+    Some(endpoint.to_string())
 }
 
 fn has_userinfo(url: &Url) -> bool {
@@ -1620,6 +1647,84 @@ mod tests {
         assert!(metadata.body_url.is_none());
         assert!(metadata.manual_web_url().is_none());
         assert!(metadata.info().methods.is_empty());
+    }
+
+    fn one_click_of(headers: &[(&str, &str)]) -> Option<String> {
+        let mut message_part = part("text/plain", "ok");
+        message_part.headers = headers
+            .iter()
+            .map(|(name, value)| MimeHeader {
+                name: (*name).into(),
+                value: (*value).into(),
+            })
+            .collect();
+        one_click_unsubscribe_url(&message_part)
+    }
+
+    #[test]
+    fn one_click_url_is_the_first_https_endpoint_when_post_is_advertised() {
+        assert_eq!(
+            one_click_of(&[
+                (
+                    "List-Unsubscribe",
+                    "<https://list.example/one>, <mailto:list@example.com>, <https://list.example/preferences>"
+                ),
+                ("List-Unsubscribe-Post", "List-Unsubscribe=One-Click"),
+            ])
+            .as_deref(),
+            Some("https://list.example/one")
+        );
+        // Case and surrounding whitespace in the Post value do not matter.
+        assert_eq!(
+            one_click_of(&[
+                ("List-Unsubscribe", "<https://list.example/one>"),
+                ("List-Unsubscribe-Post", " list-unsubscribe=one-click "),
+            ])
+            .as_deref(),
+            Some("https://list.example/one")
+        );
+    }
+
+    #[test]
+    fn one_click_url_requires_the_post_advertisement_and_a_safe_endpoint() {
+        // No Post header, or a different Post value: not a one-click offer.
+        assert_eq!(
+            one_click_of(&[("List-Unsubscribe", "<https://list.example/one>")]),
+            None
+        );
+        assert_eq!(
+            one_click_of(&[
+                ("List-Unsubscribe", "<https://list.example/one>"),
+                ("List-Unsubscribe-Post", "List-Unsubscribe=Confirm"),
+            ]),
+            None
+        );
+        // The first HTTPS URI is the endpoint; an unsafe one is refused
+        // rather than skipped for a later safe URI.
+        assert_eq!(
+            one_click_of(&[
+                (
+                    "List-Unsubscribe",
+                    "<https://user@list.example/one>, <https://list.example/preferences>"
+                ),
+                ("List-Unsubscribe-Post", "List-Unsubscribe=One-Click"),
+            ]),
+            None
+        );
+        assert_eq!(
+            one_click_of(&[
+                ("List-Unsubscribe", "<https://list.example:8443/one>"),
+                ("List-Unsubscribe-Post", "List-Unsubscribe=One-Click"),
+            ]),
+            None
+        );
+        assert_eq!(
+            one_click_of(&[
+                ("List-Unsubscribe", "<mailto:list@example.com>"),
+                ("List-Unsubscribe-Post", "List-Unsubscribe=One-Click"),
+            ]),
+            None
+        );
     }
 
     /// An unverified message whose `List-Unsubscribe` is

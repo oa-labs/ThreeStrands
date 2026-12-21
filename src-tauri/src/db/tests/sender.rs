@@ -1,3 +1,4 @@
+use super::StoredVerification;
 use crate::db::test_support::{database, message};
 use crate::mime::{MimeHeader, MimePart, NormalizedMessage, RawMessage};
 
@@ -474,6 +475,86 @@ fn unverified_reconfirmation_does_not_extend_a_legacy_authenticated_record() {
         .delivery_patterns;
     assert_eq!(after_forget.len(), 1);
     assert_eq!(after_forget[0].id, reusable.id);
+}
+
+fn stored_verdict(summary: &str, dmarc: Option<&str>, signers: &[&str]) -> StoredVerification {
+    StoredVerification {
+        dkim_summary: summary.into(),
+        dkim_neutral_reason: None,
+        dmarc: dmarc.map(Into::into),
+        from_domain: None,
+        signer_domains: signers.iter().map(|signer| signer.to_string()).collect(),
+        signatures: "[]".into(),
+        one_click_url: None,
+        verified_at: "2026-10-01T00:00:00Z".into(),
+    }
+}
+
+fn confirmation_is_authenticated(verdict: StoredVerification) -> bool {
+    let database = database();
+    database
+        .upsert_thread(
+            ACCOUNT,
+            &[delivery_message(
+                "stored-message",
+                "requests@signing.example",
+                "ana@partner.example",
+                "pass",
+            )],
+        )
+        .unwrap();
+    database
+        .store_verification("stored-message", &verdict)
+        .unwrap();
+    database
+        .confirm_sender_delivery("stored-message", &["https://signing.example".into()])
+        .unwrap();
+    let patterns = database
+        .sender_familiarity("stored-message", "requests@signing.example", "")
+        .unwrap()
+        .delivery_patterns;
+    assert_eq!(patterns.len(), 1);
+    patterns[0].authenticated
+}
+
+#[test]
+fn sender_feedback_teaches_only_from_a_stored_aligned_dkim_dmarc_pass() {
+    assert!(confirmation_is_authenticated(stored_verdict(
+        "aligned_pass",
+        Some("pass"),
+        &["signing.example"],
+    )));
+    // An unaligned pass is real evidence of a signer, but only a DMARC
+    // pass teaches reusable delivery patterns.
+    assert!(!confirmation_is_authenticated(stored_verdict(
+        "unaligned_pass",
+        None,
+        &["mailer.example"],
+    )));
+}
+
+#[test]
+fn stored_verdict_round_trips_and_is_removed_with_its_account() {
+    let database = database();
+    database
+        .upsert_thread(
+            ACCOUNT,
+            &[delivery_message(
+                "purge-me",
+                "news@launch.example",
+                "desk@other.example",
+                "pass",
+            )],
+        )
+        .unwrap();
+    let verdict = stored_verdict("aligned_pass", Some("pass"), &["launch.example"]);
+    database.store_verification("purge-me", &verdict).unwrap();
+    assert_eq!(
+        database.stored_verification("purge-me").unwrap(),
+        Some(verdict)
+    );
+    database.remove_account(ACCOUNT).unwrap();
+    assert!(database.stored_verification("purge-me").unwrap().is_none());
 }
 
 #[test]

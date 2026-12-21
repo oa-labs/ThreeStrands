@@ -626,7 +626,7 @@ export function createDemoContacts(sources: ContactsSources, seed: { contacts: D
       if (!domain) return null;
       return {
         fromDomain: domain,
-        authentication: { spf: "pass", dkim: "pass", dmarc: "pass", dkimDomains: [domain], spfDomains: [domain] },
+        authentication: { spf: null, dkim: "pass", dmarc: "pass", dkimDomains: [domain], spfDomains: [], dkimAligned: true },
         replyTo: null,
       };
     },

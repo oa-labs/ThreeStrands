@@ -57,6 +57,37 @@ impl Database {
                 )
                 .optional()?
                 .ok_or(DatabaseError::NotFound("Message"))?;
+            // A verified one-click endpoint outranks every header option:
+            // its DKIM coverage was proven when the verdict was stored.
+            let verified_one_click: Option<String> = transaction
+                .query_row(
+                    "SELECT one_click_url FROM message_verification WHERE message_id = ?1",
+                    [message_id],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten()
+                .filter(|url| !url.is_empty());
+            if let Some(url) = verified_one_click {
+                let request_id = Uuid::new_v4().to_string();
+                transaction.execute(
+                    "INSERT INTO unsubscribe_requests(
+                            id, message_id, thread_id, method, state, created_at
+                         ) VALUES (?1, ?2, ?3, ?4, 'pending', ?5)",
+                    params![
+                        request_id,
+                        message_id,
+                        thread_id,
+                        unsubscribe_method_name(&UnsubscribeMethod::OneClick),
+                        Utc::now().to_rfc3339(),
+                    ],
+                )?;
+                return Ok(UnsubscribeTarget {
+                    request_id,
+                    method: UnsubscribeMethod::OneClick,
+                    url,
+                });
+            }
             let mut parse_error = None;
             let cached = metadata_json.as_deref().and_then(|value| {
                 serde_json::from_str::<UnsubscribeMetadata>(value)

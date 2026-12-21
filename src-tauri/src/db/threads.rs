@@ -8,7 +8,7 @@ use super::{decode_json, Database, DbResult};
 use crate::mime::{readable_body_text, UnsubscribeMetadata};
 use crate::models::{
     BriefEvidence, MailMessageFilter, MailboxUnreadCounts, Message, ReaderMessageBody, SplitInbox,
-    Thread, ThreadDetail, ThreadPage,
+    Thread, ThreadDetail, ThreadPage, UnsubscribeInfo, UnsubscribeMethod,
 };
 use chrono::{DateTime, Utc};
 use rusqlite::types::ToSql;
@@ -474,6 +474,37 @@ impl Database {
                 let mut unsubscribe =
                     current_unsubscribe(connection, &row.get::<_, String>(0)?, cached)?
                         .map(|value| value.info());
+                // A stored verdict with a verified one-click endpoint
+                // offers one-click ahead of every header option, even
+                // when the cached headers alone gave none.
+                let verified_one_click: Option<String> = connection
+                    .query_row(
+                        "SELECT one_click_url FROM message_verification WHERE message_id = ?1",
+                        [&row.get::<_, String>(0)?],
+                        |row| row.get::<_, Option<String>>(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten()
+                    .flatten()
+                    .filter(|url| !url.is_empty());
+                if verified_one_click.is_some() {
+                    match &mut unsubscribe {
+                        Some(info) => {
+                            info.methods
+                                .retain(|method| *method != UnsubscribeMethod::OneClick);
+                            info.methods.insert(0, UnsubscribeMethod::OneClick);
+                            info.body_link_host = None;
+                        }
+                        None => {
+                            unsubscribe = Some(UnsubscribeInfo {
+                                methods: vec![UnsubscribeMethod::OneClick],
+                                list_id: None,
+                                body_link_host: None,
+                            });
+                        }
+                    }
+                }
                 // Mail cached before body links were stored has no
                 // unsubscribe_json; scan the loaded body at open time
                 // without writing the result back.

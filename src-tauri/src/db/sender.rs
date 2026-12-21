@@ -6,11 +6,12 @@
 //! messages directly instead.
 
 use super::messages::resolve_body;
-use super::{Database, DbResult};
+use super::{serialization_error, Database, DbResult};
 use crate::mime::RawMessage;
 use crate::models::{SenderFamiliarity, SenderHistory, SenderThread};
-use crate::sender_trust::{message_trust, MessageTrust};
+use crate::sender_trust::{message_trust, AuthenticationVerdicts, MessageTrust};
 use rusqlite::{params, OptionalExtension};
+use serde::Serialize;
 
 /// Most conversations a sender history lists.
 pub(crate) const MAX_SENDER_THREADS: usize = 50;
@@ -33,6 +34,78 @@ fn comparable_name(name: &str) -> Option<String> {
         .join(" ")
         .to_lowercase();
     (folded.split(' ').count() >= 2 && folded.chars().count() >= 5).then_some(folded)
+}
+
+/// One evaluated DKIM signature, as persisted in
+/// `message_verification.signatures`. Passes carry their signing details;
+/// every other outcome is recorded by name only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct StoredSignature {
+    pub outcome: String,
+    pub domain: Option<String>,
+    pub selector: Option<String>,
+    pub algorithm: Option<String>,
+    pub key_bits: Option<u32>,
+    pub covers_list_unsubscribe: bool,
+    pub covers_list_unsubscribe_post: bool,
+}
+
+/// The persisted DKIM verdict for one message (`message_verification`).
+/// Summary and DMARC spellings are the table's CHECK vocabulary;
+/// `signatures` holds [`StoredSignature`] records as JSON text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StoredVerification {
+    pub dkim_summary: String,
+    pub dkim_neutral_reason: Option<String>,
+    pub dmarc: Option<String>,
+    pub from_domain: Option<String>,
+    pub signer_domains: Vec<String>,
+    pub signatures: String,
+    pub one_click_url: Option<String>,
+    pub verified_at: String,
+}
+
+/// Maps a stored (or freshly computed, not yet stored) verdict onto the
+/// Trust section's authentication verdicts. Only ThreeStrands' own
+/// verification reaches this mapping; SPF is never checked client-side,
+/// and DMARC is `pass` only for an aligned DKIM pass under a published
+/// policy — never `fail`, since without SPF a missing aligned pass is
+/// not a DMARC failure.
+pub(crate) fn authentication_from_stored(
+    row: &StoredVerification,
+) -> Option<AuthenticationVerdicts> {
+    let verdicts = |dkim: &str, dmarc: Option<String>, domains: Vec<String>, aligned: bool| {
+        AuthenticationVerdicts {
+            spf: None,
+            dkim: Some(dkim.to_string()),
+            dmarc,
+            dkim_domains: domains,
+            spf_domains: Vec::new(),
+            dkim_aligned: aligned,
+        }
+    };
+    match row.dkim_summary.as_str() {
+        "aligned_pass" => Some(verdicts(
+            "pass",
+            (row.dmarc.as_deref() == Some("pass")).then(|| "pass".to_string()),
+            row.signer_domains.clone(),
+            true,
+        )),
+        "unaligned_pass" => Some(verdicts("pass", None, row.signer_domains.clone(), false)),
+        "crypto_failure" => Some(verdicts("fail", None, Vec::new(), false)),
+        "neutral" => Some(verdicts(
+            if row.dkim_neutral_reason.as_deref() == Some("no_signature") {
+                "none"
+            } else {
+                "neutral"
+            },
+            None,
+            Vec::new(),
+            false,
+        )),
+        _ => None,
+    }
 }
 
 impl Database {
@@ -177,8 +250,22 @@ impl Database {
     }
 
     /// Trust signals read from the message's stored headers, or None when
-    /// its provider payload is not cached (or cannot be read).
+    /// its provider payload is not cached (or cannot be read). The
+    /// authentication verdicts come from the persisted DKIM verdict when
+    /// one exists; raw `Authentication-Results` headers never fill them.
     pub fn message_trust(&self, message_id: &str) -> DbResult<Option<MessageTrust>> {
+        self.message_trust_with_verdict(message_id, None)
+    }
+
+    /// [`Self::message_trust`] with a freshly computed verdict supplied by
+    /// the caller: when `verdict` is present it wins over the stored row
+    /// (a transient result ThreeStrands shows once but does not persist);
+    /// when it is absent the stored row decides.
+    pub fn message_trust_with_verdict(
+        &self,
+        message_id: &str,
+        verdict: Option<&StoredVerification>,
+    ) -> DbResult<Option<MessageTrust>> {
         let stored = self.with_read_connection(|connection| {
             Ok(connection
                 .query_row(
@@ -190,11 +277,101 @@ impl Database {
         })?;
         // Decoded after the connection is released; a payload that no longer
         // parses leaves the section out rather than failing the panel.
-        Ok(stored
+        let Some(mut trust) = stored
             .and_then(|(legacy, compressed)| resolve_body(1, legacy, compressed).ok())
             .and_then(|payload| serde_json::from_str::<RawMessage>(&payload).ok())
             .filter(|message| !message.payload.headers.is_empty())
-            .map(|message| message_trust(&message)))
+            .map(|message| message_trust(&message))
+        else {
+            return Ok(None);
+        };
+        let row = match verdict {
+            Some(row) => Some(row.clone()),
+            None => self.stored_verification(message_id)?,
+        };
+        trust.authentication = row.as_ref().and_then(authentication_from_stored);
+        Ok(Some(trust))
+    }
+
+    /// The persisted DKIM verdict for one message, if ThreeStrands has
+    /// verified it. Stored verdicts are final: readers never re-verify.
+    pub fn stored_verification(&self, message_id: &str) -> DbResult<Option<StoredVerification>> {
+        self.with_read_connection(|connection| {
+            let found = connection
+                .query_row(
+                    "SELECT dkim_summary, dkim_neutral_reason, dmarc, from_domain, signer_domains, signatures, one_click_url, verified_at
+                     FROM message_verification WHERE message_id = ?1",
+                    [message_id],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, Option<String>>(1)?,
+                            row.get::<_, Option<String>>(2)?,
+                            row.get::<_, Option<String>>(3)?,
+                            row.get::<_, String>(4)?,
+                            row.get::<_, String>(5)?,
+                            row.get::<_, Option<String>>(6)?,
+                            row.get::<_, String>(7)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            match found {
+                None => Ok(None),
+                Some((summary, reason, dmarc, from_domain, signers, signatures, one_click, at)) => {
+                    let signer_domains: Vec<String> =
+                        serde_json::from_str(&signers).map_err(serialization_error)?;
+                    Ok(Some(StoredVerification {
+                        dkim_summary: summary,
+                        dkim_neutral_reason: reason,
+                        dmarc,
+                        from_domain,
+                        signer_domains,
+                        signatures,
+                        one_click_url: one_click,
+                        verified_at: at,
+                    }))
+                }
+            }
+        })
+    }
+
+    /// Persists a final DKIM verdict for one message. Callers only store
+    /// final outcomes; transient ones (DNS unavailable) stay in memory.
+    pub fn store_verification(
+        &self,
+        message_id: &str,
+        verdict: &StoredVerification,
+    ) -> DbResult<()> {
+        let signer_domains =
+            serde_json::to_string(&verdict.signer_domains).map_err(serialization_error)?;
+        self.with_connection(|connection| {
+            connection.execute(
+                "INSERT INTO message_verification(message_id, dkim_summary, dkim_neutral_reason, dmarc, from_domain, signer_domains, signatures, one_click_url, verified_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT(message_id) DO UPDATE SET
+                     dkim_summary = excluded.dkim_summary,
+                     dkim_neutral_reason = excluded.dkim_neutral_reason,
+                     dmarc = excluded.dmarc,
+                     from_domain = excluded.from_domain,
+                     signer_domains = excluded.signer_domains,
+                     signatures = excluded.signatures,
+                     one_click_url = excluded.one_click_url,
+                     verified_at = excluded.verified_at",
+                params![
+                    message_id,
+                    verdict.dkim_summary,
+                    verdict.dkim_neutral_reason,
+                    verdict.dmarc,
+                    verdict.from_domain,
+                    signer_domains,
+                    verdict.signatures,
+                    verdict.one_click_url,
+                    verdict.verified_at,
+                ],
+            )?;
+            Ok(())
+        })
     }
 }
 

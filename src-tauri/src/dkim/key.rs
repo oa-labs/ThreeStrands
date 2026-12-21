@@ -9,14 +9,6 @@
 //! particular, below-1024-bit keys are `Weak`, which the `rsa` crate's
 //! own decoder would simply refuse without saying why).
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "first caller (Stage 2c verdict persistence) lands in threestrands-u2z.5"
-    )
-)]
-
 use base64::Engine;
 use rsa::pkcs1v15::{Signature as RsaSignature, VerifyingKey as RsaVerifyingKey};
 use rsa::sha2::Sha256;

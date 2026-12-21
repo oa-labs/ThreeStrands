@@ -231,8 +231,8 @@ describe("trust findings", () => {
   const noLinks: LinkAnalysis = { sites: [], mismatches: [], links: [], trackingImages: 0 };
   const trust = (authentication: MessageTrust["authentication"], extra: Partial<MessageTrust> = {}): MessageTrust =>
     ({ fromDomain: "launch.example", authentication, replyTo: null, ...extra });
-  const verdicts = (spf: string | null, dkim: string | null, dmarc: string | null, dkimDomains: string[] = [], spfDomains: string[] = []) =>
-    ({ spf, dkim, dmarc, dkimDomains, spfDomains });
+  const verdicts = (dkim: string | null, dmarc: string | null, dkimAligned = false, dkimDomains: string[] = []) =>
+    ({ spf: null, dkim, dmarc, dkimDomains, spfDomains: [], dkimAligned });
   const report = (value: MessageTrust | null, links = noLinks) =>
     trustReport({ trust: value, links, familiarity: null, sender: "Launch <news@launch.example>", subject: "Launch news", attachments: [], bulk: true, sentAt: "2026-11-24T12:00:00Z" });
   const first = (value: MessageTrust | null) => {
@@ -240,47 +240,46 @@ describe("trust findings", () => {
     return [...rows, ...details].find((finding) => finding.kind === "authentication");
   };
 
-  it("calls a DMARC pass verified and names every check that passed", () => {
-    expect(first(trust(verdicts("pass", "pass", "pass")))).toMatchObject({ tone: "verified", title: "Sender verified", detail: "launch.example passed DMARC, DKIM, and SPF" });
-    expect(first(trust(verdicts("fail", null, "pass")))).toMatchObject({ detail: "launch.example passed DMARC" });
+  it("calls a DMARC pass verified: ThreeStrands' own aligned DKIM check", () => {
+    expect(first(trust(verdicts("pass", "pass", true, ["launch.example"])))).toMatchObject({ tone: "verified", title: "Sender verified", detail: "launch.example passed a DMARC-aligned DKIM check" });
+    expect(first(trust(verdicts("pass", "pass")))).toMatchObject({ detail: "launch.example passed a DMARC-aligned DKIM check" });
   });
 
-  it("warns on a DMARC failure, or when SPF and DKIM both fall short without DMARC", () => {
-    expect(first(trust(verdicts("pass", "pass", "fail")))).toMatchObject({ tone: "warning", title: "Sender not verified", detail: "launch.example failed DMARC" });
-    expect(first(trust(verdicts("softfail", "fail", null)))).toMatchObject({ tone: "warning", detail: "Neither SPF nor DKIM passed for launch.example" });
-  });
-
-  it("calls partial checks partly verified and names a signer from another organization", () => {
-    expect(first(trust(verdicts("pass", "pass", "none", ["mailer.example", "mail.launch.example"])))).toMatchObject({
-      tone: "info", title: "Partly verified", detail: "DKIM and SPF passed, no DMARC result; signed by mailer.example",
-    });
-    expect(first(trust(verdicts("pass", null, null)))).toMatchObject({ detail: "SPF passed, no DMARC result" });
-  });
-
-  it("verifies a sender without a DMARC result when SPF or DKIM passed for the From domain's organization", () => {
-    // A relay that drops the DMARC result: the envelope matches From, the signature is the mail host's.
-    expect(first(trust(verdicts("pass", "pass", null, ["tenant.mailhost.example"], ["launch.example"])))).toMatchObject({
-      tone: "verified", title: "Sender verified", detail: "launch.example passed SPF for its own domain",
-    });
-    expect(first(trust(verdicts("softfail", "pass", null, ["mail.launch.example"])))).toMatchObject({
-      tone: "verified", detail: "launch.example passed DKIM for its own domain",
-    });
-    expect(first(trust(verdicts("pass", "pass", null, ["launch.example"], ["bounce.launch.example"])))).toMatchObject({
-      detail: "launch.example passed DKIM and SPF for its own domain",
+  it("verifies an aligned DKIM pass when no DMARC policy exists", () => {
+    expect(first(trust(verdicts("pass", null, true, ["launch.example"])))).toMatchObject({
+      tone: "verified", title: "Sender verified", detail: "launch.example passed DKIM for its own domain",
     });
   });
 
-  it("does not verify from passes for other domains, look-alikes, or over a DMARC result", () => {
-    expect(first(trust(verdicts("pass", "pass", null, ["mailer.example"], ["bounces.mailer.example"])))).toMatchObject({ tone: "info", title: "Partly verified" });
-    expect(first(trust(verdicts("pass", null, null, [], ["notlaunch.example"])))).toMatchObject({ tone: "info", title: "Partly verified" });
-    expect(first(trust(verdicts("pass", "pass", "fail", ["launch.example"], ["launch.example"])))).toMatchObject({ tone: "warning", title: "Sender not verified" });
-    expect(first(trust(verdicts("pass", "pass", "none", ["launch.example"], ["launch.example"])))).toMatchObject({ tone: "info", title: "Partly verified" });
-    expect(first(trust(verdicts("pass", null, null, [], ["launch.example"]), { fromDomain: "" }))).toMatchObject({ tone: "info", title: "Partly verified" });
+  it("takes alignment from dkimAligned, not from a signer-domain heuristic", () => {
+    // A signer on a subdomain of From shares its organization, but the
+    // verifier counts only From equal to or inside the signer domain:
+    // an unaligned pass from such a signer is not verified.
+    expect(first(trust(verdicts("pass", null, false, ["mail.launch.example"])))).toMatchObject({
+      tone: "info", title: "Partly verified", detail: "Signed by mail.launch.example",
+    });
+    // And the flag alone decides: aligned passes verify whatever the
+    // signer list looks like.
+    expect(first(trust(verdicts("pass", null, true, ["other.example"])))).toMatchObject({ tone: "verified", title: "Sender verified" });
   });
 
-  it("says when the server reported no checks, and lists nothing about headers it does not have", () => {
-    expect(first(trust(null))).toMatchObject({ tone: "info", title: "No sender checks" });
-    expect(first(trust(verdicts("none", "neutral", null)))).toMatchObject({ tone: "info", title: "No sender checks" });
+  it("calls an unaligned pass partly verified and names its signers", () => {
+    expect(first(trust(verdicts("pass", null, false, ["mailer.example", "news.mailer.example"])))).toMatchObject({
+      tone: "info", title: "Partly verified", detail: "Signed by mailer.example and news.mailer.example",
+    });
+    expect(first(trust(verdicts("pass", null, false)))).toMatchObject({ tone: "info", title: "Partly verified", detail: "DKIM passed, but not for this sender" });
+  });
+
+  it("warns when the DKIM signature does not verify", () => {
+    expect(first(trust(verdicts("fail", null)))).toMatchObject({
+      tone: "warning", title: "Sender not verified", detail: "The DKIM signature on this message didn't verify",
+    });
+  });
+
+  it("says what was not checked, without claiming any server reported it", () => {
+    expect(first(trust(null))).toMatchObject({ tone: "info", title: "No sender checks", detail: "ThreeStrands has not checked this sender yet" });
+    expect(first(trust(verdicts("neutral", null)))).toMatchObject({ tone: "info", title: "No sender checks", detail: "ThreeStrands couldn't verify a DKIM signature for this message" });
+    expect(first(trust(verdicts("none", null)))).toMatchObject({ tone: "info", title: "No sender checks", detail: "This message has no DKIM signature" });
     expect(report(null)).toEqual({ summary: null, rows: [], details: [] });
   });
 
@@ -291,7 +290,7 @@ describe("trust findings", () => {
       links: [],
       trackingImages: 1,
     };
-    const { summary, rows, details } = report(trust(verdicts("pass", "pass", "pass"), { replyTo: "desk@elsewhere.example" }), links);
+    const { summary, rows, details } = report(trust(verdicts("pass", "pass", true, ["launch.example"]), { replyTo: "desk@elsewhere.example" }), links);
     expect(summary).toBe("careful");
     expect(rows.map((finding) => finding.kind)).toEqual(["replyTo", "mismatch", "mismatch", "mismatch"]);
     expect(rows[3].detail).toBe("Shows bank.example, opens site2.example (and 2 more)");
@@ -302,7 +301,7 @@ describe("trust findings", () => {
   });
 
   it("makes the sender check the headline when nothing warns and there is no history", () => {
-    const { summary, rows, details } = report(trust(verdicts("pass", "pass", "pass")), { ...noLinks, sites: ["launch.example"] });
+    const { summary, rows, details } = report(trust(verdicts("pass", "pass", true, ["launch.example"])), { ...noLinks, sites: ["launch.example"] });
     expect(summary).toBeNull();
     expect(rows.map((finding) => finding.title)).toEqual(["Sender verified"]);
     expect(details.map((finding) => finding.kind)).toEqual(["sites"]);
@@ -310,7 +309,7 @@ describe("trust findings", () => {
 });
 
 describe("trust signals from the user's own history", () => {
-  const verified: MessageTrust = { fromDomain: "partner.example", authentication: { spf: "pass", dkim: "pass", dmarc: "pass", dkimDomains: ["partner.example"], spfDomains: ["partner.example"] }, replyTo: null };
+  const verified: MessageTrust = { fromDomain: "partner.example", authentication: { spf: null, dkim: "pass", dmarc: "pass", dkimDomains: ["partner.example"], spfDomains: [], dkimAligned: true }, replyTo: null };
   const stranger: SenderFamiliarity = { sentCount: 0, firstSentAt: null, receivedBefore: false, firstReceivedAt: null, contactName: null, nameMatches: [], knownDomains: ["partner.example", "studio.example", "example.co.uk"] };
   const input = (overrides: Partial<TrustInput> = {}): TrustInput => ({
     trust: verified,
@@ -534,12 +533,12 @@ describe("trust signals from the user's own history", () => {
     const familiar = { ...stranger, sentCount: 3 };
     expect(trustReport(input({ familiarity: familiar, trust: { ...verified, authentication: null } })).summary).toBeNull();
     expect(trustReport(input({ familiarity: familiar, trust: null })).summary).toBeNull();
-    const partly = { spf: "pass", dkim: "pass", dmarc: null, dkimDomains: ["mailer.example"], spfDomains: ["mailer.example"] };
+    const partly = { spf: null, dkim: "pass", dmarc: null, dkimDomains: ["mailer.example"], spfDomains: [], dkimAligned: false };
     expect(trustReport(input({ familiarity: familiar, trust: { ...verified, authentication: partly } })).summary).toBeNull();
   });
 
-  it("calls someone the user writes to known when a relay dropped DMARC but SPF passed for their domain", () => {
-    const relayed = { spf: "pass", dkim: "pass", dmarc: null, dkimDomains: ["tenant.mailhost.example"], spfDomains: ["partner.example"] };
+  it("calls someone the user writes to known when DKIM passes aligned but no DMARC policy exists", () => {
+    const relayed = { spf: null, dkim: "pass", dmarc: null, dkimDomains: ["partner.example"], spfDomains: [], dkimAligned: true };
     const report = trustReport(input({ familiarity: { ...stranger, sentCount: 22 }, trust: { ...verified, authentication: relayed } }));
     expect(report.summary).toBe("known");
     expect(report.details[0]).toMatchObject({ tone: "verified", title: "Sender verified" });
@@ -785,7 +784,7 @@ describe("trust signals from the user's own history", () => {
     }));
     expect(weak.map((finding) => finding.kind)).toEqual(["subject", "replyTo", "mismatch", "link"]);
     expect(weak.some((finding) => finding.strong)).toBe(false);
-    const failed = warnings(input({ trust: { ...verified, authentication: { ...verified.authentication!, dmarc: "fail" } } }));
+    const failed = warnings(input({ trust: { ...verified, authentication: { ...verified.authentication!, dkim: "fail", dmarc: null, dkimAligned: false } } }));
     expect(failed).toMatchObject([{ kind: "authentication" }]);
     expect(failed[0].strong).toBeUndefined();
   });

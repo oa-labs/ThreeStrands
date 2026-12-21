@@ -151,9 +151,11 @@ export type SenderHistory = {
 export type SenderThread = { threadId: string; subject: string; snippet: string; sentAt: string };
 
 /**
- * Verdicts the user's receiving server recorded in the topmost
- * Authentication-Results header: "pass" when any result for a method passed,
- * otherwise the first one reported ("fail", "softfail", "none", ...).
+ * Verdicts from ThreeStrands' own client-side DKIM verification of the
+ * message (raw Authentication-Results headers are never trusted): "pass"
+ * when a check passed, otherwise its result ("fail", "neutral", "none").
+ * ThreeStrands does not check SPF, so `spf` is always null and
+ * `spfDomains` empty.
  */
 export type AuthenticationVerdicts = {
   spf: string | null;
@@ -163,13 +165,15 @@ export type AuthenticationVerdicts = {
   dkimDomains: string[];
   /** Envelope sender (smtp.mailfrom) domains of the SPF checks that passed. */
   spfDomains: string[];
+  /** Whether a passing DKIM signature aligns with the From domain. */
+  dkimAligned: boolean;
 };
 
 /** Trust signals read from a message's stored headers. */
 export type MessageTrust = {
   /** The From address's domain; empty when From has no address. */
   fromDomain: string;
-  /** Null when the receiving server reported no authentication results. */
+  /** Null when ThreeStrands has not checked this sender yet. */
   authentication: AuthenticationVerdicts | null;
   /** The Reply-To address, only when it belongs to another organization than From. */
   replyTo: string | null;

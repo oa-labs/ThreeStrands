@@ -520,8 +520,12 @@ pub(crate) async fn message_trust(
     message_id: String,
     state: State<'_, AppState>,
 ) -> AppResult<Option<sender_trust::MessageTrust>> {
+    // Best effort: a fresh verdict (persisted, or transient this once)
+    // feeds the same read; failure just means "not checked".
+    let verdict = crate::mail_verification::ensure_for_message(&state, &message_id).await;
     let database = state.database.clone();
-    run_database_task(move || database.message_trust(&message_id)).await
+    run_database_task(move || database.message_trust_with_verdict(&message_id, verdict.as_ref()))
+        .await
 }
 
 #[tauri::command]

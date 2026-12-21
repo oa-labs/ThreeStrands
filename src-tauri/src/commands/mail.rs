@@ -494,6 +494,9 @@ pub(crate) async fn unsubscribe(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<models::UnsubscribeResult> {
+    // Best effort: a verified one-click endpoint, when one is proven and
+    // stored, is preferred by begin_unsubscribe below.
+    let _ = crate::mail_verification::ensure_for_message(&state, &message_id).await;
     let database = state.database.clone();
     let request_message = message_id.clone();
     let target = run_database_task(move || database.begin_unsubscribe(&request_message)).await?;
