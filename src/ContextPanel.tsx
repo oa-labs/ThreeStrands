@@ -55,7 +55,7 @@ export type ContextPerson = {
  * sender's history and one-click decisions first in the person group. Other
  * conversations show Trust only when something needs a look.
  */
-export function ContextPanel({ detail, accounts, selectedEmail = null, readingMessageId = null, reply = null, onOpenThread, onOpenContact, onShowMessage, onShowLink, availability, hasProposedTimes = false, onboarding = null, actions, assist, related, chat, sender, idle = null, onKeyDown }: {
+export function ContextPanel({ detail, accounts, selectedEmail = null, readingMessageId = null, reply = null, onOpenThread, onOpenContact, onShowMessage, onShowLink, availability, hasProposedTimes = false, onboarding = null, actions, assist, related, chat, sender, idle = null, loading = false, onKeyDown }: {
   detail: ThreadDetail | null;
   accounts: Account[];
   /** A participant the reader picked from a message header; ignored if not on the conversation. */
@@ -93,6 +93,8 @@ export function ContextPanel({ detail, accounts, selectedEmail = null, readingMe
   onboarding?: ReactNode;
   /** Shown when no conversation is open, such as what's next at inbox zero. */
   idle?: ReactNode;
+  /** The selected conversation is still loading: hold the header's height with an empty sky cap and show no idle content. */
+  loading?: boolean;
 }) {
   const own = useMemo(() => new Set(accounts.map((account) => account.email.toLocaleLowerCase())), [accounts]);
   const participants = useMemo(() => conversationParticipants(detail, own), [detail, own]);
@@ -242,12 +244,12 @@ export function ContextPanel({ detail, accounts, selectedEmail = null, readingMe
     <aside id="mail-side-panel" className="context-panel mail-context-panel" aria-label="Conversation context" tabIndex={-1} onKeyDown={onKeyDown}>
       {onboarding}
       {detail && reply ? reply.checks : null}
-      {detail ? null : sky.enabled ? (
+      {detail ? null : sky.enabled || loading ? (
         <div className="context-panel-sky-cap" data-sky={sky.skyAttr} aria-hidden="true">
           {sky.backdrop}
         </div>
       ) : null}
-      {detail ? null : idle}
+      {detail || loading ? null : idle}
       {detail ? <div className="context-ai-row" data-sky={sky.skyAttr}>
         {sky.backdrop}
         {email ? <PersonSummary key={email} email={email} name={selected?.name ?? recipient?.name ?? null} profile={loadedEmail === email ? profile : null} onOpenContact={onOpenContact} /> : null}

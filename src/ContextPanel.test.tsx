@@ -858,5 +858,24 @@ describe("ContextPanel",()=>{
       rerender(<ContextPanel detail={null} accounts={[account]} onOpenThread={vi.fn()} />);
       expect(container.querySelector(".context-panel-sky-cap")).toBeNull();
     });
+
+    it("renders the sky cap and no idle content while loading, with or without the backdrop", () => {
+      localStorage.setItem("threestrands.today.backdrop", "off");
+      const { container, rerender } = render(<ContextPanel detail={null} loading accounts={[account]} idle={<p>Idle content</p>} onOpenThread={vi.fn()} />);
+      const cap = container.querySelector(".context-panel-sky-cap");
+      expect(cap).not.toBeNull();
+      expect(cap?.querySelector(".today-backdrop")).toBeNull();
+      expect(container).not.toHaveTextContent("Idle content");
+
+      localStorage.setItem("threestrands.today.backdrop", "all");
+      rerender(<ContextPanel detail={null} loading accounts={[account]} idle={<p>Idle content</p>} onOpenThread={vi.fn()} />);
+      expect(container.querySelector(".context-panel-sky-cap")).not.toBeNull();
+      expect(container.querySelector(".context-panel-sky-cap .today-backdrop")).toHaveClass("today-backdrop-gradient");
+      expect(container.querySelector(".context-panel-sky-cap .today-backdrop svg")).toBeNull();
+      expect(container).not.toHaveTextContent("Idle content");
+
+      rerender(<ContextPanel detail={null} accounts={[account]} idle={<p>Idle content</p>} onOpenThread={vi.fn()} />);
+      expect(container).toHaveTextContent("Idle content");
+    });
   });
 });

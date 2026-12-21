@@ -1415,6 +1415,7 @@ export function App() {
           onDraftFollowUp={(task) => void draftFollowUp(task)}
           onTasksChanged={() => { setTaskRevision((current) => current + 1); void refreshTaskIndicators(); }}
           visibleDetail={visibleDetail}
+          detailLoading={detailLoading}
           onboarding={gettingStartedInlineInContext ? renderGettingStartedPanel(threads.length > 0) : null}
           gettingStartedInlineInContext={gettingStartedInlineInContext}
           inboxZero={inboxZero}
