@@ -26,6 +26,7 @@ mod credentials;
 mod daily_plan;
 mod db;
 mod default_apps;
+pub(crate) mod dkim;
 pub(crate) mod dns;
 mod draft_pull;
 mod draft_push;
