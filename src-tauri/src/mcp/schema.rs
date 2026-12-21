@@ -1,19 +1,26 @@
-//! Tool input and output types for the MCP reading tools
+//! Tool input and output types for the MCP tools
 //! (`docs/mcp-server-design.md`, "Tools"). Every tool carries an
 //! `outputSchema` and returns `structuredContent` at the same time, and
-//! the field names here are what the hand-written schemas in
-//! `tools::mail_read` advertise, so the two stay in step by construction
-//! (the duplex tests deserialize every result back into these types).
+//! the schemas advertised by `tools/` are derived from these types with
+//! `schemars` under each type's deserialize (input) or serialize (output)
+//! contract, so the schema, serde wire shape, and returned data stay in
+//! step by construction (the duplex tests deserialize every result back
+//! into these types and check it against the advertised schema).
 //!
 //! Mail content appears only inside these structured fields, never mixed
 //! into prose the server writes (see "Treating mail as untrusted").
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+/// Shared input for tools that take no arguments.
+#[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
+pub struct EmptyIn {}
 
 // ---- shared projections ---------------------------------------------------
 
 /// One thread without any message body, for search and list results.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadSummary {
     pub id: String,
@@ -54,7 +61,7 @@ impl From<crate::models::Thread> for ThreadSummary {
 }
 
 /// One message in full plain text, quoted history folded unless asked for.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadMessage {
     pub id: String,
@@ -71,7 +78,7 @@ pub struct ThreadMessage {
 
 /// A message header without its body, for messages too old to include in
 /// full. The client fetches the body with `get_message`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageHeader {
     pub id: String,
@@ -80,7 +87,7 @@ pub struct MessageHeader {
 }
 
 /// An attachment's name and size, without bytes.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AttachmentMeta {
     pub id: String,
@@ -91,7 +98,7 @@ pub struct AttachmentMeta {
 
 // ---- list_accounts --------------------------------------------------------
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountSummary {
     pub email: String,
@@ -101,7 +108,7 @@ pub struct AccountSummary {
     pub is_primary: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListAccountsOut {
     pub accounts: Vec<AccountSummary>,
@@ -109,7 +116,7 @@ pub struct ListAccountsOut {
 
 // ---- search_threads -------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchThreadsIn {
     pub query: String,
@@ -131,7 +138,7 @@ impl Default for SearchThreadsIn {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchThreadsOut {
     pub threads: Vec<ThreadSummary>,
@@ -143,7 +150,7 @@ pub struct SearchThreadsOut {
 
 // ---- list_threads ---------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListThreadsIn {
     /// One of `inbox`, `starred`, `sent`, `snoozed`, `trash`, `all_mail`,
@@ -169,7 +176,7 @@ impl Default for ListThreadsIn {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListThreadsOut {
     pub threads: Vec<ThreadSummary>,
@@ -178,7 +185,7 @@ pub struct ListThreadsOut {
 
 // ---- get_thread -----------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GetThreadIn {
     pub thread_id: String,
@@ -186,7 +193,7 @@ pub struct GetThreadIn {
     pub offset: Option<i64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GetThreadOut {
     pub thread: ThreadSummary,
@@ -202,7 +209,7 @@ pub struct GetThreadOut {
 
 // ---- get_message ----------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GetMessageIn {
     pub thread_id: String,
@@ -211,7 +218,7 @@ pub struct GetMessageIn {
     pub include_quoted_history: Option<bool>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FullMessage {
     pub id: String,
@@ -226,7 +233,7 @@ pub struct FullMessage {
     pub attachments: Vec<AttachmentMeta>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GetMessageOut {
     pub message: FullMessage,
@@ -234,14 +241,14 @@ pub struct GetMessageOut {
 
 // ---- get_attachment_text --------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GetAttachmentTextIn {
     pub message_id: String,
     pub attachment_id: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GetAttachmentTextOut {
     pub filename: String,
@@ -252,7 +259,7 @@ pub struct GetAttachmentTextOut {
 
 // ---- list_labels ----------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListLabelsIn {
     pub account_id: Option<String>,
@@ -264,7 +271,7 @@ impl Default for ListLabelsIn {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LabelSummary {
     pub account_id: String,
@@ -273,7 +280,7 @@ pub struct LabelSummary {
     pub kind: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListLabelsOut {
     pub labels: Vec<LabelSummary>,
@@ -281,7 +288,7 @@ pub struct ListLabelsOut {
 
 // ---- list_splits ----------------------------------------------------------
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SplitSummary {
     pub id: String,
@@ -293,7 +300,7 @@ pub struct SplitSummary {
     pub total_count: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListSplitsOut {
     pub splits: Vec<SplitSummary>,
@@ -301,7 +308,7 @@ pub struct ListSplitsOut {
 
 // ---- list_drafts ----------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListDraftsIn {
     pub account_id: Option<String>,
@@ -319,7 +326,7 @@ impl Default for ListDraftsIn {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DraftSummary {
     pub id: String,
@@ -337,7 +344,7 @@ pub struct DraftSummary {
     pub has_attachments: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListDraftsOut {
     pub drafts: Vec<DraftSummary>,
@@ -346,13 +353,13 @@ pub struct ListDraftsOut {
 
 // ---- get_draft ------------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GetDraftIn {
     pub draft_id: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DraftDetail {
     pub id: String,
@@ -371,7 +378,7 @@ pub struct DraftDetail {
     pub updated_at: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GetDraftOut {
     pub draft: DraftDetail,
@@ -379,7 +386,7 @@ pub struct GetDraftOut {
 
 // ---- update_threads -------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateThreadsIn {
     pub thread_ids: Vec<String>,
@@ -403,7 +410,7 @@ impl Default for UpdateThreadsIn {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateThreadsOut {
     pub updated: Vec<String>,
@@ -411,7 +418,7 @@ pub struct UpdateThreadsOut {
 
 // ---- trash_threads --------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TrashThreadsIn {
     pub thread_ids: Vec<String>,
@@ -428,7 +435,7 @@ impl Default for TrashThreadsIn {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TrashThreadsOut {
     pub trashed: Vec<String>,
@@ -436,7 +443,7 @@ pub struct TrashThreadsOut {
 
 // ---- snooze_threads / unsnooze_threads ------------------------------------
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SnoozeThreadsIn {
     pub thread_ids: Vec<String>,
@@ -453,13 +460,13 @@ impl Default for SnoozeThreadsIn {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SnoozeThreadsOut {
     pub snoozed: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UnsnoozeThreadsIn {
     pub thread_ids: Vec<String>,
@@ -473,7 +480,7 @@ impl Default for UnsnoozeThreadsIn {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UnsnoozeThreadsOut {
     pub returned: Vec<String>,
@@ -481,7 +488,7 @@ pub struct UnsnoozeThreadsOut {
 
 // ---- create_draft ---------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateDraftIn {
     /// `new`, `reply`, `replyAll`, or `forward`.
@@ -523,7 +530,7 @@ impl Default for CreateDraftIn {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateDraftOut {
     pub draft: DraftDetail,
@@ -531,7 +538,7 @@ pub struct CreateDraftOut {
 
 // ---- update_draft ---------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateDraftIn {
     pub draft_id: String,
@@ -560,7 +567,7 @@ impl Default for UpdateDraftIn {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateDraftOut {
     pub draft: DraftDetail,
@@ -568,7 +575,7 @@ pub struct UpdateDraftOut {
 
 // ---- discard_draft --------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscardDraftIn {
     pub draft_id: String,
@@ -582,7 +589,7 @@ impl Default for DiscardDraftIn {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscardDraftOut {
     pub discarded_id: String,
@@ -592,7 +599,7 @@ pub struct DiscardDraftOut {
 
 /// The schedule the client asks for, mirroring
 /// `correspondence::Request::Schedule`'s `Selection`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleSelection {
     /// Local wall-clock time, `YYYY-MM-DDTHH:MM`.
@@ -603,7 +610,7 @@ pub struct ScheduleSelection {
     pub offset_seconds: Option<i32>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SendDraftIn {
     pub draft_id: String,
@@ -624,7 +631,7 @@ impl Default for SendDraftIn {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SendDraftOut {
     /// `undo_pending`, `scheduled`, `declined`, `edited_by_user`, or
@@ -636,7 +643,7 @@ pub struct SendDraftOut {
     pub draft_id: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GetSendStatusIn {
     /// The approval id `send_draft` returned when it timed out.
@@ -654,7 +661,7 @@ impl Default for GetSendStatusIn {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GetSendStatusOut {
     /// `awaiting_approval`, `declined`, `edited_by_user`, `voided`,
@@ -668,7 +675,7 @@ pub struct GetSendStatusOut {
     pub detail: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CancelSendIn {
     /// Cancels a still-pending approval (no outbox row yet).
@@ -686,7 +693,7 @@ impl Default for CancelSendIn {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CancelSendOut {
     pub status: String,
@@ -696,7 +703,7 @@ pub struct CancelSendOut {
 
 // ---- list_tasks / create_task / update_task --------------------------------
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskSummary {
     pub id: String,
@@ -738,7 +745,7 @@ impl From<crate::models::ThreadTask> for TaskSummary {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListTasksIn {
     pub account_id: Option<String>,
@@ -758,14 +765,14 @@ impl Default for ListTasksIn {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListTasksOut {
     pub tasks: Vec<TaskSummary>,
     pub has_more: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateTaskIn {
     /// Defaults to the single visible account when only one is visible.
@@ -801,13 +808,13 @@ impl Default for CreateTaskIn {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateTaskOut {
     pub task: TaskSummary,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateTaskIn {
     pub task_id: String,
@@ -840,7 +847,7 @@ impl Default for UpdateTaskIn {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateTaskOut {
     pub task: TaskSummary,
@@ -848,7 +855,7 @@ pub struct UpdateTaskOut {
 
 // ---- list_open_promises / get_today ----------------------------------------
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PromiseSummary {
     pub thread: ThreadSummary,
@@ -858,7 +865,7 @@ pub struct PromiseSummary {
     pub excerpt: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListOpenPromisesIn {
     pub account_id: Option<String>,
@@ -876,14 +883,14 @@ impl Default for ListOpenPromisesIn {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListOpenPromisesOut {
     pub promises: Vec<PromiseSummary>,
     pub has_more: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GetTodayIn {
     pub account_id: Option<String>,
@@ -901,7 +908,7 @@ impl Default for GetTodayIn {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GetTodayOut {
     /// The local date, `YYYY-MM-DD`.
@@ -917,7 +924,7 @@ pub struct GetTodayOut {
 
 // ---- search_notes / get_note ------------------------------------------------
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteHit {
     pub id: String,
@@ -927,7 +934,7 @@ pub struct NoteHit {
     pub starred: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchNotesIn {
     pub query: String,
@@ -945,14 +952,14 @@ impl Default for SearchNotesIn {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchNotesOut {
     pub notes: Vec<NoteHit>,
     pub has_more: bool,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GetNoteIn {
     pub note_id: String,
@@ -966,7 +973,7 @@ impl Default for GetNoteIn {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteDetail {
     pub id: String,
@@ -978,7 +985,7 @@ pub struct NoteDetail {
     pub starred: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GetNoteOut {
     pub note: NoteDetail,
@@ -986,7 +993,7 @@ pub struct GetNoteOut {
 
 // ---- search_contacts ---------------------------------------------------------
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ContactSummary {
     pub id: String,
@@ -997,7 +1004,7 @@ pub struct ContactSummary {
     pub favorite: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ContactGroupSummary {
     pub id: String,
@@ -1005,7 +1012,7 @@ pub struct ContactGroupSummary {
     pub member_count: usize,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchContactsIn {
     pub query: Option<String>,
@@ -1023,7 +1030,7 @@ impl Default for SearchContactsIn {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchContactsOut {
     pub contacts: Vec<ContactSummary>,
@@ -1032,7 +1039,7 @@ pub struct SearchContactsOut {
 
 // ---- list_snippets --------------------------------------------------------
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SnippetSummary {
     pub id: String,
@@ -1041,7 +1048,7 @@ pub struct SnippetSummary {
     pub created_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListSnippetsOut {
     pub snippets: Vec<SnippetSummary>,
@@ -1056,7 +1063,7 @@ pub struct ListSnippetsOut {
 /// One calendar event as the tools return it. Source-planning ids
 /// (`sourceMessageId` and friends) stay local: the client identifies the
 /// event by `id` and links mail by searching.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CalendarEventView {
     pub id: String,
@@ -1105,7 +1112,7 @@ impl From<crate::models::ScheduleEvent> for CalendarEventView {
 }
 
 /// One free slot from `find_availability`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AvailabilityCandidateView {
     pub start: String,
@@ -1123,7 +1130,7 @@ impl From<crate::models::AvailabilityCandidate> for AvailabilityCandidateView {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListEventsIn {
     /// RFC 3339 range start; the span is bounded by
@@ -1144,7 +1151,7 @@ impl Default for ListEventsIn {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListEventsOut {
     pub events: Vec<CalendarEventView>,
@@ -1153,7 +1160,7 @@ pub struct ListEventsOut {
     pub errors: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FindAvailabilityIn {
     pub range_start: String,
@@ -1192,7 +1199,7 @@ impl Default for FindAvailabilityIn {
 }
 
 /// One working-hours window, mirroring `models::AvailabilityWindow`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkingWindowIn {
     pub weekday: i64,
@@ -1200,7 +1207,7 @@ pub struct WorkingWindowIn {
     pub end: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FindAvailabilityOut {
     pub candidates: Vec<AvailabilityCandidateView>,
@@ -1210,7 +1217,7 @@ pub struct FindAvailabilityOut {
     pub errors: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateEventIn {
     /// Defaults to the single connected calendar account when only one
@@ -1246,7 +1253,7 @@ impl Default for CreateEventIn {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CalendarWriteOut {
     /// `created`, `updated`, `declined`, or `awaiting_approval`. A pending
@@ -1256,7 +1263,7 @@ pub struct CalendarWriteOut {
     pub event: Option<CalendarEventView>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateEventIn {
     pub account_id: Option<String>,
@@ -1293,7 +1300,7 @@ impl Default for UpdateEventIn {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RespondToEventIn {
     pub account_id: Option<String>,
@@ -1314,7 +1321,7 @@ impl Default for RespondToEventIn {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RespondToEventOut {
     pub event: CalendarEventView,

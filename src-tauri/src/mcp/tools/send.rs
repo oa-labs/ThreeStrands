@@ -8,7 +8,7 @@
 //! archive-on-send, and reconciliation behave as for a user send. No
 //! outbox row exists until **Send** is pressed.
 
-use super::{check_id, fail, obj_schema, ok, parse, send_access_ok, ToolReturn};
+use super::{check_id, fail, input_schema, ok, output_schema, parse, send_access_ok, ToolReturn};
 use crate::correspondence::{Correspondence, Draft, OutboxItem, Request};
 use crate::db::mcp::McpActivityOutcome;
 use crate::mcp::approval::{ApprovalKind, ApprovalRequest, SendCompletion};
@@ -47,33 +47,9 @@ fn define_send_draft() -> Tool {
     Tool::new(
         "send_draft",
         "Request a send of a draft, optionally scheduled or with archive-on-send. Nothing is queued until the user presses Send in ThreeStrands' approval sheet; a decline, an edit in the composer, or a timeout leaves the outbox empty. On timeout the sheet stays open and the result is `awaiting_approval` with an approval id for `get_send_status`.",
-        std::sync::Arc::new(obj_schema(
-            serde_json::json!({
-                "draftId": { "type": "string" },
-                "expectedRevision": { "type": "integer" },
-                "archiveOnSend": { "type": "boolean" },
-                "schedule": {
-                    "type": "object",
-                    "properties": {
-                        "localTime": { "type": "string" },
-                        "timeZone": { "type": "string" },
-                        "offsetSeconds": { "type": "integer" },
-                    },
-                    "required": ["localTime", "timeZone"],
-                },
-            }),
-            &["draftId", "expectedRevision"],
-        )),
+        std::sync::Arc::new(input_schema::<SendDraftIn>()),
     )
-    .with_raw_output_schema(std::sync::Arc::new(obj_schema(
-        serde_json::json!({
-            "status": { "type": "string" },
-            "approvalId": { "type": ["string", "null"] },
-            "outboxId": { "type": ["string", "null"] },
-            "draftId": { "type": "string" },
-        }),
-        &["status", "approvalId", "outboxId", "draftId"],
-    )))
+    .with_raw_output_schema(std::sync::Arc::new(output_schema::<SendDraftOut>()))
     .with_annotations(ToolAnnotations::new()
         .read_only(false)
         .destructive(true)
@@ -85,24 +61,9 @@ fn define_get_send_status() -> Tool {
     Tool::new(
         "get_send_status",
         "Report a pending send approval or the state of its outbox item: `awaiting_approval`, `declined`, `edited_by_user`, `voided`, `undo_pending`, `scheduled`, `sent`, `uncertain`, `failed`, or `canceled`. Pass the approval id from a timed-out `send_draft`, or the outbox id from an approved one.",
-        std::sync::Arc::new(obj_schema(
-            serde_json::json!({
-                "approvalId": { "type": "string" },
-                "outboxId": { "type": "string" },
-            }),
-            &[],
-        )),
+        std::sync::Arc::new(input_schema::<GetSendStatusIn>()),
     )
-    .with_raw_output_schema(std::sync::Arc::new(obj_schema(
-        serde_json::json!({
-            "status": { "type": "string" },
-            "approvalId": { "type": ["string", "null"] },
-            "outboxId": { "type": ["string", "null"] },
-            "draftId": { "type": ["string", "null"] },
-            "detail": { "type": ["string", "null"] },
-        }),
-        &["status", "approvalId", "outboxId", "draftId", "detail"],
-    )))
+    .with_raw_output_schema(std::sync::Arc::new(output_schema::<GetSendStatusOut>()))
     .with_annotations(super::read_annotations(false))
 }
 
@@ -110,22 +71,9 @@ fn define_cancel_send() -> Tool {
     Tool::new(
         "cancel_send",
         "Cancel a queued or scheduled send during the undo window, restoring the draft; or cancel a still-pending send approval. Once delivery has started the send can no longer be canceled.",
-        std::sync::Arc::new(obj_schema(
-            serde_json::json!({
-                "approvalId": { "type": "string" },
-                "outboxId": { "type": "string" },
-            }),
-            &[],
-        )),
+        std::sync::Arc::new(input_schema::<CancelSendIn>()),
     )
-    .with_raw_output_schema(std::sync::Arc::new(obj_schema(
-        serde_json::json!({
-            "status": { "type": "string" },
-            "outboxId": { "type": ["string", "null"] },
-            "draftId": { "type": ["string", "null"] },
-        }),
-        &["status", "outboxId", "draftId"],
-    )))
+    .with_raw_output_schema(std::sync::Arc::new(output_schema::<CancelSendOut>()))
     .with_annotations(super::organize_annotations(false, false))
 }
 
