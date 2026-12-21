@@ -7,7 +7,7 @@ reviewed: 0.215.0
 
 ## Open Notes {#open-notes}
 
-Click **Notes** in the sidebar or press <kbd>4</kbd>. The list on the left starts with **Today**, then the notes you opened or changed most recently on this device. Notes reopens the note you had open last. Pull down on the list to refresh it.
+Click **Notes** in the sidebar or press <kbd>4</kbd>. The list on the left starts with **Today**, then the notes you changed most recently. Notes reopens the note you had open last. Pull down on the list to refresh it.
 
 Star a note from the list, from the open note, or by pressing <kbd>s</kbd> when a note is focused. Once a note is starred, **All Notes** and **Starred** tabs appear above the list; press <kbd>Tab</kbd> or <kbd>Shift + Tab</kbd> to switch between them. In **Today**, press <kbd>Tab</kbd> to toggle the inline Daily Note beside your Planning Inbox, or click **Open in Notes** to edit it here.
 

@@ -511,18 +511,35 @@ fn the_notes_budget_refuses_growth_past_it_but_allows_trimming() {
 }
 
 #[test]
-fn recent_notes_follow_visits_and_edits_and_search_skips_trash() {
+fn recent_notes_follow_edits_not_visits_and_search_skips_trash() {
     let db = database();
     let first = db.create_note("First", "alpha words").unwrap();
     let second = db.create_note("Second", "alpha more").unwrap();
+    {
+        let connection = db.test_connection().unwrap();
+        connection
+            .execute(
+                "UPDATE notes SET updated_at=?2 WHERE id=?1",
+                rusqlite::params![first.id, "2026-11-18T10:00:00Z"],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "UPDATE notes SET updated_at=?2 WHERE id=?1",
+                rusqlite::params![second.id, "2026-12-20T10:00:00Z"],
+            )
+            .unwrap();
+    }
     db.record_note_visit(&first.id).unwrap();
     let recent = db.list_recent_notes(10).unwrap();
-    assert_eq!(recent[0].id, first.id);
-    assert_eq!(recent[0].preview, "alpha words");
-    assert!(recent[0].visited_at.is_some());
-    db.update_note(&second.id, "Second", "alpha edited")
+    assert_eq!(recent[0].id, second.id);
+    assert_eq!(recent[1].id, first.id);
+    assert_eq!(recent[1].preview, "alpha words");
+    assert!(recent[1].visited_at.is_some());
+    assert_eq!(db.suggest_note_titles("", 10).unwrap()[0].id, first.id);
+    db.update_note(&first.id, "First", "alpha words edited")
         .unwrap();
-    assert_eq!(db.list_recent_notes(10).unwrap()[0].id, second.id);
+    assert_eq!(db.list_recent_notes(10).unwrap()[0].id, first.id);
     assert_eq!(db.list_recent_notes(1).unwrap().len(), 1);
 
     assert_eq!(db.search_notes("alpha", 10).unwrap().len(), 2);
@@ -544,7 +561,7 @@ fn recent_notes_follow_visits_and_edits_and_search_skips_trash() {
     assert_eq!(trash[0].id, first.id);
     assert!(trash[0].trashed);
     assert!(db
-        .search_notes_in_scope("edited", 10, NoteSearchScope::Trash)
+        .search_notes_in_scope("more", 10, NoteSearchScope::Trash)
         .unwrap()
         .is_empty());
     assert!(db
@@ -3195,9 +3212,37 @@ fn starred_list_and_search_filter_before_limiting_and_include_daily_notes() {
     db.set_note_starred(&star.id, true).unwrap();
     db.save_daily_note(DAY, "needle").unwrap();
     db.set_note_starred(&daily_note_id(DAY), true).unwrap();
-    db.record_note_visit(&ordinary.id).unwrap();
+    {
+        let connection = db.test_connection().unwrap();
+        connection
+            .execute(
+                "UPDATE notes SET updated_at=?2 WHERE id=?1",
+                rusqlite::params![star.id, "2026-11-18T10:00:00Z"],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "UPDATE notes SET updated_at=?2 WHERE id=?1",
+                rusqlite::params![daily_note_id(DAY), "2026-12-20T10:00:00Z"],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "UPDATE notes SET updated_at=?2 WHERE id=?1",
+                rusqlite::params![ordinary.id, "2026-12-21T10:00:00Z"],
+            )
+            .unwrap();
+    }
+    db.record_note_visit(&star.id).unwrap();
     let listed = db.list_starred_notes(10).unwrap();
     assert_eq!(listed.len(), 2);
+    assert_eq!(
+        listed
+            .iter()
+            .map(|note| note.id.as_str())
+            .collect::<Vec<_>>(),
+        vec![daily_note_id(DAY), star.id.clone()]
+    );
     assert!(listed.iter().all(|note| note.starred));
     assert_eq!(db.list_recent_notes(1).unwrap()[0].id, ordinary.id);
     assert_eq!(db.list_starred_notes(1).unwrap().len(), 1);

@@ -65,6 +65,8 @@ const PEOPLE_LOOKUPS = 30;
 /** Most notes a search lists. */
 const SEARCH_LIMIT = 50;
 const SEARCH_DELAY_MS = 150;
+/** How long a note stays open before a visit counts for search and link suggestions. */
+export const NOTE_VISIT_DELAY_MS = 2500;
 /** How long "Saved" stays after a save before it clears. */
 const SAVED_SHOWN_MS = 2000;
 /** How long "Copied" stays after copying a note before it clears. */
@@ -358,8 +360,13 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   }, [reloadAll]);
   useEffect(() => {
     writeLastNoteTarget(target);
-    void mailClient.recordNoteVisit(noteTargetKey(target)).catch(logBackgroundFailure("Note visit"));
   }, [target]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void mailClient.recordNoteVisit(selectedKey).catch(logBackgroundFailure("Note visit"));
+    }, NOTE_VISIT_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [selectedKey]);
   useEffect(() => {
     if (!request) return;
     setQuery("");

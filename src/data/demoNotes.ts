@@ -226,9 +226,8 @@ export function createDemoNotes(sources: { threads(): Thread[]; tasks(): ThreadT
         .slice(0, limit);
     },
     async listRecentNotes(limit) {
-      const recent = (note: Note) => [visits.get(note.id) ?? "", note.updatedAt].sort().at(-1)!;
       return [...notes.values()].filter((note) => !note.trashed)
-        .sort((a, b) => recent(b).localeCompare(recent(a)) || a.id.localeCompare(b.id))
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id))
         .slice(0, limit)
         .map(summary);
     },

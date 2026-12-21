@@ -163,4 +163,21 @@ describe("demo notes", () => {
     await notes.recordNoteVisit(first.id);
     expect((await notes.searchNotes("consultan", 10)).slice(0, 2).map((hit) => hit.id)).toEqual([first.id, second.id]);
   });
+
+  it("orders recent and starred lists by edit time while link suggestions keep visit recency", async () => {
+    const notes = createDemoNotes();
+    const older = await notes.createNote("Older note", "one");
+    const newer = await notes.createNote("Newer note", "two");
+    await notes.setNoteStarred(older.id, true);
+    await notes.setNoteStarred(newer.id, true);
+
+    await notes.recordNoteVisit(older.id);
+    expect((await notes.listRecentNotes(10)).map((note) => note.id)).toEqual([newer.id, older.id]);
+    expect((await notes.listStarredNotes(10)).map((note) => note.id)).toEqual([newer.id, older.id]);
+    expect((await notes.suggestNoteTitles("", 10)).map((note) => note.id)).toEqual([older.id, newer.id]);
+
+    await notes.updateNote(older.id, older.title, "one edited", older.updatedAt);
+    expect((await notes.listRecentNotes(10)).map((note) => note.id)).toEqual([older.id, newer.id]);
+    expect((await notes.listStarredNotes(10)).map((note) => note.id)).toEqual([older.id, newer.id]);
+  });
 });
