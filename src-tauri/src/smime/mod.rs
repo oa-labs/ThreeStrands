@@ -1,0 +1,344 @@
+//! Inbound S/MIME signature verification (Mail Verification Phase 1B,
+//! Stage 3a — `docs/mail-verification-plan.md`).
+//!
+//! Library code only: root-only detection from raw RFC 5322 bytes,
+//! exact detached-part slicing, CMS `SignedData` verification,
+//! platform-neutral certificate policy checks, and opaque-signed
+//! unwrapping through the existing IMAP `rfc822` path. There is no
+//! persistence, no Trust-UI wiring, no Gmail fetch policy, and no OS
+//! trust backend here — those land in Stages 3b–4. Nothing calls this
+//! module yet.
+
+#![expect(
+    dead_code,
+    reason = "first caller lands in Mail Verification Stage 4 (threestrands-u2z.10)"
+)]
+
+pub mod cms;
+pub mod detect;
+pub mod policy;
+pub mod trust;
+
+pub use trust::{SmimeTrustVerifier, TrustResult};
+
+use std::time::SystemTime;
+
+use ::cms::signed_data::SignedData;
+
+/// Largest decoded CMS blob accepted (detached part or opaque body).
+pub const MAX_CMS_BYTES: usize = 1024 * 1024;
+/// Most certificates accepted from one `SignedData` certificate set.
+pub const MAX_CERTIFICATES: usize = 16;
+/// Most `SignerInfo`s accepted from one `SignedData`.
+pub const MAX_SIGNER_INFOS: usize = 4;
+
+/// Which S/MIME shape (if any) the root MIME entity declares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SmimeKind {
+    NotSmime,
+    /// Outermost `multipart/signed` with a pkcs7-signature protocol.
+    DetachedSigned,
+    /// Outermost `application/(x-)pkcs7-mime` carrying `SignedData`
+    /// with encapsulated content.
+    OpaqueSigned,
+    /// Outermost enveloped/auth-enveloped data. Detected only;
+    /// decryption is Phase 3.
+    Encrypted,
+}
+
+/// The final S/MIME verdict for a message.
+///
+/// Precedence, strongest first: `InvalidSignature` (the only strong
+/// warning), `Malformed`, `WeakAlgorithm`, `WrongUsage`,
+/// `EmailMismatch`, `Expired`, `CertificateMissing`, trust-store
+/// outcomes (`UntrustedIssuer` / `Revoked` / `TrustUnavailable`), then
+/// `Trusted`. `NotSmime` and `UnsupportedEncrypted` describe the
+/// message shape rather than a signer and only appear at message
+/// level. `WrongUsage` covers EKU/KeyUsage policy failures, which the
+/// plan's outcome list did not name separately.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SmimeOutcome {
+    Trusted,
+    Expired,
+    UntrustedIssuer,
+    Revoked,
+    TrustUnavailable,
+    EmailMismatch,
+    WrongUsage,
+    InvalidSignature,
+    WeakAlgorithm,
+    Malformed,
+    CertificateMissing,
+    UnsupportedEncrypted,
+    NotSmime,
+}
+
+impl SmimeOutcome {
+    /// Whether this is the strong warning the UI must surface at the
+    /// top of the message. Only `InvalidSignature` qualifies.
+    pub const fn is_strong_warning(self) -> bool {
+        matches!(self, Self::InvalidSignature)
+    }
+
+    fn rank(self) -> u32 {
+        match self {
+            Self::InvalidSignature => 100,
+            Self::Malformed => 90,
+            Self::WeakAlgorithm => 80,
+            Self::WrongUsage => 70,
+            Self::EmailMismatch => 60,
+            Self::Expired => 50,
+            Self::CertificateMissing => 40,
+            Self::UntrustedIssuer | Self::Revoked | Self::TrustUnavailable => 30,
+            Self::Trusted => 10,
+            Self::UnsupportedEncrypted => 5,
+            Self::NotSmime => 0,
+        }
+    }
+
+    /// The higher-precedence of two outcomes.
+    pub fn max_precedence(self, other: Self) -> Self {
+        if other.rank() > self.rank() {
+            other
+        } else {
+            self
+        }
+    }
+}
+
+/// Display metadata for one signer certificate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignerCertificateMetadata {
+    /// Subject distinguished name (RFC 4514 string form).
+    pub subject: String,
+    /// Issuer distinguished name (RFC 4514 string form).
+    pub issuer: String,
+    /// `rfc822Name` subjectAltName values, in extension order.
+    pub san_emails: Vec<String>,
+    pub not_before: SystemTime,
+    pub not_after: SystemTime,
+    /// Lower-case hex SHA-256 of the leaf certificate DER.
+    pub sha256_fingerprint: String,
+}
+
+/// Verification result for a single `SignerInfo`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignerReport {
+    pub outcome: SmimeOutcome,
+    /// Present whenever the signer certificate was located, even when
+    /// verification failed, so the UI can show what was presented.
+    pub certificate: Option<SignerCertificateMetadata>,
+    /// Digest algorithm name, e.g. `SHA-256` (`unsupported` if unknown).
+    pub digest_algorithm: String,
+    /// Signature algorithm name, e.g. `RSASSA-PKCS1-v1_5`.
+    pub signature_algorithm: String,
+    /// The `signingTime` signed attribute, if present. Informational
+    /// only — never used for validity decisions.
+    pub signing_time: Option<SystemTime>,
+}
+
+/// The verdict for a whole message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerificationReport {
+    pub kind: SmimeKind,
+    pub outcome: SmimeOutcome,
+    /// One report per `SignerInfo`, in wire order. Empty for
+    /// `NotSmime`, `Encrypted`, and pre-signer `Malformed` results.
+    pub signers: Vec<SignerReport>,
+}
+
+/// Errors from the fallible helpers (`unwrap_opaque`,
+/// `opaque_to_raw_message`). Messages are static literals: they never
+/// embed sender-controlled bytes.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SmimeError {
+    #[error("not an S/MIME message")]
+    NotSmime,
+    #[error("encrypted S/MIME is not supported yet")]
+    Encrypted,
+    #[error("malformed S/MIME: {0}")]
+    Malformed(&'static str),
+}
+
+/// Verify a raw RFC 5322 message's outermost S/MIME signature, if any.
+///
+/// `now` is the evaluation instant for certificate validity (strict
+/// current-time check) and is passed on to the trust verifier. The
+/// `From:` mailbox used for the identity check comes from the root
+/// headers of `raw` itself. Malformed input yields a `Malformed`
+/// report, never a panic and never an `InvalidSignature` (which is
+/// reserved for well-formed messages whose signature does not match).
+pub fn verify(raw: &[u8], trust: &dyn SmimeTrustVerifier, now: SystemTime) -> VerificationReport {
+    let kind = detect::detect(raw);
+    let headers = detect::root_headers(raw);
+    let ctx = cms::VerifyContext {
+        from: detect::single_from_address(&headers),
+        now,
+        trust,
+    };
+    match kind {
+        SmimeKind::NotSmime => VerificationReport {
+            kind,
+            outcome: SmimeOutcome::NotSmime,
+            signers: Vec::new(),
+        },
+        SmimeKind::Encrypted => VerificationReport {
+            kind,
+            outcome: SmimeOutcome::UnsupportedEncrypted,
+            signers: Vec::new(),
+        },
+        SmimeKind::DetachedSigned => verify_detached(raw, &ctx),
+        SmimeKind::OpaqueSigned => match opaque_signed_data(raw) {
+            Ok((sd, content)) => {
+                let (outcome, signers) = cms::verify_parsed(&sd, &content, &ctx);
+                VerificationReport {
+                    kind,
+                    outcome,
+                    signers,
+                }
+            }
+            Err(_) => VerificationReport {
+                kind,
+                outcome: SmimeOutcome::Malformed,
+                signers: Vec::new(),
+            },
+        },
+    }
+}
+
+fn verify_detached(raw: &[u8], ctx: &cms::VerifyContext<'_>) -> VerificationReport {
+    let kind = SmimeKind::DetachedSigned;
+    let malformed = || VerificationReport {
+        kind,
+        outcome: SmimeOutcome::Malformed,
+        signers: Vec::new(),
+    };
+    let Ok(parts) = detect::slice_detached(raw) else {
+        return malformed();
+    };
+    let Ok(sd) = cms::parse_signed_data(&parts.cms_der) else {
+        return malformed();
+    };
+    let (outcome, signers) = cms::verify_parsed(&sd, &parts.signed_content, ctx);
+    // Stores that dropped CRs (LF-only wire bytes) break the digest
+    // even though the sender signed CRLF bytes. Retry once over an
+    // LF→CRLF copy — never the reverse — and only when the content
+    // actually contains bare LFs.
+    if outcome == SmimeOutcome::InvalidSignature && detect::has_bare_lf(&parts.signed_content) {
+        let converted = detect::lf_to_crlf(&parts.signed_content);
+        let (retry_outcome, retry_signers) = cms::verify_parsed(&sd, &converted, ctx);
+        if retry_outcome != SmimeOutcome::InvalidSignature {
+            return VerificationReport {
+                kind,
+                outcome: retry_outcome,
+                signers: retry_signers,
+            };
+        }
+    }
+    VerificationReport {
+        kind,
+        outcome,
+        signers,
+    }
+}
+
+fn opaque_signed_data(raw: &[u8]) -> Result<(SignedData, Vec<u8>), SmimeError> {
+    let headers = detect::root_headers(raw);
+    let body = raw
+        .get(headers.body_start..)
+        .ok_or(SmimeError::Malformed("truncated message"))?;
+    let encoding = headers
+        .get("Content-Transfer-Encoding")
+        .unwrap_or_default()
+        .to_string();
+    let cms_der = detect::decode_transfer(body, &encoding)?;
+    let sd = cms::parse_signed_data(&cms_der)?;
+    let content = cms::encapsulated_content(&sd)?;
+    Ok((sd, content))
+}
+
+/// Unwrap an opaque-signed message to its inner MIME entity bytes.
+///
+/// The inner bytes are the encapsulated content exactly as signed;
+/// turning them into a renderable message is
+/// [`opaque_to_raw_message`]'s job.
+pub fn unwrap_opaque(raw: &[u8]) -> Result<Vec<u8>, SmimeError> {
+    match detect::detect(raw) {
+        SmimeKind::OpaqueSigned => {}
+        SmimeKind::Encrypted => return Err(SmimeError::Encrypted),
+        SmimeKind::DetachedSigned => {
+            return Err(SmimeError::Malformed(
+                "detached signature has no encapsulated content",
+            ));
+        }
+        SmimeKind::NotSmime => return Err(SmimeError::NotSmime),
+    }
+    let (_, content) = opaque_signed_data(raw)?;
+    if content.len() > crate::provider::imap::policy::MAX_RAW_MESSAGE_BYTES {
+        return Err(SmimeError::Malformed(
+            "inner message exceeds the raw-size limit",
+        ));
+    }
+    Ok(content)
+}
+
+/// Headers carried from the outer message onto an unwrapped inner
+/// entity, per the Stage 3a design.
+const CARRIED_HEADERS: [&str; 6] = ["From", "To", "Cc", "Date", "Subject", "Message-ID"];
+
+/// Unwrap an opaque-signed message into a `RawMessage` through the
+/// existing `provider::imap::rfc822::to_raw_message` path, so the
+/// IMAP policy limits (raw size, MIME depth, part count) apply to the
+/// inner tree exactly as they do to ordinary mail.
+///
+/// The outer `From`/`To`/`Cc`/`Date`/`Subject`/`Message-ID` headers
+/// are carried over when present; same-named headers inside the
+/// signed content are dropped so nothing inside can override the
+/// outer identity headers. Rendering wiring is Stage 4.
+pub fn opaque_to_raw_message(
+    raw: &[u8],
+    id: &str,
+    label_ids: Vec<String>,
+) -> Result<crate::mime::RawMessage, SmimeError> {
+    let inner = unwrap_opaque(raw)?;
+    let outer = detect::root_headers(raw);
+    let carried: Vec<&(String, String)> = outer
+        .list
+        .iter()
+        .filter(|(name, _)| {
+            CARRIED_HEADERS
+                .iter()
+                .any(|want| name.eq_ignore_ascii_case(want))
+        })
+        .collect();
+    let effective = if carried.is_empty() {
+        inner
+    } else {
+        let strip: Vec<String> = carried
+            .iter()
+            .map(|(name, _)| name.to_ascii_lowercase())
+            .collect();
+        let filtered = detect::without_headers(&inner, &strip);
+        let mut effective = Vec::with_capacity(filtered.len() + 512);
+        for (name, value) in &carried {
+            effective.extend_from_slice(name.as_bytes());
+            effective.extend_from_slice(b": ");
+            effective.extend_from_slice(value.as_bytes());
+            effective.extend_from_slice(b"\r\n");
+        }
+        // When the inner entity has its own header block, the carried
+        // headers merge into it; otherwise they need the blank-line
+        // separator that ends the header block before the body.
+        if !detect::starts_with_headers(&filtered) {
+            effective.extend_from_slice(b"\r\n");
+        }
+        effective.extend_from_slice(&filtered);
+        effective
+    };
+    crate::provider::imap::rfc822::to_raw_message(&effective, id, label_ids).map_err(|_| {
+        SmimeError::Malformed("unwrapped inner message exceeds MIME limits or cannot be parsed")
+    })
+}
+
+#[cfg(test)]
+mod tests;

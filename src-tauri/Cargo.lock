@@ -6596,6 +6596,7 @@ dependencies = [
  "serde",
  "serde_bytes",
  "serde_json",
+ "sha1",
  "sha2 0.11.0",
  "smtp-proto",
  "tauri",
