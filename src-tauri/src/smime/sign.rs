@@ -240,11 +240,12 @@ pub trait SigningIdentityStore: Send + Sync {
 }
 
 /// This platform's signing identity store, or `None` where no
-/// backend exists yet (the macOS/Windows backends land in the P2.2 /
-/// P2.3 beads; until then every platform returns `None` and signing
-/// is simply not offered).
+/// backend exists yet. Delegates to the identity module (Windows
+/// `MY` store in threestrands-9b9.3, macOS Keychain in
+/// threestrands-9b9.2); signing is simply not offered where this
+/// returns `None`.
 pub fn platform_store() -> Option<Box<dyn SigningIdentityStore>> {
-    None
+    super::identity::platform_store()
 }
 
 /// Whether `leaf_der` may sign mail sent as `address` at `now`,
