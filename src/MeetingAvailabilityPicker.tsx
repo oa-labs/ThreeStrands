@@ -6,6 +6,7 @@ import { errorMessage } from "./errors";
 import { readAvailabilityPreferencesFor } from "./settings";
 import { schedulingConflicts, schedulingCoverage, schedulingDay, schedulingDayStart, schedulingWeek, shiftSchedulingDay, SCHEDULING_STEP_MINUTES } from "./meetingAvailability";
 import { ICON_SIZE } from "./iconSizes";
+import { formatEventDuration, friendlyZoneName } from "./calendarTime";
 
 type Props = {
   eventId: string;
@@ -62,23 +63,30 @@ export function MeetingAvailabilityPicker({ eventId, accountId, calendarId, atte
   const time = (at: number) => timeFormat.format(at);
   const date = (at: number) => dateFormat.format(at);
   const slotLabel = (at: number, until: number) => `${date(at)} · ${time(at)} – ${schedulingDay(at, timeZone) === schedulingDay(until, timeZone) ? "" : `${date(until)} · `}${time(until)}`;
+  const zoneAt = (at: number) => timeFormat.formatToParts(at).find((part) => part.type === "timeZoneName")?.value;
+  const suggestionLabel = (at: number, until: number) => {
+    if (schedulingDay(at, timeZone) !== schedulingDay(until, timeZone) || zoneAt(at) !== zoneAt(until)) {
+      return slotLabel(at, until);
+    }
+    return `${date(at)} · ${hourFormat.formatRange(at, until)}`;
+  };
   const people = result ? [{ ...result.own, label: "You" }, ...result.guests.map((guest) => ({ ...guest, label: guest.email }))] : [];
   const conflicts = result && Number.isFinite(start) && Number.isFinite(end) ? schedulingConflicts(result, start, end) : [];
   const labels = conflicts.map((person) => person === result?.own ? "your calendar" : person.email);
   const position = (at: number) => `${(at - dayStart) / dayLength * 100}%`;
   const ticks = Array.from({ length: Math.ceil(dayLength / (SCHEDULING_STEP_MINUTES * 60_000)) }, (_, index) => dayStart + index * SCHEDULING_STEP_MINUTES * 60_000);
-  return <section className="meeting-availability" aria-label="Find a time" aria-busy={validDuration && !result && !error}>
+  return <section className="meeting-availability" aria-label="Find a Time" aria-busy={validDuration && !result && !error}>
     <div className="meeting-availability-toolbar">
       <button type="button" className="btn-icon btn-icon-sm" aria-label="Previous Week" disabled={disabled} onClick={() => setDay(shiftSchedulingDay(day, -7))}><ChevronLeft size={ICON_SIZE.sm} /></button>
       <strong>{date(schedulingDayStart(week, timeZone))} – {date(schedulingDayStart(shiftSchedulingDay(week, 6), timeZone))}</strong>
       <button type="button" className="btn-icon btn-icon-sm" aria-label="Next Week" disabled={disabled} onClick={() => setDay(shiftSchedulingDay(day, 7))}><ChevronRight size={ICON_SIZE.sm} /></button>
-      <span>{duration} minutes · {timeZone}</span>
+      <span>{validDuration ? `${formatEventDuration(end - start)} · ` : ""}{friendlyZoneName(timeZone)}</span>
       <button type="button" className="btn btn-sm" disabled={disabled} onClick={() => setAttempt((value) => value + 1)}><RefreshCw size={ICON_SIZE.sm} /> Refresh</button>
     </div>
-    <div className="meeting-availability-days" role="group" aria-label="Choose day">
+    <div className="meeting-availability-days" role="group" aria-label="Choose Day">
       {Array.from({ length: 7 }, (_, index) => shiftSchedulingDay(week, index)).map((value) => <button type="button" className="btn btn-sm" key={value} aria-pressed={day === value} disabled={disabled} onClick={() => setDay(value)}>{date(schedulingDayStart(value, timeZone))}</button>)}
     </div>
-    {!validDuration ? <p role="status">Choose a meeting duration between 5 minutes and 12 hours to find a time.</p> : error ? <p role="alert">Could not check availability: {error} <button type="button" className="btn-link" onClick={() => setAttempt((value) => value + 1)}>Try again</button></p> : !result ? <p role="status">Checking your calendars and guests’ availability…</p> : <>
+    {!validDuration ? <p className="modal-form-context" role="status">Choose a meeting duration between 5 minutes and 12 hours to find a time.</p> : error ? <p className="modal-form-context" role="alert">Could not check availability: {error} <button type="button" className="btn-link" onClick={() => setAttempt((value) => value + 1)}>Try Again</button></p> : !result ? <p className="modal-form-context" role="status">Checking your calendars and guests’ availability…</p> : <>
       <p className="modal-form-context" role="status">{schedulingCoverage(result)}</p>
       <div className="meeting-availability-layout">
         <div className="meeting-availability-calendar">
@@ -104,10 +112,19 @@ export function MeetingAvailabilityPicker({ eventId, accountId, calendarId, atte
             </div>
           </div>
         </div>
-        <aside className="meeting-availability-suggestions" aria-label="Suggested times">
-          <h3>Suggested times</h3>
+        <aside className="meeting-availability-suggestions" aria-label="Suggested Times">
+          <h3>Suggested Times</h3>
           <p className="modal-form-context">Within your working hours. Guests’ working hours may differ.</p>
-          {!result.candidates.length ? <p>No open times found in your working hours this week.</p> : result.candidates.map((candidate) => <button type="button" key={candidate.start} className="meeting-slot-option" aria-pressed={Date.parse(candidate.start) === start && Date.parse(candidate.end) === end} disabled={disabled} onClick={() => { setDay(schedulingDay(Date.parse(candidate.start), timeZone)); onSelect(Date.parse(candidate.start), Date.parse(candidate.end)); }}>{slotLabel(Date.parse(candidate.start), Date.parse(candidate.end))}</button>)}
+          {!result.candidates.length ? <p className="modal-form-context">No open times found in your working hours this week.</p> : result.candidates.map((candidate) => {
+            const from = Date.parse(candidate.start);
+            const until = Date.parse(candidate.end);
+            if (!Number.isFinite(from) || !Number.isFinite(until) || until <= from) return null;
+            return <button type="button" key={candidate.start} className="btn btn-sm btn-wrap"
+              aria-pressed={from === start && until === end} disabled={disabled}
+              onClick={() => { setDay(schedulingDay(from, timeZone)); onSelect(from, until); }}>
+              {suggestionLabel(from, until)}
+            </button>;
+          })}
         </aside>
       </div>
       <p className="modal-form-context">The current meeting ({slotLabel(Date.parse(originalStart), Date.parse(originalEnd))}) stays marked busy. Its time is not subtracted because another commitment could overlap it.</p>

@@ -500,11 +500,11 @@ describe("EditCalendarEventDialog", () => {
       expect(picker?.closest(".calendar-event-columns")).toBeNull();
       expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
       expect(scrollIntoView.mock.contexts).toContain(picker);
-      expect(await screen.findByRole("complementary", { name: "Suggested times" })).toBeVisible();
+      expect(await screen.findByRole("complementary", { name: "Suggested Times" })).toBeVisible();
 
       fireEvent.click(hide);
       expect(screen.getByRole("button", { name: "Find a Time" })).toHaveAttribute("aria-expanded", "false");
-      expect(screen.queryByRole("complementary", { name: "Suggested times" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("complementary", { name: "Suggested Times" })).not.toBeInTheDocument();
     } finally {
       if (originalScrollIntoView) HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
       else delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;

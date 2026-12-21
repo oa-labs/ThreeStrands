@@ -77,3 +77,47 @@ for (const { width, columns } of [{ width: 1440, columns: 2 }, { width: 800, col
     expect(await dialog.evaluate((modal) => modal.scrollWidth <= modal.clientWidth)).toBe(true);
   });
 }
+
+test("rescheduling keeps the proposed time behind the pinned footer", async ({ page }) => {
+  await page.setViewportSize({ width: 1120, height: 720 });
+  await page.clock.setFixedTime(new Date("2026-09-21T14:00:00Z"));
+  await page.goto("/");
+  await page.getByRole("button", { name: /^Settings \((⌘|Ctrl\+),\)$/ }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("button", { name: "Calendar Accounts", exact: true }).click();
+  await connectCalendar(settings);
+  await settings.getByRole("button", { name: "Close", exact: true }).click();
+  await page.getByRole("button", { name: "Calendar (2)" }).click();
+  await page.getByRole("button", { name: "New Event…", exact: true }).click();
+  const create = page.getByRole("dialog", { name: "New Event" });
+  await create.getByRole("textbox", { name: "Title" }).fill("Project review");
+  const invite = create.getByRole("textbox", { name: "Invite People" });
+  await invite.fill("guest@example.com");
+  await invite.blur();
+  await create.getByRole("button", { name: "Create Event", exact: true }).click();
+  await page.getByRole("button", { name: "Reschedule", exact: true }).click();
+
+  const edit = page.getByRole("dialog", { name: "Edit Event" });
+  const suggestion = edit.getByRole("complementary", { name: "Suggested Times" }).getByRole("button").first();
+  const save = edit.getByRole("button", { name: "Save Changes", exact: true });
+  await expect(suggestion).toHaveCSS("font-size", await save.evaluate((button) => getComputedStyle(button).fontSize));
+
+  const proposal = edit.locator(".meeting-availability-proposal");
+  await expect(proposal).toBeVisible();
+  await expect.poll(() => proposal.evaluate((marker) => {
+    const modal = marker.closest<HTMLElement>(".calendar-event-modal")!;
+    const footer = modal.querySelector(".calendar-event-save-actions")!;
+    const box = marker.getBoundingClientRect();
+    const y = footer.getBoundingClientRect().top + 12;
+    modal.scrollTop += (box.top + box.height / 2) - y;
+    const positioned = marker.getBoundingClientRect();
+    // Include the normally click-through marker in the paint-order hit test.
+    const x = positioned.left + 8;
+    const style = (marker as HTMLElement).style;
+    style.pointerEvents = "auto";
+    const layers = document.elementsFromPoint(x, y);
+    style.removeProperty("pointer-events");
+    const footerLayer = layers.findIndex((layer) => footer.contains(layer));
+    return footerLayer >= 0 && footerLayer < layers.indexOf(marker);
+  })).toBe(true);
+});

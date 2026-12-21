@@ -22,10 +22,6 @@
 .meeting-slot-free, .meeting-slot-added { color: var(--success); }
 .meeting-slot-conflicting { color: var(--error); }
 .meeting-slots { display: grid; gap: var(--space-1); }
-.meeting-slot-option { display: flex; align-items: center; gap: var(--space-1-5); padding: var(--space-1-5) var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); color: var(--secondary); background: var(--surface); font: inherit; text-align: left; cursor: pointer; }
-.meeting-slot-option[aria-pressed="true"] { border-color: var(--accent); color: var(--text); background: color-mix(in srgb, var(--accent) 12%, var(--surface)); }
-.meeting-slot-option small { color: var(--muted); }
-.meeting-slot-option > svg { flex: none; color: var(--accent); }
 /* An offered time: a checkbox to include it, and the rest of the row opens its day. */
 .meeting-slot-item { display: grid; gap: var(--space-1); }
 .meeting-slot-row { display: flex; align-items: stretch; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--secondary); background: var(--surface); }
