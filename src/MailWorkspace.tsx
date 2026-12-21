@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, type CSSProperties, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import {
   AlarmClock,
   Archive,
@@ -72,6 +72,10 @@ import type { useThreadSelection } from "./useThreadSelection";
 // An Outbox message is shown alone and expanded: it has no conversation to
 // activate, collapse, scroll through, or reply within.
 const ignoreOutboxMessageEvent = () => {};
+
+/** How long the reader body stays empty while the next conversation loads
+ * before it says so, so a quick switch never flashes loading text. */
+export const DETAIL_LOADING_DELAY_MS = 400;
 
 type MailWorkspaceProps = {
   navigation: Pick<ReturnType<typeof useMailNavigation>,
@@ -242,17 +246,33 @@ export function MailWorkspace({
   const { effectiveTheme: effectiveThemeValue, loadRemoteImages, fontScale, fontFamily, emailZoom, emailMinimumFontSize, emailTextColors } = preferences;
   // Snapshot before the pointer moves focus away from the selected message text.
   const captureSelectionRef = useRef<MessageQuote | null | undefined>(undefined);
+  // While the next conversation loads, the header already shows the selected
+  // list row (subject, labels, account, toolbar state), so it never unmounts
+  // or shows the previous conversation for the new selection.
+  const headerThread = visibleDetail?.thread ?? (detailLoading ? selected : null);
   // The eyebrow omits the system label naming the folder already open (the
   // list title and folder switcher say it) unless a search is active, when the
   // folder is information the results do not otherwise show.
-  const { systemLabelNames: conversationSystemLabels, userLabels: conversationUserLabels } = visibleDetail
+  const { systemLabelNames: conversationSystemLabels, userLabels: conversationUserLabels } = headerThread
     ? conversationLabelGroups(
-      visibleDetail.thread.labels,
-      labelsByAccount[visibleDetail.thread.accountId],
+      headerThread.labels,
+      labelsByAccount[headerThread.accountId],
       query.trim() ? [] : openMailboxSystemLabelIds(mailbox),
     )
     : { systemLabelNames: [], userLabels: [] };
-  const visibleSubject = visibleDetail ? splitSubjectPrefix(visibleDetail.thread.subject) : null;
+  const visibleSubject = headerThread ? splitSubjectPrefix(headerThread.subject) : null;
+  // The loading text appears only after a delay, so a load that finishes
+  // quickly never flashes it; the body stays quietly empty until then.
+  const [showLoadingText, setShowLoadingText] = useState(false);
+  useEffect(() => {
+    if (!detailLoading || visibleDetail) {
+      setShowLoadingText(false);
+      return;
+    }
+    setShowLoadingText(false);
+    const timer = window.setTimeout(() => setShowLoadingText(true), DETAIL_LOADING_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [detailLoading, visibleDetail, selectedId]);
   // The reader header judges trust as the Trust section does.
   const visibleBulk = useMemo(() => Boolean(visibleDetail && bulkMessage(
     visibleDetail,
@@ -275,8 +295,8 @@ export function MailWorkspace({
   );
   const sky = useWorkspaceBackdrop("mail");
   const hasReaderHeader = Boolean(
-    (visibleDetail && (!correspondence.activeDraft || composerBelongsToVisibleThread)) ||
-    (!correspondence.activeDraft && !visibleDetail && mailbox === "outbox" && outboxSelection.selectedEntry),
+    (headerThread && (!correspondence.activeDraft || composerBelongsToVisibleThread)) ||
+    (!correspondence.activeDraft && !headerThread && mailbox === "outbox" && outboxSelection.selectedEntry),
   );
 
   return (
@@ -579,7 +599,7 @@ export function MailWorkspace({
             {sky.backdrop}
           </div>
         ) : null}
-        {visibleDetail && (!correspondence.activeDraft || composerBelongsToVisibleThread) ? (
+        {headerThread && (!correspondence.activeDraft || composerBelongsToVisibleThread) ? (
           <>
             <header className="reader-header" data-sky={sky.skyAttr}>
               {sky.backdrop}
@@ -604,15 +624,15 @@ export function MailWorkspace({
                     </button>
                   </HoverTooltip>
                 ) : null}
-                {accounts.length > 1 && visibleDetail.thread.accountId !== "default" ? (
-                  <AccountScopeChip accountId={visibleDetail.thread.accountId} suppressPulse />
+                {accounts.length > 1 && headerThread.accountId !== "default" ? (
+                  <AccountScopeChip accountId={headerThread.accountId} suppressPulse />
                 ) : null}
                 {conversationSystemLabels.length > 0 ? (
                   <span className="eyebrow reader-system-labels">{conversationSystemLabels.join(" · ")}</span>
                 ) : null}
                 </div>
                 <div className="subject-row">
-                  <h2 title={visibleDetail.thread.subject}>{visibleSubject?.prefix ? <span className="subject-prefix">{visibleSubject.prefix}</span> : null}{visibleSubject?.remainder}</h2>
+                  <h2 title={headerThread.subject}>{visibleSubject?.prefix ? <span className="subject-prefix">{visibleSubject.prefix}</span> : null}{visibleSubject?.remainder}</h2>
                   {conversationUserLabels.length > 0 ? (
                     <span className="user-label-badges">
                       {conversationUserLabels.map((label) => (
@@ -700,13 +720,11 @@ export function MailWorkspace({
                       )}
                     </div>
                     <div className="reader-action-group">
-                      {canUnsubscribe ? (
-                        <HoverTooltip label="Unsubscribe" shortcut="Mod+u" placement="bottom">
-                          <ActionButton label="Unsubscribe" shortcut="Mod+u" onClick={() => executeById("thread.unsubscribe")}>
-                            <Unlink size={ICON_SIZE.lg} />
-                          </ActionButton>
-                        </HoverTooltip>
-                      ) : null}
+                      <HoverTooltip label={canUnsubscribe ? "Unsubscribe" : "No unsubscribe link"} shortcut={canUnsubscribe ? "Mod+u" : undefined} placement="bottom">
+                        <ActionButton label="Unsubscribe" shortcut="Mod+u" disabled={!canUnsubscribe} onClick={() => executeById("thread.unsubscribe")}>
+                          <Unlink size={ICON_SIZE.lg} />
+                        </ActionButton>
+                      </HoverTooltip>
                       {selectedSpam ? (
                         <HoverTooltip label="Not spam" shortcut="!" placement="bottom">
                           <ActionButton label="Not Spam" shortcut="!" onClick={() => executeById("thread.notSpam")}>
@@ -857,7 +875,7 @@ export function MailWorkspace({
           </div>
         ) : detailLoading ? (
           <div className="reader-empty" role="status">
-            <p>Loading conversation…</p>
+            {showLoadingText ? <p>Loading conversation…</p> : null}
           </div>
         ) : inboxZero ? (
           <div className="reader-empty inbox-zero">

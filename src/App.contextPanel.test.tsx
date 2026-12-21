@@ -105,7 +105,8 @@ it("follows a reply's recipients in the conversation panel", async () => {
   render(<App />);
   await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
   const panel = screen.getByRole("complementary", { name: "Conversation context" });
-  expect(within(panel).getAllByRole("region", { name: /^About / })).toHaveLength(1);
+  // The heading already shows from the list row; the panel's person arrives with the conversation.
+  expect(await within(panel).findAllByRole("region", { name: /^About / })).toHaveLength(1);
 
   fireEvent.click(screen.getByRole("button", { name: "Reply" }));
   const composer = await screen.findByRole("dialog", { name: "Reply Message" });
@@ -147,7 +148,7 @@ it("inserts and saves whole availability windows in the open reply", async () =>
   // Reading a conversation offers no availability to insert.
   expect(within(panel).queryByRole("region", { name: "Availability" })).not.toBeInTheDocument();
 
-  fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Reply" }));
   const composer = await screen.findByRole("dialog", { name: "Reply Message" });
   const editor = within(composer).getByRole("textbox", { name: "Message Body" });
   editor.innerHTML = "<p>Here is what I have</p>";
@@ -188,7 +189,7 @@ it("finds times in a conversation's context panel with its account's availabilit
     render(<App />);
     await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
     const panel = screen.getByRole("complementary", { name: "Conversation context" });
-    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Reply" }));
     await screen.findByRole("dialog", { name: "Reply Message" });
     const availability = await within(panel).findByRole("region", { name: "Availability" });
     fireEvent.click(within(availability).getByRole("button", { name: "Find Times" }));
@@ -230,7 +231,7 @@ it("selects the associated lunch hours after Find Times reads the conversation",
   try {
     render(<App />);
     await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Reply" }));
     await screen.findByRole("dialog", { name: "Reply Message" });
     const panel = screen.getByRole("complementary", { name: "Conversation context" });
     const availability = await within(panel).findByRole("region", { name: "Availability" });
@@ -663,6 +664,7 @@ describe("conversation brief", () => {
       await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
       const panel = screen.getByRole("complementary", { name: "Conversation context" });
 
+      await within(panel).findByRole("region", { name: /ask about this conversation/i });
       fireEvent.keyDown(window, { key: "q" });
       const input = await within(panel).findByRole("textbox", { name: "Ask About This Conversation" });
       fireEvent.change(input, { target: { value: "Create a project brief" } });
@@ -692,6 +694,7 @@ describe("conversation brief", () => {
       await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
       const panel = screen.getByRole("complementary", { name: "Conversation context" });
 
+      await within(panel).findByRole("region", { name: /ask about this conversation/i });
       fireEvent.keyDown(window, { key: "q" });
       const input = await within(panel).findByRole("textbox", { name: "Ask About This Conversation" });
       fireEvent.change(input, { target: { value: "When am I free Thursday afternoon?" } });
@@ -726,6 +729,7 @@ describe("conversation brief", () => {
       await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
       const panel = screen.getByRole("complementary", { name: "Conversation context" });
 
+      await within(panel).findByRole("region", { name: /ask about this conversation/i });
       fireEvent.keyDown(window, { key: "q" });
       const input = await within(panel).findByRole("textbox", { name: "Ask About This Conversation" });
       fireEvent.change(input, { target: { value: "When am I free next week?" } });
@@ -788,6 +792,7 @@ describe("conversation brief", () => {
       await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
       const panel = screen.getByRole("complementary", { name: "Conversation context" });
       expect(within(panel).queryByRole("textbox")).not.toBeInTheDocument();
+      await within(panel).findByRole("region", { name: /ask about this conversation/i });
 
       fireEvent.keyDown(window, { key: "q" });
       const input = await within(panel).findByRole("textbox", { name: "Ask About This Conversation" });
@@ -811,6 +816,7 @@ describe("conversation brief", () => {
       await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
       const panel = screen.getByRole("complementary", { name: "Conversation context" });
 
+      await within(panel).findByRole("region", { name: /ask about this conversation/i });
       fireEvent.keyDown(window, { key: "q" });
       const input = await within(panel).findByRole("textbox", { name: "Ask About This Conversation" });
       fireEvent.change(input, { target: { value: "What is this about?" } });
@@ -918,7 +924,7 @@ describe("conversation brief", () => {
     render(<App />);
     await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
     const panel = screen.getByRole("complementary", { name: "Conversation context" });
-    fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Reply" }));
     await screen.findByRole("dialog", { name: "Reply Message" });
     const availability = await within(panel).findByRole("region", { name: "Availability" });
     fireEvent.click(within(availability).getByRole("button", { name: "Find Times" }));
@@ -1084,7 +1090,7 @@ it("keeps an unsaved reply mounted when a refresh changes its conversation place
 
   render(<App />);
   await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-  fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Reply" }));
 
   const editor = await screen.findByRole("textbox", { name: "Message Body" });
   editor.insertAdjacentHTML("afterbegin", "<p>Do not lose this long reply.</p>");
@@ -1191,7 +1197,7 @@ it("reloads the inbox and reports the error when reconnecting an account fails",
 it("renders a reply in the open conversation as soon as Send queues it", async () => {
   render(<App />);
   await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-  fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Reply" }));
 
   const editor = await screen.findByRole("textbox", { name: "Message Body" });
   editor.innerHTML = "<p>Visible without waiting for delivery</p>";
@@ -1210,7 +1216,7 @@ it("sends and marks the open conversation done with Mod+Shift+Enter", async () =
   const mutateThreads = vi.spyOn(mailClient, "mutateThreads").mockResolvedValue();
   render(<App />);
   await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-  fireEvent.click(screen.getByRole("button", { name: "Reply" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Reply" }));
 
   const editor = await screen.findByRole("textbox", { name: "Message Body" });
   editor.innerHTML = "<p>Send this and mark the conversation done</p>";

@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { App, NOTICE_TIMEOUT_MS } from "./App";
 import { attachmentSharingClient } from "./attachmentSharingClient";
 import { mailClient } from "./data/client";
-import type { ReaderMessageBody, ThreadTask } from "./domain";
+import type { ReaderMessageBody, ThreadDetail, ThreadTask } from "./domain";
+import { DETAIL_LOADING_DELAY_MS } from "./MailWorkspace";
 import { SEARCH_DEBOUNCE_MS } from "./SearchField";
 import { clearScheduleCache } from "./calendarScheduleCache";
 import { contactProfile } from "./test/contactProfile";
@@ -690,6 +691,76 @@ describe("conversation shortcuts", () => {
   });
 });
 
+describe("steady reader header while the next conversation loads", () => {
+  useConversationFixture();
+
+  it("keeps the reader header mounted on the selected row, delays the loading text, and holds the rail header", async () => {
+    const originalGetThread = mailClient.getThread.bind(mailClient);
+    const roadmapDetail = await originalGetThread("roadmap", { headersOnly: true });
+    let resolveRoadmap!: (detail: ThreadDetail) => void;
+    const roadmapPromise = new Promise<ThreadDetail>((resolve) => { resolveRoadmap = resolve; });
+    vi.spyOn(mailClient, "getThread").mockImplementation((id, options) =>
+      id === "roadmap" && options?.headersOnly ? roadmapPromise : originalGetThread(id, options));
+
+    const { container } = render(<App />);
+    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    const panel = screen.getByRole("complementary", { name: "Conversation context" });
+    await waitFor(() => expect(panel.querySelector(".context-ai-row")).not.toBeNull());
+    const headerNode = container.querySelector(".reader-header");
+    expect(headerNode).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("option", { name: /Phase 1: read and triage/ }));
+
+    // The same header element now shows the newly selected row, not the
+    // previous conversation, while its messages are still loading.
+    expect(container.querySelector(".reader-header")).toBe(headerNode);
+    expect(screen.getByRole("heading", { name: /Phase 1: read and triage/ })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Welcome to ThreeStrands" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Unsubscribe (Ctrl+U)" })).toBeDisabled();
+    // The rail holds an empty sky-cap header and shows no idle content.
+    expect(panel.querySelector(".context-panel-sky-cap")).not.toBeNull();
+    expect(panel.querySelector(".context-ai-row")).toBeNull();
+    // The body is quietly empty until the loading delay passes.
+    const reader = screen.getByRole("region", { name: "Conversation" });
+    expect(within(reader).getByRole("status").textContent).toBe("");
+    expect(screen.queryByText("Loading conversation…")).not.toBeInTheDocument();
+
+    await advance(DETAIL_LOADING_DELAY_MS);
+    expect(screen.getByText("Loading conversation…")).toBeInTheDocument();
+
+    await act(async () => { resolveRoadmap(roadmapDetail); });
+    await waitFor(() => expect(panel.querySelector(".context-ai-row")).not.toBeNull());
+    expect(panel.querySelector(".context-panel-sky-cap")).toBeNull();
+    expect(screen.queryByText("Loading conversation…")).not.toBeInTheDocument();
+    expect(container.querySelector(".reader-header")).toBe(headerNode);
+  });
+
+  it("shows Unsubscribe disabled with a No unsubscribe link tooltip when there is no link, enabled otherwise", async () => {
+    render(<App />);
+    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    const enabledButton = screen.getByRole("button", { name: "Unsubscribe (Ctrl+U)" });
+    expect(enabledButton).toBeEnabled();
+    const enabledTooltip = enabledButton.closest(".tooltip-anchor")?.querySelector('[role="tooltip"]');
+    expect(enabledTooltip).toHaveTextContent("Unsubscribe");
+    expect(enabledTooltip).not.toHaveTextContent("No unsubscribe link");
+
+    fireEvent.click(screen.getByRole("option", { name: /Phase 1: read and triage/ }));
+    await screen.findByRole("heading", { name: /Phase 1: read and triage/ });
+    const panel = screen.getByRole("complementary", { name: "Conversation context" });
+    await waitFor(() => expect(panel.querySelector(".context-ai-row")).not.toBeNull());
+
+    const disabledButton = screen.getByRole("button", { name: "Unsubscribe (Ctrl+U)" });
+    expect(disabledButton).toBeDisabled();
+    const disabledTooltip = disabledButton.closest(".tooltip-anchor")?.querySelector('[role="tooltip"]');
+    expect(disabledTooltip).toHaveTextContent("No unsubscribe link");
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "u", metaKey: true }));
+    });
+    expect(screen.queryByRole("dialog", { name: "Unsubscribe" })).not.toBeInTheDocument();
+  });
+});
+
 describe("bulk sender decisions in the context panel", () => {
   useConversationFixture();
 
@@ -977,6 +1048,7 @@ describe("keyboard-first task and action workspaces", () => {
     try {
       const { container } = render(<App />);
       await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+      await waitFor(() => expect(container.querySelector(".message-stack")).not.toBeNull());
       const stack = container.querySelector<HTMLElement>(".message-stack")!;
       const latest = stack.querySelector<HTMLElement>("[data-message-id]:last-child")!;
       Object.defineProperty(stack, "clientHeight", { configurable: true, value: 600 });
