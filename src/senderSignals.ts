@@ -1,5 +1,6 @@
 import { attachmentRisk } from "./attachmentRisk";
-import type { Message, MessageAttachment, MessageTrust, SenderDeliveryPattern, SenderFamiliarity, SenderRule, SplitInbox, ThreadDetail } from "./domain";
+import type { Message, MessageAttachment, MessageTrust, SenderDeliveryPattern, SenderFamiliarity, SenderRule, SmimeVerdict, SplitInbox, ThreadDetail } from "./domain";
+import { formatFullDate } from "./dateFormatting";
 import { parseAddress } from "./emailAddress";
 import { disguisedWords, knownSites, lookalikeOf, mixesScripts, spelledOutSite, unicodeHost, type KnownSites } from "./lookalike";
 import { foldQuotedHistoryHtml, type PriorThreadText } from "./quotedHistory";
@@ -233,13 +234,15 @@ export type TrustFinding = {
   key: string;
   /** Warnings come first and bring the section into any conversation. */
   tone: "warning" | "verified" | "info";
-  kind: "authentication" | "replyTo" | "mismatch" | "sites" | "tracking" | "impersonation" | "lookalike" | "subject" | "link" | "attachment" | "history" | "delivery";
+  kind: "authentication" | "smime" | "replyTo" | "mismatch" | "sites" | "tracking" | "impersonation" | "lookalike" | "subject" | "link" | "attachment" | "history" | "delivery";
   title: string;
   detail: string;
   /** Addresses to compare when a familiar display name uses a different address. */
   addressComparison?: { name: string; sending: string; previous: string[] };
   /** The link a link finding is about, so the reader can show it. */
   link?: TrustLink;
+  /** The S/MIME verdict an S/MIME finding is about, so the reader can show its certificate. */
+  smime?: SmimeVerdict;
   /**
    * A warning strong enough to head the message itself: a borrowed name, a
    * look-alike sender or link domain, or a risky attachment.
@@ -250,8 +253,8 @@ export type TrustFinding = {
 /**
  * What the Trust section shows. `summary` heads the section: "careful" when
  * anything warns, "known" for someone the user writes to or saved whose
- * mail ThreeStrands verified (a DMARC pass, or an aligned DKIM pass when
- * no DMARC policy exists), otherwise none. `rows` are the warnings and
+ * mail ThreeStrands verified (a DMARC pass, an aligned DKIM pass when
+ * no DMARC policy exists, or a trusted S/MIME signature), otherwise none. `rows` are the warnings and
  * the sender's history; `details` holds the rest, folded under Details.
  */
 export type TrustReport = {
@@ -336,6 +339,72 @@ function authenticationFinding(trust: MessageTrust): TrustFinding {
     return { ...base, tone: "info", title: "No sender checks", detail: "This message has no DKIM signature" };
   }
   return { ...base, tone: "info", title: "No sender checks", detail: "ThreeStrands couldn't verify a DKIM signature for this message" };
+}
+
+/** The issuer's CN or O from a distinguished name, or the whole name when neither is present. */
+function shortIssuerName(issuer: string): string {
+  const unescape = (value: string) => value.trim().replace(/\\,/g, ",");
+  const cn = /(?:^|,)\s*CN=([^,]+)/i.exec(issuer)?.[1];
+  if (cn) return unescape(cn);
+  const org = /(?:^|,)\s*O=([^,]+)/i.exec(issuer)?.[1];
+  return org ? unescape(org) : issuer;
+}
+
+/** A certificate date as the Trust section shows dates, or null when it cannot be read. */
+function certificateDate(iso: string): string | null {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? null : formatFullDate(date);
+}
+
+/**
+ * ThreeStrands' own S/MIME verdict for the message's outermost layer. Only
+ * an invalid signature heads the message; every other outcome sits beside
+ * the DKIM finding, and a trusted signature verifies the sender like a
+ * DMARC pass does.
+ */
+function smimeFinding(verdict: SmimeVerdict, fromEmail: string): TrustFinding {
+  const base = { key: "smime", kind: "smime" as const, smime: verdict };
+  const cert = verdict.certificate;
+  const issuer = cert ? shortIssuerName(cert.issuer) : null;
+  const signer = cert ? cert.sanEmails.find((email) => email.toLocaleLowerCase() === fromEmail) ?? cert.sanEmails[0] ?? null : null;
+  switch (verdict.status) {
+    case "trusted": {
+      const detail = signer && issuer ? `Signed by ${signer}, issued by ${issuer}`
+        : signer ? `Signed by ${signer}`
+        : issuer ? `Signed, issued by ${issuer}`
+        : "The S/MIME signature verified";
+      return { ...base, tone: "verified", title: "S/MIME verified", detail };
+    }
+    case "expired": {
+      const expiry = cert ? certificateDate(cert.notAfter) : null;
+      return { ...base, tone: "warning", title: "Expired certificate", detail: expiry ? `The signing certificate expired on ${expiry}` : "The signing certificate has expired" };
+    }
+    case "invalidSignature":
+      return { ...base, tone: "warning", strong: true, title: "S/MIME signature invalid", detail: "The S/MIME signature on this message didn't verify" };
+    case "untrustedIssuer":
+      return { ...base, tone: "warning", title: "Untrusted certificate issuer", detail: issuer ? `ThreeStrands doesn't trust ${issuer}, which issued the signing certificate` : "ThreeStrands doesn't trust who issued the signing certificate" };
+    case "revoked":
+      return { ...base, tone: "warning", title: "Certificate revoked", detail: "The signing certificate has been revoked" };
+    case "emailMismatch":
+      return { ...base, tone: "warning", title: "Certificate email doesn't match", detail: signer ? `The certificate is for ${signer}, not ${fromEmail}` : `The certificate isn't for ${fromEmail}` };
+    case "wrongUsage":
+      return { ...base, tone: "warning", title: "Certificate not for signing email", detail: "This certificate wasn't issued for signing email" };
+    case "weakAlgorithm": {
+      const algorithm = verdict.signatureAlgorithm ?? verdict.digestAlgorithm;
+      return { ...base, tone: "warning", title: "Weak signing algorithm", detail: algorithm ? `The signature uses ${algorithm}, which ThreeStrands considers too weak` : "The signature uses an algorithm ThreeStrands considers too weak" };
+    }
+    case "certificateMissing":
+      return { ...base, tone: "warning", title: "No signing certificate", detail: "The signature doesn't include a signing certificate" };
+    case "malformed":
+      return { ...base, tone: "warning", title: "Couldn't read the signature", detail: "ThreeStrands couldn't read this S/MIME signature" };
+    case "trustUnavailable":
+      return { ...base, tone: "info", title: "Certificate not checked", detail: "ThreeStrands couldn't check the certificate right now" };
+    case "unsupportedEncrypted":
+      return { ...base, tone: "info", title: "Encrypted message", detail: "This message is encrypted with S/MIME and can't be opened yet" };
+    case "notChecked":
+    default:
+      return { ...base, tone: "info", title: "S/MIME not checked", detail: "ThreeStrands has not checked this S/MIME signature yet" };
+  }
 }
 
 /** A host in its ASCII (Punycode) form, as the URL parser writes it. */
@@ -505,6 +574,9 @@ export function trustReport({ messageId, trust, links, familiarity, sender, subj
 
   const authentication = trust ? authenticationFinding(trust) : null;
   if (authentication?.tone === "warning") warnings.push(authentication);
+  const smime = trust?.smime ?? null;
+  const smimeVerdict = smime ? smimeFinding(smime, email) : null;
+  if (smimeVerdict?.tone === "warning") warnings.push(smimeVerdict);
 
   // Exact identities and origins prevent a confirmation becoming a blanket
   // exemption for a shared service or organization. Missing feedback reads
@@ -525,7 +597,8 @@ export function trustReport({ messageId, trust, links, familiarity, sender, subj
   // address and Reply-To. Forgetting a confirmation shrinks the set again.
   // Expired confirmations stop counting, but still make the warning fire so
   // stale trust asks again rather than lapsing silently.
-  const authenticated = trust?.authentication?.dmarc === "pass";
+  // A trusted S/MIME signature authenticates the sender like a DMARC pass.
+  const authenticated = trust?.authentication?.dmarc === "pass" || smime?.status === "trusted";
   const confirmedForMessage = exact.find((pattern) => pattern.sourceMessageId === messageId);
   const matching = confirmedForMessage && (!authenticated || fresh(confirmedForMessage))
     ? confirmedForMessage
@@ -687,6 +760,7 @@ export function trustReport({ messageId, trust, links, familiarity, sender, subj
   }
 
   if (authentication && authentication.tone !== "warning") details.unshift(authentication);
+  if (smimeVerdict && smimeVerdict.tone !== "warning") details.splice(authentication && authentication.tone !== "warning" ? 1 : 0, 0, smimeVerdict);
   if (links.sites.length > 0) {
     details.push({
       key: "sites",
@@ -707,11 +781,13 @@ export function trustReport({ messageId, trust, links, familiarity, sender, subj
   }
 
   const rows = [...warnings, ...history];
-  // With nothing to warn about or recall, the sender check is the headline.
-  if (rows.length === 0 && details[0]?.kind === "authentication") rows.push(details.shift()!);
+  // With nothing to warn about or recall, the sender checks are the headline.
+  if (rows.length === 0) {
+    while (details[0]?.kind === "authentication" || details[0]?.kind === "smime") rows.push(details.shift()!);
+  }
   const summary = warnings.length > 0
     ? "careful"
-    : acquainted && authentication?.tone === "verified" ? "known" : null;
+    : acquainted && (authentication?.tone === "verified" || smime?.status === "trusted") ? "known" : null;
   return { summary, rows, details, ...(feedback ? { feedback } : {}) };
 }
 

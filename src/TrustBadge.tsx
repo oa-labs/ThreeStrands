@@ -5,6 +5,7 @@ import { placeHoverCard } from "./AddressWithCard";
 import { ICON_SIZE } from "./iconSizes";
 import { SenderFeedback, SpamActionButton, type SpamActions, TrustDetails, trustRow } from "./SenderSections";
 import { trustHeadline, type TrustLink, type TrustReport } from "./senderSignals";
+import { SmimeCertificateDialog } from "./SmimeCertificateDialog";
 
 /** How long the details stay open after the pointer leaves, so it can cross into them. */
 const TRUST_CARD_CLOSE_DELAY_MS = 150;
@@ -15,11 +16,14 @@ const TRUST_CARD_CLOSE_DELAY_MS = 150;
  * banner above the body already says it, when the icon alone shows. Hovering
  * shows every row and the folded Details, and clicking keeps them open until
  * the user clicks again, presses Escape, or moves focus away. A warning's
- * details also offer the account-scoped trust action.
+ * details also offer the account-scoped trust action. A trusted S/MIME
+ * signature adds its own quiet shield beside it, opening the signing
+ * certificate, even when the sender is otherwise unknown.
  */
 export function TrustBadge({ messageId, report, onShowLink }: { messageId: string; report: TrustReport; onShowLink?(link: TrustLink): void }) {
   const [hovered, setHovered] = useState(false);
   const [pinned, setPinned] = useState(false);
+  const [certificateOpen, setCertificateOpen] = useState(false);
   const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
   const anchorRef = useRef<HTMLSpanElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
@@ -72,7 +76,9 @@ export function TrustBadge({ messageId, report, onShowLink }: { messageId: strin
   }, [open]);
 
   const headline = trustHeadline(report);
-  if (report.summary === null) return null;
+  const smimeFinding = [...report.rows, ...report.details].find((finding) => finding.kind === "smime");
+  const smime = smimeFinding?.smime?.status === "trusted" ? smimeFinding.smime : undefined;
+  if (report.summary === null && !smime) return null;
   const careful = report.summary === "careful";
   const label = careful ? "Be careful" : "Known sender";
   const bannered = strongWarnings(report).length > 0;
@@ -86,18 +92,30 @@ export function TrustBadge({ messageId, report, onShowLink }: { messageId: strin
       onBlur={closeOnFocusOut}
       onKeyDown={closeOnEscape}
     >
-      <button
-        type="button"
-        className={`message-trust-badge ${careful ? "message-trust-careful" : "message-trust-known"}`}
-        aria-label={careful ? `Be careful: ${headline}. Show sender details` : "Known sender. Show sender details"}
-        aria-expanded={pinned}
-        aria-controls={open ? cardId : undefined}
-        onClick={() => { cancelClose(); setPinned(!pinned); }}
-      >
-        {careful ? <TriangleAlert size={ICON_SIZE.xs} aria-hidden="true" /> : <ShieldCheck size={ICON_SIZE.xs} aria-hidden="true" />}
-        {careful && !bannered ? <span className="message-trust-headline">{headline}</span> : null}
-      </button>
-      {open ? createPortal(
+      {report.summary !== null ? (
+        <button
+          type="button"
+          className={`message-trust-badge ${careful ? "message-trust-careful" : "message-trust-known"}`}
+          aria-label={careful ? `Be careful: ${headline}. Show sender details` : "Known sender. Show sender details"}
+          aria-expanded={pinned}
+          aria-controls={open ? cardId : undefined}
+          onClick={() => { cancelClose(); setPinned(!pinned); }}
+        >
+          {careful ? <TriangleAlert size={ICON_SIZE.xs} aria-hidden="true" /> : <ShieldCheck size={ICON_SIZE.xs} aria-hidden="true" />}
+          {careful && !bannered ? <span className="message-trust-headline">{headline}</span> : null}
+        </button>
+      ) : null}
+      {smime ? (
+        <button
+          type="button"
+          className="message-trust-badge message-trust-known"
+          aria-label="S/MIME verified. View certificate"
+          onClick={() => setCertificateOpen(true)}
+        >
+          <ShieldCheck size={ICON_SIZE.xs} aria-hidden="true" />
+        </button>
+      ) : null}
+      {open && report.summary !== null ? createPortal(
         <div
           ref={cardRef}
           id={cardId}
@@ -121,6 +139,7 @@ export function TrustBadge({ messageId, report, onShowLink }: { messageId: strin
         </div>,
         document.body,
       ) : null}
+      {certificateOpen && smime ? <SmimeCertificateDialog verdict={smime} onClose={() => setCertificateOpen(false)} /> : null}
     </span>
   );
 }
