@@ -11,7 +11,7 @@ import { DEFAULT_AVAILABILITY_PREFERENCES, readAvailabilityPreferences, saveAvai
 import type { ContactProfile, ContactTimelineItem, MeetingProposal } from "./domain";
 import { contactProfile } from "./test/contactProfile";
 import { formatCalendarDate } from "./DatePickerField";
-import { mockConnectedCalendar } from "./test/appHarness";
+import { mockConnectedCalendar, findOpenConversation } from "./test/appHarness";
 
 // Sent and saved replies persist in the demo correspondence store; start and end each test without it.
 beforeEach(() => { localStorage.removeItem("threestrands.demoCorrespondence"); });
@@ -24,7 +24,7 @@ afterEach(() => {
 it("keeps one read-only context panel beside the conversation, with a single Set Up AI hint until AI is chosen, and workspace shortcuts still switch views", async () => {
   render(<App />);
 
-  await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+  await findOpenConversation("Welcome to ThreeStrands");
   const panel = screen.getByRole("complementary", { name: "Conversation context" });
   expect(screen.queryByRole("button", { name: "Close contact pane" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Actions (Shift+A)" })).not.toBeInTheDocument();
@@ -55,7 +55,7 @@ it("keeps one read-only context panel beside the conversation, with a single Set
 
 it("follows a new message's recipients in the context panel instead of the conversation behind it", async () => {
   render(<App />);
-  await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+  await findOpenConversation("Welcome to ThreeStrands");
   expect(screen.getByRole("complementary", { name: "Conversation context" })).toBeInTheDocument();
 
   fireEvent.click(screen.getByRole("button", { name: "New Message (c)" }));
@@ -85,7 +85,7 @@ it("opens the sender's editable record in Contacts from the conversation sidebar
   vi.spyOn(mailClient, "listContactProfiles").mockResolvedValue([other, sender]);
 
   render(<App />);
-  await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+  await findOpenConversation("Welcome to ThreeStrands");
   const panel = screen.getByRole("complementary", { name: "Conversation context" });
   const about = await within(panel).findByRole("region", { name: "About Taylor Morgan" });
   fireEvent.click(within(about).getByRole("button", { name: "Taylor Morgan" }));
@@ -98,12 +98,12 @@ it("opens the sender's editable record in Contacts from the conversation sidebar
   expect(within(details).getByText(email)).toBeInTheDocument();
 
   fireEvent.click(screen.getByRole("button", { name: "Inbox (1)" }));
-  expect(await screen.findByRole("heading", { name: "Welcome to ThreeStrands" })).toBeInTheDocument();
+  expect(await findOpenConversation("Welcome to ThreeStrands")).toBeInTheDocument();
 });
 
 it("follows a reply's recipients in the conversation panel", async () => {
   render(<App />);
-  await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+  await findOpenConversation("Welcome to ThreeStrands");
   const panel = screen.getByRole("complementary", { name: "Conversation context" });
   // The heading already shows from the list row; the panel's person arrives with the conversation.
   expect(await within(panel).findAllByRole("region", { name: /^About / })).toHaveLength(1);
@@ -143,7 +143,7 @@ it("inserts and saves whole availability windows in the open reply", async () =>
     checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [],
   });
   render(<App />);
-  await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+  await findOpenConversation("Welcome to ThreeStrands");
   const panel = screen.getByRole("complementary", { name: "Conversation context" });
   // Reading a conversation offers no availability to insert.
   expect(within(panel).queryByRole("region", { name: "Availability" })).not.toBeInTheDocument();
@@ -187,7 +187,7 @@ it("finds times in a conversation's context panel with its account's availabilit
   const find = vi.spyOn(mailClient, "findAvailability").mockResolvedValue({ candidates: [], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });
   try {
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     const panel = screen.getByRole("complementary", { name: "Conversation context" });
     fireEvent.click(await screen.findByRole("button", { name: "Reply" }));
     await screen.findByRole("dialog", { name: "Reply Message" });
@@ -230,7 +230,7 @@ it("selects the associated lunch hours after Find Times reads the conversation",
   const find = vi.spyOn(mailClient, "findAvailability").mockResolvedValue({ candidates: [], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });
   try {
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     fireEvent.click(await screen.findByRole("button", { name: "Reply" }));
     await screen.findByRole("dialog", { name: "Reply Message" });
     const panel = screen.getByRole("complementary", { name: "Conversation context" });
@@ -250,7 +250,7 @@ it("selects the associated lunch hours after Find Times reads the conversation",
 
 it("moves between a new draft and its context panel with F6 or Mod+Shift+P, and Escape in the panel returns to the draft", async () => {
   render(<App />);
-  await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+  await findOpenConversation("Welcome to ThreeStrands");
   fireEvent.click(screen.getByRole("button", { name: "New Message (c)" }));
   const composer = await screen.findByRole("dialog", { name: "New Message" });
   const panel = await screen.findByRole("complementary", { name: "Compose context" });
@@ -283,7 +283,7 @@ it("shows a conversation participant on the next meeting and opens its details i
     errors: [],
   });
   render(<App />);
-  await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+  await findOpenConversation("Welcome to ThreeStrands");
   const panel = screen.getByRole("complementary", { name: "Conversation context" });
 
   const meetings = await within(panel).findByRole("region", { name: "Upcoming meetings" });
@@ -320,7 +320,7 @@ it("shows what else is on an invitation's day in the context, and opens the sche
     location, description: null, organizer: "Taylor", attendeeCount: 3, recurring: false, status: "CONFIRMED" }], truncated: false });
   vi.spyOn(mailClient, "findCalendarInvitation").mockResolvedValue(null);
   render(<App />);
-  await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+  await findOpenConversation("Welcome to ThreeStrands");
   const panel = screen.getByRole("complementary", { name: "Conversation context" });
 
   const thatDay = await within(panel).findByRole("region", { name: "Your calendar that day" });
@@ -381,7 +381,7 @@ describe("conversation brief", () => {
       durationMinutes: 120, timeZone: null, confidence: 1, evidence: { sourceMessageId: "welcome-message", excerpt: "command palette" } };
     const analyze = vi.spyOn(mailClient, "analyzeThread").mockResolvedValue({ proposals: [meeting], hiddenCount: 0 });
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     const panel = screen.getByRole("complementary", { name: "Conversation context" });
     expect(within(panel).queryByRole("region", { name: "Invitation" })).not.toBeInTheDocument();
     const invitation = await screen.findByRole("region", { name: "Calendar invitation" });
@@ -403,7 +403,7 @@ describe("conversation brief", () => {
     const briefThread = vi.spyOn(mailClient, "briefThread").mockResolvedValue(briefResult);
     const analyzeThread = vi.spyOn(mailClient, "analyzeThread");
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     const panel = screen.getByRole("complementary", { name: "Conversation context" });
     await within(panel).findByRole("button", { name: "Get Brief" });
 
@@ -436,7 +436,7 @@ describe("conversation brief", () => {
     }));
     const other = await mailClient.getThread("roadmap");
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     const panel = screen.getByRole("complementary", { name: "Conversation context" });
     fireEvent.click(await within(panel).findByRole("button", { name: "Get Brief" }));
     await waitFor(() => expect(combined ? briefThread : summarizeThread).toHaveBeenCalledTimes(1));
@@ -476,7 +476,7 @@ describe("conversation brief", () => {
       vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
       vi.spyOn(mailClient, "analyzeThread").mockResolvedValue({ proposals: [meeting], hiddenCount: 0 });
       render(<App />);
-      await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+      await findOpenConversation("Welcome to ThreeStrands");
       const panel = screen.getByRole("complementary", { name: "Conversation context" });
       fireEvent.click(await within(panel).findByRole("button", { name: "Get Suggestions" }));
       const schedule = await within(panel).findByRole("group", { name: "Schedule" });
@@ -496,7 +496,7 @@ describe("conversation brief", () => {
       vi.spyOn(mailClient, "checkProposedTimes").mockResolvedValue([{ ...slot, issue: null, outsideWorkingHours: false, check: { status: "free", conflicts: [], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] } }]);
       const create = vi.spyOn(mailClient, "createCalendarEvent").mockResolvedValue({ id: "created", accountId: "calendar@example.com", title: "Budget review", start: slot.start, end: slot.end, allDay: false });
       render(<App />);
-      await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+      await findOpenConversation("Welcome to ThreeStrands");
       const panel = screen.getByRole("complementary", { name: "Conversation context" });
       fireEvent.click(await within(panel).findByRole("button", { name: "Get Brief" }));
 
@@ -661,7 +661,7 @@ describe("conversation brief", () => {
       vi.spyOn(mailClient, "findNoteByTitle").mockResolvedValue(null);
       const create = vi.spyOn(mailClient, "createNote").mockResolvedValue({ id: "note-1", title: "Project Brief", body: "", updatedAt: "2026-12-14T00:00:00Z" } as Awaited<ReturnType<typeof mailClient.createNote>>);
       render(<App />);
-      await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+      await findOpenConversation("Welcome to ThreeStrands");
       const panel = screen.getByRole("complementary", { name: "Conversation context" });
 
       await within(panel).findByRole("region", { name: /ask about this conversation/i });
@@ -691,7 +691,7 @@ describe("conversation brief", () => {
       });
       const find = vi.spyOn(mailClient, "findAvailability").mockResolvedValue({ candidates: [], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });
       render(<App />);
-      await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+      await findOpenConversation("Welcome to ThreeStrands");
       const panel = screen.getByRole("complementary", { name: "Conversation context" });
 
       await within(panel).findByRole("region", { name: /ask about this conversation/i });
@@ -726,7 +726,7 @@ describe("conversation brief", () => {
       const slot = { start: new Date(Date.now() + 20 * hour).toISOString(), end: new Date(Date.now() + 20.75 * hour).toISOString(), status: "verified" as const };
       const find = vi.spyOn(mailClient, "findAvailability").mockResolvedValue({ candidates: [slot], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });
       render(<App />);
-      await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+      await findOpenConversation("Welcome to ThreeStrands");
       const panel = screen.getByRole("complementary", { name: "Conversation context" });
 
       await within(panel).findByRole("region", { name: /ask about this conversation/i });
@@ -758,7 +758,7 @@ describe("conversation brief", () => {
       vi.spyOn(mailClient, "analyzeThread").mockResolvedValue({ proposals: [taskProposal, { ...taskProposal, title: "Star a conversation" }], hiddenCount: 0 });
       const createTask = vi.spyOn(mailClient, "createTask");
       render(<App />);
-      await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+      await findOpenConversation("Welcome to ThreeStrands");
       const panel = screen.getByRole("complementary", { name: "Conversation context" });
       fireEvent.click(await within(panel).findByRole("button", { name: "Get Suggestions" }));
       const card = (await within(panel).findByText("Try the command palette")).closest("article")!;
@@ -789,7 +789,7 @@ describe("conversation brief", () => {
     it("opens with q, keeps typed letters out of shortcuts, and returns to read mode on Escape", async () => {
       await enableAi({ threadChat: true });
       render(<App />);
-      await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+      await findOpenConversation("Welcome to ThreeStrands");
       const panel = screen.getByRole("complementary", { name: "Conversation context" });
       expect(within(panel).queryByRole("textbox")).not.toBeInTheDocument();
       await within(panel).findByRole("region", { name: /ask about this conversation/i });
@@ -804,7 +804,7 @@ describe("conversation brief", () => {
       fireEvent.keyDown(input, { key: "Escape" });
       expect(within(panel).queryByRole("textbox")).not.toBeInTheDocument();
       fireEvent.keyDown(window, { key: "j" });
-      expect(await screen.findByRole("heading", { name: "Phase 1: read and triage" })).toBeInTheDocument();
+      expect(await findOpenConversation("Phase 1: read and triage")).toBeInTheDocument();
     });
 
     it("sends the question with earlier turns, files its tasks under Suggested, and opens a drafted reply for review", async () => {
@@ -813,7 +813,7 @@ describe("conversation brief", () => {
         .mockResolvedValueOnce({ answer: "It introduces the shortcuts.", analysis: { proposals: [chatProposal], hiddenCount: 0 }, replyDraft: null, sources: [], searched: [], attachments: [], availability: null })
         .mockResolvedValueOnce({ answer: "Here is a reply.", analysis: { proposals: [], hiddenCount: 0 }, replyDraft: "Thanks for the tour!", sources: [], searched: [], attachments: [], availability: null });
       render(<App />);
-      await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+      await findOpenConversation("Welcome to ThreeStrands");
       const panel = screen.getByRole("complementary", { name: "Conversation context" });
 
       await within(panel).findByRole("region", { name: /ask about this conversation/i });
@@ -892,7 +892,7 @@ describe("conversation brief", () => {
     const findTimes = vi.spyOn(mailClient, "findTimes");
     const find = vi.spyOn(mailClient, "findAvailability").mockResolvedValue({ candidates: [], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     const panel = screen.getByRole("complementary", { name: "Conversation context" });
     fireEvent.click(await within(panel).findByRole("button", { name: "Get Brief" }));
     expect(await within(panel).findByText("Walkthrough")).toBeInTheDocument();
@@ -922,7 +922,7 @@ describe("conversation brief", () => {
     });
     const find = vi.spyOn(mailClient, "findAvailability").mockResolvedValue({ candidates: [], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     const panel = screen.getByRole("complementary", { name: "Conversation context" });
     fireEvent.click(await screen.findByRole("button", { name: "Reply" }));
     await screen.findByRole("dialog", { name: "Reply Message" });
@@ -970,11 +970,11 @@ it("opens archived contact timeline email in All Mail and keeps it selected afte
     fireEvent.click(screen.getByRole("button", { name: /Phase 1: read and triage/ }));
 
     expect(await screen.findByRole("listbox", { name: "All Mail" })).toBeInTheDocument();
-    expect(await screen.findByRole("heading", { name: "Phase 1: read and triage" })).toBeInTheDocument();
+    expect(await findOpenConversation("Phase 1: read and triage")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Refresh Mail" }));
 
-    expect(await screen.findByRole("heading", { name: "Phase 1: read and triage" })).toBeInTheDocument();
+    expect(await findOpenConversation("Phase 1: read and triage")).toBeInTheDocument();
     expect(screen.getByRole("listbox", { name: "All Mail" })).toBeInTheDocument();
   } finally {
     await mailClient.mutateThread({ kind: "archive", threadId: "roadmap", value: false });
@@ -1036,7 +1036,7 @@ it("refreshes the open conversation when its inbox row receives a sent reply", a
   });
 
   render(<App />);
-  await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+  await findOpenConversation("Welcome to ThreeStrands");
   fireEvent.click(screen.getByRole("button", { name: "Refresh Mail" }));
 
   await waitFor(() => {
@@ -1089,7 +1089,7 @@ it("keeps an unsaved reply mounted when a refresh changes its conversation place
   });
 
   render(<App />);
-  await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+  await findOpenConversation("Welcome to ThreeStrands");
   fireEvent.click(await screen.findByRole("button", { name: "Reply" }));
 
   const editor = await screen.findByRole("textbox", { name: "Message Body" });
@@ -1115,7 +1115,7 @@ it("opens the selected plain IMAP account’s folders from Mail Accounts", async
     accountId === "demo@example.com" ? [{ id: "folder:Planning", name: "Planning", kind: "folder" }] : [],
   );
   render(<App />);
-  await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+  await findOpenConversation("Welcome to ThreeStrands");
   fireEvent.click(screen.getByRole("button", { name: "Settings (Ctrl+,)" }));
   const settings = await screen.findByRole("dialog", { name: "Settings" });
   fireEvent.click(within(settings).getByRole("button", { name: "Mail Accounts" }));
@@ -1151,7 +1151,7 @@ it("reloads the inbox after reconnecting an imported account", async () => {
   });
 
   render(<App />);
-  await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+  await findOpenConversation("Welcome to ThreeStrands");
   expect((await screen.findByRole("radio", { name: /demo@example\.com.*Needs reconnect/ })).querySelector(".account-reconnect-badge")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Settings (Ctrl+,)" }));
   const dialog = await screen.findByRole("dialog", { name: "Settings" });
@@ -1182,7 +1182,7 @@ it("reloads the inbox and reports the error when reconnecting an account fails",
   });
 
   render(<App />);
-  await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+  await findOpenConversation("Welcome to ThreeStrands");
   fireEvent.click(screen.getByRole("button", { name: "Settings (Ctrl+,)" }));
   const dialog = await screen.findByRole("dialog", { name: "Settings" });
   fireEvent.click(within(dialog).getByRole("button", { name: "Mail Accounts" }));
@@ -1196,7 +1196,7 @@ it("reloads the inbox and reports the error when reconnecting an account fails",
 
 it("renders a reply in the open conversation as soon as Send queues it", async () => {
   render(<App />);
-  await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+  await findOpenConversation("Welcome to ThreeStrands");
   fireEvent.click(await screen.findByRole("button", { name: "Reply" }));
 
   const editor = await screen.findByRole("textbox", { name: "Message Body" });
@@ -1215,7 +1215,7 @@ it("renders a reply in the open conversation as soon as Send queues it", async (
 it("sends and marks the open conversation done with Mod+Shift+Enter", async () => {
   const mutateThreads = vi.spyOn(mailClient, "mutateThreads").mockResolvedValue();
   render(<App />);
-  await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+  await findOpenConversation("Welcome to ThreeStrands");
   fireEvent.click(await screen.findByRole("button", { name: "Reply" }));
 
   const editor = await screen.findByRole("textbox", { name: "Message Body" });

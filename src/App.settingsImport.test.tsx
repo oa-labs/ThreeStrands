@@ -14,6 +14,7 @@ import { App } from "./App";
 import { applySettingsImport, previewSettingsImport } from "./userPreferences";
 import { holdRecoveryPhrase, pendingRecoveryPhrase } from "./RecoveryPhraseDialog";
 import { installTauriInternals } from "./test/tauriInternals";
+import { findOpenConversation } from "./test/appHarness";
 
 function fakeTauriInternals() {
   return {
@@ -96,7 +97,7 @@ describe("settings import navigation", () => {
     });
 
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
 
     fireEvent.click(screen.getByRole("button", { name: "Settings (Ctrl+,)" }));
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
@@ -149,7 +150,7 @@ describe("settings section keyboard navigation", () => {
 
   it("reopens the last section from the sidebar, keyboard shortcut, and command palette", async () => {
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     const settingsButton = screen.getByRole("button", { name: "Settings (Ctrl+,)" });
     settingsButton.focus();
     fireEvent.click(settingsButton);
@@ -178,7 +179,7 @@ describe("settings section keyboard navigation", () => {
 
   it("restores the last section after restarting the app", async () => {
     const { unmount } = render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     fireEvent.click(screen.getByRole("button", { name: "Settings (Ctrl+,)" }));
     let dialog = await screen.findByRole("dialog", { name: "Settings" });
     const appearance = within(dialog).getByRole("button", { name: "Appearance" });
@@ -187,7 +188,7 @@ describe("settings section keyboard navigation", () => {
     unmount();
 
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     fireEvent.click(screen.getByRole("button", { name: "Settings (Ctrl+,)" }));
     dialog = await screen.findByRole("dialog", { name: "Settings" });
     expect(within(dialog).getByRole("button", { name: "Default Apps" })).toHaveAttribute("aria-current", "true");
@@ -196,7 +197,7 @@ describe("settings section keyboard navigation", () => {
 
   it("keeps IMAP entry inside the Settings modal keyboard boundary", async () => {
     const { container } = render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     const settingsButton = screen.getByRole("button", { name: "Settings (Ctrl+,)" });
     settingsButton.focus();
     fireEvent.click(settingsButton);
@@ -229,7 +230,7 @@ describe("settings section keyboard navigation", () => {
 
   it("keeps a pending recovery phrase reachable above Settings and protects it from Escape", async () => {
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     act(() => holdRecoveryPhrase("one two three four"));
 
     fireEvent.click(screen.getByRole("button", { name: "Settings (Ctrl+,)" }));

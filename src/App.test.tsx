@@ -11,7 +11,7 @@ import { SEARCH_DEBOUNCE_MS } from "./SearchField";
 import { clearScheduleCache } from "./calendarScheduleCache";
 import { contactProfile } from "./test/contactProfile";
 import { openMessageLink } from "./mailtoLink";
-import { mockConnectedCalendar, selectFolder, threadTask, withMessages, withWorkAccount } from "./test/appHarness";
+import { mockConnectedCalendar, selectFolder, threadTask, withMessages, withWorkAccount, findOpenConversation } from "./test/appHarness";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(() => Promise.resolve()) }));
 
@@ -75,7 +75,7 @@ describe("undo", () => {
   // Shift+E gating in commands.test.ts. Each entry point below is one wiring check.
   it("unarchives the last email with Shift+E after the notice expired, even from an empty inbox", async () => {
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     for (let index = 0; index < demoThreadIds.length; index++) {
       await archiveSelected();
       await screen.findByRole("status");
@@ -95,7 +95,7 @@ describe("undo", () => {
 
   it("undoes an archive from the notice's Undo button and optimistically restores the conversation", async () => {
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
 
     await archiveSelected();
     const undo = await screen.findByRole("button", { name: "Undo" });
@@ -103,13 +103,13 @@ describe("undo", () => {
       undo.click();
     });
 
-    expect(await screen.findByRole("heading", { name: "Welcome to ThreeStrands" })).toBeInTheDocument();
+    expect(await findOpenConversation("Welcome to ThreeStrands")).toBeInTheDocument();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
   it("undoes the last action with the Superhuman Z shortcut, after the notice's Dismiss button was used", async () => {
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
 
     await archiveSelected();
     await screen.findByRole("status");
@@ -122,12 +122,12 @@ describe("undo", () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "z" }));
     });
 
-    expect(await screen.findByRole("heading", { name: "Welcome to ThreeStrands" })).toBeInTheDocument();
+    expect(await findOpenConversation("Welcome to ThreeStrands")).toBeInTheDocument();
   });
 
   it("undoes adding and removing a label", async () => {
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
 
     await act(async () => {
       screen.getByRole("button", { name: "Labels (l)" }).click();
@@ -189,7 +189,7 @@ describe("conversation labels", () => {
 
     try {
       render(<App />);
-      await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+      await findOpenConversation("Welcome to ThreeStrands");
 
       expect(screen.queryByText(/Label_18/i)).not.toBeInTheDocument();
       // The INBOX system label is omitted in the inbox view, where the folder
@@ -210,7 +210,7 @@ describe("conversation labels", () => {
 
   it("offers a freshly created label, sorted alphabetically, as a split inbox match", async () => {
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     try {
       await act(async () => {
         screen.getByRole("button", { name: "Labels (l)" }).click();
@@ -258,7 +258,7 @@ describe("message cards", () => {
       .mockResolvedValueOnce({ bodyText: "Earlier body", bodyHtml: "" });
 
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     const earlier = screen.getByRole("button", { name: /Earlier Sender.*Earlier preview/ });
     expect(earlier).toHaveAttribute("aria-expanded", "false");
     expect(await screen.findByText("Loading message…")).toHaveAttribute("role", "status");
@@ -289,7 +289,7 @@ describe("message cards", () => {
     const createDraft = vi.spyOn(mailClient, "createDraft");
     const saveDraft = vi.spyOn(mailClient, "saveDraft");
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     const body = screen.getByTestId("message-body");
     const frame = html ? body as HTMLIFrameElement : null;
     const doc = frame?.contentDocument ?? document;
@@ -345,7 +345,7 @@ describe("message cards", () => {
 
     try {
       const { container } = render(<App />);
-      await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+      await findOpenConversation("Welcome to ThreeStrands");
       const outline = await screen.findByRole("region", { name: "This thread" });
       // DESIGN: 3 rows before Show more — oldest needs one expansion.
       fireEvent.click(within(outline).getByRole("button", { name: "Show 3 more" }));
@@ -416,7 +416,7 @@ describe("message cards", () => {
 
     try {
       const { container } = render(<App />);
-      await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+      await findOpenConversation("Welcome to ThreeStrands");
 
       expect(container.querySelectorAll("article.message-card")).toHaveLength(3);
       expect(container.querySelectorAll("button.message-card-toggle[aria-expanded='false']")).toHaveLength(2);
@@ -488,7 +488,7 @@ describe("read state and auto-read", () => {
     await mailClient.mutateThread({ kind: "read", threadId: "welcome", value: false });
     localStorage.setItem("threestrands.settings.autoReadDelaySeconds", "60");
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     expect(screen.getByRole("button", { name: "Mark Read (u)" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Settings (Ctrl+,)" }));
@@ -517,7 +517,7 @@ describe("read state and auto-read", () => {
 
     try {
       render(<App />);
-      await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+      await findOpenConversation("Welcome to ThreeStrands");
       await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
       scrollIntoView.mockClear();
 
@@ -555,7 +555,7 @@ describe("conversation shortcuts", () => {
   it("keeps a reply focused when a refreshed inbox drops its conversation", async () => {
     const page = vi.spyOn(mailClient, "listThreadsPage");
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     const inbox = screen.getByRole("listbox", { name: "Inbox" });
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "r" }));
@@ -578,7 +578,7 @@ describe("conversation shortcuts", () => {
 
   it("switches from pointer hover to keyboard navigation after clicking a conversation", async () => {
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     const list = screen.getByRole("listbox", { name: "Inbox" });
     const rows = within(list).getAllByRole("option");
     fireEvent.pointerDown(rows[0]!);
@@ -627,7 +627,7 @@ describe("conversation shortcuts", () => {
 
   it("keeps an archived result in an all-mail search but drops a trashed one", async () => {
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "/" }));
     });
@@ -649,7 +649,7 @@ describe("conversation shortcuts", () => {
 
   it("marks an archived conversation not done with Shift+e", async () => {
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
 
     await archiveSelected();
     await act(async () => {
@@ -661,7 +661,7 @@ describe("conversation shortcuts", () => {
     // without narrowing or widening anything.
     const inboxOnly = await screen.findByRole("button", { name: "Search Only the Inbox" });
     expect(inboxOnly).toHaveAttribute("aria-pressed", "false");
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
 
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "E", shiftKey: true }));
@@ -672,7 +672,7 @@ describe("conversation shortcuts", () => {
 
   it("confirms and sends unsubscribe with Cmd+u", async () => {
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     expect(await screen.findByRole("button", { name: "Unsubscribe (Ctrl+U)" })).toBeVisible();
 
     await act(async () => {
@@ -703,7 +703,7 @@ describe("steady reader header while the next conversation loads", () => {
       id === "roadmap" && options?.headersOnly ? roadmapPromise : originalGetThread(id, options));
 
     const { container } = render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     const panel = screen.getByRole("complementary", { name: "Conversation context" });
     await waitFor(() => expect(panel.querySelector(".context-ai-row")).not.toBeNull());
     const headerNode = container.querySelector(".reader-header");
@@ -737,7 +737,7 @@ describe("steady reader header while the next conversation loads", () => {
 
   it("shows Unsubscribe disabled with a No unsubscribe link tooltip when there is no link, enabled otherwise", async () => {
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     const enabledButton = screen.getByRole("button", { name: "Unsubscribe (Ctrl+U)" });
     expect(enabledButton).toBeEnabled();
     const enabledTooltip = enabledButton.closest(".tooltip-anchor")?.querySelector('[role="tooltip"]');
@@ -745,7 +745,7 @@ describe("steady reader header while the next conversation loads", () => {
     expect(enabledTooltip).not.toHaveTextContent("No unsubscribe link");
 
     fireEvent.click(screen.getByRole("option", { name: /Phase 1: read and triage/ }));
-    await screen.findByRole("heading", { name: /Phase 1: read and triage/ });
+    await findOpenConversation(/Phase 1: read and triage/);
     const panel = screen.getByRole("complementary", { name: "Conversation context" });
     await waitFor(() => expect(panel.querySelector(".context-ai-row")).not.toBeNull());
 
@@ -771,7 +771,7 @@ describe("bulk sender decisions in the context panel", () => {
     });
     const mutateThreads = vi.spyOn(mailClient, "mutateThreads").mockResolvedValue();
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     const panel = screen.getByRole("complementary", { name: "Conversation context" });
     const sender = await within(panel).findByRole("region", { name: "Recent emails" });
     expect(within(panel).getByRole("region", { name: "Sender checks" })).toBeInTheDocument();
@@ -830,7 +830,7 @@ describe("bulk sender decisions in the context panel", () => {
     const remove = vi.spyOn(mailClient, "deleteSenderRule");
     const mutateThreads = vi.spyOn(mailClient, "mutateThreads");
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     const sender = await screen.findByRole("region", { name: "Recent emails" });
     fireEvent.click(within(sender).getByRole("button", { name: "Sender actions" }));
     await act(async () => {
@@ -863,7 +863,7 @@ describe("bulk sender decisions in the context panel", () => {
 
   it("unmutes a muted sender from the panel", async () => {
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     const sender = await screen.findByRole("region", { name: "Recent emails" });
     fireEvent.click(within(sender).getByRole("button", { name: "Sender actions" }));
     await act(async () => {
@@ -890,7 +890,7 @@ describe("bulk sender decisions in the context panel", () => {
   it("creates a split for the sender from a dialog and reports it", async () => {
     const create = vi.spyOn(mailClient, "createSplitInbox");
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     const sender = await screen.findByRole("region", { name: "Recent emails" });
     fireEvent.click(within(sender).getByRole("button", { name: "Sender actions" }));
     await act(async () => {
@@ -916,7 +916,7 @@ describe("keyboard-first task and action workspaces", () => {
 
   it("opens keyboard help with ? rather than a toolbar button", async () => {
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     expect(screen.queryByRole("button", { name: /Keyboard Shortcuts/ })).not.toBeInTheDocument();
     fireEvent.keyDown(window, { key: "?" });
     expect(await screen.findByRole("dialog", { name: "Keyboard Shortcuts" })).toBeInTheDocument();
@@ -1047,7 +1047,7 @@ describe("keyboard-first task and action workspaces", () => {
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { callback(0); return 0; });
     try {
       const { container } = render(<App />);
-      await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+      await findOpenConversation("Welcome to ThreeStrands");
       await waitFor(() => expect(container.querySelector(".message-stack")).not.toBeNull());
       const stack = container.querySelector<HTMLElement>(".message-stack")!;
       const latest = stack.querySelector<HTMLElement>("[data-message-id]:last-child")!;
@@ -1063,7 +1063,7 @@ describe("keyboard-first task and action workspaces", () => {
       await screen.findByRole("heading", { name: "Contacts" });
       expect(container.querySelector(".message-stack")).toBeNull();
       fireEvent.keyDown(window, { key: "1" });
-      await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+      await findOpenConversation("Welcome to ThreeStrands");
       const restored = container.querySelector<HTMLElement>(".message-stack")!;
       expect(restored).not.toBe(stack);
       expect(restored.scrollTop).toBe(1800);
@@ -1245,7 +1245,7 @@ describe("keyboard-first task and action workspaces", () => {
 
     try {
       const { container } = render(<App />);
-      await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+      await findOpenConversation("Welcome to ThreeStrands");
 
       fireEvent.keyDown(window, { key: "3" });
       const workspace = await screen.findByRole("region", { name: "Tasks" });
@@ -1280,7 +1280,7 @@ describe("keyboard-first task and action workspaces", () => {
       expect(updateTask).not.toHaveBeenCalled();
 
       fireEvent.keyDown(document.body, { key: "o" });
-      await screen.findByRole("heading", { name: "Phase 1: read and triage" });
+      await findOpenConversation("Phase 1: read and triage");
       expect(screen.queryByRole("region", { name: "Tasks" })).not.toBeInTheDocument();
     } finally {
       listTasks.mockRestore();
@@ -1301,7 +1301,7 @@ describe("keyboard-first task and action workspaces", () => {
     const createNote = vi.spyOn(mailClient, "createNote");
     try {
       render(<App />);
-      await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+      await findOpenConversation("Welcome to ThreeStrands");
       fireEvent.keyDown(window, { key: "3" });
       const workspace = await screen.findByRole("region", { name: "Tasks" });
       fireEvent.click(await within(workspace).findByText("Draft the launch plan", { selector: "strong" }));
@@ -1328,7 +1328,7 @@ describe("trash and batch actions", () => {
     const key = "#";
     const kind = "trash";
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     fireEvent.keyDown(document.body, { key: "x" });
     fireEvent.keyDown(document.body, { key: "j" });
     fireEvent.keyDown(document.body, { key: "x" });
@@ -1353,7 +1353,7 @@ describe("trash and batch actions", () => {
     await mailClient.mutateThread({ kind: "read", threadId: "roadmap", value: true });
     await mailClient.mutateThread({ kind: "star", threadId: "welcome", value: true });
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     fireEvent.keyDown(document.body, { key: "x" });
     fireEvent.keyDown(document.body, { key: "j" });
     fireEvent.keyDown(document.body, { key: "x" });
@@ -1375,7 +1375,7 @@ describe("trash and batch actions", () => {
 
   it("labels checked conversations, selects all visible conversations, and clears selection with Escape", async () => {
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     fireEvent.keyDown(document.body, { key: "x" });
     fireEvent.keyDown(document.body, { key: "j" });
     fireEvent.keyDown(document.body, { key: "x" });
@@ -1401,7 +1401,7 @@ describe("trash and batch actions", () => {
   it("selects only the conversations visible through the active filters", async () => {
     await mailClient.mutateThread({ kind: "star", threadId: "roadmap", value: true });
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     fireEvent.keyDown(document.body, { key: "S", shiftKey: true });
     fireEvent.keyDown(document.body, { key: "a", ctrlKey: true });
     expect(screen.getByText("1 selected")).toBeInTheDocument();
@@ -1411,7 +1411,7 @@ describe("trash and batch actions", () => {
 
   it("moves the open conversation to trash and can undo it", async () => {
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
 
     await act(async () => {
       screen.getByRole("button", { name: "Trash (#)" }).click();
@@ -1422,12 +1422,12 @@ describe("trash and batch actions", () => {
     await act(async () => {
       screen.getByRole("button", { name: "Undo" }).click();
     });
-    expect(await screen.findByRole("heading", { name: "Welcome to ThreeStrands" })).toBeInTheDocument();
+    expect(await findOpenConversation("Welcome to ThreeStrands")).toBeInTheDocument();
   });
 
   it("marks the open conversation as spam with ! and can undo it", async () => {
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
 
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", {
@@ -1442,7 +1442,7 @@ describe("trash and batch actions", () => {
     await act(async () => {
       screen.getByRole("button", { name: "Undo" }).click();
     });
-    expect(await screen.findByRole("heading", { name: "Welcome to ThreeStrands" })).toBeInTheDocument();
+    expect(await findOpenConversation("Welcome to ThreeStrands")).toBeInTheDocument();
   });
 
   it("offers Not Spam in place of Mark Spam for a conversation in Spam, runs it with !, and Undo restores it", async () => {
@@ -1453,7 +1453,7 @@ describe("trash and batch actions", () => {
     });
     const mutateThreads = vi.spyOn(mailClient, "mutateThreads");
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     expect(screen.queryByRole("button", { name: "Mark Spam (!)" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Not Spam (!)" })).toBeInTheDocument();
 
@@ -1471,7 +1471,7 @@ describe("trash and batch actions", () => {
 
   it("archives every conversation checked for batch actions", async () => {
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
 
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "x" }));
@@ -1501,7 +1501,7 @@ describe("trash and batch actions", () => {
 
   it("flips the batch star action once every checked conversation is starred", async () => {
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
 
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "x" }));
@@ -1527,7 +1527,7 @@ describe("contextual undo shortcuts", () => {
     vi.spyOn(mailClient, "listOutbox").mockImplementation(async () => pending);
     const cancel = vi.spyOn(mailClient, "cancelSend").mockImplementation(async () => { pending = []; return draft; });
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     await screen.findByRole("button", { name: "Undo Send" });
     await archiveSelected();
     fireEvent.keyDown(document.body, { key: "z" });
@@ -1549,7 +1549,7 @@ describe("contextual undo shortcuts", () => {
     vi.spyOn(mailClient, "listTasks").mockResolvedValue([task]);
     const status = vi.spyOn(mailClient, "setTaskStatus").mockImplementation(async (_id, state) => ({ ...task, status: state }));
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     fireEvent.keyDown(document.body, { key: "3" });
     await screen.findByText("Undo task", { selector: "strong" });
     fireEvent.click(screen.getByRole("button", { name: "Change status of Undo task" }));
@@ -1572,7 +1572,7 @@ describe("Escape dismissal", () => {
 
   it("leaves a task search intact on Escape and restores workspace shortcuts", async () => {
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     const tasks = screen.getByRole("button", { name: "Tasks (3)" });
     fireEvent.click(tasks);
     const search = await screen.findByRole("searchbox", { name: "Search tasks" });
@@ -1591,7 +1591,7 @@ describe("Escape dismissal", () => {
   // The sidebar buttons share one navigation handler; a mail view, a calendar view and a task view cover its paths.
   it.each(["Inbox (1)", "Calendar (2)", "Tasks (3)"])("saves a new message before sidebar navigation to %s", async (destination) => {
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     const compose = screen.getByRole("button", { name: "New Message (c)" });
     const inbox = screen.getByRole("button", { name: "Inbox (1)" });
     fireEvent.click(compose);
@@ -1615,7 +1615,7 @@ describe("Escape dismissal", () => {
 
   it("keeps the draft open when saving before sidebar navigation fails", async () => {
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     fireEvent.click(screen.getByRole("button", { name: "New Message (c)" }));
     const subject = await screen.findByRole("textbox", { name: "Subject" });
     fireEvent.change(subject, { target: { value: "Unsaved draft" } });
@@ -1637,7 +1637,7 @@ describe("Escape dismissal", () => {
 
   it("closes the composer when focus is in a field", async () => {
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     fireEvent.click(screen.getByRole("button", { name: "New Message (c)" }));
 
     const recipient = await screen.findByRole("textbox", { name: "To" });
@@ -1652,7 +1652,7 @@ describe("Escape dismissal", () => {
 
   it("closes only the topmost popup when overlays are stacked", async () => {
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     fireEvent.click(screen.getByRole("button", { name: "New Message (c)" }));
     const composer = await screen.findByRole("dialog", { name: "New Message" });
     fireEvent.click(screen.getByRole("button", { name: "Command Palette (Ctrl+K)" }));
@@ -1676,7 +1676,7 @@ describe("Drafts folder", () => {
     await mailClient.createDraft("new");
     await mailClient.createDraft("new");
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     selectFolder("Drafts");
     expect(await screen.findByRole("heading", { name: "2 drafts" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Welcome to ThreeStrands" })).not.toBeInTheDocument();
@@ -1694,7 +1694,7 @@ describe("Drafts folder", () => {
     expect(await screen.findByRole("heading", { name: "0 drafts" })).toBeInTheDocument();
 
     selectFolder("Inbox");
-    expect(await screen.findByRole("heading", { name: "Welcome to ThreeStrands" })).toBeInTheDocument();
+    expect(await findOpenConversation("Welcome to ThreeStrands")).toBeInTheDocument();
   });
 
   it("lists drafts like conversations and discards several at once with Undo", async () => {
@@ -1703,7 +1703,7 @@ describe("Drafts folder", () => {
       await mailClient.saveDraft({ ...draft, subject, to: "Jane <jane@example.com>", body: `${subject} body` });
     }
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     selectFolder("Drafts");
     expect(await screen.findByRole("heading", { name: "3 drafts" })).toBeInTheDocument();
     const list = screen.getByRole("listbox", { name: /Drafts/ });
@@ -1733,14 +1733,14 @@ describe("Drafts folder", () => {
     expect(await screen.findByRole("heading", { name: "0 drafts" })).toBeInTheDocument();
     expect(screen.queryByRole("toolbar", { name: "Batch actions" })).not.toBeInTheDocument();
     selectFolder("Inbox");
-    expect(await screen.findByRole("heading", { name: "Welcome to ThreeStrands" })).toBeInTheDocument();
+    expect(await findOpenConversation("Welcome to ThreeStrands")).toBeInTheDocument();
   });
 
   it("selects every draft with the checkbox and clears the selection with Escape", async () => {
     await mailClient.createDraft("new");
     await mailClient.createDraft("new");
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     selectFolder("Drafts");
     expect(await screen.findByRole("heading", { name: "2 drafts" })).toBeInTheDocument();
     fireEvent.click(screen.getAllByRole("option")[0], { metaKey: true });
@@ -1752,7 +1752,7 @@ describe("Drafts folder", () => {
     await waitFor(() => expect(screen.queryByRole("toolbar", { name: "Batch actions" })).not.toBeInTheDocument());
     for (const draft of await mailClient.listDrafts()) await mailClient.discardDraft(draft.id);
     selectFolder("Inbox");
-    expect(await screen.findByRole("heading", { name: "Welcome to ThreeStrands" })).toBeInTheDocument();
+    expect(await findOpenConversation("Welcome to ThreeStrands")).toBeInTheDocument();
   });
 
   it("selects several Outbox messages and returns or discards the ones each action fits", async () => {
@@ -1768,7 +1768,7 @@ describe("Drafts folder", () => {
     const recover = vi.spyOn(mailClient, "recoverSend").mockResolvedValue(draft);
     const discard = vi.spyOn(mailClient, "discardDraft").mockResolvedValue();
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     selectFolder("Outbox");
     const bounced = await screen.findByRole("option", { name: /Bounced/ });
     fireEvent.click(bounced, { metaKey: true });
@@ -1797,14 +1797,14 @@ describe("Drafts folder", () => {
     discard.mockRestore();
     await mailClient.discardDraft(base.id);
     selectFolder("Inbox");
-    expect(await screen.findByRole("heading", { name: "Welcome to ThreeStrands" })).toBeInTheDocument();
+    expect(await findOpenConversation("Welcome to ThreeStrands")).toBeInTheDocument();
   });
 
   it("brings back a draft discarded with # when z is pressed", async () => {
     const draft = await mailClient.createDraft("new");
     await mailClient.saveDraft({ ...draft, subject: "Keep me after all" });
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     selectFolder("Drafts");
     const row = await screen.findByRole("option", { name: /Keep me after all/ });
     row.focus();
@@ -1815,7 +1815,7 @@ describe("Drafts folder", () => {
     expect(await screen.findByRole("option", { name: /Keep me after all/ })).toBeInTheDocument();
     for (const listed of await mailClient.listDrafts()) await mailClient.discardDraft(listed.id);
     selectFolder("Inbox");
-    expect(await screen.findByRole("heading", { name: "Welcome to ThreeStrands" })).toBeInTheDocument();
+    expect(await findOpenConversation("Welcome to ThreeStrands")).toBeInTheDocument();
   });
 
   it("releases a newly queued standalone body until its Outbox row is opened", async () => {
@@ -1823,7 +1823,7 @@ describe("Drafts folder", () => {
     await mailClient.saveDraft({ ...draft, subject: "Body loaded on demand", to: "jane@example.com", body: "Keep the full message on disk" });
     const get = vi.spyOn(mailClient, "getOutboxItem");
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     selectFolder("Drafts");
     fireEvent.click(await screen.findByRole("option", { name: /Body loaded on demand/ }));
     const composer = await screen.findByRole("dialog", { name: "New Message" });
@@ -1835,18 +1835,18 @@ describe("Drafts folder", () => {
     const [queued] = await mailClient.listOutbox();
     expect(get).toHaveBeenCalledWith(queued.id);
     selectFolder("Inbox");
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     selectFolder("Outbox");
     await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
     selectFolder("Inbox");
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     get.mockRestore();
   });
 
   it("switches folders from the menu while a draft is open and keeps unsaved edits", async () => {
     await mailClient.createDraft("new");
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     selectFolder("Drafts");
     fireEvent.click(await screen.findByRole("option", { name: /\(no subject\)/ }));
     const subject = await screen.findByRole("textbox", { name: "Subject" });
@@ -1863,14 +1863,14 @@ describe("Drafts folder", () => {
     await screen.findByRole("textbox", { name: "Subject" });
 
     selectFolder("Inbox");
-    expect(await screen.findByRole("heading", { name: "Welcome to ThreeStrands" })).toBeInTheDocument();
+    expect(await findOpenConversation("Welcome to ThreeStrands")).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole("textbox", { name: "Subject" })).not.toBeInTheDocument());
   });
 
   it("opens a conversation clicked in the list while a new message is open and keeps the draft", async () => {
     const roadmap = await mailClient.getThread("roadmap");
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     fireEvent.click(screen.getByRole("button", { name: "New Message (c)" }));
     const subject = await screen.findByRole("textbox", { name: "Subject" });
     fireEvent.click(subject);
@@ -1879,7 +1879,7 @@ describe("Drafts folder", () => {
     const inbox = screen.getByRole("listbox", { name: /Inbox/ });
     fireEvent.click(within(inbox).getByRole("option", { name: new RegExp(roadmap.thread.subject) }));
 
-    expect(await screen.findByRole("heading", { name: roadmap.thread.subject })).toBeInTheDocument();
+    expect(await findOpenConversation(roadmap.thread.subject)).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole("textbox", { name: "Subject" })).not.toBeInTheDocument());
     selectFolder("Drafts");
     expect(await screen.findByRole("option", { name: /Half-written note/ })).toBeInTheDocument();
@@ -1908,7 +1908,7 @@ describe("search debounce", () => {
     }));
     const searchThreads = vi.spyOn(mailClient, "searchThreads");
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     await advance(50);
 
     fireEvent.keyDown(window, { key: "/" });
@@ -1928,7 +1928,7 @@ describe("search debounce", () => {
 
   it("moves through matching conversations with Up and Down without leaving Search Mail", async () => {
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
 
     fireEvent.keyDown(window, { key: "/" });
     const search = await screen.findByRole("textbox", { name: "Search Mail" });
@@ -1949,7 +1949,7 @@ describe("search debounce", () => {
 
     fireEvent.keyDown(search, { key: "ArrowUp" });
     await waitFor(() => expect(first).toHaveAttribute("aria-selected", "true"));
-    expect(await screen.findByRole("heading", { name: "Phase 1: read and triage" })).toBeInTheDocument();
+    expect(await findOpenConversation("Phase 1: read and triage")).toBeInTheDocument();
     expect(search).toHaveFocus();
   });
 });
@@ -2095,7 +2095,7 @@ describe("returning from a jump", () => {
         start: new Date(2026, 9, 27, 10).toISOString(), end: new Date(2026, 9, 27, 11).toISOString() },
     ], errors: [] });
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     fireEvent.keyDown(window, { key: "0" });
     const today = await screen.findByRole("region", { name: "Today" });
     await within(today).findAllByRole("button", { name: /^Project review/ });
@@ -2202,10 +2202,10 @@ describe("returning from a jump", () => {
       labels: [],
     }]);
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     const recent = await screen.findByRole("region", { name: "Recent emails" });
     fireEvent.click(within(recent).getByRole("button", { name: new RegExp(roadmap.thread.subject) }));
-    await screen.findByRole("heading", { name: roadmap.thread.subject });
+    await findOpenConversation(roadmap.thread.subject);
     return roadmap;
   }
 
@@ -2215,7 +2215,7 @@ describe("returning from a jump", () => {
     expect(back).toBeInTheDocument();
 
     fireEvent.keyDown(window, { key: "Escape" });
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     // Back is spent once used, so Escape does nothing more.
     expect(screen.queryByRole("button", { name: /Back to/ })).not.toBeInTheDocument();
   });
@@ -2227,7 +2227,7 @@ describe("returning from a jump", () => {
       subject: roadmap.thread.subject, snippet: "", sentAt: roadmap.thread.lastMessageAt, labels: [],
     }]);
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     fireEvent.keyDown(window, { key: "/" });
     const search = await screen.findByRole("textbox", { name: "Search Mail" });
     fireEvent.change(search, { target: { value: "Welcome" } });
@@ -2235,12 +2235,12 @@ describe("returning from a jump", () => {
     await advance(SEARCH_DEBOUNCE_MS);
     const recent = await screen.findByRole("region", { name: "Recent emails" });
     fireEvent.click(within(recent).getByRole("button", { name: new RegExp(roadmap.thread.subject) }));
-    await screen.findByRole("heading", { name: roadmap.thread.subject });
+    await findOpenConversation(roadmap.thread.subject);
     // The jump clears the search; Back brings it back.
     expect(screen.queryByRole("textbox", { name: "Search Mail" })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Back to Welcome to ThreeStrands/ }));
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     expect(await screen.findByRole("textbox", { name: "Search Mail" })).toHaveValue("Welcome");
   });
 
@@ -2258,7 +2258,7 @@ describe("getting started checklist", () => {
 
   it("renders inline in the context panel and checks off the connected account, palette, and archive live", async () => {
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     const panel = await screen.findByRole("region", { name: "Getting Started" });
     expect(within(panel).getByText("1 of 3")).toBeInTheDocument();
     expect(within(panel).getByRole("listitem", { name: "Connect a mail account, done" })).toBeInTheDocument();
@@ -2527,7 +2527,7 @@ describe("empty mail states", () => {
 
     listPage.mockRestore();
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     expect(within(screen.getByRole("complementary", { name: "Conversation context" })).queryByRole("region", { name: "What's next" })).not.toBeInTheDocument();
   });
 
@@ -2607,7 +2607,7 @@ describe("attachment share links", () => {
         linkExpiresAt: "2026-12-15T15:00:00Z", storedUntil: "2026-12-17T15:00:00Z",
       });
       const { container } = render(<App />);
-      await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+      await findOpenConversation("Welcome to ThreeStrands");
 
       fireEvent.click(await screen.findByRole("button", { name: "Copy share link for threestrands-shortcuts.txt" }));
 
