@@ -503,7 +503,7 @@ Before adding any dependency or dispatching implementation subtasks:
    run on those platforms):**
    Implement detached and opaque CMS parsing/verification, opaque-signed MIME
    unwrapping, and desktop OS trust verifiers (macOS, Windows, Linux).
-5. **Stage 4 — Trust UI, attachment handling, and docs:** Wire `MessageTrust`
+5. **Stage 4 — Trust UI, attachment handling, and docs (done 2026-12-21):** Wire `MessageTrust`
    with S/MIME state, add Trust section rows, reader badge, and **View
    certificate** modal, suppress processed `smime.p7s` from the download tray,
    and update [mail-safety-invariants.md](mail-safety-invariants.md).
