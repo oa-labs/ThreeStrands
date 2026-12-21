@@ -21,16 +21,8 @@ const MANIFEST_ROTATED_SEED: [u8; 32] = [0x62; 32];
 const MANIFEST_READ_KEY: [u8; ORG_READ_KEY_LEN] = [0x22; ORG_READ_KEY_LEN];
 const MANIFEST_NONCE: [u8; 24] = [0x5a; 24];
 
-fn hex_encode(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 fn hex_decode(hex: &str) -> Vec<u8> {
-    let hex = hex.trim();
-    (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
-        .collect()
+    hex::decode(hex.trim()).expect("expected a hex fixture")
 }
 
 fn golden_manifest() -> OrgManifest {
@@ -132,7 +124,7 @@ fn the_frozen_v1_plain_manifest_encodes_and_verifies_identically() {
     let encoded =
         seal_org_manifest_with_nonce(&signer, MANIFEST_ORG_ID, 1, None, &manifest, MANIFEST_NONCE)
             .unwrap();
-    assert_eq!(hex_encode(&encoded), GOLDEN_PLAIN_MANIFEST_HEX.trim());
+    assert_eq!(hex::encode(&encoded), GOLDEN_PLAIN_MANIFEST_HEX.trim());
     let opened = open_org_manifest(
         &hex_decode(GOLDEN_PLAIN_MANIFEST_HEX),
         &MANIFEST_ORG_ID,
@@ -159,7 +151,7 @@ fn the_frozen_v1_encrypted_manifest_encodes_decrypts_and_verifies_identically() 
         MANIFEST_NONCE,
     )
     .unwrap();
-    assert_eq!(hex_encode(&encoded), GOLDEN_ENCRYPTED_MANIFEST_HEX.trim());
+    assert_eq!(hex::encode(&encoded), GOLDEN_ENCRYPTED_MANIFEST_HEX.trim());
     let opened = open_org_manifest(
         &hex_decode(GOLDEN_ENCRYPTED_MANIFEST_HEX),
         &MANIFEST_ORG_ID,
@@ -202,7 +194,7 @@ fn regenerate() {
     .unwrap();
     std::fs::write(
         dir.join("org_manifest_v1_plain.hex"),
-        format!("{}\n", hex_encode(&plain)),
+        format!("{}\n", hex::encode(&plain)),
     )
     .unwrap();
     let encrypted = seal_org_manifest_with_nonce(
@@ -216,7 +208,7 @@ fn regenerate() {
     .unwrap();
     std::fs::write(
         dir.join("org_manifest_v1_encrypted.hex"),
-        format!("{}\n", hex_encode(&encrypted)),
+        format!("{}\n", hex::encode(&encrypted)),
     )
     .unwrap();
 }

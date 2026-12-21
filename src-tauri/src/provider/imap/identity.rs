@@ -97,7 +97,7 @@ fn message_id_body(message_id: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(TAG_MESSAGE_ID.as_bytes());
     hasher.update(normalize_message_id(message_id).as_bytes());
-    hex(&hasher.finalize())
+    hex::encode(hasher.finalize())
 }
 
 /// Hash `Date` / `From` / `Subject` / `RFC822.SIZE` into the id body for a
@@ -112,18 +112,7 @@ fn synthetic_body(date: &str, from: &str, subject: &str, rfc822_size: u32) -> St
         hasher.update([0u8]);
     }
     hasher.update(rfc822_size.to_be_bytes());
-    hex(&hasher.finalize())
-}
-
-/// Lowercase hex of a byte slice. Local helper so identity never pulls in a
-/// hex crate and never indexes.
-fn hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(char::from_digit((byte >> 4) as u32, 16).unwrap_or('0'));
-        out.push(char::from_digit((byte & 0x0f) as u32, 16).unwrap_or('0'));
-    }
-    out
+    hex::encode(hasher.finalize())
 }
 
 /// The header inputs needed to derive an id for one message, as the identity
@@ -206,7 +195,7 @@ pub(crate) fn external_message_id(account: &str, namespace: &str, token: &str) -
     hasher.update(namespace.as_bytes());
     hasher.update([0]);
     hasher.update(token.as_bytes());
-    assemble(account, &hex(&hasher.finalize()))
+    assemble(account, &hex::encode(hasher.finalize()))
 }
 
 impl IdentityInputs {

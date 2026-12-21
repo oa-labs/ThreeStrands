@@ -435,21 +435,10 @@ pub(crate) fn decode_id(hex: &str) -> Result<[u8; 16], String> {
         .map_err(|_| "Invalid replicated-sync identifier".to_string())
 }
 
-pub(crate) fn hex_encode(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
+pub(crate) use hex::encode as hex_encode;
 
 pub(crate) fn hex_decode(hex: &str) -> Result<Vec<u8>, String> {
-    if !hex.len().is_multiple_of(2) {
-        return Err("Invalid replicated-sync hex value".to_string());
-    }
-    (0..hex.len())
-        .step_by(2)
-        .map(|index| {
-            u8::from_str_radix(&hex[index..index + 2], 16)
-                .map_err(|_| "Invalid replicated-sync hex value".to_string())
-        })
-        .collect()
+    hex::decode(hex).map_err(|_| "Invalid replicated-sync hex value".to_string())
 }
 
 // ============================== Key material ==============================

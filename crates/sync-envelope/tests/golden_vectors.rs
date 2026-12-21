@@ -184,15 +184,7 @@ fn seal_params(signing_key: &SigningKey) -> SealParams<'_> {
 }
 
 fn hex_decode(hex: &str) -> Vec<u8> {
-    let hex = hex.trim();
-    (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
-        .collect()
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    hex::decode(hex.trim()).expect("expected a hex fixture")
 }
 
 #[test]
@@ -203,7 +195,7 @@ fn seals_to_the_exact_frozen_bytes() {
     })
     .unwrap();
     assert_eq!(sealed.chunks.len(), 1);
-    assert_eq!(hex_encode(&sealed.chunks[0]), GOLDEN_SNAPSHOT_HEX.trim());
+    assert_eq!(hex::encode(&sealed.chunks[0]), GOLDEN_SNAPSHOT_HEX.trim());
     assert_eq!(sealed.head_cid().unwrap(), GOLDEN_SNAPSHOT_CID.trim());
 }
 
@@ -237,7 +229,7 @@ fn signed_head_encodes_to_the_frozen_bytes() {
     let signing_key = SigningKey::from_bytes(&SIGNING_SEED);
     let signed = sign_device_head(&signing_key, golden_head(GOLDEN_SNAPSHOT_CID.trim())).unwrap();
     let bytes = encode_signed_head(&signed).unwrap();
-    assert_eq!(hex_encode(&bytes), GOLDEN_HEAD_HEX.trim());
+    assert_eq!(hex::encode(&bytes), GOLDEN_HEAD_HEX.trim());
     let decoded = decode_signed_head(&bytes).unwrap();
     assert_eq!(decoded, signed);
     verify_device_head(&signing_key.verifying_key(), &decoded).unwrap();
@@ -254,14 +246,14 @@ fn key_rotations_encode_to_the_frozen_bytes_and_verify() {
     let recovery = SigningKey::from_bytes(&RECOVERY_SIGNING_SEED);
 
     let genesis = golden_rotation_bytes(0);
-    assert_eq!(hex_encode(&genesis), GENESIS_ROTATION_HEX.trim());
+    assert_eq!(hex::encode(&genesis), GENESIS_ROTATION_HEX.trim());
     let decoded = decode_signed_key_rotation(&hex_decode(GENESIS_ROTATION_HEX)).unwrap();
     assert_eq!(encode_signed_key_rotation(&decoded).unwrap(), genesis);
     verify_key_rotation(&signing_key.verifying_key(), &decoded).unwrap();
     verify_rotation_anchor(&recovery.verifying_key(), &decoded).unwrap();
 
     let successor = golden_rotation_bytes(1);
-    assert_eq!(hex_encode(&successor), SUCCESSOR_ROTATION_HEX.trim());
+    assert_eq!(hex::encode(&successor), SUCCESSOR_ROTATION_HEX.trim());
     let decoded = decode_signed_key_rotation(&hex_decode(SUCCESSOR_ROTATION_HEX)).unwrap();
     assert_eq!(encode_signed_key_rotation(&decoded).unwrap(), successor);
     verify_key_rotation(&signing_key.verifying_key(), &decoded).unwrap();
@@ -358,20 +350,20 @@ fn regenerate() {
     let cid = sealed.head_cid().unwrap();
     std::fs::write(
         dir.join("snapshot_v3.hex"),
-        format!("{}\n", hex_encode(&sealed.chunks[0])),
+        format!("{}\n", hex::encode(&sealed.chunks[0])),
     )
     .unwrap();
     std::fs::write(dir.join("snapshot_v3.cid"), format!("{cid}\n")).unwrap();
     let signed = sign_device_head(&signing_key, golden_head(&cid)).unwrap();
     std::fs::write(
         dir.join("device_head_v3.hex"),
-        format!("{}\n", hex_encode(&encode_signed_head(&signed).unwrap())),
+        format!("{}\n", hex::encode(&encode_signed_head(&signed).unwrap())),
     )
     .unwrap();
     for (name, bytes) in [
         ("key_rotation_genesis_v5.hex", golden_rotation_bytes(0)),
         ("key_rotation_successor_v5.hex", golden_rotation_bytes(1)),
     ] {
-        std::fs::write(dir.join(name), format!("{}\n", hex_encode(&bytes))).unwrap();
+        std::fs::write(dir.join(name), format!("{}\n", hex::encode(&bytes))).unwrap();
     }
 }

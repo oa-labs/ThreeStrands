@@ -35,6 +35,7 @@ mod error_text;
 mod file_preview;
 mod gmail_signatures;
 mod google_oauth_json;
+mod html_escape;
 mod http_client;
 mod icalendar;
 mod image_format;

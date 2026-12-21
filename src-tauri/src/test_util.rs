@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 /// A fresh directory under the system temp directory, removed on drop. Drop
 /// runs while a failing test unwinds, so a failure does not leave it behind.
-pub(crate) struct TempDir(PathBuf);
+pub(crate) struct TempDir(tempfile::TempDir);
 
 impl TempDir {
     pub fn new() -> Self {
@@ -19,24 +19,27 @@ impl TempDir {
     /// Like [`TempDir::new`], with `prefix` in the directory name so a leaked
     /// directory is traceable to its test.
     pub fn named(prefix: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("{prefix}-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
+        Self(
+            tempfile::Builder::new()
+                .prefix(prefix)
+                .tempdir()
+                .expect("create test temporary directory"),
+        )
     }
 
     pub fn path(&self) -> &Path {
-        &self.0
+        self.0.path()
     }
 
     /// Writes `contents` at `relative`, creating parent directories.
     pub fn write(&self, relative: impl AsRef<Path>, contents: impl AsRef<[u8]>) {
-        let path = self.0.join(relative);
+        let path = self.path().join(relative);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, contents).unwrap();
     }
 
     pub fn join(&self, name: impl AsRef<Path>) -> PathBuf {
-        self.0.join(name)
+        self.path().join(name)
     }
 }
 
@@ -44,19 +47,13 @@ impl Deref for TempDir {
     type Target = Path;
 
     fn deref(&self) -> &Path {
-        &self.0
+        self.0.path()
     }
 }
 
 impl AsRef<Path> for TempDir {
     fn as_ref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        self.0.path()
     }
 }
 

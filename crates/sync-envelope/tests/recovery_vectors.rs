@@ -51,15 +51,7 @@ const SEALED_PLAINTEXT: &[u8] = b"golden sealed-box plaintext: a 32-byte epoch k
 const SEALED_BOX_HEADER_LEN: usize = 32 + 24;
 
 fn hex_decode(hex: &str) -> Vec<u8> {
-    let hex = hex.trim();
-    (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
-        .collect()
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    hex::decode(hex.trim()).expect("expected a hex fixture")
 }
 
 fn derived_public_keys_hex(seed: &[u8; RECOVERY_SEED_LEN]) -> String {
@@ -67,7 +59,7 @@ fn derived_public_keys_hex(seed: &[u8; RECOVERY_SEED_LEN]) -> String {
     let ed25519 = recovery_ed25519_signing_key(seed)
         .verifying_key()
         .to_bytes();
-    format!("{}{}", hex_encode(&x25519), hex_encode(&ed25519))
+    format!("{}{}", hex::encode(&x25519), hex::encode(&ed25519))
 }
 
 #[test]
@@ -168,7 +160,7 @@ fn a_fresh_hybrid_seal_opens_but_never_reproduces_the_frozen_bytes() {
     );
     let fresh = seal_to_recipient(&recipient, SEALED_PLAINTEXT).unwrap();
     assert_eq!(fresh[0], 0x02, "v2 boxes start with the version byte");
-    assert_ne!(hex_encode(&fresh), GOLDEN_SEALED_BOX_HEX.trim());
+    assert_ne!(hex::encode(&fresh), GOLDEN_SEALED_BOX_HEX.trim());
     assert_eq!(
         try_open_sealed_box(&RECIPIENT_SECRET, &RECIPIENT_MLKEM_SEED, &fresh).as_deref(),
         Some(SEALED_PLAINTEXT)

@@ -555,10 +555,6 @@ mod tests {
         test_recipient(0x10, 0x20)
     }
 
-    fn hex_encode(bytes: &[u8]) -> String {
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
-    }
-
     #[test]
     fn sealed_box_v2_golden_vector() {
         const GOLDEN_HEX: &str = include_str!("../tests/vectors/sealed_box_v2.hex");
@@ -572,7 +568,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            hex_encode(&sealed),
+            hex::encode(&sealed),
             GOLDEN_HEX.trim(),
             "the v2 wire format changed for the same inputs"
         );
@@ -606,7 +602,7 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors");
         std::fs::write(
             dir.join("sealed_box_v2.hex"),
-            format!("{}\n", hex_encode(&sealed)),
+            format!("{}\n", hex::encode(&sealed)),
         )
         .unwrap();
     }

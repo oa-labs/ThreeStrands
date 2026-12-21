@@ -36,7 +36,7 @@ macro_rules! fixed_bytes_id {
 
         impl fmt::Debug for $name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                write!(f, "{}({})", stringify!($name), hex(&self.0))
+                write!(f, "{}({})", stringify!($name), hex::encode(self.0))
             }
         }
 
@@ -82,10 +82,6 @@ macro_rules! fixed_bytes_id {
             }
         }
     };
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fixed_bytes_id!(DeviceId, 16);

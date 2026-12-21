@@ -92,9 +92,7 @@ pub(crate) fn clamp_poll_interval(secs: Option<u32>) -> u32 {
         .clamp(MIN_POLL_INTERVAL_SECS, MAX_POLL_INTERVAL_SECS)
 }
 
-pub(crate) fn hex_encode(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
+pub(crate) use hex::encode as hex_encode;
 
 pub(crate) fn hex_decode<const N: usize>(hex: &str, label: &str) -> Result<[u8; N], String> {
     let trimmed = hex.trim();
@@ -102,10 +100,7 @@ pub(crate) fn hex_decode<const N: usize>(hex: &str, label: &str) -> Result<[u8; 
         return Err(format!("Invalid {label} length"));
     }
     let mut out = [0u8; N];
-    for i in 0..N {
-        out[i] = u8::from_str_radix(&trimmed[i * 2..i * 2 + 2], 16)
-            .map_err(|_| format!("Invalid {label} encoding"))?;
-    }
+    hex::decode_to_slice(trimmed, &mut out).map_err(|_| format!("Invalid {label} encoding"))?;
     Ok(out)
 }
 
@@ -712,6 +707,21 @@ mod tests {
 
     use super::*;
     use crate::models::MailProviderKind;
+
+    #[test]
+    fn decodes_fixed_length_hex_without_panicking_on_non_ascii_input() {
+        assert_eq!(hex_decode::<2>(" aB01 ", "identifier"), Ok([0xab, 1]));
+        assert_eq!(
+            hex_decode::<2>("ab0", "identifier").unwrap_err(),
+            "Invalid identifier length"
+        );
+        for invalid in ["aé0", "+a01"] {
+            assert_eq!(
+                hex_decode::<2>(invalid, "identifier").unwrap_err(),
+                "Invalid identifier encoding"
+            );
+        }
+    }
 
     #[derive(Default)]
     struct MemorySecretStore {

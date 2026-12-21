@@ -1,6 +1,7 @@
 use crate::html_plain_text::{after_leading_stylesheet, html_to_text};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use mail_parser::MessageParser;
+use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use url::Url;
@@ -401,7 +402,8 @@ fn body_references_content_id(body_html: &str, content_id: &str) -> bool {
                 character.is_ascii_whitespace() || matches!(character, '\'' | '"' | '<' | '>' | ')')
             })
             .unwrap_or(rest.len());
-        if percent_decode(&rest[..value_end])
+        if percent_decode_str(&rest[..value_end])
+            .decode_utf8_lossy()
             .trim()
             .trim_start_matches('<')
             .trim_end_matches('>')
@@ -412,26 +414,6 @@ fn body_references_content_id(body_html: &str, content_id: &str) -> bool {
         offset = value_start;
     }
     false
-}
-
-fn percent_decode(value: &str) -> String {
-    let bytes = value.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%' && index + 2 < bytes.len() {
-            let high = (bytes[index + 1] as char).to_digit(16);
-            let low = (bytes[index + 2] as char).to_digit(16);
-            if let (Some(high), Some(low)) = (high, low) {
-                decoded.push((high * 16 + low) as u8);
-                index += 3;
-                continue;
-            }
-        }
-        decoded.push(bytes[index]);
-        index += 1;
-    }
-    String::from_utf8_lossy(&decoded).into_owned()
 }
 
 fn escape_html_attribute(value: &str) -> String {
@@ -1428,6 +1410,18 @@ mod tests {
             attachment_bytes_from_payload(&refreshed, &shown).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn content_id_percent_decoding_keeps_invalid_escapes_and_literal_plus() {
+        assert!(body_references_content_id(
+            r#"<img src="cid:logo+%2E%zz%">"#,
+            "logo+.%zz%"
+        ));
+        assert!(body_references_content_id(
+            r#"<img src="cid:logo%FF">"#,
+            "logo�"
+        ));
     }
 
     #[test]

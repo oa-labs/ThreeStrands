@@ -4,6 +4,17 @@ use serde_json::json;
 use uuid::Uuid;
 
 #[test]
+fn decodes_hex_and_rejects_malformed_bytes() {
+    assert_eq!(hex_decode("aB01"), Ok(vec![0xab, 1]));
+    for invalid in ["aé0", "+a01", "ab0", " a"] {
+        assert_eq!(
+            hex_decode(invalid).unwrap_err(),
+            "Invalid replicated-sync hex value"
+        );
+    }
+}
+
+#[test]
 fn add_folder_transport_persists_and_lists_it() {
     let database = Database::open_memory();
     let folder = TempDir::new();

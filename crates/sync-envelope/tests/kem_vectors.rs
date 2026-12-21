@@ -37,11 +37,7 @@ const SEALED_PLAINTEXT: &[u8] = b"golden v2 sealed-box plaintext";
 const V2_HEADER_LEN: usize = 1 + 32 + MLKEM_CIPHERTEXT_LEN + 24;
 
 fn hex_decode(hex: &str) -> Vec<u8> {
-    let hex = hex.trim();
-    (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
-        .collect()
+    hex::decode(hex.trim()).expect("expected a hex fixture")
 }
 
 fn test_recipient() -> KemRecipient {

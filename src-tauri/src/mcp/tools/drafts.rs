@@ -6,6 +6,7 @@
 use super::{check_id, fail, map_db_error, obj_schema, ok, organize_access_ok, parse, ToolReturn};
 use crate::correspondence::{plain_text_html, Draft, Request};
 use crate::db::mcp::McpActivityOutcome;
+use crate::html_escape::escape_html;
 use crate::mcp::host::ToolContext;
 use crate::mcp::policy;
 use crate::mcp::schema::{
@@ -345,13 +346,6 @@ fn body_format_of(value: &Option<String>) -> Result<String, ToolReturn> {
     }
 }
 
-fn escape_html(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-}
-
 /// A deliberately small Markdown subset for assistant drafts: paragraphs,
 /// `#`/`##`/`###` headings, `-` lists, `**bold**`, `*italic*`, `` `code` ``,
 /// and `[text](https://…)` links. Everything else stays literal text.
@@ -542,18 +536,11 @@ fn try_inline_link<'a>(
         return None;
     }
     out.push_str("<a href=\"");
-    out.push_str(&escape_href(url));
+    out.push_str(&escape_html(url));
     out.push_str("\">");
     out.push_str(&inline_markdown(label));
     out.push_str("</a>");
     Some(&url_and_rest[close + 1..])
-}
-
-fn escape_href(url: &str) -> String {
-    url.replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
 }
 
 /// Places the assistant's authored text above the draft's quoted history

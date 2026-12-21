@@ -23,16 +23,8 @@ const GOLDEN_INVITE_KEYS_HEX: &str = include_str!("vectors/invite_keys_v1.hex");
 const GOLDEN_INVITATION_HEX: &str = include_str!("vectors/invitation_v1.hex");
 const GOLDEN_REDEMPTION_HEX: &str = include_str!("vectors/invitation_redemption_v1.hex");
 
-fn hex_encode(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 fn hex_decode(hex: &str) -> Vec<u8> {
-    let hex = hex.trim();
-    (0..hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
-        .collect()
+    hex::decode(hex.trim()).expect("expected a hex fixture")
 }
 
 fn golden_code() -> JoinCode {
@@ -112,7 +104,7 @@ fn invite_keys_derive_to_the_frozen_public_keys() {
         .to_bytes();
     let x25519 = X25519PublicKey::from(&invite_x25519_secret(&INVITE_SECRET)).to_bytes();
     assert_eq!(
-        format!("{}{}", hex_encode(&ed25519), hex_encode(&x25519)),
+        format!("{}{}", hex::encode(&ed25519), hex::encode(&x25519)),
         GOLDEN_INVITE_KEYS_HEX.trim()
     );
 }
@@ -122,7 +114,7 @@ fn the_signed_invitation_encodes_to_the_frozen_bytes() {
     let inviter = SigningKey::from_bytes(&INVITER_SEED);
     let signed = sign_invitation(&inviter, golden_invitation()).unwrap();
     let bytes = encode_signed_invitation(&signed).unwrap();
-    assert_eq!(hex_encode(&bytes), GOLDEN_INVITATION_HEX.trim());
+    assert_eq!(hex::encode(&bytes), GOLDEN_INVITATION_HEX.trim());
     let decoded = decode_signed_invitation(&hex_decode(GOLDEN_INVITATION_HEX)).unwrap();
     verify_invitation(&inviter.verifying_key(), &decoded).unwrap();
 }
@@ -139,7 +131,7 @@ fn an_invitation_carries_earlier_epoch_keys_under_its_signature() {
         .collect();
     let signed = sign_invitation(&inviter, invitation).unwrap();
     let bytes = encode_signed_invitation(&signed).unwrap();
-    assert_ne!(hex_encode(&bytes), GOLDEN_INVITATION_HEX.trim());
+    assert_ne!(hex::encode(&bytes), GOLDEN_INVITATION_HEX.trim());
     let decoded = decode_signed_invitation(&bytes).unwrap();
     assert_eq!(decoded, signed);
     verify_invitation(&inviter.verifying_key(), &decoded).unwrap();
@@ -177,7 +169,7 @@ fn the_signed_redemption_encodes_to_the_frozen_bytes() {
     let invite_key = invite_ed25519_signing_key(&INVITE_SECRET);
     let signed = sign_invitation_redemption(&invite_key, &joiner, redemption).unwrap();
     let bytes = encode_signed_invitation_redemption(&signed).unwrap();
-    assert_eq!(hex_encode(&bytes), GOLDEN_REDEMPTION_HEX.trim());
+    assert_eq!(hex::encode(&bytes), GOLDEN_REDEMPTION_HEX.trim());
     let decoded = decode_signed_invitation_redemption(&hex_decode(GOLDEN_REDEMPTION_HEX)).unwrap();
     verify_invitation_redemption(&invite_key.verifying_key(), &decoded).unwrap();
 }
@@ -200,7 +192,7 @@ fn regenerate() {
     let x25519 = X25519PublicKey::from(&invite_x25519_secret(&INVITE_SECRET)).to_bytes();
     std::fs::write(
         dir.join("invite_keys_v1.hex"),
-        format!("{}{}\n", hex_encode(&ed25519), hex_encode(&x25519)),
+        format!("{}{}\n", hex::encode(&ed25519), hex::encode(&x25519)),
     )
     .unwrap();
     let inviter = SigningKey::from_bytes(&INVITER_SEED);
@@ -208,7 +200,7 @@ fn regenerate() {
         encode_signed_invitation(&sign_invitation(&inviter, golden_invitation()).unwrap()).unwrap();
     std::fs::write(
         dir.join("invitation_v1.hex"),
-        format!("{}\n", hex_encode(&invitation)),
+        format!("{}\n", hex::encode(&invitation)),
     )
     .unwrap();
     let joiner = SigningKey::from_bytes(&JOINER_SEED);
@@ -231,7 +223,7 @@ fn regenerate() {
         dir.join("invitation_redemption_v1.hex"),
         format!(
             "{}\n",
-            hex_encode(&encode_signed_invitation_redemption(&signed).unwrap())
+            hex::encode(&encode_signed_invitation_redemption(&signed).unwrap())
         ),
     )
     .unwrap();

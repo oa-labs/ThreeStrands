@@ -358,11 +358,7 @@ pub(crate) async fn save_note_publishing_destination(
 }
 
 fn escape_html(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
+    crate::html_escape::escape_html(text).replace('\'', "&#39;")
 }
 
 fn note_title(note: &Note) -> &str {
