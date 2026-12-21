@@ -477,6 +477,17 @@ describe("trust signals from the user's own history", () => {
       expect(changed(delivery(["https://a.example", "https://c.example"], [first]))?.detail).toContain("c.example");
     });
 
+    it("treats a trusted S/MIME signature as authenticated delivery, and nothing weaker", () => {
+      const unsigned = { ...verified, fromDomain: "signing.example", replyTo: "ana@customer.example", authentication: null };
+      const smime = (status: SmimeStatus): SmimeVerdict => ({
+        kind: "detachedSigned", status, certificate: null, digestAlgorithm: null, signatureAlgorithm: null, signingTime: null, verifiedAt: null,
+      });
+      const check = (trust: MessageTrust) => trustReport(delivery(["https://secure.signing.example/x"], [confirmedPattern], { trust })).feedback;
+      expect(check({ ...unsigned, smime: smime("trusted") })).toMatchObject({ authenticated: true, covered: true });
+      expect(check({ ...unsigned, smime: smime("expired") })).toMatchObject({ authenticated: false, covered: false });
+      expect(check({ ...unsigned, smime: null })).toMatchObject({ authenticated: false, covered: false });
+    });
+
     it("lets only authenticated confirmations contribute to the union", () => {
       const value = delivery(["https://a.example", "https://b.example"], [first, { ...second, authenticated: false }]);
       expect(changed(value)?.detail).toContain("b.example");

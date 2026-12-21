@@ -495,6 +495,13 @@ fn stored_verdict(summary: &str, dmarc: Option<&str>, signers: &[&str]) -> Store
 }
 
 fn confirmation_is_authenticated(verdict: StoredVerification) -> bool {
+    confirmation_is_authenticated_with(Some(verdict), None)
+}
+
+fn confirmation_is_authenticated_with(
+    verdict: Option<StoredVerification>,
+    smime: Option<StoredSmimeVerification>,
+) -> bool {
     let database = database();
     database
         .upsert_thread(
@@ -507,9 +514,16 @@ fn confirmation_is_authenticated(verdict: StoredVerification) -> bool {
             )],
         )
         .unwrap();
-    database
-        .store_verification("stored-message", &verdict)
-        .unwrap();
+    if let Some(verdict) = verdict {
+        database
+            .store_verification("stored-message", &verdict)
+            .unwrap();
+    }
+    if let Some(smime) = smime {
+        database
+            .store_smime_verification("stored-message", &smime)
+            .unwrap();
+    }
     database
         .confirm_sender_delivery("stored-message", &["https://signing.example".into()])
         .unwrap();
@@ -535,6 +549,41 @@ fn sender_feedback_teaches_only_from_a_stored_aligned_dkim_dmarc_pass() {
         None,
         &["mailer.example"],
     )));
+}
+
+fn stored_smime(status: &str) -> StoredSmimeVerification {
+    StoredSmimeVerification {
+        kind: "detachedSigned".into(),
+        status: status.into(),
+        signers: "[]".into(),
+        verified_at: "2026-10-01T00:00:00Z".into(),
+    }
+}
+
+#[test]
+fn sender_feedback_also_teaches_from_a_trusted_smime_signature() {
+    // A trusted S/MIME signature authenticates the From address like a
+    // DMARC pass, even without any DKIM verdict.
+    assert!(confirmation_is_authenticated_with(
+        None,
+        Some(stored_smime("trusted"))
+    ));
+    assert!(confirmation_is_authenticated_with(
+        Some(stored_verdict("unaligned_pass", None, &["mailer.example"])),
+        Some(stored_smime("trusted")),
+    ));
+    // Any other S/MIME status teaches nothing on its own.
+    for status in [
+        "expired",
+        "untrustedIssuer",
+        "emailMismatch",
+        "invalidSignature",
+    ] {
+        assert!(
+            !confirmation_is_authenticated_with(None, Some(stored_smime(status))),
+            "{status}"
+        );
+    }
 }
 
 #[test]

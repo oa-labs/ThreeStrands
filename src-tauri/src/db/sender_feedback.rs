@@ -134,10 +134,16 @@ impl Database {
             sender,
             reply_to: trust.reply_to,
             // Only a confirmation made on authenticated mail can teach a
-            // reusable pattern. Other confirmations remain message-specific.
+            // reusable pattern: a DMARC pass, or a trusted S/MIME signature
+            // (which also proves the From address against the certificate).
+            // Other confirmations remain message-specific.
             authenticated: trust
                 .authentication
-                .is_some_and(|auth| auth.dmarc.as_deref() == Some("pass")),
+                .is_some_and(|auth| auth.dmarc.as_deref() == Some("pass"))
+                || trust
+                    .smime
+                    .as_ref()
+                    .is_some_and(|smime| smime.status == "trusted"),
         }))
     }
 
