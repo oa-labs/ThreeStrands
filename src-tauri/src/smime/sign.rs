@@ -240,14 +240,12 @@ pub trait SigningIdentityStore: Send + Sync {
 }
 
 /// This platform's signing identity store, or `None` where no
-/// backend exists yet (the Windows backend lands in the P2.3 bead;
-/// until then Windows returns `None` and signing is simply not
-/// offered there).
-#[allow(unreachable_code)]
+/// backend exists yet. Delegates to the identity module (Windows
+/// `MY` store in threestrands-9b9.3, macOS Keychain in
+/// threestrands-9b9.2); signing is simply not offered where this
+/// returns `None`.
 pub fn platform_store() -> Option<Box<dyn SigningIdentityStore>> {
-    #[cfg(target_os = "macos")]
-    return Some(Box::new(super::identity::macos::MacosIdentityStore::new()));
-    None
+    super::identity::platform_store()
 }
 
 /// Whether `leaf_der` may sign mail sent as `address` at `now`,
@@ -1932,12 +1930,11 @@ From the archive\r\nplain line\r\n";
 
     #[test]
     fn identity_store_trait_round_trips_and_platform_store_matches_platform() {
-        // macOS has its Keychain backend from P2.2; other platforms
-        // report absence rather than an empty store until their
-        // backend bead lands.
-        #[cfg(target_os = "macos")]
+        // macOS (Keychain) and Windows (MY store) have backends; other
+        // platforms report absence rather than an empty store.
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         assert!(platform_store().is_some());
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         assert!(platform_store().is_none());
 
         let signer = rsa_signer("alice@example.com");
