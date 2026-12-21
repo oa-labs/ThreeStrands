@@ -31,6 +31,7 @@ name `alice@example.com` (SAN `rfc822Name` plus a subject
 | `test-leaf-tls.pem` | RSA 2048 leaf with **serverAuth-only** EKU (must be rejected for S/MIME) |
 | `detached-rsa.eml` | `multipart/signed`, RSA/SHA-256, chain embedded |
 | `detached-ec-p256.eml` | `multipart/signed`, ECDSA P-256/SHA-256 |
+| `detached-ec-explicit-params.eml` | Like the above, but the leaf key uses explicit EC curve parameters (RFC 5480 forbids them); must be refused as malformed. Not produced by the script: kept from an earlier run that lacked `ec_param_enc:named_curve`. |
 | `detached-tls-eku.eml` | `multipart/signed` signed by the TLS-EKU leaf |
 | `test-leaf-1024.pem` / `detached-rsa1024.eml` | RSA **1024-bit** leaf and its detached signature (valid signature, must be flagged `WeakAlgorithm`) |
 | `opaque-rsa.eml` | `application/pkcs7-mime; smime-type=signed-data` wrapping a `multipart/alternative` inner message |

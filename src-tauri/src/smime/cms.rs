@@ -597,84 +597,24 @@ fn read_tlv_full(bytes: &[u8], offset: usize) -> Option<(u8, &[u8], usize)> {
     Some((tag, bytes.get(start..end)?, header_len + len))
 }
 
-/// The elements of a SEQUENCE content, in order. None if the content
-/// does not tile exactly with definite-length TLVs.
-fn tlv_elements(content: &[u8]) -> Option<Vec<(u8, &[u8])>> {
-    let mut out = Vec::new();
-    let mut pos = 0usize;
-    while pos < content.len() {
-        let (tag, element, total) = read_tlv_full(content, pos)?;
-        out.push((tag, element));
-        pos = pos.checked_add(total)?;
-    }
-    Some(out)
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum EcCurve {
     P256,
     P384,
 }
 
-const P256_PRIME: &[u8] = &[
-    0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-];
-const P256_ORDER: &[u8] = &[
-    0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17, 0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63, 0x25, 0x51,
-];
-const P384_PRIME: &[u8] = &[
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe,
-    0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff,
-];
-const P384_ORDER: &[u8] = &[
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xc7, 0x63, 0x4d, 0x81, 0xf4, 0x37, 0x2d, 0xdf,
-    0x58, 0x1a, 0x0d, 0xb2, 0x48, 0xb0, 0xa7, 0x7a, 0xec, 0xec, 0x19, 0x6a, 0xcc, 0xc5, 0x29, 0x73,
-];
-
-fn integer_eq(bytes: &[u8], expected: &[u8]) -> bool {
-    // DER INTEGER content may carry a leading zero byte for sign.
-    let content = match bytes.iter().position(|b| *b != 0) {
-        Some(first) => &bytes[first..],
-        None => return expected.iter().all(|b| *b == 0),
-    };
-    content == expected
-}
-
-/// Identify the EC curve from SPKI parameters: either the named-curve
-/// OID, or explicit parameters whose field prime and order match a
-/// named curve exactly (RFC 5480 allows both; LibreSSL emits explicit
-/// parameters). Anything else is unsupported.
+/// Identify the EC curve from SPKI parameters. Only the named-curve OID
+/// form is accepted: RFC 5480 says certificates MUST NOT use explicit
+/// (specified) curve parameters, and accepting them is how "CurveBall"
+/// (CVE-2020-0601) spoofed certificates. Anything else is malformed.
 fn ec_curve(params: &cms::der::Any) -> Result<EcCurve, SigCheck> {
-    if let Ok(curve_oid) = params.decode_as::<ObjectIdentifier>() {
-        return match curve_oid {
-            OID_CURVE_P256 => Ok(EcCurve::P256),
-            OID_CURVE_P384 => Ok(EcCurve::P384),
-            _ => Err(SigCheck::Unsupported),
-        };
-    }
-    let elements = tlv_elements(params.value()).ok_or(SigCheck::Malformed)?;
-    // ECParameters ::= SEQUENCE { version, fieldID, curve, base, order, ... }
-    let field = elements.get(1).ok_or(SigCheck::Malformed)?;
-    let order = elements.get(4).ok_or(SigCheck::Malformed)?;
-    if field.0 != 0x30 || order.0 != 0x02 {
-        return Err(SigCheck::Malformed);
-    }
-    let field_parts = tlv_elements(field.1).ok_or(SigCheck::Malformed)?;
-    let prime = field_parts
-        .iter()
-        .find(|(tag, _)| *tag == 0x02)
-        .map(|(_, content)| *content)
-        .ok_or(SigCheck::Malformed)?;
-    if integer_eq(prime, P256_PRIME) && integer_eq(order.1, P256_ORDER) {
-        Ok(EcCurve::P256)
-    } else if integer_eq(prime, P384_PRIME) && integer_eq(order.1, P384_ORDER) {
-        Ok(EcCurve::P384)
-    } else {
-        Err(SigCheck::Unsupported)
+    let curve_oid = params
+        .decode_as::<ObjectIdentifier>()
+        .map_err(|_| SigCheck::Malformed)?;
+    match curve_oid {
+        OID_CURVE_P256 => Ok(EcCurve::P256),
+        OID_CURVE_P384 => Ok(EcCurve::P384),
+        _ => Err(SigCheck::Unsupported),
     }
 }
 

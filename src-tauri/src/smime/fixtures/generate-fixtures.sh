@@ -65,7 +65,9 @@ openssl x509 -req -in leaf-tls.csr -CA int.pem -CAkey int.key -CAcreateserial \
   -out leaf-tls.pem -days 36500 -extfile leaf-tls.ext
 
 # ECDSA P-256 leaf with the same S/MIME extensions.
-openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
+# Named-curve encoding: RFC 5480 forbids explicit curve parameters, and the
+# verifier refuses them (see detached-ec-explicit-params.eml).
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -pkeyopt ec_param_enc:named_curve \
   -keyout leaf-ec.key -out leaf-ec.csr -nodes \
   -subj "/CN=Alice Example/O=ThreeStrands Fixtures/emailAddress=alice@example.com"
 openssl x509 -req -in leaf-ec.csr -CA int.pem -CAkey int.key -CAcreateserial \

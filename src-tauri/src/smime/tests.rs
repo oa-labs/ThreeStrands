@@ -30,6 +30,9 @@ const DETACHED_TLS: &[u8] = include_bytes!("fixtures/detached-tls-eku.eml");
 const DETACHED_RSA1024: &[u8] = include_bytes!("fixtures/detached-rsa1024.eml");
 const OPAQUE_RSA: &[u8] = include_bytes!("fixtures/opaque-rsa.eml");
 const ENVELOPED: &[u8] = include_bytes!("fixtures/enveloped.eml");
+/// Signed by a leaf whose key uses explicit EC curve parameters (generated
+/// before the script switched to named-curve encoding). Not regenerated.
+const DETACHED_EC_EXPLICIT: &[u8] = include_bytes!("fixtures/detached-ec-explicit-params.eml");
 
 fn trusted() -> MockTrustVerifier {
     MockTrustVerifier::trusted()
@@ -97,6 +100,15 @@ fn detached_ec_fixture_is_trusted() {
         "{}",
         report.signers[0].signature_algorithm
     );
+}
+
+#[test]
+fn explicit_ec_curve_parameters_are_refused() {
+    // RFC 5480: certificates MUST NOT use explicit curve parameters
+    // (the CurveBall spoofing vector). Refused as malformed, not trusted.
+    let report = verify_with(DETACHED_EC_EXPLICIT, &trusted(), fixture_now());
+    assert_eq!(report.kind, SmimeKind::DetachedSigned);
+    assert_eq!(report.outcome, SmimeOutcome::Malformed, "{report:?}");
 }
 
 #[test]
