@@ -1,12 +1,25 @@
 //! The trust-store boundary for S/MIME verification.
 //!
-//! Stage 3a defines only this trait and a mock. The real backends —
-//! macOS Security.framework, Windows CryptoAPI, and Rust path validation
-//! on Linux — arrive in Stages 3b–3d (threestrands-u2z.7/.8/.9) and
-//! implement [`SmimeTrustVerifier`] without changing callers. Revocation
-//! follows each OS default, per the Mail Verification plan.
+//! [`platform_verifier`] returns this platform's backend: macOS
+//! Security.framework (`macos.rs`, Stage 3b, threestrands-u2z.7), Windows
+//! CryptoAPI (`windows.rs`, Stage 3c, threestrands-u2z.8), and Rust path
+//! validation against the system roots on Linux (`linux.rs`, Stage 3d,
+//! threestrands-u2z.9). Every other target, Android included, gets
+//! [`UnavailableTrustVerifier`]. Revocation follows each OS default, per
+//! the Mail Verification plan.
+//!
+//! [`SmimeTrustVerifier::evaluate`] may block (an OS trust evaluation can
+//! fetch intermediates or revocation data over the network), so async
+//! callers run it on the blocking pool.
 
 use std::time::SystemTime;
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "windows")]
+mod windows;
 
 /// The outcome of asking an OS trust store about a signer chain.
 ///
@@ -50,6 +63,36 @@ pub trait SmimeTrustVerifier: Send + Sync {
         intermediates_der: &[Vec<u8>],
         now: SystemTime,
     ) -> TrustResult;
+}
+
+/// The trust verifier for targets without a backend: every chain is
+/// [`TrustResult::Unavailable`], never trusted.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UnavailableTrustVerifier;
+
+impl SmimeTrustVerifier for UnavailableTrustVerifier {
+    fn evaluate(
+        &self,
+        _leaf_der: &[u8],
+        _intermediates_der: &[Vec<u8>],
+        _now: SystemTime,
+    ) -> TrustResult {
+        TrustResult::Unavailable
+    }
+}
+
+/// This platform's trust verifier: Security.framework on macOS, CryptoAPI
+/// on Windows, Rust path validation against the system roots on Linux, and
+/// [`UnavailableTrustVerifier`] elsewhere.
+#[allow(unreachable_code)]
+pub fn platform_verifier() -> Box<dyn SmimeTrustVerifier> {
+    #[cfg(target_os = "macos")]
+    return macos::verifier();
+    #[cfg(target_os = "windows")]
+    return windows::verifier();
+    #[cfg(target_os = "linux")]
+    return linux::verifier();
+    Box::new(UnavailableTrustVerifier)
 }
 
 /// Scriptable verifier for tests: always returns the configured result.
