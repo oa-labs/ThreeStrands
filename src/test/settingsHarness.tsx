@@ -61,7 +61,7 @@ export function SettingsHarness({ initialSection = "appearance" }: { initialSect
       chooseLogo: vi.fn(), removeLogo: vi.fn(), setMailAccountOrganization: vi.fn(),
     }}
     calendarAccounts={{
-      accounts: [], calendars: [], calendarsError: null, calendarsLoaded: true,
+      accounts: [], calendars: [], calendarsError: null, calendarFailures: {}, calendarsLoaded: true,
       add: vi.fn(), reconnect: vi.fn(), remove: vi.fn(), removeEverywhere: vi.fn(), reorder: vi.fn(),
       setSelection: vi.fn(), setAvailabilitySelection: vi.fn(),
     }}

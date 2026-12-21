@@ -17,6 +17,7 @@ export function useCalendarAccounts({ onLastAccountRemoved }: { onLastAccountRem
   const [accountsLoaded, setAccountsLoaded] = useState(false);
   const [calendars, setCalendars] = useState<CalendarOption[]>([]);
   const [calendarsError, setCalendarsError] = useState<string | null>(null);
+  const [calendarFailures, setCalendarFailures] = useState<Record<string, string>>({});
   const [calendarsLoaded, setCalendarsLoaded] = useState(false);
 
   const accountScope = useRef<string | null>(null);
@@ -47,22 +48,38 @@ export function useCalendarAccounts({ onLastAccountRemoved }: { onLastAccountRem
 
   const refreshCalendars = useCallback(async () => {
     try {
-      const next = await mailClient.listCalendarOptions();
-      const scope = JSON.stringify(next);
+      const listing = await mailClient.listCalendarOptions();
+      const failures = listing.failures ?? [];
+      const failedAccountIds = new Set(failures.map((failure) => failure.accountId));
+      const scope = JSON.stringify(listing);
       if (selectionScope.current !== scope) {
         clearScheduleCache();
         window.dispatchEvent(new Event(CALENDAR_AVAILABILITY_CHANGED));
       }
       selectionScope.current = scope;
-      setCalendars(next);
+      // A failed account keeps the calendars it loaded before, so a transient
+      // blip does not drop them from the sidebar; successful accounts replace
+      // theirs outright.
+      setCalendars((current) => failedAccountIds.size === 0
+        ? listing.calendars
+        : [
+          ...current.filter((calendar) => failedAccountIds.has(calendar.accountId)),
+          ...listing.calendars.filter((calendar) => !failedAccountIds.has(calendar.accountId)),
+        ]);
+      setCalendarFailures(Object.fromEntries(failures.map((failure) => [failure.accountId, failure.message])));
       setCalendarsError(null);
       setCalendarsLoaded(true);
-      return next;
+      if (failures.some((failure) => failure.needsReconnect)) {
+        // The backend marked that account needs_reauth; reload its status so
+        // its card offers Reconnect.
+        await refreshAccounts().catch(logBackgroundFailure("Calendar account listing"));
+      }
+      return listing;
     } catch (reason) {
       setCalendarsError(errorMessage(reason));
       throw reason;
     }
-  }, []);
+  }, [refreshAccounts]);
 
   // Surfaces outside the Calendar view, such as the inbox-zero agenda, read
   // the selection too, so load it as soon as a calendar is connected rather
@@ -94,6 +111,12 @@ export function useCalendarAccounts({ onLastAccountRemoved }: { onLastAccountRem
     clearScheduleCache();
     const remaining = await refreshAccounts();
     setCalendars((current) => current.filter((calendar) => calendar.accountId !== email));
+    setCalendarFailures((current) => {
+      if (!(email in current)) return current;
+      const next = { ...current };
+      delete next[email];
+      return next;
+    });
     if (remaining.length === 0) onLastAccountRemoved?.();
   }, [onLastAccountRemoved, refreshAccounts]);
 
@@ -141,6 +164,7 @@ export function useCalendarAccounts({ onLastAccountRemoved }: { onLastAccountRem
     accountsLoaded,
     calendars,
     calendarsError,
+    calendarFailures,
     calendarsLoaded,
     refreshAccounts,
     refreshCalendars,

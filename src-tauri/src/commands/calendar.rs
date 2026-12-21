@@ -5,19 +5,20 @@ use std::collections::HashSet;
 use crate::auth::GoogleConnection;
 use crate::db::Database;
 use crate::models::{
-    CalendarAccount, CalendarOption, CheckProposedTimeRequest, CreateCalendarEventRequest,
-    CreatedEventsResult, EventDeleteScope, FindAvailabilityRequest, ProposedTimeCheck,
-    ScheduleEvent, ScheduleResult, UpdateCalendarEventRequest,
+    CalendarAccount, CalendarListFailure, CalendarOption, CalendarOptionsListing,
+    CheckProposedTimeRequest, CreateCalendarEventRequest, CreatedEventsResult, EventDeleteScope,
+    FindAvailabilityRequest, ProposedTimeCheck, ScheduleEvent, ScheduleResult,
+    UpdateCalendarEventRequest,
 };
 use tauri::State;
 
 use super::accounts::NOT_SYNC_ENROLLED;
 use crate::services::calendar::{
     apply_calendar_selections, calendar_options_for_account, connected_calendar_accounts,
-    create_calendar_event_with, fetch_and_cache_schedule, find_availability_with,
-    freebusy_coverage, resolve_calendar_credential, update_calendar_event_with,
-    update_calendar_response_with, validate_calendar_event_fields, writable_calendar_account,
-    FreeBusyCoverage,
+    create_calendar_event_with, detailed_calendar_options_for_account, fetch_and_cache_schedule,
+    find_availability_with, freebusy_coverage, resolve_calendar_credential,
+    update_calendar_event_with, update_calendar_response_with, validate_calendar_event_fields,
+    writable_calendar_account, CalendarOptionsError, FreeBusyCoverage,
 };
 use crate::{auth, availability, calendar, limits, models};
 use crate::{
@@ -220,18 +221,44 @@ pub(crate) async fn reconnect_calendar_account(
     Ok(account)
 }
 
+/// Folds one result per account into the listing: loaded calendars keep
+/// their account order, and each failure names its own account. Pure so the
+/// aggregation is testable without a network or a database.
+fn aggregate_calendar_options(
+    results: Vec<(String, Result<Vec<CalendarOption>, CalendarOptionsError>)>,
+) -> CalendarOptionsListing {
+    let mut listing = CalendarOptionsListing::default();
+    for (account_id, result) in results {
+        match result {
+            Ok(options) => listing.calendars.extend(options),
+            Err(error) => listing.failures.push(CalendarListFailure {
+                account_id,
+                message: error.message(),
+                needs_reconnect: error.needs_reconnect(),
+            }),
+        }
+    }
+    listing
+}
+
 #[tauri::command]
 pub(crate) async fn list_calendar_options(
     state: State<'_, AppState>,
-) -> AppResult<Vec<CalendarOption>> {
-    let mut options = Vec::new();
+) -> AppResult<CalendarOptionsListing> {
+    // A failure that is not per-account (reading the accounts themselves)
+    // still fails the whole call; each account's own listing failure is
+    // reported beside the calendars the other accounts loaded.
+    let mut results = Vec::new();
     for account in connected_calendar_accounts(&state.auth_config, &state.database)? {
-        options.extend(
-            calendar_options_for_account(&state.auth_config, &state.database, &account.email)
-                .await?,
-        );
+        let result = detailed_calendar_options_for_account(
+            &state.auth_config,
+            &state.database,
+            &account.email,
+        )
+        .await;
+        results.push((account.email, result));
     }
-    Ok(options)
+    Ok(aggregate_calendar_options(results))
 }
 
 #[cfg(test)]
@@ -1131,6 +1158,65 @@ pub(crate) async fn check_proposed_time(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn aggregation_keeps_good_calendars_and_names_each_failure_its_account() {
+        use super::aggregate_calendar_options;
+        use crate::models::{CalendarListFailure, CalendarOption};
+        use crate::services::calendar::CalendarOptionsError;
+        use crate::AppError;
+
+        let good = CalendarOption {
+            id: "primary".into(),
+            account_id: "good@example.com".into(),
+            name: "Good".into(),
+            primary: true,
+            selected: true,
+            availability_selected: true,
+            writable: true,
+        };
+        let listing = aggregate_calendar_options(vec![
+            (
+                "revoked@example.com".into(),
+                Err(CalendarOptionsError::ReauthenticationRequired(
+                    "invalid_grant".into(),
+                )),
+            ),
+            ("good@example.com".into(), Ok(vec![good.clone()])),
+            (
+                "offline@example.com".into(),
+                Err(CalendarOptionsError::Other(AppError::Message(
+                    "calendar offline".into(),
+                ))),
+            ),
+        ]);
+
+        assert_eq!(listing.calendars, vec![good]);
+        assert_eq!(
+            listing.failures,
+            vec![
+                CalendarListFailure {
+                    account_id: "revoked@example.com".into(),
+                    message: "invalid_grant".into(),
+                    needs_reconnect: true,
+                },
+                CalendarListFailure {
+                    account_id: "offline@example.com".into(),
+                    message: "calendar offline".into(),
+                    needs_reconnect: false,
+                },
+            ]
+        );
+        // The wire shape the frontend reads.
+        assert_eq!(
+            serde_json::to_value(&listing.failures[0]).unwrap(),
+            serde_json::json!({
+                "accountId": "revoked@example.com",
+                "message": "invalid_grant",
+                "needsReconnect": true,
+            })
+        );
+    }
+
     #[test]
     fn location_search_needs_three_characters_and_bounds_long_text() {
         use super::location_query_searchable;

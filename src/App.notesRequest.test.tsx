@@ -132,7 +132,7 @@ it("opens a meeting from Today in its daily note, and Undo takes the new entry o
   const meeting = { id: "app-meeting", accountId: "calendar@example.com", calendarId: "primary", title: "Wiring review", allDay: false,
     start: start.toISOString(), end: new Date(start.getTime() + 30 * 60_000).toISOString(), attendees: ["dana.wiring@example.com"] };
   mockConnectedCalendar()
-  vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue([{ id: "primary", accountId: "calendar@example.com", name: "Work", primary: true, selected: true, writable: true }]);
+  vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue({ calendars: [{ id: "primary", accountId: "calendar@example.com", name: "Work", primary: true, selected: true, writable: true }], failures: [] });
   vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [meeting], errors: [] });
   render(<App />);
   fireEvent.click(await screen.findByRole("button", { name: "Today (0)" }));
@@ -159,7 +159,7 @@ it("opens an existing occurrence note from Today instead of showing the add dial
   const note = await mailClient.createNote("Existing review notes", `[Meeting](${href})`);
   const add = vi.spyOn(mailClient, "addMeetingToDailyNote");
   mockConnectedCalendar()
-  vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue([{ id: "primary", accountId: "calendar@example.com", name: "Work", primary: true, selected: true, writable: true }]);
+  vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue({ calendars: [{ id: "primary", accountId: "calendar@example.com", name: "Work", primary: true, selected: true, writable: true }], failures: [] });
   vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [meeting], errors: [] });
   render(<App />);
   fireEvent.click(await screen.findByRole("button", { name: "Today (0)" }));
@@ -209,7 +209,7 @@ it("restores a trashed daily note from Add Note and opens the backlinked meeting
   const previous = await mailClient.saveDailyNote(day, "Earlier journal entry\n", original?.updatedAt ?? null);
   await mailClient.trashNote(previous.note!.id);
   mockConnectedCalendar()
-  vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue([{ id: "primary", accountId: "calendar@example.com", name: "Work", primary: true, selected: true, writable: true }]);
+  vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue({ calendars: [{ id: "primary", accountId: "calendar@example.com", name: "Work", primary: true, selected: true, writable: true }], failures: [] });
   vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [meeting], errors: [] });
   try {
     render(<App />);
@@ -268,7 +268,7 @@ function prepContext(reference: NoteReference, noteId: string): MeetingContext {
 
 function mockMeetingCalendar(meeting: ScheduleEvent) {
   mockConnectedCalendar()
-  vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue([{ id: "primary", accountId: "calendar@example.com", name: "Work", primary: true, selected: true, writable: true }]);
+  vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue({ calendars: [{ id: "primary", accountId: "calendar@example.com", name: "Work", primary: true, selected: true, writable: true }], failures: [] });
   vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [meeting], errors: [] });
 }
 

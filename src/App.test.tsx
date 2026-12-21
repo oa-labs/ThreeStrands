@@ -2085,9 +2085,12 @@ describe("returning from a jump", () => {
     vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([
       { email: "calendar@example.com", connectedAt: "2026-10-01T00:00:00Z", status: "connected" },
     ]);
-    vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue([
-      { id: "primary", accountId: "calendar@example.com", name: "Work", primary: true, selected: true, writable: true },
-    ]);
+    vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue({
+      calendars: [
+        { id: "primary", accountId: "calendar@example.com", name: "Work", primary: true, selected: true, writable: true },
+      ],
+      failures: [],
+    });
     vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [
       { id: "review", calendarId: "primary", accountId: "calendar@example.com", title: "Project review", allDay: false,
         start: new Date(2026, 9, 26, 10).toISOString(), end: new Date(2026, 9, 26, 11).toISOString() },

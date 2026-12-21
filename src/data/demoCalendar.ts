@@ -122,7 +122,7 @@ export function createDemoCalendar(sources: Sources): Pick<MailClient,
         .filter((account): account is CalendarAccount => account !== undefined));
     },
     async listCalendarOptions() {
-      return structuredClone(sources.calendarOptions());
+      return { calendars: structuredClone(sources.calendarOptions()), failures: [] };
     },
     async setAvailabilityCalendarSelection(accountId, calendarIds) {
       sources.setCalendarOptions(sources.calendarOptions().map((calendar) => calendar.accountId === accountId

@@ -522,7 +522,7 @@ describe("showcase dataset", () => {
 
   it("creates a meeting on a writable calendar and includes it in the schedule", async () => {
     const client = createDemoClient(buildShowcaseDataset(now));
-    const calendar = (await client.listCalendarOptions()).find((option) => option.accountId === SHOWCASE_WORK_ACCOUNT && option.primary)!;
+    const calendar = (await client.listCalendarOptions()).calendars.find((option) => option.accountId === SHOWCASE_WORK_ACCOUNT && option.primary)!;
     const start = new Date(now.getTime() + 60 * 60_000).toISOString();
     const end = new Date(now.getTime() + 2 * 60 * 60_000).toISOString();
     const created = await client.createCalendarEvent({

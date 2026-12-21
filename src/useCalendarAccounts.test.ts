@@ -24,10 +24,13 @@ describe("useCalendarAccounts", () => {
 
   async function renderWithCalendars(accounts: CalendarAccount[], onLastAccountRemoved = vi.fn()) {
     vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue(accounts);
-    vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue([
-      calendar("work-main", work.email),
-      calendar("home-main", home.email),
-    ]);
+    vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue({
+      calendars: [
+        calendar("work-main", work.email),
+        calendar("home-main", home.email),
+      ],
+      failures: [],
+    });
     const hook = renderHook(() => useCalendarAccounts({ onLastAccountRemoved }));
     await waitFor(() => expect(hook.result.current.accounts).toEqual(accounts));
     await act(async () => { await hook.result.current.refreshCalendars(); });
@@ -134,7 +137,7 @@ describe("useCalendarAccounts", () => {
       await result.current.refreshCalendars();
     });
     expect(readScheduleCache(request)).toBeDefined();
-    vi.mocked(mailClient.listCalendarOptions).mockResolvedValue([calendar("work-main", work.email, false)]);
+    vi.mocked(mailClient.listCalendarOptions).mockResolvedValue({ calendars: [calendar("work-main", work.email, false)], failures: [] });
     await act(async () => { await result.current.refreshCalendars(); });
     expect(readScheduleCache(request)).toBeUndefined();
   });
@@ -152,9 +155,50 @@ describe("useCalendarAccounts", () => {
     expect(result.current.calendarsError).toBeNull();    expect(result.current.calendarsLoaded).toBe(true);
   });
 
+  it("keeps a failed account's previous calendars, records its failure, and clears it on success", async () => {
+    const { result } = await renderWithCalendars([work, home]);
+    vi.mocked(mailClient.listCalendarOptions).mockResolvedValue({
+      calendars: [calendar("home-renamed", home.email)],
+      failures: [{ accountId: work.email, message: "work offline", needsReconnect: false }],
+    });
+
+    await act(async () => { await result.current.refreshCalendars(); });
+
+    // Work's old calendar survives its transient failure; home's was replaced.
+    expect(result.current.calendars.map((option) => option.id)).toEqual(["work-main", "home-renamed"]);
+    expect(result.current.calendarFailures).toEqual({ [work.email]: "work offline" });
+    expect(result.current.calendarsError).toBeNull();
+    expect(result.current.calendarsLoaded).toBe(true);
+
+    vi.mocked(mailClient.listCalendarOptions).mockResolvedValue({
+      calendars: [calendar("work-main", work.email), calendar("home-renamed", home.email)],
+      failures: [],
+    });
+    await act(async () => { await result.current.refreshCalendars(); });
+    expect(result.current.calendarFailures).toEqual({});
+  });
+
+  it("refreshes account status when a failure needs a reconnect", async () => {
+    const { result } = await renderWithCalendars([work, home]);
+    const listAccounts = vi.mocked(mailClient.listCalendarAccounts);
+    listAccounts.mockClear();
+    listAccounts.mockResolvedValue([{ ...work, status: "needs_reauth" }, home]);
+    vi.mocked(mailClient.listCalendarOptions).mockResolvedValue({
+      calendars: [calendar("home-main", home.email)],
+      failures: [{ accountId: work.email, message: "invalid_grant", needsReconnect: true }],
+    });
+
+    await act(async () => { await result.current.refreshCalendars(); });
+
+    expect(listAccounts).toHaveBeenCalledTimes(1);
+    expect(result.current.accounts[0]?.status).toBe("needs_reauth");
+    expect(result.current.calendarFailures).toEqual({ [work.email]: "invalid_grant" });
+    expect(result.current.calendarsError).toBeNull();
+  });
+
   it("loads the calendar list on its own once a calendar account is connected", async () => {
     vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([work]);
-    const listOptions = vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue([calendar("work-main", work.email)]);
+    const listOptions = vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue({ calendars: [calendar("work-main", work.email)], failures: [] });
     const { result } = renderHook(() => useCalendarAccounts());
 
     await waitFor(() => expect(result.current.calendarsLoaded).toBe(true));
@@ -164,7 +208,7 @@ describe("useCalendarAccounts", () => {
 
   it("does not list calendars while no calendar account is connected", async () => {
     const listAccounts = vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([{ ...work, status: "needs_reauth" }]);
-    const listOptions = vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue([]);
+    const listOptions = vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue({ calendars: [], failures: [] });
     renderHook(() => useCalendarAccounts());
 
     await waitFor(() => expect(listAccounts).toHaveBeenCalled());
@@ -184,7 +228,7 @@ describe("useCalendarAccounts", () => {
     });
     expect(result.current.calendarsLoaded).toBe(false);
 
-    vi.mocked(mailClient.listCalendarOptions).mockResolvedValueOnce([]);
+    vi.mocked(mailClient.listCalendarOptions).mockResolvedValueOnce({ calendars: [], failures: [] });
     await act(async () => { await result.current.refreshCalendars(); });
     expect(result.current.calendarsLoaded).toBe(true);
   });
@@ -194,7 +238,7 @@ describe("useCalendarAccounts", () => {
     vi.spyOn(mailClient, "listCalendarAccounts").mockReturnValue(
       new Promise<CalendarAccount[]>((resolve) => { resolveList = resolve; }),
     );
-    vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue([]);
+    vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue({ calendars: [], failures: [] });
     const { result } = renderHook(() => useCalendarAccounts());
     expect(result.current.accountsLoaded).toBe(false);
 
@@ -216,7 +260,7 @@ describe("useCalendarAccounts", () => {
     const addCalendarAccount = vi.spyOn(mailClient, "addCalendarAccount").mockResolvedValue(work);
     const reconnectCalendarAccount = vi.spyOn(mailClient, "reconnectCalendarAccount").mockResolvedValue(work);
     vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([work]);
-    vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue([]);
+    vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue({ calendars: [], failures: [] });
     const { result } = renderHook(() => useCalendarAccounts());
     await waitFor(() => expect(result.current.accounts).toEqual([work]));
 

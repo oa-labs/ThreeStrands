@@ -13,7 +13,7 @@ function useWorkspacesWithCalendar(options: Omit<Parameters<typeof useWorkspaces
 vi.mock("./data/client", () => ({ mailClient: {
   listKeepInTouch: vi.fn().mockResolvedValue([]),
   listCalendarAccounts: vi.fn().mockResolvedValue([]),
-  listCalendarOptions: vi.fn().mockResolvedValue([]),
+  listCalendarOptions: vi.fn().mockResolvedValue({ calendars: [], failures: [] }),
 } }));
 
 const thread = (id: string) => ({ thread: { id }, messages: [] }) as unknown as ThreadDetail;

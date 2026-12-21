@@ -472,7 +472,7 @@ describe("conversation brief", () => {
       clearScheduleCache();
       await enableAi({ actionExtraction: true, threadChat: true });
       vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue(calendarEmails.map((email) => ({ email, connectedAt: "2026-09-01T00:00:00Z", status: "connected" as const })));
-      vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue(calendarEmails.map((accountId) => ({ id: "primary", accountId, name: "Work", primary: true, selected: true, writable: true })));
+      vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue({ calendars: calendarEmails.map((accountId) => ({ id: "primary", accountId, name: "Work", primary: true, selected: true, writable: true })), failures: [] });
       vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
       vi.spyOn(mailClient, "analyzeThread").mockResolvedValue({ proposals: [meeting], hiddenCount: 0 });
       render(<App />);
@@ -487,7 +487,7 @@ describe("conversation brief", () => {
       clearScheduleCache();
       await enableAi({ summarize: true, actionExtraction: true });
       mockConnectedCalendar("calendar@example.com", "2026-09-01T00:00:00Z")
-      vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue([{ id: "primary", accountId: "calendar@example.com", name: "Work", primary: true, selected: true, writable: true }]);
+      vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue({ calendars: [{ id: "primary", accountId: "calendar@example.com", name: "Work", primary: true, selected: true, writable: true }], failures: [] });
       vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
       const meeting = { ...meetingAt(3), rawTimeLanguage: "Monday at 2:00 or 3:00 pm", normalizedStart: null, normalizedEnd: null, location: "Alloy26" };
       const times = [{ sourceText: "Monday at 2:00 or 3:00 pm", localStart: "2099-11-02T14:00", durationMinutes: null, timeZone: null }];

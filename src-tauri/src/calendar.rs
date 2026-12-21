@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use crate::{
-    auth::OAuthCredential,
+    auth::{AccessTokenError, OAuthCredential},
     models::{
         BusyInterval, CalendarOption, CreateCalendarEventRequest, EventChangeScope,
         EventDeleteScope, ScheduleEvent, UpdateCalendarEventRequest,
@@ -693,14 +693,76 @@ fn calendar_client() -> Result<reqwest::Client, String> {
         .map_err(|error| error.to_string())
 }
 
+/// Why a calendar list could not be read. Only a rejected OAuth refresh
+/// (`invalid_grant` and kin) counts as needing a reconnect; a Google API
+/// failure such as an HTTP 401 from the calendarList fetch stays `Other`,
+/// so a transient rejection never forces one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CalendarListError {
+    ReauthenticationRequired(String),
+    Other(String),
+}
+
+impl CalendarListError {
+    pub(crate) fn needs_reconnect(&self) -> bool {
+        matches!(self, Self::ReauthenticationRequired(_))
+    }
+
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            Self::ReauthenticationRequired(message) | Self::Other(message) => message,
+        }
+    }
+}
+
+impl std::fmt::Display for CalendarListError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.message())
+    }
+}
+
+impl std::error::Error for CalendarListError {}
+
+impl From<AccessTokenError> for CalendarListError {
+    fn from(error: AccessTokenError) -> Self {
+        match error {
+            AccessTokenError::ReauthenticationRequired(message) => {
+                Self::ReauthenticationRequired(message)
+            }
+            AccessTokenError::Transient(message) => Self::Other(message),
+        }
+    }
+}
+
+impl From<String> for CalendarListError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl From<&str> for CalendarListError {
+    fn from(message: &str) -> Self {
+        Self::Other(message.to_string())
+    }
+}
+
+impl From<CalendarListError> for String {
+    fn from(error: CalendarListError) -> Self {
+        error.to_string()
+    }
+}
+
+impl From<CalendarListError> for crate::AppError {
+    fn from(error: CalendarListError) -> Self {
+        Self::Message(error.to_string())
+    }
+}
+
 pub async fn list_calendar_options(
     auth: OAuthCredential,
     account_id: &str,
-) -> Result<Vec<CalendarOption>, String> {
-    let access_token = auth
-        .access_token()
-        .await
-        .map_err(|error| error.to_string())?;
+) -> Result<Vec<CalendarOption>, CalendarListError> {
+    let access_token = auth.access_token().await.map_err(CalendarListError::from)?;
     let entries =
         fetch_calendar_list_pages(&calendar_client()?, &access_token, CALENDAR_LIST_URL).await?;
     Ok(calendar_options(entries, account_id))

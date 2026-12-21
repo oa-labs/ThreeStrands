@@ -81,9 +81,12 @@ describe("App meeting recording wiring", () => {
     vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([
       { email: "calendar@example.com", connectedAt: "2026-10-01T00:00:00Z", status: "connected" },
     ]);
-    vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue([
-      { id: "primary", accountId: "calendar@example.com", name: "Work", primary: true, selected: true, writable: true },
-    ]);
+    vi.spyOn(mailClient, "listCalendarOptions").mockResolvedValue({
+      calendars: [
+        { id: "primary", accountId: "calendar@example.com", name: "Work", primary: true, selected: true, writable: true },
+      ],
+      failures: [],
+    });
     vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
     const create = vi.spyOn(mailClient, "createCalendarEvent").mockImplementation(async (request) => ({
       id: "new-event", ...request, allDay: request.allDay ?? false,

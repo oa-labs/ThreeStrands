@@ -52,6 +52,19 @@ export type CalendarOption = {
   writable: boolean;
 };
 
+/** One calendar account whose calendars could not be listed, when the other accounts loaded fine. */
+export type CalendarListFailure = {
+  accountId: string;
+  message: string;
+  needsReconnect: boolean;
+};
+
+/** Calendars from every account that loaded, plus one failure per account that did not. */
+export type CalendarOptionsListing = {
+  calendars: CalendarOption[];
+  failures: CalendarListFailure[];
+};
+
 /** All-day events carry `YYYY-MM-DD` dates with an exclusive end; timed events carry ISO times. */
 export type CreateCalendarEventRequest = {
   accountId: string;

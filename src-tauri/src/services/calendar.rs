@@ -58,13 +58,100 @@ fn usable_calendar_accounts(
         .collect()
 }
 
+/// Why one account's calendars could not be listed. The reauthentication
+/// variant is kept apart so Settings can mark that one account for
+/// reconnect without failing every other account.
+#[derive(Debug)]
+pub(crate) enum CalendarOptionsError {
+    ReauthenticationRequired(String),
+    Other(AppError),
+}
+
+impl CalendarOptionsError {
+    pub(crate) fn needs_reconnect(&self) -> bool {
+        matches!(self, Self::ReauthenticationRequired(_))
+    }
+
+    pub(crate) fn message(&self) -> String {
+        match self {
+            Self::ReauthenticationRequired(message) => message.clone(),
+            Self::Other(error) => error.to_string(),
+        }
+    }
+}
+
+impl From<CalendarOptionsError> for AppError {
+    fn from(error: CalendarOptionsError) -> Self {
+        match error {
+            CalendarOptionsError::ReauthenticationRequired(message) => Self::Message(message),
+            CalendarOptionsError::Other(error) => error,
+        }
+    }
+}
+
+impl From<AppError> for CalendarOptionsError {
+    fn from(error: AppError) -> Self {
+        Self::Other(error)
+    }
+}
+
+impl From<crate::db::DatabaseError> for CalendarOptionsError {
+    fn from(error: crate::db::DatabaseError) -> Self {
+        Self::Other(AppError::from(error))
+    }
+}
+
+impl From<String> for CalendarOptionsError {
+    fn from(message: String) -> Self {
+        Self::Other(AppError::from(message))
+    }
+}
+
+impl From<calendar::CalendarListError> for CalendarOptionsError {
+    fn from(error: calendar::CalendarListError) -> Self {
+        match error {
+            calendar::CalendarListError::ReauthenticationRequired(message) => {
+                Self::ReauthenticationRequired(message)
+            }
+            calendar::CalendarListError::Other(message) => Self::Other(AppError::from(message)),
+        }
+    }
+}
+
 pub(crate) async fn calendar_options_for_account(
     auth_config: &auth::AuthConfig,
     database: &Database,
     email: &str,
 ) -> AppResult<Vec<CalendarOption>> {
+    detailed_calendar_options_for_account(auth_config, database, email)
+        .await
+        .map_err(AppError::from)
+}
+
+/// [`calendar_options_for_account`] with the failure kept typed. When Google
+/// rejects the saved sign-in, the account is marked `needs_reauth` before
+/// the error returns, so every caller sees the same state.
+pub(crate) async fn detailed_calendar_options_for_account(
+    auth_config: &auth::AuthConfig,
+    database: &Database,
+    email: &str,
+) -> Result<Vec<CalendarOption>, CalendarOptionsError> {
     let credential = resolve_calendar_credential(auth_config, database, email)?;
-    let mut options = calendar::list_calendar_options(credential, email).await?;
+    let mut options = match calendar::list_calendar_options(credential, email).await {
+        Ok(options) => options,
+        Err(error) if error.needs_reconnect() => {
+            if let Err(mark_error) = database.mark_calendar_account_needs_reauth(email) {
+                log::warn!(
+                    target: "calendar_accounts",
+                    "marking {email} needs_reauth failed: {mark_error}"
+                );
+            }
+            return Err(CalendarOptionsError::ReauthenticationRequired(
+                error.message().to_string(),
+            ));
+        }
+        Err(error) => return Err(CalendarOptionsError::from(error)),
+    };
     let selected = match database.calendar_selection(email)? {
         Some(selected) => selected,
         None => {
@@ -119,7 +206,7 @@ async fn optional_holiday_busy(
     };
     let options = match calendar::list_calendar_options(credential.clone(), email).await {
         Ok(options) => options,
-        Err(error) => return vec![Err(error)],
+        Err(error) => return vec![Err(error.to_string())],
     };
     let mut results = Vec::new();
     for option in options
