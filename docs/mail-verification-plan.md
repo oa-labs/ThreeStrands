@@ -471,13 +471,15 @@ Before adding any dependency or dispatching implementation subtasks:
 2. **Stage 1 — Raw RFC 5322 retrieval and caching:** Add
    `MailFetch::raw_message` (Gmail `format=raw` with quota accounting) as
    shared raw-byte access across IMAP (`body_fetch.rs`) and Gmail.
-3. **Stage 2 — Client-side DKIM and DKIM-aligned DMARC:** Implement RFC 6376
-   verification, TTL-cached DNS TXT resolution through per-platform OS
+3. **Stage 2 — Client-side DKIM and DKIM-aligned DMARC (done 2026-12-21):**
+   Implement RFC 6376 verification, TTL-cached DNS TXT resolution through per-platform OS
    resolver shims (macOS, Windows, Linux) and a bounds-checked TXT answer
    parser, SQLite verdict persistence,
    `AuthenticationVerdicts` population, and RFC 8058 one-click unsubscribe
    integration.
-4. **Stage 3 — S/MIME CMS `SignedData` verifier and OS trust backends:**
+4. **Stage 3 — S/MIME CMS `SignedData` verifier and OS trust backends (done
+   2026-12-21; Windows and Linux backends are compile-checked only, not yet
+   run on those platforms):**
    Implement detached and opaque CMS parsing/verification, opaque-signed MIME
    unwrapping, and desktop OS trust verifiers (macOS, Windows, Linux).
 5. **Stage 4 — Trust UI, attachment handling, and docs:** Wire `MessageTrust`
