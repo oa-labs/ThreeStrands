@@ -263,7 +263,9 @@ impl MailVerificationService {
             return;
         };
         let email = from.to_lowercase();
-        let now = Utc::now().to_rfc3339();
+        // Fixed-width UTC, because the cap and the reads order
+        // `last_seen_at` as text.
+        let now = Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
         let mut certificates: Vec<SmimeCertificateRecord> = Vec::new();
         for signer in &report.signers {
             if signer.outcome != crate::smime::SmimeOutcome::Trusted {

@@ -329,7 +329,9 @@ Platform backends (desktop first):
 - Harvest the leaf certificate of each trusted signer into a
   `smime_certificates` table keyed by `(account_id, email,
   sha256_fingerprint)`, so Phase 3 encryption has recipient certificates ready.
-  Only a message whose overall S/MIME status is trusted contributes. The policy
+  Only a message whose overall S/MIME status is trusted contributes, and only a
+  certificate with an `rfc822Name` SAN matching the `From:` address (a
+  subject-name-only match verifies but is not harvested). The policy
   is the [Sender certificate harvest](#decisions) decision: per account, at
   most 8 per address (the least recently seen is dropped), kept after the
   source message is deleted, purged with the account, and never exported or
