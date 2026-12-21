@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Message, MessageAttachment, MessageTrust, SenderDeliveryPattern, SenderFamiliarity, SenderRule, SplitInbox, ThreadDetail } from "./domain";
+import type { Message, MessageAttachment, MessageTrust, SenderDeliveryPattern, SenderFamiliarity, SenderRule, SmimeCertificate, SmimeStatus, SmimeVerdict, SplitInbox, ThreadDetail } from "./domain";
+import { formatFullDate } from "./dateFormatting";
 import { buildThreadTextIndex } from "./quotedHistory";
 import { analyzeLinks, bulkMessage, latestInbound, matchingRule, matchingSplit, siteOf, trustHeadline, trustReport, DELIVERY_TRUST_DAYS, NEW_SENDER_DAYS, TRUST_ATTACHMENT_LIMIT, TRUST_MISMATCH_LIMIT, TRUST_SUBJECT_WORD_LIMIT, type LinkAnalysis, type TrustInput } from "./senderSignals";
 
@@ -305,6 +306,87 @@ describe("trust findings", () => {
     expect(summary).toBeNull();
     expect(rows.map((finding) => finding.title)).toEqual(["Sender verified"]);
     expect(details.map((finding) => finding.kind)).toEqual(["sites"]);
+  });
+});
+
+describe("S/MIME findings", () => {
+  const cert: SmimeCertificate = {
+    subject: "CN=Launch News,O=Launch Example",
+    issuer: "CN=Example CA,O=Example Inc,C=US",
+    sanEmails: ["other@launch.example", "news@launch.example"],
+    notBefore: "2025-01-01T00:00:00Z",
+    notAfter: "2027-06-15T00:00:00Z",
+    sha256Fingerprint: "ab".repeat(32),
+  };
+  const smime = (status: SmimeStatus, extra: Partial<SmimeVerdict> = {}): SmimeVerdict => ({
+    kind: "detachedSigned", status, certificate: cert, digestAlgorithm: "SHA-256",
+    signatureAlgorithm: "RSASSA-PKCS1-v1_5", signingTime: "2026-11-20T09:30:00Z", verifiedAt: "2026-11-24T12:00:00Z", ...extra,
+  });
+  const noLinks: LinkAnalysis = { sites: [], mismatches: [], links: [], trackingImages: 0 };
+  const verifiedAuth: MessageTrust["authentication"] = { spf: null, dkim: "pass", dmarc: "pass", dkimDomains: ["launch.example"], spfDomains: [], dkimAligned: true };
+  const reportFor = (verdict: SmimeVerdict | null, overrides: Partial<TrustInput> = {}) => trustReport({
+    trust: { fromDomain: "launch.example", authentication: verifiedAuth, replyTo: null, smime: verdict },
+    links: noLinks, familiarity: null, sender: "Launch <news@launch.example>", subject: "Launch news",
+    attachments: [], bulk: true, sentAt: "2026-11-24T12:00:00Z", ...overrides,
+  });
+  const findingFor = (verdict: SmimeVerdict | null, overrides: Partial<TrustInput> = {}) => {
+    const { rows, details } = reportFor(verdict, overrides);
+    return [...rows, ...details].find((finding) => finding.kind === "smime");
+  };
+
+  it("verifies a trusted signature, naming the signer address that matches From and the issuer", () => {
+    expect(findingFor(smime("trusted"))).toMatchObject({
+      tone: "verified", title: "S/MIME verified", detail: "Signed by news@launch.example, issued by Example CA",
+    });
+    expect(findingFor(smime("trusted"))?.smime?.certificate).toBe(cert);
+    expect(findingFor(smime("trusted"))?.strong).toBeUndefined();
+  });
+
+  it("names the first certificate address when none matches From, and falls back to the full issuer name", () => {
+    const foreign = smime("trusted", { certificate: { ...cert, sanEmails: ["ada@elsewhere.example"], issuer: "O=Example Inc,C=US" } });
+    expect(findingFor(foreign)).toMatchObject({ detail: "Signed by ada@elsewhere.example, issued by Example Inc" });
+    const bare = smime("trusted", { certificate: { ...cert, sanEmails: [], issuer: "C=US" } });
+    expect(findingFor(bare)).toMatchObject({ detail: "Signed, issued by C=US" });
+  });
+
+  it("shows each status in its own words beside the DKIM finding, strong only for an invalid signature", () => {
+    const expiry = `The signing certificate expired on ${formatFullDate(new Date(cert.notAfter))}`;
+    const rows: [SmimeStatus, Partial<SmimeVerdict>, { tone: string; title: string; detail?: string; strong?: boolean }][] = [
+      ["expired", {}, { tone: "warning", title: "Expired certificate", detail: expiry }],
+      ["untrustedIssuer", {}, { tone: "warning", title: "Untrusted certificate issuer", detail: "ThreeStrands doesn't trust Example CA, which issued the signing certificate" }],
+      ["revoked", {}, { tone: "warning", title: "Certificate revoked", detail: "The signing certificate has been revoked" }],
+      ["emailMismatch", { certificate: { ...cert, sanEmails: ["ada@elsewhere.example"] } }, { tone: "warning", title: "Certificate email doesn't match", detail: "The certificate is for ada@elsewhere.example, not news@launch.example" }],
+      ["wrongUsage", {}, { tone: "warning", title: "Certificate not for signing email", detail: "This certificate wasn't issued for signing email" }],
+      ["weakAlgorithm", {}, { tone: "warning", title: "Weak signing algorithm", detail: "The signature uses RSASSA-PKCS1-v1_5, which ThreeStrands considers too weak" }],
+      ["certificateMissing", { certificate: null }, { tone: "warning", title: "No signing certificate", detail: "The signature doesn't include a signing certificate" }],
+      ["malformed", { certificate: null }, { tone: "warning", title: "Couldn't read the signature", detail: "ThreeStrands couldn't read this S/MIME signature" }],
+      ["invalidSignature", {}, { tone: "warning", title: "S/MIME signature invalid", detail: "The S/MIME signature on this message didn't verify", strong: true }],
+      ["trustUnavailable", {}, { tone: "info", title: "Certificate not checked", detail: "ThreeStrands couldn't check the certificate right now" }],
+      ["notChecked", { certificate: null }, { tone: "info", title: "S/MIME not checked", detail: "ThreeStrands has not checked this S/MIME signature yet" }],
+      ["unsupportedEncrypted", { kind: "encrypted", certificate: null }, { tone: "info", title: "Encrypted message", detail: "This message is encrypted with S/MIME and can't be opened yet" }],
+    ];
+    for (const [status, extra, expected] of rows) {
+      const finding = findingFor(smime(status, extra));
+      expect(finding, status).toMatchObject(expected);
+      expect(finding?.smime?.status).toBe(status);
+      if (status !== "invalidSignature") expect(finding?.strong, status).toBeUndefined();
+    }
+    // The verdicts sit beside the DKIM finding rather than replacing it.
+    const both = reportFor(smime("trusted"));
+    expect([...both.rows, ...both.details].map((finding) => finding.kind)).toContain("authentication");
+    expect([...both.rows, ...both.details].map((finding) => finding.kind)).toContain("smime");
+    expect(findingFor(null)).toBeUndefined();
+  });
+
+  it("counts a trusted signature as a verified sender for the known summary, like a DMARC pass", () => {
+    const acquainted: SenderFamiliarity = { sentCount: 2, firstSentAt: "2025-03-01T00:00:00Z", receivedBefore: true, firstReceivedAt: "2025-03-01T00:00:00Z", contactName: null, nameMatches: [], knownDomains: [] };
+    const unchecked = { fromDomain: "launch.example", authentication: { spf: null, dkim: "none" as string | null, dmarc: null, dkimDomains: [] as string[], spfDomains: [] as string[], dkimAligned: false }, replyTo: null };
+    const trusted = trustReport({ trust: { ...unchecked, smime: smime("trusted") }, links: noLinks, familiarity: acquainted, sender: "Launch <news@launch.example>", subject: "Launch news", attachments: [], bulk: false, sentAt: "2026-11-24T12:00:00Z" });
+    expect(trusted.summary).toBe("known");
+    const expired = trustReport({ trust: { ...unchecked, smime: smime("expired") }, links: noLinks, familiarity: acquainted, sender: "Launch <news@launch.example>", subject: "Launch news", attachments: [], bulk: false, sentAt: "2026-11-24T12:00:00Z" });
+    expect(expired.summary).toBe("careful");
+    const unsigned = trustReport({ trust: { ...unchecked, smime: null }, links: noLinks, familiarity: acquainted, sender: "Launch <news@launch.example>", subject: "Launch news", attachments: [], bulk: false, sentAt: "2026-11-24T12:00:00Z" });
+    expect(unsigned.summary).toBeNull();
   });
 });
 

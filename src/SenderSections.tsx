@@ -11,6 +11,7 @@ import { ICON_SIZE } from "./iconSizes";
 import type { PriorThreadText } from "./quotedHistory";
 import { errorMessage, logBackgroundFailure } from "./errors";
 import { analyzeLinks, matchingRule, matchingSplit, SENDER_HISTORY_LIMIT, trustReport, type TrustFinding, type TrustLink, type TrustReport } from "./senderSignals";
+import { SmimeCertificateDialog } from "./SmimeCertificateDialog";
 
 /** The bulk sender a Sender section is about. */
 export type SenderTarget = { accountId: string; email: string; name: string };
@@ -103,6 +104,7 @@ export function SenderRecentEmails({ target, history, actions, items, onOpenThre
 
 const FINDING_ICONS: Record<TrustFinding["kind"], typeof Shield> = {
   authentication: Shield,
+  smime: Shield,
   replyTo: Reply,
   mismatch: Link2,
   link: Link2,
@@ -123,25 +125,42 @@ function findingIcon(finding: TrustFinding) {
   return <Icon size={ICON_SIZE.sm} />;
 }
 
+/**
+ * One Trust finding as a context row: link findings offer Show link, and an
+ * S/MIME finding with a certificate offers View certificate, which owns the
+ * dialog's open state so every surface showing the row can open it.
+ */
+function TrustRow({ finding, onShowLink }: { finding: TrustFinding; onShowLink?: (link: TrustLink) => void }) {
+  const [certificateOpen, setCertificateOpen] = useState(false);
+  const link = finding.link;
+  const verdict = finding.smime;
+  const trailing = verdict?.certificate
+    ? <button type="button" className="btn-link" onClick={() => setCertificateOpen(true)}>View certificate</button>
+    : link && onShowLink ? <button type="button" className="btn-link" onClick={() => onShowLink(link)}>Show link</button> : undefined;
+  return (
+    <>
+      <ContextRow
+        className={finding.tone === "warning" ? "context-row-warning" : finding.tone === "verified" ? "context-row-verified" : undefined}
+        icon={findingIcon(finding)}
+        title={finding.title}
+        detail={finding.detail}
+        trailing={trailing}
+      />
+      {certificateOpen && verdict ? <SmimeCertificateDialog verdict={verdict} onClose={() => setCertificateOpen(false)} /> : null}
+    </>
+  );
+}
+
 /** One Trust finding as a context row; link findings offer Show link. */
 export function trustRow(finding: TrustFinding, onShowLink?: (link: TrustLink) => void) {
-  const link = finding.link;
-  return (
-    <ContextRow
-      key={finding.key}
-      className={finding.tone === "warning" ? "context-row-warning" : finding.tone === "verified" ? "context-row-verified" : undefined}
-      icon={findingIcon(finding)}
-      title={finding.title}
-      detail={finding.detail}
-      trailing={link && onShowLink ? <button type="button" className="btn-link" onClick={() => onShowLink(link)}>Show link</button> : undefined}
-    />
-  );
+  return <TrustRow key={finding.key} finding={finding} onShowLink={onShowLink} />;
 }
 
 /** The one-line summary of what Details holds, such as "Sender checks · 3 sites · 1 tracking image". */
 function detailsSummary(details: TrustFinding[]): string {
   return details.map((finding) => {
     if (finding.kind === "authentication") return "Sender checks";
+    if (finding.kind === "smime") return "S/MIME";
     if (finding.kind === "replyTo") return "Reply-To";
     if (finding.kind === "sites") return finding.title.replace(/^Links open /, "");
     return finding.title;

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ContactCardContext, type ContactCardActions } from "./ContactCard";
 import type { OutboxItem } from "./correspondence";
 import { mailClient } from "./data/client";
-import type { Account, ContactProfile, Message, MessageTrust, SenderDeliveryPattern, SenderFamiliarity } from "./domain";
+import type { Account, ContactProfile, Message, MessageTrust, SenderDeliveryPattern, SenderFamiliarity, SmimeVerdict } from "./domain";
 import * as inlineAttachments from "./inlineAttachments";
 import { placeHoverCard } from "./AddressWithCard";
 import { queuedMessage } from "./queuedReplies";
@@ -520,6 +520,12 @@ describe("MessageCard", () => {
       familiarity: vi.spyOn(mailClient, "senderFamiliarity").mockResolvedValue(familiarity),
     });
     const lookalikeLink = '<p>Please <a href="https://partnr.example/pay">pay the invoice</a>.</p>';
+    const smime = (status: SmimeVerdict["status"]): SmimeVerdict => ({
+      kind: "detachedSigned", status,
+      certificate: { subject: "CN=Ada Lovelace", issuer: "CN=Example CA,O=Example Inc", sanEmails: ["ada@example.com"], notBefore: "2025-01-01T00:00:00Z", notAfter: "2027-06-15T00:00:00Z", sha256Fingerprint: "ab".repeat(32) },
+      digestAlgorithm: "SHA-256", signatureAlgorithm: "RSASSA-PKCS1-v1_5",
+      signingTime: "2026-08-01T00:00:00Z", verifiedAt: "2026-09-01T00:00:00Z",
+    });
 
     it("updates the reader's warning alongside context-panel feedback without hiding stronger warnings", async () => {
       let patterns: SenderDeliveryPattern[] = [];
@@ -590,6 +596,34 @@ describe("MessageCard", () => {
       expect(card).toHaveTextContent("You've written to Ada 3 times");
       fireEvent.click(within(card).getByRole("button", { name: /^Details/ }));
       expect(within(card).getByText("Sender verified")).toBeVisible();
+    });
+
+    it("shows a quiet S/MIME shield beside the sender only for a trusted signature, opening the certificate", async () => {
+      reads(stranger, { ...verified, smime: smime("trusted") });
+      render(<MessageCard message={message} isExpanded {...stableProps} subject="Hello" />);
+      const badge = await screen.findByRole("button", { name: "S/MIME verified. View certificate" });
+      expect(badge).toHaveClass("message-trust-known");
+      // A stranger with a DMARC pass alone earns no known shield; the S/MIME shield stands on its own.
+      expect(screen.queryByRole("button", { name: "Known sender. Show sender details" })).not.toBeInTheDocument();
+      fireEvent.click(badge);
+      expect(await screen.findByRole("dialog", { name: "Signing Certificate" })).toBeVisible();
+    });
+
+    it("shows no S/MIME shield when the certificate has expired", async () => {
+      reads(stranger, { ...verified, smime: smime("expired") });
+      render(<MessageCard message={message} isExpanded {...stableProps} subject="Hello" />);
+      expect(await screen.findByRole("button", { name: /^Be careful: Expired certificate/ })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "S/MIME verified. View certificate" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("dialog", { name: "Signing Certificate" })).not.toBeInTheDocument();
+    });
+
+    it("heads the message with a strong warning when the S/MIME signature is invalid", async () => {
+      reads(stranger, { ...verified, smime: smime("invalidSignature") });
+      render(<MessageCard message={message} isExpanded {...stableProps} subject="Hello" />);
+      const banner = await screen.findByRole("note", { name: "Be careful" });
+      expect(banner).toHaveTextContent("S/MIME signature invalid");
+      expect(banner).toHaveTextContent("The S/MIME signature on this message didn't verify");
+      expect(screen.queryByRole("button", { name: "S/MIME verified. View certificate" })).not.toBeInTheDocument();
     });
 
     it("names the first warning beside the sender and puts strong warnings above the body", async () => {

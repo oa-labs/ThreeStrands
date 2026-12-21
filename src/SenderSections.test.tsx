@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { SenderFeedback } from "./SenderSections";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { SenderFeedback, TrustSection } from "./SenderSections";
 import { mailClient } from "./data/client";
-import type { SenderDeliveryPattern } from "./domain";
+import type { Message, MessageTrust, SenderDeliveryPattern, SenderFamiliarity, SmimeVerdict } from "./domain";
 import type { TrustReport } from "./senderSignals";
 
-vi.mock("./data/client", () => ({ mailClient: { confirmSenderDelivery: vi.fn(), forgetSenderDelivery: vi.fn() } }));
+vi.mock("./data/client", () => ({ mailClient: { confirmSenderDelivery: vi.fn(), forgetSenderDelivery: vi.fn(), messageTrust: vi.fn(), senderFamiliarity: vi.fn() } }));
 
 const pattern = (id: string, linkOrigins: string[]): SenderDeliveryPattern => ({
   id, senderEmail: "requests@signing.example", replyTo: null, linkOrigins, authenticated: true,
@@ -38,5 +38,59 @@ describe("SenderFeedback", () => {
     expect(screen.getByText("Remembered Senders")).toBeInTheDocument();
     fireEvent.click(screen.getAllByRole("button", { name: /Forget Confirmation for/ })[1]);
     await waitFor(() => expect(mailClient.forgetSenderDelivery).toHaveBeenCalledWith("p2"));
+  });
+});
+
+describe("TrustSection S/MIME row", () => {
+  const message: Message = {
+    id: "m1", threadId: "t1", sender: "Ada Lovelace <ada@example.com>", recipients: ["me@example.com"],
+    sentAt: "2026-09-01T10:00:00Z", bodyHtml: "<p>Hello</p>", bodyText: "Hello", unread: false, attachments: [],
+  };
+  const familiarity: SenderFamiliarity = {
+    sentCount: 0, firstSentAt: null, receivedBefore: true, firstReceivedAt: "2026-01-01T00:00:00Z",
+    contactName: null, nameMatches: [], knownDomains: [],
+  };
+  const smime = (overrides: Partial<SmimeVerdict>): SmimeVerdict => ({
+    kind: "detachedSigned", status: "trusted",
+    certificate: {
+      subject: "CN=Ada Lovelace,O=Example Inc", issuer: "CN=Example CA,O=Example Inc,C=US",
+      sanEmails: ["ada@example.com"], notBefore: "2025-01-01T00:00:00Z", notAfter: "2027-06-15T00:00:00Z",
+      sha256Fingerprint: "0123456789abcdef".repeat(4),
+    },
+    digestAlgorithm: "SHA-256", signatureAlgorithm: "RSASSA-PKCS1-v1_5",
+    signingTime: "2026-08-01T00:00:00Z", verifiedAt: "2026-09-01T00:00:00Z", ...overrides,
+  });
+  const reads = (verdict: SmimeVerdict) => {
+    const trust: MessageTrust = {
+      fromDomain: "example.com",
+      authentication: { spf: null, dkim: "pass", dmarc: "pass", dkimDomains: ["example.com"], spfDomains: [], dkimAligned: true },
+      replyTo: null, smime: verdict,
+    };
+    vi.mocked(mailClient.messageTrust).mockResolvedValue(trust);
+    vi.mocked(mailClient.senderFamiliarity).mockResolvedValue(familiarity);
+  };
+
+  afterEach(() => { cleanup(); vi.clearAllMocks(); });
+
+  it("offers View certificate on the S/MIME row, opening the dialog with the certificate fields", async () => {
+    reads(smime({}));
+    render(<TrustSection message={message} subject="Hello" bulk />);
+    const section = await screen.findByRole("region", { name: "Sender checks" });
+    expect(within(section).getByText("S/MIME verified")).toBeVisible();
+    expect(within(section).getByText("Signed by ada@example.com, issued by Example CA")).toBeVisible();
+
+    fireEvent.click(within(section).getByRole("button", { name: "View certificate" }));
+    const dialog = await screen.findByRole("dialog", { name: "Signing Certificate" });
+    expect(within(dialog).getByText("CN=Ada Lovelace,O=Example Inc")).toBeVisible();
+    expect(within(dialog).getByText("ada@example.com")).toBeVisible();
+    expect(within(dialog).getByText(/0123 4567 89AB CDEF/)).toBeVisible();
+  });
+
+  it("offers no View certificate when the verdict has no certificate to show", async () => {
+    reads(smime({ status: "notChecked", certificate: null }));
+    render(<TrustSection message={message} subject="Hello" bulk />);
+    const section = await screen.findByRole("region", { name: "Sender checks" });
+    expect(within(section).getByText("S/MIME not checked")).toBeVisible();
+    expect(within(section).queryByRole("button", { name: "View certificate" })).not.toBeInTheDocument();
   });
 });
