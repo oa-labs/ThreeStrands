@@ -138,6 +138,8 @@ export type CalendarAccountSettingsState = {
   accounts: CalendarAccount[];
   calendars: CalendarOption[];
   calendarsError: string | null;
+  /** Per-account listing failures, keyed by account email. */
+  calendarFailures: Record<string, string>;
   /** True once the calendar list has loaded at least once. */
   calendarsLoaded: boolean;
   add(oauthClientId?: string): Promise<void>;

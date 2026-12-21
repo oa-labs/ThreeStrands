@@ -182,6 +182,19 @@ impl Database {
         Ok(())
     }
 
+    /// Records that Google rejected this account's saved sign-in, so Settings
+    /// offers Reconnect. A missing row is not an error worth failing the
+    /// caller over.
+    pub fn mark_calendar_account_needs_reauth(&self, email: &str) -> DbResult<()> {
+        self.with_connection(|connection| {
+            connection.execute(
+                "UPDATE calendar_accounts SET status='needs_reauth' WHERE email=?1",
+                [email],
+            )?;
+            Ok(())
+        })
+    }
+
     /// `None` means the account has never chosen calendars, so callers should
     /// initialize the common default (primary only). `Some(vec![])` is an
     /// intentional empty selection and must remain an empty schedule.
@@ -408,6 +421,25 @@ mod tests {
             .remove_calendar_account("calendar@example.com")
             .unwrap();
         assert!(database.list_calendar_accounts().unwrap().is_empty());
+    }
+
+    #[test]
+    fn marking_needs_reauth_flips_status_and_tolerates_a_missing_row() {
+        let database = Database::open_memory();
+        database
+            .adopt_calendar_account("calendar@example.com")
+            .unwrap();
+        database
+            .mark_calendar_account_needs_reauth("calendar@example.com")
+            .unwrap();
+        assert_eq!(
+            database.list_calendar_accounts().unwrap()[0].status,
+            "needs_reauth"
+        );
+        // A row that is already gone must not fail the listing that found it.
+        database
+            .mark_calendar_account_needs_reauth("gone@example.com")
+            .unwrap();
     }
 
     fn owned_task(database: &Database, account_id: &str, title: &str) -> crate::models::ThreadTask {

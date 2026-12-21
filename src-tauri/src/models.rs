@@ -19,11 +19,11 @@ pub use ai::{
 pub(crate) use calendar::DEFAULT_MINIMUM_NOTICE_MINUTES;
 pub use calendar::{
     AttendeeAvailability, AvailabilityCandidate, AvailabilityPreferences, AvailabilityResult,
-    AvailabilityWindow, BusyInterval, CalendarAccount, CalendarOption, CheckProposedTimeRequest,
-    CoworkerCalendars, CreateCalendarEventRequest, CreatedEventsResult, EventChangeScope,
-    EventDeleteScope, FindAvailabilityRequest, MeetingAvailabilityRequest,
-    MeetingAvailabilityResult, ProposedTimeCheck, ScheduleEvent, ScheduleResult,
-    UpdateCalendarEventRequest,
+    AvailabilityWindow, BusyInterval, CalendarAccount, CalendarListFailure, CalendarOption,
+    CalendarOptionsListing, CheckProposedTimeRequest, CoworkerCalendars,
+    CreateCalendarEventRequest, CreatedEventsResult, EventChangeScope, EventDeleteScope,
+    FindAvailabilityRequest, MeetingAvailabilityRequest, MeetingAvailabilityResult,
+    ProposedTimeCheck, ScheduleEvent, ScheduleResult, UpdateCalendarEventRequest,
 };
 pub use contacts::{
     ContactActivity, ContactFieldSuggestion, ContactFile, ContactFiles, ContactGroup,

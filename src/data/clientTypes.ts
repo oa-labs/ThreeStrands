@@ -30,6 +30,7 @@ import type {
   MeetingAvailabilityResult,
   CalendarAccount,
   CalendarOption,
+  CalendarOptionsListing,
   CalendarPreview,
   CreateCalendarEventRequest,
   DefaultAppRole,
@@ -498,7 +499,7 @@ export interface MailClient extends CorrespondenceClient {
   ): Promise<CalendarAccount>;
   removeCalendarAccount(email: string): Promise<void>;
   reorderCalendarAccounts(emails: string[]): Promise<void>;
-  listCalendarOptions(): Promise<CalendarOption[]>;
+  listCalendarOptions(): Promise<CalendarOptionsListing>;
   setCalendarSelection(accountId: string, calendarIds: string[]): Promise<CalendarOption[]>;
   setAvailabilityCalendarSelection(accountId: string, calendarIds: string[]): Promise<CalendarOption[]>;
   listScheduleEvents(timeMin: string, timeMax: string, timeZone: string): Promise<ScheduleResult>;

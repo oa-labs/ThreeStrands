@@ -38,8 +38,10 @@ function makeOauthClients(clients: Array<{
 }
 
 function renderPicker(props: {
+  accounts?: CalendarAccount[];
   calendars?: CalendarOption[];
   calendarsError?: string | null;
+  calendarFailures?: Record<string, string>;
   calendarsLoaded: boolean;
   onRemove?: (email: string) => Promise<void>;
   onRemoveEverywhere?: (email: string) => Promise<void>;
@@ -47,9 +49,10 @@ function renderPicker(props: {
   render(
     <CalendarAccountsSettings
       authStatus={null}
-      accounts={[account]}
+      accounts={props.accounts ?? [account]}
       calendars={props.calendars ?? []}
       calendarsError={props.calendarsError ?? null}
+      calendarFailures={props.calendarFailures}
       calendarsLoaded={props.calendarsLoaded}
       onAdd={vi.fn()}
       onReconnect={vi.fn()}
@@ -60,7 +63,9 @@ function renderPicker(props: {
       onSetAvailabilitySelection={vi.fn()}
     />,
   );
-  return screen.getByRole("group", { name: "Calendars shown in the sidebar" });
+  // Tests with several accounts, or only a needs-reconnect one, do not use
+  // this return value; the single-account tests below do.
+  return screen.queryAllByRole("group", { name: "Calendars shown in the sidebar" })[0]!;
 }
 
 function openAvailabilityDisclosure() {
@@ -94,6 +99,42 @@ describe("calendar account picker", () => {
     expect(alert).toHaveTextContent("calendar offline");
     const list = screen.getByRole("list");
     expect(Boolean(alert.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+  });
+
+  it("shows a per-account failure only on that account's card while the other account lists its calendars", () => {
+    const work = { email: "work@example.com", status: "connected" } as CalendarAccount;
+    const home = { email: "home@example.com", status: "connected" } as CalendarAccount;
+    renderPicker({
+      accounts: [work, home],
+      calendarsLoaded: true,
+      calendars: [{ id: "home-main", accountId: home.email, name: "Home", primary: true, selected: true, writable: true }],
+      calendarFailures: { [work.email]: "invalid_grant: token revoked" },
+    });
+
+    const workCard = screen.getByTitle(work.email).closest(".account-card") as HTMLElement;
+    const homeCard = screen.getByTitle(home.email).closest(".account-card") as HTMLElement;
+    // The only alert on the page is the failing card's own.
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(within(workCard).getByRole("alert")).toHaveTextContent("invalid_grant: token revoked");
+    expect(within(workCard).getByRole("group", { name: "Calendars shown in the sidebar" }))
+      .toHaveTextContent("Calendars couldn’t be loaded.");
+    expect(within(homeCard).queryByRole("alert")).not.toBeInTheDocument();
+    expect(within(homeCard).getByRole("checkbox", { name: "Home (Primary)" })).toBeChecked();
+  });
+
+  it("shows Needs reconnect and Reconnect beside the failure once the backend marks the account", () => {
+    const work = { email: "work@example.com", status: "needs_reauth" } as CalendarAccount;
+    renderPicker({
+      accounts: [work],
+      calendarsLoaded: true,
+      calendarFailures: { [work.email]: "invalid_grant: token revoked" },
+    });
+
+    const card = screen.getByTitle(work.email).closest(".account-card") as HTMLElement;
+    expect(within(card).getByText("Needs reconnect")).toBeInTheDocument();
+    expect(within(card).getByRole("button", { name: "Reconnect" })).toBeInTheDocument();
+    expect(within(card).getByRole("alert")).toHaveTextContent("invalid_grant: token revoked");
+    expect(within(card).queryByRole("group", { name: "Calendars shown in the sidebar" })).not.toBeInTheDocument();
   });
 
   it("lists the account's calendars once loaded", () => {

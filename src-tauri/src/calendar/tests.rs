@@ -2095,3 +2095,29 @@ async fn meeting_count_fetch_reports_an_unreadable_calendar_as_an_error() {
     server.abort();
     assert!(result.is_err());
 }
+
+#[test]
+fn only_a_rejected_refresh_maps_to_reauthentication_required() {
+    let reauth: CalendarListError =
+        AccessTokenError::ReauthenticationRequired("invalid_grant".into()).into();
+    assert!(matches!(
+        reauth,
+        CalendarListError::ReauthenticationRequired(ref message) if message == "invalid_grant"
+    ));
+    assert!(reauth.needs_reconnect());
+    assert_eq!(reauth.to_string(), "invalid_grant");
+    assert_eq!(String::from(reauth.clone()), "invalid_grant");
+    let app_error: crate::AppError = reauth.into();
+    assert_eq!(app_error.to_string(), "invalid_grant");
+
+    let transient: CalendarListError = AccessTokenError::Transient("offline".into()).into();
+    assert!(matches!(transient, CalendarListError::Other(ref message) if message == "offline"));
+    assert!(!transient.needs_reconnect());
+    assert_eq!(transient.to_string(), "offline");
+
+    // A calendarList fetch failure (e.g. an HTTP 401) arrives as a plain
+    // string and must not force a reconnect.
+    let other: CalendarListError = "401 Unauthorized".into();
+    assert!(!other.needs_reconnect());
+    assert_eq!(other.to_string(), "401 Unauthorized");
+}

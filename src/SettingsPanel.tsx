@@ -380,6 +380,7 @@ export function Settings({
               accounts={calendarAccounts.accounts}
               calendars={calendarAccounts.calendars}
               calendarsError={calendarAccounts.calendarsError}
+              calendarFailures={calendarAccounts.calendarFailures}
               calendarsLoaded={calendarAccounts.calendarsLoaded}
               onAdd={calendarAccounts.add}
               onReconnect={calendarAccounts.reconnect}

@@ -40,6 +40,7 @@ export function CalendarAccountsSettings({
   accounts,
   calendars,
   calendarsError,
+  calendarFailures,
   calendarsLoaded,
   onAdd,
   onReconnect,
@@ -56,6 +57,8 @@ export function CalendarAccountsSettings({
   accounts: CalendarAccount[];
   calendars: CalendarOption[];
   calendarsError: string | null;
+  /** Per-account listing failures, keyed by account email. Whole-call failures stay in `calendarsError`. */
+  calendarFailures?: Record<string, string>;
   calendarsLoaded: boolean;
   onAdd(oauthClientId?: string): Promise<void>;
   onReconnect(
@@ -232,6 +235,7 @@ export function CalendarAccountsSettings({
                 : null,
             ].filter(Boolean).join(" · ");
             const cardError = errorForAccount(account.email);
+            const accountFailure = calendarFailures?.[account.email] ?? null;
             const availabilityOpen = availabilityAccounts.includes(account.email);
             const availabilityId = `${sectionId}-availability-${index}`;
             const isPublicGmail = isPublicGmailAddress(account.email);
@@ -324,6 +328,7 @@ export function CalendarAccountsSettings({
                 </div>
               </div>
               {cardError ? <p className="form-error" role="alert">{cardError}</p> : null}
+              {accountFailure ? <p className="form-error" role="alert">{accountFailure}</p> : null}
               {!isPublicGmail && changingClientEmail === account.email && oauthClients ? (
                 <GoogleOAuthClientPicker
                   clients={oauthClients.clients}
@@ -380,7 +385,7 @@ export function CalendarAccountsSettings({
                   <legend>Calendars shown in the sidebar</legend>
                   {accountCalendars.length === 0 ? (
                     <p>
-                      {calendarsError
+                      {calendarsError || accountFailure
                         ? "Calendars couldn’t be loaded."
                         : calendarsLoaded
                           ? "No calendars found for this account."

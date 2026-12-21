@@ -24,7 +24,7 @@ fn default_google_provider() -> String {
     "google".to_string()
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CalendarOption {
     pub id: String,
@@ -34,6 +34,25 @@ pub struct CalendarOption {
     pub selected: bool,
     pub availability_selected: bool,
     pub writable: bool,
+}
+
+/// One calendar account whose calendars could not be listed, when the other
+/// accounts loaded fine.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarListFailure {
+    pub account_id: String,
+    pub message: String,
+    pub needs_reconnect: bool,
+}
+
+/// The result of listing calendars across accounts: every account that
+/// loaded, plus one failure entry per account that did not.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarOptionsListing {
+    pub calendars: Vec<CalendarOption>,
+    pub failures: Vec<CalendarListFailure>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
