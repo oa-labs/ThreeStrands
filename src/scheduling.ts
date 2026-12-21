@@ -176,9 +176,9 @@ export function suggestedSearch(proposals: ActionProposal[], now: Date, defaultD
  * Whether reading a conversation should offer Find Times. Before suggestions
  * have run, or when they can't run, it is offered; the loading guard hides it
  * while suggestions (or a proactive brief) are read so it doesn't show and
- * then vanish. A meeting suggestion now links to the shared Availability card
- * rather than rendering its own range search, so its proposals no longer hide
- * Find Times. A reply always offers it.
+ * then vanish. Open-ended range meetings render as follow-up tasks in
+ * Suggestions rather than offering a second Find Times, so suggestions no
+ * longer hide the header Find Times button. A reply always offers it.
  */
 export function offersFindTimes({ replying, suggestionsAvailable, loading }: {
   replying: boolean;

@@ -283,11 +283,12 @@ export function proposalDueText(proposal: Pick<TaskProposal, "dueKind" | "dueVal
  * meeting's evidence, and leaves the meeting suggestion in place.
  */
 export function reminderTask(meeting: MeetingProposal, now: Date): TaskProposal {
+  const words = meeting.rawTimeLanguage.trim();
   return {
     type: "task",
     kind: "action",
     title: `Reply with times: ${meeting.title}`,
-    notes: meeting.rawTimeLanguage ? `Asked for \u201c${meeting.rawTimeLanguage}\u201d` : null,
+    notes: /[\p{L}\p{N}]/u.test(words) ? `Asked for \u201c${words}\u201d` : null,
     dueKind: "date",
     dueValue: localDay(addDays(now, 1)),
     timeZone: null,
@@ -298,14 +299,42 @@ export function reminderTask(meeting: MeetingProposal, now: Date): TaskProposal 
 }
 
 /**
+ * A follow-up task for a meeting still to be arranged over an open-ended
+ * range, due tomorrow. Suggestions renders this card instead of a second
+ * Find Times button, while the underlying meeting keeps its extracted range
+ * available to the panel's Find Times button.
+ */
+export function scheduleFollowUpTask(meeting: MeetingProposal, now: Date): TaskProposal {
+  const title = meeting.title.trim();
+  const words = meeting.rawTimeLanguage.trim();
+  const hasWords = /[\p{L}\p{N}]/u.test(words);
+  return {
+    type: "task",
+    kind: "action",
+    title: /^schedule\b/i.test(title) ? title : `Schedule: ${title}`,
+    notes: hasWords ? `Asked for \u201c${words}\u201d` : null,
+    dueKind: "date",
+    dueValue: localDay(addDays(now, 1)),
+    timeZone: null,
+    repeatIntervalDays: null,
+    confidence: meeting.confidence,
+    uncertain: meeting.uncertain ?? null,
+    evidence: meeting.evidence,
+  };
+}
+
+/**
  * One suggestion. Edit and Dismiss sit in the header's ⋯ on every card, so
- * the only row of buttons is the card's main actions. A meeting's quote of
- * the email's time words opens the evidence it came from; once the meeting is
- * on the calendar the scheduler shows when it is, so the card drops the quote
- * and moves its own actions into the scheduler's row: Dismiss beside Open in
- * Calendar, Edit in ⋯. A meeting found on the calendar needs nothing more
- * from the user, so the card folds to one line that opens it there; the
- * hidden card keeps checking, so the suggestion returns if the event goes.
+ * the only row of buttons is the card's main actions. Open-ended range
+ * meetings without a booking link render as follow-up Task cards while
+ * keeping their extracted range in the underlying proposal for the panel's
+ * Find Times button. A meeting's quote of the email's time words opens the
+ * evidence it came from; once the meeting is on the calendar the scheduler
+ * shows when it is, so the card drops the quote and moves its own actions
+ * into the scheduler's row: Dismiss beside Open in Calendar, Edit in ⋯. A
+ * meeting found on the calendar needs nothing more from the user, so the
+ * card folds to one line that opens it there; the hidden card keeps
+ * checking, so the suggestion returns if the event goes.
  */
 function ProposalCard({ proposal, index, source, suggestions, scheduling, ownEmails, ownNames, people: conversation, senderNames, bookingUrl }: {
   proposal: ActionProposal;
@@ -325,21 +354,24 @@ function ProposalCard({ proposal, index, source, suggestions, scheduling, ownEma
   const schedulerId = useId();
   const [matchedEvent, setMatchedEvent] = useState<ScheduleEvent | null>(null);
   const matched = matchedEvent !== null;
-  const note = uncertaintyNote(proposal);
-  const kind = proposal.type === "task" ? "Task" : proposal.intent === "attend" ? "Event" : "Meeting";
-  const edit = () => suggestions.onReview(index, proposal, "edit");
-  const dismiss = <button type="button" className="btn btn-sm" onClick={() => suggestions.onDiscard(index)}>Dismiss</button>;
-  const where = proposal.type === "meeting" ? meetingPlace(proposal.location, matchedEvent?.conferenceUrl) : null;
-  const people = proposal.type === "meeting" ? participantsText(proposal.participants, ownEmails, ownNames) : "";
+  const now = new Date();
   const meeting = proposal.type === "meeting" ? proposal : null;
   const meetingIdentity = meeting ? { title: meeting.title, location: meeting.location, sourceMessageId: meeting.evidence.sourceMessageId, people: conversation, senderNames } : undefined;
-  const suggestionPlan = meeting ? planMeeting(meeting, new Date(), scheduling.preferences.defaultDurationMinutes) : null;
+  const suggestionPlan = meeting ? planMeeting(meeting, now, scheduling.preferences.defaultDurationMinutes) : null;
   // A meeting still to be arranged over a range searches in Availability,
   // not here; checked times (exact, announced, dated, undated) stay.
   const isRangeMeeting = Boolean(meeting && meeting.intent === "schedule" && suggestionPlan?.query?.kind === "range" && !scheduling.offeredTimesShown);
+  const rangeTask = isRangeMeeting && !bookingUrl && meeting ? scheduleFollowUpTask(meeting, now) : null;
+  const displayProposal: ActionProposal = rangeTask ?? proposal;
+  const note = uncertaintyNote(displayProposal);
+  const kind = displayProposal.type === "task" ? "Task" : displayProposal.intent === "attend" ? "Event" : "Meeting";
+  const edit = () => suggestions.onReview(index, displayProposal, "edit");
+  const dismiss = <button type="button" className="btn btn-sm" onClick={() => suggestions.onDiscard(index)}>Dismiss</button>;
+  const where = displayProposal.type === "meeting" ? meetingPlace(displayProposal.location, matchedEvent?.conferenceUrl) : null;
+  const people = displayProposal.type === "meeting" ? participantsText(displayProposal.participants, ownEmails, ownNames) : "";
   // The email's own words, quoted so they read as what was asked rather than as a description.
   // Punctuation-only AI placeholders carry no timing; keep the evidence under its generic label.
-  const quote = proposal.type === "meeting" && !matched && /[\p{L}\p{N}]/u.test(proposal.rawTimeLanguage) ? proposal.rawTimeLanguage : null;
+  const quote = displayProposal.type === "meeting" && !matched && /[\p{L}\p{N}]/u.test(displayProposal.rawTimeLanguage) ? displayProposal.rawTimeLanguage : null;
   const hasResolvedTime = Boolean(
     suggestionPlan?.query?.kind === "specific"
     || suggestionPlan?.day
@@ -377,13 +409,13 @@ function ProposalCard({ proposal, index, source, suggestions, scheduling, ownEma
   } : undefined;
   // Not an AI request: the reminder is reviewed like any other suggested task.
   // A less common choice than offering times, so it waits in the ⋯ menu with Edit and Dismiss.
-  const remind = proposal.type === "meeting" && proposal.intent === "schedule"
-    ? [{ label: "Remind Me", onSelect: () => suggestions.onReview(-1, reminderTask(proposal, new Date()), "accept") }]
+  const remind = displayProposal.type === "meeting" && displayProposal.intent === "schedule"
+    ? [{ label: "Remind Me", onSelect: () => suggestions.onReview(-1, reminderTask(displayProposal, new Date()), "accept") }]
     : [];
-  const due = proposal.type === "task" ? proposalDueText(proposal) : null;
+  const due = displayProposal.type === "task" ? proposalDueText(displayProposal) : null;
   const onCalendar = matchedEvent ? <p className="proposal-on-calendar">
     <CircleCheck size={ICON_SIZE.xs} aria-hidden="true" />
-    <span><strong>{proposal.title}</strong> is already on your calendar{titlesDiffer(proposal.title, matchedEvent.title) ? <> as {matchedEvent.title}</> : null}.</span>
+    <span><strong>{displayProposal.title}</strong> is already on your calendar{titlesDiffer(displayProposal.title, matchedEvent.title) ? <> as {matchedEvent.title}</> : null}.</span>
     {where?.joinUrl || scheduling.onOpenCalendarEvent ? <span className="proposal-on-calendar-actions">
     {where?.joinUrl ? <a className="proposal-on-calendar-join" href={where.joinUrl} title={where.joinUrl} onClick={(event) => { event.preventDefault(); void openUrl(where.joinUrl!); }}><Video size={ICON_SIZE.sm} aria-hidden="true" />Join</a> : null}
     {scheduling.onOpenCalendarEvent ? <button type="button" className="btn-link" onClick={() => scheduling.onOpenCalendarEvent!(matchedEvent)}><CalendarCheck size={ICON_SIZE.sm} aria-hidden="true" />Open in Calendar</button> : null}
@@ -396,11 +428,11 @@ function ProposalCard({ proposal, index, source, suggestions, scheduling, ownEma
       </div>
       {matched ? null : <MoreActionsMenu label="More actions" actions={[{ label: "Edit", onSelect: edit }, ...remind, { label: "Dismiss", onSelect: () => suggestions.onDiscard(index) }]} />}
     </div>
-    <strong>{proposal.title}</strong>
+    <strong>{displayProposal.title}</strong>
     {note ? <p className="proposal-uncertain">
       <CircleAlert size={ICON_SIZE.xs} aria-hidden="true" /><span>{note}</span>
     </p> : null}
-    {proposal.type === "meeting" ? <>
+    {displayProposal.type === "meeting" ? <>
       {quote ? evidence : matched || hasResolvedTime ? null : <p>Time not specified</p>}
       {where?.joinUrl ? <p className="proposal-detail"><Video size={ICON_SIZE.sm} aria-hidden="true" /><span>
         {where.place ? <>{where.place} · </> : null}
@@ -408,29 +440,29 @@ function ProposalCard({ proposal, index, source, suggestions, scheduling, ownEma
         <a href={where.joinUrl} title={where.joinUrl} onClick={(event) => { event.preventDefault(); void openUrl(where.joinUrl!); }}>{where.place ? "Join" : "Join video meeting"}</a>
       </span></p> : where?.place ? <p className="proposal-detail"><MapPin size={ICON_SIZE.sm} aria-hidden="true" /><span><EventLocation location={where.place} /></span></p> : null}
       {people ? <p className="proposal-detail"><Users size={ICON_SIZE.sm} aria-hidden="true" /><span>{people}</span></p> : null}
-    </> : proposal.notes || due ? <p>{[proposal.notes, due ? `Due ${due}` : null].filter(Boolean).join(" · ")}</p> : null}
+    </> : displayProposal.notes || due ? <p>{[displayProposal.notes, due ? `Due ${due}` : null].filter(Boolean).join(" · ")}</p> : null}
     {bookingUrl ? <div className="proposal-actions">
       <a className="btn btn-sm btn-primary" href={bookingUrl} title={bookingUrl} onClick={(event) => { event.preventDefault(); void openUrl(bookingUrl); }}>Open booking page</a>
       <button type="button" className="btn btn-sm" aria-expanded={offerOwnTimes} aria-controls={schedulerId} onClick={() => setOfferOwnTimes((shown) => !shown)}>Offer my own times</button>
     </div> : null}
-    {proposal.type === "meeting" ? <div id={schedulerId} hidden={Boolean(bookingUrl) && !offerOwnTimes}>
+    {displayProposal.type === "meeting" ? <div id={schedulerId} hidden={Boolean(bookingUrl) && !offerOwnTimes}>
     {isRangeMeeting ? <div className="meeting-scheduler" role="group" aria-label="Schedule">
       <div className="meeting-scheduler-actions">
         <button type="button" className="btn btn-sm btn-primary" onClick={findTimes}>Find Times</button>
       </div>
-    </div> : proposal.type === "meeting" && proposal.intent === "schedule" && scheduling.offeredTimesShown ? <div className="meeting-scheduler" role="group" aria-label="Schedule">
+    </div> : displayProposal.intent === "schedule" && scheduling.offeredTimesShown ? <div className="meeting-scheduler" role="group" aria-label="Schedule">
       <p className="context-status">The email offers times for this meeting.</p>
       <div className="meeting-scheduler-actions">
         <button type="button" className="btn btn-sm btn-primary" onClick={showOfferedTimes}>Choose a Time in Availability</button>
       </div>
-    </div> : proposal.type === "meeting" ? <FindTimesCard
-      key={[proposal.intent, proposal.normalizedStart, proposal.normalizedEnd, proposal.eventDate, proposal.searchRangeStart, proposal.searchRangeEnd, proposal.weekdays?.join(","), proposal.durationMinutes, proposal.timeZone].join("|")}
-      plan={planMeeting(proposal, new Date(), scheduling.preferences.defaultDurationMinutes)}
+    </div> : <FindTimesCard
+      key={[displayProposal.intent, displayProposal.normalizedStart, displayProposal.normalizedEnd, displayProposal.eventDate, displayProposal.searchRangeStart, displayProposal.searchRangeEnd, displayProposal.weekdays?.join(","), displayProposal.durationMinutes, displayProposal.timeZone].join("|")}
+      plan={planMeeting(displayProposal, new Date(), scheduling.preferences.defaultDurationMinutes)}
       preferences={scheduling.preferences}
       calendarConnected={scheduling.calendarConnected}
       // The AI section stays read-only; Thread Chat is where to ask for other days in words.
       ai={null}
-      onAddToCalendar={(slot) => scheduling.onAddToCalendar(index, proposal, slot)}
+      onAddToCalendar={(slot) => scheduling.onAddToCalendar(index, displayProposal, slot)}
       onReplyWithTimes={scheduling.onReplyWithTimes}
       onConfirmTime={scheduling.onConfirmTime}
       onOpenCalendarSettings={scheduling.onOpenCalendarSettings}
@@ -441,10 +473,10 @@ function ProposalCard({ proposal, index, source, suggestions, scheduling, ownEma
       onFindOtherTimes={onFindOtherTimes}
       matchedActions={dismiss}
       moreActions={[{ label: "Edit", onSelect: edit }]}
-    /> : null}
+    />}
     </div> : null}
-    {proposal.type === "task" ? <div className="proposal-actions">
-      <button type="button" className="btn btn-sm btn-primary" onClick={() => suggestions.onReview(index, proposal, "accept")}>Add Task…</button>
+    {displayProposal.type === "task" ? <div className="proposal-actions">
+      <button type="button" className="btn btn-sm btn-primary" onClick={() => suggestions.onReview(index, displayProposal, "accept")}>Add Task…</button>
     </div> : null}
     {quote ? null : evidence}
   </article></>;

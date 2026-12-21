@@ -889,11 +889,14 @@ describe("conversation brief", () => {
     await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
     const panel = screen.getByRole("complementary", { name: "Conversation context" });
     fireEvent.click(await within(panel).findByRole("button", { name: "Get Brief" }));
-    expect(await within(panel).findByText("Walkthrough")).toBeInTheDocument();
+    expect(await within(panel).findByText("Schedule: Walkthrough")).toBeInTheDocument();
+    // Welcome is bulk mail, so no header Find Times shows while reading; Suggestions must not add one either.
+    expect(within(panel).queryByRole("button", { name: "Find Times" })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Reply" }));
     await screen.findByRole("dialog", { name: "Reply Message" });
     const availability = await within(panel).findByRole("region", { name: "Availability" });
+    expect(within(panel).getAllByRole("button", { name: "Find Times" })).toHaveLength(1);
     find.mockClear();
     fireEvent.click(within(availability).getByRole("button", { name: "Find Times" }));
 
@@ -902,6 +905,42 @@ describe("conversation brief", () => {
       rangeStart: searchRangeStart, rangeEnd: new Date(searchRangeEnd).toISOString(), preferences: expect.objectContaining({ defaultDurationMinutes: 45 }),
     })));
     expect(findTimes).not.toHaveBeenCalled();
+  });
+
+  it("removes the underlying range meeting suggestion when accepting its follow-up task card", async () => {
+    clearScheduleCache();
+    await enableAi({ summarize: true, actionExtraction: true, draftAssist: true });
+    mockConnectedCalendar();
+    vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
+    const searchRangeStart = new Date(Date.now() + 4 * 86_400_000).toISOString();
+    const searchRangeEnd = new Date(Date.now() + 9 * 86_400_000).toISOString();
+    const meeting: MeetingProposal = {
+      type: "meeting", intent: "schedule", title: "Walkthrough", participants: [], location: null, rawTimeLanguage: "early next week",
+      normalizedStart: null, normalizedEnd: null, searchRangeStart, searchRangeEnd, durationMinutes: 45, timeZone: null, confidence: 0.9,
+      evidence: { sourceMessageId: "welcome-message", excerpt: "early next week" },
+    };
+    vi.spyOn(mailClient, "briefThread").mockResolvedValue({ ...briefResult, analysis: { proposals: [meeting], hiddenCount: 0 } });
+    vi.spyOn(mailClient, "listGoals").mockResolvedValue([]);
+    vi.spyOn(mailClient, "createTask").mockResolvedValue({
+      id: "task-1", accountId: "you@example.com", threadId: "welcome", sourceMessageId: "welcome-message",
+      subjectSnapshot: "Welcome to ThreeStrands", title: "Schedule: Walkthrough", notes: "Asked for “early next week”",
+      kind: "action", dueKind: "date", dueValue: "2026-12-22", timeZone: null, repeatIntervalDays: null,
+      status: "open", completionSource: null, evidenceText: "early next week", waitAfter: null,
+      createdAt: "2026-12-21T00:00:00Z", updatedAt: "2026-12-21T00:00:00Z", completedAt: null,
+    });
+    const removeSuggestion = vi.spyOn(mailClient, "removeThreadSuggestion").mockResolvedValue(true);
+    render(<App />);
+    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    const panel = screen.getByRole("complementary", { name: "Conversation context" });
+    fireEvent.click(await within(panel).findByRole("button", { name: "Get Brief" }));
+    expect(await within(panel).findByText("Schedule: Walkthrough")).toBeInTheDocument();
+
+    fireEvent.click(within(panel).getByRole("button", { name: "Add Task…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Add Task" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Add Task" }));
+
+    await waitFor(() => expect(removeSuggestion).toHaveBeenCalledWith("welcome", expect.any(String), meeting));
+    await waitFor(() => expect(within(panel).queryByText("Schedule: Walkthrough")).not.toBeInTheDocument());
   });
 
   it("reads the conversation for Find Times in a reply's panel when Draft Assist is on", async () => {

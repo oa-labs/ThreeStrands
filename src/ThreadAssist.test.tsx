@@ -8,7 +8,7 @@ import { mailClient } from "./data/client";
 import { meetingProposalKey } from "./scheduling";
 import { clearSchedulingSessions, ensureMeetingSession, readSchedulingSession, threadSessionKey } from "./schedulingSession";
 import { AVAILABILITY_SECTION_ID } from "./RecipientSections";
-import { briefScope, repeatsBriefLine, conversationPeople, meetingPlace, proposalDueText, ownNamesIn, participantName, participantsText, reminderTask, ThreadAssist, uncertaintyNote, type ThreadAssistProps } from "./ThreadAssist";
+import { briefScope, repeatsBriefLine, conversationPeople, meetingPlace, proposalDueText, ownNamesIn, participantName, participantsText, reminderTask, scheduleFollowUpTask, ThreadAssist, uncertaintyNote, type ThreadAssistProps } from "./ThreadAssist";
 import type { ActionProposal, MeetingProposal, ThreadDetail } from "./domain";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
@@ -646,7 +646,7 @@ describe("ThreadAssist", () => {
 
   it.each([".", " ... ", "\u201c.\u201d", "\u2014", "", " \t\n"])("keeps evidence accessible when meeting timing contains no words or numbers: %j", (rawTimeLanguage) => {
     const meeting: ActionProposal = {
-      type: "meeting", intent: "schedule", title: "Website kickoff", participants: [], location: null,
+      type: "meeting", intent: "attend", title: "Website kickoff", participants: [], location: null,
       rawTimeLanguage, normalizedStart: null, normalizedEnd: null, searchRangeStart: null, searchRangeEnd: null,
       durationMinutes: 30, timeZone: null, confidence: 0.9,
       evidence: { sourceMessageId: "message-1", excerpt: "Let's discuss the website." },
@@ -661,9 +661,28 @@ describe("ThreadAssist", () => {
     expect(screen.getByText(meeting.evidence.excerpt)).toBeVisible();
   });
 
-  it.each(["next week", "14:30", "\u4e0b\u5468\u4e8c"])("preserves meeting timing with words or numbers: %s", (rawTimeLanguage) => {
+  it.each([".", " ... ", "\u201c.\u201d", "\u2014", "", " \t\n"])("omits Asked for note on a range meeting task card when timing has no words or numbers: %j", (rawTimeLanguage) => {
     const meeting: ActionProposal = {
       type: "meeting", intent: "schedule", title: "Website kickoff", participants: [], location: null,
+      rawTimeLanguage, normalizedStart: null, normalizedEnd: null, searchRangeStart: null, searchRangeEnd: null,
+      durationMinutes: 30, timeZone: null, confidence: 0.9,
+      evidence: { sourceMessageId: "message-1", excerpt: "Let's discuss the website." },
+    };
+    render(<ThreadAssist {...props({ suggestions: { requested: true, proposals: [meeting] } })} />);
+
+    expect(screen.getByText("Task")).toBeInTheDocument();
+    expect(screen.getByText("Schedule: Website kickoff")).toBeInTheDocument();
+    expect(screen.queryByText(/Asked for/)).not.toBeInTheDocument();
+    expect(screen.getByText("Due Tomorrow")).toBeInTheDocument();
+    const evidence = screen.getByText("From the email");
+    fireEvent.click(evidence);
+    expect(evidence.closest("details")).toHaveAttribute("open");
+    expect(screen.getByText(meeting.evidence.excerpt)).toBeVisible();
+  });
+
+  it.each(["next week", "14:30", "\u4e0b\u5468\u4e8c"])("preserves meeting timing with words or numbers: %s", (rawTimeLanguage) => {
+    const meeting: ActionProposal = {
+      type: "meeting", intent: "attend", title: "Website kickoff", participants: [], location: null,
       rawTimeLanguage, normalizedStart: null, normalizedEnd: null, searchRangeStart: null, searchRangeEnd: null,
       durationMinutes: 30, timeZone: null, confidence: 0.9,
       evidence: { sourceMessageId: "message-1", excerpt: `Let's meet ${rawTimeLanguage}.` },
@@ -731,25 +750,29 @@ describe("ThreadAssist", () => {
     const onFindTimes = vi.fn();
     render(<ThreadAssist {...props({ suggestions: { requested: true, proposals: [meeting], onReview }, scheduling: { calendarConnected: true, onFindTimes } })} />);
 
+    // Open-ended range meetings render as follow-up Task cards instead of a second Find Times button.
+    expect(screen.getByText("Task")).toBeInTheDocument();
+    expect(screen.getByText("Schedule: Website kickoff")).toBeInTheDocument();
+    expect(screen.getByText("Asked for \u201csometime next week\u201d \u00b7 Due Tomorrow")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Schedule" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Find Times" })).not.toBeInTheDocument();
+    expect(find).not.toHaveBeenCalled();
+
     // The flag names what may be wrong; Edit stays in the shared card menu.
     expect(screen.getByText("Unclear which week").closest(".proposal-uncertain")).not.toBeNull();
     expect(screen.queryByRole("button", { name: /Edit to check/ })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "More actions" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Edit" }));
-    expect(onReview).toHaveBeenCalledWith(0, meeting, "edit");
-    // The email's wording of the time reads as a quote, not a description.
-    expect(screen.getByText("sometime next week")).toHaveClass("proposal-time-language");
+    expect(onReview).toHaveBeenCalledWith(0, expect.objectContaining({ type: "task", title: "Schedule: Website kickoff" }), "edit");
     expect(screen.queryByText(/%/)).not.toBeInTheDocument();
-    // A meeting still to be arranged over a range searches in Availability,
-    // with only this link here; nothing is checked in the card.
-    const schedule = screen.getByRole("group", { name: "Schedule" });
-    expect(within(schedule).getByRole("button", { name: "Find Times" })).toBeInTheDocument();
-    expect(find).not.toHaveBeenCalled();
-    fireEvent.click(within(schedule).getByRole("button", { name: "Find Times" }));
-    expect(onFindTimes).toHaveBeenCalledWith(meeting);
-    // The quote is the way into the evidence, so the card has no second "From the email".
-    expect(screen.queryByText("From the email")).not.toBeInTheDocument();
-    fireEvent.click(screen.getByText("sometime next week"));
+
+    // Primary action opens task creation for the derived follow-up task.
+    fireEvent.click(screen.getByRole("button", { name: "Add Task…" }));
+    expect(onReview).toHaveBeenCalledWith(0, expect.objectContaining({ type: "task", title: "Schedule: Website kickoff" }), "accept");
+    expect(onFindTimes).not.toHaveBeenCalled();
+
+    // Evidence remains accessible under "From the email".
+    fireEvent.click(screen.getByText("From the email"));
     expect(screen.getByText("Let's meet next week.")).toBeVisible();
     expect(screen.queryByText(/message-unknown/)).not.toBeInTheDocument();
   });
@@ -1014,20 +1037,48 @@ describe("ThreadAssist", () => {
     expect(uncertaintyNote({ ...taskProposal, dueKind: "datetime", dueValue: "2026-12-01T10:00:00", timeZone: null })).toBe("Time zone not stated");
   });
 
-  it("offers Remind Me on a meeting still to be arranged, as a task due tomorrow for review", async () => {
-    const meeting: ActionProposal = {
+  it("renders an open-ended range meeting as a follow-up task due tomorrow without a second Find Times", async () => {
+    const meeting: MeetingProposal = {
       type: "meeting", intent: "schedule", title: "Joint event planning with Marek Hajn", participants: ["Marek Hajn", "you@example.com"], location: null,
       rawTimeLanguage: "sometime in December", normalizedStart: null, normalizedEnd: null,
       searchRangeStart: null, searchRangeEnd: null, durationMinutes: null, timeZone: null, confidence: 0.9,
       evidence: { sourceMessageId: "message-1", excerpt: "send a few December times" },
     };
-    vi.spyOn(mailClient, "findAvailability").mockResolvedValue({ candidates: [], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });
+    const onReview = vi.fn();
+    render(<ThreadAssist {...props({ ownEmails: ["you@example.com"], suggestions: { requested: true, proposals: [meeting], onReview }, scheduling: { calendarConnected: true } })} />);
+    expect(screen.getByText("Task")).toBeInTheDocument();
+    expect(screen.getByText("Schedule: Joint event planning with Marek Hajn")).toBeInTheDocument();
+    expect(screen.getByText("Asked for \u201csometime in December\u201d \u00b7 Due Tomorrow")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Find Times" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+    expect(screen.queryByRole("menuitem", { name: "Remind Me" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Add Task…" }));
+    const [index, task, intent] = onReview.mock.calls[0];
+    expect(index).toBe(0);
+    expect(intent).toBe("accept");
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    expect(task).toMatchObject({ type: "task", title: "Schedule: Joint event planning with Marek Hajn", dueKind: "date", evidence: meeting.evidence });
+    expect(task.dueValue).toBe(`${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, "0")}-${String(tomorrow.getDate()).padStart(2, "0")}`);
+    expect(scheduleFollowUpTask(meeting, new Date(2026, 11, 31)).dueValue).toBe("2027-01-01");
+    expect(scheduleFollowUpTask({ ...meeting, title: "Schedule kickoff" }, new Date(2026, 11, 31)).title).toBe("Schedule kickoff");
+    expect(scheduleFollowUpTask({ ...meeting, rawTimeLanguage: " — " }, new Date(2026, 11, 31)).notes).toBeNull();
+  });
+
+  it("offers Remind Me on a concrete-time meeting still to be arranged, as a task due tomorrow for review", async () => {
+    const start = new Date(Date.now() + 26 * 3_600_000).toISOString();
+    const meeting: MeetingProposal = {
+      type: "meeting", intent: "schedule", title: "Joint event planning with Marek Hajn", participants: ["Marek Hajn", "you@example.com"], location: null,
+      rawTimeLanguage: "Thursday at 3", normalizedStart: start, normalizedEnd: new Date(Date.parse(start) + 30 * 60_000).toISOString(),
+      searchRangeStart: null, searchRangeEnd: null, durationMinutes: 30, timeZone: null, confidence: 0.9,
+      evidence: { sourceMessageId: "message-1", excerpt: "Thursday at 3?" },
+    };
+    vi.spyOn(mailClient, "checkProposedTime").mockResolvedValue({ status: "free", conflicts: [], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });
+    vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
     const onReview = vi.fn();
     render(<ThreadAssist {...props({ ownEmails: ["you@example.com"], suggestions: { requested: true, proposals: [meeting], onReview }, scheduling: { calendarConnected: true } })} />);
     expect(screen.getByText("Marek Hajn and you")).toBeInTheDocument();
-    // The range searches in Availability, with only this link here.
-    expect(screen.getByRole("button", { name: "Find Times" })).toBeInTheDocument();
-    // A less common choice than offering times, so it waits in ⋯ beside Edit and Dismiss.
+    // A less common choice than checking the proposed time, so it waits in ⋯ beside Edit and Dismiss.
     expect(screen.queryByRole("button", { name: "Remind Me" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "More actions" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Remind Me" }));
@@ -1108,7 +1159,7 @@ describe("ThreadAssist", () => {
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
   });
 
-  it("links a meeting suggestion's range to the shared Availability card, keeping the AI section free of text entry", async () => {
+  it("renders a meeting suggestion's range as a task card, keeping the AI section free of Find Times and text entry", async () => {
     const meeting: ActionProposal = {
       type: "meeting", intent: "schedule", title: "Website kickoff", participants: [], location: null,
       rawTimeLanguage: "next week", normalizedStart: null, normalizedEnd: null,
@@ -1117,18 +1168,17 @@ describe("ThreadAssist", () => {
     };
     const find = vi.spyOn(mailClient, "findAvailability").mockResolvedValue({ candidates: [], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });
     const findTimes = vi.spyOn(mailClient, "findTimes");
-    const onFindTimes = vi.fn();
-    render(<ThreadAssist {...props({ detail: summarized, suggestions: { requested: true, proposals: [taskProposal, meeting] }, scheduling: { calendarConnected: true, onFindTimes } })} />);
+    render(<ThreadAssist {...props({ detail: summarized, suggestions: { requested: true, proposals: [taskProposal, meeting] }, scheduling: { calendarConnected: true } })} />);
 
-    // No chips, text entry, or calendar check here; the times live in
-    // Availability, where the meeting's Find Times points.
-    expect(screen.getByRole("button", { name: "Find Times" })).toBeInTheDocument();
+    // No Find Times, chips, text entry, or calendar check here; the header's
+    // Find Times reuses the meeting's range instead.
+    expect(screen.queryByRole("button", { name: "Find Times" })).not.toBeInTheDocument();
+    expect(screen.getByText("Schedule: Website kickoff")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Add Task…" })).toHaveLength(2);
     expect(screen.queryByRole("button", { name: "Afternoons" })).not.toBeInTheDocument();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
     expect(find).not.toHaveBeenCalled();
     expect(findTimes).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Find Times" }));
-    expect(onFindTimes).toHaveBeenCalledWith(meeting);
   });
 
   describe("scheduling sessions from suggestions", () => {
@@ -1153,13 +1203,17 @@ describe("ThreadAssist", () => {
       return target;
     };
 
-    it("starts the session once for a range meeting, focuses Availability, and lets a second meeting take over", async () => {
-      const first = rangeMeeting("Planning");
-      const second = rangeMeeting("Planning review");
+    it("starts the session once for a booking-link range meeting, focuses Availability, and lets a second meeting take over", async () => {
+      const first: MeetingProposal = { ...rangeMeeting("Planning"), rawTimeLanguage: "book a time here", evidence: { sourceMessageId: "message-1", excerpt: "Please book a time here." } };
+      const second: MeetingProposal = { ...rangeMeeting("Planning review"), rawTimeLanguage: "book a time here", evidence: { sourceMessageId: "message-1", excerpt: "Please book a time here." } };
+      const bookingDetail = { ...detail, messages: [{ ...detail.messages[0], bodyHtml: '<p><a href="https://appointments.example.org/planning">Book a time here</a></p>', bodyText: "Please book a time here." }] };
       const onFindTimes = seeding();
       const target = availability();
       try {
-        render(<ThreadAssist {...props({ suggestions: { requested: true, proposals: [first, second] }, scheduling: { calendarConnected: true, threadId: detail.thread.id, onFindTimes } })} />);
+        render(<ThreadAssist {...props({ detail: bookingDetail, suggestions: { requested: true, proposals: [first, second] }, scheduling: { calendarConnected: true, threadId: detail.thread.id, onFindTimes } })} />);
+        const [firstOffer, secondOffer] = screen.getAllByRole("button", { name: "Offer my own times" });
+        fireEvent.click(firstOffer);
+        fireEvent.click(secondOffer);
         const [firstButton, secondButton] = screen.getAllByRole("button", { name: "Find Times" });
         fireEvent.click(firstButton);
         expect(onFindTimes).toHaveBeenCalledWith(first);

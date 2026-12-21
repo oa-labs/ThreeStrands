@@ -668,11 +668,12 @@ export function App() {
   const reviewActionProposal = useCallback((index: number, proposal: ActionProposal, intent: "edit" | "accept") => {
     if (!visibleDetail || !actionProposalSource) return;
     if (proposal.type === "task") {
-      setTaskEditor({ kind: "proposal", thread: visibleDetail, source: actionProposalSource, index, proposal, intent });
+      const sourceProposal = index >= 0 ? actionProposals[index] : undefined;
+      setTaskEditor({ kind: "proposal", thread: visibleDetail, source: actionProposalSource, index, proposal, sourceProposal, intent });
     } else {
       setMeetingEditor({ index, proposal });
     }
-  }, [actionProposalSource, setMeetingEditor, setTaskEditor, visibleDetail]);
+  }, [actionProposalSource, actionProposals, setMeetingEditor, setTaskEditor, visibleDetail]);
 
   // Opening a conversation replaces the composer, so save the draft first; it stays in Drafts.
   const openThreadFromDraft = useCallback((threadId: string) => {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import type { Goal, TaskProposal, ThreadDetail, ThreadTask } from "./domain";
+import type { ActionProposal, Goal, TaskProposal, ThreadDetail, ThreadTask } from "./domain";
 import { isTaskOwnerAccount } from "./taskAccounts";
 import type { TaskWorkspaceHandle } from "./TaskSidebar";
 import type { TaskEditorValues } from "./TaskEditorDialog";
@@ -26,6 +26,8 @@ export type TaskEditorState =
     source: ProposalSource;
     index: number;
     proposal: TaskProposal;
+    /** The underlying suggestion in `actionProposals` to remove when accepted, when it differs from `proposal`. */
+    sourceProposal?: ActionProposal;
     intent: "edit" | "accept";
   };
 
@@ -141,7 +143,10 @@ export function useTaskActions({
     });
     // A suggestion that became a task is done: it leaves Suggested, like a
     // meeting added to the calendar, and the task shows under Tasks instead.
-    if (taskEditor.kind === "proposal") removeActionProposal(taskEditor.source, taskEditor.proposal);
+    if (taskEditor.kind === "proposal") {
+      const target = taskEditor.sourceProposal ?? (taskEditor.index >= 0 ? taskEditor.proposal : null);
+      if (target) removeActionProposal(taskEditor.source, target);
+    }
     setTaskEditor(null);
     if (taskEditor.kind === "new") taskEditor.onSaved?.(created);
     setTaskRevision((current) => current + 1);
