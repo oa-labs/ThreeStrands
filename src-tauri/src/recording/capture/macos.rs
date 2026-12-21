@@ -1,5 +1,4 @@
-//! macOS capture through Core Audio, ported from the stage 0 spike
-//! (`spikes/meeting-recording/src/tap.rs`).
+//! macOS capture through Core Audio.
 //!
 //! - **Microphone:** an IOProc on the default input device. It follows
 //!   changes of the default input (headphones plugged in), devices that

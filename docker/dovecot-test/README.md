@@ -49,20 +49,16 @@ Test account: `test@threestrands.test` / `testpassword`.
   `dovecot-acl` file withhold the keyword-creation right, so the server reports
   `PERMANENTFLAGS = (\Deleted \Seen …)` with no `\*` and refuses to persist an
   arbitrary keyword, exactly like Proton Bridge. System flags stay writable.
-  Verified over the wire by `examples/imap_spike.rs` check 4
-  (`admits arbitrary keywords? false`; an unknown keyword does not survive a
-  re-fetch). This is what forces the primary account onto label-folders rather
-  than keyword-labels, so the harness now exercises that path.
+  The original IMAP probe confirmed over the wire that an unknown keyword
+  did not survive a re-fetch. This forces the primary account onto
+  label-folders, the path the harness exercises.
 
 ## Re-verifying
 
-Run the Phase-2 Slice-1 integration tests, or the spike example directly:
+Run the live IMAP provider tests from the repository root:
 
 ```sh
 scripts/dovecot-test-server.sh up
-cargo run --example imap_spike -- \
-  --fingerprint "$(scripts/dovecot-test-server.sh fingerprint)"
+THREESTRANDS_IMAP_IT=1 DOVECOT_TEST_FP="$(scripts/dovecot-test-server.sh fingerprint)" \
+  cargo test --manifest-path src-tauri/Cargo.toml --lib provider::imap::provider::tests::live:: -- --test-threads=1
 ```
-
-Check 4 asserts `\*` is absent and that an arbitrary keyword STORE does not
-persist.

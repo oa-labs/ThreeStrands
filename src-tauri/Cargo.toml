@@ -201,19 +201,6 @@ tokio = { version = "1", features = ["test-util"] }
 # verifier's reject/accept tests run against real DER bytes rather than a
 # hand-rolled fixture (src/provider/imap/tls.rs).
 rcgen = "0.14"
-# --- Phase 2 IMAP spike (THROWAWAY, dev-only) ----------------------------
-# `examples/imap_spike.rs` (the Slice 0 probe) imports `rustls_pki_types`
-# directly; the client/TLS crates it shares with the shipped connection layer
-# now live in [dependencies]. This one stays dev-only. Delete with the example
-# when the throwaway spike is removed.
-rustls-pki-types = "1"
-
-# The spike probe is a cargo EXAMPLE, not part of the lib/bin, so it is never
-# linked into the shipped app. Run it with:
-#   cargo run --example imap_spike
-[[example]]
-name = "imap_spike"
-path = "examples/imap_spike.rs"
 
 # Line tables keep file/line backtraces while making debug builds far
 # smaller than full debug info.

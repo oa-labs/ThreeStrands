@@ -1,15 +1,15 @@
 # Meeting recording spike findings
 
 **Date:** 2026-11-26. **Plan:** [Meeting recording and transcription](meeting-recording-plan.md),
-stage 0. **Code:** [`spikes/meeting-recording/`](../spikes/meeting-recording/README.md),
-a throwaway crate with its own workspace and lockfile.
+stage 0. The prototype crate was removed after the app's recording and
+transcription implementation took over.
 
 **Where it ran:** the developer's tart VM: macOS 26.6.2 on arm64, 6 vCPUs,
 16 GB of memory, and Apple's Virtual Sound Device. The VM's GPU is Apple's
 paravirtual device (Metal family Apple5, no simdgroup matrix support), so its
 Metal timings don't represent real hardware. Its microphone is silent, and
 there is no acoustic path from its speakers to its microphone.
-`run-on-host.sh` covers what needs a real Mac. See [Still open](#still-open).
+See [Still open](#still-open) for checks that need a real Mac.
 
 The test speech is a 54-second, two-topic meeting script read by macOS `say`.
 Accuracy is word error rate (WER) against that script. Clean synthetic speech
@@ -143,7 +143,7 @@ system segments overlapping it in time, ±1 second. Recommended threshold:
 leaves margin below it and above the overlap line (0.25).
 
 Real rooms add reverb and level changes, and conferencing apps already cancel
-some echo. `run-on-host.sh` checks this on speakers and on headphones.
+some echo. The host check covers both speakers and headphones.
 
 ### Build and supply chain
 
@@ -180,15 +180,15 @@ some echo. `run-on-host.sh` checks this on speakers and on headphones.
 
 Needs the developer's Mac:
 
-1. **A real call** through `run-on-host.sh`, once on speakers and once on
-   headphones: echo levels, merge quality, and Metal RTF for Fast and
-   Accurate.
-2. **The system-audio permission prompt:** when it appears, which app it
-   names when run from Terminal versus the bundled app, and what the tap
-   delivers after the user denies it.
-3. **The tap floor:** the developer set it at macOS 14.4 on 2026-11-27. Run
-   `capture` in a tart macOS 14.4 VM to confirm the tap records there. Below
-   14.4 the app records the microphone only.
+1. **A real call** recorded in ThreeStrands, once on speakers and once on
+   headphones, to measure echo levels, merge quality, and Metal RTF for Fast
+   and Accurate.
+2. **The system-audio permission prompt** in the bundled app. Check when it
+   appears, which app it names, and what the tap delivers after the user
+   denies it.
+3. **The tap floor.** The developer set it at macOS 14.4 on 2026-11-27.
+   Confirm that ThreeStrands records system audio in a macOS 14.4 VM.
+   Below 14.4 the app records the microphone only.
 
 Decided without measuring:
 

@@ -739,10 +739,8 @@ Each stage works without the ones after it. Add a user-facing changelog entry
 in the first stage users can see (stage 2), and extend it in later stages.
 
 0. **Spike.** *Ran 2026-11-26 in the VM.* See the
-   [findings](meeting-recording-spike-findings.md) and the throwaway
-   crate in `spikes/meeting-recording/`. Still open: the host run (a real call
-   on speakers and on headphones, Metal speed, the permission prompt) and
-   confirming the tap records on macOS 14.4, the floor. Parakeet is deferred. The original scope: record a call
+   [findings](meeting-recording-spike-findings.md), including the remaining
+   host checks for the app. Parakeet is deferred. The original scope: record a call
    through a macOS process tap and the microphone to WAV. Build `whisper-rs` with
    Metal in CI. Measure realtime factor, memory, battery, and echo duplication
    with and without headphones. Also settle three questions:
