@@ -759,6 +759,9 @@ pub(crate) mod tests {
         async fn attachment_bytes(&self, _: &str, _: &str) -> ProviderResult<Vec<u8>> {
             unreachable!()
         }
+        async fn raw_message(&self, _: &str) -> ProviderResult<Vec<u8>> {
+            Err(ProviderError::NotFound)
+        }
     }
 
     #[async_trait::async_trait]

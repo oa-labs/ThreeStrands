@@ -82,6 +82,24 @@ impl ImapProvider {
         })
         .await
     }
+
+    /// The exact raw bytes for `message_id`: the body cache's copy when it
+    /// has one (no server round trip), else a bounded `BODY.PEEK[]` fetch
+    /// that fills the cache as it goes. Shared by `attachment_bytes` and
+    /// `raw_message`.
+    pub(super) async fn raw_body(&self, message_id: &str) -> ProviderResult<Vec<u8>> {
+        match self.cached_body(message_id).await? {
+            Some(raw) => Ok(raw),
+            None => {
+                let mut session = self.open_session().await?;
+                let fetched = self
+                    .fetch_body_from_server(session.as_mut(), message_id)
+                    .await;
+                let _ = session.logout().await;
+                fetched?.ok_or(ProviderError::NotFound)
+            }
+        }
+    }
 }
 
 #[async_trait]
@@ -152,19 +170,15 @@ impl MailFetch for ImapProvider {
 
     async fn attachment_bytes(&self, message: &str, handle: &str) -> ProviderResult<Vec<u8>> {
         // Re-slice the attachment out of the cached raw bytes by MIME section.
-        let raw = match self.cached_body(message).await? {
-            Some(raw) => raw,
-            None => {
-                let mut session = self.open_session().await?;
-                let fetched = self.fetch_body_from_server(session.as_mut(), message).await;
-                let _ = session.logout().await;
-                fetched?.ok_or(ProviderError::NotFound)?
-            }
-        };
+        let raw = self.raw_body(message).await?;
         let handle = handle.to_owned();
         mail_work::run(move || {
             attachment_bytes_from_raw(&raw, &handle)?.ok_or(ProviderError::NotFound)
         })
         .await
+    }
+
+    async fn raw_message(&self, id: &str) -> ProviderResult<Vec<u8>> {
+        self.raw_body(id).await
     }
 }
