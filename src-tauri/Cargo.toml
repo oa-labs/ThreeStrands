@@ -106,6 +106,12 @@ rsa = { version = "0.10", default-features = false, features = ["std", "encoding
 # because S/MIME verification must still verify SHA-1-signed mail (and flag
 # it weak) rather than refuse it unread.
 sha1 = "0.11"
+# X.509 path validation for S/MIME signer trust on Linux
+# (smime/trust/pathval.rs), compiled on every target so its tests run on all
+# of them. Already compiled everywhere through rustls with these features;
+# declaring them adds no crate to Cargo.lock.
+rustls-webpki = { version = "0.103", default-features = false, features = ["std", "ring"] }
+rustls-pki-types = { version = "1", features = ["std"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
 p384 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
 ed25519-dalek = "3"
@@ -164,13 +170,10 @@ libc = "0.2"
 [target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = "2"
 
-# S/MIME signer trust on Linux (smime/trust/linux.rs): X.509 path validation
-# against the system roots. Both crates, and these features, are already
-# compiled into the Linux build through rustls-platform-verifier; declaring
-# them adds no crate to Cargo.lock.
+# S/MIME signer trust on Linux (smime/trust/linux.rs) loads the system roots.
+# Already compiled into the Linux build through rustls-platform-verifier;
+# declaring it adds no crate to Cargo.lock.
 [target.'cfg(target_os = "linux")'.dependencies]
-rustls-webpki = { version = "0.103", default-features = false, features = ["std", "ring"] }
-rustls-pki-types = { version = "1", features = ["std"] }
 rustls-native-certs = "0.8"
 
 # Default-app registration (Settings → Default Apps) and relaunching after an

@@ -3,8 +3,10 @@
 //! [`platform_verifier`] returns this platform's backend: macOS
 //! Security.framework (`macos.rs`, Stage 3b, threestrands-u2z.7), Windows
 //! CryptoAPI (`windows.rs`, Stage 3c, threestrands-u2z.8), and Rust path
-//! validation against the system roots on Linux (`linux.rs`, Stage 3d,
-//! threestrands-u2z.9). Every other target, Android included, gets
+//! validation against the system roots on Linux (`linux.rs` loads the
+//! roots, `pathval.rs` validates; Stage 3d, threestrands-u2z.9).
+//! `pathval.rs` takes its trust anchors as an argument and also compiles
+//! under `cfg(test)`, so its tests run on every platform. Every other target, Android included, gets
 //! [`UnavailableTrustVerifier`]. Revocation follows each OS default, per
 //! the Mail Verification plan.
 //!
@@ -18,6 +20,8 @@ use std::time::SystemTime;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(any(target_os = "linux", test))]
+mod pathval;
 #[cfg(target_os = "windows")]
 mod windows;
 
