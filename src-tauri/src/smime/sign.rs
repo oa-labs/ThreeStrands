@@ -26,11 +26,6 @@
 //! (above debug), signature bytes, or digests; error messages are
 //! static literals and never embed input bytes.
 
-#![allow(
-    dead_code,
-    reason = "the platform stores and send path wire signing up in threestrands-9b9.2 to 9b9.4"
-)]
-
 use std::time::SystemTime;
 
 use cms::cert::{CertificateChoices, IssuerAndSerialNumber};
@@ -71,6 +66,10 @@ const OID_CURVE_P256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.1
 const OID_CURVE_P384: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.132.0.34");
 const OID_AES256_CBC: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.1.42");
 const OID_AES128_CBC: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.1.2");
+#[allow(
+    dead_code,
+    reason = "used by signing_candidate, which the platform stores call (threestrands-9b9.2/9b9.3)"
+)]
 const OID_KP_EMAIL_PROTECTION: &str = "1.3.6.1.5.5.7.3.4";
 
 /// RSA moduli below this many bits are not offered for signing
@@ -168,6 +167,10 @@ pub enum SignError {
 /// Why a leaf certificate cannot be offered for signing an address.
 /// Variants mirror the Phase 1 verifier's sender policy so a
 /// candidate accepted here verifies as policy-clean on receipt.
+#[allow(
+    dead_code,
+    reason = "constructed by signing_candidate, which the platform stores call (threestrands-9b9.2/9b9.3)"
+)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum NotSignable {
     #[error("certificate is malformed")]
@@ -209,6 +212,10 @@ pub struct SigningCandidate {
 
 /// Failures from an OS identity store. Messages never embed
 /// certificate, address, or fingerprint values.
+#[allow(
+    dead_code,
+    reason = "constructed by the platform identity stores (threestrands-9b9.2/9b9.3)"
+)]
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum StoreError {
     #[error("signing identity store is unavailable")]
@@ -247,6 +254,116 @@ pub fn platform_store() -> Option<Box<dyn SigningIdentityStore>> {
     None
 }
 
+/// Why signing one outgoing message failed. The send path maps each
+/// variant to a clear user-facing sentence (naming the sending
+/// address); the variants carry no certificate, address, fingerprint,
+/// digest, or signature bytes.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SigningFailure {
+    #[error("no signing identity store is available on this device")]
+    NoStore,
+    #[error("no signing certificate is available")]
+    NoCandidates,
+    #[error("the pinned signing certificate is no longer available")]
+    PinnedUnavailable,
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Sign(#[from] SignError),
+}
+
+/// Picks the identity to sign with: the pinned fingerprint when the
+/// preference has one (which must still be among the candidates),
+/// otherwise the candidate expiring last.
+pub fn pick_signing_candidate<'a>(
+    candidates: &'a [SigningCandidate],
+    pinned_fingerprint: Option<&str>,
+) -> Result<&'a SigningCandidate, SigningFailure> {
+    if candidates.is_empty() {
+        return Err(SigningFailure::NoCandidates);
+    }
+    if let Some(pinned) = pinned_fingerprint.map(str::trim).filter(|p| !p.is_empty()) {
+        return candidates
+            .iter()
+            .find(|c| c.fingerprint.eq_ignore_ascii_case(pinned))
+            .ok_or(SigningFailure::PinnedUnavailable);
+    }
+    candidates
+        .iter()
+        .max_by_key(|c| c.not_after)
+        .ok_or(SigningFailure::NoCandidates)
+}
+
+fn fingerprint_hex(der: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let digest = Sha256::digest(der);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+/// Signs one unsigned message for sending: resolves the identity for
+/// `address` through `store` (auto-picked or pinned by
+/// `pinned_fingerprint`), then wraps it as detached
+/// `multipart/signed`. [`wrap_signed`] refuses anything that cannot
+/// be signed transport-safely, so callers surface the error and keep
+/// the draft instead of sending unsigned.
+///
+/// `store` is an `Option` so the send path can pass
+/// [`platform_store`] straight through: `None` (no backend on this
+/// platform yet) is [`SigningFailure::NoStore`], never a silent
+/// unsigned send. Store calls and signing may block on OS prompts:
+/// run this on a blocking thread, never while holding the database
+/// or accounts locks.
+pub fn sign_for_send(
+    raw: &[u8],
+    store: Option<&dyn SigningIdentityStore>,
+    address: &str,
+    pinned_fingerprint: Option<&str>,
+    now: SystemTime,
+) -> Result<Vec<u8>, SigningFailure> {
+    let Some(store) = store else {
+        return Err(SigningFailure::NoStore);
+    };
+    let candidates = store.identities_for(address, now)?;
+    let candidate = pick_signing_candidate(&candidates, pinned_fingerprint)?;
+    let signer = store.signer(&candidate.fingerprint)?;
+    // Fail closed if the store resolved a different certificate than
+    // the candidate (and the user's pin) named: signing with the
+    // wrong identity would silently break the preference.
+    let leaf_fingerprint = signer
+        .certificate_chain()
+        .first()
+        .map(|der| fingerprint_hex(der));
+    if leaf_fingerprint
+        .as_deref()
+        .is_none_or(|actual| !actual.eq_ignore_ascii_case(&candidate.fingerprint))
+    {
+        return Err(SigningFailure::Sign(SignError::InvalidCertificate(
+            "signer certificate does not match the selected identity",
+        )));
+    }
+    Ok(wrap_signed(raw, signer.as_ref(), now)?)
+}
+
+/// What the signing UI needs for one address: whether this platform
+/// has an identity store at all, and the signable candidates it
+/// offers. With no store the answer is `(false, [])` — signing is
+/// simply not offered, which is distinct from "store present but no
+/// certificate for this address" (`(true, [])`).
+pub fn signing_identities(
+    store: Option<&dyn SigningIdentityStore>,
+    address: &str,
+    now: SystemTime,
+) -> Result<(bool, Vec<SigningCandidate>), StoreError> {
+    match store {
+        None => Ok((false, Vec::new())),
+        Some(store) => Ok((true, store.identities_for(address, now)?)),
+    }
+}
+
 /// Whether `leaf_der` may sign mail sent as `address` at `now`,
 /// under the same policy the Phase 1 verifier applies to a sender:
 /// an `rfc822Name` SAN equal to the address (stricter than the
@@ -257,6 +374,10 @@ pub fn platform_store() -> Option<Box<dyn SigningIdentityStore>> {
 /// signing KeyUsage when present, current validity, and a supported
 /// key type/size. Platform stores call this for every enumerated
 /// identity so the UI only ever shows signable candidates.
+#[allow(
+    dead_code,
+    reason = "called by the platform identity stores (threestrands-9b9.2/9b9.3); exercised by tests until they land"
+)]
 pub fn signing_candidate(
     leaf_der: &[u8],
     address: &str,
@@ -1273,6 +1394,71 @@ mod tests {
         (der, rcgen::Issuer::new(params, key))
     }
 
+    /// An RSA signer whose leaf expires at `not_after` (epoch
+    /// seconds), for candidate-picking tests.
+    fn rsa_signer_expiring(email: &str, not_after: u64) -> SoftwareSigner {
+        let key = owned_rsa_key();
+        let mut params = cert_params(email);
+        params.not_after = at(not_after).into();
+        let der = params
+            .self_signed(&key)
+            .expect("expiring cert")
+            .der()
+            .to_vec();
+        SoftwareSigner::new(vec![der], SigningKeyKind::Rsa, key)
+    }
+
+    fn candidate_of(signer: &SoftwareSigner, email: &str) -> SigningCandidate {
+        signing_candidate(&signer.certificate_chain()[0], email, test_now())
+            .expect("test signer is a signing candidate")
+    }
+
+    /// A fake OS identity store over software signers, in the shape
+    /// the platform stores implement: candidates per address, and a
+    /// signer resolved by fingerprint.
+    struct FakeStore {
+        entries: Vec<(String, SigningCandidate, SoftwareSigner)>,
+        identities_error: Option<StoreError>,
+    }
+
+    impl FakeStore {
+        fn new() -> Self {
+            Self {
+                entries: Vec::new(),
+                identities_error: None,
+            }
+        }
+        fn with_signer(&mut self, email: &str, signer: SoftwareSigner) {
+            let candidate = candidate_of(&signer, email);
+            self.entries.push((email.to_string(), candidate, signer));
+        }
+    }
+
+    impl SigningIdentityStore for FakeStore {
+        fn identities_for(
+            &self,
+            address: &str,
+            _now: SystemTime,
+        ) -> Result<Vec<SigningCandidate>, StoreError> {
+            if let Some(error) = &self.identities_error {
+                return Err(error.clone());
+            }
+            Ok(self
+                .entries
+                .iter()
+                .filter(|(email, _, _)| email.eq_ignore_ascii_case(address))
+                .map(|(_, candidate, _)| candidate.clone())
+                .collect())
+        }
+        fn signer(&self, fingerprint: &str) -> Result<Box<dyn SmimeSigner>, StoreError> {
+            self.entries
+                .iter()
+                .find(|(_, candidate, _)| candidate.fingerprint.eq_ignore_ascii_case(fingerprint))
+                .map(|(_, _, signer)| Box::new(signer.clone()) as Box<dyn SmimeSigner>)
+                .ok_or(StoreError::NotFound)
+        }
+    }
+
     fn rsa_signer_issued() -> SoftwareSigner {
         let (ca_der, issuer) = make_ca();
         let key = owned_rsa_key();
@@ -1330,6 +1516,115 @@ Second line.\r\n";
                 "signingTime comes from `now`"
             );
         }
+    }
+
+    fn verified_fingerprint(wrapped: &[u8]) -> String {
+        let report = assert_trusted(wrapped, test_now());
+        report.signers[0]
+            .certificate
+            .as_ref()
+            .expect("verified signer certificate")
+            .sha256_fingerprint
+            .clone()
+    }
+
+    #[test]
+    fn sign_for_send_picks_the_identity_expiring_last_and_honors_a_pin() {
+        let sooner = rsa_signer_expiring("alice@example.com", 1_950_000_000);
+        let later = rsa_signer_expiring("alice@example.com", 2_000_000_000);
+        let sooner_fingerprint = candidate_of(&sooner, "alice@example.com").fingerprint;
+        let later_fingerprint = candidate_of(&later, "alice@example.com").fingerprint;
+        assert_ne!(sooner_fingerprint, later_fingerprint);
+        let mut store = FakeStore::new();
+        store.with_signer("alice@example.com", sooner);
+        store.with_signer("alice@example.com", later);
+
+        let auto = sign_for_send(SIMPLE, Some(&store), "alice@example.com", None, test_now())
+            .expect("auto-pick signs");
+        assert_eq!(verified_fingerprint(&auto), later_fingerprint);
+
+        // A pin (in either case) selects its identity instead.
+        let pinned = sign_for_send(
+            SIMPLE,
+            Some(&store),
+            "Alice@Example.COM",
+            Some(&sooner_fingerprint.to_uppercase()),
+            test_now(),
+        )
+        .expect("pinned sign_for_send finds candidate by address and fingerprint");
+        assert_eq!(verified_fingerprint(&pinned), sooner_fingerprint);
+    }
+
+    #[test]
+    fn sign_for_send_fails_closed_without_store_identity_or_pin_match() {
+        let signer = rsa_signer("alice@example.com");
+        let mut store = FakeStore::new();
+        store.with_signer("alice@example.com", signer);
+
+        assert_eq!(
+            sign_for_send(SIMPLE, None, "alice@example.com", None, test_now()),
+            Err(SigningFailure::NoStore)
+        );
+        assert_eq!(
+            sign_for_send(
+                SIMPLE,
+                Some(&FakeStore::new()),
+                "alice@example.com",
+                None,
+                test_now()
+            ),
+            Err(SigningFailure::NoCandidates)
+        );
+        assert_eq!(
+            sign_for_send(
+                SIMPLE,
+                Some(&store),
+                "alice@example.com",
+                Some(&"00".repeat(32)),
+                test_now()
+            ),
+            Err(SigningFailure::PinnedUnavailable)
+        );
+        let failing = FakeStore {
+            entries: Vec::new(),
+            identities_error: Some(StoreError::Backend("test backend refusal")),
+        };
+        assert_eq!(
+            sign_for_send(
+                SIMPLE,
+                Some(&failing),
+                "alice@example.com",
+                None,
+                test_now()
+            ),
+            Err(SigningFailure::Store(StoreError::Backend(
+                "test backend refusal"
+            )))
+        );
+    }
+
+    #[test]
+    fn signing_identities_reports_whether_a_store_exists() {
+        assert_eq!(
+            signing_identities(None, "alice@example.com", test_now()).unwrap(),
+            (false, Vec::new())
+        );
+        assert_eq!(
+            signing_identities(Some(&FakeStore::new()), "alice@example.com", test_now()).unwrap(),
+            (true, Vec::new())
+        );
+        let mut store = FakeStore::new();
+        let signer = rsa_signer("alice@example.com");
+        let expected = candidate_of(&signer, "alice@example.com");
+        store.with_signer("alice@example.com", signer);
+        assert_eq!(
+            signing_identities(Some(&store), "alice@example.com", test_now()).unwrap(),
+            (true, vec![expected])
+        );
+        assert_eq!(
+            signing_identities(Some(&store), "bob@example.com", test_now()).unwrap(),
+            (true, Vec::new())
+        );
     }
 
     #[test]

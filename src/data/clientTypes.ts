@@ -5,7 +5,7 @@ import type { NoteDocument, NoteTaskRecord, NoteReference, NoteBacklink, AddToNo
 import type { MeetingCapture, MeetingEntry } from "../noteMeetings";
 import type { AiRunConfig, InboxAgentConfig, InboxAgentId, InboxAgentsSnapshot, ProposalState, UpdateInboxAgentConfig } from "../domain";
 import type { CheckedProposedTime, CheckProposedTimesRequest, FindAvailabilityRequest } from "../domain";
-import type { SentInRange, DoneNote, CompletedByEmail, MessageLocation, TaskSuggestion, LinkedSend, BoardColumnStatus } from "../domain";
+import type { SentInRange, DoneNote, CompletedByEmail, MessageLocation, TaskSuggestion, LinkedSend, BoardColumnStatus, SigningIdentities, SigningPreference } from "../domain";
 import type { GmailSignature, Signature, SignatureDefaults, SignatureLibrary } from "../signatures";
 import type { FileQuery, FilePage, ContextQuery, WorkspaceConversation } from "../domain";
 import type { AcceptedFollowThrough, FollowThroughSave, FollowThroughUndo, DailyPlan, MeetingAgendaSave, MeetingAgendaUndo, MeetingContext, MeetingPrepBrief, MeetingPrepSelection, MeetingReadiness, MeetingSourcePreview, PlanChanges, PlanSave, PlanSaveResult, PlanSourceKind, PlanSourcePage, PrepReservation } from "../domain";
@@ -553,6 +553,12 @@ export interface MailClient extends CorrespondenceClient {
   listGmailSignatures(account: string): Promise<GmailSignature[]>;
   importGmailSignature(account: string, signature: Signature, useAsDefault: boolean): Promise<void>;
   signatureLibrary(): Promise<SignatureLibrary>;
+  /** The OS-store signing certificates for one sending address, and whether this platform has a store at all. May wait on a system prompt natively. */
+  signingIdentities(address: string): Promise<SigningIdentities>;
+  /** The signing preference for one sending identity (defaults when never set). */
+  getSigningPreferences(account: string, address: string): Promise<SigningPreference>;
+  /** Stores the signing preference for one sending identity and returns what was stored. */
+  setSigningPreferences(account: string, address: string, signByDefault: boolean, certificateFingerprint: string | null): Promise<SigningPreference>;
   saveSignature(signature: Signature): Promise<void>;
   deleteSignature(id: string): Promise<void>;
   saveSignatureDefaults(defaults: SignatureDefaults): Promise<void>;

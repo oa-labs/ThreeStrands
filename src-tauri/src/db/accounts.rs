@@ -425,6 +425,10 @@ impl Database {
             transaction.execute("DELETE FROM mcp_activity WHERE account_id = ?1", [email])?;
             transaction.execute("DELETE FROM split_inboxes WHERE account_id = ?1", [email])?;
             transaction.execute(
+                "DELETE FROM signing_preferences WHERE lower(account_id) = lower(?1)",
+                [email],
+            )?;
+            transaction.execute(
                 "DELETE FROM sender_rules WHERE lower(account_id) = lower(?1)",
                 [email],
             )?;

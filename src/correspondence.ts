@@ -14,6 +14,8 @@ export type Draft = {
   id: string; revision: number; account: string; mode: ComposeMode;
   /** The chosen sending identity address, when a non-primary identity was selected (multi-identity IMAP accounts only). `null`/absent means "send as `account`". */
   from?: string | null;
+  /** Whether to sign this draft with S/MIME when queued or scheduled. Absent/`null` means the sending identity's sign-by-default preference; an explicit boolean is this draft's override. Server-draft pushes stay unsigned either way. */
+  sign?: boolean | null;
   sourceId: string | null; threadId: string | null; replyId: string | null; references: string[];
   to: string; cc: string; bcc: string; subject: string; body: string; bodyHtml?: string;
   /** Preserved sender content, rendered only through SafeMessage and appended by native MIME assembly. */

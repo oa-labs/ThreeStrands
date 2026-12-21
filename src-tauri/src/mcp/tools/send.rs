@@ -1075,6 +1075,7 @@ mod tests {
             revision: 3,
             account: "you@example.com".into(),
             from: None,
+            sign: None,
             mode: "reply".into(),
             source_id: None,
             thread_id: thread_id.map(str::to_string),

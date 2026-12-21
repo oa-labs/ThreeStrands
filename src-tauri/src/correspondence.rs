@@ -13,6 +13,7 @@ pub(crate) use model::normalized_offered_times;
 pub(crate) use model::BuiltDraft;
 #[cfg(test)]
 pub(crate) use model::ForwardedContent;
+pub(crate) use model::QueueSigning;
 pub use model::{
     Attachment, Draft, DraftSummary, OfferedTime, OutboxItem, OutboxSummary, Request,
     SentCopyStatus,

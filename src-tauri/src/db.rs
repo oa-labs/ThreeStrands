@@ -87,6 +87,7 @@ mod server_drafts;
 mod settings_transfer;
 pub(crate) mod shared_links;
 mod signatures;
+pub(crate) mod signing_preferences;
 mod snippets;
 pub(crate) mod snoozes;
 pub(crate) mod split_inboxes;
@@ -115,6 +116,7 @@ pub(crate) use sender::{
     StoredSmimeCertificate, StoredSmimeSigner, StoredSmimeVerification, StoredVerification,
     MAX_SENDER_THREADS,
 };
+pub(crate) use signing_preferences::SigningPreference;
 pub(crate) use threads::MailViewFlags;
 pub(crate) use today::PROMISE_LOOKBACK_DAYS;
 

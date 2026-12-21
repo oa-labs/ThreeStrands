@@ -114,6 +114,7 @@ fn set_draft_from_is_allowed_for_a_reply_mode_draft() {
         revision: 0,
         account: "me@proton.me".into(),
         from: None,
+        sign: None,
         mode: "reply".into(),
         source_id: None,
         thread_id: None,
@@ -454,6 +455,336 @@ fn stored_addresses_yield_nothing_for_values_without_one_clear_address() {
     ] {
         assert!(stored_addresses(raw).is_empty(), "{raw}");
     }
+}
+
+#[test]
+fn draft_sign_defaults_to_none_for_drafts_written_before_it() {
+    let db = database();
+    let d = saved(&db);
+    assert_eq!(d.sign, None);
+    // A stored draft from before the field existed deserializes as
+    // "identity default", and serializing `None` omits the key so the
+    // stored shape is unchanged.
+    let mut value = serde_json::to_value(&d).unwrap();
+    value.as_object_mut().unwrap().remove("sign");
+    let loaded: Draft = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(loaded.sign, None);
+    let written = serde_json::from_value::<Draft>(serde_json::to_value(&loaded).unwrap()).unwrap();
+    assert_eq!(written.sign, None);
+    assert!(serde_json::to_value(&loaded).unwrap().get("sign").is_none());
+}
+
+#[test]
+fn draft_sign_round_trips_an_explicit_choice_through_save() {
+    let db = database();
+    let mut d = saved(&db);
+    d.sign = Some(true);
+    let saved = db.save_draft(d).unwrap();
+    assert_eq!(saved.sign, Some(true));
+    assert_eq!(db.draft(&saved.id).unwrap().sign, Some(true));
+    let mut cleared = saved;
+    cleared.sign = Some(false);
+    assert_eq!(db.save_draft(cleared).unwrap().sign, Some(false));
+}
+
+/// A software RSA signer for queue-signing tests, mirroring the
+/// `smime::sign` test signer: rcgen keys and certificates generated
+/// in-process, no OS store involved.
+#[derive(Clone)]
+struct QueueTestSigner {
+    chain: Arc<Vec<Vec<u8>>>,
+    key: Arc<rcgen::KeyPair>,
+}
+
+impl crate::smime::sign::SmimeSigner for QueueTestSigner {
+    fn certificate_chain(&self) -> &[Vec<u8>] {
+        &self.chain
+    }
+    fn key_kind(&self) -> crate::smime::sign::SigningKeyKind {
+        crate::smime::sign::SigningKeyKind::Rsa
+    }
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, crate::smime::sign::SignError> {
+        use rcgen::SigningKey as _;
+        self.key
+            .sign(message)
+            .map_err(|_| crate::smime::sign::SignError::Signer("test signer failed"))
+    }
+}
+
+fn queue_test_signer(email: &str) -> QueueTestSigner {
+    use rand::SeedableRng as _;
+    use rcgen::{DnType, ExtendedKeyUsagePurpose, KeyUsagePurpose, SanType};
+    use rsa::pkcs8::EncodePrivateKey as _;
+    let mut rng = rand::rngs::StdRng::seed_from_u64(0x5eed_5eed);
+    let private = rsa::PrivateKey::new(&mut rng, 2048).expect("test RSA key");
+    let der = private.to_pkcs8_der().expect("test RSA PKCS#8");
+    let pkcs8 = <_>::from(der.as_bytes());
+    let key = rcgen::KeyPair::from_pkcs8_der_and_sign_algo(&pkcs8, &rcgen::PKCS_RSA_SHA256)
+        .expect("rcgen accepts the test RSA key");
+    let epoch = |secs: u64| std::time::UNIX_EPOCH + Duration::from_secs(secs);
+    let mut params = rcgen::CertificateParams::new(vec![]).expect("rcgen params");
+    params.not_before = epoch(1_700_000_000).into();
+    params.not_after = epoch(2_000_000_000).into();
+    params.distinguished_name = rcgen::DistinguishedName::new();
+    params
+        .distinguished_name
+        .push(DnType::CommonName, "Queue Test Signer");
+    params.subject_alt_names = vec![SanType::Rfc822Name(email.try_into().expect("IA5 SAN"))];
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::EmailProtection];
+    let cert_der = params.self_signed(&key).expect("test cert").der().to_vec();
+    QueueTestSigner {
+        chain: Arc::new(vec![cert_der]),
+        key: Arc::new(key),
+    }
+}
+
+/// A fake `SigningIdentityStore` over software signers: the tests'
+/// stand-in for the OS key store (which may still be `None` via
+/// `platform_store()` outside tests).
+struct QueueTestStore {
+    entries: Vec<(String, String, QueueTestSigner)>,
+}
+
+impl QueueTestStore {
+    fn for_email(email: &str) -> Self {
+        let signer = queue_test_signer(email);
+        let fingerprint = crate::smime::sign::signing_candidate(
+            &signer.chain[0],
+            email,
+            std::time::SystemTime::now(),
+        )
+        .expect("test signer is a signing candidate")
+        .fingerprint;
+        Self {
+            entries: vec![(email.to_string(), fingerprint, signer)],
+        }
+    }
+    fn empty() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+}
+
+impl crate::smime::sign::SigningIdentityStore for QueueTestStore {
+    fn identities_for(
+        &self,
+        address: &str,
+        now: std::time::SystemTime,
+    ) -> Result<Vec<crate::smime::sign::SigningCandidate>, crate::smime::sign::StoreError> {
+        Ok(self
+            .entries
+            .iter()
+            .filter(|(email, _, _)| email.eq_ignore_ascii_case(address))
+            .filter_map(|(_, _, signer)| {
+                crate::smime::sign::signing_candidate(&signer.chain[0], address, now).ok()
+            })
+            .collect())
+    }
+    fn signer(
+        &self,
+        fingerprint: &str,
+    ) -> Result<Box<dyn crate::smime::sign::SmimeSigner>, crate::smime::sign::StoreError> {
+        self.entries
+            .iter()
+            .find(|(_, known, _)| known.eq_ignore_ascii_case(fingerprint))
+            .map(|(_, _, signer)| {
+                Box::new(signer.clone()) as Box<dyn crate::smime::sign::SmimeSigner>
+            })
+            .ok_or(crate::smime::sign::StoreError::NotFound)
+    }
+}
+
+fn queue_signing<'a>(
+    store: Option<&'a dyn crate::smime::sign::SigningIdentityStore>,
+) -> QueueSigning<'a> {
+    QueueSigning {
+        store,
+        now: std::time::SystemTime::now(),
+    }
+}
+
+fn saved_with_sign(db: &Database, sign: Option<bool>) -> Draft {
+    let mut d = saved(db);
+    d.sign = sign;
+    db.save_draft(d).unwrap()
+}
+
+#[test]
+fn queue_with_signing_stores_a_detached_signed_message() {
+    let db = database();
+    let account = db.compose_identity().unwrap();
+    let d = saved_with_sign(&db, Some(true));
+    let store = QueueTestStore::for_email(&account);
+    let item = db
+        .queue_with_signing(
+            &d.id,
+            d.revision,
+            false,
+            &[],
+            None,
+            Path::new("/unused"),
+            queue_signing(Some(&store)),
+        )
+        .unwrap();
+    let raw = db.outbox_raw(&item.id).unwrap();
+    assert_eq!(
+        crate::smime::detect::detect(&raw),
+        crate::smime::SmimeKind::DetachedSigned
+    );
+    assert!(String::from_utf8_lossy(&raw).contains("smime.p7s"));
+    assert!(db.drafts().unwrap().is_empty());
+}
+
+#[test]
+fn queue_with_signing_fails_and_keeps_the_draft_without_an_identity() {
+    let db = database();
+    let account = db.compose_identity().unwrap();
+    let d = saved_with_sign(&db, Some(true));
+    let error = db
+        .queue_with_signing(
+            &d.id,
+            d.revision,
+            false,
+            &[],
+            None,
+            Path::new("/unused"),
+            queue_signing(Some(&QueueTestStore::empty())),
+        )
+        .unwrap_err();
+    assert!(
+        error.contains(&format!("No signing certificate for {account}")),
+        "{error}"
+    );
+    // The draft stays editable and nothing reached the outbox: the
+    // user can turn signing off for it and send unsigned instead.
+    assert_eq!(db.draft(&d.id).unwrap().sign, Some(true));
+    assert!(db.outbox().unwrap().is_empty());
+
+    // With no store at all the failure is just as explicit.
+    let error = db
+        .queue_with_signing(
+            &d.id,
+            d.revision,
+            false,
+            &[],
+            None,
+            Path::new("/unused"),
+            queue_signing(None),
+        )
+        .unwrap_err();
+    assert!(error.contains("Signing isn't available"), "{error}");
+    assert!(db.outbox().unwrap().is_empty());
+}
+
+#[test]
+fn queue_signing_follows_the_preference_and_the_draft_override() {
+    let db = database();
+    let account = db.compose_identity().unwrap();
+    let store = QueueTestStore::for_email(&account);
+    let address = account.clone();
+
+    // No preference, no draft choice: unsigned, exactly as before.
+    let d = saved(&db);
+    let item = db
+        .queue(&d.id, d.revision, false, &[], None, Path::new("/unused"))
+        .unwrap();
+    let raw = db.outbox_raw(&item.id).unwrap();
+    assert_eq!(
+        crate::smime::detect::detect(&raw),
+        crate::smime::SmimeKind::NotSmime
+    );
+
+    // Sign-by-default preference with no draft choice: signed.
+    db.set_signing_preference(&account, &address, true, None)
+        .unwrap();
+    let d = saved(&db);
+    assert_eq!(d.sign, None);
+    let item = db
+        .queue_with_signing(
+            &d.id,
+            d.revision,
+            false,
+            &[],
+            None,
+            Path::new("/unused"),
+            queue_signing(Some(&store)),
+        )
+        .unwrap();
+    let raw = db.outbox_raw(&item.id).unwrap();
+    assert_eq!(
+        crate::smime::detect::detect(&raw),
+        crate::smime::SmimeKind::DetachedSigned
+    );
+
+    // The draft's explicit choice overrides the preference.
+    let d = saved_with_sign(&db, Some(false));
+    let item = db
+        .queue_with_signing(
+            &d.id,
+            d.revision,
+            false,
+            &[],
+            None,
+            Path::new("/unused"),
+            queue_signing(Some(&store)),
+        )
+        .unwrap();
+    let raw = db.outbox_raw(&item.id).unwrap();
+    assert_eq!(
+        crate::smime::detect::detect(&raw),
+        crate::smime::SmimeKind::NotSmime
+    );
+}
+
+#[test]
+fn schedule_with_signing_stores_the_signed_bytes() {
+    let db = database();
+    let account = db.compose_identity().unwrap();
+    let d = saved_with_sign(&db, Some(true));
+    let store = QueueTestStore::for_email(&account);
+    let at = unix_millis();
+    let local_time = (chrono::DateTime::<chrono::Utc>::from_timestamp_millis(at).unwrap()
+        + chrono::Duration::hours(2))
+    .format("%Y-%m-%dT%H:%M")
+    .to_string();
+    let selection = crate::scheduled_send::Selection {
+        local_time,
+        time_zone: "UTC".to_string(),
+        offset_seconds: None,
+    };
+    let item = db
+        .schedule_draft_with_signing(
+            &d.id,
+            d.revision,
+            &selection,
+            "00000000-0000-4000-8000-000000000001",
+            &[],
+            None,
+            Path::new("/unused"),
+            at,
+            queue_signing(Some(&store)),
+        )
+        .unwrap();
+    assert_eq!(item.state, "scheduled");
+    let raw = db.outbox_raw(&item.id).unwrap();
+    assert_eq!(
+        crate::smime::detect::detect(&raw),
+        crate::smime::SmimeKind::DetachedSigned
+    );
+}
+
+#[test]
+fn server_draft_mime_stays_unsigned_even_when_the_draft_asks_to_sign() {
+    let db = database();
+    let d = saved_with_sign(&db, Some(true));
+    let raw = build_draft_mime(&d, &[], None, None, Path::new("/unused")).unwrap();
+    assert_ne!(
+        crate::smime::detect::detect(&raw),
+        crate::smime::SmimeKind::DetachedSigned,
+        "server-draft pushes never sign (no key prompts on autosave)"
+    );
 }
 
 #[test]

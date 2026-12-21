@@ -856,6 +856,7 @@ fn every_table_keyed_by_account_is_purged_on_removal_or_deliberately_kept() {
         "sender_delivery_patterns",
         "sender_rule_actions",
         "sender_rules",
+        "signing_preferences",
         "smime_certificates",
         "split_inboxes",
         "sync_recovery",

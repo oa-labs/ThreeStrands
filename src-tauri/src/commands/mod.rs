@@ -21,5 +21,6 @@ pub(crate) mod profiles;
 pub(crate) mod recordings;
 pub(crate) mod replicated_sync;
 pub(crate) mod settings;
+pub(crate) mod signing;
 pub(crate) mod sync;
 pub(crate) mod tasks;

@@ -17,7 +17,7 @@ import { demoCorrespondence } from "./demoCorrespondence";
 import type { MailClient } from "./clientTypes";
 import { DEMO_ACCOUNT_ID, defaultDemoDataset, type DemoDataset } from "./demoDataset";
 import { buildShowcaseDataset, SHOWCASE_WORK_ACCOUNT } from "./showcaseDataset";
-import type { GoogleOAuthClientSummary, ThreadDetail } from "../domain";
+import type { GoogleOAuthClientSummary, SigningPreference, ThreadDetail } from "../domain";
 
 export { DEMO_ACCOUNT_ID };
 export { createDemoSharingClient, demoSharingClient } from "./demoSharing";
@@ -34,6 +34,9 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
   let tasks = seed.tasks;
   let goals = seed.goals ?? [];
   const scheduleEvents = seed.scheduleEvents;
+  const signingPreferences = new Map<string, SigningPreference>();
+  const signingPreferenceKey = (account: string, address: string) =>
+    `${account}\n${address.trim().toLowerCase()}`;
 
   const mail = createDemoMail(seed, {
     accounts: () => accounts,
@@ -153,6 +156,29 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       notes: demoNotes,
     }),
     ...demoSnippets,
+    // The demo has no OS key store, so no signing certificates — the
+    // honest "not available here" answer, with preferences kept in
+    // memory like the rest of the demo state.
+    signingIdentities: () => Promise.resolve({ storeAvailable: false, candidates: [] }),
+    getSigningPreferences: (account, address) =>
+      Promise.resolve(
+        signingPreferences.get(signingPreferenceKey(account, address)) ?? {
+          accountId: account,
+          address: address.trim().toLowerCase(),
+          signByDefault: false,
+          certificateFingerprint: null,
+        },
+      ),
+    setSigningPreferences: (account, address, signByDefault, certificateFingerprint) => {
+      const preference: SigningPreference = {
+        accountId: account,
+        address: address.trim().toLowerCase(),
+        signByDefault,
+        certificateFingerprint,
+      };
+      signingPreferences.set(signingPreferenceKey(account, address), preference);
+      return Promise.resolve(preference);
+    },
   };
 
   return client;
