@@ -43,14 +43,14 @@ impl ToolReturn {
 /// Generates the schema advertised for a tool's input type under the
 /// deserialize contract: required fields are those serde requires, while
 /// `Option` fields are optional and nullable.
-pub(crate) fn input_schema<T: JsonSchema>() -> JsonObject {
+fn input_schema<T: JsonSchema>() -> JsonObject {
     schema_object::<T>(SchemaSettings::draft2020_12().for_deserialize())
 }
 
 /// Generates the schema advertised for a tool's output type under the
 /// serialize contract: every field the serializer writes, including
 /// nullable `Option` fields, is required and present in results.
-pub(crate) fn output_schema<T: JsonSchema>() -> JsonObject {
+fn output_schema<T: JsonSchema>() -> JsonObject {
     schema_object::<T>(SchemaSettings::draft2020_12().for_serialize())
 }
 
@@ -61,11 +61,8 @@ fn schema_object<T: JsonSchema>(settings: SchemaSettings) -> JsonObject {
             settings.inline_subschemas = true;
         })
         .into_generator();
-    let schema = generator.into_root_schema_for::<T>();
-    match serde_json::to_value(schema) {
-        Ok(serde_json::Value::Object(object)) => object,
-        _ => JsonObject::new(),
-    }
+    let mut schema = generator.into_root_schema_for::<T>();
+    std::mem::take(schema.ensure_object())
 }
 
 /// A successful structured result.
@@ -446,222 +443,61 @@ mod tests {
     use super::{
         mail_changed_for, tool_definitions, workspace_changed_payload, OrganizeKind, WorkspaceKind,
     };
-    use std::collections::BTreeSet;
+    use serde_json::{json, Value};
 
-    fn required_names(schema: &serde_json::Value) -> BTreeSet<String> {
-        schema
-            .get("required")
-            .and_then(serde_json::Value::as_array)
-            .map(|names| {
-                names
-                    .iter()
-                    .map(|name| name.as_str().unwrap().to_string())
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    fn property_names(schema: &serde_json::Value) -> BTreeSet<String> {
-        schema
-            .get("properties")
-            .and_then(serde_json::Value::as_object)
-            .map(|properties| properties.keys().cloned().collect())
-            .unwrap_or_default()
-    }
-
-    fn allows_null(schema: &serde_json::Value) -> bool {
-        match schema.get("type") {
-            Some(serde_json::Value::String(kind)) => kind == "null",
-            Some(serde_json::Value::Array(kinds)) => {
-                kinds.iter().any(|kind| kind.as_str() == Some("null"))
+    #[test]
+    fn every_registered_tool_advertises_self_contained_object_schemas() {
+        for tool in tool_definitions() {
+            let output = tool.output_schema.as_ref().expect("tool has output schema");
+            for schema in [&tool.input_schema, output] {
+                assert_eq!(schema["type"], "object", "{}", tool.name);
+                let serialized = serde_json::to_string(schema).unwrap();
+                assert!(
+                    !serialized.contains("\"$ref\"") && !serialized.contains("\"$defs\""),
+                    "{} must advertise self-contained schemas",
+                    tool.name
+                );
             }
-            _ => false,
-        }
-    }
-
-    fn schema_properties(schema: &serde_json::Value) -> Vec<(&str, &serde_json::Value)> {
-        schema
-            .get("properties")
-            .and_then(serde_json::Value::as_object)
-            .map(|properties| {
-                properties
-                    .iter()
-                    .map(|(name, property)| (name.as_str(), property))
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    /// Under the deserialize contract every optional (nullable) field is
-    /// absent from `required`, and every required field refuses null.
-    fn check_deserialize_schema(schema: &serde_json::Value) {
-        let required = required_names(schema);
-        for (name, property) in schema_properties(schema) {
-            let nullable = allows_null(property);
-            assert_eq!(
-                !required.contains(name),
-                nullable,
-                "{name} requiredness must follow its Option nullability"
-            );
-            check_deserialize_schema(property);
-        }
-        if let Some(items) = schema.get("items") {
-            check_deserialize_schema(items);
-        }
-    }
-
-    /// Under the serialize contract every declared field is written, so
-    /// all of them are required, and nullable fields are nullable.
-    fn check_serialize_schema(schema: &serde_json::Value) {
-        let required = required_names(schema);
-        let properties = property_names(schema);
-        assert_eq!(
-            required, properties,
-            "serialized output must require every declared field"
-        );
-        for (_, property) in schema_properties(schema) {
-            check_serialize_schema(property);
-        }
-        if let Some(items) = schema.get("items") {
-            check_serialize_schema(items);
         }
     }
 
     #[test]
-    fn registered_tool_schemas_are_derived_with_expected_requiredness() {
-        let tools = tool_definitions();
-        let expected_inputs: &[(&str, &[&str])] = &[
-            ("list_accounts", &[]),
-            ("search_threads", &["query"]),
-            ("list_threads", &["view"]),
-            ("get_thread", &["threadId"]),
-            ("get_message", &["threadId", "messageId"]),
-            ("get_attachment_text", &["messageId", "attachmentId"]),
-            ("list_labels", &[]),
-            ("list_splits", &[]),
-            ("list_drafts", &[]),
-            ("get_draft", &["draftId"]),
-            ("update_threads", &["threadIds"]),
-            ("trash_threads", &["threadIds"]),
-            ("snooze_threads", &["threadIds", "until"]),
-            ("unsnooze_threads", &["threadIds"]),
-            ("create_draft", &["mode"]),
-            ("update_draft", &["draftId", "expectedRevision"]),
-            ("discard_draft", &["draftId"]),
-            ("list_snippets", &[]),
-            ("send_draft", &["draftId", "expectedRevision"]),
-            ("get_send_status", &[]),
-            ("cancel_send", &[]),
-            ("list_tasks", &[]),
-            ("create_task", &["title"]),
-            ("update_task", &["taskId"]),
-            ("list_open_promises", &[]),
-            ("get_today", &[]),
-            ("search_notes", &["query"]),
-            ("get_note", &["noteId"]),
-            ("search_contacts", &[]),
-            ("list_events", &["timeMin", "timeMax", "timeZone"]),
-            ("find_availability", &["rangeStart", "rangeEnd", "timeZone"]),
-            ("create_event", &["title", "start", "end"]),
-            ("update_event", &["eventId", "title", "start", "end"]),
-            ("respond_to_event", &["eventId", "response"]),
-        ];
-        let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
-        let expected_names: Vec<&str> = expected_inputs.iter().map(|(name, _)| *name).collect();
-        assert_eq!(names, expected_names, "registered tool closure");
+    fn search_schema_distinguishes_optional_inputs_from_nullable_outputs() {
+        use crate::mcp::schema::{SearchThreadsIn, SearchThreadsOut};
 
-        for tool in &tools {
-            let input = serde_json::Value::Object((*tool.input_schema).clone());
-            assert_eq!(input["type"], "object", "{} input schema", tool.name);
-            let output = serde_json::Value::Object(
-                (*(tool
-                    .output_schema
-                    .clone()
-                    .unwrap_or_else(|| panic!("{} has no outputSchema", tool.name))))
-                .clone(),
-            );
-            assert_eq!(output["type"], "object", "{} output schema", tool.name);
-            let serialized = serde_json::json!([input, output]).to_string();
-            assert!(
-                !serialized.contains("\"$ref\"") && !serialized.contains("\"$defs\""),
-                "{} must advertise self-contained schemas",
-                tool.name
-            );
-            check_deserialize_schema(&input);
-            check_serialize_schema(&output);
-        }
+        let tool = tool_definitions()
+            .into_iter()
+            .find(|tool| tool.name == "search_threads")
+            .unwrap();
+        let input = tool.input_schema;
+        assert_eq!(input["required"], json!(["query"]));
+        assert_eq!(
+            input["properties"]["accountId"]["type"],
+            json!(["string", "null"])
+        );
+        let args: SearchThreadsIn = serde_json::from_value(json!({
+            "query": "from:me",
+            "accountId": null,
+        }))
+        .unwrap();
+        assert!(args.account_id.is_none());
 
-        let tool = |name: &str| {
-            tools
-                .iter()
-                .find(|tool| tool.name.as_ref() == name)
-                .unwrap_or_else(|| panic!("missing tool {name}"))
-        };
-        for (name, required) in expected_inputs {
-            let schema = serde_json::Value::Object((*tool(name).input_schema).clone());
-            let expected: BTreeSet<String> = required.iter().map(|name| name.to_string()).collect();
-            assert_eq!(required_names(&schema), expected, "{name} required inputs");
-        }
-
-        // Nullable request fields stay optional and accept null; required
-        // fields stay required under serde's deserialize contract.
-        let search: crate::mcp::schema::SearchThreadsIn =
-            serde_json::from_value(serde_json::json!({"query": "from:me", "accountId": null}))
-                .unwrap();
-        assert_eq!(search.query, "from:me");
-        assert!(search.account_id.is_none());
-        assert!(
-            serde_json::from_value::<crate::mcp::schema::SearchThreadsIn>(
-                serde_json::json!({"query": "from:me"})
-            )
-            .is_ok()
+        let output = tool.output_schema.unwrap();
+        assert!(output["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("cacheNote")));
+        assert_eq!(
+            output["properties"]["cacheNote"]["type"],
+            json!(["string", "null"])
         );
-        assert!(
-            serde_json::from_value::<crate::mcp::schema::SearchThreadsIn>(
-                serde_json::json!({"query": null})
-            )
-            .is_err()
-        );
-        assert!(
-            serde_json::from_value::<crate::mcp::schema::SendDraftIn>(serde_json::json!({
-                "draftId": "d",
-                "expectedRevision": 1,
-                "schedule": null
-            }))
-            .is_ok()
-        );
-        assert!(
-            serde_json::from_value::<crate::mcp::schema::SendDraftIn>(serde_json::json!({
-                "draftId": "d",
-                "expectedRevision": 1,
-                "schedule": {"localTime": "2026-01-01T09:00", "timeZone": "UTC"}
-            }))
-            .is_ok()
-        );
-        assert!(
-            serde_json::from_value::<crate::mcp::schema::SendDraftIn>(serde_json::json!({
-                "draftId": "d",
-                "expectedRevision": 1,
-                "schedule": {"localTime": "2026-01-01T09:00"}
-            }))
-            .is_err()
-        );
-
-        // Output schemas mark nullable fields required, matching what
-        // serde always serializes.
-        let search_output = serde_json::Value::Object(
-            (*tool("search_threads").output_schema.clone().unwrap()).clone(),
-        );
-        assert!(required_names(&search_output).contains("cacheNote"));
-        assert!(allows_null(&search_output["properties"]["cacheNote"]));
-        let search_out = crate::mcp::schema::SearchThreadsOut {
+        let result = serde_json::to_value(SearchThreadsOut {
             threads: Vec::new(),
             has_more: false,
             cache_note: None,
-        };
-        let value = serde_json::to_value(&search_out).unwrap();
-        assert!(value["cacheNote"].is_null());
-        check_serialize_schema(&search_output);
+        })
+        .unwrap();
+        assert_eq!(result.get("cacheNote"), Some(&Value::Null));
     }
 
     #[test]

@@ -116,7 +116,7 @@ pub struct ListAccountsOut {
 
 // ---- search_threads -------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchThreadsIn {
     pub query: String,
@@ -124,18 +124,6 @@ pub struct SearchThreadsIn {
     pub limit: Option<i64>,
     pub offset: Option<i64>,
     pub include_archived: Option<bool>,
-}
-
-impl Default for SearchThreadsIn {
-    fn default() -> Self {
-        Self {
-            query: String::new(),
-            account_id: None,
-            limit: None,
-            offset: None,
-            include_archived: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -259,16 +247,10 @@ pub struct GetAttachmentTextOut {
 
 // ---- list_labels ----------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ListLabelsIn {
     pub account_id: Option<String>,
-}
-
-impl Default for ListLabelsIn {
-    fn default() -> Self {
-        Self { account_id: None }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -308,22 +290,12 @@ pub struct ListSplitsOut {
 
 // ---- list_drafts ----------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ListDraftsIn {
     pub account_id: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
-}
-
-impl Default for ListDraftsIn {
-    fn default() -> Self {
-        Self {
-            account_id: None,
-            limit: None,
-            offset: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -386,7 +358,7 @@ pub struct GetDraftOut {
 
 // ---- update_threads -------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateThreadsIn {
     pub thread_ids: Vec<String>,
@@ -397,19 +369,6 @@ pub struct UpdateThreadsIn {
     pub remove_label_id: Option<String>,
 }
 
-impl Default for UpdateThreadsIn {
-    fn default() -> Self {
-        Self {
-            thread_ids: Vec::new(),
-            archive: None,
-            read: None,
-            starred: None,
-            add_label_id: None,
-            remove_label_id: None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateThreadsOut {
@@ -418,21 +377,12 @@ pub struct UpdateThreadsOut {
 
 // ---- trash_threads --------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TrashThreadsIn {
     pub thread_ids: Vec<String>,
     /// `true` moves to Trash; `false` restores from Trash. Defaults to `true`.
     pub trashed: Option<bool>,
-}
-
-impl Default for TrashThreadsIn {
-    fn default() -> Self {
-        Self {
-            thread_ids: Vec::new(),
-            trashed: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -443,21 +393,12 @@ pub struct TrashThreadsOut {
 
 // ---- snooze_threads / unsnooze_threads ------------------------------------
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SnoozeThreadsIn {
     pub thread_ids: Vec<String>,
     /// RFC 3339 timestamp the threads return to the inbox.
     pub until: String,
-}
-
-impl Default for SnoozeThreadsIn {
-    fn default() -> Self {
-        Self {
-            thread_ids: Vec::new(),
-            until: String::new(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -466,18 +407,10 @@ pub struct SnoozeThreadsOut {
     pub snoozed: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct UnsnoozeThreadsIn {
     pub thread_ids: Vec<String>,
-}
-
-impl Default for UnsnoozeThreadsIn {
-    fn default() -> Self {
-        Self {
-            thread_ids: Vec::new(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -488,7 +421,7 @@ pub struct UnsnoozeThreadsOut {
 
 // ---- create_draft ---------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateDraftIn {
     /// `new`, `reply`, `replyAll`, or `forward`.
@@ -512,24 +445,6 @@ pub struct CreateDraftIn {
     pub body_format: Option<String>,
 }
 
-impl Default for CreateDraftIn {
-    fn default() -> Self {
-        Self {
-            mode: String::new(),
-            thread_id: None,
-            message_id: None,
-            account_id: None,
-            from: None,
-            to: None,
-            cc: None,
-            bcc: None,
-            subject: None,
-            body: None,
-            body_format: None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateDraftOut {
@@ -538,7 +453,7 @@ pub struct CreateDraftOut {
 
 // ---- update_draft ---------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateDraftIn {
     pub draft_id: String,
@@ -552,21 +467,6 @@ pub struct UpdateDraftIn {
     pub body_format: Option<String>,
 }
 
-impl Default for UpdateDraftIn {
-    fn default() -> Self {
-        Self {
-            draft_id: String::new(),
-            expected_revision: 0,
-            to: None,
-            cc: None,
-            bcc: None,
-            subject: None,
-            body: None,
-            body_format: None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateDraftOut {
@@ -575,18 +475,10 @@ pub struct UpdateDraftOut {
 
 // ---- discard_draft --------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscardDraftIn {
     pub draft_id: String,
-}
-
-impl Default for DiscardDraftIn {
-    fn default() -> Self {
-        Self {
-            draft_id: String::new(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -610,7 +502,7 @@ pub struct ScheduleSelection {
     pub offset_seconds: Option<i32>,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SendDraftIn {
     pub draft_id: String,
@@ -618,17 +510,6 @@ pub struct SendDraftIn {
     pub expected_revision: i64,
     pub archive_on_send: Option<bool>,
     pub schedule: Option<ScheduleSelection>,
-}
-
-impl Default for SendDraftIn {
-    fn default() -> Self {
-        Self {
-            draft_id: String::new(),
-            expected_revision: 0,
-            archive_on_send: None,
-            schedule: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -643,22 +524,13 @@ pub struct SendDraftOut {
     pub draft_id: String,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct GetSendStatusIn {
     /// The approval id `send_draft` returned when it timed out.
     pub approval_id: Option<String>,
     /// The outbox id `send_draft` returned after approval.
     pub outbox_id: Option<String>,
-}
-
-impl Default for GetSendStatusIn {
-    fn default() -> Self {
-        Self {
-            approval_id: None,
-            outbox_id: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -675,22 +547,13 @@ pub struct GetSendStatusOut {
     pub detail: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct CancelSendIn {
     /// Cancels a still-pending approval (no outbox row yet).
     pub approval_id: Option<String>,
     /// Cancels a queued or scheduled send during the undo window.
     pub outbox_id: Option<String>,
-}
-
-impl Default for CancelSendIn {
-    fn default() -> Self {
-        Self {
-            approval_id: None,
-            outbox_id: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -745,24 +608,13 @@ impl From<crate::models::ThreadTask> for TaskSummary {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ListTasksIn {
     pub account_id: Option<String>,
     pub status: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
-}
-
-impl Default for ListTasksIn {
-    fn default() -> Self {
-        Self {
-            account_id: None,
-            status: None,
-            limit: None,
-            offset: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -772,7 +624,7 @@ pub struct ListTasksOut {
     pub has_more: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateTaskIn {
     /// Defaults to the single visible account when only one is visible.
@@ -791,30 +643,13 @@ pub struct CreateTaskIn {
     pub goal_id: Option<String>,
 }
 
-impl Default for CreateTaskIn {
-    fn default() -> Self {
-        Self {
-            account_id: None,
-            title: String::new(),
-            notes: None,
-            kind: None,
-            due_kind: None,
-            due_value: None,
-            time_zone: None,
-            repeat_interval_days: None,
-            thread_id: None,
-            goal_id: None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateTaskOut {
     pub task: TaskSummary,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateTaskIn {
     pub task_id: String,
@@ -828,23 +663,6 @@ pub struct UpdateTaskIn {
     pub goal_id: Option<String>,
     /// `open`, `in_progress`, `completed`, or `cancelled`.
     pub status: Option<String>,
-}
-
-impl Default for UpdateTaskIn {
-    fn default() -> Self {
-        Self {
-            task_id: String::new(),
-            title: None,
-            notes: None,
-            kind: None,
-            due_kind: None,
-            due_value: None,
-            time_zone: None,
-            repeat_interval_days: None,
-            goal_id: None,
-            status: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -865,22 +683,12 @@ pub struct PromiseSummary {
     pub excerpt: String,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ListOpenPromisesIn {
     pub account_id: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
-}
-
-impl Default for ListOpenPromisesIn {
-    fn default() -> Self {
-        Self {
-            account_id: None,
-            limit: None,
-            offset: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -890,22 +698,12 @@ pub struct ListOpenPromisesOut {
     pub has_more: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct GetTodayIn {
     pub account_id: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
-}
-
-impl Default for GetTodayIn {
-    fn default() -> Self {
-        Self {
-            account_id: None,
-            limit: None,
-            offset: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -934,22 +732,12 @@ pub struct NoteHit {
     pub starred: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchNotesIn {
     pub query: String,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
-}
-
-impl Default for SearchNotesIn {
-    fn default() -> Self {
-        Self {
-            query: String::new(),
-            limit: None,
-            offset: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -959,18 +747,10 @@ pub struct SearchNotesOut {
     pub has_more: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct GetNoteIn {
     pub note_id: String,
-}
-
-impl Default for GetNoteIn {
-    fn default() -> Self {
-        Self {
-            note_id: String::new(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -1012,22 +792,12 @@ pub struct ContactGroupSummary {
     pub member_count: usize,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchContactsIn {
     pub query: Option<String>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
-}
-
-impl Default for SearchContactsIn {
-    fn default() -> Self {
-        Self {
-            query: None,
-            limit: None,
-            offset: None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -1130,7 +900,7 @@ impl From<crate::models::AvailabilityCandidate> for AvailabilityCandidateView {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ListEventsIn {
     /// RFC 3339 range start; the span is bounded by
@@ -1139,16 +909,6 @@ pub struct ListEventsIn {
     pub time_max: String,
     /// IANA timezone the range is read in, e.g. `Europe/London`.
     pub time_zone: String,
-}
-
-impl Default for ListEventsIn {
-    fn default() -> Self {
-        Self {
-            time_min: String::new(),
-            time_max: String::new(),
-            time_zone: String::new(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -1160,7 +920,7 @@ pub struct ListEventsOut {
     pub errors: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct FindAvailabilityIn {
     pub range_start: String,
@@ -1182,22 +942,6 @@ pub struct FindAvailabilityIn {
     pub in_person: Option<bool>,
 }
 
-impl Default for FindAvailabilityIn {
-    fn default() -> Self {
-        Self {
-            range_start: String::new(),
-            range_end: String::new(),
-            time_zone: String::new(),
-            attendees: None,
-            duration_minutes: None,
-            slot_increment_minutes: None,
-            drive_time_buffer_minutes: None,
-            working_windows: None,
-            in_person: None,
-        }
-    }
-}
-
 /// One working-hours window, mirroring `models::AvailabilityWindow`.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -1217,7 +961,7 @@ pub struct FindAvailabilityOut {
     pub errors: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateEventIn {
     /// Defaults to the single connected calendar account when only one
@@ -1237,22 +981,6 @@ pub struct CreateEventIn {
     pub attendees: Option<Vec<String>>,
 }
 
-impl Default for CreateEventIn {
-    fn default() -> Self {
-        Self {
-            account_id: None,
-            calendar_id: None,
-            title: String::new(),
-            start: String::new(),
-            end: String::new(),
-            all_day: None,
-            location: None,
-            description: None,
-            attendees: None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CalendarWriteOut {
@@ -1263,7 +991,7 @@ pub struct CalendarWriteOut {
     pub event: Option<CalendarEventView>,
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateEventIn {
     pub account_id: Option<String>,
@@ -1283,24 +1011,7 @@ pub struct UpdateEventIn {
     pub attendees: Option<Vec<String>>,
 }
 
-impl Default for UpdateEventIn {
-    fn default() -> Self {
-        Self {
-            account_id: None,
-            calendar_id: None,
-            event_id: String::new(),
-            title: String::new(),
-            start: String::new(),
-            end: String::new(),
-            all_day: None,
-            location: None,
-            description: None,
-            attendees: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct RespondToEventIn {
     pub account_id: Option<String>,
@@ -1308,17 +1019,6 @@ pub struct RespondToEventIn {
     pub event_id: String,
     /// `accepted`, `declined`, or `tentative`.
     pub response: String,
-}
-
-impl Default for RespondToEventIn {
-    fn default() -> Self {
-        Self {
-            account_id: None,
-            calendar_id: None,
-            event_id: String::new(),
-            response: String::new(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
