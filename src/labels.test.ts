@@ -5,6 +5,7 @@ import {
   isManageableLabel,
   labelCapabilities,
   labelIdsForConversationDisplay,
+  openMailboxSystemLabelIds,
   sortLabelIdsForDisplay,
 } from "./labels";
 
@@ -144,6 +145,40 @@ describe("conversationLabelGroups", () => {
     const result = conversationLabelGroups(["INBOX", "Label_1"], undefined);
     expect(result.systemLabelNames).toEqual(["INBOX"]);
     expect(result.userLabels).toEqual([]);
+  });
+
+  it("omits the given system label ids while keeping the rest, matched by id not display name", () => {
+    const result = conversationLabelGroups(
+      ["INBOX", "CATEGORY_PERSONAL", "Label_1"],
+      catalog,
+      openMailboxSystemLabelIds("inbox", false),
+    );
+    expect(result.systemLabelNames).toEqual(["PERSONAL"]);
+    expect(result.userLabels).toEqual([{ id: "Label_1", name: "Todo", kind: "user" }]);
+    // A catalog that renames INBOX still omits it, because the id is what matches.
+    const renamed = [{ id: "INBOX", name: "Your Inbox", kind: "system" as const }];
+    expect(conversationLabelGroups(["INBOX"], renamed, ["INBOX"]).systemLabelNames).toEqual([]);
+  });
+});
+
+describe("openMailboxSystemLabelIds", () => {
+  it("names the system label of the folder currently open", () => {
+    expect(openMailboxSystemLabelIds("inbox", false)).toEqual(["INBOX"]);
+    expect(openMailboxSystemLabelIds("split", false)).toEqual(["INBOX"]);
+    expect(openMailboxSystemLabelIds("sent", false)).toEqual(["SENT"]);
+    expect(openMailboxSystemLabelIds("trash", false)).toEqual(["TRASH"]);
+    expect(openMailboxSystemLabelIds("drafts", false)).toEqual(["DRAFT"]);
+  });
+
+  it("omits nothing for mailboxes with no single system label", () => {
+    expect(openMailboxSystemLabelIds("allMail", false)).toEqual([]);
+    expect(openMailboxSystemLabelIds("snoozed", false)).toEqual([]);
+    expect(openMailboxSystemLabelIds("outbox", false)).toEqual([]);
+  });
+
+  it("adds SPAM for a spam conversation in any mailbox", () => {
+    expect(openMailboxSystemLabelIds("inbox", true)).toEqual(["INBOX", "SPAM"]);
+    expect(openMailboxSystemLabelIds("allMail", true)).toEqual(["SPAM"]);
   });
 });
 

@@ -109,13 +109,37 @@ describe("primary workspace headers", () => {
     }
   });
 
-  it("top-anchors the reader action icons so they line up with the account-email line", () => {
-    // Centering made the icons drift to the middle of a tall, wrapped subject.
-    // Top alignment pins them to the first header line (the account email),
-    // matching the four workspace headers and keeping them fixed regardless of
-    // how many lines the subject takes.
-    expect(lastDeclaration(".reader-header", "align-items")).toBe("flex-start");
-    expect(lastDeclaration(".reader-actions", "margin-top")).toBe("var(--space-0-5)");
+  it("centres the reader actions on the subject line, sharing the list title's metrics", () => {
+    // Both titles sit below eyebrow rows of one shared fixed height and carry
+    // the same type metrics, so the subject and the conversation count share
+    // a baseline; the actions live in the subject row, centred on its line.
+    for (const property of ["margin", "font-size", "font-weight", "line-height", "letter-spacing"]) {
+      expect(lastDeclaration(".reader-header h2", property), property)
+        .toBe(lastDeclaration(".thread-header h1", property));
+    }
+    expect(lastDeclaration(".reader-header h2", "transform")).toBeUndefined();
+    expect(lastDeclaration(".subject-row", "align-items")).toBe("center");
+    expect(lastDeclaration(".reader-actions", "margin-top"))
+      .toBe(lastDeclaration(".mailbox-header-actions", "margin-top"));
+    expect(lastDeclaration(".reader-actions", "margin-left")).toBe("auto");
+    expect(lastDeclaration(".reader-eyebrow", "height")).toBe("var(--mail-header-eyebrow-height)");
+    expect(lastDeclaration(".mailbox-heading-context", "height"))
+      .toBe(lastDeclaration(".reader-eyebrow", "height"));
+    expect(lastDeclaration(":root", "--mail-header-eyebrow-height")).toBe("var(--control-h)");
+    expect(lastDeclaration(".reader-eyebrow", "flex-wrap")).toBe("nowrap");
+    expect(lastDeclaration(".reader-system-labels", "text-overflow")).toBe("ellipsis");
+  });
+
+  it("divides the reader toolbar into groups and quiets the subject prefix", () => {
+    expect(lastDeclaration(".reader-action-group", "display")).toBe("flex");
+    expect(lastDeclaration(".reader-action-group + .reader-action-group", "border-left"))
+      .toBe("1px solid var(--border)");
+    expect(lastDeclaration('.reader-header[data-sky="dark"] .reader-action-group + .reader-action-group', "border-left-color"))
+      .toMatch(/var\(--backdrop-ink\)/);
+    expect(lastDeclaration(".subject-prefix", "font-weight")).toBe("var(--weight-regular)");
+    expect(lastDeclaration(".subject-prefix", "color")).toBe("var(--muted)");
+    expect(lastDeclaration('.reader-header[data-sky="dark"] .subject-prefix', "color"))
+      .toBe("var(--backdrop-ink-soft)");
   });
 
   it("single-line truncates reader subjects without shrinking action icons", () => {

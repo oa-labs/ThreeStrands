@@ -33,7 +33,7 @@ import { ErrorBoundary } from "./ErrorBoundary";
 import { FolderSwitcher } from "./FolderSwitcher";
 import { ICON_SIZE } from "./iconSizes";
 import type { InboxCheckedState } from "./inboxZero";
-import { conversationLabelGroups, formatLabelName } from "./labels";
+import { conversationLabelGroups, formatLabelName, openMailboxSystemLabelIds } from "./labels";
 import { MailSearch } from "./MailSearch";
 import { MessageCard } from "./MessageCard";
 import type { MessageFilterKind } from "./messageFilters";
@@ -46,6 +46,7 @@ import { SERVER_SEARCHING_COPY } from "./searchStatusCopy";
 import { loadSearchContacts } from "./searchContacts";
 import type { MessageQuote } from "./selectedMessageQuote";
 import { formatShortcut } from "./shortcutLabels";
+import { splitSubjectPrefix } from "./subjectPrefix";
 import { STARRED_INBOX_ID } from "./starredInbox";
 import { bulkMessage, type TrustLink } from "./senderSignals";
 import { ThreadDrafts, threadDrafts } from "./ThreadDrafts";
@@ -241,9 +242,17 @@ export function MailWorkspace({
   const { effectiveTheme: effectiveThemeValue, loadRemoteImages, fontScale, fontFamily, emailZoom, emailMinimumFontSize, emailTextColors } = preferences;
   // Snapshot before the pointer moves focus away from the selected message text.
   const captureSelectionRef = useRef<MessageQuote | null | undefined>(undefined);
+  // The eyebrow omits the system label naming the folder already open (the
+  // list title and folder switcher say it) unless a search is active, when the
+  // folder is information the results do not otherwise show.
   const { systemLabelNames: conversationSystemLabels, userLabels: conversationUserLabels } = visibleDetail
-    ? conversationLabelGroups(visibleDetail.thread.labels, labelsByAccount[visibleDetail.thread.accountId])
+    ? conversationLabelGroups(
+      visibleDetail.thread.labels,
+      labelsByAccount[visibleDetail.thread.accountId],
+      query.trim() ? [] : openMailboxSystemLabelIds(mailbox, selectedSpam),
+    )
     : { systemLabelNames: [], userLabels: [] };
+  const visibleSubject = visibleDetail ? splitSubjectPrefix(visibleDetail.thread.subject) : null;
   // The reader header judges trust as the Trust section does.
   const visibleBulk = useMemo(() => Boolean(visibleDetail && bulkMessage(
     visibleDetail,
@@ -437,7 +446,9 @@ export function MailWorkspace({
                 className={`mailbox-tab ${mailbox === "inbox" ? "active" : ""}`}
                 onClick={goToInboxTab}
               >
-                Main{mailboxCountsLoaded && ` · ${mailboxUnreadCounts.inboxTotal}`}
+                {/* The active tab's count is already the list title's count; its
+                    aria-description above still carries it for screen readers. */}
+                Main{mailboxCountsLoaded && mailbox !== "inbox" && ` · ${mailboxUnreadCounts.inboxTotal}`}
               </button>
               {accountSplitInboxes.map((splitInbox) => {
                 const isStarred = splitInbox.id === STARRED_INBOX_ID;
@@ -463,7 +474,7 @@ export function MailWorkspace({
                       goToSplitTab(splitInbox.id);
                     }}
                   >
-                    {isStarred && "★ "}{splitInbox.name}{count !== undefined && ` · ${count}`}
+                    {isStarred && "★ "}{splitInbox.name}{count !== undefined && !active && ` · ${count}`}
                   </button>
                 );
               })}
@@ -573,6 +584,10 @@ export function MailWorkspace({
             <header className="reader-header" data-sky={sky.skyAttr}>
               {sky.backdrop}
               <div className="reader-heading">
+                {/* One fixed-height eyebrow row, kept even when empty so the
+                    subject baseline never moves: back links, then the account
+                    chip, then the remaining system labels. */}
+                <div className="reader-eyebrow">
                 {returnStep ? (
                   <HoverTooltip label={`Back to ${returnStep.origin.label}`} shortcut="Escape" placement="bottom">
                     <button type="button" className="btn-link reader-back" onClick={() => executeById("navigation.back")}>
@@ -590,16 +605,14 @@ export function MailWorkspace({
                   </HoverTooltip>
                 ) : null}
                 {accounts.length > 1 && visibleDetail.thread.accountId !== "default" ? (
-                  <span className="reader-account-scope">
-                    {accountColors.get(visibleDetail.thread.accountId) ? <span className="account-dot" aria-hidden="true" style={{ background: accountColors.get(visibleDetail.thread.accountId) }} /> : null}
-                    {visibleDetail.thread.accountId}
-                  </span>
+                  <AccountScopeChip accountId={visibleDetail.thread.accountId} suppressPulse />
                 ) : null}
                 {conversationSystemLabels.length > 0 ? (
-                  <span className="eyebrow">{conversationSystemLabels.join(" · ")}</span>
+                  <span className="eyebrow reader-system-labels">{conversationSystemLabels.join(" · ")}</span>
                 ) : null}
+                </div>
                 <div className="subject-row">
-                  <h2 title={visibleDetail.thread.subject}>{visibleDetail.thread.subject}</h2>
+                  <h2 title={visibleDetail.thread.subject}>{visibleSubject?.prefix ? <span className="subject-prefix">{visibleSubject.prefix}</span> : null}{visibleSubject?.remainder}</h2>
                   {conversationUserLabels.length > 0 ? (
                     <span className="user-label-badges">
                       {conversationUserLabels.map((label) => (
@@ -607,106 +620,118 @@ export function MailWorkspace({
                       ))}
                     </span>
                   ) : null}
+                  {/* Actions share the subject row, grouped by job with a
+                      divider between groups; empty groups render nothing. */}
+                  <div className="reader-actions">
+                    <div className="reader-action-group">
+                      <span onPointerDownCapture={() => { captureSelectionRef.current = snapshotMessageSelection(); }}
+                        onPointerCancel={() => { captureSelectionRef.current = undefined; }}
+                        onKeyDownCapture={() => { captureSelectionRef.current = undefined; }}>
+                        <HoverTooltip label="Add to Note…" shortcut="w" placement="bottom">
+                          <ActionButton label="Add to Note…" shortcut="w" onClick={() => {
+                            const selection = captureSelectionRef.current;
+                            captureSelectionRef.current = undefined;
+                            onAddToNote(selection);
+                          }}>
+                            <NotebookPen size={ICON_SIZE.lg} aria-hidden="true" />
+                          </ActionButton>
+                        </HoverTooltip>
+                      </span>
+                    </div>
+                    <div className="reader-action-group">
+                      <HoverTooltip label={selected?.starred ? "Unstar" : "Star"} shortcut="s" placement="bottom">
+                        <ActionButton
+                          label={selected?.starred ? "Unstar" : "Star"}
+                          shortcut="s"
+                          onClick={() => executeById("thread.star")}
+                        >
+                          <Star size={ICON_SIZE.lg} fill={selected?.starred ? "currentColor" : "none"} />
+                        </ActionButton>
+                      </HoverTooltip>
+                      <HoverTooltip
+                        label={selected?.unread ? "Mark read" : "Mark unread"}
+                        shortcut="u"
+                        placement="bottom"
+                      >
+                        <ActionButton
+                          label={selected?.unread ? "Mark Read" : "Mark Unread"}
+                          shortcut="u"
+                          onClick={() => executeById("thread.read")}
+                        >
+                          {selected?.unread ? <MailOpen size={ICON_SIZE.lg} /> : <Mail size={ICON_SIZE.lg} />}
+                        </ActionButton>
+                      </HoverTooltip>
+                      <HoverTooltip label="Manage Labels" shortcut="l" placement="bottom">
+                        <ActionButton label="Labels" shortcut="l" onClick={() => executeById("labels.open")}>
+                          <Tag size={ICON_SIZE.lg} />
+                        </ActionButton>
+                      </HoverTooltip>
+                    </div>
+                    <div className="reader-action-group">
+                      {mailbox !== "trash" ? <HoverTooltip label={selected?.snoozedUntil ? "Reschedule Snooze" : "Snooze"} shortcut="h" placement="bottom">
+                        <ActionButton label={selected?.snoozedUntil ? "Reschedule Snooze" : "Snooze"} shortcut="h" onClick={() => executeById("thread.snooze")}><AlarmClock size={ICON_SIZE.lg} /></ActionButton>
+                      </HoverTooltip> : null}
+                      {mailbox === "snoozed" ? <HoverTooltip label="Return to Inbox" placement="bottom"><ActionButton label="Return to Inbox" onClick={() => executeById("thread.returnSnoozed")}><Inbox size={ICON_SIZE.lg} /></ActionButton></HoverTooltip> : null}
+                      {mailbox === "trash" || mailbox === "snoozed" ? null : selected?.archived ? (
+                        <HoverTooltip label="Mark not done" shortcut="Shift+e" placement="bottom">
+                          <ActionButton label="Mark Not Done" shortcut="Shift+e" onClick={() => executeById("thread.unarchive")}>
+                            <Inbox size={ICON_SIZE.lg} />
+                          </ActionButton>
+                        </HoverTooltip>
+                      ) : (
+                        <HoverTooltip label="Archive" shortcut="e" placement="bottom">
+                          <ActionButton label="Archive" shortcut="e" onClick={() => executeById("thread.archive")}>
+                            <Archive size={ICON_SIZE.lg} />
+                          </ActionButton>
+                        </HoverTooltip>
+                      )}
+                      {mailbox === "trash" ? (
+                        <HoverTooltip label="Restore" placement="bottom">
+                          <ActionButton label="Restore" onClick={() => executeById("thread.untrash")}>
+                            <RotateCcw size={ICON_SIZE.lg} />
+                          </ActionButton>
+                        </HoverTooltip>
+                      ) : (
+                        <HoverTooltip label="Trash" shortcut="#" placement="bottom">
+                          <ActionButton label="Trash" shortcut="#" onClick={() => executeById("thread.trash")}>
+                            <Trash size={ICON_SIZE.lg} />
+                          </ActionButton>
+                        </HoverTooltip>
+                      )}
+                    </div>
+                    <div className="reader-action-group">
+                      {canUnsubscribe ? (
+                        <HoverTooltip label="Unsubscribe" shortcut="Mod+u" placement="bottom">
+                          <ActionButton label="Unsubscribe" shortcut="Mod+u" onClick={() => executeById("thread.unsubscribe")}>
+                            <Unlink size={ICON_SIZE.lg} />
+                          </ActionButton>
+                        </HoverTooltip>
+                      ) : null}
+                      {selectedSpam ? (
+                        <HoverTooltip label="Not spam" shortcut="!" placement="bottom">
+                          <ActionButton label="Not Spam" shortcut="!" onClick={() => executeById("thread.notSpam")}>
+                            <ShieldCheck size={ICON_SIZE.lg} />
+                          </ActionButton>
+                        </HoverTooltip>
+                      ) : (
+                        <HoverTooltip label="Mark spam" shortcut="!" placement="bottom">
+                          <ActionButton label="Mark Spam" shortcut="!" onClick={() => executeById("thread.spam")}>
+                            <ShieldAlert size={ICON_SIZE.lg} />
+                          </ActionButton>
+                        </HoverTooltip>
+                      )}
+                    </div>
+                    {narrowLayout ? (
+                      <div className="reader-action-group">
+                        <HoverTooltip label={`Show ${scheduleShown ? "schedule" : "context"}`} placement="bottom">
+                          <ActionButton label={`Show ${scheduleShown ? "Schedule" : "Context"}`} expanded={sideDrawerOpen} onClick={onOpenSideDrawer}>
+                            <PanelRightOpen size={ICON_SIZE.lg} />
+                          </ActionButton>
+                        </HoverTooltip>
+                      </div>
+                    ) : null}
+                  </div>
                 </div>
-              </div>
-              <div className="reader-actions">
-                <span onPointerDownCapture={() => { captureSelectionRef.current = snapshotMessageSelection(); }}
-                  onPointerCancel={() => { captureSelectionRef.current = undefined; }}
-                  onKeyDownCapture={() => { captureSelectionRef.current = undefined; }}>
-                  <HoverTooltip label="Add to Note…" shortcut="w" placement="bottom">
-                    <ActionButton label="Add to Note…" shortcut="w" onClick={() => {
-                      const selection = captureSelectionRef.current;
-                      captureSelectionRef.current = undefined;
-                      onAddToNote(selection);
-                    }}>
-                      <NotebookPen size={ICON_SIZE.lg} aria-hidden="true" />
-                    </ActionButton>
-                  </HoverTooltip>
-                </span>
-                <HoverTooltip label={selected?.starred ? "Unstar" : "Star"} shortcut="s" placement="bottom">
-                  <ActionButton
-                    label={selected?.starred ? "Unstar" : "Star"}
-                    shortcut="s"
-                    onClick={() => executeById("thread.star")}
-                  >
-                    <Star size={ICON_SIZE.lg} fill={selected?.starred ? "currentColor" : "none"} />
-                  </ActionButton>
-                </HoverTooltip>
-                <HoverTooltip
-                  label={selected?.unread ? "Mark read" : "Mark unread"}
-                  shortcut="u"
-                  placement="bottom"
-                >
-                  <ActionButton
-                    label={selected?.unread ? "Mark Read" : "Mark Unread"}
-                    shortcut="u"
-                    onClick={() => executeById("thread.read")}
-                  >
-                    {selected?.unread ? <MailOpen size={ICON_SIZE.lg} /> : <Mail size={ICON_SIZE.lg} />}
-                  </ActionButton>
-                </HoverTooltip>
-                {canUnsubscribe ? (
-                  <HoverTooltip label="Unsubscribe" shortcut="Mod+u" placement="bottom">
-                    <ActionButton label="Unsubscribe" shortcut="Mod+u" onClick={() => executeById("thread.unsubscribe")}>
-                      <Unlink size={ICON_SIZE.lg} />
-                    </ActionButton>
-                  </HoverTooltip>
-                ) : null}
-                <HoverTooltip label="Manage Labels" shortcut="l" placement="bottom">
-                  <ActionButton label="Labels" shortcut="l" onClick={() => executeById("labels.open")}>
-                    <Tag size={ICON_SIZE.lg} />
-                  </ActionButton>
-                </HoverTooltip>
-                {mailbox !== "trash" ? <HoverTooltip label={selected?.snoozedUntil ? "Reschedule Snooze" : "Snooze"} shortcut="h" placement="bottom">
-                  <ActionButton label={selected?.snoozedUntil ? "Reschedule Snooze" : "Snooze"} shortcut="h" onClick={() => executeById("thread.snooze")}><AlarmClock size={ICON_SIZE.lg} /></ActionButton>
-                </HoverTooltip> : null}
-                {mailbox === "snoozed" ? <HoverTooltip label="Return to Inbox" placement="bottom"><ActionButton label="Return to Inbox" onClick={() => executeById("thread.returnSnoozed")}><Inbox size={ICON_SIZE.lg} /></ActionButton></HoverTooltip> : null}
-                {mailbox === "trash" || mailbox === "snoozed" ? null : selected?.archived ? (
-                  <HoverTooltip label="Mark not done" shortcut="Shift+e" placement="bottom">
-                    <ActionButton label="Mark Not Done" shortcut="Shift+e" onClick={() => executeById("thread.unarchive")}>
-                      <Inbox size={ICON_SIZE.lg} />
-                    </ActionButton>
-                  </HoverTooltip>
-                ) : (
-                  <HoverTooltip label="Archive" shortcut="e" placement="bottom">
-                    <ActionButton label="Archive" shortcut="e" onClick={() => executeById("thread.archive")}>
-                      <Archive size={ICON_SIZE.lg} />
-                    </ActionButton>
-                  </HoverTooltip>
-                )}
-                {mailbox === "trash" ? (
-                  <HoverTooltip label="Restore" placement="bottom">
-                    <ActionButton label="Restore" onClick={() => executeById("thread.untrash")}>
-                      <RotateCcw size={ICON_SIZE.lg} />
-                    </ActionButton>
-                  </HoverTooltip>
-                ) : (
-                  <HoverTooltip label="Trash" shortcut="#" placement="bottom">
-                    <ActionButton label="Trash" shortcut="#" onClick={() => executeById("thread.trash")}>
-                      <Trash size={ICON_SIZE.lg} />
-                    </ActionButton>
-                  </HoverTooltip>
-                )}
-                {selectedSpam ? (
-                  <HoverTooltip label="Not spam" shortcut="!" placement="bottom">
-                    <ActionButton label="Not Spam" shortcut="!" onClick={() => executeById("thread.notSpam")}>
-                      <ShieldCheck size={ICON_SIZE.lg} />
-                    </ActionButton>
-                  </HoverTooltip>
-                ) : (
-                  <HoverTooltip label="Mark spam" shortcut="!" placement="bottom">
-                    <ActionButton label="Mark Spam" shortcut="!" onClick={() => executeById("thread.spam")}>
-                      <ShieldAlert size={ICON_SIZE.lg} />
-                    </ActionButton>
-                  </HoverTooltip>
-                )}
-                {narrowLayout ? (
-                  <HoverTooltip label={`Show ${scheduleShown ? "schedule" : "context"}`} placement="bottom">
-                    <ActionButton label={`Show ${scheduleShown ? "Schedule" : "Context"}`} expanded={sideDrawerOpen} onClick={onOpenSideDrawer}>
-                      <PanelRightOpen size={ICON_SIZE.lg} />
-                    </ActionButton>
-                  </HoverTooltip>
-                ) : null}
               </div>
             </header>
           </>

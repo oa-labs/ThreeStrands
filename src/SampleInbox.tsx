@@ -5,6 +5,7 @@ import { ContextRow, ContextSectionHeader } from "./ContextSections";
 import type { Thread } from "./domain";
 import { ICON_SIZE } from "./iconSizes";
 import { formatShortcut } from "./shortcutLabels";
+import { splitSubjectPrefix } from "./subjectPrefix";
 import { ThreadList, ThreadRow } from "./ThreadList";
 import { useWorkspaceCommands } from "./workspaceCommands";
 
@@ -171,6 +172,7 @@ export function SampleInbox({
     () => SAMPLE_MESSAGES.find((item) => item.id === selectedThread?.id) ?? null,
     [selectedThread],
   );
+  const subjectParts = selectedThread ? splitSubjectPrefix(selectedThread.subject) : null;
 
   const selectRelative = useCallback((delta: number) => {
     if (visibleThreads.length === 0) return;
@@ -256,6 +258,7 @@ export function SampleInbox({
         <header className="thread-header">
           <div className="thread-header-title">
             <div className="mailbox-heading">
+              <div className="mailbox-heading-context" />
               <div className="mailbox-title-row">
                 <h1>{visibleThreads.length} {visibleThreads.length === 1 ? "conversation" : "conversations"}</h1>
               </div>
@@ -297,34 +300,39 @@ export function SampleInbox({
           <>
             <header className="reader-header">
               <div className="reader-heading">
+                <div className="reader-eyebrow" />
                 <div className="subject-row">
-                  <h2 title={selectedThread.subject}>{selectedThread.subject}</h2>
+                  <h2 title={selectedThread.subject}>{subjectParts?.prefix ? <span className="subject-prefix">{subjectParts.prefix}</span> : null}{subjectParts?.remainder}</h2>
+                  <div className="reader-actions">
+                    <div className="reader-action-group">
+                      <HoverTooltip label={selectedThread.starred ? "Unstar" : "Star"} shortcut="s" placement="bottom">
+                        <ActionButton
+                          label={selectedThread.starred ? "Unstar" : "Star"}
+                          shortcut="s"
+                          onClick={toggleStarSelected}
+                        >
+                          <Star size={ICON_SIZE.lg} fill={selectedThread.starred ? "currentColor" : "none"} />
+                        </ActionButton>
+                      </HoverTooltip>
+                      <HoverTooltip label={selectedThread.unread ? "Mark read" : "Mark unread"} shortcut="u" placement="bottom">
+                        <ActionButton
+                          label={selectedThread.unread ? "Mark Read" : "Mark Unread"}
+                          shortcut="u"
+                          onClick={toggleReadSelected}
+                        >
+                          {selectedThread.unread ? <MailOpen size={ICON_SIZE.lg} /> : <Mail size={ICON_SIZE.lg} />}
+                        </ActionButton>
+                      </HoverTooltip>
+                    </div>
+                    <div className="reader-action-group">
+                      <HoverTooltip label="Archive" shortcut="e" placement="bottom">
+                        <ActionButton label="Archive" shortcut="e" onClick={archiveSelected}>
+                          <Archive size={ICON_SIZE.lg} />
+                        </ActionButton>
+                      </HoverTooltip>
+                    </div>
+                  </div>
                 </div>
-              </div>
-              <div className="reader-actions">
-                <HoverTooltip label={selectedThread.starred ? "Unstar" : "Star"} shortcut="s" placement="bottom">
-                  <ActionButton
-                    label={selectedThread.starred ? "Unstar" : "Star"}
-                    shortcut="s"
-                    onClick={toggleStarSelected}
-                  >
-                    <Star size={ICON_SIZE.lg} fill={selectedThread.starred ? "currentColor" : "none"} />
-                  </ActionButton>
-                </HoverTooltip>
-                <HoverTooltip label={selectedThread.unread ? "Mark read" : "Mark unread"} shortcut="u" placement="bottom">
-                  <ActionButton
-                    label={selectedThread.unread ? "Mark Read" : "Mark Unread"}
-                    shortcut="u"
-                    onClick={toggleReadSelected}
-                  >
-                    {selectedThread.unread ? <MailOpen size={ICON_SIZE.lg} /> : <Mail size={ICON_SIZE.lg} />}
-                  </ActionButton>
-                </HoverTooltip>
-                <HoverTooltip label="Archive" shortcut="e" placement="bottom">
-                  <ActionButton label="Archive" shortcut="e" onClick={archiveSelected}>
-                    <Archive size={ICON_SIZE.lg} />
-                  </ActionButton>
-                </HoverTooltip>
               </div>
             </header>
             <div className="message-stack">

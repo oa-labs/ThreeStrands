@@ -33,6 +33,17 @@ describe("AccountScopeChip", () => {
     expect(screen.getByText("someone@example.com")).toBeInTheDocument();
   });
 
+  it("never pulses with suppressPulse, even when the account just changed", async () => {
+    const list = await accounts();
+    const tree = (id: string | null) => <AccountScopeProvider accounts={list} activeAccountId={id}><AccountScopeChip accountId={id} suppressPulse /></AccountScopeProvider>;
+    const { container, rerender } = render(tree("work@example.com"));
+    expect(container.querySelector(".account-scope-chip")).not.toHaveClass("pulse");
+    await act(async () => { rerender(tree("sam.personal@example.net")); });
+    expect(container.querySelector(".account-scope-chip")).not.toHaveClass("pulse");
+    // The chip still names the account and carries its colour.
+    expect(screen.getByText("Sam Rivera")).toBeInTheDocument();
+  });
+
   it("pulses when the account changes, but not on first mount or when mounted long after", async () => {
     const list = await accounts();
     const tree = (id: string | null) => <AccountScopeProvider accounts={list} activeAccountId={id}><AccountScopeChip accountId={id} /></AccountScopeProvider>;

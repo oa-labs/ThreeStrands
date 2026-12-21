@@ -57,9 +57,13 @@ describe("split inbox search shortcuts", () => {
     const countSearch = vi.spyOn(mailClient, "countSearchThreads").mockResolvedValue(84);
     render(<App />);
     const tabs = await screen.findByRole("tablist", { name: "Mailbox views" });
+    // Main is the active tab, so it drops its visible count (the list title
+    // carries it); inactive tabs keep theirs, and every tab keeps its count
+    // in aria-description for screen readers.
     await waitFor(() => expect(within(tabs).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(
-      ["Main · 17", "★ Starred · 2", "Work · 4", "Invoices · 84"],
+      ["Main", "★ Starred · 2", "Work · 4", "Invoices · 84"],
     ));
+    expect(within(tabs).getByRole("tab", { name: "Main" })).toHaveAttribute("aria-description", "17 conversations");
     expect(countSearch).toHaveBeenCalledWith(
       { query: "invoice", includeArchived: true }, ["starred"], "demo@example.com",
     );
@@ -236,7 +240,7 @@ describe("split inbox search shortcuts", () => {
     }]);
     render(<App />);
     const tabs = await screen.findByRole("tablist", { name: "Mailbox views" });
-    expect(within(tabs).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Main · 0", "Work · 0"]);
+    expect(within(tabs).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Main", "Work · 0"]);
     expect(within(tabs).queryByRole("button", { name: "Add Split Inbox" })).not.toBeInTheDocument();
   });
 

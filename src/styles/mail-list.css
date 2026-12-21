@@ -11,11 +11,8 @@
 .reader-header {
   min-height: 90px;
   display: flex;
-  /* Anchor the action icons to the TOP of the left column (the account
-     email line) rather than vertically centering them. Centering made the
-     icons drift to the middle of a tall, multi-line subject, aligning them
-     with nothing; top alignment pins them to the first header line and keeps
-     them in a consistent spot regardless of subject length. */
+  /* The heading column carries an eyebrow row over the subject row; the
+     actions sit in the subject row, centred on the subject line. */
   align-items: flex-start;
   justify-content: space-between;
   padding: var(--pane-header-padding);
@@ -64,13 +61,15 @@
 .mailbox-title-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
 .mailbox-title-row h1 { min-width: 0; }
 .mailbox-header-actions { display: flex; flex: 0 0 auto; align-items: center; gap: var(--space-1); margin-top: var(--space-1); }
-.mailbox-heading-context { display: flex; align-items: center; gap: var(--space-2); min-width: 0; color: var(--muted); font-size: var(--text-meta); }
+/* The list's eyebrow row shares the reader's fixed height, so both titles
+   start on the same baseline below it. */
+.mailbox-heading-context { display: flex; align-items: center; height: var(--mail-header-eyebrow-height); gap: var(--space-2); min-width: 0; color: var(--muted); font-size: var(--text-meta); }
 .mailbox-heading-context .eyebrow-account { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Undoes a jump from the context panel, Tasks, or Contacts; a long subject
    truncates. Capped at half the reader panel width (50cqw, measured against
    the .reader inline-size container) so a long origin label can never grow
    past the content panel's midpoint and shove the action icons off-screen. */
-.reader-back { max-width:50cqw; margin-bottom:var(--space-1); font-size:var(--text-meta); }
+.reader-back { max-width:50cqw; font-size:var(--text-meta); }
 .reader-back-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .select-all { display: flex; }
 .select-all input { width: var(--check-size); height: var(--check-size); cursor: pointer; }

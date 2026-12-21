@@ -72,6 +72,7 @@
   --pane-inset: var(--space-5);       /* horizontal inset of a workspace pane */
   --side-pane-inset: var(--space-4);  /* horizontal inset of a narrow side pane */
   --pane-header-padding: var(--space-5) var(--pane-inset) var(--space-3);
+  --mail-header-eyebrow-height: var(--control-h); /* Mail list and reader eyebrow rows: one fixed height, kept even when empty, so both titles share a baseline */
   --pane-end-padding: var(--space-6); /* room below the last item in a scrolling pane */
   /* A scrolling list keeps a small gutter so row highlights have room; gutter plus
      row inset equals --pane-inset, so row text lines up with the pane title. */

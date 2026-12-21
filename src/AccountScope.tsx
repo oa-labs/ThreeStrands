@@ -28,17 +28,19 @@ export function accountScopeName(account: Account): string {
   return account.nickname?.trim() || account.displayName || account.email;
 }
 
-/** A colour dot and name showing which account an account-scoped view is filtered to. */
-export function AccountScopeChip({ accountId }: { accountId: string | null }) {
+/** A colour dot and name showing which account an account-scoped view is filtered to.
+ * `suppressPulse` turns off the change highlight for chips (such as the reader's)
+ * that name one conversation's account rather than the view's scope. */
+export function AccountScopeChip({ accountId, suppressPulse = false }: { accountId: string | null; suppressPulse?: boolean }) {
   const { accounts, changedAt } = useContext(AccountScopeContext);
   const account = accountId ? accounts.find((candidate) => candidate.email === accountId) : undefined;
   const label = accountId === null ? "All accounts" : account ? accountScopeName(account) : accountId;
   const recent = () => changedAt > 0 && Date.now() - changedAt < RECENT_CHANGE_MS;
-  const [pulse, setPulse] = useState(() => (recent() ? changedAt : 0));
+  const [pulse, setPulse] = useState(() => (!suppressPulse && recent() ? changedAt : 0));
   useEffect(() => {
-    if (recent()) setPulse(changedAt);
+    if (!suppressPulse && recent()) setPulse(changedAt);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [changedAt]);
+  }, [changedAt, suppressPulse]);
   return (
     <span
       key={pulse}

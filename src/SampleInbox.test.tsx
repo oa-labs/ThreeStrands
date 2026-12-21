@@ -17,6 +17,16 @@ describe("SampleInbox", () => {
     expect(screen.queryByRole("button", { name: "Set Up AI" })).not.toBeInTheDocument();
   });
 
+  it("keeps the sample reader header in step: eyebrow rows and grouped actions on the subject row", () => {
+    const { container } = render(<SampleInbox onConnectMail={vi.fn()} onArchive={vi.fn()} />);
+    expect(container.querySelector(".thread-header .mailbox-heading-context")).not.toBeNull();
+    expect(container.querySelector(".reader-header .reader-eyebrow")).not.toBeNull();
+    const subjectRow = container.querySelector(".reader-header .subject-row");
+    expect(subjectRow?.querySelector(".reader-actions")).not.toBeNull();
+    expect(subjectRow?.querySelectorAll(".reader-action-group")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Archive (e)" })).toBeInTheDocument();
+  });
+
   it("archives from the reader and restores the sample inbox from its empty state", () => {
     const onArchive = vi.fn();
     const onConnectMail = vi.fn();
