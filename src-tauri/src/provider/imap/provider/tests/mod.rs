@@ -158,6 +158,9 @@ struct FakeMailbox {
     /// must never be added to the catalog).
     noselect: Vec<String>,
     logout_stalls: bool,
+    /// Sessions opened against this mailbox, shared across clones (like
+    /// `command_counts`) so a test can prove a cache hit opened none.
+    session_opens: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl FakeMailbox {
@@ -174,6 +177,7 @@ impl FakeMailbox {
             list_fails: false,
             noselect: Vec::new(),
             logout_stalls: false,
+            session_opens: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
     }
     /// Ensure a folder exists at `uidvalidity`, returning a mutable handle.
@@ -610,6 +614,11 @@ struct FakeSource {
 #[async_trait]
 impl ImapSessionSource for FakeSource {
     async fn open(&self) -> ProviderResult<Box<dyn ImapSession>> {
+        self.mailbox
+            .lock()
+            .unwrap()
+            .session_opens
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let snapshot = self.mailbox.lock().unwrap().clone();
         let (client, _task) = spawn_server(snapshot);
         let session = async_imap::Client::new(client)
@@ -2052,6 +2061,63 @@ async fn cache_miss_checks_uidvalidity_before_fetching() {
         crate::mime::normalize(&raw).unwrap().body_text,
         "Different body"
     );
+}
+
+#[tokio::test]
+async fn raw_message_cache_hit_returns_cached_bytes_without_opening_a_session() {
+    let raw = message("<hit@x>", "Hit", "");
+    assert!(raw.contains("\r\n"), "fixture keeps CRLF wire bytes");
+    let mut mb = FakeMailbox::new(100);
+    mb.add(&[], &raw);
+    let mailbox = Arc::new(Mutex::new(mb));
+    let (provider, store) = provider_with(mailbox.clone());
+    provider.baseline_cursor().await.unwrap();
+    let id = store.locations_in_mailbox("INBOX").unwrap()[0]
+        .message_id
+        .clone();
+    assert!(provider.cache.contains(&id).unwrap());
+    let opens = mailbox
+        .lock()
+        .unwrap()
+        .session_opens
+        .load(std::sync::atomic::Ordering::SeqCst);
+    let bytes = provider.raw_message(&id).await.unwrap();
+    assert_eq!(bytes, raw.as_bytes());
+    assert_eq!(
+        mailbox
+            .lock()
+            .unwrap()
+            .session_opens
+            .load(std::sync::atomic::Ordering::SeqCst),
+        opens,
+        "a cache hit must not open a session"
+    );
+}
+
+#[tokio::test]
+async fn raw_message_cache_miss_fetches_from_the_server_and_caches() {
+    let raw = message("<miss@x>", "Miss", "");
+    let mut mb = FakeMailbox::new(100);
+    mb.add(&[], &raw);
+    let mailbox = Arc::new(Mutex::new(mb));
+    let (provider, store) = provider_with(mailbox.clone());
+    provider.baseline_cursor().await.unwrap();
+    let id = store.locations_in_mailbox("INBOX").unwrap()[0]
+        .message_id
+        .clone();
+    provider.cache.clear().unwrap();
+    assert!(!provider.cache.contains(&id).unwrap());
+    let bytes = provider.raw_message(&id).await.unwrap();
+    assert_eq!(bytes, raw.as_bytes());
+    assert!(
+        provider.cache.contains(&id).unwrap(),
+        "the miss fills the cache"
+    );
+    // Unknown id: no location anywhere, so the server fetch finds nothing.
+    assert!(matches!(
+        provider.raw_message("imap:me@example.com:gone").await,
+        Err(ProviderError::NotFound)
+    ));
 }
 
 #[tokio::test]

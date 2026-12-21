@@ -684,6 +684,62 @@ impl MailSync for GmailClient {
     }
 }
 
+/// Decoded length of a base64url string of `encoded_len` unpadded
+/// characters, or `None` when the length is impossible (`len % 4 == 1`).
+/// Modelled on `mime::decode_attachment_data`'s arithmetic so oversize
+/// input is refused before anything is decoded.
+fn decoded_base64url_len(encoded_len: usize) -> Option<usize> {
+    let trailing_bytes = match encoded_len % 4 {
+        0 => 0,
+        2 => 1,
+        3 => 2,
+        _ => return None,
+    };
+    (encoded_len / 4)
+        .checked_mul(3)
+        .and_then(|length| length.checked_add(trailing_bytes))
+}
+
+/// Decode Gmail's `raw` field (`format=raw`) into the exact RFC 5322 wire
+/// bytes. Accepts padded or unpadded base64url. The decoded length is
+/// derived from the encoded length and refused over `max_bytes` BEFORE
+/// decoding, so an oversize payload costs no allocation; a missing
+/// field, invalid base64url, and an empty message are typed errors,
+/// never panics. Production passes IMAP's `MAX_RAW_MESSAGE_BYTES`, the
+/// one raw-size policy both providers share.
+fn decode_raw_message(raw: Option<&str>, max_bytes: usize) -> ProviderResult<Vec<u8>> {
+    use base64::Engine;
+
+    let invalid =
+        || ProviderError::Other("Gmail returned invalid base64url raw message data".into());
+    let oversize = || {
+        ProviderError::PermanentClientRejection(format!(
+            "raw message is over the {max_bytes}-byte ({} MiB) limit",
+            max_bytes / 1024 / 1024
+        ))
+    };
+    let data = raw.ok_or_else(|| {
+        ProviderError::RetryableServer("Gmail returned a message without its raw content".into())
+    })?;
+    let encoded = data.trim_end_matches('=');
+    if encoded.is_empty() || encoded.contains('=') {
+        return Err(invalid());
+    }
+    let decoded_len = decoded_base64url_len(encoded.len()).ok_or_else(invalid)?;
+    if decoded_len > max_bytes {
+        return Err(oversize());
+    }
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(encoded)
+        .map_err(|error| {
+            ProviderError::Other(format!("Invalid Gmail base64url raw message: {error}"))
+        })?;
+    if bytes.len() > max_bytes {
+        return Err(oversize());
+    }
+    Ok(bytes)
+}
+
 #[async_trait]
 impl MailFetch for GmailClient {
     async fn fetch_message(&self, id: &str) -> ProviderResult<RawMessage> {
@@ -709,6 +765,25 @@ impl MailFetch for GmailClient {
             .await?;
         let body: Body = self.json(request, false).await?;
         crate::mime::decode_attachment_data(&body.data).map_err(ProviderError::Other)
+    }
+
+    async fn raw_message(&self, id: &str) -> ProviderResult<Vec<u8>> {
+        #[derive(Deserialize)]
+        struct Body {
+            #[serde(default)]
+            raw: Option<String>,
+        }
+        let request = self
+            .request(
+                Method::GET,
+                format!("{}/messages/{id}?format=raw", self.api),
+            )
+            .await?;
+        let body: Body = self.json(request, false).await?;
+        decode_raw_message(
+            body.raw.as_deref(),
+            crate::provider::imap::policy::MAX_RAW_MESSAGE_BYTES,
+        )
     }
 }
 

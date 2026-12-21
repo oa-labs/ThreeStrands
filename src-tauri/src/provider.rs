@@ -699,6 +699,16 @@ pub trait MailFetch: Send + Sync {
     /// The bytes of an attachment the provider stored out of line, named by
     /// whatever opaque handle the message payload carried.
     async fn attachment_bytes(&self, message: &str, handle: &str) -> ProviderResult<Vec<u8>>;
+
+    /// The exact RFC 5322 wire bytes of a message, unmodified: no
+    /// line-ending or header normalization, because DKIM and S/MIME
+    /// verification check these bytes as received.
+    ///
+    /// Fetch lazily, only when a caller actually needs the raw bytes, and
+    /// do not persist them for ordinary mail. A provider may serve them
+    /// from a cache it already maintains for other purposes, but this
+    /// method must not add new indefinite retention of ordinary mail.
+    async fn raw_message(&self, id: &str) -> ProviderResult<Vec<u8>>;
 }
 
 /// Changes to mail that already exists on the server.

@@ -825,7 +825,7 @@ mod reconciliation {
         models::Label,
         provider::{
             Delivery, LabelModel, MailFetch, MailMutate, MailSend, MailSync, ProviderCapabilities,
-            ProviderResult, SyncBatch, SyncCursor, ThreadPage,
+            ProviderError, ProviderResult, SyncBatch, SyncCursor, ThreadPage,
         },
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -896,6 +896,9 @@ mod reconciliation {
         }
         async fn attachment_bytes(&self, _: &str, _: &str) -> ProviderResult<Vec<u8>> {
             panic!("Reconciliation must not fetch attachments");
+        }
+        async fn raw_message(&self, _: &str) -> ProviderResult<Vec<u8>> {
+            Err(ProviderError::NotFound)
         }
     }
 
@@ -1187,6 +1190,9 @@ mod prepare_failures {
         }
         async fn attachment_bytes(&self, _: &str, _: &str) -> ProviderResult<Vec<u8>> {
             panic!("send path must not fetch attachments");
+        }
+        async fn raw_message(&self, _: &str) -> ProviderResult<Vec<u8>> {
+            Err(ProviderError::NotFound)
         }
     }
     #[async_trait::async_trait]
@@ -1589,6 +1595,9 @@ mod prepare_failures {
         ) -> ProviderResult<Vec<u8>> {
             self.inner.attachment_bytes(message_id, attachment_id).await
         }
+        async fn raw_message(&self, message_id: &str) -> ProviderResult<Vec<u8>> {
+            self.inner.raw_message(message_id).await
+        }
     }
 
     #[async_trait::async_trait]
@@ -1951,6 +1960,9 @@ mod sent_copy_jobs {
         }
         async fn attachment_bytes(&self, _: &str, _: &str) -> ProviderResult<Vec<u8>> {
             panic!("unused");
+        }
+        async fn raw_message(&self, _: &str) -> ProviderResult<Vec<u8>> {
+            Err(ProviderError::NotFound)
         }
     }
     #[async_trait::async_trait]
