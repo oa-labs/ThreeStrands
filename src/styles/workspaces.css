@@ -192,7 +192,7 @@
 .app-shell > .thread-column > .thread-header:has(> .today-backdrop),
 .reader-header:has(> .today-backdrop),
 .calendar-sidebar-header:has(> .today-backdrop),
-.mail-context-panel > .context-ai-row:has(> .today-backdrop):not(:has(> .context-section)),
+.mail-context-panel > .context-ai-row:has(> .today-backdrop):not(:has(> :is(.context-section, .assistant-context-section))),
 .mail-context-panel > .compose-context-header:has(> .today-backdrop),
 .mail-context-panel > .context-panel-sky-cap:has(> .today-backdrop),
 .side-panel-strip-header:has(> .today-backdrop) {

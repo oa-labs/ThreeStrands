@@ -278,7 +278,7 @@ export function PersonSummary({ email, name, profile, onOpenContact }: {
       <div className="context-person-header">
         <div className="context-person-identity">
           <h2 className="context-person-name" title={displayName !== email ? email : undefined}>{displayName}</h2>
-          {detail ? <p className={role ? "context-person-role" : "context-person-email"}>{detail}</p> : null}
+          {detail ? <p className={role ? "context-person-role" : "context-person-email"} title={detail}>{detail}</p> : null}
         </div>
         {profile && onOpenContact ? (
           <button type="button" className="btn-icon btn-icon-sm" aria-label="Open in Contacts" title="Open in Contacts" onClick={() => onOpenContact(profile.id)}>
@@ -286,7 +286,7 @@ export function PersonSummary({ email, name, profile, onOpenContact }: {
           </button>
         ) : null}
       </div>
-      {notes ? <p className="context-person-notes">{notes}</p> : null}
+      {notes ? <p className="context-person-notes" title={notes}>{notes}</p> : null}
     </section>
   );
 }

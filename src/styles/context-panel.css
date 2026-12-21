@@ -281,30 +281,86 @@
   padding: var(--space-5) var(--side-pane-inset) var(--space-3);
 }
 .mail-context-panel > .context-panel-sky-cap { padding: 0; }
-.mail-context-panel > .context-ai-row:has(> .today-backdrop) { --context-sky-gap: var(--space-2); align-content: flex-start; gap: var(--space-2) var(--space-1); }
+.mail-context-panel > .context-ai-row:has(> .today-backdrop) {
+  --context-sky-gap: var(--space-2);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: start;
+  align-items: start;
+  column-gap: var(--space-2);
+  row-gap: var(--space-1);
+}
 .mail-context-panel > .compose-context-header:has(> .today-backdrop) { display: flex; flex-direction: column; justify-content: flex-start; }
-.mail-context-panel > :is(.context-ai-row:not(:has(> .context-section)), .compose-context-header, .context-panel-sky-cap):has(> .today-backdrop) {
+.mail-context-panel > :is(.context-ai-row:not(:has(> :is(.context-section, .assistant-context-section))), .compose-context-header, .context-panel-sky-cap):has(> .today-backdrop) {
   position: sticky;
   top: 0;
   z-index: var(--z-local-front);
 }
 .mail-context-panel > :is(.context-ai-row, .compose-context-header):has(> .today-backdrop) > :not(.today-backdrop) { position: relative; }
-.mail-context-panel > .context-ai-row:has(> .today-backdrop):has(> .context-section) > .today-backdrop { bottom: auto; height: var(--context-sky-height, 100%); }
-.mail-context-panel > .context-ai-row:has(> .today-backdrop) > .context-person { padding: 0 var(--context-row-inset) var(--space-1); }
+.mail-context-panel > .context-ai-row:has(> .today-backdrop):has(> :is(.context-section, .assistant-context-section)) > .today-backdrop { bottom: auto; height: var(--context-sky-height, 100%); }
+.mail-context-panel > .context-ai-row:has(> .today-backdrop) > .context-person {
+  order: 0;
+  grid-column: 1;
+  grid-row: 1;
+  padding: 0 0 0 var(--context-row-inset);
+}
+.mail-context-panel > .context-ai-row:has(> .today-backdrop):not(:has(> .context-ai-launcher)) > .context-person {
+  grid-column: 1 / -1;
+  padding: 0 var(--context-row-inset);
+}
+.mail-context-panel > .context-ai-row:has(> .today-backdrop):has(> .context-ai-launcher ~ .context-ai-launcher) > .context-person {
+  grid-row: 1 / span 2;
+}
+.mail-context-panel > .context-ai-row:has(> .today-backdrop):has(> .context-ai-launcher) > .context-person .context-person-header > .btn-icon {
+  margin-right: 0;
+}
+.mail-context-panel > .context-ai-row:has(> .today-backdrop) > .context-ai-launcher {
+  grid-column: 2;
+  grid-row: 1;
+  align-self: center;
+  justify-self: end;
+  padding-left: 0;
+}
+.mail-context-panel > .context-ai-row:has(> .today-backdrop):not(:has(> .context-person)) > .context-ai-launcher {
+  grid-column: 1;
+  justify-self: start;
+}
+.mail-context-panel > .context-ai-row:has(> .today-backdrop):has(> .context-ai-launcher ~ .context-ai-launcher) > .context-ai-launcher {
+  align-self: start;
+  justify-self: stretch;
+}
+.mail-context-panel > .context-ai-row:has(> .today-backdrop) > .context-ai-launcher ~ .context-ai-launcher {
+  grid-row: 2;
+}
+.mail-context-panel > .context-ai-row:has(> .today-backdrop):has(> .context-ai-launcher ~ .context-ai-launcher) > .context-ai-launcher > .btn {
+  width: 100%;
+  height: var(--control-h-xs);
+  justify-content: center;
+}
+.mail-context-panel > :is(.context-ai-row, .compose-context-header):has(> .today-backdrop) > .context-person :is(.context-person-role, .context-person-email) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mail-context-panel > :is(.context-ai-row, .compose-context-header):has(> .today-backdrop) > .context-person .context-person-notes {
+  -webkit-line-clamp: 1;
+}
 .mail-context-panel > .compose-context-header:has(> .today-backdrop) > .context-person { padding: 0 var(--context-row-inset); border-bottom: 0; }
 .mail-context-panel > .compose-context-header:has(> .today-backdrop) > .compose-context-empty { margin: 0; padding: 0 var(--context-row-inset); }
-.mail-context-panel > .context-ai-row:has(> .today-backdrop):has(> .context-section) {
+.mail-context-panel > .context-ai-row:has(> .today-backdrop):has(> :is(.context-section, .assistant-context-section)) {
   padding-bottom: 0;
   border-bottom: 1px solid var(--border);
 }
-.mail-context-panel > .context-ai-row:has(> .today-backdrop) > .context-section {
+.mail-context-panel > .context-ai-row:has(> .today-backdrop) > :is(.context-section, .assistant-context-section) {
+  order: 1;
+  grid-column: 1 / -1;
   margin-top: var(--context-sky-gap);
   margin-inline: calc(var(--side-pane-inset) * -1);
   padding: var(--space-3) var(--side-pane-inset) var(--context-section-pad-end);
   background: var(--surface);
   border-top: 1px solid var(--border);
 }
-.mail-context-panel > .context-ai-row:has(> .today-backdrop) > .context-section ~ .context-section { margin-top: 0; }
+.mail-context-panel > .context-ai-row:has(> .today-backdrop) > :is(.context-section, .assistant-context-section) ~ :is(.context-section, .assistant-context-section) { margin-top: calc(var(--space-1) * -1); }
 .mail-context-panel > :is(.context-ai-row, .compose-context-header)[data-sky="dark"] > .context-person .context-person-name { color: var(--backdrop-ink); }
 .mail-context-panel > :is(.context-ai-row, .compose-context-header)[data-sky="dark"] > .context-person :is(.context-person-role, .context-person-email, .context-person-notes) { color: var(--backdrop-ink-soft); }
 .mail-context-panel > :is(.context-ai-row, .compose-context-header)[data-sky="dark"] > .context-person .context-person-header > .btn-icon { color: var(--backdrop-ink-soft); }

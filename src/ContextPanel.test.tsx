@@ -506,6 +506,8 @@ describe("ContextPanel",()=>{
       const card=await within(panel).findByRole("region",{name:"About Carol Ng"});
       expect(card).toHaveTextContent("Buyer");
       expect(card).toHaveTextContent("Prefers mornings");
+      expect(within(card).getByText("Buyer · Acme")).toHaveAttribute("title","Buyer · Acme");
+      expect(within(card).getByText("Prefers mornings")).toHaveAttribute("title","Prefers mornings");
       await personLoaded(carol.id);
     });
 

@@ -128,6 +128,17 @@ describe("primary workspace headers", () => {
     expect(lastDeclaration(".reader-actions", "flex-shrink")).toBe("0");
   });
 
+  it("places right-rail launchers beside the contact inside the Mail sky header grid", () => {
+    const rowSelector = ".mail-context-panel > .context-ai-row:has(> .today-backdrop)";
+    expect(lastDeclaration(rowSelector, "display")).toBe("grid");
+    expect(lastDeclaration(rowSelector, "grid-template-columns")).toBe("minmax(0, 1fr) auto");
+    expect(lastDeclaration(`${rowSelector} > .context-ai-launcher`, "grid-column")).toBe("2");
+    const detailSelector = ".mail-context-panel > :is(.context-ai-row, .compose-context-header):has(> .today-backdrop) > .context-person :is(.context-person-role, .context-person-email)";
+    expect(lastDeclaration(detailSelector, "white-space")).toBe("nowrap");
+    expect(lastDeclaration(detailSelector, "overflow")).toBe("hidden");
+    expect(lastDeclaration(detailSelector, "text-overflow")).toBe("ellipsis");
+  });
+
   it("centers the message reply and forward icons on the sender's name", () => {
     // Baseline alignment pinned the name to the top of the row while the taller
     // icon buttons centered in it, leaving the icons visibly below the name.

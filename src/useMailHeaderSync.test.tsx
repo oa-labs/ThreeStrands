@@ -218,4 +218,52 @@ describe("useMailHeaderSync", () => {
 
     expect(shell.style.getPropertyValue("--mail-header-height")).toBe("90px");
   });
+
+  it("keeps --mail-header-height steady at 90px when an inline launcher appears beside the contact", () => {
+    const { container } = render(<Harness active />);
+    const shell = container.querySelector<HTMLElement>("main.app-shell")!;
+    const contextRow = container.querySelector<HTMLElement>(".context-ai-row")!;
+    const person = container.querySelector<HTMLElement>(".context-person")!;
+    const launcher = container.querySelector<HTMLElement>(".context-ai-launcher")!;
+
+    contextRow.style.paddingBottom = "12px";
+    contextRow.style.borderBottom = "1px solid transparent";
+    vi.spyOn(contextRow, "getBoundingClientRect").mockReturnValue({ top: 0, bottom: 90, height: 90 } as DOMRect);
+    vi.spyOn(person, "getBoundingClientRect").mockReturnValue({ top: 20, bottom: 56, height: 36 } as DOMRect);
+    vi.spyOn(launcher, "getBoundingClientRect").mockReturnValue({ top: 20, bottom: 48, height: 0 } as DOMRect);
+
+    act(() => { resizeCallbacks.forEach((cb) => cb([], {} as ResizeObserver)); });
+    expect(shell.style.getPropertyValue("--mail-header-height")).toBe("90px");
+
+    vi.spyOn(launcher, "getBoundingClientRect").mockReturnValue({ top: 24, bottom: 52, height: 28 } as DOMRect);
+    act(() => { resizeCallbacks.forEach((cb) => cb([], {} as ResizeObserver)); });
+    expect(shell.style.getPropertyValue("--mail-header-height")).toBe("90px");
+  });
+
+  it("excludes .assistant-context-section from header height and caps sky vars above it", () => {
+    const { container } = render(<Harness active />);
+    const shell = container.querySelector<HTMLElement>("main.app-shell")!;
+    const contextRow = container.querySelector<HTMLElement>(".context-ai-row")!;
+    const person = container.querySelector<HTMLElement>(".context-person")!;
+    const launcher = container.querySelector<HTMLElement>(".context-ai-launcher")!;
+
+    contextRow.style.paddingBottom = "0px";
+    contextRow.style.rowGap = "4px";
+    vi.spyOn(contextRow, "getBoundingClientRect").mockReturnValue({ top: 0, bottom: 320, height: 320 } as DOMRect);
+    vi.spyOn(person, "getBoundingClientRect").mockReturnValue({ top: 20, bottom: 56, height: 36 } as DOMRect);
+    vi.spyOn(launcher, "getBoundingClientRect").mockReturnValue({ top: 24, bottom: 52, height: 28 } as DOMRect);
+
+    const banner = document.createElement("section");
+    banner.className = "assistant-context-section";
+    banner.style.borderTop = "1px solid transparent";
+    vi.spyOn(banner, "getBoundingClientRect").mockReturnValue({ top: 90, bottom: 290, height: 200 } as DOMRect);
+    contextRow.appendChild(banner);
+
+    act(() => { mutationCallbacks.forEach((cb) => cb([], {} as MutationObserver)); });
+
+    expect(shell.style.getPropertyValue("--mail-header-height")).toBe("90px");
+    expect(contextRow.style.getPropertyValue("--context-sky-height")).toBe("89px");
+    // skyHeight (89) - contentBottom (56) - rowGap (4) = 29px
+    expect(contextRow.style.getPropertyValue("--context-sky-gap")).toBe("29px");
+  });
 });

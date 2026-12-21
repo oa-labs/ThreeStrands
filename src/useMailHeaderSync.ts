@@ -16,6 +16,11 @@ const RIGHT_HEADER_SELECTOR = [
 ].join(", ");
 
 const OBSERVED_CONTAINER_SELECTOR = ".thread-column, .reader, .mail-context-panel, .mail-context-panel > .context-ai-row";
+const CONTEXT_EXPANDED_SELECTOR = ":scope > .context-section, :scope > .assistant-context-section";
+
+function isContextExpandedSection(element: HTMLElement): boolean {
+  return element.classList.contains("context-section") || element.classList.contains("assistant-context-section");
+}
 
 function isVisibleHeader(element: HTMLElement): boolean {
   if (getComputedStyle(element).display === "none") return false;
@@ -64,7 +69,7 @@ function measureHeaderContent(header: HTMLElement): {
   for (const child of Array.from(header.children)) {
     if (!(child instanceof HTMLElement)) continue;
     if (child.classList.contains("today-backdrop")) continue;
-    if (isContextAiRow && child.classList.contains("context-section")) continue;
+    if (isContextAiRow && isContextExpandedSection(child)) continue;
     const childRect = useRects ? child.getBoundingClientRect() : null;
     const marginBottom = parseFloat(getComputedStyle(child).marginBottom) || 0;
     const bottom = childRect && childRect.height > 0
@@ -76,7 +81,7 @@ function measureHeaderContent(header: HTMLElement): {
     }
   }
 
-  const firstSection = isContextAiRow ? header.querySelector<HTMLElement>(":scope > .context-section") : null;
+  const firstSection = isContextAiRow ? header.querySelector<HTMLElement>(CONTEXT_EXPANDED_SELECTOR) : null;
   const bottomPad = isContextAiRow
     ? (firstSection ? SKY_BOTTOM_PADDING : parseFloat(style.paddingBottom) || SKY_BOTTOM_PADDING)
     : parseFloat(style.paddingBottom) || 0;
@@ -157,7 +162,7 @@ export function useMailHeaderSync(shellRef: RefObject<HTMLElement | null>, activ
             element: header,
             contentBottom: measured.contentBottom,
             hasTopContent: measured.hasTopContent,
-            hasSection: Boolean(header.querySelector(":scope > .context-section")),
+            hasSection: Boolean(header.querySelector(CONTEXT_EXPANDED_SELECTOR)),
             horizonBorder: measured.horizonBorder,
             rowGap: measured.rowGap,
             paddingTop: measured.paddingTop,
@@ -202,7 +207,7 @@ export function useMailHeaderSync(shellRef: RefObject<HTMLElement | null>, activ
           for (const child of Array.from(header.children)) {
             if (!(child instanceof HTMLElement)) continue;
             if (child.classList.contains("today-backdrop")) continue;
-            if (isContextAiRow && child.classList.contains("context-section")) continue;
+            if (isContextAiRow && isContextExpandedSection(child)) continue;
             nextElements.add(child);
           }
         }
