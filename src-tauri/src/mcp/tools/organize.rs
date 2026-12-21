@@ -6,8 +6,8 @@
 
 use super::OrganizeKind;
 use super::{
-    check_id, check_threads_visible, emit_mail_changed, fail, mail_changed_for, map_db_error,
-    obj_schema, ok, organize_access_ok, parse, ToolReturn,
+    check_id, check_threads_visible, emit_mail_changed, fail, input_schema, mail_changed_for,
+    map_db_error, ok, organize_access_ok, output_schema, parse, ToolReturn,
 };
 use crate::db::mcp::McpActivityOutcome;
 use crate::mcp::host::ToolContext;
@@ -26,79 +26,32 @@ pub fn tool_definitions() -> Vec<Tool> {
         define(
             "update_threads",
             "Archive or restore, mark read or unread, star or unstar, and add or remove a label on a batch of threads (at most 50). Spam is not offered.",
-            obj_schema(
-                serde_json::json!({
-                    "threadIds": { "type": "array", "items": { "type": "string" } },
-                    "archive": { "type": "boolean" },
-                    "read": { "type": "boolean" },
-                    "starred": { "type": "boolean" },
-                    "addLabelId": { "type": "string" },
-                    "removeLabelId": { "type": "string" },
-                }),
-                &["threadIds"],
-            ),
-            obj_schema(
-                serde_json::json!({
-                    "updated": { "type": "array", "items": { "type": "string" } },
-                }),
-                &["updated"],
-            ),
+            input_schema::<UpdateThreadsIn>(),
+            output_schema::<UpdateThreadsOut>(),
             false,
             true,
         ),
         define(
             "trash_threads",
             "Move a batch of threads to Trash, or restore them from Trash with `trashed: false`. The move is restorable.",
-            obj_schema(
-                serde_json::json!({
-                    "threadIds": { "type": "array", "items": { "type": "string" } },
-                    "trashed": { "type": "boolean" },
-                }),
-                &["threadIds"],
-            ),
-            obj_schema(
-                serde_json::json!({
-                    "trashed": { "type": "array", "items": { "type": "string" } },
-                }),
-                &["trashed"],
-            ),
+            input_schema::<TrashThreadsIn>(),
+            output_schema::<TrashThreadsOut>(),
             true,
             true,
         ),
         define(
             "snooze_threads",
             "Snooze a batch of threads until a future RFC 3339 time; they return to the inbox then.",
-            obj_schema(
-                serde_json::json!({
-                    "threadIds": { "type": "array", "items": { "type": "string" } },
-                    "until": { "type": "string" },
-                }),
-                &["threadIds", "until"],
-            ),
-            obj_schema(
-                serde_json::json!({
-                    "snoozed": { "type": "array", "items": { "type": "string" } },
-                }),
-                &["snoozed"],
-            ),
+            input_schema::<SnoozeThreadsIn>(),
+            output_schema::<SnoozeThreadsOut>(),
             false,
             true,
         ),
         define(
             "unsnooze_threads",
             "Return snoozed threads to the inbox now.",
-            obj_schema(
-                serde_json::json!({
-                    "threadIds": { "type": "array", "items": { "type": "string" } },
-                }),
-                &["threadIds"],
-            ),
-            obj_schema(
-                serde_json::json!({
-                    "returned": { "type": "array", "items": { "type": "string" } },
-                }),
-                &["returned"],
-            ),
+            input_schema::<UnsnoozeThreadsIn>(),
+            output_schema::<UnsnoozeThreadsOut>(),
             false,
             true,
         ),

@@ -1,3 +1,4 @@
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -8,6 +9,7 @@ use super::provider::{
     call_provider_reply, reply_was_cut_off, AiCall, AiProvider, OutputSchema, Reasoning,
     STRUCTURED_OUTPUT_TOKENS,
 };
+use super::schema::schema_value;
 
 const MAX_INSTRUCTION_CHARS: usize = 2_000;
 const MAX_LINKS: usize = 40;
@@ -36,11 +38,12 @@ pub(crate) struct EmailNoteInput {
     pub link_labels: Vec<String>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct EmailNoteDraft {
     title: String,
     body: String,
+    #[schemars(with = "Vec<i64>")]
     link_indexes: Vec<usize>,
 }
 
@@ -106,16 +109,7 @@ pub(crate) async fn draft(
     let schema = OutputSchema {
         name: "email_note",
         description: "A standalone note and indexes of relevant source links",
-        schema: json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["title", "body", "linkIndexes"],
-            "properties": {
-                "title": { "type": "string" },
-                "body": { "type": "string" },
-                "linkIndexes": { "type": "array", "items": { "type": "integer" } }
-            }
-        }),
+        schema: schema_value::<EmailNoteDraft>(),
     };
     let reply = call_provider_reply(
         AiCall {

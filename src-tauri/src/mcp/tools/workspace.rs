@@ -11,8 +11,8 @@
 //! did not exist.
 
 use super::{
-    check_id, emit_workspace_changed, fail, map_db_error, obj_schema, ok, organize_access_ok,
-    parse, read_annotations, scoped_accounts, WorkspaceKind, UNTRUSTED_GUARD,
+    check_id, emit_workspace_changed, fail, input_schema, map_db_error, ok, organize_access_ok,
+    output_schema, parse, read_annotations, scoped_accounts, WorkspaceKind, UNTRUSTED_GUARD,
 };
 use crate::db::mcp::McpActivityOutcome;
 use crate::mcp::host::ToolContext;
@@ -32,150 +32,52 @@ pub fn tool_definitions() -> Vec<Tool> {
         define_read(
             "list_tasks",
             "List tasks, optionally for one account or status.",
-            obj_schema(
-                serde_json::json!({
-                    "accountId": { "type": "string" },
-                    "status": { "type": "string" },
-                    "limit": { "type": "integer" },
-                    "offset": { "type": "integer" },
-                }),
-                &[],
-            ),
-            obj_schema(
-                serde_json::json!({
-                    "tasks": { "type": "array", "items": task_schema() },
-                    "hasMore": { "type": "boolean" },
-                }),
-                &["tasks", "hasMore"],
-            ),
+            input_schema::<ListTasksIn>(),
+            output_schema::<ListTasksOut>(),
         ),
         define_write(
             "create_task",
             "Create a task, optionally linked to a thread or a goal. The new task appears in the app without a window switch.",
-            obj_schema(
-                serde_json::json!({
-                    "accountId": { "type": "string" },
-                    "title": { "type": "string" },
-                    "notes": { "type": "string" },
-                    "kind": { "type": "string" },
-                    "dueKind": { "type": "string" },
-                    "dueValue": { "type": "string" },
-                    "timeZone": { "type": "string" },
-                    "repeatIntervalDays": { "type": "integer" },
-                    "threadId": { "type": "string" },
-                    "goalId": { "type": "string" },
-                }),
-                &["title"],
-            ),
-            obj_schema(serde_json::json!({ "task": task_schema() }), &["task"]),
+            input_schema::<CreateTaskIn>(),
+            output_schema::<CreateTaskOut>(),
             false,
         ),
         define_write(
             "update_task",
             "Change a task's title, notes, kind, due time, goal, or status. An omitted field keeps its current value.",
-            obj_schema(
-                serde_json::json!({
-                    "taskId": { "type": "string" },
-                    "title": { "type": "string" },
-                    "notes": { "type": "string" },
-                    "kind": { "type": "string" },
-                    "dueKind": { "type": "string" },
-                    "dueValue": { "type": "string" },
-                    "timeZone": { "type": "string" },
-                    "repeatIntervalDays": { "type": "integer" },
-                    "goalId": { "type": "string" },
-                    "status": { "type": "string" },
-                }),
-                &["taskId"],
-            ),
-            obj_schema(serde_json::json!({ "task": task_schema() }), &["task"]),
+            input_schema::<UpdateTaskIn>(),
+            output_schema::<UpdateTaskOut>(),
             true,
         ),
         define_read(
             "list_open_promises",
             "List possible commitments found in recent sent mail that still look open.",
-            obj_schema(
-                serde_json::json!({
-                    "accountId": { "type": "string" },
-                    "limit": { "type": "integer" },
-                    "offset": { "type": "integer" },
-                }),
-                &[],
-            ),
-            obj_schema(
-                serde_json::json!({
-                    "promises": { "type": "array", "items": promise_schema() },
-                    "hasMore": { "type": "boolean" },
-                }),
-                &["promises", "hasMore"],
-            ),
+            input_schema::<ListOpenPromisesIn>(),
+            output_schema::<ListOpenPromisesOut>(),
         ),
         define_read(
             "get_today",
             "Today's unread mail that needs attention, plus open promises and tasks due today or earlier.",
-            obj_schema(
-                serde_json::json!({
-                    "accountId": { "type": "string" },
-                    "limit": { "type": "integer" },
-                    "offset": { "type": "integer" },
-                }),
-                &[],
-            ),
-            obj_schema(
-                serde_json::json!({
-                    "date": { "type": "string" },
-                    "today": { "type": "array", "items": thread_summary_schema() },
-                    "todayTotal": { "type": "integer" },
-                    "openPromises": { "type": "array", "items": promise_schema() },
-                    "dueTasks": { "type": "array", "items": task_schema() },
-                    "hasMore": { "type": "boolean" },
-                }),
-                &["date", "today", "todayTotal", "openPromises", "dueTasks", "hasMore"],
-            ),
+            input_schema::<GetTodayIn>(),
+            output_schema::<GetTodayOut>(),
         ),
         define_read(
             "search_notes",
             "Search note titles and bodies. Notes marked Exclude from AI are never returned.",
-            obj_schema(
-                serde_json::json!({
-                    "query": { "type": "string" },
-                    "limit": { "type": "integer" },
-                    "offset": { "type": "integer" },
-                }),
-                &["query"],
-            ),
-            obj_schema(
-                serde_json::json!({
-                    "notes": { "type": "array", "items": note_hit_schema() },
-                    "hasMore": { "type": "boolean" },
-                }),
-                &["notes", "hasMore"],
-            ),
+            input_schema::<SearchNotesIn>(),
+            output_schema::<SearchNotesOut>(),
         ),
         define_read(
             "get_note",
             "Read one note in full. Notes marked Exclude from AI answer as not found.",
-            obj_schema(serde_json::json!({ "noteId": { "type": "string" } }), &["noteId"]),
-            obj_schema(serde_json::json!({ "note": note_detail_schema() }), &["note"]),
+            input_schema::<GetNoteIn>(),
+            output_schema::<GetNoteOut>(),
         ),
         define_read(
             "search_contacts",
             "Search contacts and contact groups by name, address, or detail.",
-            obj_schema(
-                serde_json::json!({
-                    "query": { "type": "string" },
-                    "limit": { "type": "integer" },
-                    "offset": { "type": "integer" },
-                }),
-                &[],
-            ),
-            obj_schema(
-                serde_json::json!({
-                    "contacts": { "type": "array", "items": contact_schema() },
-                    "groups": { "type": "array", "items": group_schema() },
-                }),
-                &["contacts", "groups"],
-            ),
+            input_schema::<SearchContactsIn>(),
+            output_schema::<SearchContactsOut>(),
         ),
     ]
 }
@@ -220,128 +122,6 @@ fn define_write(
     Tool::new(name, description, std::sync::Arc::new(input))
         .with_raw_output_schema(std::sync::Arc::new(output))
         .with_annotations(super::organize_annotations(false, idempotent))
-}
-
-fn task_schema() -> serde_json::Value {
-    serde_json::json!({
-        "type": "object",
-        "properties": {
-            "id": { "type": "string" },
-            "accountId": { "type": "string" },
-            "title": { "type": "string" },
-            "notes": { "type": ["string", "null"] },
-            "kind": { "type": "string" },
-            "dueKind": { "type": "string" },
-            "dueValue": { "type": ["string", "null"] },
-            "timeZone": { "type": ["string", "null"] },
-            "repeatIntervalDays": { "type": ["integer", "null"] },
-            "status": { "type": "string" },
-            "threadId": { "type": ["string", "null"] },
-            "createdAt": { "type": "string" },
-            "updatedAt": { "type": "string" },
-            "completedAt": { "type": ["string", "null"] },
-            "goalId": { "type": ["string", "null"] },
-        },
-        "required": ["id", "accountId", "title", "notes", "kind", "dueKind", "dueValue",
-            "timeZone", "repeatIntervalDays", "status", "threadId", "createdAt", "updatedAt",
-            "completedAt", "goalId"],
-    })
-}
-
-fn promise_schema() -> serde_json::Value {
-    serde_json::json!({
-        "type": "object",
-        "properties": {
-            "thread": thread_summary_schema(),
-            "messageId": { "type": "string" },
-            "sentAt": { "type": "string" },
-            "recipients": { "type": "array", "items": { "type": "string" } },
-            "excerpt": { "type": "string" },
-        },
-        "required": ["thread", "messageId", "sentAt", "recipients", "excerpt"],
-    })
-}
-
-fn thread_summary_schema() -> serde_json::Value {
-    serde_json::json!({
-        "type": "object",
-        "properties": {
-            "id": { "type": "string" },
-            "subject": { "type": "string" },
-            "snippet": { "type": "string" },
-            "participants": { "type": "array", "items": { "type": "string" } },
-            "lastMessageAt": { "type": "string" },
-            "lastReceivedAt": { "type": "string" },
-            "unread": { "type": "boolean" },
-            "starred": { "type": "boolean" },
-            "archived": { "type": "boolean" },
-            "trashed": { "type": "boolean" },
-            "labels": { "type": "array", "items": { "type": "string" } },
-            "accountId": { "type": "string" },
-            "hasAttachments": { "type": "boolean" },
-            "snoozedUntil": { "type": ["string", "null"] },
-        },
-        "required": ["id", "subject", "snippet", "participants", "lastMessageAt",
-            "lastReceivedAt", "unread", "starred", "archived", "trashed", "labels",
-            "accountId", "hasAttachments", "snoozedUntil"],
-    })
-}
-
-fn note_hit_schema() -> serde_json::Value {
-    serde_json::json!({
-        "type": "object",
-        "properties": {
-            "id": { "type": "string" },
-            "title": { "type": "string" },
-            "dailyDate": { "type": ["string", "null"] },
-            "matchSnippet": { "type": "string" },
-            "starred": { "type": "boolean" },
-        },
-        "required": ["id", "title", "dailyDate", "matchSnippet", "starred"],
-    })
-}
-
-fn note_detail_schema() -> serde_json::Value {
-    serde_json::json!({
-        "type": "object",
-        "properties": {
-            "id": { "type": "string" },
-            "title": { "type": "string" },
-            "body": { "type": "string" },
-            "truncated": { "type": "boolean" },
-            "createdAt": { "type": "string" },
-            "updatedAt": { "type": "string" },
-            "starred": { "type": "boolean" },
-        },
-        "required": ["id", "title", "body", "truncated", "createdAt", "updatedAt", "starred"],
-    })
-}
-
-fn contact_schema() -> serde_json::Value {
-    serde_json::json!({
-        "type": "object",
-        "properties": {
-            "id": { "type": "string" },
-            "displayName": { "type": ["string", "null"] },
-            "addresses": { "type": "array", "items": { "type": "string" } },
-            "company": { "type": ["string", "null"] },
-            "role": { "type": ["string", "null"] },
-            "favorite": { "type": "boolean" },
-        },
-        "required": ["id", "displayName", "addresses", "company", "role", "favorite"],
-    })
-}
-
-fn group_schema() -> serde_json::Value {
-    serde_json::json!({
-        "type": "object",
-        "properties": {
-            "id": { "type": "string" },
-            "name": { "type": "string" },
-            "memberCount": { "type": "integer" },
-        },
-        "required": ["id", "name", "memberCount"],
-    })
 }
 
 // ---- helpers ---------------------------------------------------------------

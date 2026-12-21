@@ -1,3 +1,4 @@
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::proposals::{ActionAnalysis, ProposalEvidence};
@@ -105,17 +106,21 @@ pub struct ChatAttachmentSource {
 
 /// A range the chat asked the app to search for open times; the times shown
 /// always come from the user's calendar.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+#[schemars(inline, description = "")]
 #[serde(rename_all = "camelCase")]
 pub struct ChatAvailability {
     pub range_start: String,
     pub range_end: String,
     pub duration_minutes: Option<u32>,
     /// Allowed weekdays, 0 for Sunday; empty allows every day.
+    #[schemars(with = "Vec<i64>", description = "")]
     pub weekdays: Vec<u8>,
     /// Earliest local start, `HH:MM`.
+    #[schemars(description = "")]
     pub day_start: Option<String>,
     /// Latest local end, `HH:MM`.
+    #[schemars(description = "")]
     pub day_end: Option<String>,
 }
 

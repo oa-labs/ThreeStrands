@@ -11,6 +11,8 @@ pub mod send;
 pub mod workspace;
 
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Tool, ToolAnnotations};
+use schemars::generate::SchemaSettings;
+use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 
 use crate::db::mcp::McpActivityOutcome;
@@ -38,17 +40,29 @@ impl ToolReturn {
     }
 }
 
-fn obj_schema(properties: serde_json::Value, required: &[&str]) -> JsonObject {
-    let required: Vec<serde_json::Value> = required
-        .iter()
-        .map(|name| serde_json::Value::String((*name).to_string()))
-        .collect();
-    let map = serde_json::Map::from_iter([
-        ("type".to_string(), serde_json::json!("object")),
-        ("properties".to_string(), properties),
-        ("required".to_string(), serde_json::Value::Array(required)),
-    ]);
-    map
+/// Generates the schema advertised for a tool's input type under the
+/// deserialize contract: required fields are those serde requires, while
+/// `Option` fields are optional and nullable.
+fn input_schema<T: JsonSchema>() -> JsonObject {
+    schema_object::<T>(SchemaSettings::draft2020_12().for_deserialize())
+}
+
+/// Generates the schema advertised for a tool's output type under the
+/// serialize contract: every field the serializer writes, including
+/// nullable `Option` fields, is required and present in results.
+fn output_schema<T: JsonSchema>() -> JsonObject {
+    schema_object::<T>(SchemaSettings::draft2020_12().for_serialize())
+}
+
+fn schema_object<T: JsonSchema>(settings: SchemaSettings) -> JsonObject {
+    let generator = settings
+        .with(|settings| {
+            settings.meta_schema = None;
+            settings.inline_subschemas = true;
+        })
+        .into_generator();
+    let mut schema = generator.into_root_schema_for::<T>();
+    std::mem::take(schema.ensure_object())
 }
 
 /// A successful structured result.
@@ -426,7 +440,65 @@ pub(crate) fn organize_annotations(destructive: bool, idempotent: bool) -> ToolA
 
 #[cfg(test)]
 mod tests {
-    use super::{mail_changed_for, workspace_changed_payload, OrganizeKind, WorkspaceKind};
+    use super::{
+        mail_changed_for, tool_definitions, workspace_changed_payload, OrganizeKind, WorkspaceKind,
+    };
+    use serde_json::{json, Value};
+
+    #[test]
+    fn every_registered_tool_advertises_self_contained_object_schemas() {
+        for tool in tool_definitions() {
+            let output = tool.output_schema.as_ref().expect("tool has output schema");
+            for schema in [&tool.input_schema, output] {
+                assert_eq!(schema["type"], "object", "{}", tool.name);
+                let serialized = serde_json::to_string(schema).unwrap();
+                assert!(
+                    !serialized.contains("\"$ref\"") && !serialized.contains("\"$defs\""),
+                    "{} must advertise self-contained schemas",
+                    tool.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn search_schema_distinguishes_optional_inputs_from_nullable_outputs() {
+        use crate::mcp::schema::{SearchThreadsIn, SearchThreadsOut};
+
+        let tool = tool_definitions()
+            .into_iter()
+            .find(|tool| tool.name == "search_threads")
+            .unwrap();
+        let input = tool.input_schema;
+        assert_eq!(input["required"], json!(["query"]));
+        assert_eq!(
+            input["properties"]["accountId"]["type"],
+            json!(["string", "null"])
+        );
+        let args: SearchThreadsIn = serde_json::from_value(json!({
+            "query": "from:me",
+            "accountId": null,
+        }))
+        .unwrap();
+        assert!(args.account_id.is_none());
+
+        let output = tool.output_schema.unwrap();
+        assert!(output["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("cacheNote")));
+        assert_eq!(
+            output["properties"]["cacheNote"]["type"],
+            json!(["string", "null"])
+        );
+        let result = serde_json::to_value(SearchThreadsOut {
+            threads: Vec::new(),
+            has_more: false,
+            cache_note: None,
+        })
+        .unwrap();
+        assert_eq!(result.get("cacheNote"), Some(&Value::Null));
+    }
 
     #[test]
     fn mail_changed_flags_follow_the_tool_kind() {

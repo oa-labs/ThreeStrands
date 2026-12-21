@@ -3,13 +3,14 @@
 //! suggested agenda and follow-up brief.
 use std::collections::HashMap;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 use super::output::strip_markdown_fences;
 use super::provider::{
     call_provider_reply, AiCall, AiProvider, OutputSchema, Reasoning, STRUCTURED_OUTPUT_TOKENS,
 };
+use super::schema::schema_value;
 
 const MAX_AGENDA_ITEMS_OUT: usize = 8;
 const MAX_FOLLOW_UPS_OUT: usize = 8;
@@ -89,7 +90,17 @@ pub struct MeetingPrepBrief {
     pub withheld_count: usize,
 }
 
-#[derive(Deserialize)]
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum MeetingOwner {
+    You,
+    Attendee,
+    Unclear,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 struct RawBrief {
     #[serde(default)]
@@ -100,7 +111,8 @@ struct RawBrief {
     recent_context: Vec<RawContextBullet>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(inline, deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 struct RawAgendaItem {
     #[serde(default)]
@@ -111,18 +123,21 @@ struct RawAgendaItem {
     source_ids: Vec<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(inline, deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 struct RawFollowUpItem {
     #[serde(default)]
     text: String,
     #[serde(default)]
+    #[schemars(with = "MeetingOwner")]
     owner: String,
     #[serde(default)]
     source_ids: Vec<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(inline, deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 struct RawContextBullet {
     #[serde(default)]
@@ -135,51 +150,7 @@ fn output_schema() -> OutputSchema {
     OutputSchema {
         name: "meeting_prep_brief",
         description: "Source-cited suggested agenda, follow-ups, and recent context for a meeting.",
-        schema: json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["agendaItems", "followUps", "recentContext"],
-            "properties": {
-                "agendaItems": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["topic", "detail", "sourceIds"],
-                        "properties": {
-                            "topic": { "type": "string" },
-                            "detail": { "type": "string" },
-                            "sourceIds": { "type": "array", "items": { "type": "string" } }
-                        }
-                    }
-                },
-                "followUps": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["text", "owner", "sourceIds"],
-                        "properties": {
-                            "text": { "type": "string" },
-                            "owner": { "type": "string", "enum": ["you", "attendee", "unclear"] },
-                            "sourceIds": { "type": "array", "items": { "type": "string" } }
-                        }
-                    }
-                },
-                "recentContext": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["summary", "sourceIds"],
-                        "properties": {
-                            "summary": { "type": "string" },
-                            "sourceIds": { "type": "array", "items": { "type": "string" } }
-                        }
-                    }
-                }
-            }
-        }),
+        schema: schema_value::<RawBrief>(),
     }
 }
 

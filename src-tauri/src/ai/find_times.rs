@@ -4,12 +4,13 @@
 //! it only narrows the days, part of the day, and length to search.
 
 use chrono::{DateTime, Duration, NaiveTime};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 use super::context::{action_context, truncate_chars, ActionMessageInput};
 use super::output::{decode_json_output, OutputDecodeError};
 use super::provider::{call_provider, AiCall, AiProvider, OutputSchema, STRUCTURED_OUTPUT_TOKENS};
+use super::schema::schema_value;
 use crate::error_text::display;
 
 /// Longest range a search may cover, matching the app's own scheduling cards.
@@ -57,30 +58,48 @@ pub(super) fn find_times_system_prompt() -> String {
     )
 }
 
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum MeetingType {
+    Breakfast,
+    Lunch,
+    Dinner,
+    Coffee,
+}
+
 /// The search the app runs against the user's calendar.
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(rename_all = "camelCase", description = "", deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 pub struct TimeSearch {
-    #[serde(default)]
+    #[schemars(with = "Option<MeetingType>")]
     pub meeting_type: Option<String>,
     pub range_start: String,
     pub range_end: String,
+    #[schemars(with = "Option<i64>")]
     pub duration_minutes: Option<u32>,
     /// Allowed weekdays, 0 for Sunday; empty allows every day.
+    #[schemars(with = "Vec<i64>", description = "")]
     pub weekdays: Vec<u8>,
     /// Earliest local start, `HH:MM`.
+    #[schemars(description = "")]
     pub day_start: Option<String>,
     /// Latest local end, `HH:MM`.
+    #[schemars(description = "")]
     pub day_end: Option<String>,
-    pub reason: String,
-    #[serde(default)]
-    pub proposed_times: Vec<crate::proposed_times::ProposedTime>,
     /// Local `YYYY-MM-DD` days to search; empty allows every day.
     #[serde(default)]
+    #[schemars(description = "")]
     pub dates: Vec<String>,
     /// Times a participant said do not work; avoided without padding.
     #[serde(default)]
+    #[schemars(description = "")]
     pub excluded_times: Vec<crate::models::BusyInterval>,
+    pub reason: String,
+    #[serde(default)]
+    #[schemars(description = "")]
+    pub proposed_times: Vec<crate::proposed_times::ProposedTime>,
 }
 
 pub struct FindTimesRequest {
@@ -164,28 +183,10 @@ fn build_find_times_prompt(
 }
 
 fn find_times_output_schema() -> OutputSchema {
-    let clock = json!({"type": ["string", "null"]});
     OutputSchema {
         name: "find_times_search",
         description: "The days, part of the day, and meeting length to search the user's calendar for open times.",
-        schema: json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["meetingType", "rangeStart", "rangeEnd", "durationMinutes", "weekdays", "dayStart", "dayEnd", "dates", "excludedTimes", "reason", "proposedTimes"],
-            "properties": {
-                "meetingType": {"type": ["string", "null"], "enum": ["breakfast", "lunch", "dinner", "coffee", null]},
-                "rangeStart": {"type": "string"},
-                "rangeEnd": {"type": "string"},
-                "durationMinutes": {"type": ["integer", "null"]},
-                "weekdays": {"type": "array", "items": {"type": "integer"}},
-                "dayStart": clock,
-                "dayEnd": clock,
-                "dates": {"type": "array", "items": {"type": "string"}},
-                "excludedTimes": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["start", "end"], "properties": {"start": {"type": "string"}, "end": {"type": "string"}}}},
-                "reason": {"type": "string"},
-                "proposedTimes": crate::proposed_times::times_schema(),
-            },
-        }),
+        schema: schema_value::<TimeSearch>(),
     }
 }
 
@@ -510,6 +511,7 @@ fn parse_time_search(content: &str, current_time: &str) -> Result<TimeSearch, St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     const NOW: &str = "2026-10-15T10:00:00-04:00";
 

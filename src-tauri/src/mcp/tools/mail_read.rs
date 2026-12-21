@@ -6,14 +6,14 @@
 //! visible-account filter runs before any mail is read.
 
 use super::{
-    check_id, fail, map_db_error, obj_schema, ok, parse, read_annotations, scoped_accounts,
-    ToolReturn, UNTRUSTED_GUARD,
+    check_id, fail, input_schema, map_db_error, ok, output_schema, parse, read_annotations,
+    scoped_accounts, ToolReturn, UNTRUSTED_GUARD,
 };
 use crate::db::mcp::McpActivityOutcome;
 use crate::mcp::host::ToolContext;
 use crate::mcp::policy;
 use crate::mcp::schema::{
-    AccountSummary, DraftDetail, DraftSummary, FullMessage, GetAttachmentTextIn,
+    AccountSummary, DraftDetail, DraftSummary, EmptyIn, FullMessage, GetAttachmentTextIn,
     GetAttachmentTextOut, GetDraftIn, GetDraftOut, GetMessageIn, GetMessageOut, GetThreadIn,
     GetThreadOut, LabelSummary, ListAccountsOut, ListDraftsIn, ListDraftsOut, ListLabelsIn,
     ListLabelsOut, ListSplitsOut, ListThreadsIn, ListThreadsOut, MessageHeader, SearchThreadsIn,
@@ -22,187 +22,77 @@ use crate::mcp::schema::{
 use rmcp::model::{JsonObject, Tool};
 
 // ---- definitions ----------------------------------------------------------
-//
-// The bead forbids adding the `schemars` crate (it is only a transitive
-// dependency of `rmcp`), so input and output schemas are written out by
-// hand here. They name the exact camelCase fields the output structs
-// serialize; the duplex tests deserialize every result back into those
-// structs, so a drift fails loudly.
 
 pub fn tool_definitions() -> Vec<Tool> {
     vec![
         define(
             "list_accounts",
             "List the mail accounts visible to this assistant.",
-            empty_schema(),
-            accounts_out_schema(),
+            input_schema::<EmptyIn>(),
+            output_schema::<ListAccountsOut>(),
             false,
         ),
         define(
             "search_threads",
             "Search thread subjects, senders, recipients, and bodies with the app's search language (from:, to:, subject:, label:, in:, before:, after:, is:unread, is:starred, has:attachment, quoted phrases). The search runs over mail already on this device only.",
-            obj_schema(
-                serde_json::json!({
-                    "query": { "type": "string" },
-                    "accountId": { "type": "string" },
-                    "limit": { "type": "integer" },
-                    "offset": { "type": "integer" },
-                    "includeArchived": { "type": "boolean" },
-                }),
-                &["query"],
-            ),
-            obj_schema(
-                serde_json::json!({
-                    "threads": { "type": "array", "items": thread_summary_schema() },
-                    "hasMore": { "type": "boolean" },
-                    "cacheNote": { "type": ["string", "null"] },
-                }),
-                &["threads", "hasMore"],
-            ),
+            input_schema::<SearchThreadsIn>(),
+            output_schema::<SearchThreadsOut>(),
             false,
         ),
         define(
             "list_threads",
             "List threads in one mailbox view (inbox, starred, sent, snoozed, trash, all_mail, today) or one Split Inbox.",
-            obj_schema(
-                serde_json::json!({
-                    "view": { "type": "string" },
-                    "splitInboxId": { "type": "string" },
-                    "accountId": { "type": "string" },
-                    "unreadOnly": { "type": "boolean" },
-                    "limit": { "type": "integer" },
-                    "offset": { "type": "integer" },
-                }),
-                &["view"],
-            ),
-            obj_schema(
-                serde_json::json!({
-                    "threads": { "type": "array", "items": thread_summary_schema() },
-                    "hasMore": { "type": "boolean" },
-                }),
-                &["threads", "hasMore"],
-            ),
+            input_schema::<ListThreadsIn>(),
+            output_schema::<ListThreadsOut>(),
             false,
         ),
         define(
             "get_thread",
             "Read one thread's newest messages in full, with quoted history folded, plus headers for older messages.",
-            obj_schema(
-                serde_json::json!({
-                    "threadId": { "type": "string" },
-                    "limit": { "type": "integer" },
-                    "offset": { "type": "integer" },
-                }),
-                &["threadId"],
-            ),
-            obj_schema(
-                serde_json::json!({
-                    "thread": thread_summary_schema(),
-                    "messages": { "type": "array", "items": thread_message_schema() },
-                    "olderHeaders": { "type": "array", "items": message_header_schema() },
-                    "totalMessages": { "type": "integer" },
-                    "hasMore": { "type": "boolean" },
-                }),
-                &["thread", "messages", "olderHeaders", "totalMessages", "hasMore"],
-            ),
+            input_schema::<GetThreadIn>(),
+            output_schema::<GetThreadOut>(),
             false,
         ),
         define(
             "get_message",
             "Read one message in full, with quoted history folded unless asked for.",
-            obj_schema(
-                serde_json::json!({
-                    "threadId": { "type": "string" },
-                    "messageId": { "type": "string" },
-                    "includeQuotedHistory": { "type": "boolean" },
-                }),
-                &["threadId", "messageId"],
-            ),
-            obj_schema(
-                serde_json::json!({ "message": full_message_schema() }),
-                &["message"],
-            ),
+            input_schema::<GetMessageIn>(),
+            output_schema::<GetMessageOut>(),
             false,
         ),
         define(
             "get_attachment_text",
             "Extract the readable text of one attachment (text, PDF, Word, Excel, PowerPoint). It may reach the mail server when the attachment is not already on this device.",
-            obj_schema(
-                serde_json::json!({
-                    "messageId": { "type": "string" },
-                    "attachmentId": { "type": "string" },
-                }),
-                &["messageId", "attachmentId"],
-            ),
-            obj_schema(
-                serde_json::json!({
-                    "filename": { "type": "string" },
-                    "mimeType": { "type": "string" },
-                    "text": { "type": "string" },
-                    "truncated": { "type": "boolean" },
-                }),
-                &["filename", "mimeType", "text", "truncated"],
-            ),
+            input_schema::<GetAttachmentTextIn>(),
+            output_schema::<GetAttachmentTextOut>(),
             true,
         ),
         define(
             "list_labels",
             "List the cached labels for one account, or for every visible account.",
-            obj_schema(
-                serde_json::json!({ "accountId": { "type": "string" } }),
-                &[],
-            ),
-            obj_schema(
-                serde_json::json!({
-                    "labels": { "type": "array", "items": label_schema() },
-                }),
-                &["labels"],
-            ),
+            input_schema::<ListLabelsIn>(),
+            output_schema::<ListLabelsOut>(),
             false,
         ),
         define(
             "list_splits",
             "List the Split Inboxes with their unread and total counts.",
-            empty_schema(),
-            obj_schema(
-                serde_json::json!({
-                    "splits": { "type": "array", "items": split_schema() },
-                }),
-                &["splits"],
-            ),
+            input_schema::<EmptyIn>(),
+            output_schema::<ListSplitsOut>(),
             false,
         ),
         define(
             "list_drafts",
             "List drafts with recipients, subject, and preview.",
-            obj_schema(
-                serde_json::json!({
-                    "accountId": { "type": "string" },
-                    "limit": { "type": "integer" },
-                    "offset": { "type": "integer" },
-                }),
-                &[],
-            ),
-            obj_schema(
-                serde_json::json!({
-                    "drafts": { "type": "array", "items": draft_summary_schema() },
-                    "hasMore": { "type": "boolean" },
-                }),
-                &["drafts", "hasMore"],
-            ),
+            input_schema::<ListDraftsIn>(),
+            output_schema::<ListDraftsOut>(),
             false,
         ),
         define(
             "get_draft",
             "Read one draft in full.",
-            obj_schema(
-                serde_json::json!({ "draftId": { "type": "string" } }),
-                &["draftId"],
-            ),
-            obj_schema(
-                serde_json::json!({ "draft": draft_detail_schema() }),
-                &["draft"],
-            ),
+            input_schema::<GetDraftIn>(),
+            output_schema::<GetDraftOut>(),
             false,
         ),
     ]
@@ -241,193 +131,6 @@ fn define(
     )
     .with_raw_output_schema(std::sync::Arc::new(output))
     .with_annotations(read_annotations(open_world))
-}
-
-fn empty_schema() -> JsonObject {
-    obj_schema(serde_json::json!({}), &[])
-}
-
-fn thread_summary_schema() -> serde_json::Value {
-    serde_json::json!({
-        "type": "object",
-        "properties": {
-            "id": { "type": "string" },
-            "subject": { "type": "string" },
-            "snippet": { "type": "string" },
-            "participants": { "type": "array", "items": { "type": "string" } },
-            "lastMessageAt": { "type": "string" },
-            "lastReceivedAt": { "type": "string" },
-            "unread": { "type": "boolean" },
-            "starred": { "type": "boolean" },
-            "archived": { "type": "boolean" },
-            "trashed": { "type": "boolean" },
-            "labels": { "type": "array", "items": { "type": "string" } },
-            "accountId": { "type": "string" },
-            "hasAttachments": { "type": "boolean" },
-            "snoozedUntil": { "type": ["string", "null"] },
-        },
-        "required": ["id", "subject", "snippet", "participants", "lastMessageAt",
-            "lastReceivedAt", "unread", "starred", "archived", "trashed", "labels",
-            "accountId", "hasAttachments", "snoozedUntil"],
-    })
-}
-
-fn thread_message_schema() -> serde_json::Value {
-    serde_json::json!({
-        "type": "object",
-        "properties": {
-            "id": { "type": "string" },
-            "sender": { "type": "string" },
-            "recipients": { "type": "array", "items": { "type": "string" } },
-            "cc": { "type": "array", "items": { "type": "string" } },
-            "sentAt": { "type": "string" },
-            "bodyText": { "type": "string" },
-            "truncated": { "type": "boolean" },
-            "quotedFolded": { "type": "boolean" },
-        },
-        "required": ["id", "sender", "recipients", "cc", "sentAt", "bodyText",
-            "truncated", "quotedFolded"],
-    })
-}
-
-fn message_header_schema() -> serde_json::Value {
-    serde_json::json!({
-        "type": "object",
-        "properties": {
-            "id": { "type": "string" },
-            "sender": { "type": "string" },
-            "sentAt": { "type": "string" },
-        },
-        "required": ["id", "sender", "sentAt"],
-    })
-}
-
-fn attachment_meta_schema() -> serde_json::Value {
-    serde_json::json!({
-        "type": "object",
-        "properties": {
-            "id": { "type": "string" },
-            "filename": { "type": "string" },
-            "mimeType": { "type": "string" },
-            "size": { "type": "integer" },
-        },
-        "required": ["id", "filename", "mimeType", "size"],
-    })
-}
-
-fn full_message_schema() -> serde_json::Value {
-    serde_json::json!({
-        "type": "object",
-        "properties": {
-            "id": { "type": "string" },
-            "threadId": { "type": "string" },
-            "sender": { "type": "string" },
-            "recipients": { "type": "array", "items": { "type": "string" } },
-            "cc": { "type": "array", "items": { "type": "string" } },
-            "sentAt": { "type": "string" },
-            "bodyText": { "type": "string" },
-            "truncated": { "type": "boolean" },
-            "quotedFolded": { "type": "boolean" },
-            "attachments": { "type": "array", "items": attachment_meta_schema() },
-        },
-        "required": ["id", "threadId", "sender", "recipients", "cc", "sentAt",
-            "bodyText", "truncated", "quotedFolded", "attachments"],
-    })
-}
-
-fn accounts_out_schema() -> JsonObject {
-    obj_schema(
-        serde_json::json!({
-            "accounts": { "type": "array", "items": {
-                "type": "object",
-                "properties": {
-                    "email": { "type": "string" },
-                    "nickname": { "type": ["string", "null"] },
-                    "provider": { "type": "string" },
-                    "status": { "type": "string" },
-                    "isPrimary": { "type": "boolean" },
-                },
-                "required": ["email", "nickname", "provider", "status", "isPrimary"],
-            } },
-        }),
-        &["accounts"],
-    )
-}
-
-fn label_schema() -> serde_json::Value {
-    serde_json::json!({
-        "type": "object",
-        "properties": {
-            "accountId": { "type": "string" },
-            "id": { "type": "string" },
-            "name": { "type": "string" },
-            "kind": { "type": "string" },
-        },
-        "required": ["accountId", "id", "name", "kind"],
-    })
-}
-
-fn split_schema() -> serde_json::Value {
-    serde_json::json!({
-        "type": "object",
-        "properties": {
-            "id": { "type": "string" },
-            "name": { "type": "string" },
-            "matchKind": { "type": "string" },
-            "matchValue": { "type": "string" },
-            "accountId": { "type": "string" },
-            "unreadCount": { "type": "integer" },
-            "totalCount": { "type": "integer" },
-        },
-        "required": ["id", "name", "matchKind", "matchValue", "accountId", "unreadCount", "totalCount"],
-    })
-}
-
-fn draft_summary_schema() -> serde_json::Value {
-    serde_json::json!({
-        "type": "object",
-        "properties": {
-            "id": { "type": "string" },
-            "revision": { "type": "integer" },
-            "account": { "type": "string" },
-            "from": { "type": ["string", "null"] },
-            "mode": { "type": "string" },
-            "threadId": { "type": ["string", "null"] },
-            "to": { "type": "string" },
-            "cc": { "type": "string" },
-            "bcc": { "type": "string" },
-            "subject": { "type": "string" },
-            "updatedAt": { "type": "integer" },
-            "preview": { "type": "string" },
-            "hasAttachments": { "type": "boolean" },
-        },
-        "required": ["id", "revision", "account", "from", "mode", "threadId", "to", "cc",
-            "bcc", "subject", "updatedAt", "preview", "hasAttachments"],
-    })
-}
-
-fn draft_detail_schema() -> serde_json::Value {
-    serde_json::json!({
-        "type": "object",
-        "properties": {
-            "id": { "type": "string" },
-            "revision": { "type": "integer" },
-            "account": { "type": "string" },
-            "from": { "type": ["string", "null"] },
-            "mode": { "type": "string" },
-            "threadId": { "type": ["string", "null"] },
-            "to": { "type": "string" },
-            "cc": { "type": "string" },
-            "bcc": { "type": "string" },
-            "subject": { "type": "string" },
-            "bodyText": { "type": "string" },
-            "truncated": { "type": "boolean" },
-            "attachments": { "type": "array", "items": attachment_meta_schema() },
-            "updatedAt": { "type": "integer" },
-        },
-        "required": ["id", "revision", "account", "from", "mode", "threadId", "to", "cc",
-            "bcc", "subject", "bodyText", "truncated", "attachments", "updatedAt"],
-    })
 }
 
 // ---- dispatch -------------------------------------------------------------

@@ -12,7 +12,8 @@
 //! changes the RSVP without inviting anyone.
 
 use super::{
-    check_id, emit_calendar_changed, fail, obj_schema, ok, parse, ToolReturn, UNTRUSTED_GUARD,
+    check_id, emit_calendar_changed, fail, input_schema, ok, output_schema, parse, ToolReturn,
+    UNTRUSTED_GUARD,
 };
 use crate::db::mcp::McpActivityOutcome;
 use crate::mcp::approval::{ApprovalKind, ApprovalRequest, CalendarCompletion};
@@ -70,22 +71,9 @@ fn define_list_events() -> Tool {
         format!(
             "List calendar events in a time range across every connected calendar account. No calendar account connected gives a clear error instead of an empty list. {UNTRUSTED_GUARD}"
         ),
-        std::sync::Arc::new(obj_schema(
-            serde_json::json!({
-                "timeMin": { "type": "string" },
-                "timeMax": { "type": "string" },
-                "timeZone": { "type": "string" },
-            }),
-            &["timeMin", "timeMax", "timeZone"],
-        )),
+        std::sync::Arc::new(input_schema::<ListEventsIn>()),
     )
-    .with_raw_output_schema(std::sync::Arc::new(obj_schema(
-        serde_json::json!({
-            "events": { "type": "array", "items": event_schema() },
-            "errors": { "type": "array", "items": { "type": "string" } },
-        }),
-        &["events", "errors"],
-    )))
+    .with_raw_output_schema(std::sync::Arc::new(output_schema::<ListEventsOut>()))
     .with_annotations(super::read_annotations(false))
 }
 
@@ -95,58 +83,9 @@ fn define_find_availability() -> Tool {
         format!(
             "Find free times for the user and the given attendees in a range. Without working windows the usual weekday hours apply (Monday to Friday, 09:00 to 17:00). Reaches Google Calendar, so it needs a connected calendar account and the network. Unchecked calendars are reported, not hidden. {UNTRUSTED_GUARD}"
         ),
-        std::sync::Arc::new(obj_schema(
-            serde_json::json!({
-                "rangeStart": { "type": "string" },
-                "rangeEnd": { "type": "string" },
-                "timeZone": { "type": "string" },
-                "attendees": { "type": "array", "items": { "type": "string" } },
-                "durationMinutes": { "type": "integer" },
-                "slotIncrementMinutes": { "type": "integer" },
-                "driveTimeBufferMinutes": { "type": "integer" },
-                "workingWindows": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "weekday": { "type": "integer" },
-                            "start": { "type": "string" },
-                            "end": { "type": "string" },
-                        },
-                        "required": ["weekday", "start", "end"],
-                    },
-                },
-                "inPerson": { "type": "boolean" },
-            }),
-            &["rangeStart", "rangeEnd", "timeZone"],
-        )),
+        std::sync::Arc::new(input_schema::<FindAvailabilityIn>()),
     )
-    .with_raw_output_schema(std::sync::Arc::new(obj_schema(
-        serde_json::json!({
-            "candidates": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "start": { "type": "string" },
-                        "end": { "type": "string" },
-                        "status": { "type": "string" },
-                    },
-                },
-            },
-            "checkedCalendarCount": { "type": "integer" },
-            "totalCalendarCount": { "type": "integer" },
-            "uncheckedCalendars": { "type": "array", "items": { "type": "string" } },
-            "errors": { "type": "array", "items": { "type": "string" } },
-        }),
-        &[
-            "candidates",
-            "checkedCalendarCount",
-            "totalCalendarCount",
-            "uncheckedCalendars",
-            "errors",
-        ],
-    )))
+    .with_raw_output_schema(std::sync::Arc::new(output_schema::<FindAvailabilityOut>()))
     // Reaches the provider, like the one reading tool that fetches bytes.
     .with_annotations(super::read_annotations(true))
 }
@@ -155,29 +94,9 @@ fn define_create_event() -> Tool {
     Tool::new(
         "create_event",
         "Create a calendar event. With attendees, nothing is created until the user presses Send Invitation in the approval sheet; a decline creates nothing, and a timeout leaves it awaiting approval. Without attendees it is a private event and is created at once. `calendarId` defaults to the primary calendar.",
-        std::sync::Arc::new(obj_schema(
-            serde_json::json!({
-                "accountId": { "type": "string" },
-                "calendarId": { "type": "string" },
-                "title": { "type": "string" },
-                "start": { "type": "string" },
-                "end": { "type": "string" },
-                "allDay": { "type": "boolean" },
-                "location": { "type": "string" },
-                "description": { "type": "string" },
-                "attendees": { "type": "array", "items": { "type": "string" } },
-            }),
-            &["title", "start", "end"],
-        )),
+        std::sync::Arc::new(input_schema::<CreateEventIn>()),
     )
-    .with_raw_output_schema(std::sync::Arc::new(obj_schema(
-        serde_json::json!({
-            "status": { "type": "string" },
-            "approvalId": { "type": ["string", "null"] },
-            "event": { "type": ["object", "null"] },
-        }),
-        &["status", "approvalId", "event"],
-    )))
+    .with_raw_output_schema(std::sync::Arc::new(output_schema::<CalendarWriteOut>()))
     .with_annotations(ToolAnnotations::new()
         .read_only(false)
         .destructive(true)
@@ -189,30 +108,9 @@ fn define_update_event() -> Tool {
     Tool::new(
         "update_event",
         "Replace an event's editable fields in full: title, time, location, description, and guest list. If guests are on the event or being invited, the user approves the invitation first; a decline changes nothing. An event changed since the approval was opened is voided instead of updated. `calendarId` defaults to the calendar embedded in `eventId`.",
-        std::sync::Arc::new(obj_schema(
-            serde_json::json!({
-                "accountId": { "type": "string" },
-                "calendarId": { "type": "string" },
-                "eventId": { "type": "string" },
-                "title": { "type": "string" },
-                "start": { "type": "string" },
-                "end": { "type": "string" },
-                "allDay": { "type": "boolean" },
-                "location": { "type": "string" },
-                "description": { "type": "string" },
-                "attendees": { "type": "array", "items": { "type": "string" } },
-            }),
-            &["eventId", "title", "start", "end"],
-        )),
+        std::sync::Arc::new(input_schema::<UpdateEventIn>()),
     )
-    .with_raw_output_schema(std::sync::Arc::new(obj_schema(
-        serde_json::json!({
-            "status": { "type": "string" },
-            "approvalId": { "type": ["string", "null"] },
-            "event": { "type": ["object", "null"] },
-        }),
-        &["status", "approvalId", "event"],
-    )))
+    .with_raw_output_schema(std::sync::Arc::new(output_schema::<CalendarWriteOut>()))
     .with_annotations(ToolAnnotations::new()
         .read_only(false)
         .destructive(true)
@@ -224,20 +122,9 @@ fn define_respond_to_event() -> Tool {
     Tool::new(
         "respond_to_event",
         "Answer an invitation: accept, decline, or tentatively accept. The answer goes to the organizer. `calendarId` defaults to the calendar embedded in `eventId`.",
-        std::sync::Arc::new(obj_schema(
-            serde_json::json!({
-                "accountId": { "type": "string" },
-                "calendarId": { "type": "string" },
-                "eventId": { "type": "string" },
-                "response": { "type": "string" },
-            }),
-            &["eventId", "response"],
-        )),
+        std::sync::Arc::new(input_schema::<RespondToEventIn>()),
     )
-    .with_raw_output_schema(std::sync::Arc::new(obj_schema(
-        serde_json::json!({ "event": event_schema() }),
-        &["event"],
-    )))
+    .with_raw_output_schema(std::sync::Arc::new(output_schema::<RespondToEventOut>()))
     .with_annotations(super::organize_annotations(true, true))
 }
 
@@ -527,32 +414,6 @@ fn ok_with_count<T: serde::Serialize>(
     let mut ret = ok(value, None, None, None, count);
     ret.outcome = outcome;
     ret
-}
-
-fn event_schema() -> serde_json::Value {
-    serde_json::json!({
-        "type": "object",
-        "properties": {
-            "id": { "type": "string" },
-            "seriesId": { "type": ["string", "null"] },
-            "uid": { "type": ["string", "null"] },
-            "accountId": { "type": "string" },
-            "calendarId": { "type": "string" },
-            "title": { "type": "string" },
-            "start": { "type": "string" },
-            "end": { "type": "string" },
-            "allDay": { "type": "boolean" },
-            "location": { "type": ["string", "null"] },
-            "description": { "type": ["string", "null"] },
-            "conferenceUrl": { "type": ["string", "null"] },
-            "attendees": { "type": "array", "items": { "type": "string" } },
-            "attendeeResponses": { "type": "object" },
-            "responseStatus": { "type": ["string", "null"] },
-            "canRespond": { "type": "boolean" },
-            "canEdit": { "type": "boolean" },
-            "eventType": { "type": ["string", "null"] },
-        },
-    })
 }
 
 // ---- decision path --------------------------------------------------------

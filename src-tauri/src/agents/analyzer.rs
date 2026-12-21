@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
+use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -12,6 +13,7 @@ use super::{AgentId, AiRunConfig, ProposalEvidence, ProposalKind, ProposalPayloa
 use crate::ai::manifest::Feature;
 use crate::ai::output::strip_markdown_fences;
 use crate::ai::provider::{call_provider_reply, AiCall, OutputSchema, STRUCTURED_OUTPUT_TOKENS};
+use crate::ai::schema::schema_value;
 use crate::ai::{sent_message_count, with_purpose, RequestPurpose};
 
 #[derive(Clone, Debug)]
@@ -62,28 +64,7 @@ pub(super) fn stale_reads_schema() -> OutputSchema {
     OutputSchema {
         name: "stale_read_summary",
         description: "Summary and archive recommendation for an aging newsletter or long email.",
-        schema: json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-                "worthSummarizing", "headline", "reason", "takeaways", "deadline",
-                "noteTitle", "suggestSaveToNote", "sourceMessageId", "excerpt"
-            ],
-            "properties": {
-                "worthSummarizing": { "type": "boolean" },
-                "headline": { "type": "string" },
-                "reason": { "type": "string" },
-                "takeaways": {
-                    "type": "array",
-                    "items": { "type": "string" }
-                },
-                "deadline": { "type": ["string", "null"] },
-                "noteTitle": { "type": ["string", "null"] },
-                "suggestSaveToNote": { "type": "boolean" },
-                "sourceMessageId": { "type": "string" },
-                "excerpt": { "type": "string" }
-            }
-        }),
+        schema: schema_value::<RawStaleRead>(),
     }
 }
 
@@ -91,31 +72,7 @@ pub(super) fn resolved_sweeper_schema() -> OutputSchema {
     OutputSchema {
         name: "resolved_or_expired_check",
         description: "Check whether an aging email is already handled elsewhere or expired.",
-        schema: json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-                "verdict", "confidence", "headline", "reason",
-                "resolvedByKind", "resolvedById", "resolvedByMessageId", "resolvedByExcerpt",
-                "expiredDate", "expiredAt", "expiryTimeZone",
-                "sourceMessageId", "excerpt"
-            ],
-            "properties": {
-                "verdict": { "type": "string", "enum": ["resolved", "expired", "keep"] },
-                "confidence": { "type": "number" },
-                "headline": { "type": "string" },
-                "reason": { "type": "string" },
-                "resolvedByKind": { "type": ["string", "null"], "enum": ["thread", "event", null] },
-                "resolvedById": { "type": ["string", "null"] },
-                "resolvedByMessageId": { "type": ["string", "null"] },
-                "resolvedByExcerpt": { "type": ["string", "null"] },
-                "expiredDate": { "type": ["string", "null"] },
-                "expiredAt": { "type": ["string", "null"] },
-                "expiryTimeZone": { "type": ["string", "null"] },
-                "sourceMessageId": { "type": "string" },
-                "excerpt": { "type": "string" }
-            }
-        }),
+        schema: schema_value::<RawResolvedCheck>(),
     }
 }
 
@@ -123,24 +80,7 @@ pub(super) fn aging_replies_schema() -> OutputSchema {
     OutputSchema {
         name: "aging_reply_draft",
         description: "Reply-need check and draft response for an aging email.",
-        schema: json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-                "needsReply", "confidence", "headline", "reason",
-                "replyDraft", "gentleOutDraft", "sourceMessageId", "excerpt"
-            ],
-            "properties": {
-                "needsReply": { "type": "boolean" },
-                "confidence": { "type": "number" },
-                "headline": { "type": "string" },
-                "reason": { "type": "string" },
-                "replyDraft": { "type": "string" },
-                "gentleOutDraft": { "type": ["string", "null"] },
-                "sourceMessageId": { "type": "string" },
-                "excerpt": { "type": "string" }
-            }
-        }),
+        schema: schema_value::<RawAgingReply>(),
     }
 }
 
@@ -165,32 +105,29 @@ pub(crate) struct DigestGist {
     pub excerpt: String,
 }
 
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+#[schemars(rename_all = "camelCase", deny_unknown_fields)]
+struct DigestResponseSchema {
+    items: Vec<DigestItemSchema>,
+}
+
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+#[schemars(inline, rename_all = "camelCase", deny_unknown_fields)]
+struct DigestItemSchema {
+    candidate_id: String,
+    gist: String,
+    suggest_save_to_note: bool,
+    deadline: Option<String>,
+    excerpt: String,
+}
+
 pub(super) fn digest_schema() -> OutputSchema {
     OutputSchema {
         name: "stale_reads_digest_gists",
         description: "One-sentence gists for a batch of unread newsletters and articles.",
-        schema: json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["items"],
-            "properties": {
-                "items": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["candidateId", "gist", "suggestSaveToNote", "deadline", "excerpt"],
-                        "properties": {
-                            "candidateId": { "type": "string" },
-                            "gist": { "type": "string" },
-                            "suggestSaveToNote": { "type": "boolean" },
-                            "deadline": { "type": ["string", "null"] },
-                            "excerpt": { "type": "string" }
-                        }
-                    }
-                }
-            }
-        }),
+        schema: schema_value::<DigestResponseSchema>(),
     }
 }
 
@@ -447,7 +384,25 @@ pub(crate) async fn analyze_digest_chunk(
     Ok(validate_digest_response(candidates, &reply.content))
 }
 
-#[derive(Deserialize)]
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum ResolvedVerdict {
+    Resolved,
+    Expired,
+    Keep,
+}
+
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum ResolvedByKind {
+    Thread,
+    Event,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 struct RawStaleRead {
     worth_summarizing: bool,
@@ -461,13 +416,16 @@ struct RawStaleRead {
     excerpt: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 struct RawResolvedCheck {
+    #[schemars(with = "ResolvedVerdict")]
     verdict: String,
     confidence: f64,
     headline: String,
     reason: String,
+    #[schemars(with = "Option<ResolvedByKind>")]
     resolved_by_kind: Option<String>,
     resolved_by_id: Option<String>,
     resolved_by_message_id: Option<String>,
@@ -479,7 +437,8 @@ struct RawResolvedCheck {
     excerpt: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 struct RawAgingReply {
     needs_reply: bool,

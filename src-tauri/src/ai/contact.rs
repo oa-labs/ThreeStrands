@@ -1,5 +1,6 @@
 //! Suggests contact profile facts from the contact's email.
 
+use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::json;
 
@@ -11,6 +12,7 @@ use super::provider::{
     call_provider_reply, describe_reply, AiCall, AiProvider, OutputSchema, Reasoning,
     STRUCTURED_OUTPUT_TOKENS,
 };
+use super::schema::schema_value;
 
 pub struct ContactMessageInput {
     pub id: String,
@@ -272,36 +274,43 @@ fn allowed_contact_fields(request: &ContactEnrichmentRequest) -> Vec<&'static st
     }
 }
 
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+#[schemars(rename_all = "camelCase", deny_unknown_fields)]
+struct ContactSuggestionsSchema {
+    suggestions: Vec<ContactSuggestionSchema>,
+}
+
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+#[schemars(inline, rename_all = "camelCase", deny_unknown_fields)]
+struct ContactSuggestionSchema {
+    field: String,
+    value: String,
+    source_message_id: String,
+    excerpt: String,
+}
+
 pub(super) fn contact_output_schema(allowed: &[&'static str]) -> OutputSchema {
+    let mut schema = schema_value::<ContactSuggestionsSchema>();
+    if let Some(field) = schema
+        .get_mut("properties")
+        .and_then(|properties| properties.get_mut("suggestions"))
+        .and_then(|suggestions| suggestions.get_mut("items"))
+        .and_then(|items| items.get_mut("properties"))
+        .and_then(|properties| properties.get_mut("field"))
+    {
+        *field = json!({
+            "type": "string",
+            "enum": allowed,
+            "description": contact_field_definitions(allowed).to_string(),
+        });
+    }
     OutputSchema {
         name: "contact_suggestions",
         description:
             "Contact profile facts supported by exact excerpts from the supplied messages.",
-        schema: json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["suggestions"],
-            "properties": {
-                "suggestions": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["field", "value", "sourceMessageId", "excerpt"],
-                        "properties": {
-                            "field": {
-                                "type": "string",
-                                "enum": allowed,
-                                "description": contact_field_definitions(allowed).to_string(),
-                            },
-                            "value": {"type": "string"},
-                            "sourceMessageId": {"type": "string"},
-                            "excerpt": {"type": "string"},
-                        },
-                    },
-                },
-            },
-        }),
+        schema,
     }
 }
 

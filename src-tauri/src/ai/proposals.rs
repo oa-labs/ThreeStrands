@@ -1,7 +1,5 @@
 //! Validates suggested meetings and tasks against the messages they cite.
 
-use serde_json::json;
-
 use crate::models::{ActionAnalysis, ActionProposal, ProposalEvidence};
 
 use super::context::ActionMessageInput;
@@ -13,73 +11,12 @@ const MAX_EVIDENCE_CHARS: usize = 1_000;
 /// Longest note naming what a suggestion may have wrong; the prompt asks for 60.
 pub(super) const MAX_UNCERTAIN_CHARS: usize = 80;
 
-/// Mirrors `MeetingProposal` and `TaskProposal`. Strict structured output
-/// requires every property to be listed as required, so optional values are
-/// nullable instead of omittable; serde's `deny_unknown_fields` still rejects
-/// anything outside these shapes.
+/// The proposal array schema shared by action analysis, briefs, and chat.
+/// Kept for the contract tests; production schemas reference `ActionProposal`
+/// directly through their derived response types.
+#[cfg(test)]
 pub(super) fn proposal_array_schema() -> serde_json::Value {
-    let nullable_string = json!({"type": ["string", "null"]});
-    let nullable_integer = json!({"type": ["integer", "null"], "minimum": 0});
-    let evidence = json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["sourceMessageId", "excerpt"],
-        "properties": {
-            "sourceMessageId": {"type": "string"},
-            "excerpt": {"type": "string"},
-        },
-    });
-    let meeting = json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-            "type", "intent", "title", "participants", "location", "rawTimeLanguage",
-            "normalizedStart", "normalizedEnd", "eventDate", "searchRangeStart", "searchRangeEnd",
-            "weekdays", "durationMinutes", "timeZone", "confidence", "uncertain", "evidence",
-        ],
-        "properties": {
-            "type": {"type": "string", "enum": ["meeting"]},
-            "intent": {"type": "string", "enum": ["attend", "schedule"]},
-            "title": {"type": "string"},
-            "participants": {"type": "array", "items": {"type": "string"}},
-            "location": nullable_string,
-            "rawTimeLanguage": {"type": "string"},
-            "normalizedStart": nullable_string,
-            "normalizedEnd": nullable_string,
-            "eventDate": nullable_string,
-            "searchRangeStart": nullable_string,
-            "searchRangeEnd": nullable_string,
-            "weekdays": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 6}},
-            "durationMinutes": nullable_integer,
-            "timeZone": nullable_string,
-            "confidence": {"type": "number"},
-            "uncertain": nullable_string,
-            "evidence": evidence,
-        },
-    });
-    let task = json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": [
-            "type", "kind", "title", "notes", "dueKind", "dueValue", "timeZone",
-            "repeatIntervalDays", "goalId", "confidence", "uncertain", "evidence",
-        ],
-        "properties": {
-            "type": {"type": "string", "enum": ["task"]},
-            "kind": {"type": "string", "enum": ["action", "follow_up", "waiting_for"]},
-            "title": {"type": "string"},
-            "notes": nullable_string,
-            "dueKind": {"type": "string", "enum": ["none", "date", "datetime"]},
-            "dueValue": nullable_string,
-            "timeZone": nullable_string,
-            "repeatIntervalDays": nullable_integer,
-            "goalId": nullable_string,
-            "confidence": {"type": "number"},
-            "uncertain": nullable_string,
-            "evidence": evidence,
-        },
-    });
-    json!({"type": "array", "items": {"anyOf": [meeting, task]}})
+    crate::ai::schema::schema_value::<Vec<ActionProposal>>()
 }
 
 pub(super) fn proposal_evidence(proposal: &ActionProposal) -> &ProposalEvidence {

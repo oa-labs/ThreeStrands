@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -11,6 +12,7 @@ use super::provider::{
     call_provider_reply, reply_was_cut_off, AiCall, AiProvider, OutputSchema, Reasoning,
     STRUCTURED_OUTPUT_TOKENS,
 };
+use super::schema::schema_value;
 
 pub(crate) const MAX_BATCH_CANDIDATES: usize = 20;
 pub(crate) const MAX_SUBJECT_CHARS: usize = 200;
@@ -37,14 +39,15 @@ pub(crate) struct CommitmentCandidateInput {
     pub context: String,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct CommitmentVerdict {
     pub message_id: String,
     pub is_commitment: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 #[serde(deny_unknown_fields)]
 struct CommitmentVerifyResponse {
     items: Vec<CommitmentVerdict>,
@@ -54,25 +57,7 @@ pub(crate) fn output_schema() -> OutputSchema {
     OutputSchema {
         name: "commitment_verification",
         description: "Confirmation verdicts for candidate sent-mail commitments.",
-        schema: json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["items"],
-            "properties": {
-                "items": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["messageId", "isCommitment"],
-                        "properties": {
-                            "messageId": { "type": "string" },
-                            "isCommitment": { "type": "boolean" }
-                        }
-                    }
-                }
-            }
-        }),
+        schema: schema_value::<CommitmentVerifyResponse>(),
     }
 }
 

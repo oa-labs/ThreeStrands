@@ -5,23 +5,24 @@ use crate::{
     models::{AvailabilityPreferences, ProposedTimeCheck},
 };
 use chrono::{DateTime, Duration, LocalResult, NaiveDateTime, TimeZone, Utc};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 pub const MAX_PROPOSED_TIMES: usize = 32;
 pub const MAX_PROPOSED_TEXT_CHARS: usize = 500;
 pub const MAX_PROPOSED_SPAN_DAYS: i64 = 60;
 
-#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProposedTime {
     pub source_text: String,
     pub local_start: Option<String>,
+    #[schemars(with = "Option<i64>")]
     pub duration_minutes: Option<u32>,
     pub time_zone: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OfferedTimes {
     pub source_message_id: String,
@@ -44,13 +45,6 @@ pub struct CheckedProposedTime {
     pub issue: Option<String>,
     pub outside_working_hours: bool,
     pub check: Option<ProposedTimeCheck>,
-}
-
-pub fn times_schema() -> serde_json::Value {
-    json!({"type":"array", "items": {"type":"object", "additionalProperties":false,
-        "required":["sourceText","localStart","durationMinutes","timeZone"],
-        "properties": {"sourceText":{"type":"string"}, "localStart":{"type":["string","null"]},
-            "durationMinutes":{"type":["integer","null"]}, "timeZone":{"type":["string","null"]}}}})
 }
 
 pub fn validate_times(times: &[ProposedTime]) -> Result<(), String> {

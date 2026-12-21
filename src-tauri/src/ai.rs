@@ -18,6 +18,7 @@ pub(crate) mod note_cleanup;
 pub(crate) mod output;
 pub(crate) mod prompts;
 mod proposals;
+pub(crate) mod schema;
 pub(crate) use proposals::find_normalized_case_insensitive;
 pub(crate) mod provider;
 pub mod requests;
@@ -89,6 +90,8 @@ mod tests {
     #[test]
     fn output_schemas_are_strict_and_match_the_validated_types() {
         fn assert_strict(schema: &serde_json::Value) {
+            assert!(schema.get("$ref").is_none(), "{schema}");
+            assert!(schema.get("$defs").is_none(), "{schema}");
             if let Some(properties) = schema.get("properties").and_then(|v| v.as_object()) {
                 assert_eq!(schema["additionalProperties"], false, "{schema}");
                 let mut required = schema["required"]

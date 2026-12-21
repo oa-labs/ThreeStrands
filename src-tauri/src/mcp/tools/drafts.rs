@@ -3,15 +3,18 @@
 //! autosave, push to the provider's Drafts, and use the same conflict
 //! handling as composer edits. All tools require `ReadOrganize`.
 
-use super::{check_id, fail, map_db_error, obj_schema, ok, organize_access_ok, parse, ToolReturn};
+use super::{
+    check_id, fail, input_schema, map_db_error, ok, organize_access_ok, output_schema, parse,
+    ToolReturn,
+};
 use crate::correspondence::{plain_text_html, Draft, Request};
 use crate::db::mcp::McpActivityOutcome;
 use crate::html_escape::escape_html;
 use crate::mcp::host::ToolContext;
 use crate::mcp::policy;
 use crate::mcp::schema::{
-    CreateDraftIn, CreateDraftOut, DiscardDraftIn, DiscardDraftOut, DraftDetail, ListSnippetsOut,
-    SnippetSummary, UpdateDraftIn, UpdateDraftOut,
+    CreateDraftIn, CreateDraftOut, DiscardDraftIn, DiscardDraftOut, DraftDetail, EmptyIn,
+    ListSnippetsOut, SnippetSummary, UpdateDraftIn, UpdateDraftOut,
 };
 use crate::signatures::utf16_byte_offset;
 use rmcp::model::{JsonObject, Tool};
@@ -42,27 +45,9 @@ fn define_create() -> Tool {
     Tool::new(
         "create_draft",
         "Create a draft for a new message (mode `new`) or a reply, reply-all, or forward of a message. Omitting `body` keeps the quoted reply or forward text that Create builds; `body` is what you write above the quoted message. `bodyFormat: \"markdown\"` renders Markdown to HTML.",
-        std::sync::Arc::new(obj_schema(
-            serde_json::json!({
-                "mode": { "type": "string" },
-                "threadId": { "type": "string" },
-                "messageId": { "type": "string" },
-                "accountId": { "type": "string" },
-                "from": { "type": "string" },
-                "to": { "type": "string" },
-                "cc": { "type": "string" },
-                "bcc": { "type": "string" },
-                "subject": { "type": "string" },
-                "body": { "type": "string" },
-                "bodyFormat": { "type": "string" },
-            }),
-            &["mode"],
-        )),
+        std::sync::Arc::new(input_schema::<CreateDraftIn>()),
     )
-    .with_raw_output_schema(std::sync::Arc::new(obj_schema(
-        serde_json::json!({ "draft": draft_detail_schema() }),
-        &["draft"],
-    )))
+    .with_raw_output_schema(std::sync::Arc::new(output_schema::<CreateDraftOut>()))
     .with_annotations(super::organize_annotations(false, false))
 }
 
@@ -70,24 +55,9 @@ fn define_update() -> Tool {
     Tool::new(
         "update_draft",
         "Replace a draft's recipients, subject, or body. `body` replaces what was written above the signature and quoted message, or the whole body when the draft has no signature. Takes the revision the assistant last saw and refuses a stale one without writing.",
-        std::sync::Arc::new(obj_schema(
-            serde_json::json!({
-                "draftId": { "type": "string" },
-                "expectedRevision": { "type": "integer" },
-                "to": { "type": "string" },
-                "cc": { "type": "string" },
-                "bcc": { "type": "string" },
-                "subject": { "type": "string" },
-                "body": { "type": "string" },
-                "bodyFormat": { "type": "string" },
-            }),
-            &["draftId", "expectedRevision"],
-        )),
+        std::sync::Arc::new(input_schema::<UpdateDraftIn>()),
     )
-    .with_raw_output_schema(std::sync::Arc::new(obj_schema(
-        serde_json::json!({ "draft": draft_detail_schema() }),
-        &["draft"],
-    )))
+    .with_raw_output_schema(std::sync::Arc::new(output_schema::<UpdateDraftOut>()))
     .with_annotations(super::organize_annotations(false, true))
 }
 
@@ -95,15 +65,9 @@ fn define_discard() -> Tool {
     Tool::new(
         "discard_draft",
         "Discard a draft. The draft stays restorable from the app for an hour, as for UI discards.",
-        std::sync::Arc::new(obj_schema(
-            serde_json::json!({ "draftId": { "type": "string" } }),
-            &["draftId"],
-        )),
+        std::sync::Arc::new(input_schema::<DiscardDraftIn>()),
     )
-    .with_raw_output_schema(std::sync::Arc::new(obj_schema(
-        serde_json::json!({ "discardedId": { "type": "string" } }),
-        &["discardedId"],
-    )))
+    .with_raw_output_schema(std::sync::Arc::new(output_schema::<DiscardDraftOut>()))
     .with_annotations(super::organize_annotations(false, true))
 }
 
@@ -111,14 +75,9 @@ fn define_list_snippets() -> Tool {
     Tool::new(
         "list_snippets",
         "List the snippets the user can insert into drafts.",
-        std::sync::Arc::new(obj_schema(serde_json::json!({}), &[])),
+        std::sync::Arc::new(input_schema::<EmptyIn>()),
     )
-    .with_raw_output_schema(std::sync::Arc::new(obj_schema(
-        serde_json::json!({
-            "snippets": { "type": "array", "items": snippet_schema() },
-        }),
-        &["snippets"],
-    )))
+    .with_raw_output_schema(std::sync::Arc::new(output_schema::<ListSnippetsOut>()))
     .with_annotations(
         rmcp::model::ToolAnnotations::new()
             .read_only(true)
@@ -126,56 +85,6 @@ fn define_list_snippets() -> Tool {
             .idempotent(true)
             .open_world(false),
     )
-}
-
-fn attachment_meta_schema() -> serde_json::Value {
-    serde_json::json!({
-        "type": "object",
-        "properties": {
-            "id": { "type": "string" },
-            "filename": { "type": "string" },
-            "mimeType": { "type": "string" },
-            "size": { "type": "integer" },
-        },
-        "required": ["id", "filename", "mimeType", "size"],
-    })
-}
-
-fn draft_detail_schema() -> serde_json::Value {
-    serde_json::json!({
-        "type": "object",
-        "properties": {
-            "id": { "type": "string" },
-            "revision": { "type": "integer" },
-            "account": { "type": "string" },
-            "from": { "type": ["string", "null"] },
-            "mode": { "type": "string" },
-            "threadId": { "type": ["string", "null"] },
-            "to": { "type": "string" },
-            "cc": { "type": "string" },
-            "bcc": { "type": "string" },
-            "subject": { "type": "string" },
-            "bodyText": { "type": "string" },
-            "truncated": { "type": "boolean" },
-            "attachments": { "type": "array", "items": attachment_meta_schema() },
-            "updatedAt": { "type": "integer" },
-        },
-        "required": ["id", "revision", "account", "from", "mode", "threadId", "to", "cc",
-            "bcc", "subject", "bodyText", "truncated", "attachments", "updatedAt"],
-    })
-}
-
-fn snippet_schema() -> serde_json::Value {
-    serde_json::json!({
-        "type": "object",
-        "properties": {
-            "id": { "type": "string" },
-            "name": { "type": "string" },
-            "body": { "type": "string" },
-            "createdAt": { "type": "string" },
-        },
-        "required": ["id", "name", "body", "createdAt"],
-    })
 }
 
 // ---- dispatch -------------------------------------------------------------

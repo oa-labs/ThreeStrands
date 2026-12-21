@@ -206,9 +206,8 @@ async fn shutdown(
 }
 
 /// Validates a result's `structuredContent` against the tool's
-/// advertised `outputSchema` (the subset the hand-written schemas
-/// use: objects, arrays, strings, integers, booleans, nulls, and
-/// nullable unions like `["string", "null"]`).
+/// advertised `outputSchema`. MCP output uses inline object, array,
+/// scalar, and nullable schemas.
 fn validate_against_schema(schema: &serde_json::Value, value: &serde_json::Value) {
     let object = schema
         .as_object()
@@ -264,6 +263,13 @@ fn validate_against_schema(schema: &serde_json::Value, value: &serde_json::Value
                         properties.contains_key(name),
                         "{name} is returned but missing from the schema"
                     );
+                }
+            } else if let Some(entry) = object
+                .get("additionalProperties")
+                .filter(|entry| entry.is_object())
+            {
+                for field in record.values() {
+                    validate_against_schema(entry, field);
                 }
             }
         }
