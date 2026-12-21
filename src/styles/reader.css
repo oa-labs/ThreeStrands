@@ -127,7 +127,6 @@
 .address-contact .address-name { min-width: 0; max-width: 100%; padding: 0; border: 0; border-radius: var(--radius-xs); color: inherit; background: transparent; font: inherit; text-align: left; cursor: pointer; }
 .address-contact .address-name:hover { text-decoration: underline; text-underline-offset: 2px; }
 .address-contact .address-name:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.address-selected .address-name { text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 2px; }
 /* Rendered at the top of the page, above every pane, and placed beside its
    name in script. Sized to the card so the history line stays on one line, up
    to a cap that still fits narrow windows. */

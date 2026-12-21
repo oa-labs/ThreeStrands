@@ -340,6 +340,7 @@ export const MessageCard = memo(function MessageCard({
           imageCacheKey={message.id}
           onImageClick={onImageClick}
           onEnterKey={toggleMessage}
+          onMouseDown={activateMessage}
           resolveImage={resolveImage}
           theme={theme}
           fontScale={fontScale}

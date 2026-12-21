@@ -578,5 +578,6 @@ describe("conversation participant layout", () => {
     expect(lastDeclaration(".address-card", "position")).toBe("fixed");
     expect(lastDeclaration(".address-card", "z-index")).toBe("var(--z-popover)");
     expect(lastDeclaration(".address-contact .address-name:focus-visible", "outline")).toBe("2px solid var(--accent)");
+    expect(lastDeclaration(".address-selected .address-name", "text-decoration")).toBeUndefined();
   });
 });

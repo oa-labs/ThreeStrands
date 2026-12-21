@@ -1377,3 +1377,57 @@ test("the sidebar's views and actions fit a short window without lengthening the
   expect(sizes.rail).toBeLessThanOrEqual(600);
   expect(sizes.page).toBeLessThanOrEqual(600);
 });
+
+test("clicking an HTML email body selects its message and clicking the sender leaves no persistent underline", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByTestId("message-body")).toBeVisible();
+  await page.evaluate(async () => {
+    const { mailClient } = await import("/src/data/client.ts");
+    const getThread = mailClient.getThread.bind(mailClient);
+    mailClient.getThread = async (id: string) => {
+      const detail = await getThread(id);
+      if (id === "welcome" && detail.messages.length > 0) {
+        const first = {
+          ...detail.messages[0],
+          id: "welcome-m1",
+          sender: "Ada Lovelace <ada@example.com>",
+          unread: true,
+          bodyHtml: "<p>First message body.</p>",
+          bodyText: "First message body.",
+        };
+        const second = {
+          ...detail.messages[0],
+          id: "welcome-m2",
+          sender: "Grace Hopper <grace@example.com>",
+          sentAt: "2026-03-05T17:30:00Z",
+          unread: true,
+          bodyHtml: "<p>Second message body.</p>",
+          bodyText: "Second message body.",
+        };
+        return { ...detail, messages: [first, second] };
+      }
+      return detail;
+    };
+  });
+
+  const welcome = threadOptions(page).filter({ hasText: "Welcome to ThreeStrands" });
+  const other = threadOptions(page).filter({ hasNotText: "Welcome to ThreeStrands" }).first();
+  await other.click();
+  await welcome.click();
+
+  const firstCard = page.locator('.message-card[data-message-id="welcome-m1"]');
+  const secondCard = page.locator('.message-card[data-message-id="welcome-m2"]');
+  await expect(firstCard).toBeVisible();
+  await expect(secondCard).toBeVisible();
+  await expect(secondCard).toHaveClass(/message-active/);
+
+  await firstCard.locator("iframe.message-body").contentFrame().locator("p").click();
+  await expect(firstCard).toHaveClass(/message-active/);
+  await expect(secondCard).not.toHaveClass(/message-active/);
+
+  const senderButton = firstCard.locator(".message-sender-row .address-name");
+  await senderButton.click();
+  await expect(senderButton.locator("..")).toHaveClass(/address-selected/);
+  await page.mouse.move(0, 0);
+  await expect(senderButton).toHaveCSS("text-decoration-line", "none");
+});

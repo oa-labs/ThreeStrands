@@ -83,6 +83,12 @@ type SafeMessageProps = {
    * collapsing the message once the reader has clicked into its body.
    */
   onEnterKey?: () => void;
+  /**
+   * Called when the reader presses a mouse button inside the isolated HTML
+   * message frame. Mouse events do not cross iframe boundaries, so this lets
+   * the parent card activate when the user clicks the email body.
+   */
+  onMouseDown?: () => void;
 };
 
 export type MessageAppearance = Pick<SafeMessageProps, "theme" | "fontScale" | "fontFamily" | "emailZoom" | "emailMinimumFontSize" | "emailTextColors" | "loadImages">;
@@ -691,6 +697,7 @@ export function SafeMessage({
   onQuoteExpandedChange,
   onImageClick,
   onEnterKey,
+  onMouseDown,
   revealLink = null,
 }: SafeMessageProps) {
   const zoom = parseEmailZoom(emailZoom) / EMAIL_ZOOM.defaultPercent;
@@ -715,6 +722,8 @@ export function SafeMessage({
   resolveImageRef.current = resolveImage;
   const onEnterKeyRef = useRef(onEnterKey);
   onEnterKeyRef.current = onEnterKey;
+  const onMouseDownRef = useRef(onMouseDown);
+  onMouseDownRef.current = onMouseDown;
   const [imagesAllowedForMessage, setImagesAllowedForMessage] = useState(false);
   const [localQuoteExpanded, setLocalQuoteExpanded] = useState(false);
   const quotedHistoryExpanded = quoteExpanded ?? localQuoteExpanded;
@@ -972,6 +981,9 @@ export function SafeMessage({
       });
       if (!window.dispatchEvent(forwarded)) event.preventDefault();
     };
+    const onMouseDown = () => {
+      onMouseDownRef.current?.();
+    };
     const onLinkEnter = (event: Event) => setHoveredLinkHref(linkHrefAt(event.target));
     const onLinkLeave = (event: MouseEvent | FocusEvent) => {
       // Moving between children of the same link fires out/over pairs;
@@ -980,6 +992,7 @@ export function SafeMessage({
       if (leaving !== null && linkHrefAt(event.relatedTarget) !== leaving) setHoveredLinkHref(null);
     };
     frameDoc.addEventListener("click", onClick);
+    frameDoc.addEventListener("mousedown", onMouseDown);
     frameDoc.addEventListener("keydown", onKeyDown);
     frameDoc.addEventListener("mouseover", onLinkEnter);
     frameDoc.addEventListener("mouseout", onLinkLeave);
@@ -993,6 +1006,7 @@ export function SafeMessage({
       frameDoc.defaultView?.removeEventListener("resize", onResize);
       frameDoc.removeEventListener("load", resize, true);
       frameDoc.removeEventListener("click", onClick);
+      frameDoc.removeEventListener("mousedown", onMouseDown);
       frameDoc.removeEventListener("keydown", onKeyDown);
       frameDoc.removeEventListener("mouseover", onLinkEnter);
       frameDoc.removeEventListener("mouseout", onLinkLeave);

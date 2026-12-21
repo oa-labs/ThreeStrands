@@ -1127,6 +1127,22 @@ describe("SafeMessage", () => {
     window.removeEventListener("keydown", shortcut);
   });
 
+  it("forwards mousedown events from the message iframe without preventing default, and cleans up on unmount", () => {
+    const onMouseDown = vi.fn();
+    const { unmount } = render(<SafeMessage html="<p>Hello friend</p>" onMouseDown={onMouseDown} />);
+    const frame = screen.getByTestId("message-body") as HTMLIFrameElement;
+    fireEvent.load(frame);
+    const frameBody = frame.contentDocument!.body;
+
+    const accepted = fireEvent.mouseDown(frameBody);
+    expect(accepted).toBe(true);
+    expect(onMouseDown).toHaveBeenCalledTimes(1);
+
+    unmount();
+    fireEvent.mouseDown(frameBody);
+    expect(onMouseDown).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     {
       name: "wrapped reply opener and blockquote",

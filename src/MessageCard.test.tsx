@@ -99,6 +99,21 @@ describe("MessageCard", () => {
     expect(screen.queryByRole("button", { name: /Expand message from/ })).not.toBeInTheDocument();
   });
 
+  it("activates the message when pressing down inside its HTML body iframe without reloading it", () => {
+    const { rerender } = render(<MessageCard message={message} isExpanded {...stableProps} isActive={false} />);
+    const frame = screen.getByTestId("message-body") as HTMLIFrameElement;
+    const srcdoc = frame.srcdoc;
+    fireEvent.load(frame);
+
+    fireEvent.mouseDown(frame.contentDocument!.body);
+
+    expect(stableProps.onActivate).toHaveBeenCalledWith(message.id);
+
+    rerender(<MessageCard message={message} isExpanded {...stableProps} isActive />);
+    expect(screen.getByTestId("message-body")).toBe(frame);
+    expect((screen.getByTestId("message-body") as HTMLIFrameElement).srcdoc).toBe(srcdoc);
+  });
+
   it("lists the first 20 recipients of a long list and reveals the rest on request", () => {
     const addresses = (count: number) => Array.from({ length: count }, (_, i) => `Person ${i + 1} <p${i + 1}@example.com>`);
     const { container, rerender } = render(<MessageCard message={{ ...message, recipients: addresses(20) }} isExpanded {...stableProps} />);
