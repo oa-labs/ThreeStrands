@@ -106,6 +106,51 @@ pub(crate) struct StoredSmimeVerification {
     pub verified_at: String,
 }
 
+/// Most certificates kept per (account, address) in
+/// `smime_certificates`; older ones (by `last_seen_at`) are evicted.
+pub(crate) const MAX_HARVESTED_SMIME_CERTIFICATES: i64 = 8;
+
+/// One harvested trusted signer certificate (`smime_certificates`):
+/// the leaf certificate of a `Trusted` S/MIME signer, saved per account
+/// for Phase 3 outbound encryption. `email` is the lowercased `From`
+/// address whose `rfc822Name` SAN matched the certificate; timestamps
+/// are RFC 3339. The row outlives its source message
+/// (`source_message_id` becomes NULL) but not its account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SmimeCertificateRecord {
+    pub account_id: String,
+    pub email: String,
+    pub sha256_fingerprint: String,
+    pub certificate_der: Vec<u8>,
+    pub subject: String,
+    pub issuer: String,
+    pub not_before: String,
+    pub not_after: String,
+    pub first_seen_at: String,
+    pub last_seen_at: String,
+    pub source_message_id: Option<String>,
+}
+
+fn smime_certificate_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SmimeCertificateRecord> {
+    Ok(SmimeCertificateRecord {
+        account_id: row.get(0)?,
+        email: row.get(1)?,
+        sha256_fingerprint: row.get(2)?,
+        certificate_der: row.get(3)?,
+        subject: row.get(4)?,
+        issuer: row.get(5)?,
+        not_before: row.get(6)?,
+        not_after: row.get(7)?,
+        first_seen_at: row.get(8)?,
+        last_seen_at: row.get(9)?,
+        source_message_id: row.get(10)?,
+    })
+}
+
+const SMIME_CERTIFICATE_COLUMNS: &str = "account_id, email, sha256_fingerprint, \
+    certificate_der, subject, issuer, not_before, not_after, first_seen_at, \
+    last_seen_at, source_message_id";
+
 /// Which S/MIME shape a stored payload's root MIME entity declares.
 /// Root only, like every S/MIME decision here: a nested signed part
 /// never makes a message S/MIME.
@@ -627,6 +672,107 @@ impl Database {
             )?;
             Ok(())
         })
+    }
+
+    /// Saves one harvested trusted signer certificate: inserts it, or
+    /// on conflict bumps `last_seen_at` and `source_message_id`. After
+    /// an insert, keeps at most [`MAX_HARVESTED_SMIME_CERTIFICATES`]
+    /// certificates per (account, address), evicting the oldest by
+    /// `last_seen_at`. The certificate's email is stored lowercased.
+    pub fn harvest_smime_certificate(&self, certificate: &SmimeCertificateRecord) -> DbResult<()> {
+        let email = certificate.email.to_lowercase();
+        self.with_transaction(|transaction| {
+            transaction.execute(
+                "INSERT INTO smime_certificates(account_id, email, sha256_fingerprint,
+                     certificate_der, subject, issuer, not_before, not_after,
+                     first_seen_at, last_seen_at, source_message_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 ON CONFLICT(account_id, email, sha256_fingerprint) DO UPDATE SET
+                     last_seen_at = excluded.last_seen_at,
+                     source_message_id = excluded.source_message_id",
+                params![
+                    certificate.account_id,
+                    email,
+                    certificate.sha256_fingerprint,
+                    certificate.certificate_der,
+                    certificate.subject,
+                    certificate.issuer,
+                    certificate.not_before,
+                    certificate.not_after,
+                    certificate.first_seen_at,
+                    certificate.last_seen_at,
+                    certificate.source_message_id,
+                ],
+            )?;
+            transaction.execute(
+                "DELETE FROM smime_certificates
+                 WHERE account_id = ?1 AND email = ?2
+                   AND sha256_fingerprint NOT IN (
+                       SELECT sha256_fingerprint FROM smime_certificates
+                       WHERE account_id = ?1 AND email = ?2
+                       ORDER BY last_seen_at DESC, sha256_fingerprint DESC
+                       LIMIT ?3
+                   )",
+                params![
+                    certificate.account_id,
+                    email,
+                    MAX_HARVESTED_SMIME_CERTIFICATES
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Harvested certificates for one (account, address), newest
+    /// `last_seen_at` first. The address is matched lowercased.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "Phase 3 encryption reads harvested certificates")
+    )]
+    pub fn smime_certificates_for(
+        &self,
+        account_id: &str,
+        email: &str,
+    ) -> DbResult<Vec<SmimeCertificateRecord>> {
+        let email = email.to_lowercase();
+        self.with_read_connection(|connection| {
+            let mut statement = connection.prepare(&format!(
+                "SELECT {SMIME_CERTIFICATE_COLUMNS} FROM smime_certificates
+                 WHERE account_id = ?1 AND email = ?2
+                 ORDER BY last_seen_at DESC, sha256_fingerprint DESC"
+            ))?;
+            let rows =
+                statement.query_map(params![account_id, email], smime_certificate_from_row)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+        })
+    }
+
+    /// The newest harvested certificate for one (account, address)
+    /// whose validity window contains `now` (RFC 3339, both ends
+    /// inclusive), or `None` when no stored certificate is currently
+    /// valid. Windows are compared as parsed instants, so equivalent
+    /// RFC 3339 spellings compare equal.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "Phase 3 encryption reads harvested certificates")
+    )]
+    pub fn current_smime_certificate_for(
+        &self,
+        account_id: &str,
+        email: &str,
+        now: &str,
+    ) -> DbResult<Option<SmimeCertificateRecord>> {
+        let Ok(now) = chrono::DateTime::parse_from_rfc3339(now) else {
+            return Ok(None);
+        };
+        Ok(self
+            .smime_certificates_for(account_id, email)?
+            .into_iter()
+            .find(|certificate| {
+                let valid_from = chrono::DateTime::parse_from_rfc3339(&certificate.not_before);
+                let valid_until = chrono::DateTime::parse_from_rfc3339(&certificate.not_after);
+                matches!((valid_from, valid_until), (Ok(from), Ok(until)) if from <= now && now <= until)
+            }))
     }
 }
 

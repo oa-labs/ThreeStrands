@@ -1,5 +1,6 @@
 use super::{
-    StoredSmimeCertificate, StoredSmimeSigner, StoredSmimeVerification, StoredVerification,
+    SmimeCertificateRecord, StoredSmimeCertificate, StoredSmimeSigner, StoredSmimeVerification,
+    StoredVerification,
 };
 use crate::db::test_support::{database, message};
 use crate::mime::{MimeHeader, MimePart, NormalizedMessage, RawMessage};
@@ -1346,4 +1347,175 @@ fn stored_smime_verdict_shows_the_first_signer_matching_the_outcome() {
     let verdict = trust.smime.expect("fresh verdict shown");
     assert_eq!(verdict.status, "invalidSignature");
     assert!(verdict.certificate.is_none());
+}
+
+/// A harvested-certificate record for `ACCOUNT`/`alice@example.com`
+/// (mixed-case address on purpose: storage lowercases it), with the
+/// given fingerprint, seen-at instant, and source message.
+fn harvested(
+    fingerprint: &str,
+    seen_at: &str,
+    source_message_id: Option<&str>,
+) -> SmimeCertificateRecord {
+    SmimeCertificateRecord {
+        account_id: ACCOUNT.into(),
+        email: "Alice@Example.com".into(),
+        sha256_fingerprint: fingerprint.into(),
+        certificate_der: vec![0x30, 0x03, 0x02, 0x01, 0x2a],
+        subject: "CN=Alice Example".into(),
+        issuer: "CN=Test Intermediate CA".into(),
+        not_before: "2026-01-01T00:00:00Z".into(),
+        not_after: "2036-01-01T00:00:00Z".into(),
+        first_seen_at: seen_at.into(),
+        last_seen_at: seen_at.into(),
+        source_message_id: source_message_id.map(str::to_string),
+    }
+}
+
+fn store_message(database: &crate::db::Database, id: &str) {
+    database
+        .upsert_thread(
+            ACCOUNT,
+            &[from(
+                id,
+                &format!("thread-{id}"),
+                "2026-11-01T00:00:00Z",
+                "Alice Example <alice@example.com>",
+                &["INBOX"],
+            )],
+        )
+        .unwrap();
+}
+
+#[test]
+fn harvesting_twice_upserts_one_row_and_bumps_last_seen() {
+    let database = database();
+    store_message(&database, "src-1");
+    store_message(&database, "src-2");
+    database
+        .harvest_smime_certificate(&harvested("aa", "2026-01-01T00:00:00Z", Some("src-1")))
+        .unwrap();
+    database
+        .harvest_smime_certificate(&harvested("aa", "2026-02-01T00:00:00Z", Some("src-2")))
+        .unwrap();
+
+    let rows = database
+        .smime_certificates_for(ACCOUNT, "alice@example.com")
+        .unwrap();
+    assert_eq!(rows.len(), 1, "same fingerprint upserts, not duplicates");
+    let row = &rows[0];
+    assert_eq!(row.email, "alice@example.com", "stored lowercased");
+    assert_eq!(row.first_seen_at, "2026-01-01T00:00:00Z");
+    assert_eq!(row.last_seen_at, "2026-02-01T00:00:00Z");
+    assert_eq!(row.source_message_id.as_deref(), Some("src-2"));
+    assert_eq!(row.certificate_der, vec![0x30, 0x03, 0x02, 0x01, 0x2a]);
+}
+
+#[test]
+fn harvest_keeps_at_most_eight_certificates_per_address() {
+    let database = database();
+    for day in 1..=9 {
+        let fingerprint = format!("{day:064x}");
+        let seen_at = format!("2026-01-{day:02}T00:00:00Z");
+        database
+            .harvest_smime_certificate(&harvested(&fingerprint, &seen_at, None))
+            .unwrap();
+    }
+
+    let rows = database
+        .smime_certificates_for(ACCOUNT, "alice@example.com")
+        .unwrap();
+    assert_eq!(rows.len(), 8);
+    // Newest last_seen_at first; the oldest (day 1) was evicted.
+    assert_eq!(rows[0].sha256_fingerprint, format!("{:064x}", 9));
+    assert_eq!(rows[7].sha256_fingerprint, format!("{:064x}", 2));
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row.sha256_fingerprint == format!("{:064x}", 1)),
+        "oldest evicted"
+    );
+    // Another address under the same account is unaffected.
+    assert!(database
+        .smime_certificates_for(ACCOUNT, "bob@example.com")
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn harvested_certificate_survives_source_message_deletion() {
+    let database = database();
+    store_message(&database, "src-1");
+    database
+        .harvest_smime_certificate(&harvested("aa", "2026-01-01T00:00:00Z", Some("src-1")))
+        .unwrap();
+
+    let connection = database.connection().unwrap();
+    connection
+        .execute("DELETE FROM messages WHERE id='src-1'", [])
+        .unwrap();
+    drop(connection);
+
+    let rows = database
+        .smime_certificates_for(ACCOUNT, "alice@example.com")
+        .unwrap();
+    assert_eq!(rows.len(), 1, "the certificate outlives its source message");
+    assert_eq!(rows[0].source_message_id, None);
+}
+
+#[test]
+fn harvested_certificates_are_purged_with_their_account() {
+    let database = database();
+    database.adopt_account(ACCOUNT).unwrap();
+    database
+        .harvest_smime_certificate(&harvested("aa", "2026-01-01T00:00:00Z", None))
+        .unwrap();
+    assert_eq!(
+        database
+            .smime_certificates_for(ACCOUNT, "alice@example.com")
+            .unwrap()
+            .len(),
+        1
+    );
+
+    database.remove_account(ACCOUNT).unwrap();
+
+    assert!(database
+        .smime_certificates_for(ACCOUNT, "alice@example.com")
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn current_certificate_picks_the_newest_still_valid() {
+    let database = database();
+    let mut expired_newest = harvested("expired-newest", "2026-06-04T00:00:00Z", None);
+    expired_newest.not_before = "2025-01-01T00:00:00Z".into();
+    expired_newest.not_after = "2025-12-31T00:00:00Z".into();
+    let current = harvested("current", "2026-06-03T00:00:00Z", None);
+    let mut also_current_older = harvested("also-current-older", "2026-06-02T00:00:00Z", None);
+    also_current_older.not_before = "2026-02-01T00:00:00Z".into();
+    for record in [&also_current_older, &current, &expired_newest] {
+        database.harvest_smime_certificate(record).unwrap();
+    }
+
+    // Newest overall is expired; the newest still-valid wins.
+    let picked = database
+        .current_smime_certificate_for(ACCOUNT, "ALICE@example.com", "2026-06-15T00:00:00Z")
+        .unwrap()
+        .expect("a currently valid certificate");
+    assert_eq!(picked.sha256_fingerprint, "current");
+
+    // Both validity ends are inclusive.
+    let picked = database
+        .current_smime_certificate_for(ACCOUNT, "alice@example.com", "2036-01-01T00:00:00Z")
+        .unwrap()
+        .expect("valid at not_after");
+    assert_eq!(picked.sha256_fingerprint, "current");
+
+    // Nothing valid: no certificate.
+    assert!(database
+        .current_smime_certificate_for(ACCOUNT, "alice@example.com", "2040-01-01T00:00:00Z")
+        .unwrap()
+        .is_none());
 }

@@ -297,6 +297,7 @@ fn verify_signer(
     let mut report = SignerReport {
         outcome: SmimeOutcome::Trusted,
         certificate: None,
+        certificate_der: None,
         digest_algorithm: digest_kind.name().to_string(),
         signature_algorithm: signature_algorithm_name(signer.signature_algorithm.oid),
         signing_time: None,
@@ -369,6 +370,10 @@ fn verify_signer(
         let trust = ctx.trust.evaluate(&leaf_der, &intermediates, ctx.now);
         flags.outcome(trust)
     };
+    // Carry the leaf DER for trusted-sender certificate harvest. Empty
+    // means the re-encoding failed; the CMS size limit bounds it.
+    report.certificate_der =
+        (!leaf_der.is_empty() && leaf_der.len() <= MAX_CMS_BYTES).then_some(leaf_der);
     report
 }
 
