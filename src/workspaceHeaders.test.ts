@@ -172,7 +172,9 @@ describe("primary workspace headers", () => {
   it("fills the account chip and rail launchers on a light sky so they read as controls", () => {
     const chipSelector = `:is(.thread-header, .reader-header):has(> .today-backdrop):not([data-sky="dark"]) .account-scope-chip`;
     expect(lastDeclaration(chipSelector, "background")).toBe("var(--surface)");
-    expect(lastDeclaration(chipSelector, "border")).toBe("1px solid var(--border-strong)");
+    expect(lastDeclaration(chipSelector, "box-shadow")).toBe("inset 0 0 0 1px var(--border-strong)");
+    // A border would grow the chip when the backdrop turns on; the outline must be paint only.
+    expect(lastDeclaration(chipSelector, "border")).toBeUndefined();
     const launcherSelector = `.mail-context-panel > .context-ai-row:has(> .today-backdrop):not([data-sky="dark"]) > .context-ai-launcher .btn`;
     expect(lastDeclaration(launcherSelector, "background")).toBe("var(--surface)");
     expect(lastDeclaration(launcherSelector, "border-color")).toBe("var(--border-strong)");
