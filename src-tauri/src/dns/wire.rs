@@ -5,12 +5,13 @@
 //! loops are impossible) and are jump-capped, and any inconsistency is a
 //! [`DnsError::Malformed`] refusal rather than a panic.
 //!
-//! The full-message parser serves the Linux resolver path and the
-//! TXT-answer parser the macOS/Windows paths, so whichever path a build
-//! does not compile keeps its share of this module exercised by tests;
-//! that platform split is what the `dead_code` allowance below covers.
+//! The Linux resolver uses the whole module (`parse_message`, which calls
+//! `parse_txt_rdata`); macOS uses only `parse_txt_rdata`, and Windows and
+//! the unsupported targets use neither. Tests exercise all of it on every
+//! platform, so dead code is allowed only off Linux, where the full
+//! module is live.
 
-#![allow(dead_code)]
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;

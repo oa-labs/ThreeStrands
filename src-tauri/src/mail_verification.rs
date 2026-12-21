@@ -327,10 +327,22 @@ async fn fetch_for_message(
     let account_id = run_database_task(move || database.message_account(&message_id))
         .await
         .ok()?;
-    let accounts = state.accounts.lock().await;
-    let connected = accounts.get(&account_id)?;
-    let gmail_size_gate = connected.auth.mail_provider() == crate::models::MailProviderKind::Gmail;
-    let provider = connected.auth.provider(&state.database).ok()?;
+    // Clone the account's auth and release the registry lock before
+    // building the provider, which reads the database: that runs on the
+    // database pool like `Correspondence::provider_for`, never on the async
+    // runtime while other commands wait for the lock.
+    let auth = state
+        .accounts
+        .lock()
+        .await
+        .get(&account_id)
+        .map(|connected| connected.auth.clone())?;
+    let gmail_size_gate = auth.mail_provider() == crate::models::MailProviderKind::Gmail;
+    let database = state.database.clone();
+    let provider =
+        run_database_task(move || auth.provider(&database).map_err(|error| error.to_string()))
+            .await
+            .ok()?;
     let fetch: Arc<dyn MailFetch> = provider;
     Some((fetch, gmail_size_gate))
 }

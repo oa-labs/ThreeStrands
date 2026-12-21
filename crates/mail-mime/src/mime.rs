@@ -812,8 +812,7 @@ pub fn one_click_unsubscribe_url(part: &MimePart) -> Option<String> {
     let urls = parse_list_urls(header(part, "List-Unsubscribe")?);
     let endpoint = urls
         .iter()
-        .filter(|url| url.scheme().eq_ignore_ascii_case("https"))
-        .next()
+        .find(|url| url.scheme().eq_ignore_ascii_case("https"))
         .filter(|url| is_https(url))?;
     Some(endpoint.to_string())
 }
