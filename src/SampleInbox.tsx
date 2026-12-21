@@ -296,9 +296,9 @@ export function SampleInbox({
         {selectedThread && selectedBody ? (
           <>
             <header className="reader-header">
-              <div>
+              <div className="reader-heading">
                 <div className="subject-row">
-                  <h2>{selectedThread.subject}</h2>
+                  <h2 title={selectedThread.subject}>{selectedThread.subject}</h2>
                 </div>
               </div>
               <div className="reader-actions">

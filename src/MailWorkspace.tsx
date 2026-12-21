@@ -572,7 +572,7 @@ export function MailWorkspace({
           <>
             <header className="reader-header" data-sky={sky.skyAttr}>
               {sky.backdrop}
-              <div>
+              <div className="reader-heading">
                 {returnStep ? (
                   <HoverTooltip label={`Back to ${returnStep.origin.label}`} shortcut="Escape" placement="bottom">
                     <button type="button" className="btn-link reader-back" onClick={() => executeById("navigation.back")}>
@@ -599,7 +599,7 @@ export function MailWorkspace({
                   <span className="eyebrow">{conversationSystemLabels.join(" · ")}</span>
                 ) : null}
                 <div className="subject-row">
-                  <h2>{visibleDetail.thread.subject}</h2>
+                  <h2 title={visibleDetail.thread.subject}>{visibleDetail.thread.subject}</h2>
                   {conversationUserLabels.length > 0 ? (
                     <span className="user-label-badges">
                       {conversationUserLabels.map((label) => (

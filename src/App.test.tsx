@@ -1969,6 +1969,8 @@ describe("account selection persistence", () => {
         expect(backdrop, selector).toHaveClass("today-backdrop-gradient");
         expect(backdrop?.querySelector("svg"), selector).toBeNull();
       }
+      const subjectHeading = container.querySelector(".reader-header h2");
+      expect(subjectHeading).toHaveAttribute("title", subjectHeading?.textContent ?? "");
     });
 
     // Split tabs sit outside .thread-header so the left sky band stays aligned with the reader.

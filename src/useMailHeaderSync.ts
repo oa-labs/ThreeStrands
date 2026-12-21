@@ -18,38 +18,73 @@ const RIGHT_HEADER_SELECTOR = [
 const OBSERVED_CONTAINER_SELECTOR = ".thread-column, .reader, .mail-context-panel, .mail-context-panel > .context-ai-row";
 
 function isVisibleHeader(element: HTMLElement): boolean {
+  if (getComputedStyle(element).display === "none") return false;
   const parent = element.parentElement;
-  if (parent && getComputedStyle(parent).visibility === "hidden") return false;
+  if (parent) {
+    const parentStyle = getComputedStyle(parent);
+    if (parentStyle.display === "none" || parentStyle.visibility === "hidden") return false;
+  }
   return true;
 }
 
-function measureHeaderContent(header: HTMLElement): { naturalHeight: number; contentBottom: number; hasTopContent: boolean } {
+function measureHeaderContent(header: HTMLElement): {
+  naturalHeight: number;
+  contentBottom: number;
+  hasTopContent: boolean;
+  horizonBorder: number;
+  rowGap: number;
+  paddingTop: number;
+} {
+  const style = getComputedStyle(header);
+  const borderTop = parseFloat(style.borderTopWidth) || 0;
+  const borderBottom = parseFloat(style.borderBottomWidth) || 0;
+  const paddingTop = parseFloat(style.paddingTop) || CONTEXT_TOP_PADDING;
+  const rowGap = parseFloat(style.rowGap) || CONTEXT_ROW_GAP;
+
   if (
     header.classList.contains("reader-header-empty") ||
     header.classList.contains("context-panel-sky-cap") ||
     header.classList.contains("side-panel-strip-header")
   ) {
-    return { naturalHeight: MIN_HEADER_HEIGHT, contentBottom: 0, hasTopContent: false };
+    return {
+      naturalHeight: MIN_HEADER_HEIGHT,
+      contentBottom: 0,
+      hasTopContent: false,
+      horizonBorder: borderBottom,
+      rowGap: CONTEXT_ROW_GAP,
+      paddingTop: CONTEXT_TOP_PADDING,
+    };
   }
 
   const isContextAiRow = header.classList.contains("context-ai-row");
+  const headerRect = header.getBoundingClientRect();
+  const useRects = headerRect.height > 0;
   let contentBottom = 0;
   let hasTopContent = false;
   for (const child of Array.from(header.children)) {
     if (!(child instanceof HTMLElement)) continue;
     if (child.classList.contains("today-backdrop")) continue;
     if (isContextAiRow && child.classList.contains("context-section")) continue;
-    const bottom = child.offsetTop + child.offsetHeight;
+    const childRect = useRects ? child.getBoundingClientRect() : null;
+    const marginBottom = parseFloat(getComputedStyle(child).marginBottom) || 0;
+    const bottom = childRect && childRect.height > 0
+      ? childRect.bottom - headerRect.top + marginBottom
+      : borderTop + child.offsetTop + child.offsetHeight + marginBottom;
     if (bottom > contentBottom) contentBottom = bottom;
-    if (child.offsetHeight > 0 || child.children.length > 0) hasTopContent = true;
+    if ((childRect ? childRect.height > 0 : child.offsetHeight > 0) || child.children.length > 0) {
+      hasTopContent = true;
+    }
   }
 
-  const style = getComputedStyle(header);
+  const firstSection = isContextAiRow ? header.querySelector<HTMLElement>(":scope > .context-section") : null;
   const bottomPad = isContextAiRow
-    ? (header.querySelector(":scope > .context-section") ? SKY_BOTTOM_PADDING : parseFloat(style.paddingBottom) || SKY_BOTTOM_PADDING)
+    ? (firstSection ? SKY_BOTTOM_PADDING : parseFloat(style.paddingBottom) || SKY_BOTTOM_PADDING)
     : parseFloat(style.paddingBottom) || 0;
-  const naturalHeight = hasTopContent ? contentBottom + bottomPad : MIN_HEADER_HEIGHT;
-  return { naturalHeight, contentBottom, hasTopContent };
+  const horizonBorder = firstSection
+    ? (parseFloat(getComputedStyle(firstSection).borderTopWidth) || borderBottom)
+    : borderBottom;
+  const naturalHeight = hasTopContent ? contentBottom + bottomPad + horizonBorder : MIN_HEADER_HEIGHT;
+  return { naturalHeight, contentBottom, hasTopContent, horizonBorder, rowGap, paddingTop };
 }
 
 /**
@@ -83,9 +118,11 @@ export function useMailHeaderSync(shellRef: RefObject<HTMLElement | null>, activ
     const sync = () => {
       const headers: HTMLElement[] = [];
       for (const selector of [LEFT_HEADER_SELECTOR, MIDDLE_HEADER_SELECTOR, RIGHT_HEADER_SELECTOR]) {
-        const element = shell.querySelector<HTMLElement>(selector);
-        if (element && element.querySelector(":scope > .today-backdrop") && isVisibleHeader(element)) {
-          headers.push(element);
+        for (const element of shell.querySelectorAll<HTMLElement>(selector)) {
+          if (element.querySelector(":scope > .today-backdrop") && isVisibleHeader(element)) {
+            headers.push(element);
+            break;
+          }
         }
       }
 
@@ -100,7 +137,15 @@ export function useMailHeaderSync(shellRef: RefObject<HTMLElement | null>, activ
       }
 
       let maxNatural = MIN_HEADER_HEIGHT;
-      let contextMeasure: { element: HTMLElement; contentBottom: number; hasTopContent: boolean; hasSection: boolean } | null = null;
+      let contextMeasure: {
+        element: HTMLElement;
+        contentBottom: number;
+        hasTopContent: boolean;
+        hasSection: boolean;
+        horizonBorder: number;
+        rowGap: number;
+        paddingTop: number;
+      } | null = null;
 
       for (const header of headers) {
         const measured = measureHeaderContent(header);
@@ -113,6 +158,9 @@ export function useMailHeaderSync(shellRef: RefObject<HTMLElement | null>, activ
             contentBottom: measured.contentBottom,
             hasTopContent: measured.hasTopContent,
             hasSection: Boolean(header.querySelector(":scope > .context-section")),
+            horizonBorder: measured.horizonBorder,
+            rowGap: measured.rowGap,
+            paddingTop: measured.paddingTop,
           };
         }
       }
@@ -128,11 +176,13 @@ export function useMailHeaderSync(shellRef: RefObject<HTMLElement | null>, activ
         if (contextRowWithVars && contextRowWithVars !== contextMeasure.element) {
           clearContextVars(contextRowWithVars);
         }
+        const skyHeight = Math.max(0, synced - contextMeasure.horizonBorder);
         const gap = contextMeasure.hasTopContent
-          ? Math.max(0, synced - contextMeasure.contentBottom - CONTEXT_ROW_GAP)
-          : Math.max(0, synced - CONTEXT_TOP_PADDING);
-        contextMeasure.element.style.setProperty("--context-sky-height", nextValue);
-        contextMeasure.element.style.setProperty("--context-sky-gap", `${Math.ceil(gap)}px`);
+          ? Math.max(0, skyHeight - contextMeasure.contentBottom - contextMeasure.rowGap)
+          : Math.max(0, skyHeight - contextMeasure.paddingTop);
+        const formattedGap = `${Number(gap.toFixed(2))}px`;
+        contextMeasure.element.style.setProperty("--context-sky-height", `${skyHeight}px`);
+        contextMeasure.element.style.setProperty("--context-sky-gap", formattedGap);
         contextRowWithVars = contextMeasure.element;
       } else {
         clearContextVars(contextRowWithVars);
@@ -147,14 +197,14 @@ export function useMailHeaderSync(shellRef: RefObject<HTMLElement | null>, activ
     const refreshObservations = () => {
       const nextElements = new Set<Element>();
       for (const selector of [LEFT_HEADER_SELECTOR, MIDDLE_HEADER_SELECTOR, RIGHT_HEADER_SELECTOR]) {
-        const header = shell.querySelector<HTMLElement>(selector);
-        if (!header) continue;
-        const isContextAiRow = header.classList.contains("context-ai-row");
-        for (const child of Array.from(header.children)) {
-          if (!(child instanceof HTMLElement)) continue;
-          if (child.classList.contains("today-backdrop")) continue;
-          if (isContextAiRow && child.classList.contains("context-section")) continue;
-          nextElements.add(child);
+        for (const header of shell.querySelectorAll<HTMLElement>(selector)) {
+          const isContextAiRow = header.classList.contains("context-ai-row");
+          for (const child of Array.from(header.children)) {
+            if (!(child instanceof HTMLElement)) continue;
+            if (child.classList.contains("today-backdrop")) continue;
+            if (isContextAiRow && child.classList.contains("context-section")) continue;
+            nextElements.add(child);
+          }
         }
       }
       for (const element of observedElements) {

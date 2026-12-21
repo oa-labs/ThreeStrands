@@ -118,6 +118,16 @@ describe("primary workspace headers", () => {
     expect(lastDeclaration(".reader-actions", "margin-top")).toBe("var(--space-0-5)");
   });
 
+  it("single-line truncates reader subjects without shrinking action icons", () => {
+    expect(lastDeclaration(".reader-heading", "min-width")).toBe("0");
+    expect(lastDeclaration(".subject-row", "flex-wrap")).toBe("nowrap");
+    expect(lastDeclaration(".subject-row", "min-width")).toBe("0");
+    expect(lastDeclaration(".subject-row h2", "white-space")).toBe("nowrap");
+    expect(lastDeclaration(".subject-row h2", "overflow")).toBe("hidden");
+    expect(lastDeclaration(".subject-row h2", "text-overflow")).toBe("ellipsis");
+    expect(lastDeclaration(".reader-actions", "flex-shrink")).toBe("0");
+  });
+
   it("centers the message reply and forward icons on the sender's name", () => {
     // Baseline alignment pinned the name to the top of the row while the taller
     // icon buttons centered in it, leaving the icons visibly below the name.

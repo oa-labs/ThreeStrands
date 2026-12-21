@@ -289,7 +289,7 @@
   z-index: var(--z-local-front);
 }
 .mail-context-panel > :is(.context-ai-row, .compose-context-header):has(> .today-backdrop) > :not(.today-backdrop) { position: relative; }
-.mail-context-panel > .context-ai-row:has(> .today-backdrop) > .today-backdrop { bottom: auto; height: var(--context-sky-height, 100%); }
+.mail-context-panel > .context-ai-row:has(> .today-backdrop):has(> .context-section) > .today-backdrop { bottom: auto; height: var(--context-sky-height, 100%); }
 .mail-context-panel > .context-ai-row:has(> .today-backdrop) > .context-person { padding: 0 var(--context-row-inset) var(--space-1); }
 .mail-context-panel > .compose-context-header:has(> .today-backdrop) > .context-person { padding: 0 var(--context-row-inset); border-bottom: 0; }
 .mail-context-panel > .compose-context-header:has(> .today-backdrop) > .compose-context-empty { margin: 0; padding: 0 var(--context-row-inset); }

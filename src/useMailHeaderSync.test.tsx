@@ -142,4 +142,80 @@ describe("useMailHeaderSync", () => {
     rerender(<Harness active={false} />);
     expect(shell.style.getPropertyValue("--mail-header-height")).toBe("");
   });
+
+  it("includes border-bottom width and subpixel bounding rects in border-box height measurement", () => {
+    const { container } = render(<Harness active />);
+    const shell = container.querySelector<HTMLElement>("main.app-shell")!;
+    const contextRow = container.querySelector<HTMLElement>(".context-ai-row")!;
+    const person = container.querySelector<HTMLElement>(".context-person")!;
+    const launcher = container.querySelector<HTMLElement>(".context-ai-launcher")!;
+
+    contextRow.style.paddingBottom = "12px";
+    contextRow.style.borderBottom = "1px solid transparent";
+    vi.spyOn(contextRow, "getBoundingClientRect").mockReturnValue({ top: 28, bottom: 138.4, height: 110.4 } as DOMRect);
+    vi.spyOn(person, "getBoundingClientRect").mockReturnValue({ top: 48, bottom: 82.2, height: 34.2 } as DOMRect);
+    vi.spyOn(launcher, "getBoundingClientRect").mockReturnValue({ top: 90.2, bottom: 125.4, height: 35.2 } as DOMRect);
+
+    act(() => { resizeCallbacks.forEach((cb) => cb([], {} as ResizeObserver)); });
+    // contentBottom = 125.4 - 28 = 97.4; + 12px paddingBottom + 1px borderBottom = 110.4 -> ceil 111px
+    expect(shell.style.getPropertyValue("--mail-header-height")).toBe("111px");
+  });
+
+  it("subtracts the expanded section border-top from --context-sky-height and preserves subpixel gap", () => {
+    const { container } = render(<Harness active />);
+    const shell = container.querySelector<HTMLElement>("main.app-shell")!;
+    const readerHeader = container.querySelector<HTMLElement>(".reader-header")!;
+    const readerSubject = container.querySelector<HTMLElement>(".reader-subject")!;
+    const contextRow = container.querySelector<HTMLElement>(".context-ai-row")!;
+    const person = container.querySelector<HTMLElement>(".context-person")!;
+    const launcher = container.querySelector<HTMLElement>(".context-ai-launcher")!;
+
+    setBox(readerHeader, { paddingBottom: "12px" });
+    readerHeader.style.borderBottom = "1px solid transparent";
+    setBox(readerSubject, { offsetTop: 20, offsetHeight: 95 }); // 115 + 12 + 1 = 128
+
+    contextRow.style.paddingBottom = "0px";
+    contextRow.style.rowGap = "8px";
+    vi.spyOn(contextRow, "getBoundingClientRect").mockReturnValue({ top: 0, bottom: 500, height: 500 } as DOMRect);
+    vi.spyOn(person, "getBoundingClientRect").mockReturnValue({ top: 20, bottom: 52, height: 32 } as DOMRect);
+    vi.spyOn(launcher, "getBoundingClientRect").mockReturnValue({ top: 60, bottom: 88.5, height: 28.5 } as DOMRect);
+
+    const brief = document.createElement("section");
+    brief.className = "context-section";
+    brief.style.borderTop = "1px solid transparent";
+    contextRow.appendChild(brief);
+
+    act(() => { mutationCallbacks.forEach((cb) => cb([], {} as MutationObserver)); });
+
+    expect(shell.style.getPropertyValue("--mail-header-height")).toBe("128px");
+    expect(contextRow.style.getPropertyValue("--context-sky-height")).toBe("127px");
+    // skyHeight (127) - contentBottom (88.5) - rowGap (8) = 30.5px
+    expect(contextRow.style.getPropertyValue("--context-sky-gap")).toBe("30.5px");
+  });
+
+  it("ignores a hidden context panel in favor of the visible collapsed side-panel strip", () => {
+    const { container } = render(<Harness active />);
+    const shell = container.querySelector<HTMLElement>("main.app-shell")!;
+    const contextPanel = container.querySelector<HTMLElement>(".mail-context-panel")!;
+    const contextRow = container.querySelector<HTMLElement>(".context-ai-row")!;
+    const person = container.querySelector<HTMLElement>(".context-person")!;
+    const launcher = container.querySelector<HTMLElement>(".context-ai-launcher")!;
+
+    contextPanel.style.display = "none";
+    setBox(contextRow, { paddingBottom: "12px" });
+    setBox(person, { offsetTop: 20, offsetHeight: 60 });
+    setBox(launcher, { offsetTop: 90, offsetHeight: 40 }); // 142px if measured, must be ignored
+
+    const strip = document.createElement("div");
+    strip.className = "side-panel-strip";
+    const stripHeader = document.createElement("div");
+    stripHeader.className = "side-panel-strip-header";
+    stripHeader.appendChild(Object.assign(document.createElement("div"), { className: "today-backdrop" }));
+    strip.appendChild(stripHeader);
+    shell.appendChild(strip);
+
+    act(() => { mutationCallbacks.forEach((cb) => cb([], {} as MutationObserver)); });
+
+    expect(shell.style.getPropertyValue("--mail-header-height")).toBe("90px");
+  });
 });

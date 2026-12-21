@@ -769,12 +769,12 @@ export function OutboxDetail({
       <div className="outbox-detail" role="region" aria-label="Outgoing message">
         <header className="reader-header" data-sky={sky.skyAttr}>
           {sky.backdrop}
-          <div>
+          <div className="reader-heading">
             <span className="reader-account-scope">
               {peerAccountColor ? <span className="account-dot" aria-hidden="true" style={{ background: peerAccountColor }} /> : null}
               From {s.account}
             </span>
-            <div className="subject-row"><h2>{s.subject || "(no subject)"}</h2></div>
+            <div className="subject-row"><h2 title={s.subject || "(no subject)"}>{s.subject || "(no subject)"}</h2></div>
             <div className="outbox-detail-status">
               <small>{formatScheduledTime(s.scheduledAt,s.timeZone)} · Sends from {ownerName(s)}</small>
               {s.timeZone !== Intl.DateTimeFormat().resolvedOptions().timeZone && <small>On this computer: {formatDateTime(new Date(s.scheduledAt))}</small>}
@@ -803,12 +803,12 @@ export function OutboxDetail({
       }} />}
       <header className="reader-header" data-sky={sky.skyAttr}>
         {sky.backdrop}
-        <div>
+        <div className="reader-heading">
           <span className="reader-account-scope">
             {localAccountColor ? <span className="account-dot" aria-hidden="true" style={{ background: localAccountColor }} /> : null}
             From {o.draft.from || o.draft.account}
           </span>
-          <div className="subject-row"><h2>{o.draft.subject || "(no subject)"}</h2></div>
+          <div className="subject-row"><h2 title={o.draft.subject || "(no subject)"}>{o.draft.subject || "(no subject)"}</h2></div>
           <div className="outbox-detail-status">
             {o.schedule && <>
               <small>{formatScheduledTime(o.schedule.report.scheduledAt,o.schedule.report.timeZone)} · Sends from {o.schedule.report.ownerNameAtCreation}</small>
