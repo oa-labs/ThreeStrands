@@ -6333,6 +6333,7 @@ dependencies = [
  "rustls-pki-types",
  "rustls-platform-verifier",
  "rusty-s3",
+ "schemars 1.2.2",
  "serde",
  "serde_bytes",
  "serde_json",
