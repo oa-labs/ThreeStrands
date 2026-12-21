@@ -250,6 +250,7 @@ mod tests {
             (Method::POST, "/threads/t-1/modify", 10),
             (Method::DELETE, "/threads/t-1", 20),
             (Method::GET, "/messages/m-1?format=full", 5),
+            (Method::GET, "/messages/m-1?format=raw", 5),
             (Method::GET, "/messages?q=in:sent", 5),
             (Method::GET, "/messages/m-1/attachments/a-1", 5),
             (Method::POST, "/messages/m-1/modify", 5),

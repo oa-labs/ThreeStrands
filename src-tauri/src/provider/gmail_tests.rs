@@ -71,6 +71,69 @@ fn capabilities_report_server_search_provided_threads_and_gmail_labels() {
     assert!(!capabilities.client_saves_sent_copy);
 }
 
+#[test]
+fn raw_message_decoding_accepts_padded_and_unpadded_base64url() {
+    assert_eq!(decode_raw_message(Some("SGVsbG8="), 64).unwrap(), b"Hello");
+    assert_eq!(decode_raw_message(Some("SGVsbG8"), 64).unwrap(), b"Hello");
+    // The production call site passes IMAP's raw-size policy limit.
+    assert_eq!(
+        decode_raw_message(
+            Some("QUJD"),
+            crate::provider::imap::policy::MAX_RAW_MESSAGE_BYTES
+        )
+        .unwrap(),
+        b"ABC"
+    );
+}
+
+#[test]
+fn raw_message_decoding_refuses_invalid_base64url() {
+    // Whitespace and the standard-alphabet characters are not base64url;
+    // padding is only legal at the end; a length of 1 mod 4 is impossible.
+    for data in ["SGVs bG8", "SGVsbG8+/w==", "SGV=bG8", "SGVsb"] {
+        assert!(
+            matches!(
+                decode_raw_message(Some(data), 64),
+                Err(ProviderError::Other(_))
+            ),
+            "{data:?}"
+        );
+    }
+}
+
+#[test]
+fn raw_message_decoding_refuses_oversize_before_decoding() {
+    // Eight invalid characters at a four-byte limit: the oversize answer
+    // proves the length was refused before any decoding was attempted.
+    assert!(matches!(
+        decode_raw_message(Some("!!!!!!!!"), 4),
+        Err(ProviderError::PermanentClientRejection(_))
+    ));
+    assert!(matches!(
+        decode_raw_message(Some("SGVsbG8="), 4),
+        Err(ProviderError::PermanentClientRejection(_))
+    ));
+    // Exactly at the limit decodes.
+    assert_eq!(decode_raw_message(Some("SGVsbG8="), 5).unwrap(), b"Hello");
+}
+
+#[test]
+fn raw_message_decoding_refuses_missing_and_empty_raw_content() {
+    assert!(matches!(
+        decode_raw_message(None, 64),
+        Err(ProviderError::RetryableServer(_))
+    ));
+    for data in ["", "===="] {
+        assert!(
+            matches!(
+                decode_raw_message(Some(data), 64),
+                Err(ProviderError::Other(_))
+            ),
+            "{data:?}"
+        );
+    }
+}
+
 mod unauthorized_replay {
     use std::sync::{Arc, Mutex as StdMutex};
 
@@ -1418,6 +1481,99 @@ mod server_drafts {
         );
         let seen = stub.seen.lock().unwrap().clone();
         assert_eq!(seen[0].2["q"], "rfc822msgid:draft-1@threestrands.local");
+    }
+}
+
+mod raw_fetch {
+    use std::{
+        collections::HashMap,
+        sync::{Arc, Mutex as StdMutex},
+    };
+
+    use axum::{
+        extract::{Path, Query, State},
+        http::StatusCode as HttpStatus,
+        routing::get,
+        Json, Router,
+    };
+
+    use super::*;
+    use crate::auth::Tokens;
+    use crate::provider::MailFetch;
+
+    #[derive(Clone, Default)]
+    struct Stub {
+        response: Arc<StdMutex<(u16, serde_json::Value)>>,
+        seen: Arc<StdMutex<Vec<(String, HashMap<String, String>)>>>,
+    }
+
+    async fn serve(stub: Stub) -> String {
+        let router = Router::new()
+            .route(
+                "/messages/{id}",
+                get(
+                    |State(stub): State<Stub>,
+                     Path(id): Path<String>,
+                     Query(query): Query<HashMap<String, String>>| async move {
+                        stub.seen.lock().unwrap().push((id, query));
+                        let (status, body) = stub.response.lock().unwrap().clone();
+                        (HttpStatus::from_u16(status).unwrap(), Json(body))
+                    },
+                ),
+            )
+            .with_state(stub);
+        let (origin, _) = crate::test_util::serve(router).await;
+        origin
+    }
+
+    fn client(base: &str) -> GmailClient {
+        GmailClient::new(OAuthCredential::in_memory_for_test(
+            &format!("{base}/token"),
+            Tokens {
+                access_token: "token".into(),
+                refresh_token: Some("refresh".into()),
+                expires_at: u64::MAX,
+            },
+        ))
+        .with_api_base(base)
+    }
+
+    #[tokio::test]
+    async fn raw_message_fetches_format_raw_and_returns_the_wire_bytes() {
+        use base64::Engine;
+
+        let wire = b"From: a@b.com\r\nSubject: Hi\r\n\r\nBody\r\n";
+        let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(wire);
+        let stub = Stub::default();
+        *stub.response.lock().unwrap() = (200, serde_json::json!({ "raw": encoded }));
+        let gmail = client(&serve(stub.clone()).await);
+        assert_eq!(gmail.raw_message("m-1").await.unwrap(), wire);
+        let seen = stub.seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].0, "m-1");
+        assert_eq!(seen[0].1.get("format").map(String::as_str), Some("raw"));
+    }
+
+    #[tokio::test]
+    async fn raw_message_maps_a_404_to_not_found() {
+        let stub = Stub::default();
+        *stub.response.lock().unwrap() = (404, serde_json::json!({"error": {"code": 404}}));
+        let gmail = client(&serve(stub.clone()).await);
+        assert!(matches!(
+            gmail.raw_message("gone").await,
+            Err(ProviderError::NotFound)
+        ));
+    }
+
+    #[tokio::test]
+    async fn raw_message_refuses_a_response_without_raw_content() {
+        let stub = Stub::default();
+        *stub.response.lock().unwrap() = (200, serde_json::json!({"id": "m-1"}));
+        let gmail = client(&serve(stub.clone()).await);
+        assert!(matches!(
+            gmail.raw_message("m-1").await,
+            Err(ProviderError::RetryableServer(_))
+        ));
     }
 }
 

@@ -77,6 +77,7 @@ Settled by the developer on 2026-12-21:
 | Expired certificates on historical mail | Strict **current-time validity check**: a message signed in the past with a certificate that has since expired is reported as **"Expired certificate"**. | Avoids relying on untrusted sender-chosen `Date:` or `signingTime` claims to grant a green verified badge. |
 | DKIM verifier (Stage 0) | **In-house RFC 6376 verifier** on the approved S/MIME crates (`rsa`, `ed25519-dalek`, `sha2`); not `mail-auth`. | `mail-auth` 0.17's pure-Rust mode needs `rsa ^0.9` (the older `der 0.7` RustCrypto generation, so two stacks would ship), its default mode builds `aws-lc-rs` (C/assembly), and it brings SPF, ARC, ML-DSA, and `mail-parser` that Phase 1 does not use. |
 | DNS resolution (Stage 0) | **OS resolver APIs**, no new crates: macOS `DNSServiceQueryRecord` (`dns_sd` in libSystem), Windows `DnsQuery_W` (`windows = "=0.62.2"`, feature `Win32_NetworkManagement_Dns`), Linux `res_nquery` (libresolv). | `hickory-resolver` 0.26 added 17 unvetted crates (about 187k lines to review, much of it a cache we would not use). OS resolvers follow system DNS settings (VPN split DNS, encrypted DNS profiles). Cost: a small `unsafe` FFI shim per platform and an in-house TXT answer parser, which must refuse malformed wire data without panicking. |
+| Gmail DKIM source and fetch policy | Our own verification only; Gmail's `Authentication-Results` stay untrusted, not even shown as a hint. Fetch `format=raw` only on open or when the Trust section / one-click unsubscribe needs it, no background sweep, skip `sizeEstimate` over 5 MB as "not checked", persist the verdict once. | The API cannot show which `Authentication-Results` Gmail wrote (see [Gmail's own DKIM results](#gmail-s-own-dkim-results)); the limits bound quota and the attachment re-download that `format=raw` costs. |
 | Encrypted mail storage and AI boundary (Phase 3 invariant) | Decrypt encrypted mail **in memory only** (never persist plaintext to SQLite or FTS search indexes) and **hard-exclude** encrypted mail from all AI features (Brief, Thread Chat, Inbox Assistants, contact enrichment, etc.). | Locks in the privacy boundary now so future Phase 3 work cannot leak decrypted plaintext into local indexes, replicated sync, or remote AI providers. |
 
 ## Security and privacy invariants
@@ -123,13 +124,39 @@ These invariants apply across all phases of Mail Verification:
   directly from that cache with no extra server fetch.
 - **Gmail:** Currently syncs via `GET /threads/{id}?format=full`
   (`src-tauri/src/provider/gmail.rs`), which normalizes MIME parts and cannot
-  verify DKIM signatures. Add `GmailClient::fetch_raw_message(id)` calling
+  verify DKIM signatures. `MailFetch::raw_message(id)` (Stage 1) calls
   `GET /messages/{id}?format=raw` (5 quota units per call; Gmail has no
   `threads.get?format=raw`).
-  - Run raw fetch lazily (on first view or queued background verification) and
-    persist the compact verification verdict rather than retaining multi-MB raw
-    payloads indefinitely for ordinary non-S/MIME mail.
-  - Respect Gmail API quota accounting in `src-tauri/src/provider/gmail/quota.rs`.
+  - **Gmail fetch policy (developer decision, 2026-12-21):** our own
+    verification is the only source of DKIM verdicts; Gmail's
+    `Authentication-Results` headers stay untrusted (see
+    [Gmail's own DKIM results](#gmail-s-own-dkim-results)). To bound quota
+    and bandwidth, fetch `format=raw` only when the user opens a message or
+    when the Trust section or one-click unsubscribe needs a verdict for it;
+    never in a background sweep. Skip messages whose `sizeEstimate` (from the
+    `format=full` payload already synced) is over **5 MB** and report them as
+    "not checked" rather than as a warning: `format=raw` re-downloads
+    attachments that `format=full` leaves out. Persist the compact verdict,
+    never the raw bytes for ordinary non-S/MIME mail, so a message is fetched
+    at most once.
+  - IMAP needs none of this: its raw bytes are already in the body cache, so
+    verification costs no extra server traffic.
+  - Respect Gmail API quota accounting in `src-tauri/src/provider/gmail/quota.rs`
+    (`format=raw` costs 5 units, like `format=full`).
+
+#### Gmail's own DKIM results
+
+Gmail checks DKIM on arrival, but the API only exposes that verdict as an
+`Authentication-Results: mx.google.com; …` header inside the message, with
+nothing that distinguishes it from a header the sender wrote. The topmost
+copy is usually Gmail's for mail delivered from the internet, but mail that
+reaches the mailbox without that inbound check (`messages.import` /
+`messages.insert`, "check mail from other accounts", some Workspace-internal
+paths) carries only sender-written headers, and the API does not flag those
+messages. ThreeStrands therefore keeps refusing these headers
+(commit `46cc1648`) and does not show them even as a hint. Trade-off
+accepted: mail not yet opened shows "not checked", and mail whose signing
+key was rotated before we first verified it cannot be verified.
 
 ### DKIM verification and DNS lookup
 
@@ -206,7 +233,7 @@ mail the user. Mitigations in Phase 1:
     `smime-type` is omitted.
 - **IMAP:** Read raw wire bytes directly from the existing body cache
   (`src-tauri/src/provider/imap/provider/body_fetch.rs`).
-- **Gmail:** Lazily call `GmailClient::fetch_raw_message(id)` only when the
+- **Gmail:** Lazily call `MailFetch::raw_message(id)` only when the
   stored `RawMessage` root MIME type indicates S/MIME (zero extra quota for
   ordinary mail). Cache compressed raw bytes locally in SQLite (e.g.,
   `message_raw_smime`, cascaded on message/account deletion).
@@ -435,8 +462,8 @@ Before adding any dependency or dispatching implementation subtasks:
    exemptions are committed (see
    [Phase 1 crates](#phase-1-crates-stage-0-outcome)).
 2. **Stage 1 — Raw RFC 5322 retrieval and caching:** Add
-   `GmailClient::fetch_raw_message` with quota accounting and build shared
-   raw-byte access across IMAP (`body_fetch.rs`) and Gmail.
+   `MailFetch::raw_message` (Gmail `format=raw` with quota accounting) as
+   shared raw-byte access across IMAP (`body_fetch.rs`) and Gmail.
 3. **Stage 2 — Client-side DKIM and DKIM-aligned DMARC:** Implement RFC 6376
    verification, TTL-cached DNS TXT resolution through per-platform OS
    resolver shims (macOS, Windows, Linux) and a bounds-checked TXT answer
