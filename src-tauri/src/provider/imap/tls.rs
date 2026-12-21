@@ -9,10 +9,8 @@
 //! signature verification always runs through rustls' real ring-backed
 //! routines. The pin overrides *chain/root trust only*.
 //!
-//! This is the productionised form of the spike's `PinnedCertVerifier`
-//! (`examples/imap_spike.rs`): the compare is constant-time, and an unpinned
-//! verifier defers to WebPKI with the platform root store instead of failing
-//! shut, so a real-CA IMAP server works without a pin.
+//! The fingerprint comparison is constant-time. Without a pin, the
+//! verifier uses WebPKI with the platform root store.
 
 use std::sync::Arc;
 

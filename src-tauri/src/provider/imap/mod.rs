@@ -17,10 +17,9 @@
 //! * **The live provider** (submodules below): a TLS-secured,
 //!   fingerprint-pinned connection layer, mailbox discovery, fetch and the
 //!   body cache, the write primitives, SMTP submission, and the
-//!   [`ImapProvider`] the sync engine drives. The connection code lifts the
-//!   patterns the Slice 0 spike (`examples/imap_spike.rs`) proved — STARTTLS
-//!   over a stream we own, the pinning `rustls` `ServerCertVerifier`,
-//!   `run_command` for response codes — into the real crate.
+//!   [`ImapProvider`] the sync engine drives. The connection code handles
+//!   STARTTLS over a stream we own, certificate pinning via rustls, and
+//!   response codes via `run_command`.
 
 mod connection;
 mod delta;

@@ -6330,7 +6330,6 @@ dependencies = [
  "rmcp",
  "rusqlite",
  "rustls",
- "rustls-pki-types",
  "rustls-platform-verifier",
  "rusty-s3",
  "serde",
