@@ -260,9 +260,10 @@ export function AvailabilitySection({ preferences, ai, draft, ownEmails = [], su
 }
 
 /**
- * Who the panel's person group is about: their name, then their role and
- * company (or their address when nothing is saved), and any saved notes. It
- * heads the panel, so the actions beside it read as being about them.
+ * Who the panel's person group is about: an avatar and their name, then any
+ * saved notes. Without a contact link the detail line (role and company, or
+ * the address when nothing is saved) stays under the name; with one, the
+ * hover card shows both, so no detail line renders.
  */
 export function PersonSummary({ email, name, profile, onOpenContact }: {
   email: string;
@@ -273,7 +274,7 @@ export function PersonSummary({ email, name, profile, onOpenContact }: {
   const displayName = profile?.displayName || name || email;
   const role = [profile?.role, profile?.company].filter(Boolean).join(" · ");
   const notes = profile?.notes?.trim() ?? "";
-  const detail = role || (displayName !== email ? email : "");
+  const detail = onOpenContact ? "" : role || (displayName !== email ? email : "");
   // The name links to the same contact hover card the reader shows; clicking
   // it opens the saved contact directly, or resolves the address first.
   const open = () => {
@@ -284,15 +285,16 @@ export function PersonSummary({ email, name, profile, onOpenContact }: {
   return (
     <section className="context-person" aria-label={`About ${displayName}`}>
       <div className="context-person-header">
-        <div className="context-person-identity">
-          <h2 className="context-person-name">
-            {onOpenContact ? (
-              <AddressWithCard email={email} displayName={displayName} hint="Opens in Contacts" onActivate={open} onOpenContact={onOpenContact} />
-            ) : displayName}
-          </h2>
-          {detail ? <p className={role ? "context-person-role" : "context-person-email"} title={detail}>{detail}</p> : null}
+        <div className="contact-avatar context-person-avatar" aria-hidden="true">
+          {profile?.photoData ? <img src={`data:image/jpeg;base64,${profile.photoData}`} alt="" /> : <span>{displayName.slice(0, 1).toLocaleUpperCase()}</span>}
         </div>
+        <h2 className="context-person-name">
+          {onOpenContact ? (
+            <AddressWithCard email={email} displayName={displayName} hint="Opens in Contacts" onActivate={open} onOpenContact={onOpenContact} />
+          ) : displayName}
+        </h2>
       </div>
+      {detail ? <p className={role ? "context-person-role" : "context-person-email"} title={detail}>{detail}</p> : null}
       {notes ? <p className="context-person-notes" title={notes}>{notes}</p> : null}
     </section>
   );

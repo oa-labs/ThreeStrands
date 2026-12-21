@@ -70,6 +70,15 @@ function lastDeclaration(selector: string, property: string) {
   return value;
 }
 
+/** Pixel value of a length, following a var() reference to its :root token. */
+function tokenPx(value: string | undefined): number {
+  const reference = /^var\((--[\w-]+)\)$/.exec(value ?? "")?.[1];
+  if (reference) return tokenPx(lastDeclaration(":root", reference));
+  const calc = /^calc\(([\d.]+)px(?:\s*\*\s*var\((--[\w-]+)\))?\)$/.exec(value ?? "");
+  if (calc) return Number.parseFloat(calc[1]) * (calc[2] ? tokenPx(lastDeclaration(":root", calc[2])) : 1);
+  return Number.parseFloat(value ?? "");
+}
+
 describe("primary workspace headers", () => {
   it("uses the same top, left, and right inset, height, and title spacing in all primary views", () => {
     const positions = headers.map((header) => ({
@@ -125,7 +134,7 @@ describe("primary workspace headers", () => {
     expect(lastDeclaration(".reader-eyebrow", "height")).toBe("var(--mail-header-eyebrow-height)");
     expect(lastDeclaration(".mailbox-heading-context", "height"))
       .toBe(lastDeclaration(".reader-eyebrow", "height"));
-    expect(lastDeclaration(":root", "--mail-header-eyebrow-height")).toBe("var(--control-h)");
+    expect(lastDeclaration(":root", "--mail-header-eyebrow-height")).toBe("var(--control-h-xs)");
     expect(lastDeclaration(".reader-eyebrow", "flex-wrap")).toBe("nowrap");
     expect(lastDeclaration(".reader-system-labels", "text-overflow")).toBe("ellipsis");
   });
@@ -152,6 +161,19 @@ describe("primary workspace headers", () => {
     expect(lastDeclaration(".reader-actions", "flex-shrink")).toBe("0");
   });
 
+  it("lands the Mail header band at or under 90px from its tokens", () => {
+    // Eyebrow + title margin + title line box + pane header padding must fit
+    // the shared 90px, so useMailHeaderSync settles on 90px for a normal
+    // conversation instead of growing the band past every other workspace.
+    const eyebrow = tokenPx(lastDeclaration(":root", "--mail-header-eyebrow-height"));
+    const titleMargin = tokenPx(lastDeclaration(".thread-header h1", "margin")?.split(" ")[0]);
+    const titleLineBox = tokenPx(lastDeclaration(":root", "--text-page-title")) * tokenPx(lastDeclaration(":root", "--leading-tight"));
+    const headerPadding = lastDeclaration(":root", "--pane-header-padding")?.split(" ") ?? [];
+    const paddingTop = tokenPx(headerPadding[0]);
+    const paddingBottom = tokenPx(headerPadding[2]);
+    expect(eyebrow + titleMargin + titleLineBox + paddingTop + paddingBottom).toBeLessThanOrEqual(90);
+  });
+
   it("places right-rail launchers beside the contact inside the Mail header grid in both backdrop modes", () => {
     const rowSelector = ".mail-context-panel > .context-ai-row";
     expect(lastDeclaration(rowSelector, "display")).toBe("grid");
@@ -161,6 +183,41 @@ describe("primary workspace headers", () => {
     expect(lastDeclaration(detailSelector, "white-space")).toBe("nowrap");
     expect(lastDeclaration(detailSelector, "overflow")).toBe("hidden");
     expect(lastDeclaration(detailSelector, "text-overflow")).toBe("ellipsis");
+  });
+
+  it("stretches a stacked launcher button wrapped in a tooltip anchor to the shared width", () => {
+    // Get Brief sits inside HoverTooltip's anchor span, so the stacked rule
+    // must reach through it or Get Brief renders narrower than Find Times.
+    const stacked = ".mail-context-panel > .context-ai-row:has(> .context-ai-launcher ~ .context-ai-launcher) > .context-ai-launcher";
+    expect(lastDeclaration(`${stacked} > .btn`, "width")).toBe("100%");
+    expect(lastDeclaration(`${stacked} > .tooltip-anchor`, "width")).toBe("100%");
+    expect(lastDeclaration(`${stacked} > .tooltip-anchor > .btn`, "width")).toBe("100%");
+    expect(lastDeclaration(`${stacked} > .tooltip-anchor > .btn`, "height")).toBe("var(--control-h-xs)");
+    expect(lastDeclaration(`${stacked} > .tooltip-anchor > .btn`, "justify-content")).toBe("center");
+  });
+
+  it("puts the rail person row on the list title line inside the 90px band", () => {
+    // The avatar+name row starts where the list title and reader subject
+    // start (eyebrow + title margin below the header padding) and takes the
+    // title's line box, centred, so all three panes share one baseline.
+    const person = ".mail-context-panel > .context-ai-row > .context-person";
+    expect(lastDeclaration(person, "margin-top")).toBe("calc(var(--mail-header-eyebrow-height) + var(--space-1))");
+    expect(lastDeclaration(`${person} .context-person-header`, "height")).toBe("calc(var(--text-page-title) * var(--leading-tight))");
+    expect(lastDeclaration(`${person} .context-person-header`, "align-items")).toBe("center");
+    // A lone launcher shares that line instead of centring across the eyebrow and title rows.
+    const lone = ".mail-context-panel > .context-ai-row:not(:has(> .context-ai-launcher ~ .context-ai-launcher)) > .context-ai-launcher";
+    expect(lastDeclaration(lone, "align-self")).toBe("start");
+    expect(lastDeclaration(lone, "margin-top")).toBe(lastDeclaration(person, "margin-top"));
+    expect(lastDeclaration(lone, "height")).toBe(lastDeclaration(`${person} .context-person-header`, "height"));
+    expect(lastDeclaration(".contact-avatar.context-person-avatar", "--avatar-size")).toBe("var(--control-h-sm)");
+    // Detail and notes sit under the name, indented past the avatar and its gap.
+    expect(lastDeclaration(".context-person-notes", "margin-left")).toBe("calc(var(--control-h-sm) + var(--space-2))");
+    expect(lastDeclaration(".context-person-role", "margin-left")).toBe("calc(var(--control-h-sm) + var(--space-2))");
+    // With no notes, rail padding + title offset + title line box fits 90px.
+    const railPadding = lastDeclaration(".mail-context-panel > :is(.context-ai-row, .compose-context-header)", "padding")?.split(" ") ?? [];
+    const offset = tokenPx(lastDeclaration(":root", "--mail-header-eyebrow-height")) + tokenPx("var(--space-1)");
+    const lineBox = tokenPx(lastDeclaration(":root", "--text-page-title")) * tokenPx(lastDeclaration(":root", "--leading-tight"));
+    expect(tokenPx(railPadding[0]) + offset + lineBox + tokenPx(railPadding[2])).toBeLessThanOrEqual(90);
   });
 
   it("keeps every Mail header layout rule ungated by the backdrop, so paint alone changes with the sky", () => {
