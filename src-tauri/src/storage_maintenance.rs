@@ -129,6 +129,10 @@ pub(super) fn run_storage_maintenance(database: &Database) -> Vec<&'static str> 
         "pruning idle blocked senders",
         database.prune_idle_blocked_senders().map(|_| ()),
     );
+    step(
+        "pruning expired S/MIME certificates",
+        database.prune_expired_smime_certificates().map(|_| ()),
+    );
     step("reclaiming free pages", database.reclaim_space());
     // Bound WAL growth, then snapshot: checkpointing first means the backup
     // reflects the latest writes without carrying an ever-growing WAL of its

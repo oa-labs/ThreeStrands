@@ -12,6 +12,7 @@ use crate::models::{SenderFamiliarity, SenderHistory, SenderThread};
 use crate::sender_trust::{
     message_trust, AuthenticationVerdicts, MessageTrust, SmimeCertificate, SmimeVerdict,
 };
+use chrono::{DateTime, Utc};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
@@ -720,6 +721,55 @@ impl Database {
                 ],
             )?;
             Ok(())
+        })
+    }
+
+    /// Deletes every harvested certificate whose validity window has
+    /// ended. An expired certificate cannot be encrypted to, and
+    /// verification never reads this table (each message keeps its own
+    /// verdict), so it has no remaining use. A `not_after` that does not
+    /// parse can never be selected either, so it goes too.
+    pub fn prune_expired_smime_certificates(&self) -> DbResult<usize> {
+        self.prune_smime_certificates_expired_at(Utc::now())
+    }
+
+    pub(crate) fn prune_smime_certificates_expired_at(
+        &self,
+        now: DateTime<Utc>,
+    ) -> DbResult<usize> {
+        self.with_transaction(|transaction| {
+            let expired: Vec<(String, String, String)> = {
+                let mut statement = transaction.prepare(
+                    "SELECT account_id, email, sha256_fingerprint, not_after
+                     FROM smime_certificates",
+                )?;
+                let rows = statement.query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                })?;
+                let mut expired = Vec::new();
+                for row in rows {
+                    let (account_id, email, fingerprint, not_after) = row?;
+                    let still_valid =
+                        DateTime::parse_from_rfc3339(&not_after).is_ok_and(|until| now <= until);
+                    if !still_valid {
+                        expired.push((account_id, email, fingerprint));
+                    }
+                }
+                expired
+            };
+            for (account_id, email, fingerprint) in &expired {
+                transaction.execute(
+                    "DELETE FROM smime_certificates
+                     WHERE account_id = ?1 AND email = ?2 AND sha256_fingerprint = ?3",
+                    params![account_id, email, fingerprint],
+                )?;
+            }
+            Ok(expired.len())
         })
     }
 

@@ -1519,3 +1519,46 @@ fn current_certificate_picks_the_newest_still_valid() {
         .unwrap()
         .is_none());
 }
+
+#[test]
+fn expired_harvested_certificates_are_pruned() {
+    let database = database();
+    let mut expired = harvested("expired", "2026-06-01T00:00:00Z", None);
+    expired.not_after = "2026-05-31T23:59:59Z".into();
+    let mut ends_now = harvested("ends-now", "2026-06-01T00:00:00Z", None);
+    ends_now.not_after = "2026-06-15T00:00:00Z".into();
+    let mut unparseable = harvested("unparseable", "2026-06-01T00:00:00Z", None);
+    unparseable.not_after = "not a time".into();
+    let current = harvested("current", "2026-06-01T00:00:00Z", None);
+    let mut other_account = harvested("other-account", "2026-06-01T00:00:00Z", None);
+    other_account.account_id = "other@example.com".into();
+    other_account.not_after = "2025-01-01T00:00:00Z".into();
+    for record in [&expired, &ends_now, &unparseable, &current, &other_account] {
+        database.harvest_smime_certificate(record).unwrap();
+    }
+
+    let now = chrono::DateTime::parse_from_rfc3339("2026-06-15T00:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    assert_eq!(
+        database.prune_smime_certificates_expired_at(now).unwrap(),
+        3
+    );
+
+    let kept: Vec<String> = database
+        .smime_certificates_for(ACCOUNT, "alice@example.com")
+        .unwrap()
+        .into_iter()
+        .map(|certificate| certificate.sha256_fingerprint)
+        .collect();
+    // Valid through its last instant (not_after is inclusive).
+    assert_eq!(kept, ["ends-now", "current"]);
+    assert!(database
+        .smime_certificates_for("other@example.com", "alice@example.com")
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        database.prune_smime_certificates_expired_at(now).unwrap(),
+        0
+    );
+}

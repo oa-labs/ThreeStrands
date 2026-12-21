@@ -64,7 +64,8 @@ approval and boundary-level regression tests.
   message is `Trusted`, each trusted signer's leaf certificate is saved
   per account, keyed by the lowercased `From:` address and the
   certificate's SHA-256 fingerprint, so Phase 3 encryption has
-  recipient certificates ready — at most 8 per address, oldest evicted.
+  recipient certificates ready — at most 8 per address, oldest evicted,
+  and each is deleted once it expires.
   Only trusted signers harvest (never expired, untrusted, mismatched,
   or signature-invalid ones), the certificate is kept after its source
   message is deleted, and it is purged with its account. Harvested
