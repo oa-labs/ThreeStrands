@@ -4,6 +4,7 @@ import { App } from "./App";
 import { mailClient } from "./data/client";
 import { DEMO_ACCOUNT_ID } from "./data/demoClient";
 import { installTauriInternals } from "./test/tauriInternals";
+import { findOpenConversation } from "./test/appHarness";
 
 // Isolated in its own file (like App.settingsImport.test.tsx) because it puts
 // the app in "real Tauri" mode via `__TAURI_INTERNALS__`, which would
@@ -77,7 +78,7 @@ describe("background unread count updates", () => {
     const mailboxUnreadCounts = vi.spyOn(mailClient, "mailboxUnreadCounts");
     const listThreadsPage = vi.spyOn(mailClient, "listThreadsPage");
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     await screen.findByRole("radio", { name: `${DEMO_ACCOUNT_ID}, 8 Inbox conversations, 0 unread` });
     listAccountInboxCounts.mockClear();
     listAccountInboxCounts.mockResolvedValue({ [DEMO_ACCOUNT_ID]: { total: 9, unread: 1 } });
@@ -101,7 +102,7 @@ describe("background unread count updates", () => {
     const bridge = setupEventBridge();
     const syncStatus = vi.spyOn(mailClient, "syncStatus");
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     const refresh = screen.getByRole("button", { name: "Refresh Mail" });
     expect(refresh).toHaveAttribute("aria-busy", "false");
 
@@ -135,7 +136,7 @@ describe("background unread count updates", () => {
 
     try {
       render(<App />);
-      await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+      await findOpenConversation("Welcome to ThreeStrands");
       // INBOX is omitted in the inbox view; the heading above is the sync point.
       expect(screen.queryByText("Inbox", { selector: "span.eyebrow" })).not.toBeInTheDocument();
       expect(screen.queryByText("Clients")).not.toBeInTheDocument();

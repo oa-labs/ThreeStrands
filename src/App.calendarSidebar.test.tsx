@@ -4,7 +4,7 @@ import { App } from "./App";
 import { clearScheduleCache } from "./calendarScheduleCache";
 import { mailClient } from "./data/client";
 import { dayRequests } from "./test/scheduleRequests";
-import { mockConnectedCalendar } from "./test/appHarness";
+import { mockConnectedCalendar, findOpenConversation } from "./test/appHarness";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 
@@ -21,7 +21,7 @@ describe("the schedule sidebar in the app", () => {
   it("routes T to Calendar Accounts until a calendar is connected", async () => {
     vi.spyOn(mailClient, "listCalendarAccounts").mockResolvedValue([]);
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
 
     fireEvent.keyDown(window, { key: "t" });
 
@@ -53,7 +53,7 @@ describe("the schedule sidebar in the app", () => {
       errors: [],
     });
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
 
     fireEvent.keyDown(window, { key: "T" });
 

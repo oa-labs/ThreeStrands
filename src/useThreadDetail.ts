@@ -9,6 +9,16 @@ export function useThreadDetail(selectedId: string | null, threads: Thread[], se
   const visibleDetail = detail?.thread.id === selectedId ? detail : null;
   const detailRequest = useRef(0);
   const [detailLoading, setDetailLoading] = useState(false);
+  // Adjust during render, as React allows, so the first render for a newly
+  // selected thread already counts as loading: the effect below would flip
+  // the flag only after that render commits, unmounting the reader header
+  // (derived from the selected row while loading) for one frame.
+  const [previousSelectedId, setPreviousSelectedId] = useState(selectedId);
+  if (!Object.is(previousSelectedId, selectedId)) {
+    setPreviousSelectedId(selectedId);
+    setDetail((current) => (current?.thread.id === selectedId ? current : null));
+    setDetailLoading(Boolean(selectedId));
+  }
   const selectedThread = threads.find((thread) => thread.id === selectedId);
   const selectedThreadLastMessageAt = selectedThread?.lastMessageAt;
   const selectedThreadSnippet = selectedThread?.snippet;

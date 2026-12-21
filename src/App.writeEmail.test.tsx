@@ -2,13 +2,13 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { mailClient } from "./data/client";
-import { threadTask } from "./test/appHarness";
+import { threadTask, findOpenConversation } from "./test/appHarness";
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); });
 
 async function writeEmailFor(title: string) {
   render(<App />);
-  await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+  await findOpenConversation("Welcome to ThreeStrands");
   fireEvent.keyDown(window, { key: "0" });
   await screen.findByRole("region", { name: "Today" });
   fireEvent.click(await screen.findByRole("button", { name: `Actions for ${title}` }));

@@ -58,7 +58,7 @@ function Harness({ active }: { active: boolean }) {
 }
 
 /** The same three headers with no backdrop element anywhere, in each Mail state. */
-function HarnessNoBackdrop({ state }: { state: "conversation" | "empty" | "compose" | "outbox" }) {
+function HarnessNoBackdrop({ state }: { state: "conversation" | "empty" | "compose" | "outbox" | "loading" }) {
   const ref = useRef<HTMLElement | null>(null);
   useMailHeaderSync(ref, true);
   return (
@@ -92,7 +92,7 @@ function HarnessNoBackdrop({ state }: { state: "conversation" | "empty" | "compo
           <div className="compose-context-header">
             <section className="context-person" />
           </div>
-        ) : state === "empty" ? (
+        ) : state === "empty" || state === "loading" ? (
           <div className="context-panel-sky-cap" aria-hidden="true" />
         ) : null}
       </aside>
@@ -199,6 +199,17 @@ describe("useMailHeaderSync", () => {
     const shell = container.querySelector<HTMLElement>("main.app-shell")!;
     expect(container.querySelector(".today-backdrop")).toBeNull();
     expect(shell.style.getPropertyValue("--mail-header-height")).toBe("90px");
+  });
+
+  it("measures a loading sky-cap without a backdrop beside the full reader header", () => {
+    const { container } = render(<HarnessNoBackdrop state="loading" />);
+    const shell = container.querySelector<HTMLElement>("main.app-shell")!;
+    const readerSubject = container.querySelector<HTMLElement>(".reader-subject")!;
+    expect(container.querySelector(".today-backdrop")).toBeNull();
+    expect(container.querySelector(".context-panel-sky-cap")).not.toBeNull();
+    setBox(readerSubject, { offsetTop: 20, offsetHeight: 96 }); // 116, sky-cap holds the 90px floor
+    act(() => { resizeCallbacks.forEach((cb) => cb([], {} as ResizeObserver)); });
+    expect(shell.style.getPropertyValue("--mail-header-height")).toBe("116px");
   });
 
   it("syncs the compose-context header without a backdrop", () => {

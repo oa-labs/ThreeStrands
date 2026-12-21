@@ -4,7 +4,7 @@ import { App } from "./App";
 import { mailClient } from "./data/client";
 import { snapshotMessageSelection } from "./messageSelection";
 import { todayTarget } from "./noteDrafts";
-import { withMessages } from "./test/appHarness";
+import { withMessages, findOpenConversation } from "./test/appHarness";
 
 vi.mock("./messageSelection", () => ({ snapshotMessageSelection: vi.fn(() => null) }));
 
@@ -21,7 +21,7 @@ describe("Add to Note wiring", () => {
 
   const openReader = async () => {
     const view = render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     await waitFor(() => expect(view.container.querySelector('[data-message-id="second"]')).toHaveClass("message-active"));
     return view;
   };

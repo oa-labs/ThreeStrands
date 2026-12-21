@@ -1,8 +1,20 @@
-import { fireEvent, screen, within } from "@testing-library/react";
-import { vi } from "vitest";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { expect, vi } from "vitest";
 import { mailClient } from "../data/client";
 import { DEMO_ACCOUNT_ID } from "../data/demoDataset";
 import type { Account, Message, ThreadDetail, ThreadTask } from "../domain";
+
+/**
+ * Finds the open conversation's subject heading once its messages have loaded.
+ * The reader header shows the selected list row's subject before the
+ * conversation finishes loading, so the heading alone does not mean the
+ * messages, Reply buttons, or context panel are there yet.
+ */
+export async function findOpenConversation(name: string | RegExp): Promise<HTMLElement> {
+  const heading = await screen.findByRole("heading", { name });
+  await waitFor(() => expect(document.querySelector(".reader .message-stack")).not.toBeNull());
+  return heading;
+}
 
 /** Opens the folder picker and chooses `name`. */
 export function selectFolder(name: string) {

@@ -69,6 +69,7 @@ type MailSidePanelProps = {
   onDraftFollowUp(task: ThreadTask): void;
   onTasksChanged(): void;
   visibleDetail: ThreadDetail | null;
+  detailLoading: boolean;
   onboarding: ReactNode;
   gettingStartedInlineInContext: boolean;
   inboxZero: boolean;
@@ -129,6 +130,7 @@ export function MailSidePanel({
   onDraftFollowUp,
   onTasksChanged,
   visibleDetail,
+  detailLoading,
   onboarding,
   gettingStartedInlineInContext,
   inboxZero,
@@ -228,6 +230,7 @@ export function MailSidePanel({
         <ContextPanel
           hasProposedTimes={Boolean(offeredTimes?.times.length || offeredTimesError || threadSession)}
           detail={visibleDetail}
+          loading={Boolean(selectedId && detailLoading)}
           onboarding={onboarding}
           idle={inboxZero ? (
             <InboxZeroSections onOpenToday={onOpenToday} />

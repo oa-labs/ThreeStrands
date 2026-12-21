@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { APPROVAL_ARMING_DELAY_MS } from "./McpApprovalSheet";
 import { installTauriInternals } from "./test/tauriInternals";
+import { findOpenConversation } from "./test/appHarness";
 
 // Isolated in its own file (like App.unreadCountEvent.test.tsx) because it
 // puts the app in "real Tauri" mode via `__TAURI_INTERNALS__`, which would
@@ -66,7 +67,7 @@ describe("MCP client approval sheet", () => {
   it("raises the approval sheet when a new client asks for approval", async () => {
     const bridge = setupEventBridge();
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
     expect(
       screen.queryByRole("dialog", { name: "Claude Desktop wants to use ThreeStrands" }),
     ).not.toBeInTheDocument();
@@ -110,7 +111,7 @@ describe("MCP client approval sheet", () => {
   it("raises the approval sheet when a send is requested", async () => {
     const bridge = setupEventBridge();
     render(<App />);
-    await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
+    await findOpenConversation("Welcome to ThreeStrands");
 
     await bridge.fire("mcp-approval-requested", {
       id: "approval-send",
