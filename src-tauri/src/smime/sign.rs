@@ -240,10 +240,13 @@ pub trait SigningIdentityStore: Send + Sync {
 }
 
 /// This platform's signing identity store, or `None` where no
-/// backend exists yet (the macOS/Windows backends land in the P2.2 /
-/// P2.3 beads; until then every platform returns `None` and signing
-/// is simply not offered).
+/// backend exists yet (the Windows backend lands in the P2.3 bead;
+/// until then Windows returns `None` and signing is simply not
+/// offered there).
+#[allow(unreachable_code)]
 pub fn platform_store() -> Option<Box<dyn SigningIdentityStore>> {
+    #[cfg(target_os = "macos")]
+    return Some(Box::new(super::identity::macos::MacosIdentityStore::new()));
     None
 }
 
@@ -1928,9 +1931,13 @@ From the archive\r\nplain line\r\n";
     }
 
     #[test]
-    fn identity_store_trait_round_trips_and_platform_is_absent_for_now() {
-        // No OS backend lands in this bead (P2.2/P2.3), so the
-        // platform store reports absence rather than an empty store.
+    fn identity_store_trait_round_trips_and_platform_store_matches_platform() {
+        // macOS has its Keychain backend from P2.2; other platforms
+        // report absence rather than an empty store until their
+        // backend bead lands.
+        #[cfg(target_os = "macos")]
+        assert!(platform_store().is_some());
+        #[cfg(not(target_os = "macos"))]
         assert!(platform_store().is_none());
 
         let signer = rsa_signer("alice@example.com");
