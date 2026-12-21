@@ -1,18 +1,13 @@
 //! Inbound S/MIME signature verification (Mail Verification Phase 1B,
 //! Stage 3a — `docs/mail-verification-plan.md`).
 //!
-//! Library code only: root-only detection from raw RFC 5322 bytes,
-//! exact detached-part slicing, CMS `SignedData` verification,
-//! platform-neutral certificate policy checks, and opaque-signed
-//! unwrapping through the existing IMAP `rfc822` path. There is no
-//! persistence, no Trust-UI wiring, no Gmail fetch policy, and no OS
-//! trust backend here — those land in Stages 3b–4. Nothing calls this
-//! module yet.
-
-#![expect(
-    dead_code,
-    reason = "first caller lands in Mail Verification Stage 4 (threestrands-u2z.10)"
-)]
+//! Root-only detection from raw RFC 5322 bytes, exact
+//! detached-part slicing, CMS `SignedData` verification,
+//! platform-neutral certificate policy checks, OS trust backends
+//! (`trust`), and opaque-signed unwrapping through the existing IMAP
+//! `rfc822` path. Persistence and fetch policy live in
+//! `mail_verification` and the sync ingest paths that call into this
+//! module (Stage 4).
 
 pub mod cms;
 pub mod detect;
@@ -76,6 +71,9 @@ pub enum SmimeOutcome {
 impl SmimeOutcome {
     /// Whether this is the strong warning the UI must surface at the
     /// top of the message. Only `InvalidSignature` qualifies.
+    // The Trust UI keys its strong warning off the status string; this
+    // is the canonical Rust encoding of the rule and tests pin it.
+    #[allow(dead_code)]
     pub const fn is_strong_warning(self) -> bool {
         matches!(self, Self::InvalidSignature)
     }
@@ -338,6 +336,27 @@ pub fn opaque_to_raw_message(
     crate::provider::imap::rfc822::to_raw_message(&effective, id, label_ids).map_err(|_| {
         SmimeError::Malformed("unwrapped inner message exceeds MIME limits or cannot be parsed")
     })
+}
+
+/// The ingest conversion for raw bytes that become a stored,
+/// displayed [`crate::mime::RawMessage`]: an outermost opaque-signed
+/// message is unwrapped (outer identity headers win) and marked
+/// `smime_unwrapped`; anything else — including an opaque message
+/// whose unwrapping fails — takes the plain `rfc822` path unchanged,
+/// so the message shows its `.p7m` attachment exactly as before this
+/// stage. Encrypted messages are never unwrapped (Phase 3).
+pub fn to_raw_message_for_ingest(
+    raw: &[u8],
+    id: &str,
+    label_ids: Vec<String>,
+) -> Result<crate::mime::RawMessage, crate::provider::ProviderError> {
+    if detect::detect(raw) == SmimeKind::OpaqueSigned {
+        if let Ok(mut message) = opaque_to_raw_message(raw, id, label_ids.clone()) {
+            message.smime_unwrapped = true;
+            return Ok(message);
+        }
+    }
+    crate::provider::imap::rfc822::to_raw_message(raw, id, label_ids)
 }
 
 #[cfg(test)]

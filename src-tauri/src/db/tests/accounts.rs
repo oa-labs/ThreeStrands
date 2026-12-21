@@ -430,6 +430,18 @@ fn removing_an_account_purges_all_its_local_data_but_not_another_accounts() {
             )
             .unwrap();
     }
+    // An S/MIME verdict for the seeded message, purged with its
+    // account below like the DKIM verdict.
+    let seeded: String = connection
+        .query_row("SELECT id FROM messages LIMIT 1", [], |row| row.get(0))
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO message_smime_verification(message_id, kind, status, signers, verified_at)
+             VALUES(?1, 'detachedSigned', 'trusted', '[]', '2026-03-05T14:15:00Z')",
+            [&seeded],
+        )
+        .unwrap();
     drop(connection);
 
     database.remove_account("you@gmail.com").unwrap();
@@ -491,10 +503,59 @@ fn removing_an_account_purges_all_its_local_data_but_not_another_accounts() {
         count("SELECT COUNT(*) FROM quarantined_messages WHERE account_id = 'other@gmail.com'"),
         1
     );
+    // The seeded message's S/MIME verdict went with its account.
+    assert_eq!(count("SELECT COUNT(*) FROM message_smime_verification"), 0);
     drop(connection);
 
     assert!(database.get_account("you@gmail.com").unwrap().is_none());
     assert!(database.get_account("other@gmail.com").unwrap().is_some());
+}
+
+#[test]
+fn removing_an_account_purges_only_its_own_smime_verdicts() {
+    let database = database();
+    database.adopt_account("you@gmail.com").unwrap();
+    database.adopt_account("other@gmail.com").unwrap();
+    let connection = database.connection().unwrap();
+    let seeded: String = connection
+        .query_row("SELECT id FROM messages LIMIT 1", [], |row| row.get(0))
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO threads(id, provider_thread_id, subject, snippet, participants_json, last_message_at, labels_json, account_id)
+             VALUES('other-smime-thread','other-smime-thread','Hi','','[]','2026-03-05T14:15:00Z','[]','other@gmail.com')",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO messages(id, thread_id, sender, recipients_json, sent_at, body_html, body_text)
+             VALUES('other-smime-msg','other-smime-thread','alice@example.com','[]','2026-03-05T14:15:00Z','','')",
+            [],
+        )
+        .unwrap();
+    for id in [seeded.as_str(), "other-smime-msg"] {
+        connection
+            .execute(
+                "INSERT INTO message_smime_verification(message_id, kind, status, signers, verified_at)
+                 VALUES(?1, 'detachedSigned', 'trusted', '[]', '2026-03-05T14:15:00Z')",
+                [id],
+            )
+            .unwrap();
+    }
+    drop(connection);
+
+    database.remove_account("you@gmail.com").unwrap();
+
+    let connection = database.connection().unwrap();
+    let remaining: Vec<String> = connection
+        .prepare("SELECT message_id FROM message_smime_verification")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(remaining, vec!["other-smime-msg".to_string()]);
 }
 
 /// One received conversation and one outgoing message for `account`, each

@@ -1,13 +1,17 @@
-//! Client-side DKIM verification service (Mail Verification Stage 2c).
+//! Client-side DKIM and S/MIME verification service (Mail Verification
+//! Stages 2c and 4a).
 //!
 //! Verdicts are computed only when a caller needs one — the Trust section
 //! or a one-click unsubscribe — never in a background sweep and never at
-//! sync time. A final verdict is persisted once in `message_verification`
-//! and never re-queried, so later DNS key rotation cannot invalidate
-//! already-verified mail. Gmail raw fetches are gated at 5 MB of estimated
-//! raw size; IMAP verifies from its body cache with no extra traffic.
-//! Raw bytes are never stored. Nothing here logs a message id together
-//! with a domain, selector, or DNS name above debug level.
+//! sync time. A final verdict is persisted once (`message_verification`
+//! for DKIM, `message_smime_verification` for S/MIME) and never
+//! re-queried, so later DNS key rotation cannot invalidate
+//! already-verified mail. One raw fetch serves both checks: Gmail raw
+//! fetches are gated at 5 MB of estimated raw size for DKIM-only checks,
+//! while a signed S/MIME message is fetched regardless; IMAP verifies
+//! from its body cache with no extra traffic. Raw bytes are never
+//! stored. Nothing here logs a message id together with a domain,
+//! selector, DNS name, or certificate detail above debug level.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -15,7 +19,10 @@ use std::time::SystemTime;
 
 use chrono::Utc;
 
-use crate::db::{Database, StoredSignature, StoredVerification};
+use crate::db::{
+    payload_smime_kind, Database, PayloadSmimeKind, StoredSignature, StoredSmimeCertificate,
+    StoredSmimeSigner, StoredSmimeVerification, StoredVerification,
+};
 use crate::dkim::{
     verify_dkim, DmarcOutcome, NeutralReason, SignatureOutcome, SigningAlgorithm,
     VerificationOutcome, VerificationSummary,
@@ -33,6 +40,10 @@ const GMAIL_RAW_SIZE_LIMIT: u64 = 5 * 1024 * 1024;
 pub(crate) struct MailVerificationService {
     database: Arc<Database>,
     resolver: SharedTxtResolver,
+    /// The OS-trust boundary for S/MIME chains, injectable for tests
+    /// (as the resolver is). Evaluation can block on network, so it
+    /// runs on the blocking pool.
+    smime_trust: Arc<dyn crate::smime::SmimeTrustVerifier>,
     /// One in-flight verification per message, so the Trust section and
     /// an unsubscribe click never fetch the same raw message twice.
     /// Entries live for the app's life (one small Arc per verified
@@ -56,47 +67,122 @@ impl MailVerificationService {
         Self {
             database,
             resolver,
+            smime_trust: Arc::from(crate::smime::trust::platform_verifier()),
             guards: Mutex::new(HashMap::new()),
         }
     }
 
-    /// Returns the verdict computed by this call — persisted when it is
-    /// final, transient when DNS was unavailable — or `None` when a
-    /// stored verdict already exists, the Gmail size gate refused the
-    /// fetch, or the raw bytes could not be read ("not checked").
-    pub async fn ensure_dkim_verdict(
+    /// Replaces the S/MIME trust verifier (tests inject a mock).
+    #[cfg(test)]
+    pub fn with_smime_trust_verifier(
+        mut self,
+        verifier: Arc<dyn crate::smime::SmimeTrustVerifier>,
+    ) -> Self {
+        self.smime_trust = verifier;
+        self
+    }
+
+    /// Computes whichever verdicts are missing for one message (DKIM
+    /// and/or S/MIME) and returns the ones computed by this call —
+    /// persisted when final, transient when not (`trustUnavailable`).
+    /// A stored verdict is never recomputed. One raw fetch serves both
+    /// checks; the 5 MB Gmail gate applies to DKIM-only fetches, while
+    /// a signed S/MIME message is fetched regardless (up to the
+    /// provider's raw cap). An encrypted message needs no raw bytes:
+    /// its `unsupportedEncrypted` verdict is persisted directly. When
+    /// the raw bytes say the message is not S/MIME at all, nothing is
+    /// stored and the S/MIME half reports `None`.
+    pub async fn ensure_verdicts(
         &self,
         message_id: &str,
         fetch: &dyn MailFetch,
         gmail_size_gate: bool,
-    ) -> Option<StoredVerification> {
+    ) -> (Option<StoredVerification>, Option<StoredSmimeVerification>) {
         let guard = self.guard_for(message_id);
         let _permit = guard.lock().await;
-        if self.stored(message_id).await.is_some() {
-            return None;
-        }
-        if gmail_size_gate && self.over_gmail_size_gate(message_id).await {
+        let needs_dkim = self.stored(message_id).await.is_none();
+        let smime_stored = self.stored_smime(message_id).await;
+        let payload_message = self.stored_raw_message(message_id).await;
+        let payload_kind = payload_message.as_ref().and_then(payload_smime_kind);
+        let needs_smime_signed =
+            payload_kind.is_some_and(|kind| kind.is_signed()) && smime_stored.is_none();
+        let needs_smime_encrypted =
+            payload_kind == Some(PayloadSmimeKind::Encrypted) && smime_stored.is_none();
+
+        let over_gate = gmail_size_gate
+            && payload_message
+                .as_ref()
+                .is_some_and(|message| estimated_raw_size(&message.payload) > GMAIL_RAW_SIZE_LIMIT);
+        if needs_dkim && over_gate && !needs_smime_signed {
             log::debug!("dkim verification skipped: message too large to fetch raw");
-            return None;
         }
-        let raw = match fetch.raw_message(message_id).await {
-            Ok(raw) => raw,
-            Err(_) => {
-                log::debug!("dkim verification skipped: raw message unavailable");
-                return None;
+        let fetch_needed = needs_smime_signed || (needs_dkim && !over_gate);
+        let raw = if fetch_needed {
+            match fetch.raw_message(message_id).await {
+                Ok(raw) => Some(raw),
+                Err(_) => {
+                    log::debug!("verification skipped: raw message unavailable");
+                    None
+                }
             }
-        };
-        let outcome = verify_dkim(&raw, SystemTime::now(), &*self.resolver).await;
-        let one_click_url = if outcome.unsubscribe_one_click_covered {
-            verified_one_click_url(&raw, message_id)
         } else {
             None
         };
-        let verdict = to_stored_verification(&outcome, one_click_url);
-        if !is_transient(&outcome) && self.store(message_id, &verdict).await.is_err() {
-            log::debug!("dkim verdict computed but could not be stored");
+
+        let mut fresh_dkim = None;
+        let mut fresh_smime = None;
+        if let Some(raw) = &raw {
+            if needs_dkim {
+                let outcome = verify_dkim(raw, SystemTime::now(), &*self.resolver).await;
+                let one_click_url = if outcome.unsubscribe_one_click_covered {
+                    verified_one_click_url(raw, message_id)
+                } else {
+                    None
+                };
+                let verdict = to_stored_verification(&outcome, one_click_url);
+                if !is_transient(&outcome) && self.store(message_id, &verdict).await.is_err() {
+                    log::debug!("dkim verdict computed but could not be stored");
+                }
+                fresh_dkim = Some(verdict);
+            }
+            if needs_smime_signed {
+                // OS trust evaluation can block on network: blocking pool.
+                let verifier = self.smime_trust.clone();
+                let raw_bytes = raw.clone();
+                let now = SystemTime::now();
+                let report = tokio::task::spawn_blocking(move || {
+                    crate::smime::verify(&raw_bytes, verifier.as_ref(), now)
+                })
+                .await
+                .ok();
+                if let Some(report) = report {
+                    if report.outcome != crate::smime::SmimeOutcome::NotSmime {
+                        if let Some(kind) = smime_kind_name(report.kind) {
+                            let row = to_stored_smime(&report, kind, Utc::now().to_rfc3339());
+                            let transient =
+                                report.outcome == crate::smime::SmimeOutcome::TrustUnavailable;
+                            if !transient && self.store_smime(message_id, &row).await.is_err() {
+                                log::debug!("smime verdict computed but could not be stored");
+                            }
+                            fresh_smime = Some(row);
+                        }
+                    }
+                }
+            }
         }
-        Some(verdict)
+        if needs_smime_encrypted && fresh_smime.is_none() {
+            let row = StoredSmimeVerification {
+                kind: PayloadSmimeKind::Encrypted.as_str().to_string(),
+                status: "unsupportedEncrypted".to_string(),
+                signers: "[]".to_string(),
+                verified_at: Utc::now().to_rfc3339(),
+            };
+            if self.store_smime(message_id, &row).await.is_err() {
+                log::debug!("encrypted smime verdict could not be stored");
+            }
+            fresh_smime = Some(row);
+        }
+        (fresh_dkim, fresh_smime)
     }
 
     fn guard_for(&self, message_id: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -128,27 +214,41 @@ impl MailVerificationService {
             .map_err(|error| error.to_string())
     }
 
-    /// The Gmail gate: estimate the raw size from the stored
-    /// `format=full` payload (every part's `body.size` at base64's 4/3,
-    /// plus header bytes). No stored payload means no estimate and no
-    /// gate — the fetch itself is capped by the provider.
-    async fn over_gmail_size_gate(&self, message_id: &str) -> bool {
-        let Some(part) = self.stored_payload(message_id).await else {
-            return false;
-        };
-        estimated_raw_size(&part) > GMAIL_RAW_SIZE_LIMIT
+    async fn stored_smime(&self, message_id: &str) -> Option<StoredSmimeVerification> {
+        let database = self.database.clone();
+        let message_id = message_id.to_string();
+        run_database_task(move || database.stored_smime_verification(&message_id))
+            .await
+            .ok()
+            .flatten()
     }
 
-    async fn stored_payload(&self, message_id: &str) -> Option<MimePart> {
+    async fn store_smime(
+        &self,
+        message_id: &str,
+        verdict: &StoredSmimeVerification,
+    ) -> Result<(), String> {
+        let database = self.database.clone();
+        let message_id = message_id.to_string();
+        let verdict = verdict.clone();
+        run_database_task(move || database.store_smime_verification(&message_id, &verdict))
+            .await
+            .map_err(|error| error.to_string())
+    }
+
+    /// The stored provider payload for one message, when it is cached
+    /// and parses. The Gmail size gate estimates from its part sizes
+    /// (every part's `body.size` at base64's 4/3, plus header bytes);
+    /// no stored payload means no estimate and no gate — the fetch
+    /// itself is capped by the provider.
+    async fn stored_raw_message(&self, message_id: &str) -> Option<RawMessage> {
         let database = self.database.clone();
         let message_id = message_id.to_string();
         let json = run_database_task(move || database.message_metadata(&message_id))
             .await
             .ok()
             .flatten()?;
-        serde_json::from_str::<RawMessage>(&json)
-            .ok()
-            .map(|message| message.payload)
+        serde_json::from_str::<RawMessage>(&json).ok()
     }
 }
 
@@ -302,19 +402,91 @@ fn to_stored_verification(
     }
 }
 
+/// The `SmimeVerdict.status` spelling of a verifier outcome
+/// (camelCase of the variant).
+fn smime_status_name(outcome: crate::smime::SmimeOutcome) -> &'static str {
+    match outcome {
+        crate::smime::SmimeOutcome::Trusted => "trusted",
+        crate::smime::SmimeOutcome::Expired => "expired",
+        crate::smime::SmimeOutcome::UntrustedIssuer => "untrustedIssuer",
+        crate::smime::SmimeOutcome::Revoked => "revoked",
+        crate::smime::SmimeOutcome::TrustUnavailable => "trustUnavailable",
+        crate::smime::SmimeOutcome::EmailMismatch => "emailMismatch",
+        crate::smime::SmimeOutcome::WrongUsage => "wrongUsage",
+        crate::smime::SmimeOutcome::InvalidSignature => "invalidSignature",
+        crate::smime::SmimeOutcome::WeakAlgorithm => "weakAlgorithm",
+        crate::smime::SmimeOutcome::Malformed => "malformed",
+        crate::smime::SmimeOutcome::CertificateMissing => "certificateMissing",
+        crate::smime::SmimeOutcome::UnsupportedEncrypted => "unsupportedEncrypted",
+        crate::smime::SmimeOutcome::NotSmime => "notSmime",
+    }
+}
+
+/// The `SmimeVerdict.kind` spelling of a detected shape, or `None`
+/// for a message that is not S/MIME.
+fn smime_kind_name(kind: crate::smime::SmimeKind) -> Option<&'static str> {
+    match kind {
+        crate::smime::SmimeKind::DetachedSigned => Some("detachedSigned"),
+        crate::smime::SmimeKind::OpaqueSigned => Some("opaqueSigned"),
+        crate::smime::SmimeKind::Encrypted => Some("encrypted"),
+        crate::smime::SmimeKind::NotSmime => None,
+    }
+}
+
+fn rfc3339(time: SystemTime) -> String {
+    chrono::DateTime::<Utc>::from(time).to_rfc3339()
+}
+
+fn to_stored_smime(
+    report: &crate::smime::VerificationReport,
+    kind: &'static str,
+    verified_at: String,
+) -> StoredSmimeVerification {
+    let signers: Vec<StoredSmimeSigner> = report
+        .signers
+        .iter()
+        .map(|signer| StoredSmimeSigner {
+            status: smime_status_name(signer.outcome).to_string(),
+            certificate: signer
+                .certificate
+                .as_ref()
+                .map(|certificate| StoredSmimeCertificate {
+                    subject: certificate.subject.clone(),
+                    issuer: certificate.issuer.clone(),
+                    san_emails: certificate.san_emails.clone(),
+                    not_before: rfc3339(certificate.not_before),
+                    not_after: rfc3339(certificate.not_after),
+                    sha256_fingerprint: certificate.sha256_fingerprint.clone(),
+                }),
+            digest_algorithm: Some(signer.digest_algorithm.clone()),
+            signature_algorithm: Some(signer.signature_algorithm.clone()),
+            signing_time: signer.signing_time.map(rfc3339),
+        })
+        .collect();
+    StoredSmimeVerification {
+        kind: kind.to_string(),
+        status: smime_status_name(report.outcome).to_string(),
+        signers: serde_json::to_string(&signers).unwrap_or_else(|_| "[]".to_string()),
+        verified_at,
+    }
+}
+
 /// Best-effort verification for the two triggers that need a verdict (the
 /// Trust section and one-click unsubscribe): resolves the message's
 /// account and provider, then runs the service. Any failure — unknown
 /// message, disconnected account, provider error — means "not checked"
-/// and yields `None`.
+/// and yields `(None, None)`. Each half is the verdict computed by
+/// this call (persisted when final, transient when not).
 pub(crate) async fn ensure_for_message(
     state: &AppState,
     message_id: &str,
-) -> Option<StoredVerification> {
-    let (fetch, gmail_size_gate) = fetch_for_message(state, message_id).await?;
+) -> (Option<StoredVerification>, Option<StoredSmimeVerification>) {
+    let Some((fetch, gmail_size_gate)) = fetch_for_message(state, message_id).await else {
+        return (None, None);
+    };
     state
         .mail_verification
-        .ensure_dkim_verdict(message_id, fetch.as_ref(), gmail_size_gate)
+        .ensure_verdicts(message_id, fetch.as_ref(), gmail_size_gate)
         .await
 }
 
@@ -526,6 +698,7 @@ mod tests {
                 },
                 ..MimePart::default()
             },
+            smime_unwrapped: false,
         };
         let item = NormalizedMessage {
             id: id.into(),
@@ -561,8 +734,9 @@ mod tests {
         let service = service(database.clone(), resolver.clone());
 
         let verdict = service
-            .ensure_dkim_verdict("m1", &fetch, false)
+            .ensure_verdicts("m1", &fetch, false)
             .await
+            .0
             .expect("first call verifies");
         assert_eq!(verdict.dkim_summary, "aligned_pass");
         assert_eq!(verdict.dmarc.as_deref(), Some("pass"));
@@ -589,7 +763,7 @@ mod tests {
         let fetches = fetch.call_count();
         let dns_calls = resolver.call_count();
 
-        let again = service.ensure_dkim_verdict("m1", &fetch, false).await;
+        let again = service.ensure_verdicts("m1", &fetch, false).await.0;
         assert!(again.is_none(), "a stored verdict wins without fetching");
         assert_eq!(fetch.call_count(), fetches);
         assert_eq!(resolver.call_count(), dns_calls);
@@ -614,8 +788,9 @@ mod tests {
         let service = service(database.clone(), resolver);
 
         let verdict = service
-            .ensure_dkim_verdict("m2", &fetch, false)
+            .ensure_verdicts("m2", &fetch, false)
             .await
+            .0
             .expect("transient verdict returned");
         assert_eq!(verdict.dkim_summary, "neutral");
         assert_eq!(verdict.dkim_neutral_reason.as_deref(), Some("unavailable"));
@@ -625,8 +800,9 @@ mod tests {
         );
 
         let verdict = service
-            .ensure_dkim_verdict("m2", &fetch, false)
+            .ensure_verdicts("m2", &fetch, false)
             .await
+            .0
             .expect("second call rechecks");
         assert_eq!(verdict.dkim_summary, "aligned_pass");
         assert_eq!(fetch.call_count(), 2);
@@ -642,7 +818,7 @@ mod tests {
         let fetch = FakeFetch::new(signed_message());
         let service = service(database.clone(), resolver);
 
-        let verdict = service.ensure_dkim_verdict("m3", &fetch, true).await;
+        let verdict = service.ensure_verdicts("m3", &fetch, true).await.0;
         assert!(verdict.is_none(), "oversize Gmail mail is not checked");
         assert_eq!(fetch.call_count(), 0);
         assert!(database.stored_verification("m3").unwrap().is_none());
@@ -651,8 +827,9 @@ mod tests {
 
         // The same message over IMAP has no gate: raw bytes are cached.
         let verdict = service
-            .ensure_dkim_verdict("m3", &fetch, false)
+            .ensure_verdicts("m3", &fetch, false)
             .await
+            .0
             .expect("IMAP verifies from cache");
         assert_eq!(verdict.dkim_summary, "aligned_pass");
         assert_eq!(fetch.call_count(), 1);
@@ -669,8 +846,9 @@ mod tests {
         };
         let service = service(database.clone(), resolver);
         assert!(service
-            .ensure_dkim_verdict("m4", &fetch, false)
+            .ensure_verdicts("m4", &fetch, false)
             .await
+            .0
             .is_none());
         assert!(database.stored_verification("m4").unwrap().is_none());
     }
@@ -709,8 +887,9 @@ mod tests {
         let service = service(database.clone(), resolver);
 
         let verdict = service
-            .ensure_dkim_verdict("m5", &fetch, false)
+            .ensure_verdicts("m5", &fetch, false)
             .await
+            .0
             .expect("verifies");
         assert_eq!(verdict.dkim_summary, "aligned_pass");
         assert_eq!(
@@ -749,8 +928,9 @@ mod tests {
         let service = service(database.clone(), resolver);
 
         let verdict = service
-            .ensure_dkim_verdict("m6", &fetch, false)
+            .ensure_verdicts("m6", &fetch, false)
             .await
+            .0
             .expect("verifies");
         assert_eq!(
             verdict.dkim_summary, "aligned_pass",
@@ -786,12 +966,228 @@ mod tests {
         let service = service(database.clone(), resolver);
 
         let verdict = service
-            .ensure_dkim_verdict("m7", &fetch, false)
+            .ensure_verdicts("m7", &fetch, false)
             .await
+            .0
             .expect("verifies");
         assert_eq!(verdict.one_click_url, None);
         let target = database.begin_unsubscribe("m7").unwrap();
         assert_eq!(target.method, UnsubscribeMethod::Mailto);
         assert_eq!(target.url, "mailto:leave@launch.example");
+    }
+
+    const DETACHED_RSA: &[u8] = include_bytes!("smime/fixtures/detached-rsa.eml");
+    const ENVELOPED: &[u8] = include_bytes!("smime/fixtures/enveloped.eml");
+
+    /// A database holding one message whose stored payload is the
+    /// provider parse of `wire` (the shape ingest stores). `body_size`
+    /// inflates the root part's recorded size for the Gmail estimate.
+    fn database_with_wire_message(id: &str, wire: &[u8], body_size: u64) -> Arc<Database> {
+        let database = Arc::new(Database::open_memory());
+        let mut payload =
+            crate::provider::imap::rfc822::to_raw_message(wire, id, vec!["INBOX".into()]).unwrap();
+        payload.payload.body.size = body_size;
+        let item = NormalizedMessage {
+            id: id.into(),
+            thread_id: format!("{id}-thread"),
+            subject: "Fixture".into(),
+            from: "Alice Example <alice@example.com>".into(),
+            to: vec![ACCOUNT.into()],
+            cc: Vec::new(),
+            cc_bcc: Vec::new(),
+            date: "2026-11-01T00:00:00Z".into(),
+            body_html: String::new(),
+            body_text: "fixture".into(),
+            snippet: "fixture".into(),
+            labels: vec!["INBOX".into()],
+            metadata_json: serde_json::to_string(&payload).unwrap(),
+            unsubscribe: None,
+            attachments: Vec::new(),
+        };
+        database.upsert_thread(ACCOUNT, &[item]).unwrap();
+        database
+    }
+
+    fn smime_service(
+        database: Arc<Database>,
+        resolver: MockResolver,
+        trust: crate::smime::trust::TrustResult,
+    ) -> MailVerificationService {
+        MailVerificationService::new(database, Arc::new(resolver))
+            .with_smime_trust_verifier(Arc::new(crate::smime::trust::MockTrustVerifier::new(trust)))
+    }
+
+    #[tokio::test]
+    async fn smime_verdict_persisted_once_and_one_fetch_serves_both_checks() {
+        use crate::smime::trust::TrustResult;
+        // Oversize for the Gmail gate: a DKIM-only fetch would be
+        // refused, but the S/MIME fetch is exempt, and that one fetch
+        // serves both checks.
+        let database = database_with_wire_message("s1", DETACHED_RSA, 9_000_000);
+        let service = smime_service(database.clone(), MockResolver::new(), TrustResult::Trusted);
+        let fetch = FakeFetch::new(DETACHED_RSA.to_vec());
+
+        let (dkim, smime) = service.ensure_verdicts("s1", &fetch, true).await;
+        let dkim = dkim.expect("dkim computed from the same fetch");
+        assert_eq!(dkim.dkim_summary, "neutral");
+        let smime = smime.expect("smime computed");
+        assert_eq!(smime.kind, "detachedSigned");
+        assert_eq!(smime.status, "trusted");
+        assert!(!smime.verified_at.is_empty());
+        assert_eq!(fetch.call_count(), 1, "one raw fetch served both checks");
+
+        let stored = database
+            .stored_smime_verification("s1")
+            .unwrap()
+            .expect("smime verdict stored");
+        assert_eq!(stored.kind, "detachedSigned");
+        assert_eq!(stored.status, "trusted");
+        assert!(database.stored_verification("s1").unwrap().is_some());
+
+        let trust = database.message_trust("s1").unwrap().expect("trust");
+        let verdict = trust.smime.expect("smime verdict in trust");
+        assert_eq!(verdict.status, "trusted");
+        assert_eq!(verdict.digest_algorithm.as_deref(), Some("SHA-256"));
+        assert_eq!(
+            verdict.signature_algorithm.as_deref(),
+            Some("RSASSA-PKCS1-v1_5")
+        );
+        let certificate = verdict.certificate.expect("signer certificate");
+        assert!(
+            certificate.subject.contains("Alice Example"),
+            "{certificate:?}"
+        );
+        assert_eq!(
+            certificate.san_emails,
+            vec!["alice@example.com".to_string()]
+        );
+
+        // A stored verdict is never recomputed: no second fetch.
+        let (dkim, smime) = service.ensure_verdicts("s1", &fetch, true).await;
+        assert!(dkim.is_none() && smime.is_none());
+        assert_eq!(fetch.call_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn trust_unavailable_is_returned_but_never_stored() {
+        use crate::smime::trust::TrustResult;
+        let database = database_with_wire_message("s2", DETACHED_RSA, 0);
+        let service = smime_service(
+            database.clone(),
+            MockResolver::new(),
+            TrustResult::Unavailable,
+        );
+        let fetch = FakeFetch::new(DETACHED_RSA.to_vec());
+
+        let (_, smime) = service.ensure_verdicts("s2", &fetch, false).await;
+        let smime = smime.expect("transient verdict returned");
+        assert_eq!(smime.status, "trustUnavailable");
+        assert_eq!(fetch.call_count(), 1);
+        assert!(
+            database.stored_smime_verification("s2").unwrap().is_none(),
+            "transient results stay unstored"
+        );
+        // The fresh transient verdict wins for this read.
+        let trust = database
+            .message_trust_with_verdicts("s2", None, Some(&smime))
+            .unwrap()
+            .expect("trust");
+        assert_eq!(
+            trust.smime.expect("smime in trust").status,
+            "trustUnavailable"
+        );
+
+        // Rechecked next time (the DKIM verdict from the same first
+        // fetch is stored, so only S/MIME drives the second fetch).
+        let (_, smime) = service.ensure_verdicts("s2", &fetch, false).await;
+        assert_eq!(smime.expect("rechecked").status, "trustUnavailable");
+        assert_eq!(fetch.call_count(), 2);
+        assert!(database.stored_smime_verification("s2").unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn encrypted_verdict_is_persisted_without_any_fetch() {
+        use crate::smime::trust::TrustResult;
+        let database = database_with_wire_message("s3", ENVELOPED, 0);
+        // DKIM already checked: nothing in this call needs raw bytes.
+        database
+            .store_verification(
+                "s3",
+                &StoredVerification {
+                    dkim_summary: "neutral".into(),
+                    dkim_neutral_reason: Some("no_signature".into()),
+                    dmarc: None,
+                    from_domain: Some("alice@example.com".into()),
+                    signer_domains: Vec::new(),
+                    signatures: "[]".into(),
+                    one_click_url: None,
+                    verified_at: "2026-11-01T00:00:00Z".into(),
+                },
+            )
+            .unwrap();
+        let fetch = FakeFetch {
+            raw: Mutex::new(None),
+            calls: Mutex::new(0),
+        };
+        let service = smime_service(database.clone(), MockResolver::new(), TrustResult::Trusted);
+
+        let (dkim, smime) = service.ensure_verdicts("s3", &fetch, false).await;
+        assert!(dkim.is_none());
+        let smime = smime.expect("encrypted verdict computed without raw bytes");
+        assert_eq!(smime.kind, "encrypted");
+        assert_eq!(smime.status, "unsupportedEncrypted");
+        assert_eq!(fetch.call_count(), 0, "encrypted needs no fetch");
+        let stored = database
+            .stored_smime_verification("s3")
+            .unwrap()
+            .expect("encrypted verdict stored");
+        assert_eq!(stored.status, "unsupportedEncrypted");
+
+        let trust = database.message_trust("s3").unwrap().expect("trust");
+        let verdict = trust.smime.expect("smime in trust");
+        assert_eq!(verdict.kind, "encrypted");
+        assert_eq!(verdict.status, "unsupportedEncrypted");
+        assert!(verdict.certificate.is_none());
+    }
+
+    #[test]
+    fn message_trust_reports_not_checked_for_signed_payloads_and_none_for_plain() {
+        let database = database_with_wire_message("s4", DETACHED_RSA, 0);
+        let trust = database.message_trust("s4").unwrap().expect("trust");
+        let verdict = trust.smime.expect("signed payload reads smime");
+        assert_eq!(verdict.kind, "detachedSigned");
+        assert_eq!(verdict.status, "notChecked");
+        assert!(verdict.certificate.is_none());
+        assert!(verdict.verified_at.is_none());
+
+        let plain = database_with_message("s5", 0, None);
+        let trust = plain.message_trust("s5").unwrap().expect("trust");
+        assert!(trust.smime.is_none(), "plain mail has no smime verdict");
+    }
+
+    #[tokio::test]
+    async fn malformed_cms_through_the_service_is_stored_without_panicking() {
+        use crate::smime::trust::TrustResult;
+        let database = database_with_wire_message("s6", DETACHED_RSA, 0);
+        let garbage: Vec<u8> = b"From: Alice Example <alice@example.com>\r\n\
+Content-Type: multipart/signed; protocol=\"application/pkcs7-signature\"; boundary=\"b\"\r\n\r\n\
+--b\r\nContent-Type: text/plain\r\n\r\nhi\r\n\
+--b\r\nContent-Type: application/pkcs7-signature\r\nContent-Transfer-Encoding: base64\r\n\r\nAAAA\r\n--b--\r\n"
+            .to_vec();
+        let fetch = FakeFetch::new(garbage);
+        let service = smime_service(database.clone(), MockResolver::new(), TrustResult::Trusted);
+
+        let (_, smime) = service.ensure_verdicts("s6", &fetch, false).await;
+        let smime = smime.expect("malformed verdict computed");
+        assert_eq!(smime.kind, "detachedSigned");
+        assert_eq!(smime.status, "malformed");
+        assert_eq!(
+            database
+                .stored_smime_verification("s6")
+                .unwrap()
+                .expect("stored")
+                .status,
+            "malformed"
+        );
     }
 }

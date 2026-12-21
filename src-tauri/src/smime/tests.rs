@@ -131,6 +131,36 @@ fn opaque_fixture_is_trusted_and_unwraps() {
 }
 
 #[test]
+fn ingest_helper_unwraps_opaque_and_marks_it() {
+    let raw = to_raw_message_for_ingest(OPAQUE_RSA, "ingest-opaque", vec!["INBOX".into()])
+        .expect("opaque fixture ingests");
+    assert!(raw.smime_unwrapped);
+    let normalized = crate::mime::normalize(&raw).expect("inner normalizes");
+    assert_eq!(normalized.subject, "Opaque S/MIME fixture");
+    assert!(normalized.body_text.contains("Opaque plain body."));
+}
+
+#[test]
+fn ingest_helper_falls_back_to_the_plain_parse_when_unwrap_fails() {
+    // Declared opaque-signed, but the body is not a CMS blob: the plain
+    // parse shows the message exactly as before this stage.
+    let broken: &[u8] = b"From: Alice Example <alice@example.com>\r\n\
+To: Bob <bob@example.com>\r\nSubject: Broken opaque\r\n\
+Content-Type: application/pkcs7-mime; smime-type=signed-data\r\n\
+Content-Transfer-Encoding: base64\r\n\r\n!!!not-a-cms-blob!!!\r\n";
+    assert_eq!(detect::detect(broken), SmimeKind::OpaqueSigned);
+    let raw = to_raw_message_for_ingest(broken, "ingest-broken", vec![])
+        .expect("plain parse still succeeds");
+    assert!(!raw.smime_unwrapped);
+    assert_eq!(raw.payload.mime_type, "application/pkcs7-mime");
+
+    // Ordinary mail is never marked.
+    let plain: &[u8] = b"From: Alice <alice@example.com>\r\nSubject: Hi\r\n\r\nbody\r\n";
+    let raw = to_raw_message_for_ingest(plain, "ingest-plain", vec![]).expect("plain ingests");
+    assert!(!raw.smime_unwrapped);
+}
+
+#[test]
 fn enveloped_fixture_is_detected_not_verified() {
     assert_eq!(detect::detect(ENVELOPED), SmimeKind::Encrypted);
     let report = verify_with(ENVELOPED, &trusted(), fixture_now());
@@ -286,7 +316,6 @@ const OID_SHA384: &str = "2.16.840.1.101.3.4.2.2";
 const OID_SHA512: &str = "2.16.840.1.101.3.4.2.3";
 const OID_SHA1: &str = "1.3.14.3.2.26";
 const OID_MD5: &str = "1.2.840.113549.2.5";
-const OID_RSA_ENCRYPTION: &str = "1.2.840.113549.1.1.1";
 const OID_SHA256_WITH_RSA: &str = "1.2.840.113549.1.1.11";
 const OID_SHA1_WITH_RSA: &str = "1.2.840.113549.1.1.5";
 const OID_MD5_WITH_RSA: &str = "1.2.840.113549.1.1.4";

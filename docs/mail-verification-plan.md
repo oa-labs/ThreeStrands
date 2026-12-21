@@ -240,10 +240,21 @@ mail the user. Mitigations in Phase 1:
     `smime-type` is omitted.
 - **IMAP:** Read raw wire bytes directly from the existing body cache
   (`src-tauri/src/provider/imap/provider/body_fetch.rs`).
-- **Gmail:** Lazily call `MailFetch::raw_message(id)` only when the
-  stored `RawMessage` root MIME type indicates S/MIME (zero extra quota for
-  ordinary mail). Cache compressed raw bytes locally in SQLite (e.g.,
-  `message_raw_smime`, cascaded on message/account deletion).
+- **Gmail:** `format=full` cannot unwrap an opaque-signed message, and
+  one is unreadable until unwrapped, so — a deliberate deviation from
+  the lazy-on-open fetch above — sync fetches `MailFetch::raw_message(id)`
+  once at ingest when a fetched message's payload root is
+  `application/(x-)pkcs7-mime` with `smime-type=signed-data` (or no
+  `smime-type`), unwraps it, and keeps Gmail's id, threadId, labelIds,
+  internalDate, and snippet on the unwrapped copy. There is no raw-byte
+  cache table: the unwrapped payload is what gets stored (marked
+  `smimeUnwrapped`), and a later sync keeps that stored payload
+  instead of raw-fetching the same message twice. A raw-fetch or
+  unwrap failure keeps the `format=full` copy. Signature verification
+  itself stays lazy (Trust section / open), reading raw bytes then;
+  for already-unwrapped-under-`smimeUnwrapped` mail the payload root
+  is the inner message, so the stored marker — not the root type — is
+  what identifies it as opaque-signed.
 
 ### CMS parsing and signature verification (`src-tauri/src/smime/`)
 

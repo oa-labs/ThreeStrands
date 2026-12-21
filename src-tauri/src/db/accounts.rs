@@ -679,6 +679,12 @@ fn purge_mail_traces(transaction: &rusqlite::Transaction<'_>, account: &str) -> 
               WHERE t.account_id = ?1)",
         [account],
     )?;
+    transaction.execute(
+        "DELETE FROM message_smime_verification WHERE message_id IN
+            (SELECT m.id FROM messages m JOIN threads t ON t.id = m.thread_id
+              WHERE t.account_id = ?1)",
+        [account],
+    )?;
     // The AI activity log has no account column; it keeps the token counts
     // but forgets which of this account's conversations a request was about.
     transaction.execute(

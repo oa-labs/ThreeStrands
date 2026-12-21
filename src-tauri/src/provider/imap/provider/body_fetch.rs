@@ -8,7 +8,7 @@ use crate::{mail_work, mime::RawMessage};
 
 use crate::provider::imap::fetch::SessionBodyFetcher;
 use crate::provider::imap::labels::merge_label_sets;
-use crate::provider::imap::rfc822::{attachment_bytes_from_raw, to_raw_message};
+use crate::provider::imap::rfc822::attachment_bytes_from_raw;
 use crate::provider::imap::session::ImapSession;
 
 use super::{db_err, ImapProvider, INBOX};
@@ -160,8 +160,10 @@ impl MailFetch for ImapProvider {
             }
         };
         let message_id = id.to_owned();
-        let mut message =
-            mail_work::run(move || to_raw_message(&raw, &message_id, label_ids)).await?;
+        let mut message = mail_work::run(move || {
+            crate::smime::to_raw_message_for_ingest(&raw, &message_id, label_ids)
+        })
+        .await?;
         if let Some(thread) = self.store.thread_of_message(id).map_err(db_err)? {
             message.thread_id = self.store.resolve_thread_alias(&thread).map_err(db_err)?;
         }

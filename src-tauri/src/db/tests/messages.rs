@@ -132,6 +132,7 @@ fn cached_one_click_web_url_is_replaced_by_the_body_unsubscribe_link() {
             ],
             ..Default::default()
         },
+        smime_unwrapped: false,
     };
     normalized.metadata_json = serde_json::to_string(&raw).unwrap();
     database

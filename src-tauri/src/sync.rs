@@ -22,7 +22,8 @@ use crate::{
     },
     models::{Label, SyncStatus, ThreadMutation},
     provider::{
-        InboxWatch, MailMutate, MailSync, ProviderError, ProviderResult, SearchReport, SyncCursor,
+        InboxWatch, MailFetch, MailMutate, MailSync, ProviderError, ProviderResult, SearchReport,
+        SyncCursor,
     },
 };
 
@@ -1535,7 +1536,7 @@ enum SyncScope {
 pub(crate) async fn sync_with(
     database: &Arc<Database>,
     account_id: &str,
-    provider: &(impl MailSync + MailMutate + ?Sized),
+    provider: &(impl MailSync + MailMutate + MailFetch + ?Sized),
 ) -> ProviderResult<bool> {
     sync_with_scope(database, account_id, provider, SyncScope::All).await
 }
@@ -1543,7 +1544,7 @@ pub(crate) async fn sync_with(
 pub(crate) async fn sync_inbox_with(
     database: &Arc<Database>,
     account: &str,
-    provider: &(impl MailSync + MailMutate + ?Sized),
+    provider: &(impl MailSync + MailMutate + MailFetch + ?Sized),
 ) -> ProviderResult<bool> {
     sync_with_scope(database, account, provider, SyncScope::Inbox).await
 }
@@ -1551,7 +1552,7 @@ pub(crate) async fn sync_inbox_with(
 pub(crate) async fn sync_folders_with(
     database: &Arc<Database>,
     account: &str,
-    provider: &(impl MailSync + ?Sized),
+    provider: &(impl MailSync + MailFetch + ?Sized),
 ) -> ProviderResult<FolderRound> {
     let cursor = sync_database(database, account, |db, account| {
         if db.account_needs_reauth(account)? {
@@ -1588,7 +1589,7 @@ pub(crate) async fn sync_folders_with(
 async fn sync_with_scope(
     database: &Arc<Database>,
     account_id: &str,
-    provider: &(impl MailSync + MailMutate + ?Sized),
+    provider: &(impl MailSync + MailMutate + MailFetch + ?Sized),
     scope: SyncScope,
 ) -> ProviderResult<bool> {
     imap_diagnostics::phase("prepare");
@@ -1637,7 +1638,7 @@ async fn sync_with_scope(
 async fn sync_active_with(
     database: &Arc<Database>,
     account_id: &str,
-    provider: &(impl MailSync + MailMutate + ?Sized),
+    provider: &(impl MailSync + MailMutate + MailFetch + ?Sized),
     scope: SyncScope,
 ) -> ProviderResult<bool> {
     imap_diagnostics::phase("mutations");
@@ -1715,7 +1716,7 @@ async fn pause_for_permanent_auth_failure<T>(
 async fn full_sync(
     database: &Arc<Database>,
     account_id: &str,
-    provider: &(impl MailSync + MailMutate + ?Sized),
+    provider: &(impl MailSync + MailMutate + MailFetch + ?Sized),
     scope: SyncScope,
 ) -> ProviderResult<bool> {
     match full_sync_attempt(database, account_id, provider, scope).await {
@@ -1731,7 +1732,7 @@ async fn full_sync(
 async fn full_sync_attempt(
     database: &Arc<Database>,
     account_id: &str,
-    provider: &(impl MailSync + MailMutate + ?Sized),
+    provider: &(impl MailSync + MailMutate + MailFetch + ?Sized),
     scope: SyncScope,
 ) -> ProviderResult<bool> {
     imap_diagnostics::phase("recovery_baseline");
@@ -1793,7 +1794,7 @@ async fn full_sync_attempt(
 async fn incremental_sync(
     database: &Arc<Database>,
     account_id: &str,
-    provider: &(impl MailSync + ?Sized),
+    provider: &(impl MailSync + MailFetch + ?Sized),
     cursor: &SyncCursor,
 ) -> ProviderResult<bool> {
     incremental_sync_with_scope(database, account_id, provider, cursor, SyncScope::All)
@@ -1805,7 +1806,7 @@ async fn incremental_sync(
 async fn incremental_sync_with_scope(
     database: &Arc<Database>,
     account_id: &str,
-    provider: &(impl MailSync + ?Sized),
+    provider: &(impl MailSync + MailFetch + ?Sized),
     cursor: &SyncCursor,
     scope: SyncScope,
 ) -> ProviderResult<IncrementalSync> {
@@ -1924,7 +1925,7 @@ fn local_inbox_thread_ids(
 async fn reconcile_inbox(
     database: &Arc<Database>,
     account_id: &str,
-    provider: &(impl MailSync + ?Sized),
+    provider: &(impl MailSync + MailFetch + ?Sized),
 ) -> ProviderResult<()> {
     let server_inbox_ids = list_inbox_thread_ids(provider).await?;
     let local_inbox_ids = local_inbox_thread_ids(database, account_id)?;
@@ -1941,7 +1942,7 @@ async fn reconcile_inbox(
 async fn reconcile_and_mark(
     database: &Arc<Database>,
     account_id: &str,
-    provider: &(impl MailSync + ?Sized),
+    provider: &(impl MailSync + MailFetch + ?Sized),
 ) -> ProviderResult<()> {
     // Reconciliation failures are otherwise swallowed by the poller, so a
     // revoked grant must pause the account here just as a sync would.
@@ -1964,7 +1965,7 @@ async fn reconcile_and_mark(
 pub(crate) async fn search_and_ingest_missing(
     database: &Arc<Database>,
     account_id: &str,
-    provider: &(impl MailSync + ?Sized),
+    provider: &(impl MailSync + MailFetch + ?Sized),
     query: &str,
     scan_limit: usize,
 ) -> ProviderResult<SearchReport> {
@@ -2019,7 +2020,7 @@ pub(crate) async fn search_and_ingest_missing(
 async fn backfill_sent_step(
     database: &Arc<Database>,
     account_id: &str,
-    provider: &(impl MailSync + ?Sized),
+    provider: &(impl MailSync + MailFetch + ?Sized),
 ) -> ProviderResult<bool> {
     let Some(progress) =
         sync_database(database, account_id, Database::sent_backfill_progress).await?
@@ -2103,7 +2104,7 @@ const INGEST_FLUSH_BATCH_SIZE: usize = 10;
 async fn ingest_snoozed_threads(
     database: &Arc<Database>,
     account_id: &str,
-    provider: &(impl MailSync + ?Sized),
+    provider: &(impl MailSync + MailFetch + ?Sized),
     ids: &[String],
 ) -> ProviderResult<()> {
     for id in ids {
@@ -2119,6 +2120,7 @@ async fn ingest_snoozed_threads(
             .into_iter()
             .filter(|message| !is_draft_message(message))
             .collect();
+        let raw = unwrap_opaque_signed_messages(database, account_id, provider, raw).await;
         let (messages, quarantined) = mail_work::run(move || Ok(normalize_thread(&raw))).await?;
         if messages.is_empty() || !quarantined.is_empty() {
             return Err(ProviderError::TransientTransport(
@@ -2136,10 +2138,81 @@ async fn ingest_snoozed_threads(
     Ok(())
 }
 
+/// Unwraps outermost opaque-signed messages a provider fetched
+/// without raw bytes (Gmail `format=full` cannot carry the
+/// encapsulated content): the message's id, thread, labels, snippet,
+/// and internal date stay the provider's, the payload becomes the
+/// signed inner message, marked `smime_unwrapped`. A message the
+/// database already holds unwrapped keeps its stored payload (with
+/// the fresh provider fields) and is never raw-fetched twice; a raw
+/// fetch or unwrap failure keeps the provider copy exactly as
+/// fetched. Providers whose fetch already unwraps (IMAP) pass
+/// through untouched, as do all non-opaque messages.
+async fn unwrap_opaque_signed_messages(
+    database: &Arc<Database>,
+    account_id: &str,
+    fetch: &(impl MailFetch + ?Sized),
+    messages: Vec<crate::mime::RawMessage>,
+) -> Vec<crate::mime::RawMessage> {
+    let mut out = Vec::with_capacity(messages.len());
+    for message in messages {
+        if message.smime_unwrapped
+            || crate::db::payload_smime_kind(&message)
+                != Some(crate::db::PayloadSmimeKind::OpaqueSigned)
+        {
+            out.push(message);
+            continue;
+        }
+        let stored = {
+            let message_id = message.id.clone();
+            match sync_database(database, account_id, move |db, _account| {
+                db.message_metadata(&message_id)
+            })
+            .await
+            {
+                Ok(Some(json)) => serde_json::from_str::<crate::mime::RawMessage>(&json).ok(),
+                _ => None,
+            }
+        };
+        if let Some(mut kept) = stored.filter(|stored| stored.smime_unwrapped) {
+            kept.id = message.id.clone();
+            kept.thread_id = message.thread_id.clone();
+            kept.label_ids = message.label_ids.clone();
+            kept.snippet = message.snippet.clone();
+            kept.internal_date = message.internal_date.clone();
+            out.push(kept);
+            continue;
+        }
+        match fetch.raw_message(&message.id).await {
+            Ok(raw) => {
+                let id = message.id.clone();
+                let label_ids = message.label_ids.clone();
+                let unwrapped = mail_work::run(move || {
+                    crate::smime::opaque_to_raw_message(&raw, &id, label_ids)
+                        .map_err(|error| ProviderError::Other(error.to_string()))
+                })
+                .await;
+                match unwrapped {
+                    Ok(mut inner) => {
+                        inner.smime_unwrapped = true;
+                        inner.thread_id = message.thread_id.clone();
+                        inner.snippet = message.snippet.clone();
+                        inner.internal_date = message.internal_date.clone();
+                        out.push(inner);
+                    }
+                    Err(_) => out.push(message),
+                }
+            }
+            Err(_) => out.push(message),
+        }
+    }
+    out
+}
+
 pub(crate) async fn ingest_threads(
     database: &Arc<Database>,
     account_id: &str,
-    provider: &(impl MailSync + ?Sized),
+    provider: &(impl MailSync + MailFetch + ?Sized),
     ids: Vec<String>,
 ) -> ProviderResult<()> {
     let aliases = Arc::new(provider.thread_aliases().await?);
@@ -2193,6 +2266,8 @@ pub(crate) async fn ingest_threads(
             deleted.push(id);
             continue;
         }
+        let messages =
+            unwrap_opaque_signed_messages(database, account_id, provider, messages).await;
         let (normalized, quarantined) =
             mail_work::run(move || Ok(normalize_thread(&messages))).await?;
         ingested_threads.push((id, normalized, quarantined));
