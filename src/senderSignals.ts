@@ -597,8 +597,10 @@ export function trustReport({ messageId, trust, links, familiarity, sender, subj
   // address and Reply-To. Forgetting a confirmation shrinks the set again.
   // Expired confirmations stop counting, but still make the warning fire so
   // stale trust asks again rather than lapsing silently.
-  // A trusted S/MIME signature authenticates the sender like a DMARC pass.
-  const authenticated = trust?.authentication?.dmarc === "pass" || smime?.status === "trusted";
+  // Only a DMARC pass authenticates delivery confirmations, matching the
+  // backend (sender_feedback.rs), which stores patterns as authenticated on
+  // the same rule. Extending this to trusted S/MIME is a developer decision.
+  const authenticated = trust?.authentication?.dmarc === "pass";
   const confirmedForMessage = exact.find((pattern) => pattern.sourceMessageId === messageId);
   const matching = confirmedForMessage && (!authenticated || fresh(confirmedForMessage))
     ? confirmedForMessage
