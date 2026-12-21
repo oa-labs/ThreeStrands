@@ -36,9 +36,12 @@ describe("meeting rescheduling", () => {
     expect(await screen.findByRole("img", { name: /alex@example.com: Busy/ })).toBeVisible();
     expect(screen.getByText(/Availability unavailable for sam@example.com/)).toBeVisible();
     expect(screen.getByText(/stays marked busy/)).toBeVisible();
-    expect(screen.getByText(/America\/New_York/)).toBeVisible();
-    const suggestions = screen.getByRole("complementary", { name: "Suggested times" });
-    fireEvent.click(within(suggestions).getByRole("button"));
+    expect(screen.getByText("30 min · Eastern Time (ET)")).toBeVisible();
+    const suggestions = screen.getByRole("complementary", { name: "Suggested Times" });
+    const time = new Intl.DateTimeFormat(undefined, { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
+    const button = within(suggestions).getByRole("button");
+    expect(button.textContent).toContain(time.formatRange(Date.parse(result.candidates[0].start), Date.parse(result.candidates[0].end)));
+    fireEvent.click(button);
     expect(select).toHaveBeenCalledWith(Date.parse(result.candidates[0].start), Date.parse(result.candidates[0].end));
     expect(update).not.toHaveBeenCalled();
     expect(mailClient.meetingAvailability).toHaveBeenCalledWith(expect.objectContaining({
@@ -65,7 +68,7 @@ describe("meeting rescheduling", () => {
     vi.mocked(mailClient.meetingAvailability).mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve; }));
     render(picker());
     fireEvent.click(screen.getByRole("button", { name: "Next Week" }));
-    await screen.findByRole("complementary", { name: "Suggested times" });
+    await screen.findByRole("complementary", { name: "Suggested Times" });
     resolveFirst({ ...result, guests: [{ email: "stale@example.com", checked: false, busy: [] }] });
     await waitFor(() => expect(screen.queryByText("stale@example.com")).not.toBeInTheDocument());
   });
@@ -74,8 +77,8 @@ describe("meeting rescheduling", () => {
     vi.mocked(mailClient.meetingAvailability).mockRejectedValueOnce(new Error("Offline"));
     render(picker());
     expect(await screen.findByRole("alert")).toHaveTextContent("Offline");
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-    expect(await screen.findByRole("complementary", { name: "Suggested times" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
+    expect(await screen.findByRole("complementary", { name: "Suggested Times" })).toBeVisible();
   });
 
   it("updates editor times without discarding unsaved details, then refreshes before notifying guests", async () => {
@@ -84,7 +87,7 @@ describe("meeting rescheduling", () => {
     render(<EditCalendarEventDialog event={event} initialFindingTime onClose={vi.fn()} onSaved={onSaved} />);
     fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Updated planning" } });
     fireEvent.change(screen.getByLabelText("Description"), { target: { value: "New agenda" } });
-    fireEvent.click(within(await screen.findByRole("complementary", { name: "Suggested times" })).getByRole("button"));
+    fireEvent.click(within(await screen.findByRole("complementary", { name: "Suggested Times" })).getByRole("button"));
     fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("choose Save Changes again");
     expect(update).not.toHaveBeenCalled();
@@ -98,7 +101,7 @@ describe("meeting rescheduling", () => {
   it("blocks saving when the fresh availability check fails", async () => {
     const update = vi.spyOn(mailClient, "updateCalendarEvent");
     render(<EditCalendarEventDialog event={event} initialFindingTime onClose={vi.fn()} onSaved={vi.fn()} />);
-    await screen.findByRole("complementary", { name: "Suggested times" });
+    await screen.findByRole("complementary", { name: "Suggested Times" });
     vi.mocked(mailClient.meetingAvailability).mockRejectedValueOnce(new Error("Check failed"));
     fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Check failed");
@@ -111,12 +114,12 @@ describe("meeting rescheduling", () => {
     const update = vi.spyOn(mailClient, "updateCalendarEvent").mockResolvedValue(event);
     const saved = vi.fn();
     const view = render(<EditCalendarEventDialog event={event} initialFindingTime onClose={vi.fn()} onSaved={saved} />);
-    await screen.findByRole("complementary", { name: "Suggested times" });
+    await screen.findByRole("complementary", { name: "Suggested Times" });
     fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     await waitFor(() => expect(saved).toHaveBeenCalledOnce());
     view.unmount(); update.mockClear();
     render(<EditCalendarEventDialog event={event} initialFindingTime onClose={vi.fn()} onSaved={vi.fn()} />);
-    await screen.findByRole("complementary", { name: "Suggested times" });
+    await screen.findByRole("complementary", { name: "Suggested Times" });
     vi.mocked(mailClient.meetingAvailability).mockResolvedValueOnce({ ...free, guests: [{ email: "alex@example.com", checked: true, busy: [{ start: event.start, end: event.end }] }] });
     fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("overlaps alex@example.com");
@@ -125,7 +128,7 @@ describe("meeting rescheduling", () => {
 
   it("rechecks when invitees change and preserves editor details while hiding the picker", async () => {
     render(<EditCalendarEventDialog event={event} initialFindingTime onClose={vi.fn()} onSaved={vi.fn()} />);
-    await screen.findByRole("complementary", { name: "Suggested times" });
+    await screen.findByRole("complementary", { name: "Suggested Times" });
     fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Draft title" } });
     const invitees = screen.getByRole("textbox", { name: "Invite People" });
     fireEvent.change(invitees, { target: { value: "new@example.com" } });
@@ -133,7 +136,7 @@ describe("meeting rescheduling", () => {
     await waitFor(() => expect(vi.mocked(mailClient.meetingAvailability).mock.calls.at(-1)?.[0].attendees).toContain("new@example.com"));
     fireEvent.click(screen.getByRole("button", { name: "Hide Availability" }));
     expect(screen.getByLabelText("Title")).toHaveValue("Draft title");
-    expect(screen.queryByRole("complementary", { name: "Suggested times" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("complementary", { name: "Suggested Times" })).not.toBeInTheDocument();
     const beforeSave = vi.mocked(mailClient.meetingAvailability).mock.calls.length;
     fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     await waitFor(() => expect(mailClient.meetingAvailability).toHaveBeenCalledTimes(beforeSave + 1));
