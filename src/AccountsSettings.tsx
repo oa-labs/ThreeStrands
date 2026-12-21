@@ -21,8 +21,7 @@ import { SwitchGmailToImap } from "./SwitchGmailToImap";
 import { ImapSendingAddressesDialog, ImapSendingSettings } from "./ImapSendingSettings";
 import { ImapServerSettings } from "./ImapServerSettings";
 import { ImapLabelEditorSettings } from "./ImapLabelEditorSettings";
-import { replicatedSyncEnabled } from "./replicatedSync";
-import { AccountStatusBadge, AccountDisconnectConfirm } from "./accountSettingsParts";
+import { AccountStatusBadge, AccountDisconnectConfirm, useActiveAccountSyncGroup } from "./accountSettingsParts";
 import { mailClient } from "./data/client";
 import { labelCapabilities } from "./labels";
 
@@ -51,7 +50,7 @@ export function AccountsSettings({
 }: {
   authStatus: AuthStatus | null;
   accounts: Account[];
-  /** Accounts set up on another device but not this one. */
+  /** Accounts listed for setup through replicated sync or a settings import. */
   availableAccounts?: Account[];
   oauthClients?: GoogleOAuthClientsState;
   accountLogos?: ReadonlyMap<string, string>;
@@ -82,7 +81,7 @@ export function AccountsSettings({
   const [advancedAccounts, setAdvancedAccounts] = useState<string[]>([]);
   const [sendingAddressesEmail, setSendingAddressesEmail] = useState<string | null>(null);
   const [editingDeviceEmail, setEditingDeviceEmail] = useState<string | null>(null);
-  const [syncEnabled, setSyncEnabled] = useState(false);
+  const inSyncGroup = useActiveAccountSyncGroup();
   const [switchingEmail, setSwitchingEmail] = useState<string | null>(null);
   const [changingClientEmail, setChangingClientEmail] = useState<string | null>(null);
   // IMAP reconnects happen in the account's Server editor (a password, not a
@@ -96,15 +95,6 @@ export function AccountsSettings({
       addButton.current?.focus();
     }
   }, [busyEmail]);
-
-  useEffect(() => {
-    let current = true;
-    void replicatedSyncEnabled().then(
-      (enabled) => { if (current) setSyncEnabled(enabled); },
-      logBackgroundFailure("IMAP editing device"),
-    );
-    return () => { current = false; };
-  }, []);
 
   const move = (index: number, direction: -1 | 1) => {
     const account = accounts[index];
@@ -228,7 +218,7 @@ export function AccountsSettings({
         <div className="accounts-empty">
           <span className="accounts-empty-icon"><Mail size={ICON_SIZE.lg} /></span>
           <strong>No accounts connected</strong>
-          <p>Add a Gmail or IMAP account to start syncing mail on this device.</p>
+          <p>Add a Gmail or IMAP account to start syncing mail.</p>
         </div>
       ) : (
         <ul className="accounts-list">
@@ -243,7 +233,7 @@ export function AccountsSettings({
               account.lastSyncedAt ? `Last synced ${formatTimeOnly(account.lastSyncedAt)}` : "Not synced yet",
             ].filter(Boolean).join(" · ");
             const actions: MoreAction[] = [];
-            if (syncEnabled) {
+            if (inSyncGroup) {
               actions.push({ label: "IMAP Editing Device…", onSelect: () => setEditingDeviceEmail(account.email) });
             }
             if (onSignatureDefaults) {
@@ -408,6 +398,7 @@ export function AccountsSettings({
               )}
               {switchingEmail === account.email && <SwitchGmailToImap
                 email={account.email}
+                inSyncGroup={inSyncGroup}
                 onCancel={() => setSwitchingEmail(null)}
                 onSwitched={async () => {
                   setSwitchingEmail(null);
@@ -445,6 +436,7 @@ export function AccountsSettings({
               {confirmEmail === account.email ? (
                 <AccountDisconnectConfirm
                   kind="mail"
+                  inSyncGroup={inSyncGroup}
                   email={account.email}
                   disabled={busyEmail !== null}
                   onCancel={() => {
@@ -498,9 +490,11 @@ export function AccountsSettings({
       )}
       {availableAccounts.length > 0 ? (
         <section className="available-accounts" aria-labelledby={`${accountSetupId}-available`}>
-          <h4 id={`${accountSetupId}-available`}>On Your Other Devices</h4>
+          <h4 id={`${accountSetupId}-available`}>{inSyncGroup ? "On Your Other Devices" : "Ready to Set Up"}</h4>
           <p className="settings-hint">
-            These accounts are set up on another device. Set one up here to sync its mail on this device too.
+            {inSyncGroup
+              ? "These accounts are set up on another device. Set one up here to sync its mail on this device too."
+              : "Finish setting up these accounts to start syncing mail."}
           </p>
           <ul className="accounts-list">
             {availableAccounts.map((account) => {
@@ -520,7 +514,7 @@ export function AccountsSettings({
                       className="btn btn-sm account-set-up-here"
                       disabled={busyEmail !== null}
                       aria-expanded={account.provider === "imap" ? settingUpImap === account.email : undefined}
-                      aria-label={`Set up ${account.email} on this device`}
+                      aria-label={`Set up ${account.email}${inSyncGroup ? " on this device" : ""}`}
                       onClick={() => {
                         if (account.provider === "imap") {
                           setSettingUpImap((current) => current === account.email ? null : account.email);
@@ -531,9 +525,9 @@ export function AccountsSettings({
                         }
                       }}
                     >
-                      {busyEmail === `reconnect:${account.email}` ? "Waiting for Google…" : "Set Up Here"}
+                      {busyEmail === `reconnect:${account.email}` ? "Waiting for Google…" : inSyncGroup ? "Set Up Here" : "Set Up"}
                     </button>
-                    {syncEnabled ? (
+                    {inSyncGroup ? (
                       <MoreActionsMenu
                         label={`More actions for ${account.email}`}
                         actions={[{ label: "IMAP Editing Device…", onSelect: () => setEditingDeviceEmail(account.email) }]}

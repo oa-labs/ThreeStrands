@@ -91,3 +91,21 @@ test("opens Signature Defaults and Sending Addresses from an IMAP account menu w
   await expect(sendingDialog).toHaveCount(0);
   await expect(actions).toBeFocused();
 });
+
+test("offers one disconnect action for a standalone mail account", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: /^Settings \((⌘|Ctrl\+),\)$/ }).click();
+  const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+  await settings.getByRole("button", { name: "Mail Accounts", exact: true }).click();
+  const actions = settings.getByRole("button", { name: "More actions for demo@example.com", exact: true });
+  await actions.click();
+  await settings.getByRole("menuitem", { name: "Disconnect…", exact: true }).click();
+
+  const confirmation = settings.getByRole("group", { name: "Disconnect mail account confirmation" });
+  await expect(confirmation.getByRole("button", { name: "Disconnect Account", exact: true })).toBeVisible();
+  await expect(confirmation.getByRole("button")).toHaveCount(2);
+  await expect(confirmation).not.toContainText(/device/i);
+  await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(confirmation).toHaveCount(0);
+  await expect(actions).toBeFocused();
+});

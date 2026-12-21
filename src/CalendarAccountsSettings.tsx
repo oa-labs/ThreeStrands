@@ -11,7 +11,7 @@ import { AccountMark } from "./AccountMark";
 import { MoreActionsMenu, type MoreAction } from "./MoreActionsMenu";
 import { moveItem, useSettingsOperation } from "./settingsOperations";
 import { ICON_SIZE } from "./iconSizes";
-import { AccountStatusBadge, AccountDisconnectConfirm } from "./accountSettingsParts";
+import { AccountStatusBadge, AccountDisconnectConfirm, useActiveAccountSyncGroup } from "./accountSettingsParts";
 
 type FocusReturnTarget =
   | { kind: "element"; element: HTMLElement | null }
@@ -70,6 +70,7 @@ export function CalendarAccountsSettings({
 }) {
   const { pending: busyEmail, error, errorKey, runFor } = useSettingsOperation();
   const sectionId = useId();
+  const inSyncGroup = useActiveAccountSyncGroup();
   const [confirmEmail, setConfirmEmail] = useState<string | null>(null);
   const [addingWithPicker, setAddingWithPicker] = useState(false);
   const [changingClientEmail, setChangingClientEmail] = useState<string | null>(null);
@@ -354,6 +355,7 @@ export function CalendarAccountsSettings({
               {confirmEmail === account.email ? (
                 <AccountDisconnectConfirm
                   kind="calendar"
+                  inSyncGroup={inSyncGroup}
                   email={account.email}
                   disabled={busyEmail !== null}
                   onCancel={() => {
