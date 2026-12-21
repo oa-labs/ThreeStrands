@@ -9,7 +9,10 @@
 //! nothing here logs names or answers, and [`DnsError`] messages never embed
 //! the queried name.
 
-#![allow(dead_code)]
+#![expect(
+    dead_code,
+    reason = "first caller lands in Mail Verification Stage 2b (threestrands-u2z.4)"
+)]
 
 use std::collections::HashMap;
 #[cfg(test)]

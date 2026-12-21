@@ -1,4 +1,4 @@
-//! Linux TXT lookups via libresolv's `res_query`.
+//! Linux TXT lookups via glibc's `res_query`.
 //!
 //! `res_query` uses glibc's thread-local resolver state, so it is safe to
 //! call from Tokio's blocking pool. The response message is parsed by the
@@ -19,12 +19,14 @@ const BUFFER_LEN: usize = 64 * 1024;
 const HOST_NOT_FOUND: c_int = 1;
 const NO_DATA: c_int = 4;
 
-#[link(name = "resolv")]
+// glibc 2.34 moved the resolver query functions into libc and exports
+// `res_query` under its public name (GLIBC_2.34); before that it was only
+// `__res_query` in libresolv behind a header macro. Linux builds run on
+// Ubuntu 22.04 (glibc 2.35), whose binaries already need GLIBC_2.34 through
+// `__libc_start_main`, so binding the public name adds no new floor and needs
+// no libresolv link. `h_errno` is a macro over `__h_errno_location`
+// (GLIBC_2.2.5, in libc).
 extern "C" {
-    // Older glibc exports the query entry point only as __res_query (the
-    // unprefixed name was a header macro); glibc 2.34+ exports both, and the
-    // prefixed symbol remains available, so bind to it directly.
-    #[link_name = "__res_query"]
     fn res_query(
         dname: *const c_char,
         class: c_int,
@@ -32,12 +34,12 @@ extern "C" {
         answer: *mut u8,
         anslen: c_int,
     ) -> c_int;
-    fn __res_h_errno_location() -> *mut c_int;
+    fn __h_errno_location() -> *mut c_int;
 }
 
 fn h_errno() -> c_int {
     // SAFETY: glibc defines this accessor returning the thread-local h_errno.
-    let location = unsafe { __res_h_errno_location() };
+    let location = unsafe { __h_errno_location() };
     if location.is_null() {
         0
     } else {
@@ -77,7 +79,7 @@ fn query_txt_blocking(name: &str) -> Result<TxtAnswer, DnsError> {
     parse_message(message)
 }
 
-/// Linux TXT resolver backed by libresolv `res_query`.
+/// Linux TXT resolver backed by glibc `res_query`.
 pub struct LinuxResolver;
 
 #[async_trait::async_trait]
