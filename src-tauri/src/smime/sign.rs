@@ -26,12 +26,9 @@
 //! (above debug), signature bytes, or digests; error messages are
 //! static literals and never embed input bytes.
 
-#![cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "the send path wires signing up in threestrands-9b9.4"
-    )
+#![allow(
+    dead_code,
+    reason = "the platform stores and send path wire signing up in threestrands-9b9.2 to 9b9.4"
 )]
 
 use std::time::SystemTime;
