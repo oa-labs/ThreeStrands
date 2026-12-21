@@ -5,6 +5,7 @@ import { RecordingContext } from "./recordingContext";
 import { recordingController } from "./test/recordingController";
 import { SETTINGS_SECTIONS } from "./SettingsPanel";
 import { SettingsHarness } from "./test/settingsHarness";
+import * as replicatedSync from "./replicatedSync";
 
 // The default harness cannot record, so the Meeting Recording group is not listed.
 const LISTED_SECTIONS = SETTINGS_SECTIONS.filter((item) => item.group !== "Meeting Recording");
@@ -85,6 +86,7 @@ describe("settings section navigation", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    vi.restoreAllMocks();
   });
 
   it("opens contextual help for appearance, accounts, privacy, transfer, and delivery diagnostics", async () => {
@@ -309,7 +311,21 @@ describe("settings section navigation", () => {
     expect(within(organizations).getByLabelText("Organization Join Code")).toBeVisible();
   });
 
+  it("offers a single disconnect action when Replicated Sync is enabled without a group", async () => {
+    const dialog = await openSettings();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Mail Accounts" }));
+    fireEvent.click(await within(dialog).findByRole("button", { name: /More actions for/ }));
+    expect(within(dialog).queryByRole("menuitem", { name: "IMAP Editing Device…" })).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("menuitem", { name: "Disconnect…" }));
+    const confirm = within(dialog).getByRole("group", { name: "Disconnect mail account confirmation" });
+    expect(within(confirm).getAllByRole("button")).toHaveLength(2);
+    expect(within(confirm).getByRole("button", { name: "Disconnect Account" })).toBeEnabled();
+    expect(confirm).not.toHaveTextContent(/device/i);
+    expect(confirm).toHaveTextContent(/local mail cache/i);
+  });
+
   it("puts both account removal scopes behind one confirmation", async () => {
+    vi.spyOn(replicatedSync, "replicatedSyncEnrollmentStatus").mockResolvedValue({ state: "enrolled", deviceCount: 2 });
     const dialog = await openSettings();
     fireEvent.click(within(dialog).getByRole("button", { name: "Mail Accounts" }));
     const menu = await within(dialog).findByRole("button", { name: /More actions for/ });

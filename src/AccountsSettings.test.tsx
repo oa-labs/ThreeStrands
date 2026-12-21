@@ -368,6 +368,11 @@ describe("mail account settings", () => {
   });
 });
 
+function mockActiveSyncGroup() {
+  vi.spyOn(replicatedSync, "replicatedSyncEnabled").mockResolvedValue(true);
+  vi.spyOn(replicatedSync, "replicatedSyncEnrollmentStatus").mockResolvedValue({ state: "enrolled", deviceCount: 2 });
+}
+
 describe("accounts on other devices", () => {
   const personal: Account = { ...account, email: "personal@example.com", nickname: "Personal", provider: "imap", labelModel: "imapLabelFolders", status: "needs_reauth", onThisDevice: false };
   const side: Account = { ...account, email: "side@example.com", status: "needs_reauth", onThisDevice: false };
@@ -377,8 +382,9 @@ describe("accounts on other devices", () => {
     vi.restoreAllMocks();
   });
 
-  it("lists accounts set up elsewhere apart from this device's accounts, without reconnect warnings", () => {
-    renderAccounts(vi.fn(), { availableAccounts: [personal, side] });
+  it("lists accounts set up elsewhere apart from this device's accounts, without reconnect warnings", async () => {
+    mockActiveSyncGroup();
+    await act(async () => { renderAccounts(vi.fn(), { availableAccounts: [personal, side] }); });
     const section = screen.getByRole("region", { name: "On Your Other Devices" });
     expect(within(section).getByText("Personal")).toBeInTheDocument();
     expect(within(section).getByText("personal@example.com")).toBeInTheDocument();
@@ -387,8 +393,9 @@ describe("accounts on other devices", () => {
     expect(within(section).getByRole("button", { name: "Set up side@example.com on this device" })).toBeInTheDocument();
   });
 
-  it("shows the provider badge in the Set Up Here row", () => {
-    renderAccounts(vi.fn(), { availableAccounts: [side] });
+  it("shows the provider badge in the Set Up Here row", async () => {
+    mockActiveSyncGroup();
+    await act(async () => { renderAccounts(vi.fn(), { availableAccounts: [side] }); });
     const section = screen.getByRole("region", { name: "On Your Other Devices" });
     const row = within(section).getByRole("button", { name: "Set up side@example.com on this device" }).parentElement!;
     expect(row).toHaveClass("account-card-row");
@@ -402,21 +409,25 @@ describe("accounts on other devices", () => {
 
   it("sets up a Gmail account here through the normal sign-in", async () => {
     const onReconnect = vi.fn().mockResolvedValue(undefined);
-    renderAccounts(vi.fn(), { availableAccounts: [side], onReconnect });
+    mockActiveSyncGroup();
+    await act(async () => { renderAccounts(vi.fn(), { availableAccounts: [side], onReconnect }); });
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Set up side@example.com on this device" }));
     });
     expect(onReconnect).toHaveBeenCalledWith("side@example.com");
   });
 
-  it("asks for this device's password when an IMAP account's server settings came with an import", async () => {
+  it("finishes IMAP setup from an imported account without device-specific wording", async () => {
     vi.spyOn(mailClient, "getImapConnectionSettings").mockResolvedValue({
       imapHost: "127.0.0.1", imapPort: 1143, imapSecurity: "start_tls", imapUsername: "personal@example.com",
       smtpHost: "127.0.0.1", smtpPort: 1025, smtpSecurity: "start_tls", smtpUsername: "personal@example.com",
       imapCertificatePinned: true, smtpCertificatePinned: true,
     });
     renderAccounts(vi.fn(), { availableAccounts: [personal] });
-    const setUp = screen.getByRole("button", { name: "Set up personal@example.com on this device" });
+    expect(screen.queryByRole("region", { name: "On Your Other Devices" })).not.toBeInTheDocument();
+    const setup = screen.getByRole("region", { name: "Ready to Set Up" });
+    expect(setup).not.toHaveTextContent(/device/i);
+    const setUp = within(setup).getByRole("button", { name: "Set up personal@example.com" });
     fireEvent.click(setUp);
     expect(setUp).toHaveAttribute("aria-expanded", "true");
     expect(await screen.findByLabelText("Password")).toBeInTheDocument();
@@ -426,8 +437,8 @@ describe("accounts on other devices", () => {
   it("runs full IMAP setup for the same address when this device has no server settings for it", async () => {
     vi.spyOn(mailClient, "getImapConnectionSettings").mockRejectedValue(new Error("IMAP settings not found"));
     renderAccounts(vi.fn(), { availableAccounts: [personal] });
-    fireEvent.click(screen.getByRole("button", { name: "Set up personal@example.com on this device" }));
-    expect(await screen.findByRole("heading", { name: "Set Up on This Device" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Set up personal@example.com" }));
+    expect(await screen.findByRole("heading", { name: "Set Up IMAP Account" })).toBeInTheDocument();
     const email = screen.getByLabelText("Email Address");
     expect(email).toHaveValue("personal@example.com");
     expect(email).toHaveAttribute("readonly");
@@ -438,7 +449,7 @@ describe("IMAP editing device", () => {
   afterEach(() => vi.restoreAllMocks());
 
   it("hands off the account from Mail Accounts to an active enrolled peer", async () => {
-    vi.spyOn(replicatedSync, "replicatedSyncEnabled").mockResolvedValue(true);
+    mockActiveSyncGroup();
     vi.spyOn(replicatedSync, "imapLabelEditor").mockResolvedValue({
       hasPeers: true, designated: "current", isEditor: true, ready: true, canEdit: true,
       eligibleDevices: ["current", "other"],
@@ -470,7 +481,8 @@ describe("IMAP editing device", () => {
 describe("switching Gmail to IMAP", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it("tests the app password, reviews label mappings, and refreshes the switched account", async () => {
+  it.each([false, true])("tests and reviews the Gmail switch with sync group active: %s", async (inSyncGroup) => {
+    if (inSyncGroup) mockActiveSyncGroup();
     const preview = vi.spyOn(mailClient, "previewGmailImapSwitch").mockResolvedValue({
       taskCount: 2,
       goalCount: 1,
@@ -498,8 +510,12 @@ describe("switching Gmail to IMAP", () => {
     expect(commit).not.toHaveBeenCalled();
     expect(screen.getByRole("heading", { name: "Review Gmail switch" })).toHaveFocus();
     expect(screen.getByText("Call the nursery")).toBeVisible();
-    expect(screen.getByText(/Your other devices stay connected and can switch separately/)).toBeVisible();
-    expect(screen.getByText(/Shared snoozes and other devices’ scheduled sends are kept/)).toBeVisible();
+    if (inSyncGroup) {
+      expect(screen.getByText(/Your other devices stay connected and can switch separately/)).toBeVisible();
+      expect(screen.getByText(/Shared snoozes and other devices’ scheduled sends are kept/)).toBeVisible();
+    } else {
+      expect(screen.getByRole("dialog")).not.toHaveTextContent(/device/i);
+    }
     expect(screen.getByRole("combobox", { name: "Orchard · Projects/Orchard" })).toHaveValue("folder:Projects/Orchard");
     fireEvent.change(screen.getByRole("combobox", { name: "Vendors" }), { target: { value: "folder:Vendors" } });
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Switch to Gmail via IMAP" })); });

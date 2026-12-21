@@ -183,7 +183,7 @@ export function GoogleOAuthClientPicker({
           {staged.isLiveChannel
             ? "ThreeStrands will stay up to date with your organization’s Google sign-in settings."
             : staged.alreadyExists
-              ? "This setup is already saved. Saving again updates the Google sign-in setup on this device."
+              ? "This setup is already saved. Saving again updates the Google sign-in setup."
               : "Give this Google sign-in setup a name."}
         </p>
         {staged.sourceSummary ? (
@@ -292,7 +292,7 @@ export function GoogleOAuthClientPicker({
       {needsSetup ? (
         <p className="settings-hint">
           {mode === "mail"
-            ? "Work Gmail uses a join code or setup file from your organization’s administrator so your mail connects directly from this device. For a personal @gmail.com address, go back and choose Personal Gmail."
+            ? "Work Gmail uses a join code or setup file from your organization’s administrator to connect directly to Gmail. For a personal @gmail.com address, go back and choose Personal Gmail."
             : authStatus?.bundledCalendar
               ? "Only needed if your organization requires its own Google Calendar setup. Use a join code or setup file from your administrator for a Google Workspace account."
               : authStatus !== null && !authStatus.bundledCalendar && !authStatus.envOverride
@@ -354,7 +354,7 @@ export function GoogleOAuthClientPicker({
                   <small title={client.clientId}>
                     {client.secretAvailable
                       ? client.projectId ?? client.clientId
-                      : "Re-import the setup file to use it on this device"}
+                      : "Re-import the setup file to use this sign-in setup"}
                   </small>
                 </span>
               </label>

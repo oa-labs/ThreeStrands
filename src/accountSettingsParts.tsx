@@ -1,8 +1,25 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CircleAlert, CircleCheck } from "lucide-react";
 import { InlineConfirm } from "./InlineConfirm";
 import type { Account, CalendarAccount } from "./domain";
 import { ICON_SIZE } from "./iconSizes";
+import { logBackgroundFailure } from "./errors";
+import { replicatedSyncEnabled, replicatedSyncEnrollmentStatus } from "./replicatedSync";
+
+export function useActiveAccountSyncGroup(): boolean {
+  const [enrolled, setEnrolled] = useState(false);
+  useEffect(() => {
+    let current = true;
+    async function load() {
+      const enabled = await replicatedSyncEnabled();
+      const active = enabled && (await replicatedSyncEnrollmentStatus()).state === "enrolled";
+      if (current) setEnrolled(active);
+    }
+    void load().catch(logBackgroundFailure("Account sync group status"));
+    return () => { current = false; };
+  }, []);
+  return enrolled;
+}
 
 export function AccountStatusBadge({ status }: { status: Account["status"] | CalendarAccount["status"] }) {
   return (
@@ -21,6 +38,7 @@ export function AccountDisconnectConfirm({
   kind,
   email,
   disabled,
+  inSyncGroup,
   onCancel,
   onDisconnect,
   onRemoveEverywhere,
@@ -28,14 +46,15 @@ export function AccountDisconnectConfirm({
   kind: "mail" | "calendar";
   email: string;
   disabled: boolean;
+  inSyncGroup: boolean;
   onCancel(): void;
   onDisconnect(): void;
   onRemoveEverywhere(): void;
 }) {
-  const service = kind === "mail" ? "Gmail" : "Google Calendar";
+  const service = kind === "mail" ? "your mail server" : "Google Calendar";
   const [confirmingEverywhere, setConfirmingEverywhere] = useState(false);
 
-  if (confirmingEverywhere) {
+  if (inSyncGroup && confirmingEverywhere) {
     return (
       <InlineConfirm
         key="remove-everywhere"
@@ -63,13 +82,18 @@ export function AccountDisconnectConfirm({
       cancelLabel="Cancel"
       onCancel={onCancel}
       disabled={disabled}
-      actions={[
+      actions={inSyncGroup ? [
         { label: "Disconnect this device", className: "btn-danger", onClick: onDisconnect },
         { label: "Remove on all devices", className: "btn-danger-strong", onClick: () => setConfirmingEverywhere(true) },
+      ] : [
+        { label: "Disconnect Account", className: "btn-danger-strong", onClick: onDisconnect },
       ]}
     >
       <strong>Disconnect {email}?</strong><br />
-      This device forgets the account{kind === "mail" ? " and its local cache" : ""}; removing it on all devices also disconnects your other devices. Nothing is deleted from {service}.
+      {inSyncGroup ? <>
+        This device forgets the account{kind === "mail" ? " and its local cache" : ""}. Removing it on all devices also disconnects your other devices.{" "}
+      </> : kind === "mail" ? "ThreeStrands clears the account’s local mail cache. " : null}
+      Nothing is deleted from {service}.
     </InlineConfirm>
   );
 }

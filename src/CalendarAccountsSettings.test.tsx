@@ -4,11 +4,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CALENDAR_COLORS_KEY, resetCalendarColorsForTests } from "./calendarColors";
 import type { CalendarAccount, CalendarOption } from "./domain";
 import { CalendarAccountsSettings } from "./CalendarAccountsSettings";
+import * as replicatedSync from "./replicatedSync";
 
 afterEach(() => {
   cleanup();
   localStorage.clear();
   resetCalendarColorsForTests();
+  vi.restoreAllMocks();
 });
 
 const account: CalendarAccount = { email: "me@example.com", status: "connected" } as CalendarAccount;
@@ -223,15 +225,24 @@ describe("calendar account picker", () => {
     expect(localStorage.getItem(CALENDAR_COLORS_KEY)).toBeNull();
   });
 
-  it.each(["Disconnect this device", "Remove on all devices"])("confirms the calendar removal scope: %s", async (scope) => {
+  it.each(["Disconnect Account", "Disconnect this device", "Remove on all devices"])("confirms the calendar removal scope: %s", async (scope) => {
     const onRemove = vi.fn().mockResolvedValue(undefined);
     const onRemoveEverywhere = vi.fn().mockResolvedValue(undefined);
+    vi.spyOn(replicatedSync, "replicatedSyncEnabled").mockResolvedValue(true);
+    vi.spyOn(replicatedSync, "replicatedSyncEnrollmentStatus").mockResolvedValue(
+      scope === "Disconnect Account" ? { state: "notStarted" } : { state: "enrolled", deviceCount: 1 },
+    );
     renderPicker({ calendarsLoaded: true, onRemove, onRemoveEverywhere });
+    await act(async () => {});
 
     const moreActions = screen.getByRole("button", { name: `More actions for ${account.email}` });
     openMoreAction(account.email, "Disconnect…");
     const confirmation = screen.getByRole("group", { name: "Disconnect calendar account confirmation" });
     expect(within(confirmation).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    if (scope === "Disconnect Account") {
+      expect(within(confirmation).getAllByRole("button")).toHaveLength(2);
+      expect(confirmation).not.toHaveTextContent(/device/i);
+    }
     expect(onRemove).not.toHaveBeenCalled();
     expect(onRemoveEverywhere).not.toHaveBeenCalled();
     fireEvent.click(within(confirmation).getByRole("button", { name: "Cancel" }));
@@ -250,8 +261,8 @@ describe("calendar account picker", () => {
       expect(within(sure).getByRole("button", { name: "Keep connected" })).toHaveFocus();
       fireEvent.click(within(sure).getByRole("button", { name: "Yes, remove everywhere" }));
     }
-    const selected = scope === "Disconnect this device" ? onRemove : onRemoveEverywhere;
-    const other = scope === "Disconnect this device" ? onRemoveEverywhere : onRemove;
+    const selected = scope === "Remove on all devices" ? onRemoveEverywhere : onRemove;
+    const other = scope === "Remove on all devices" ? onRemove : onRemoveEverywhere;
     await waitFor(() => expect(selected).toHaveBeenCalledWith(account.email));
     expect(selected).toHaveBeenCalledTimes(1);
     expect(other).not.toHaveBeenCalled();

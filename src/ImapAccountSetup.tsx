@@ -241,10 +241,10 @@ export function ImapAccountSetup({ onConnected, onCancel, initialEmail, gmailApp
         void testAndSave();
       }}
     >
-      <h2>{gmailAppPassword ? "Gmail with an App Password" : initialEmail ? "Set Up on This Device" : "Add an IMAP Account"}</h2>
+      <h2>{gmailAppPassword ? "Gmail with an App Password" : initialEmail ? "Set Up IMAP Account" : "Add an IMAP Account"}</h2>
       {gmailAppPassword ? (
         <div id={`${hintId}-app-password`} className="imap-app-password-guide">
-          <p className="settings-hint">Connects directly from this device without a cloud server.</p>
+          <p className="settings-hint">ThreeStrands connects directly to Gmail.</p>
           <ol className="imap-setup-steps">
             <li>Turn on 2-Step Verification in your Google Account.</li>
             <li>

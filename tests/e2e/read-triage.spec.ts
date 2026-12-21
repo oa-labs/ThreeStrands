@@ -650,7 +650,7 @@ test("switches accounts from the keyboard and palette, and disconnecting one lea
   const cardSecond = settings.locator("li", { hasText: "demo-2@example.com" });
   await cardSecond.getByRole("button", { name: "More actions for demo-2@example.com" }).click();
   await cardSecond.getByRole("menuitem", { name: "Disconnect…" }).click();
-  await cardSecond.getByRole("button", { name: "Disconnect this device" }).click();
+  await cardSecond.getByRole("button", { name: "Disconnect Account" }).click();
   await expect(settings.locator(".accounts-list > li")).toHaveCount(1);
   await page.keyboard.press("Escape");
   await expect(settings).not.toBeVisible();
@@ -764,7 +764,7 @@ test("connects Work Gmail from the welcome screen after disconnecting the last a
   const cardOnly = settings.locator("li", { hasText: "demo@example.com" });
   await cardOnly.getByRole("button", { name: "More actions for demo@example.com" }).click();
   await cardOnly.getByRole("menuitem", { name: "Disconnect…" }).click();
-  await cardOnly.getByRole("button", { name: "Disconnect this device" }).click();
+  await cardOnly.getByRole("button", { name: "Disconnect Account" }).click();
   await expect(settings.locator(".accounts-list > li")).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(settings).not.toBeVisible();
