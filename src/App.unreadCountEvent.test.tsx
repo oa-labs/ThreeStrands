@@ -136,7 +136,8 @@ describe("background unread count updates", () => {
     try {
       render(<App />);
       await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
-      await screen.findByText("Inbox", { selector: "span.eyebrow" });
+      // INBOX is omitted in the inbox view; the heading above is the sync point.
+      expect(screen.queryByText("Inbox", { selector: "span.eyebrow" })).not.toBeInTheDocument();
       expect(screen.queryByText("Clients")).not.toBeInTheDocument();
       expect(screen.queryByText(/lf:|folder:/)).not.toBeInTheDocument();
 
@@ -148,7 +149,7 @@ describe("background unread count updates", () => {
       await bridge.fire("labels-changed", DEMO_ACCOUNT_ID);
 
       expect(await screen.findByText("Clients", { selector: ".user-label-badge" })).toBeInTheDocument();
-      expect(await screen.findByText("Inbox · Projects", { selector: "span.eyebrow" })).toBeInTheDocument();
+      expect(await screen.findByText("Projects", { selector: "span.eyebrow" })).toBeInTheDocument();
       expect(screen.queryByText(/lf:|folder:/)).not.toBeInTheDocument();
     } finally {
       vi.restoreAllMocks();

@@ -1,14 +1,25 @@
 .reader { min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--reader); container-type: inline-size; }
 .reader-header { flex-shrink: 0; gap: var(--space-3); border-bottom: 1px solid var(--border); }
 .reader-heading { flex: 1 1 auto; min-width: 0; }
-.reader-header h2 { transform: translateY(4px); }
-/* Line the top of the icon row up with the top of the account-email line.
-   The icon buttons are taller than that --text-meta line, so a small top
-   offset makes their optical top meet the email's cap height. */
-.reader-actions { margin-top: var(--space-0-5); }
+/* The subject shares the list title's type metrics, so both titles sit on one
+   baseline below their equal-height eyebrow rows. */
+.reader-header h2 {
+  margin: var(--space-1) 0 0;
+  font-size: var(--text-page-title);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-tight);
+  letter-spacing: var(--tracking-tight);
+}
+/* One fixed-height eyebrow row over the subject, kept even when empty: back
+   links, the account chip, then the remaining system labels. It never wraps;
+   the labels truncate with an ellipsis. */
+.reader-eyebrow { display: flex; align-items: center; height: var(--mail-header-eyebrow-height); gap: var(--space-2); min-width: 0; flex-wrap: nowrap; overflow: hidden; }
+.reader-system-labels { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A leading reply/forward prefix chain reads as quieter than the subject. */
+.subject-prefix { color: var(--muted); font-weight: var(--weight-regular); }
 .reader-account-scope { display: flex; align-items: center; gap: var(--space-1-5); margin-bottom: var(--space-1); color: var(--muted); font-size: var(--text-meta); overflow-wrap: anywhere; }
-.subject-row { display: flex; align-items: baseline; flex-wrap: nowrap; gap: var(--space-2); min-width: 0; }
-.subject-row h2 { flex: 0 1 auto; min-width: 0; overflow: hidden; line-height: var(--leading-snug); text-overflow: ellipsis; white-space: nowrap; }
+.subject-row { display: flex; align-items: center; flex-wrap: nowrap; gap: var(--space-2); min-width: 0; }
+.subject-row h2 { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .user-label-badges { display: inline-flex; flex: 0 0 auto; flex-wrap: nowrap; gap: var(--space-1-5); }
 .user-label-badge {
   display: inline-flex;
@@ -21,7 +32,11 @@
   font-weight: var(--weight-semibold);
   white-space: nowrap;
 }
-.reader-actions { display: flex; flex-shrink: 0; align-items: center; gap: var(--space-1); }
+/* Actions sit at the right of the subject row, centred on the subject line;
+   the top margin mirrors the list title's, keeping both rows' centres aligned. */
+.reader-actions { display: flex; flex-shrink: 0; align-items: center; gap: var(--space-2); margin-top: var(--space-1); margin-left: auto; }
+.reader-action-group { display: flex; align-items: center; gap: var(--space-1); }
+.reader-action-group + .reader-action-group { border-left: 1px solid var(--border); padding-left: var(--space-2); }
 .action-button span, .action-button kbd { display: none; }
 .message-stack { min-height: 0; overflow: auto; overflow-anchor: none; padding: var(--space-6) clamp(var(--space-6), 5vw, var(--space-16)); scroll-padding-top: var(--space-6); }
 /* An unsent draft card shares the message column so it lines up with the cards above it. */

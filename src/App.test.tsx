@@ -191,7 +191,9 @@ describe("conversation labels", () => {
       await screen.findByRole("heading", { name: "Welcome to ThreeStrands" });
 
       expect(screen.queryByText(/Label_18/i)).not.toBeInTheDocument();
-      expect(await screen.findByText("Inbox", { selector: "span.eyebrow" })).toBeInTheDocument();
+      // The INBOX system label is omitted in the inbox view, where the folder
+      // is already named; the reader still renders its (empty) eyebrow row.
+      expect(screen.queryByText("Inbox", { selector: "span.eyebrow" })).not.toBeInTheDocument();
       expect(await screen.findByText("Projects", { selector: ".user-label-badge" })).toBeInTheDocument();
       expect(listLabels).toHaveBeenCalledWith("demo@example.com");
     } finally {
@@ -1941,14 +1943,15 @@ describe("account selection persistence", () => {
     await waitFor(() => expect(createTask).toHaveBeenCalledWith({ accountId: "work@example.com", threadId: null, subjectSnapshot: null, title: "Review plan", kind: "action" }));
   });
 
-  it("shows the account color dot in the conversation reader header when multiple accounts exist", async () => {
+  it("shows the account scope chip in the conversation reader header when multiple accounts exist", async () => {
     const [primary] = await withWorkAccount({ color: "#34A853" });
     localStorage.setItem("threestrands.settings.selectedAccountId", "all");
     const { container } = render(<App />);
     await waitFor(() => {
-      const scope = container.querySelector(".reader-header .reader-account-scope");
-      expect(scope).toHaveTextContent(primary!.email);
-      expect(scope?.querySelector(".account-dot")).toHaveStyle({ background: primary!.color });
+      const chip = container.querySelector<HTMLElement>(".reader-header .account-scope-chip");
+      expect(chip).toHaveTextContent(primary!.email);
+      expect(chip?.style.getPropertyValue("--scope-color")).toBe(primary!.color);
+      expect(chip).not.toHaveClass("pulse");
     });
   });
 

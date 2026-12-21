@@ -1,3 +1,4 @@
+import type { MailboxKind } from "./commands";
 import type { Label, LabelModel } from "./domain";
 
 const CATEGORY_PREFIX = "CATEGORY_";
@@ -80,10 +81,13 @@ export type ConversationLabelGroups = {
 export function conversationLabelGroups(
   labelIds: string[],
   accountLabels: Label[] | undefined,
+  omitLabelIds: Iterable<string> = [],
 ): ConversationLabelGroups {
+  const omitted = new Set(omitLabelIds);
   const systemLabelNames: string[] = [];
   const userLabels: Label[] = [];
   for (const id of labelIdsForConversationDisplay(labelIds)) {
+    if (omitted.has(id)) continue;
     const label = accountLabels?.find((candidate) => candidate.id === id);
     if (label?.kind === "user") {
       userLabels.push(label);
@@ -97,6 +101,34 @@ export function conversationLabelGroups(
     }
   }
   return { systemLabelNames, userLabels };
+}
+
+/** The system label ids that merely name the folder currently open, so the
+ * reader eyebrow can omit them as repeated information (a conversation in the
+ * Inbox view need not say "INBOX"). Split tabs show inbox mail, so they omit
+ * INBOX too; a Spam conversation omits SPAM wherever it is opened. Mailboxes
+ * with no single system label (All Mail, Snoozed, Outbox) omit nothing. */
+export function openMailboxSystemLabelIds(mailbox: MailboxKind, selectedSpam: boolean): string[] {
+  const ids = new Set<string>();
+  switch (mailbox) {
+    case "inbox":
+    case "split":
+      ids.add("INBOX");
+      break;
+    case "sent":
+      ids.add("SENT");
+      break;
+    case "trash":
+      ids.add("TRASH");
+      break;
+    case "drafts":
+      ids.add("DRAFT");
+      break;
+    default:
+      break;
+  }
+  if (selectedSpam) ids.add("SPAM");
+  return [...ids];
 }
 
 /** Which label actions the UI may offer for an account, derived from its
