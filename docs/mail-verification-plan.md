@@ -410,11 +410,21 @@ compiled, but `cargo vet` still counts them.) Review effort per
 (54.7k).
 
 Later stages reuse crates already in `src-tauri/Cargo.lock` without lockfile
-changes: `der`, `spki`, `const-oid`, `sha1`, `sha2`, `x509-parser`,
-`security-framework`, `rustls-native-certs`, and `windows = "=0.62.2"`.
-Stage 2 enables the `Win32_NetworkManagement_Dns` feature and Stage 3
-`Win32_Security_Cryptography`; feature flags on the pinned `windows` crate
-add no crates. DKIM verification and DNS lookups add no crates (see
+changes: `der`, `spki`, `const-oid`, `sha1`, `sha2`, `x509-parser`, and
+`windows = "=0.62.2"`. Stage 2 enables the `Win32_NetworkManagement_Dns`
+feature and Stage 3 `Win32_Security_Cryptography`; feature flags on the
+pinned `windows` crate add no crates.
+
+Stage 3's OS trust backends declare crates that were already compiled into
+each platform's build with the same features, so `Cargo.lock` gained only
+dependency-list lines on the `threestrands` entry (developer approval
+2026-12-21):
+
+| Crate | Targets | Used by |
+| --- | --- | --- |
+| `security-framework` 3, `security-framework-sys` 2, `core-foundation` 0.10 | macOS | `smime/trust/macos.rs` (Security.framework trust evaluation; already in the tree through `keyring` and `rustls-platform-verifier`) |
+| `rustls-webpki` 0.103 (`std`, `ring`), `rustls-pki-types` 1 (`std`) | all | `smime/trust/pathval.rs` (X.509 path validation; compiled everywhere so its tests run on every platform; already in the tree through `rustls`) |
+| `rustls-native-certs` 0.8 | Linux | `smime/trust/linux.rs` (system roots; already in the tree through `rustls-platform-verifier`) | DKIM verification and DNS lookups add no crates (see
 [Decisions](#decisions)); `mail-auth` and `hickory-resolver` were evaluated and
 rejected.
 
