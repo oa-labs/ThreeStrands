@@ -2,8 +2,8 @@
 
 use std::collections::HashSet;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 use crate::error_text::display;
 use crate::models::{ReplyAssistContext, ReplyAssistMessage};
@@ -19,6 +19,7 @@ use super::provider::{
     call_provider, call_provider_reply, AiCall, AiProvider, OutputSchema, Reasoning,
     STRUCTURED_OUTPUT_TOKENS, TEXT_OUTPUT_TOKENS,
 };
+use super::schema::schema_value;
 
 pub(super) const REPLY_SYSTEM_PROMPT: &str = concat!(
     "You draft concise email replies for a mail client. ",
@@ -98,7 +99,7 @@ impl ReplyWritingProfile {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RawReplyDraft {
     reply_body: String,
@@ -108,14 +109,7 @@ pub(super) fn reply_output_schema() -> OutputSchema {
     OutputSchema {
         name: "reply_draft",
         description: "Plain-text reply body grounded in the conversation, user instruction, and writing profile.",
-        schema: json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["replyBody"],
-            "properties": {
-                "replyBody": { "type": "string" }
-            }
-        }),
+        schema: schema_value::<RawReplyDraft>(),
     }
 }
 
@@ -658,14 +652,14 @@ pub struct DraftReviewRequest {
     pub review_instructions: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum DraftReviewField {
     Subject,
     Body,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DraftReviewSuggestion {
     pub title: String,
@@ -721,25 +715,20 @@ fn validate_writing_profile(about_you: &str, instructions: &str) -> Result<(), S
     Ok(())
 }
 
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+#[schemars(rename_all = "camelCase", deny_unknown_fields)]
+struct DraftReviewSchema {
+    assessment: String,
+    #[schemars(length(max = MAX_REVIEW_SUGGESTIONS))]
+    suggestions: Vec<DraftReviewSuggestion>,
+}
+
 fn draft_review_schema() -> OutputSchema {
     OutputSchema {
         name: "draft_review",
         description: "Specific writing feedback and text edits anchored to the original draft.",
-        schema: json!({
-            "type": "object", "additionalProperties": false,
-            "required": ["assessment", "suggestions"],
-            "properties": {
-                "assessment": {"type": "string"},
-                "suggestions": {"type": "array", "maxItems": MAX_REVIEW_SUGGESTIONS, "items": {
-                    "type": "object", "additionalProperties": false,
-                    "required": ["title", "field", "excerpt", "reason", "replacement"],
-                    "properties": {
-                        "title": {"type": "string"}, "field": {"type": "string", "enum": ["subject", "body"]},
-                        "excerpt": {"type": "string"}, "reason": {"type": "string"}, "replacement": {"type": "string"}
-                    }
-                }},
-            }
-        }),
+        schema: schema_value::<DraftReviewSchema>(),
     }
 }
 
@@ -904,6 +893,7 @@ fn build_reply_prompt(
 mod tests {
     use super::*;
     use axum::{extract::State, routing::post, Json, Router};
+    use serde_json::json;
     use std::sync::{Arc, Mutex};
 
     fn review_request() -> DraftReviewRequest {

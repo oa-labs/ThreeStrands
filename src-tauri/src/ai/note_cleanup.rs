@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 use super::manifest::Feature;
 use super::output::strip_markdown_fences;
@@ -9,6 +9,7 @@ use super::provider::{
     call_provider_reply, reply_was_cut_off, AiCall, AiProvider, OutputSchema, Reasoning,
     STRUCTURED_OUTPUT_TOKENS,
 };
+use super::schema::schema_value;
 
 const MAX_NOTE_BYTES: usize = 24_000;
 const MAX_CANDIDATES: usize = 200;
@@ -28,14 +29,15 @@ pub(crate) struct NoteCleanupRequest {
     candidate_lines: Vec<usize>,
 }
 
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct NoteLayoutEdit {
+    #[schemars(with = "i64")]
     line: usize,
     style: NoteLayoutStyle,
 }
 
-#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 enum NoteLayoutStyle {
     Heading,
@@ -45,7 +47,8 @@ enum NoteLayoutStyle {
     Quote,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 #[serde(deny_unknown_fields)]
 struct NoteLayoutResponse {
     edits: Vec<NoteLayoutEdit>,
@@ -98,25 +101,7 @@ pub(crate) async fn suggest(
     let schema = OutputSchema {
         name: "note_cleanup",
         description: "Formatting choices for existing lines of a note",
-        schema: json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["edits"],
-            "properties": {
-                "edits": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["line", "style"],
-                        "properties": {
-                            "line": { "type": "integer" },
-                            "style": { "type": "string", "enum": ["heading", "subheading", "bullet", "numbered", "quote"] }
-                        }
-                    }
-                }
-            }
-        }),
+        schema: schema_value::<NoteLayoutResponse>(),
     };
     let reply = call_provider_reply(
         AiCall {
@@ -143,6 +128,7 @@ pub(crate) async fn suggest(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[tokio::test]
     async fn sends_only_the_selected_note_text_and_candidate_lines() {

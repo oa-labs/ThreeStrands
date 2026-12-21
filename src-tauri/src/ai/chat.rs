@@ -1,11 +1,12 @@
 //! Answers the user's questions about their email.
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::attachment_text::{MAX_ATTACHMENT_TEXT_CHARS, MAX_CHAT_ATTACHMENTS};
 use crate::error_text::display;
-use crate::models::{ActionAnalysis, ChatAvailability, ChatEvidence, ChatTurn};
+use crate::models::{ActionAnalysis, ActionProposal, ChatAvailability, ChatEvidence, ChatTurn};
 
 use super::brief::keep_known_goal_links;
 use super::context::{
@@ -13,8 +14,9 @@ use super::context::{
 };
 use super::find_times;
 use super::output::{contains_quoted_history, decode_json_output, OutputDecodeError};
-use super::proposals::{proposal_array_schema, validate_proposal_items};
+use super::proposals::validate_proposal_items;
 use super::provider::{call_provider, AiCall, AiProvider, OutputSchema, STRUCTURED_OUTPUT_TOKENS};
+use super::schema::schema_value;
 
 /// Most earlier chat turns sent back to the provider with a new question.
 pub(crate) const MAX_CHAT_HISTORY_TURNS: usize = 8;
@@ -214,61 +216,33 @@ pub(super) fn chat_output_schema() -> OutputSchema {
     chat_output_schema_for(true)
 }
 
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+#[schemars(rename_all = "camelCase", deny_unknown_fields)]
+struct ChatAnswerSchema {
+    answer: String,
+    proposals: Vec<ActionProposal>,
+    reply_draft: Option<String>,
+    source_thread_ids: Vec<String>,
+    availability: Option<ChatAvailability>,
+    citations: Vec<ChatCitation>,
+}
+
 pub(super) fn chat_output_schema_for(proposals_allowed: bool) -> OutputSchema {
-    let mut required = vec![
-        "answer",
-        "replyDraft",
-        "sourceThreadIds",
-        "availability",
-        "citations",
-    ];
-    let mut properties = serde_json::Map::from_iter([
-        ("answer".to_string(), json!({"type": "string"})),
-        (
-            "replyDraft".to_string(),
-            json!({"type": ["string", "null"]}),
-        ),
-        (
-            "sourceThreadIds".to_string(),
-            json!({"type": "array", "items": {"type": "string"}}),
-        ),
-        (
-            "citations".to_string(),
-            json!({
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["claim", "excerpt", "sourceMessageId", "attachmentIndex"],
-                    "properties": {
-                        "claim": {"type": "string"},
-                        "excerpt": {"type": "string"},
-                        "sourceMessageId": {"type": ["string", "null"]},
-                        "attachmentIndex": {"type": ["integer", "null"]},
-                    },
-                },
-            }),
-        ),
-        (
-            "availability".to_string(),
-            json!({
-                "type": ["object", "null"],
-                "additionalProperties": false,
-                "required": ["rangeStart", "rangeEnd", "durationMinutes", "weekdays", "dayStart", "dayEnd"],
-                "properties": {
-                    "rangeStart": {"type": "string"},
-                    "rangeEnd": {"type": "string"},
-                    "durationMinutes": {"type": ["integer", "null"], "minimum": 0},
-                    "weekdays": {"type": "array", "items": {"type": "integer"}},
-                    "dayStart": {"type": ["string", "null"]},
-                    "dayEnd": {"type": ["string", "null"]},
-                },
-            }),
-        ),
-    ]);
-    if proposals_allowed {
-        required.insert(1, "proposals");
-        properties.insert("proposals".to_string(), proposal_array_schema());
+    let mut schema = schema_value::<ChatAnswerSchema>();
+    if !proposals_allowed {
+        if let Some(properties) = schema
+            .get_mut("properties")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            properties.remove("proposals");
+        }
+        if let Some(required) = schema
+            .get_mut("required")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            required.retain(|value| value.as_str() != Some("proposals"));
+        }
     }
     OutputSchema {
         name: "thread_chat_answer",
@@ -277,12 +251,7 @@ pub(super) fn chat_output_schema_for(proposals_allowed: bool) -> OutputSchema {
         } else {
             "An answer to the user's question about their email, with optional reply draft."
         },
-        schema: json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": required,
-            "properties": properties,
-        }),
+        schema,
     }
 }
 
@@ -415,12 +384,13 @@ fn parse_chat_answer(
     })
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ChatCitation {
     claim: String,
     excerpt: String,
     source_message_id: Option<String>,
+    #[schemars(with = "Option<i64>")]
     attachment_index: Option<usize>,
 }
 

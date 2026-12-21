@@ -1,5 +1,6 @@
 //! Thread briefs, summaries, and suggested calendar additions and to-dos.
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -12,13 +13,13 @@ use super::context::{
 };
 use super::output::{decode_json_output, OutputDecodeError};
 use super::proposals::{
-    find_normalized_case_insensitive, proposal_array_schema, proposal_evidence, resolve_evidence,
-    validate_proposal_items,
+    find_normalized_case_insensitive, proposal_evidence, resolve_evidence, validate_proposal_items,
 };
 use super::provider::{
     call_provider, call_provider_reply, AiCall, AiProvider, OutputSchema, Reasoning,
     STRUCTURED_OUTPUT_TOKENS, TEXT_OUTPUT_TOKENS,
 };
+use super::schema::schema_value;
 
 pub struct SummarizeRequest {
     pub provider: AiProvider,
@@ -310,51 +311,53 @@ pub async fn analyze(request: AnalyzeRequest, api_key: &str) -> Result<ActionAna
     Ok(analysis)
 }
 
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+#[schemars(rename_all = "camelCase", deny_unknown_fields)]
+struct ActionOutputSchema {
+    proposals: Vec<ActionProposal>,
+}
+
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum BriefKind {
+    Support,
+    Deal,
+    Scheduling,
+    Decision,
+    Fyi,
+    Other,
+}
+
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+#[schemars(rename_all = "camelCase", deny_unknown_fields)]
+struct BriefOutputSchema {
+    kind: BriefKind,
+    status: String,
+    summary: Vec<String>,
+    to_close: Option<String>,
+    proposals: Vec<ActionProposal>,
+    offered_times: Option<crate::proposed_times::OfferedTimes>,
+    status_evidence: Vec<ProposalEvidence>,
+    to_close_evidence: Vec<ProposalEvidence>,
+    awaiting_reply: bool,
+}
+
 pub(super) fn action_output_schema() -> OutputSchema {
     OutputSchema {
         name: "action_proposals",
         description: "Possible meetings and tasks, each citing an exact excerpt from the thread.",
-        schema: json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["proposals"],
-            "properties": {
-                "proposals": proposal_array_schema(),
-
-            },
-        }),
+        schema: schema_value::<ActionOutputSchema>(),
     }
 }
 
 pub(super) fn brief_output_schema() -> OutputSchema {
-    let evidence = json!({"type": "array", "items": {
-        "type": "object", "additionalProperties": false,
-        "required": ["sourceMessageId", "excerpt"], "properties": {
-            "sourceMessageId": {"type": "string"}, "excerpt": {"type": "string"}
-        }
-    }});
     OutputSchema {
         name: "thread_brief",
         description: "Where the thread stands, a short summary, what would complete it, plus possible meetings and tasks, each citing an exact excerpt from the thread.",
-        schema: json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["kind", "status", "summary", "toClose", "proposals", "offeredTimes", "statusEvidence", "toCloseEvidence", "awaitingReply"],
-            "properties": {
-                "kind": {"type": "string", "enum": BRIEF_KINDS},
-                "status": {"type": "string"},
-                "statusEvidence": evidence,
-                "toCloseEvidence": evidence,
-                "awaitingReply": {"type": "boolean"},
-                "summary": {"type": "array", "items": {"type": "string"}},
-                "toClose": {"anyOf": [{"type": "null"}, {"type": "string"}]},
-                "proposals": proposal_array_schema(),
-                "offeredTimes": {"anyOf": [{"type":"null"}, {"type":"object", "additionalProperties":false,
-                    "required":["sourceMessageId","times"], "properties": {
-                        "sourceMessageId":{"type":"string"}, "times":crate::proposed_times::times_schema()
-                    }}]},
-            },
-        }),
+        schema: schema_value::<BriefOutputSchema>(),
     }
 }
 
@@ -818,7 +821,7 @@ struct SummaryWindowMessage<'a> {
     body_text: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RawSummaryBullet {
     text: String,
@@ -826,7 +829,7 @@ struct RawSummaryBullet {
     excerpt: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RawThreadSummary {
     bullets: Vec<RawSummaryBullet>,
@@ -839,29 +842,7 @@ pub(super) fn summary_output_schema() -> OutputSchema {
     OutputSchema {
         name: "thread_summary",
         description: "Short plain-text summary bullets and optional earlier-context recap, each backed by an exact message excerpt.",
-        schema: json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["bullets", "earlier", "earlierSourceMessageId", "earlierExcerpt"],
-            "properties": {
-                "bullets": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["text", "sourceMessageId", "excerpt"],
-                        "properties": {
-                            "text": { "type": "string" },
-                            "sourceMessageId": { "type": "string" },
-                            "excerpt": { "type": "string" }
-                        }
-                    }
-                },
-                "earlier": { "type": ["string", "null"] },
-                "earlierSourceMessageId": { "type": ["string", "null"] },
-                "earlierExcerpt": { "type": ["string", "null"] }
-            }
-        }),
+        schema: schema_value::<RawThreadSummary>(),
     }
 }
 

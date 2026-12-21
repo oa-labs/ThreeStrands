@@ -4,6 +4,7 @@
 //! SQLite transcript segment citations.
 use std::collections::{HashMap, HashSet};
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -11,6 +12,7 @@ use super::output::strip_markdown_fences;
 use super::provider::{
     call_provider_reply, AiCall, AiProvider, OutputSchema, Reasoning, STRUCTURED_OUTPUT_TOKENS,
 };
+use super::schema::schema_value;
 use crate::recording::{policy, runtime::TranscriptSpeaker};
 
 const MAX_RECAP_DECISIONS: usize = 7;
@@ -126,7 +128,17 @@ pub struct MeetingRecapRequest {
     pub range: Option<RecapTimeRange>,
 }
 
-#[derive(Deserialize)]
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum RecapOwner {
+    You,
+    Attendee,
+    Unclear,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 struct RawRecap {
     #[serde(default)]
@@ -139,25 +151,29 @@ struct RawRecap {
     open_questions: Vec<RawTextItem>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(inline, deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 struct RawTextItem {
     #[serde(default)]
     text: String,
     #[serde(default)]
+    #[schemars(with = "Vec<i64>")]
     segment_ids: Vec<usize>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(inline, deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 struct RawActionItem {
     #[serde(default)]
     text: String,
     #[serde(default)]
+    #[schemars(with = "RecapOwner")]
     owner: String,
-    #[serde(default)]
     assignee: Option<String>,
     #[serde(default)]
+    #[schemars(with = "Vec<i64>")]
     segment_ids: Vec<usize>,
 }
 
@@ -473,52 +489,7 @@ pub(crate) fn output_schema() -> OutputSchema {
     OutputSchema {
         name: "meeting_recap",
         description: "Source-grounded summary, decisions, actions, and open questions for a recorded meeting.",
-        schema: json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["summary", "decisions", "actions", "openQuestions"],
-            "properties": {
-                "summary": { "type": "string" },
-                "decisions": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["text", "segmentIds"],
-                        "properties": {
-                            "text": { "type": "string" },
-                            "segmentIds": { "type": "array", "items": { "type": "integer" } }
-                        }
-                    }
-                },
-                "actions": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["text", "owner", "assignee", "segmentIds"],
-                        "properties": {
-                            "text": { "type": "string" },
-                            "owner": { "type": "string", "enum": ["you", "attendee", "unclear"] },
-                            "assignee": { "type": ["string", "null"] },
-                            "segmentIds": { "type": "array", "items": { "type": "integer" } }
-                        }
-                    }
-                },
-                "openQuestions": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["text", "segmentIds"],
-                        "properties": {
-                            "text": { "type": "string" },
-                            "segmentIds": { "type": "array", "items": { "type": "integer" } }
-                        }
-                    }
-                }
-            }
-        }),
+        schema: schema_value::<RawRecap>(),
     }
 }
 

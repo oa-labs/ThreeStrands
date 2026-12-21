@@ -15,7 +15,7 @@ fn action_fallback_prompt() -> String {
     let base = action_system_prompt(false);
     super::super::prompts::with_schema_fallback(&base, Some(&action_output_schema())).into_owned()
 }
-use crate::ai::proposals::{resolve_evidence, MAX_ACTION_PROPOSALS};
+use crate::ai::proposals::{proposal_array_schema, resolve_evidence, MAX_ACTION_PROPOSALS};
 use crate::ai::test_support::{brief_messages, task_proposal_json};
 use crate::models::ProposalEvidence;
 
@@ -539,19 +539,26 @@ fn brief_prompts_name_the_reader_you_however_a_message_names_them() {
 #[test]
 fn brief_output_schema_requires_kind_status_and_to_close() {
     let schema = brief_output_schema().schema;
+    let mut required: Vec<_> = schema["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|field| field.as_str().unwrap())
+        .collect();
+    required.sort_unstable();
     assert_eq!(
-        schema["required"],
-        json!([
+        required,
+        [
+            "awaitingReply",
             "kind",
+            "offeredTimes",
+            "proposals",
             "status",
+            "statusEvidence",
             "summary",
             "toClose",
-            "proposals",
-            "offeredTimes",
-            "statusEvidence",
             "toCloseEvidence",
-            "awaitingReply"
-        ])
+        ]
     );
     assert_eq!(schema["properties"]["kind"]["enum"], json!(BRIEF_KINDS));
 }
