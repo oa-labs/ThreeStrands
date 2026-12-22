@@ -816,6 +816,24 @@ test("opens Superhuman-compatible folder destinations", async ({ page }) => {
   await expect(page.getByRole("dialog", { name: "Manage Labels" })).toBeVisible();
 });
 
+test("cycles Split Inboxes after selecting conversation sidebar text", async ({ page }) => {
+  await page.goto("/");
+  const context = page.getByRole("complementary", { name: "Conversation context" });
+  const main = page.getByRole("tab", { name: /^Main/ });
+  const starred = page.getByRole("tab", { name: /^Starred/ });
+  await expect(main).toHaveAttribute("aria-selected", "true");
+  await expect(starred).toBeVisible();
+
+  const sidebarText = context.getByText("Archive a conversation", { exact: true });
+  for (const [key, destination] of [["Tab", starred], ["Shift+Tab", main]] as const) {
+    await sidebarText.dblclick({ position: { x: 14, y: 8 } });
+    await expect.poll(() => page.evaluate(() => window.getSelection()?.toString().trim())).toBe("Archive");
+    await expect(context).toBeFocused();
+    await page.keyboard.press(key);
+    await expect(destination).toHaveAttribute("aria-selected", "true");
+  }
+});
+
 test("marks an unread conversation read after the configured delay", async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem("threestrands.settings.autoReadDelaySeconds", "60");

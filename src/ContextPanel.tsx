@@ -241,7 +241,7 @@ export function ContextPanel({ detail, accounts, selectedEmail = null, readingMe
   const showMessage = onShowMessage ?? ((threadId: string) => onOpenThread(threadId));
   const sky = useWorkspaceBackdrop("mail");
   return (
-    <aside id="mail-side-panel" className="context-panel mail-context-panel" aria-label="Conversation context" tabIndex={-1} onKeyDown={onKeyDown}>
+    <aside id="mail-side-panel" className="context-panel mail-context-panel" aria-label="Conversation context" tabIndex={-1} data-mailbox-tab-shortcut onKeyDown={onKeyDown}>
       {onboarding}
       {detail && reply ? reply.checks : null}
       {detail ? null : sky.enabled || loading ? (
