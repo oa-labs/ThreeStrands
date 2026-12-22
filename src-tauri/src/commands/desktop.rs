@@ -389,6 +389,7 @@ pub(crate) fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + S
         commands::recordings::recording_stop,
         commands::recordings::list_recordings,
         commands::recordings::delete_recording,
+        commands::recordings::dismiss_recording_review,
         commands::recordings::delete_recording_audio,
         commands::recordings::recordings_usage,
         commands::recordings::delete_all_recording_audio,

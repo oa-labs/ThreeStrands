@@ -1,5 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { saveAiModel, saveAiProvider } from "./aiSettings";
 import { mailClient } from "./data/client";
 import type { MeetingRecording, RecordingSettings, RecordingStatus, ScheduleEvent } from "./domain";
 import type { NoteReference } from "./noteEntities";
@@ -362,5 +363,30 @@ describe("useMeetingRecording", () => {
     expect(startRecording).toHaveBeenCalledOnce();
     expect(continueRecording).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalled();
+  });
+
+  it("auto-summarizes an undismissed transcription but not a dismissed one", async () => {
+    saveAiProvider("openai");
+    saveAiModel("gpt-4o");
+    const { result } = setup(settings({ summarizeWithAi: true }));
+    await waitFor(() => expect(result.current.enabled).toBe(true));
+    await waitFor(() => expect(bus.handlers.get("recordings-changed")?.size).toBe(1));
+    const reviewContext = vi.spyOn(mailClient, "recordingReviewContext").mockImplementation(async (id: string) => ({
+      recording: continuableRow({ id, state: "transcribed", continuable: false, reviewDismissed: id === "r-dismissed" }),
+      recap: null, transcriptBytes: 10, overBudget: false, durationMs: 60_000, hasUserNotes: false, notesExcludedFromAi: false,
+    }));
+    const summarize = vi.spyOn(mailClient, "summarizeRecording").mockResolvedValue({
+      summary: "", decisions: [], actions: [], openQuestions: [], withheldCount: 0, includedNotes: false, range: null,
+    });
+
+    emit("recordings-changed", { recordingId: "r-ok" });
+    await waitFor(() => expect(summarize).toHaveBeenCalledExactlyOnceWith(
+      "r-ok", "openai", "gpt-4o", null, "default", false, null, null,
+    ));
+
+    emit("recordings-changed", { recordingId: "r-dismissed" });
+    await waitFor(() => expect(reviewContext).toHaveBeenCalledWith("r-dismissed"));
+    await act(async () => {});
+    expect(summarize).toHaveBeenCalledTimes(1);
   });
 });

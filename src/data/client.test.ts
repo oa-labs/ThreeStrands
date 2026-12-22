@@ -139,6 +139,7 @@ describe("native account requests", () => {
       [() => client.stopRecording(), "recording_stop", undefined],
       [() => client.listRecordings(eventRef), "list_recordings", { eventRef }],
       [() => client.deleteRecording("r1"), "delete_recording", { id: "r1" }],
+      [() => client.dismissRecordingReview("r1"), "dismiss_recording_review", { id: "r1" }],
       [() => client.deleteRecordingAudio("r1"), "delete_recording_audio", { id: "r1" }],
       [() => client.recordingsUsage(), "recordings_usage", undefined],
       [() => client.deleteAllRecordingAudio(), "delete_all_recording_audio", undefined],

@@ -75,4 +75,19 @@ describe("demo transcription", () => {
     await demo.deleteRecording(rows[0].id);
     await expect(demo.recordingTranscript(rows[0].id)).rejects.toThrow();
   });
+
+  it("dismisses a review, leaves it out of the latest choice, and continuing clears it", async () => {
+    const demo = createDemoRecordings({ seed: [meeting] });
+    const [first, second] = await demo.listRecordings(meeting);
+    expect((await demo.latestTranscribedRecording())?.id).toBe(first.id);
+    await demo.dismissRecordingReview(first.id);
+    const rows = await demo.listRecordings(meeting);
+    expect(rows.find((row) => row.id === first.id)).toMatchObject({ reviewDismissed: true, state: "transcribed" });
+    expect((await demo.latestTranscribedRecording())?.id).toBe(second.id);
+    await expect(demo.dismissRecordingReview("missing")).rejects.toThrow("Recording not found.");
+    await demo.continueRecording(first.id);
+    await demo.stopRecording();
+    const continued = (await demo.listRecordings(meeting)).find((row) => row.id === first.id);
+    expect(continued).toMatchObject({ reviewDismissed: false });
+  });
 });

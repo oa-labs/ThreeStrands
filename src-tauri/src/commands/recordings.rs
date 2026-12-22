@@ -121,6 +121,15 @@ pub(crate) async fn delete_recording(id: String, state: State<'_, AppState>) -> 
 }
 
 #[tauri::command]
+pub(crate) async fn dismiss_recording_review(
+    id: String,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    let runtime = state.recording.clone();
+    run_database_task(move || runtime.dismiss_recording_review(&id)).await
+}
+
+#[tauri::command]
 pub(crate) async fn delete_recording_audio(
     id: String,
     state: State<'_, AppState>,

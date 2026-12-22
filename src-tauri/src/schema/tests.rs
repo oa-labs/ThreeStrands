@@ -1492,6 +1492,71 @@ fn v164_adds_signing_preferences_keyed_by_account_and_address() {
 }
 
 #[test]
+fn v165_adds_review_dismissed_at_to_meeting_recordings_and_keeps_rows() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
+    super::migrate(&mut connection).unwrap();
+    // Back the database up to v164 without the column, with a recording in it.
+    connection
+        .execute_batch(
+            "ALTER TABLE meeting_recordings DROP COLUMN review_dismissed_at;
+             INSERT INTO meeting_recordings(id,title,started_at,state,audio_dir)
+             VALUES('r165','Sync','2026-11-27T10:00:00Z','transcribed','/a/r165');
+             PRAGMA user_version=164;",
+        )
+        .unwrap();
+    let has_column = |connection: &Connection| -> bool {
+        connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('meeting_recordings') WHERE name='review_dismissed_at')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert!(!has_column(&connection));
+    super::migrate(&mut connection).unwrap();
+    assert!(has_column(&connection));
+    let dismissed_at = |connection: &Connection| -> Option<String> {
+        connection
+            .query_row(
+                "SELECT review_dismissed_at FROM meeting_recordings WHERE id='r165'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(
+        dismissed_at(&connection),
+        None,
+        "existing recordings start undismissed"
+    );
+    let title: String = connection
+        .query_row(
+            "SELECT title FROM meeting_recordings WHERE id='r165'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(title, "Sync", "existing rows are kept");
+    connection
+        .execute(
+            "UPDATE meeting_recordings SET review_dismissed_at='2026-11-27T12:00:00Z' WHERE id='r165'",
+            [],
+        )
+        .unwrap();
+    // Re-running the guarded migration keeps the stamped dismissal.
+    connection
+        .execute_batch("PRAGMA user_version=164;")
+        .unwrap();
+    super::migrate(&mut connection).unwrap();
+    assert_eq!(
+        dismissed_at(&connection).as_deref(),
+        Some("2026-11-27T12:00:00Z")
+    );
+}
+
+#[test]
 fn v130_rebuilds_agent_proposals_to_accept_digest_item_and_keeps_rows() {
     let mut connection = Connection::open_in_memory().unwrap();
     connection.execute_batch(super::INITIAL_SCHEMA).unwrap();

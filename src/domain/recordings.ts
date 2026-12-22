@@ -82,6 +82,8 @@ export type MeetingRecording = {
   transcriptionWaitReason?: string;
   hasRecap?: boolean;
   reviewedOperationId?: string | null;
+  /** True once the user dismissed this recording's review (Don't Review); it then leaves the tray's Review list and automatic summaries. */
+  reviewDismissed?: boolean;
   /** True when this recording can be continued (see the backend eligibility rules). */
   continuable?: boolean;
   tracks: { track: RecordingTrackName; state: "active" | "failed" | "unavailable"; deviceName: string | null; firstFrameOffsetMs: number | null; error: string | null }[];

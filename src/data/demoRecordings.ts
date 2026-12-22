@@ -114,7 +114,7 @@ export function createDemoRecordings(options: {
       const recording: MeetingRecording = {
         id, eventRef, title: "Weekly Sync", startedAt: new Date(startedAt).toISOString(), endedAt: new Date(startedAt + 42 * 60_000).toISOString(),
         durationMs: 42 * 60_000, state: "recorded", error: null, audioDeleted: false, transcriptionPercent: null, tracks: track(micOnly ? "unavailable" : "active"),
-        hasRecap: false, reviewedOperationId: null,
+        hasRecap: false, reviewedOperationId: null, reviewDismissed: false,
       };
       recordings.push(recording);
       transcribe(recording);
@@ -162,6 +162,7 @@ export function createDemoRecordings(options: {
       recording.endedAt = null;
       recording.error = null;
       recording.continuable = false;
+      recording.reviewDismissed = false;
       recording.hasRecap = false;
       transcripts.delete(id);
       recaps.delete(id);
@@ -183,7 +184,7 @@ export function createDemoRecordings(options: {
         recordings.unshift({
           id: active.id, eventRef: active.request.eventRef, title: active.request.title,
           startedAt: new Date(active.startedAt).toISOString(), endedAt: new Date().toISOString(), durationMs: duration, state: "recorded", error: null,
-          audioDeleted: false, transcriptionPercent: null, tracks: track("active"), hasRecap: false, reviewedOperationId: null,
+          audioDeleted: false, transcriptionPercent: null, tracks: track("active"), hasRecap: false, reviewedOperationId: null, reviewDismissed: false,
         });
         audio.add(active.id);
         pickUp();
@@ -201,6 +202,11 @@ export function createDemoRecordings(options: {
       if (index >= 0) recordings.splice(index, 1);
       audio.delete(id);
       transcripts.delete(id);
+    },
+    async dismissRecordingReview(id: string) {
+      const recording = recordings.find((candidate) => candidate.id === id);
+      if (!recording) throw new Error("Recording not found.");
+      recording.reviewDismissed = true;
     },
     async deleteRecordingAudio(id: string) {
       audio.delete(id);
@@ -271,7 +277,7 @@ export function createDemoRecordings(options: {
     },
     async latestTranscribedRecording() {
       pickUp();
-      const found = recordings.find((recording) => recording.state === "transcribed") ?? null;
+      const found = recordings.find((recording) => recording.state === "transcribed" && !recording.reviewDismissed) ?? null;
       return structuredClone(found);
     },
     async recordingReviewContext(id: string): Promise<RecordingReviewContext> {
