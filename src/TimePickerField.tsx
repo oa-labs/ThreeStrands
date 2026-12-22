@@ -26,7 +26,14 @@ const times = Array.from({ length: 96 }, (_, index) => {
   return { value, label: formatEventTime(value) };
 });
 
-export function TimePickerField({ label, value, onChange }: { label: string; value: string; onChange(value: string): void }) {
+export function TimePickerField({ label, value, onChange, commitOnBlur = false, errorId }: {
+  label: string;
+  value: string;
+  onChange(value: string): void;
+  /** Keep typing local until blur, Enter, or a suggestion is picked. Open suggestions on demand. */
+  commitOnBlur?: boolean;
+  errorId?: string;
+}) {
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -45,8 +52,15 @@ export function TimePickerField({ label, value, onChange }: { label: string; val
   }, [text]);
   function show() {
     const canonical = parseEventTime(text);
-    setActive(canonical ? times.findIndex((time) => time.value === canonical) : 36);
+    const index = canonical ? times.findIndex((time) => commitOnBlur ? time.value >= canonical : time.value === canonical) : 36;
+    setActive(commitOnBlur && index < 0 ? times.length - 1 : index);
     setOpen(true);
+  }
+  function commitText() {
+    if (!draft || draft.value !== value) return;
+    const parsed = parseEventTime(text);
+    setDraft(parsed ? null : { text, value: "" });
+    onChange(parsed ?? "");
   }
   function choose(index: number) {
     if (input.current?.matches(":disabled")) return;
@@ -58,20 +72,25 @@ export function TimePickerField({ label, value, onChange }: { label: string; val
   return <div className="time-picker-field">
     <input ref={input} aria-label={label} role="combobox" aria-autocomplete="list" aria-expanded={open}
       aria-controls={open ? id : undefined} aria-activedescendant={open && active >= 0 ? `${id}-${active}` : undefined}
+      aria-invalid={errorId ? true : undefined} aria-describedby={errorId}
       type="text" autoComplete="off" placeholder="9:00 AM" required value={text}
-      onFocus={(event) => { event.currentTarget.select(); show(); }} onClick={() => { if (!open) show(); }}
+      onFocus={(event) => { event.currentTarget.select(); if (!commitOnBlur) show(); }} onClick={() => { if (!open) show(); }}
       onChange={(event) => {
         const next = event.target.value;
         const parsed = parseEventTime(next);
-        setDraft({ text: next, value: parsed ?? "" });
+        setDraft({ text: next, value: commitOnBlur ? value : parsed ?? "" });
         input.current?.setCustomValidity(next && !parsed ? "Enter a time such as 8:50 AM or 14:30." : "");
-        onChange(parsed ?? "");
-        setActive(parsed ? times.findIndex((time) => time.value === parsed) : -1);
-        setOpen(true);
+        if (commitOnBlur) {
+          setActive(-1);
+        } else {
+          onChange(parsed ?? "");
+          setActive(parsed ? times.findIndex((time) => time.value === parsed) : -1);
+          setOpen(true);
+        }
       }}
       onBlur={() => {
-        const parsed = parseEventTime(text);
-        if (parsed || !text) setDraft(null);
+        if (commitOnBlur) commitText();
+        else if (parseEventTime(text) || !text) setDraft(null);
         setOpen(false);
       }}
       onKeyDown={(event) => {
@@ -81,17 +100,21 @@ export function TimePickerField({ label, value, onChange }: { label: string; val
           else setActive((previous) => previous < 0
             ? Math.max(0, times.findIndex((time) => time.value >= (parseEventTime(text) ?? "09:00")))
             : (previous + (event.key === "ArrowDown" ? 1 : -1) + times.length) % times.length);
-        } else if (event.key === "Enter" && open && !event.metaKey && !event.ctrlKey) {
+        } else if (event.key === "Enter" && (open || commitOnBlur) && !event.metaKey && !event.ctrlKey) {
           event.preventDefault();
-          if (active >= 0) choose(active);
-          else { setOpen(false); if (parseEventTime(text)) setDraft(null); }
+          if (open && active >= 0) choose(active);
+          else {
+            setOpen(false);
+            if (commitOnBlur) commitText();
+            else if (parseEventTime(text)) setDraft(null);
+          }
         } else if (event.key === "Escape" && open) {
           event.preventDefault(); event.stopPropagation(); setOpen(false);
         }
       }} />
     {open ? <div ref={list} id={id} role="listbox" aria-label={`${label} suggestions`} className="time-picker-options">
       {times.map((time, index) => <div key={time.value} id={`${id}-${index}`} role="option" aria-selected={value === time.value}
-        data-active={active === index} onMouseDown={(event) => { event.preventDefault(); choose(index); }}>
+        data-active={active === index} onMouseDown={(event) => { event.preventDefault(); choose(index); }} onClick={() => choose(index)}>
         {time.label}
       </div>)}
     </div> : null}

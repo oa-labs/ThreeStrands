@@ -148,13 +148,8 @@
 .more-actions-menu { position: absolute; z-index: var(--z-local-popover); top: calc(100% + var(--space-1)); right: 0; width: max-content; padding: var(--space-1); }
 .more-actions-item { display: flex; align-items: center; width: 100%; min-height: var(--control-h); padding: var(--space-2); border: 0; border-radius: var(--radius-sm); color: var(--text); background: transparent; font-size: var(--text-control); text-align: left; cursor: pointer; }
 .more-actions-item:hover, .more-actions-item:focus-visible { background: var(--hover); }
-.availability-windows { display: grid; gap: var(--space-1-5); }
-.availability-window { display: grid; grid-template-columns: 150px minmax(0, 1fr); align-items: start; gap: var(--space-1-5); font-size: var(--text-secondary); }
 .availability-window > label { display: flex; min-height: var(--control-h); align-items: center; gap: var(--space-1); }
 .availability-window > .settings-hint { align-self: center; }
-.availability-slots { display: grid; justify-items: start; gap: var(--space-1-5); }
-.availability-slot { display: grid; grid-template-columns: 92px auto 92px var(--control-h-xs) var(--control-h-xs); align-items: center; gap: var(--space-1-5); }
-.availability-window input[type="time"] { min-width: 0; height: var(--control-h); padding: 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-xs); background: var(--input); color: var(--text); font: inherit; font-size: var(--text-control); }
 .settings-field-fixed { flex-wrap: nowrap; justify-content: flex-start; }
 .settings-field-fixed > span { flex: 0 0 150px; white-space: nowrap; }
 .settings-field-fixed.settings-field-inline select { flex: 0 0 auto; width: 200px; }

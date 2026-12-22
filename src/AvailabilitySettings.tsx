@@ -1,9 +1,10 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { Plus, X } from "lucide-react";
 import { MEETING_TYPES, type Account, type MeetingType, type AvailabilityPreferences, type AvailabilityProfile, type AvailabilityProfiles, type AvailabilityWindow } from "./domain";
 import { formatClockTime } from "./agendaEvents";
 import { ICON_SIZE } from "./iconSizes";
 import { InlineConfirm } from "./InlineConfirm";
+import { TimePickerField } from "./TimePickerField";
 import {
   DEFAULT_AVAILABILITY_PROFILES,
   DRIVE_TIME_BUFFER_OPTIONS,
@@ -189,6 +190,45 @@ export function summarizeAvailableHours(windows: AvailabilityWindow[]): string {
   return shown.join(" · ");
 }
 
+function AvailabilitySlot({ label, suffix, window, onChange, children }: {
+  label: string;
+  suffix: string;
+  window: AvailabilityWindow;
+  onChange(value: AvailabilityWindow): void;
+  children: ReactNode;
+}) {
+  const errorId = useId();
+  const [pending, setPending] = useState<{ savedStart: string; savedEnd: string; value: AvailabilityWindow } | null>(null);
+  // A copied or synced range can replace the saved range while a draft is invalid.
+  const current = pending?.savedStart === window.start && pending.savedEnd === window.end;
+  if (pending && !current) setPending(null);
+  const { start, end } = current ? pending.value : window;
+  const invalidTime = !start || !end;
+  const invalidRange = !invalidTime && start >= end;
+
+  function commit(field: "start" | "end", value: string) {
+    const next = { ...window, start, end, [field]: value };
+    if (!next.start || !next.end || next.start >= next.end) {
+      setPending({ savedStart: window.start, savedEnd: window.end, value: next });
+      return;
+    }
+    setPending(null);
+    if (next.start !== window.start || next.end !== window.end) onChange(next);
+  }
+
+  return <div className="availability-slot">
+    <TimePickerField label={`${label} Start${suffix}`} value={start} commitOnBlur
+      errorId={!start || invalidRange ? errorId : undefined} onChange={(value) => commit("start", value)} />
+    <span>to</span>
+    <TimePickerField label={`${label} End${suffix}`} value={end} commitOnBlur
+      errorId={!end || invalidRange ? errorId : undefined} onChange={(value) => commit("end", value)} />
+    {children}
+    {invalidTime || invalidRange ? <span className="availability-slot-error" id={errorId} role="status">
+      {invalidTime ? "Enter a time such as 6:30 PM or 18:30." : "End time must be after start time."}
+    </span> : null}
+  </div>;
+}
+
 /** The profiles page: each profile's hours, with the settings every profile shares kept apart. */
 export function AvailabilityProfilesSettings({
   preferences,
@@ -295,8 +335,8 @@ export function AvailabilityProfilesSettings({
       setTimeZoneError("Choose a valid timezone, such as America/New_York.");
     }
   };
-  const updateWindow = (target: AvailabilityWindow, patch: Partial<Pick<AvailabilityWindow, "start" | "end">>) => {
-    updateHours({ workingWindows: editing.workingWindows.map((window) => window === target ? { ...window, ...patch } : window) });
+  const updateWindow = (target: AvailabilityWindow, value: AvailabilityWindow) => {
+    updateHours({ workingWindows: editing.workingWindows.map((window) => window === target ? value : window) });
   };
   const addWindow = (window: AvailabilityWindow) => updateHours({ workingWindows: [...editing.workingWindows, window] });
   const removeWindows = (shouldRemove: (window: AvailabilityWindow) => boolean) => updateHours({
@@ -411,7 +451,7 @@ export function AvailabilityProfilesSettings({
             <button className="btn btn-sm" type="button" onClick={() => updateHours({ workingWindows: [] })}>Clear</button>
           </span>
         </div>
-        <div className="availability-windows">
+        <div className="availability-windows" key={selected.id}>
           {weekdayLabels.map((label, weekday) => {
             const dayWindows = editing.workingWindows.filter((candidate) => candidate.weekday === weekday);
             const next = dayWindows.length < MAX_WORKING_WINDOWS_PER_DAY ? nextWorkingWindow(weekday, dayWindows) : null;
@@ -426,10 +466,7 @@ export function AvailabilityProfilesSettings({
                     {dayWindows.map((window, index) => {
                       const suffix = index === 0 ? "" : ` ${index + 1}`;
                       return (
-                        <div className="availability-slot" key={index}>
-                          <input type="time" aria-label={`${label} Start${suffix}`} value={window.start} onChange={(event) => updateWindow(window, { start: event.target.value })} />
-                          <span>to</span>
-                          <input type="time" aria-label={`${label} End${suffix}`} value={window.end} onChange={(event) => updateWindow(window, { end: event.target.value })} />
+                        <AvailabilitySlot key={index} label={label} suffix={suffix} window={window} onChange={(value) => updateWindow(window, value)}>
                           {dayWindows.length > 1 ? (
                             <button className="btn-icon btn-icon-sm" type="button" title="Remove slot" aria-label={`Remove ${label} slot ${index + 1}`} onClick={() => removeWindows((candidate) => candidate === window)}>
                               <X size={ICON_SIZE.sm} />
@@ -440,7 +477,7 @@ export function AvailabilityProfilesSettings({
                               <Plus size={ICON_SIZE.sm} />
                             </button>
                           ) : null}
-                        </div>
+                        </AvailabilitySlot>
                       );
                     })}
                     {windowsOverlap(dayWindows) ? <span className="settings-hint">Overlapping slots count as one.</span> : null}
