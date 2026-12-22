@@ -64,7 +64,7 @@ An email can also offer dates with no times, such as "Dinner: Jan. 9, 15, 16". E
 
 To take one of the times, select just that one and click **Accept & Add to Calendar**. The new event opens already filled in, and once you save it, a reply confirming the time you saved is drafted for you, even if you changed it. To take one of the dates, select just that one and click **Choose a Time & Add to Calendar**. The new event opens at the first free time that day; change it if you like, and the reply confirms the time you saved, or only the date if you save an all-day event.
 
-If the email doesn't name a timezone, use **Change** beside **Times in …** to switch to the sender's timezone. Open **From the email** under an option to see its original wording. **Check Again** repeats the check, and **Find Other Times** searches your usual hours instead. If the offered times couldn't be verified, the brief still appears with a warning, and **Find Times** retries.
+If the email doesn't name a timezone, use **Change** beside **Times in …** to switch to the sender's timezone. **Check Again** repeats the check, and **Find Other Times** searches your usual hours instead. If the offered times couldn't be verified, the brief still appears with a warning, and **Find Times** retries.
 
 ### Include Coworkers {#include-coworkers}
 

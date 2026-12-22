@@ -164,7 +164,7 @@ describe("component typography", () => {
     expect(sizeOf(".context-status")).toBe("--text-meta");
     expect(sizeOf(".context-section-note")).toBe("--text-meta");
     expect(sizeOf(".proposed-times-zone select")).toBe("--text-control");
-    expect(sizeOf(".proposed-times-list details")).toBe("--text-meta");
+    expect(sizeOf(".proposed-time-detail")).toBe("--text-meta");
   });
 
   it("sets a day's event cards in context-panel roles rather than the inherited shell size", () => {

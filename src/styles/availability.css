@@ -96,10 +96,8 @@
 .proposed-times-month { margin: 0 0 var(--space-1); font-size: var(--text-meta); font-weight: var(--weight-semibold); }
 .proposed-time { display: grid; gap: var(--space-0-5); min-width: 0; }
 .proposed-time-title { min-width: 0; overflow-wrap: anywhere; }
-/* Status and source text start under the time's title. */
-.proposed-time-detail,
-.proposed-times-list details { padding-inline-start: var(--slot-title-inset); color: var(--muted); font-size: var(--text-meta); overflow-wrap: anywhere; }
-.proposed-times-list details p { margin-block: var(--space-1); }
+/* Status starts under the time's title. */
+.proposed-time-detail { padding-inline-start: var(--slot-title-inset); color: var(--muted); font-size: var(--text-meta); overflow-wrap: anywhere; }
 /* The one action that sends something gets its own row; the rest follow it. */
 .proposed-times-actions > .btn-primary { flex: 1 1 100%; }
 

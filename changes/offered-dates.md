@@ -6,6 +6,8 @@
 ### Improved
 - Dates offered for a breakfast, lunch, dinner, or coffee use the hours and default duration
   of the profile you chose for it in **Settings → Meeting Types**.
+- Each offered time takes up less room, without a **From the email** line repeating the message
+  you're reading.
 - Offered times that can't be read now say whether the date or the time is unclear.
 
 ### Fixed

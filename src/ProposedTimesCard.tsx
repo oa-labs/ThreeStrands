@@ -332,7 +332,6 @@ export function ProposedTimesCard({ times: offered, preferences: givenPreference
         </label>}
       >
         <span className="proposed-time-detail" id={detailId}>{detail}</span>
-        {previewSlot ? <details><summary>From the email</summary><p>{time.sourceText}</p></details> : null}
       </SlotDayToggle>
     </li>;
   };
@@ -360,7 +359,7 @@ export function ProposedTimesCard({ times: offered, preferences: givenPreference
     {needsHoursChoice ? <>
       <p className="context-status" role="status">Choose hours for this {meetingType} invitation, or associate a profile in Settings → Availability.</p>
       {profileChoice?.onOpenAvailabilitySettings ? <button type="button" className="btn btn-sm" onClick={profileChoice.onOpenAvailabilitySettings}>Availability Settings</button> : null}
-    </> : !calendarConnected ? <button type="button" className="btn btn-sm" onClick={onOpenCalendarSettings}>Connect Calendar</button> : !rows && !error ? <p className="context-status" role="status">Checking proposed times…</p> : anySelectable ? <p className="context-status">Check the times you want to offer.</p> : null}
+    </> : !calendarConnected ? <button type="button" className="btn btn-sm" onClick={onOpenCalendarSettings}>Connect Calendar</button> : !rows && !error ? <p className="context-status" role="status">Checking proposed times…</p> : anySelectable ? <p className="context-status">Check the {dateInputCount ? (exactInputCount ? "dates and times" : "dates") : "times"} you want to offer.</p> : null}
     {sharedIssues.map((issue, at) => <p key={issue} id={`${ids}-shared-issue-${at}`} className="context-status">{issue}</p>)}
     {dayGroups ? <div className="proposed-times-groups">
       {dayGroups.map((group) => <div key={group.key} className="proposed-times-group" role="group" aria-labelledby={group.headingId}>

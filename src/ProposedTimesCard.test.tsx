@@ -415,6 +415,9 @@ describe("proposed times", () => {
       </MealProvider>);
       await screen.findAllByText(/Free 5:00/);
       expect(screen.getByText("9 proposed dates")).toBeInTheDocument();
+      expect(screen.getByText("Check the dates you want to offer.")).toBeInTheDocument();
+      // The email is open beside the card, so rows don't repeat it.
+      expect(screen.queryByText("From the email")).not.toBeInTheDocument();
       expect(screen.queryByText(/Times in /)).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Change sender’s timezone" })).not.toBeInTheDocument();
       // FindTimesCard passes plan.meetingType: the dinner profile supplies hours and the 120-minute length, in person.
