@@ -130,6 +130,20 @@ describe("ImapSendingAddressesDialog", () => {
     ]);
   });
 
+  it("shows a signing row per sending address with the encrypted-reply note", async () => {
+    vi.spyOn(mailClient, "getImapSendingOptions").mockResolvedValue(options);
+    vi.spyOn(mailClient, "signingIdentities").mockResolvedValue({ storeAvailable: true, candidates: [] });
+    vi.spyOn(mailClient, "getSigningPreferences").mockImplementation(async (_account, address) => ({
+      accountId: "me@proton.me", address, signByDefault: false, certificateFingerprint: null,
+    }));
+    renderAddressesDialog();
+    const dialog = screen.getByRole("dialog", { name: "Sending Addresses" });
+    expect(await within(dialog).findByText(/may reply with encrypted mail/)).toBeVisible();
+    await waitFor(() => expect(within(dialog).getAllByText("No signing certificate for this address.")).toHaveLength(2));
+    expect(within(dialog).getByRole("checkbox", { name: "Sign by Default for me@proton.me" })).not.toBeChecked();
+    expect(within(dialog).getByRole("checkbox", { name: "Sign by Default for work@proton.me" })).not.toBeChecked();
+  });
+
   it("keeps the dialog open while saving and surfaces a load failure", async () => {
     let finish!: (value: ImapSendingOptions["identities"]) => void;
     vi.spyOn(mailClient, "getImapSendingOptions").mockResolvedValue(options);
