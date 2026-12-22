@@ -456,7 +456,80 @@ export function createDemoCalendar(sources: Sources): Pick<MailClient,
     async checkProposedTimes(request) {
       return Promise.all(request.times.map(async (time) => {
         try {
-          if (!time.localStart) throw new Error("Couldn’t tell the date or time; ask the sender in your reply");
+          if (!time.localStart && time.localDate) {
+            const preferences = request.preferences;
+            const zone = preferences.timeZone;
+            const parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(time.localDate);
+            const weekday = parts ? new Date(Date.UTC(Number(parts[1]), Number(parts[2]) - 1, Number(parts[3]))).getUTCDay() : -1;
+            if (!parts || new Date(Date.UTC(Number(parts[1]), Number(parts[2]) - 1, Number(parts[3]))).toISOString().slice(0, 10) !== time.localDate) {
+              throw new Error("Date unclear; ask which day they mean");
+            }
+            const configured = [...new Set(preferences.workingWindows.map((window) => window.weekday))];
+            if (!configured.length) throw new Error("Choose hours to check this date");
+            const chosen = configured.includes(weekday) ? weekday : configured
+              .map((candidate) => [Math.min(Math.abs(weekday - candidate), 7 - Math.abs(weekday - candidate)), candidate] as const)
+              .sort((left, right) => left[0] - right[0] || left[1] - right[1])[0][1];
+            const windows = preferences.workingWindows
+              .filter((window) => window.weekday === chosen)
+              .map((window) => [window.start, window.end] as const)
+              .sort()
+              .reduce<[string, string][]>((merged, window) => {
+                const last = merged[merged.length - 1];
+                if (last && window[0] <= last[1]) last[1] = window[1] > last[1] ? window[1] : last[1];
+                else merged.push([...window]);
+                return merged;
+              }, []);
+            const instant = (clock: string) => previewScheduleChoices(`${time.localDate}T${clock}`, zone)[0]?.scheduledAt;
+            const spans = windows.flatMap(([start, end]) => {
+              const spanStart = instant(start);
+              const spanEnd = instant(end);
+              return spanStart !== undefined && spanEnd !== undefined && spanEnd > spanStart ? [[spanStart, spanEnd]] as [number, number][] : [];
+            });
+            if (!spans.length) throw new Error("Choose hours to check this date");
+            const hoursStart = spans[0][0];
+            const hoursEnd = spans[spans.length - 1][1];
+            if (hoursEnd <= Date.now()) throw new Error("This date has passed");
+            const duration = (time.durationMinutes ?? preferences.defaultDurationMinutes) * 60_000;
+            const pad = request.inPerson ? preferences.driveTimeBufferMinutes * 60_000 : 0;
+            const busy = demoBusyIntervals(preferences.driveTimeBufferMinutes);
+            const blocked = busy.map(([start, end]) => [start - pad, end + pad] as [number, number]).sort((left, right) => left[0] - right[0]);
+            const shareable = (start: number, end: number): [number, number] | null => {
+              const step = 15 * 60_000;
+              const floor = Math.floor(start / step) * step;
+              const rounded = floor < start ? floor + step : floor;
+              const trimmed = Math.floor(end / 60_000) * 60_000;
+              return trimmed - rounded >= duration ? [rounded, trimmed] : null;
+            };
+            const openings: [number, number][] = [];
+            for (const [windowStart, windowEnd] of spans) {
+              let cursor = Math.max(windowStart, Date.now());
+              for (const [blockedStart, blockedEnd] of blocked) {
+                if (blockedEnd <= cursor) continue;
+                if (blockedStart >= windowEnd) break;
+                const opening = shareable(cursor, blockedStart);
+                if (opening) openings.push(opening);
+                cursor = blockedEnd;
+              }
+              const opening = shareable(cursor, windowEnd);
+              if (opening) openings.push(opening);
+            }
+            const total = sources.calendarOptions().filter((option) => !isHolidayCalendar(option.id) && (option.availabilitySelected ?? option.primary)).length;
+            const conflicts = busy
+              .filter(([start, end]) => start < hoursEnd && end > hoursStart)
+              .map(([start, end]) => ({ start: new Date(start).toISOString(), end: new Date(end).toISOString() }));
+            return {
+              start: null, end: null, issue: null, outsideWorkingHours: chosen !== weekday,
+              day: {
+                date: time.localDate, hoursStart: new Date(hoursStart).toISOString(), hoursEnd: new Date(hoursEnd).toISOString(),
+                openings: openings.map(([start, end]) => ({ start: new Date(start).toISOString(), end: new Date(end).toISOString() })),
+              },
+              check: {
+                status: openings.length ? (total > 0 ? "free" : "unverified") : "conflicting",
+                conflicts, checkedCalendarCount: total, totalCalendarCount: total, uncheckedCalendars: [], errors: [],
+              },
+            };
+          }
+          if (!time.localStart) throw new Error(time.unclear === "date" ? "Date unclear; ask which day they mean" : time.unclear === "time" ? "Time unclear; ask what time they mean" : "Couldn’t tell the date or time; ask the sender in your reply");
           if (!time.durationMinutes) throw new Error("Meeting length needs clarification");
           const choices = previewScheduleChoices(time.localStart, time.timeZone ?? request.assumedTimeZone);
           if (choices.length !== 1) throw new Error("This clock time needs clarification because the clocks change");
@@ -471,9 +544,9 @@ export function createDemoCalendar(sources: Sources): Pick<MailClient,
             const minute = clock.format(instant);
             if (!request.preferences.workingWindows.some((window) => window.weekday === weekday(instant) && window.start <= minute && minute < window.end)) { outsideWorkingHours = true; break; }
           }
-          return { start, end, outsideWorkingHours, issue: null, check: await this.checkProposedTime({ start, end, timeZone: request.preferences.timeZone, driveTimeBufferMinutes: request.preferences.driveTimeBufferMinutes }) };
+          return { start, end, outsideWorkingHours, issue: null, day: null, check: await this.checkProposedTime({ start, end, timeZone: request.preferences.timeZone, driveTimeBufferMinutes: request.preferences.driveTimeBufferMinutes }) };
         } catch (reason) {
-          return { start: null, end: null, outsideWorkingHours: false, check: null, issue: reason instanceof Error ? reason.message : String(reason) };
+          return { start: null, end: null, outsideWorkingHours: false, check: null, day: null, issue: reason instanceof Error ? reason.message : String(reason) };
         }
       }));
     },

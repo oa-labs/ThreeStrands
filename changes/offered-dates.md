@@ -1,0 +1,13 @@
+### New
+- When an email offers dates without times, such as "Jan. 9, 15, 16", **Availability** checks
+  each day and shows when you're free. Draft a reply naming the days that work, or pick one
+  and use **Choose a Time & Add to Calendar**.
+
+### Improved
+- Dates offered for a breakfast, lunch, dinner, or coffee use the hours and default duration
+  of the profile you chose for it in **Settings → Meeting Types**.
+- Offered times that can't be read now say whether the date or the time is unclear.
+
+### Fixed
+- After **Accept & Add to Calendar**, the drafted reply confirms the time you saved, even if
+  you changed it in the event.

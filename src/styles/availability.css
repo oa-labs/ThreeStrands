@@ -92,6 +92,8 @@
 .proposed-times-zone select,
 .proposed-times .availability-profile-select select { box-sizing: border-box; min-width: 0; max-width: 100%; height: var(--control-h-sm); padding-inline: var(--space-2); font: inherit; font-size: var(--text-control); }
 .proposed-times-list { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
+.proposed-times-groups { display: grid; gap: var(--space-3); }
+.proposed-times-month { margin: 0 0 var(--space-1); font-size: var(--text-meta); font-weight: var(--weight-semibold); }
 .proposed-time { display: grid; gap: var(--space-0-5); min-width: 0; }
 .proposed-time-title { min-width: 0; overflow-wrap: anywhere; }
 /* Status and source text start under the time's title. */

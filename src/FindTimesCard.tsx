@@ -162,7 +162,7 @@ export function FindTimesCard({
   if (!effectivePlan) return null;
   if (effectivePlan.proposedTimes?.length) return <>
     {shownReason || reasonAction ? <p className="find-times-reason">{shownReason}{shownReason && reasonAction ? " " : null}{reasonAction}</p> : null}
-    <ProposedTimesCard times={effectivePlan.proposedTimes} preferences={preferences} sender={sender} calendarConnected={calendarConnected}
+    <ProposedTimesCard times={effectivePlan.proposedTimes} preferences={preferences} meetingType={effectivePlan.meetingType ?? null} sender={sender} calendarConnected={calendarConnected}
       intoDraft={intoDraft} onReplyWithTimes={onReplyWithTimes} onAcceptTime={onAcceptTime} onOpenCalendarSettings={onOpenCalendarSettings}
       onFindOtherTimes={() => replaceSearch(
         { query: lookaheadRange(new Date()), meetingType: effectivePlan.meetingType, durationMinutes: effectivePlan.durationMinutes, durationIsDefault: effectivePlan.durationIsDefault, timeZoneAssumed: false },

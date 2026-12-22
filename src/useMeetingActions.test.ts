@@ -1,6 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { AvailabilityCandidate, ThreadDetail } from "./domain";
+import type { AvailabilityCandidate, ScheduleEvent, ThreadDetail } from "./domain";
+import { formatConfirmationText } from "./actionDrafting";
 import { useMeetingActions } from "./useMeetingActions";
 
 const preferences = {
@@ -101,5 +102,50 @@ describe("useMeetingActions offered times", () => {
     ));
     expect(result.current.meetingEventDraft?.invitees).toEqual([]);
     expect(result.current.meetingEventDraft?.sourceSender).toBe("info@northway.org");
+  });
+
+  const savedEvent = (patch: Partial<ScheduleEvent>): ScheduleEvent => ({
+    id: "event-1", accountId: "me@example.com", title: "Lunch", allDay: false,
+    start: lunch.start, end: lunch.end, ...patch,
+  });
+
+  it("confirms the saved time when the user edits it in the event dialog", () => {
+    const { result, correspondence } = setup(false);
+    act(() => result.current.acceptOfferedTime({ start: lunch.start, end: lunch.end }, null, null, "stan-message"));
+    act(() => result.current.meetingCreated(savedEvent({ start: "2099-12-03T20:00:00Z", end: "2099-12-03T21:00:00Z" })));
+    expect(correspondence.replyWithText).toHaveBeenCalledWith(
+      formatConfirmationText({ start: "2099-12-03T20:00:00Z", end: "2099-12-03T21:00:00Z" }, "America/New_York"),
+      "stan-message",
+    );
+    const text = correspondence.replyWithText.mock.calls[0][0] as string;
+    expect(text).toContain("December 3, 2099");
+    expect(text).not.toContain(formatConfirmationText({ start: lunch.start, end: lunch.end }, "America/New_York"));
+  });
+
+  it("confirms the proposed time when the user saves it unchanged", () => {
+    const { result, correspondence } = setup(false);
+    act(() => result.current.acceptOfferedTime({ start: lunch.start, end: lunch.end }, null, null, "stan-message"));
+    act(() => result.current.meetingCreated(savedEvent({})));
+    expect(correspondence.replyWithText).toHaveBeenCalledWith(
+      formatConfirmationText({ start: lunch.start, end: lunch.end }, "America/New_York"),
+      "stan-message",
+    );
+  });
+
+  it("confirms an all-day save by date only", () => {
+    const { result, correspondence } = setup(false);
+    act(() => result.current.acceptOfferedTime({ start: lunch.start, end: lunch.end }, null, null, "stan-message"));
+    act(() => result.current.meetingCreated(savedEvent({ start: "2099-12-03", end: "2099-12-04", allDay: true })));
+    const text = correspondence.replyWithText.mock.calls[0][0] as string;
+    expect(text).toMatch(/^That time works for me: \w+, December 3, 2099\.$/);
+    expect(text).not.toMatch(/\d:\d\d/);
+  });
+
+  it("drafts nothing when the event dialog is cancelled", () => {
+    const { result, correspondence } = setup(false);
+    act(() => result.current.acceptOfferedTime({ start: lunch.start, end: lunch.end }, null, null, "stan-message"));
+    expect(result.current.meetingEventDraft).not.toBeNull();
+    act(() => result.current.setMeetingEventDraft(null));
+    expect(correspondence.replyWithText).not.toHaveBeenCalled();
   });
 });

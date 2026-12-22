@@ -1422,6 +1422,50 @@ test("a Brief's offered slots reach calendar checks and a reply without a meetin
   await expect(reply.getByRole("textbox",{name:"Message Body"})).toContainText("2099");
 });
 
+test("dates offered without times are checked against chosen hours and answered by date", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(async () => {
+    const clientPath = "/src/data/client.ts";
+    const aiPath = "/src/aiSettings.ts";
+    const [{ mailClient }, { saveAiProvider, saveAiFeatures, DEFAULT_AI_FEATURES, setAiApiKey }] = await Promise.all([import(clientPath), import(aiPath)]);
+    saveAiProvider("openai");
+    saveAiFeatures({ ...DEFAULT_AI_FEATURES, summarize: true, actionExtraction: true, proactiveBriefs: false });
+    await setAiApiKey("test-key");
+    const original = mailClient.briefThread.bind(mailClient);
+    const date = (sourceText: string, localDate: string) => ({ sourceText, localStart: null, localDate, unclear: null, durationMinutes: null, timeZone: null });
+    mailClient.briefThread = async (...args: unknown[]) => ({
+      ...await original(...args), analysis: { proposals: [], hiddenCount: 0 },
+      offeredTimes: { sourceMessageId: "welcome-message", meetingType: "dinner", times: [date("Jan. 9", "2099-01-09"), date("15", "2099-01-15"), date("Feb. 4", "2099-02-04")] },
+    });
+  });
+  await page.getByRole("button", { name: /^Settings \((⌘|Ctrl\+),\)$/ }).click();
+  const settings = page.getByRole("dialog", { name: "Settings" });
+  await settings.getByRole("button", { name: "Calendar Accounts", exact: true }).click();
+  await connectCalendar(settings);
+  await settings.getByRole("button", { name: "Close", exact: true }).click();
+  const context = page.getByRole("complementary", { name: "Conversation context" });
+  await context.getByRole("button", { name: /^(Get Brief|Refresh brief)$/ }).click();
+  const proposed = context.getByRole("region", { name: "Proposed times" });
+
+  // No profile is set for dinner, so the card asks instead of guessing.
+  await expect(proposed.getByRole("status")).toContainText("Choose hours for this dinner invitation");
+  await proposed.getByRole("combobox", { name: "Hours" }).selectOption({ label: "Default" });
+  await expect(proposed.getByRole("group", { name: "January 2099" }).locator(".proposed-time-title")).toHaveText(["Fri, Jan 9", "Thu, Jan 15"]);
+  await expect(proposed.getByRole("group", { name: "February 2099" }).locator(".proposed-time-title")).toHaveText(["Wed, Feb 4"]);
+  await expect(proposed.locator(".proposed-time-detail").first()).toHaveText(/^Free /);
+  await expect(proposed.getByText(/Couldn’t tell/)).toHaveCount(0);
+
+  await proposed.getByRole("checkbox", { name: "Include Fri, Jan 9" }).check();
+  await expect(proposed.getByRole("button", { name: "Choose a Time & Add to Calendar" })).toBeVisible();
+  await proposed.getByRole("checkbox", { name: "Include Wed, Feb 4" }).check();
+  await expect(proposed.getByRole("button", { name: "Choose a Time & Add to Calendar" })).toHaveCount(0);
+  await proposed.getByRole("button", { name: "Draft Reply With Selected Dates" }).click();
+  const body = page.getByRole("dialog", { name: "Reply Message" }).getByRole("textbox", { name: "Message Body" });
+  await expect(body).toContainText("These days work for me for dinner:");
+  await expect(body).toContainText("Friday, January 9");
+  await expect(body).toContainText("Wednesday, February 4");
+});
+
 test("in a narrow window the context panel is a drawer over a full-width reader", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/");

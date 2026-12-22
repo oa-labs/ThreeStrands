@@ -8,7 +8,7 @@ import type {
   ScheduleEvent,
   ThreadDetail,
 } from "./domain";
-import { formatAvailabilityText, formatConfirmationText } from "./actionDrafting";
+import { formatAvailabilityText, formatConfirmationText, formatSavedConfirmationText } from "./actionDrafting";
 import type { CalendarAddition, ScheduleSlot } from "./MeetingScheduler";
 import { proactiveBriefSender } from "./proactiveBrief";
 import { listenForOpenedCalendarFiles } from "./calendarFiles";
@@ -111,8 +111,8 @@ export function useMeetingActions({
     accountId?: string;
     /** Added from an opened calendar file, which is dismissed once the event exists. */
     fromOpenedFile?: boolean;
-    /** Runs once the event exists, such as drafting the reply that accepts its time; never on cancel. */
-    afterCreated?: () => void;
+    /** Runs once the event exists, with the saved event, such as drafting the reply that accepts its time; never on cancel. */
+    afterCreated?: (event: ScheduleEvent) => void;
   } | null>(null);
   // .ics files macOS opened with ThreeStrands, shown one at a time.
   const [openedCalendarFiles, setOpenedCalendarFiles] = useState<{ id: number; file: OpenedCalendarFile }[]>([]);
@@ -150,7 +150,7 @@ export function useMeetingActions({
     slot: CalendarAddition,
     meeting: { title: string; participants: string[]; excerpt: string | null; location?: string | null; announced?: boolean },
     source: { from: ProposalSource; proposal: ActionProposal } | null,
-    afterCreated?: () => void,
+    afterCreated?: (event: ScheduleEvent) => void,
     /** The email the event comes from, when no suggestion names it. */
     fromMessageId?: string,
   ) => {
@@ -187,7 +187,7 @@ export function useMeetingActions({
     if (meetingEventDraft?.afterCreated) {
       // The reply comes next, so stay with the conversation instead of showing the calendar.
       setRightWorkspace(null);
-      meetingEventDraft.afterCreated();
+      meetingEventDraft.afterCreated(event);
       void refreshCalendarOptions().catch(logBackgroundFailure("Calendar listing"));
     } else {
       openCalendarView(eventDate(event), event);
@@ -215,7 +215,8 @@ export function useMeetingActions({
         ? { title: meeting.title, participants: meeting.participants, excerpt: meeting.evidence.excerpt, location: meeting.location }
         : { title: visibleDetail.thread.subject, participants: [], excerpt: null },
       source,
-      () => correspondence.replyWithText(formatConfirmationText(slot, availabilityPreferences.timeZone), sourceMessageId ?? visibleDetail.messages.at(-1)?.id),
+      // Confirm the saved event, not the proposed slot: the user may have moved it in the dialog.
+      (event) => correspondence.replyWithText(formatSavedConfirmationText(event, availabilityPreferences.timeZone), sourceMessageId ?? visibleDetail.messages.at(-1)?.id),
       // Tagged with the email that offered the time, so booking it releases this conversation's held times.
       sourceMessageId ?? visibleDetail.messages.at(-1)?.id,
     );

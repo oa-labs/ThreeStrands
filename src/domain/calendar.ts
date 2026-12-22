@@ -258,6 +258,12 @@ export type AvailabilityCandidate = {
   meetingMinutes?: number;
   /** Other conversations this time was already offered in, while the offer is held. */
   heldBy?: HeldBy[];
+  /**
+   * Display metadata for one opening of a sender-offered day: wording only,
+   * never sent to the backend or held. `whole` when the day's openings cover
+   * all of its hours, so the reply can name the date alone.
+   */
+  day?: { date: string; whole: boolean; meetingType: MeetingType | null };
 };
 
 /** A time a draft offers; held once the message is sent. */
@@ -352,14 +358,37 @@ export type ProposedTime = {
   sourceText: string;
   /** Local wall clock; null when the email needs clarification. */
   localStart: string | null;
+  /** Local `YYYY-MM-DD` day when the email offers a date with no time. */
+  localDate?: string | null;
+  /** Why neither could be read: the day itself, or only part of the day. */
+  unclear?: "date" | "time" | null;
   durationMinutes: number | null;
   /** Explicit sender timezone; null means use the visibly assumed timezone. */
   timeZone: string | null;
 };
 
-export type OfferedTimes = { sourceMessageId: string; times: ProposedTime[] };
+export type OfferedTimes = {
+  sourceMessageId: string;
+  /** The meal or coffee the offered times are for, when the email states it as the purpose. */
+  meetingType?: MeetingType | null;
+  times: ProposedTime[];
+};
 
-export type CheckProposedTimesRequest = { times: ProposedTime[]; assumedTimeZone: string; preferences: AvailabilityPreferences };
+export type CheckProposedTimesRequest = {
+  times: ProposedTime[];
+  assumedTimeZone: string;
+  preferences: AvailabilityPreferences;
+  /** Keeps the drive time buffer free beside busy time in a day's openings. */
+  inPerson?: boolean;
+};
+
+/** One offered day checked against the profile's hours in its own zone. */
+export type ProposedDay = {
+  date: string;
+  hoursStart: string;
+  hoursEnd: string;
+  openings: { start: string; end: string }[];
+};
 
 export type CheckedProposedTime = {
   start: string | null;
@@ -367,6 +396,8 @@ export type CheckedProposedTime = {
   issue: string | null;
   outsideWorkingHours: boolean;
   check: ProposedTimeCheck | null;
+  /** Set instead of start/end for a date offered with no time. */
+  day?: ProposedDay | null;
 };
 
 export type TimeSearch = {

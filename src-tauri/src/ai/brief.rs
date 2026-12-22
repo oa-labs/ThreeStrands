@@ -171,7 +171,7 @@ Brief fields:
 
 fn brief_offered_times_rules() -> String {
     format!(
-        "offeredTimes: Apply the shared slot rules to the thread and require the selected message to be marked isNew. Return {{\"sourceMessageId\":\"message-id\",\"times\":[...]}} using that message's id; the empty result is null. Keep offeredTimes independent of proposals and avoid a separate meeting proposal for each option.\n{}",
+        "offeredTimes: Apply the shared slot rules to the thread and require the selected message to be marked isNew. Return {{\"sourceMessageId\":\"message-id\",\"meetingType\":null,\"times\":[...]}} using that message's id; the empty result is null. Set meetingType to breakfast, lunch, dinner, or coffee only when that meal or coffee is the purpose of the meeting—the subject may state the purpose, but an incidental mention in the body (e.g. \"after lunch\") does not count—otherwise null; never infer it from a person or domain. Keep offeredTimes independent of proposals and avoid a separate meeting proposal for each option.\n{}",
         super::prompts::explicit_time_slots_rules()
     )
 }
@@ -729,7 +729,7 @@ fn parse_offered_times(
 ) -> Result<Option<crate::proposed_times::OfferedTimes>, String> {
     let mut offer: crate::proposed_times::OfferedTimes =
         serde_json::from_value(value).map_err(|_| "Invalid offered-time structure")?;
-    crate::proposed_times::validate_times(&offer.times)?;
+    crate::proposed_times::validate_offer(&offer)?;
     if offer.times.is_empty() {
         return Ok(None);
     }
@@ -747,7 +747,7 @@ fn parse_offered_times(
         let (_, excerpt) = resolve_evidence(&evidence, std::slice::from_ref(source))?;
         time.source_text = excerpt;
     }
-    crate::proposed_times::validate_times(&offer.times)?;
+    crate::proposed_times::validate_offer(&offer)?;
     Ok(Some(offer))
 }
 

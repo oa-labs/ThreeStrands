@@ -1048,26 +1048,47 @@ pub(crate) async fn check_proposed_times(
     let mut rows: Vec<_> = request
         .times
         .iter()
-        .map(
-            |time| match resolve(time, &request.assumed_time_zone, now) {
-                Ok((start, end)) => CheckedProposedTime {
-                    outside_working_hours: outside_hours(&start, &end, &request.preferences),
-                    start: Some(start),
-                    end: Some(end),
-                    issue: None,
-                    check: None,
-                },
-                Err(issue) => CheckedProposedTime {
+        .map(|time| {
+            // An exact time wins; a date with no time is checked as a whole
+            // day against the profile's hours in its own zone.
+            if time.local_start.is_some() {
+                match resolve(time, &request.assumed_time_zone, now) {
+                    Ok((start, end)) => CheckedProposedTime {
+                        outside_working_hours: outside_hours(&start, &end, &request.preferences),
+                        start: Some(start),
+                        end: Some(end),
+                        issue: None,
+                        check: None,
+                        day: None,
+                    },
+                    Err(issue) => CheckedProposedTime {
+                        start: None,
+                        end: None,
+                        issue: Some(issue),
+                        outside_working_hours: false,
+                        check: None,
+                        day: None,
+                    },
+                }
+            } else if time.local_date.is_some() {
+                resolve_day(time, &request.preferences, now)
+            } else {
+                CheckedProposedTime {
                     start: None,
                     end: None,
-                    issue: Some(issue),
+                    issue: Some(unresolved_issue(time)),
                     outside_working_hours: false,
                     check: None,
-                },
-            },
-        )
+                    day: None,
+                }
+            }
+        })
         .collect();
-    if let Some((start, end)) = coverage_range(&rows)? {
+    if let Some((start, end)) = read_range(
+        &rows,
+        request.in_person,
+        request.preferences.drive_time_buffer_minutes,
+    )? {
         let coverage = freebusy_coverage(
             &state.auth_config,
             &state.database,
@@ -1084,6 +1105,18 @@ pub(crate) async fn check_proposed_times(
             coverage.total,
             &coverage.unchecked,
             &coverage.errors,
+        )?;
+        check_days(
+            &mut rows,
+            &request.times,
+            &request.preferences,
+            &coverage.busy,
+            coverage.checked,
+            coverage.total,
+            &coverage.unchecked,
+            &coverage.errors,
+            request.in_person,
+            now,
         )?;
     }
     Ok(rows)
