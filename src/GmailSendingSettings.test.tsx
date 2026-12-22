@@ -54,7 +54,7 @@ describe("GmailSendingSettings", () => {
   });
   it("shows a signing row per sending address with the encrypted-reply note", async () => {
     vi.spyOn(mailClient, "listIdentities").mockResolvedValue([{ address: "me@example.com" }, { address: "alias@example.org" }]);
-    vi.spyOn(mailClient, "signingIdentities").mockResolvedValue({ storeAvailable: true, candidates: [] });
+    vi.spyOn(mailClient, "signingIdentities").mockResolvedValue({ storeAvailable: true, managesIdentities: false, candidates: [] });
     vi.spyOn(mailClient, "getSigningPreferences").mockImplementation(async (_account, address) => ({
       accountId: "me@example.com", address, signByDefault: false, certificateFingerprint: null,
     }));

@@ -12,6 +12,8 @@
 pub mod cms;
 pub mod detect;
 pub mod identity;
+#[cfg(any(target_os = "linux", test))]
+pub mod pkcs12;
 pub mod policy;
 pub mod sign;
 pub mod trust;

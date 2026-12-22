@@ -244,6 +244,13 @@ pub trait SigningIdentityStore: Send + Sync {
         now: SystemTime,
     ) -> Result<Vec<SigningCandidate>, StoreError>;
     fn signer(&self, fingerprint: &str) -> Result<Box<dyn SmimeSigner>, StoreError>;
+    /// Whether this store holds imported identities the user can add
+    /// and remove (the Linux PKCS#12 store), as opposed to a purely
+    /// enumerate-only OS store (macOS Keychain, Windows `MY`). The
+    /// settings UI offers import/remove controls only when true.
+    fn manages_identities(&self) -> bool {
+        false
+    }
 }
 
 /// This platform's signing identity store, or `None` where no
@@ -295,7 +302,7 @@ pub fn pick_signing_candidate<'a>(
         .ok_or(SigningFailure::NoCandidates)
 }
 
-fn fingerprint_hex(der: &[u8]) -> String {
+pub(crate) fn fingerprint_hex(der: &[u8]) -> String {
     use std::fmt::Write as _;
     let digest = Sha256::digest(der);
     let mut out = String::with_capacity(digest.len() * 2);
@@ -2225,11 +2232,12 @@ From the archive\r\nplain line\r\n";
 
     #[test]
     fn identity_store_trait_round_trips_and_platform_store_matches_platform() {
-        // macOS (Keychain) and Windows (MY store) have backends; other
-        // platforms report absence rather than an empty store.
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        // macOS (Keychain), Windows (MY store), and Linux (imported
+        // PKCS#12 identities) have backends; other platforms report
+        // absence rather than an empty store.
+        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
         assert!(platform_store().is_some());
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         assert!(platform_store().is_none());
 
         let signer = rsa_signer("alice@example.com");

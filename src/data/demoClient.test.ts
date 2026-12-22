@@ -23,6 +23,12 @@ describe("demo client state", () => {
     const preview = createDemoClient(defaultDemoDataset());
     const identities = await preview.signingIdentities("ME@example.com");
     expect(identities.storeAvailable).toBe(true);
+    // The demo imitates an OS store, so it never manages identities
+    // itself and the import/remove calls are unavailable.
+    expect(identities.managesIdentities).toBe(false);
+    await expect(preview.chooseSigningIdentityFile()).rejects.toThrow("isn't available in the demo");
+    await expect(preview.importSigningIdentity("token", "password")).rejects.toThrow("isn't available in the demo");
+    await expect(preview.removeSigningIdentity("fingerprint")).rejects.toThrow("isn't available in the demo");
     expect(identities.candidates).toHaveLength(1);
     expect(identities.candidates[0].subject).toContain("me@example.com");
     expect(identities.candidates[0].fingerprint).toMatch(/^[0-9a-f]{64}$/);

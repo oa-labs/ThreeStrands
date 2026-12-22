@@ -71,6 +71,14 @@ approval and boundary-level regression tests.
   message is deleted, and it is purged with its account. Harvested
   certificates are never exported, replicated to other devices, or
   sent anywhere.
+- **S/MIME signing keys**: On macOS and Windows, signing uses the OS
+  key store and the private key never leaves it. On Linux, an imported
+  PKCS#12 file's certificate chain and decrypted private key are kept only
+  in the OS secret store (Secret Service), never in the database or on
+  disk, and are deleted with the profile. Signing keys, certificates, and
+  the file's password are never exported, replicated to other devices,
+  logged, or sent anywhere; settings transfer carries only the
+  per-address signing preference.
 - **Phishing and tracking warnings**: Flag a `Reply-To` at another
   organization, links whose visible text names a different site than they
   open, destination link sites, and tracking images.

@@ -253,6 +253,9 @@ pub(crate) fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + S
         commands::signing::signing_identities,
         commands::signing::get_signing_preferences,
         commands::signing::set_signing_preferences,
+        commands::signing::choose_signing_identity_file,
+        commands::signing::import_signing_identity,
+        commands::signing::remove_signing_identity,
         // Split inboxes, snippets, and labels
         commands::settings::list_split_inboxes,
         commands::settings::create_split_inbox,

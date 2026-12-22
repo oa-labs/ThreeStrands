@@ -5,7 +5,7 @@ import type { NoteDocument, NoteTaskRecord, NoteReference, NoteBacklink, AddToNo
 import type { MeetingCapture, MeetingEntry } from "../noteMeetings";
 import type { AiRunConfig, InboxAgentConfig, InboxAgentId, InboxAgentsSnapshot, ProposalState, UpdateInboxAgentConfig } from "../domain";
 import type { CheckedProposedTime, CheckProposedTimesRequest, FindAvailabilityRequest } from "../domain";
-import type { SentInRange, DoneNote, CompletedByEmail, MessageLocation, TaskSuggestion, LinkedSend, BoardColumnStatus, SigningIdentities, SigningPreference } from "../domain";
+import type { SentInRange, DoneNote, CompletedByEmail, MessageLocation, TaskSuggestion, LinkedSend, BoardColumnStatus, SigningIdentities, SigningPreference, SigningIdentityFile, ImportedSigningIdentity } from "../domain";
 import type { GmailSignature, Signature, SignatureDefaults, SignatureLibrary } from "../signatures";
 import type { FileQuery, FilePage, ContextQuery, WorkspaceConversation } from "../domain";
 import type { AcceptedFollowThrough, FollowThroughSave, FollowThroughUndo, DailyPlan, MeetingAgendaSave, MeetingAgendaUndo, MeetingContext, MeetingPrepBrief, MeetingPrepSelection, MeetingReadiness, MeetingSourcePreview, PlanChanges, PlanSave, PlanSaveResult, PlanSourceKind, PlanSourcePage, PrepReservation } from "../domain";
@@ -559,6 +559,12 @@ export interface MailClient extends CorrespondenceClient {
   getSigningPreferences(account: string, address: string): Promise<SigningPreference>;
   /** Stores the signing preference for one sending identity and returns what was stored. */
   setSigningPreferences(account: string, address: string, signByDefault: boolean, certificateFingerprint: string | null): Promise<SigningPreference>;
+  /** Opens the PKCS#12 file picker for a signing-certificate import and holds the picked file natively. Resolves null when the user cancels. Only on platforms whose store ThreeStrands manages. */
+  chooseSigningIdentityFile(): Promise<SigningIdentityFile | null>;
+  /** Imports the picked PKCS#12 file under its token with the file's password, storing the certificate and key in the secret store. A wrong password rejects and keeps the pick so the user can retry. */
+  importSigningIdentity(token: string, password: string): Promise<ImportedSigningIdentity>;
+  /** Removes one app-held signing certificate (and its key) by fingerprint, clearing any preference pinned to it. */
+  removeSigningIdentity(fingerprint: string): Promise<void>;
   saveSignature(signature: Signature): Promise<void>;
   deleteSignature(id: string): Promise<void>;
   saveSignatureDefaults(defaults: SignatureDefaults): Promise<void>;

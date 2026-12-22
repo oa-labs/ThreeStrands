@@ -3,8 +3,8 @@
 **Status:** Phase 1 implemented 2026-12-21 (Stages 0–4 and the follow-ups in
 [Stage breakdown](#stage-breakdown-for-phase-1)). Windows and Linux trust
 backends are compile-checked only. Phase 2 signing implemented 2026-12-22 on
-macOS and Windows (Windows compile-checked only); Linux signing waits on crate
-approval. Phase 3 is not started.
+macOS, Windows, and Linux (Windows compile-checked only; Linux built and unit
+tested on macOS, not yet run on Linux). Phase 3 is not started.
 **Baseline:** `0.217.1`, reviewed 2026-12-21.
 **Builds on:** [Mail safety and privacy invariants](mail-safety-invariants.md),
 [Email rendering policy](email-rendering-policy.md),
@@ -363,7 +363,8 @@ outcomes in `trustReport`:
 
 ### Phase 2 — Outbound S/MIME signing
 
-Implemented 2026-12-22 on macOS and Windows (epic `threestrands-9b9`).
+Implemented 2026-12-22 on macOS, Windows, and Linux (epic
+`threestrands-9b9`).
 
 - **Signing core (`src-tauri/src/smime/sign.rs`):** builds a detached CMS
   `SignedData` (v1, `issuerAndSerialNumber`, signed attributes contentType,
@@ -374,7 +375,8 @@ Implemented 2026-12-22 on macOS and Windows (epic `threestrands-9b9`).
   moving the content headers into the signed entity and re-encoding text as
   quoted-printable so the signed bytes survive 7-bit transport. RSA (≥ 2048
   bits) signs PKCS#1 v1.5 with SHA-256; ECDSA P-256 and P-384 sign with
-  SHA-256 and SHA-384. Private keys never leave the OS store.
+  SHA-256 and SHA-384. On macOS and Windows, private keys never leave the OS
+  store.
 - **Choosing a certificate:** an identity can sign as an address when its
   leaf would pass the inbound policy for that sender, with the address in an
   `rfc822Name` SAN (no subject `emailAddress` fallback). The certificate
@@ -386,10 +388,18 @@ Implemented 2026-12-22 on macOS and Windows (epic `threestrands-9b9`).
   chain from `CertGetCertificateChain`, NCrypt keys only, signing with
   `NCryptSignHash`. A key that needs a PIN or consent to open is still
   offered and prompts at signing time.
-- **Linux (not built):** import an encrypted PKCS#12 file and keep the
-  decrypted PKCS#8 key in the system keyring. Needs `pkcs12`, `pkcs5` (types
-  only), and `pbkdf2`, waiting on developer approval (bead
-  `threestrands-9b9.6`).
+- **Linux (`smime/pkcs12.rs`, `smime/identity/app_store.rs`):** Linux has
+  no system store that holds private keys, so the user imports a `.p12` or
+  `.pfx` file under Sending Addresses. The file must carry a MAC and use
+  PBES2 (PBKDF2 with AES-CBC), the OpenSSL 3 default; files with legacy 3DES
+  or RC2 encryption are refused with a hint to export them again with
+  AES-256. The leaf must pass the signing policy for one of its addresses.
+  The chain and the decrypted PKCS#8 key are kept together in the Secret
+  Service (keychain domain `smime-signing`, at most 16 certificates), and
+  ThreeStrands signs in software. Removing a certificate clears any pin on
+  it, and deleting a profile deletes the stored keys. The parser and store
+  build on every platform for tests; only the store wiring and the file
+  picker are Linux-only.
 - **When signing happens:** at Send or Schedule, on a blocking thread with no
   database or accounts lock held, since the OS may prompt. Server-draft
   copies are never signed. If signing was requested and fails, the send
@@ -405,7 +415,8 @@ Implemented 2026-12-22 on macOS and Windows (epic `threestrands-9b9`).
 - **Known gaps:** recipients' clients may save the user's certificate and
   reply encrypted, which ThreeStrands can't open until Phase 3 (the settings
   note says so). Scheduling does not yet warn when the certificate expires
-  before the send time. Windows signing has not run on Windows.
+  before the send time. Windows signing has not run on Windows, and Linux
+  signing has not run on Linux (no Linux build in this VM).
 
 ### Phase 3 — S/MIME decryption and encryption
 
@@ -480,6 +491,24 @@ dependency-list lines on the `threestrands` entry (developer approval
 | `security-framework` 3, `security-framework-sys` 2, `core-foundation` 0.10 | macOS | `smime/trust/macos.rs` (Security.framework trust evaluation; already in the tree through `keyring` and `rustls-platform-verifier`) |
 | `rustls-webpki` 0.103 (`std`, `ring`), `rustls-pki-types` 1 (`std`) | all | `smime/trust/pathval.rs` (X.509 path validation; compiled everywhere so its tests run on every platform; already in the tree through `rustls`) |
 | `rustls-native-certs` 0.8 | Linux | `smime/trust/linux.rs` (system roots; already in the tree through `rustls-platform-verifier`) |
+
+### Phase 2 crates (Linux signing)
+
+Approved by the developer on 2026-12-22, without `des`, as Linux target
+dependencies repeated under `[dev-dependencies]` so the PKCS#12 parser's
+tests run on every platform:
+
+| Crate | Locked version | Notes |
+| --- | --- | --- |
+| `pkcs12` | `=0.2.0-rc.0` | `kdf` only (PFX and SafeBag types, PKCS#12 MAC key derivation). Pinned exactly like `cms`; re-vet every bump. |
+| `pkcs5` | `0.8.1` | `alloc` only: PBES2 parameter types. Its `pbes2` feature would add `aes-gcm`, `ctr`, `ghash`, `polyval`, `scrypt`, and `salsa20` (about 25k lines to review), so decryption is ours. |
+| `pbkdf2` | `0.13.0` | `hmac` only. |
+
+`aes` 0.9 and `cbc` 0.2 are declared directly but were already compiled into
+the Linux build through `keyring`'s Secret Service store, and `p256`/`p384`
+gain the `pkcs8` feature; neither adds a crate. The three new crates are
+`safe-to-deploy` exemptions; review effort is about 7.5k lines. `des` 0.9.0
+(1.3k lines) was declined, so legacy 3DES files are refused.
 
 DKIM verification and DNS lookups add no crates (see
 [Decisions](#decisions)); `mail-auth` and `hickory-resolver` were evaluated and
