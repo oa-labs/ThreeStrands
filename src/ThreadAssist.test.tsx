@@ -1105,6 +1105,28 @@ describe("ThreadAssist", () => {
     expect(onRun).toHaveBeenCalledWith(false);
   });
 
+  it("offers Try Again without redundant technical details when output space runs out", () => {
+    const onRun = vi.fn();
+    const message = "The AI model ran out of output space before answering. Try again, or choose a model that reasons less.";
+    render(<ThreadAssist {...props({ onRun, error: message })} />);
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent(message);
+    expect(within(alert).queryByText("Technical details")).not.toBeInTheDocument();
+    expect(within(alert).queryByRole("group")).not.toBeInTheDocument();
+    fireEvent.click(within(alert).getByRole("button", { name: "Try Again" }));
+    expect(onRun).toHaveBeenCalledWith(false);
+  });
+
+  it("forces a refresh when retrying a failed refresh of a fresh brief", () => {
+    const onRun = vi.fn();
+    const message = "The AI model ran out of output space before answering. Try again, or choose a model that reasons less.";
+    render(<ThreadAssist {...props({ detail: summarized, suggestions: { requested: true }, onRun, error: message })} />);
+
+    fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Try Again" }));
+    expect(onRun).toHaveBeenCalledWith(true);
+  });
+
   it("renders and copies a single takeaway as a paragraph, retaining lists for multiple takeaways", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });

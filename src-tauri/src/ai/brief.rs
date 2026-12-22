@@ -8,7 +8,7 @@ use crate::error_text::display;
 use crate::models::{ActionAnalysis, ActionProposal, BriefEvidence, ProposalEvidence};
 
 use super::context::{
-    action_context, brief_context, focused_thread_bodies, is_new_message, ActionMessageInput,
+    action_context, brief_context, focused_selected_bodies, is_new_message, ActionMessageInput,
     ThreadMessageInput, MAX_BODY_CHARS, MAX_MESSAGES,
 };
 use super::output::{decode_json_output, OutputDecodeError};
@@ -16,8 +16,8 @@ use super::proposals::{
     find_normalized_case_insensitive, proposal_evidence, resolve_evidence, validate_proposal_items,
 };
 use super::provider::{
-    call_provider, call_provider_reply, AiCall, AiProvider, OutputSchema, Reasoning,
-    STRUCTURED_OUTPUT_TOKENS, TEXT_OUTPUT_TOKENS,
+    call_provider_reply, AiCall, AiProvider, OutputSchema, Reasoning, STRUCTURED_OUTPUT_TOKENS,
+    TEXT_OUTPUT_TOKENS,
 };
 use super::schema::schema_value;
 
@@ -231,19 +231,23 @@ pub async fn brief(request: AnalyzeRequest, api_key: &str) -> Result<ThreadBrief
         &request.goals,
     )?;
     let system_prompt = brief_system_prompt(!request.goals.is_empty());
-    let content = call_provider(AiCall {
-        feature: crate::ai::manifest::Feature::Brief,
-        provider: request.provider,
-        model: &request.model,
-        endpoint: request.endpoint.as_deref(),
-        system_prompt: &system_prompt,
-        prompt: &prompt,
-        max_tokens: STRUCTURED_OUTPUT_TOKENS,
-        temperature: 0.1,
-        schema: Some(&brief_output_schema()),
-        api_key,
-    })
-    .await?;
+    let content = call_provider_reply(
+        AiCall {
+            feature: crate::ai::manifest::Feature::Brief,
+            provider: request.provider,
+            model: &request.model,
+            endpoint: request.endpoint.as_deref(),
+            system_prompt: &system_prompt,
+            prompt: &prompt,
+            max_tokens: STRUCTURED_OUTPUT_TOKENS,
+            temperature: 0.1,
+            schema: Some(&brief_output_schema()),
+            api_key,
+        },
+        Reasoning::Low,
+    )
+    .await?
+    .content;
     let mut brief = parse_thread_brief_with_time(&content, &bounded, Some(&request.current_time))?;
     keep_known_goal_links(&mut brief.analysis, &request.goals);
     drop_background_proposals(&mut brief.analysis, &bounded, focus_from);
@@ -291,19 +295,23 @@ pub async fn analyze(request: AnalyzeRequest, api_key: &str) -> Result<ActionAna
         &request.goals,
     )?;
     let system_prompt = action_system_prompt(!request.goals.is_empty());
-    let content = call_provider(AiCall {
-        feature: crate::ai::manifest::Feature::Suggestions,
-        provider: request.provider,
-        model: &request.model,
-        endpoint: request.endpoint.as_deref(),
-        system_prompt: &system_prompt,
-        prompt: &prompt,
-        max_tokens: STRUCTURED_OUTPUT_TOKENS,
-        temperature: 0.1,
-        schema: Some(&action_output_schema()),
-        api_key,
-    })
-    .await?;
+    let content = call_provider_reply(
+        AiCall {
+            feature: crate::ai::manifest::Feature::Suggestions,
+            provider: request.provider,
+            model: &request.model,
+            endpoint: request.endpoint.as_deref(),
+            system_prompt: &system_prompt,
+            prompt: &prompt,
+            max_tokens: STRUCTURED_OUTPUT_TOKENS,
+            temperature: 0.1,
+            schema: Some(&action_output_schema()),
+            api_key,
+        },
+        Reasoning::Low,
+    )
+    .await?
+    .content;
     let mut analysis = parse_action_proposals(&content, &bounded)?;
     keep_known_goal_links(&mut analysis, &request.goals);
     drop_background_proposals(&mut analysis, &bounded, focus_from);
@@ -850,22 +858,25 @@ fn summary_window_messages<'a>(
     messages: &'a [ThreadMessageInput],
     focus_from: Option<&str>,
 ) -> Vec<SummaryWindowMessage<'a>> {
-    let window = &messages[messages.len().saturating_sub(MAX_MESSAGES)..];
-    let bodies = focused_thread_bodies(
-        window
-            .iter()
-            .map(|message| (message.sent_at.as_str(), message.body_text.as_str())),
-        focus_from,
-    );
-    window
+    let window_start = messages.len().saturating_sub(MAX_MESSAGES);
+    let selected_indices: Vec<usize> = (window_start..messages.len()).collect();
+    let all_pairs: Vec<(&str, &str)> = messages
         .iter()
+        .map(|message| (message.sent_at.as_str(), message.body_text.as_str()))
+        .collect();
+    let bodies = focused_selected_bodies(&all_pairs, &selected_indices, focus_from);
+    selected_indices
+        .into_iter()
         .zip(bodies)
-        .map(|(message, body_text)| SummaryWindowMessage {
-            id: &message.id,
-            sender: &message.sender,
-            sent_at: &message.sent_at,
-            is_new: is_new_message(&message.sent_at, focus_from),
-            body_text,
+        .map(|(index, body_text)| {
+            let message = &messages[index];
+            SummaryWindowMessage {
+                id: &message.id,
+                sender: &message.sender,
+                sent_at: &message.sent_at,
+                is_new: is_new_message(&message.sent_at, focus_from),
+                body_text,
+            }
         })
         .collect()
 }

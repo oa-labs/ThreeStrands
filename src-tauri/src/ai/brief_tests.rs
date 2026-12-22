@@ -1,6 +1,6 @@
 use super::*;
 use crate::ai::chat::chat_system_prompt;
-use crate::ai::context::MAX_BACKGROUND_BODY_CHARS;
+use crate::ai::context::{MAX_BACKGROUND_BODY_CHARS, MAX_TOTAL_BODY_CHARS, MIN_MESSAGE_BODY_CHARS};
 use crate::ai::output::MAX_ACTION_OUTPUT_CHARS;
 
 fn proposal_prompts() -> [String; 3] {
@@ -179,6 +179,9 @@ fn brief_offered_slots_are_independent_of_proposals_and_require_exact_source_tex
 
 #[test]
 fn build_prompt_caps_message_count_and_length() {
+    const {
+        assert!(MAX_MESSAGES * MIN_MESSAGE_BODY_CHARS <= MAX_TOTAL_BODY_CHARS);
+    }
     let messages: Vec<ThreadMessageInput> = (0..20)
         .map(|index| ThreadMessageInput {
             id: format!("m{index}"),
@@ -196,9 +199,240 @@ fn build_prompt_caps_message_count_and_length() {
     assert_eq!(sent.len(), MAX_MESSAGES);
     assert_eq!(sent[0]["sourceMessageId"], "m5");
     assert_eq!(sent.last().unwrap()["sender"], "sender19@example.com");
-    assert!(sent
+    assert_eq!(
+        sent.last().unwrap()["bodyText"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count(),
+        MAX_BODY_CHARS
+    );
+    let total_chars: usize = sent
         .iter()
-        .all(|message| message["bodyText"] == "x".repeat(MAX_BODY_CHARS)));
+        .map(|message| {
+            let len = message["bodyText"].as_str().unwrap().chars().count();
+            assert!((MIN_MESSAGE_BODY_CHARS..=MAX_BODY_CHARS).contains(&len));
+            len
+        })
+        .sum();
+    assert_eq!(total_chars, MAX_TOTAL_BODY_CHARS);
+}
+
+#[test]
+fn skipped_messages_seed_quote_history_without_stripping_external_quotes() {
+    let skipped_body =
+        "Please confirm whether the quarterly vendor security review passed all checks yesterday.";
+    let external_quote =
+        "This external paragraph never appeared in any message in this thread at all.";
+    let make_msg = |index: usize, body: String| ActionMessageInput {
+        id: format!("m{index}"),
+        sender: format!("s{index}@example.com"),
+        recipients: vec!["me@example.com".into()],
+        sent_at: format!("2026-10-01T{index:02}:00:00Z"),
+        body_text: body,
+    };
+
+    // Build a 20-message thread where m7 (skipped middle message in brief_context,
+    // outside window in action_context/summary) is quoted by m8 (first of last 12).
+    let mut messages: Vec<ActionMessageInput> = (0..20)
+        .map(|index| make_msg(index, format!("Routine status update number {index}.")))
+        .collect();
+    messages[7].body_text = skipped_body.into();
+    messages[8].body_text = format!(
+        "Yes, it passed.\n\nOn Thu, Oct 1, 2026 at 7:00 AM, S7 <s7@example.com> wrote:\n> {skipped_body}"
+    );
+    messages[9].body_text = format!(
+        "Separate note.\n\nOn Wed, Sep 30, 2026 at 6:00 AM, Out <out@example.com> wrote:\n> {external_quote}"
+    );
+
+    let brief_msgs = brief_context(&messages, None);
+    assert_eq!(brief_msgs.len(), MAX_MESSAGES);
+    let m8_brief = brief_msgs.iter().find(|m| m.id == "m8").unwrap();
+    assert_eq!(m8_brief.body_text, "Yes, it passed.");
+    let m9_brief = brief_msgs.iter().find(|m| m.id == "m9").unwrap();
+    assert!(m9_brief.body_text.contains(external_quote));
+
+    let action_msgs = action_context(&messages, None);
+    let m8_action = action_msgs.iter().find(|m| m.id == "m8").unwrap();
+    assert_eq!(m8_action.body_text, "Yes, it passed.");
+    let m9_action = action_msgs.iter().find(|m| m.id == "m9").unwrap();
+    assert!(m9_action.body_text.contains(external_quote));
+
+    let summary_inputs: Vec<ThreadMessageInput> = messages
+        .into_iter()
+        .map(|m| ThreadMessageInput {
+            id: m.id,
+            sender: m.sender,
+            sent_at: m.sent_at,
+            body_text: m.body_text,
+        })
+        .collect();
+    let summary_prompt: serde_json::Value =
+        serde_json::from_str(&build_summary_prompt("Review", &summary_inputs, None)).unwrap();
+    let sent = summary_prompt["emailContext"]["messages"]
+        .as_array()
+        .unwrap();
+    let m8_summary = sent.iter().find(|m| m["sourceMessageId"] == "m8").unwrap();
+    assert_eq!(m8_summary["bodyText"], "Yes, it passed.");
+    let m9_summary = sent.iter().find(|m| m["sourceMessageId"] == "m9").unwrap();
+    assert!(m9_summary["bodyText"]
+        .as_str()
+        .unwrap()
+        .contains(external_quote));
+}
+
+#[test]
+fn total_body_budget_preserves_normal_threads_and_water_fills_dense_threads() {
+    let make_msg = |index: usize, body: String| ActionMessageInput {
+        id: format!("m{index}"),
+        sender: "a@example.com".into(),
+        recipients: vec![],
+        sent_at: format!("2026-10-01T{index:02}:00:00Z"),
+        body_text: body,
+    };
+
+    // Normal thread under MAX_TOTAL_BODY_CHARS (3 * 10_000 = 30_000 <= 36_000): untouched.
+    let normal: Vec<_> = (0..3)
+        .map(|index| make_msg(index, "a".repeat(MAX_BODY_CHARS)))
+        .collect();
+    let bounded_normal = action_context(&normal, None);
+    assert!(bounded_normal
+        .iter()
+        .all(|m| m.body_text.chars().count() == MAX_BODY_CHARS));
+
+    // Mixed thread: 12 background (2_000 chars each = 24_000) + 3 new (10_000 each = 30_000)
+    // = 54_000 > 36_000. Newest gets full 10_000, other 2 new share before background.
+    let mixed: Vec<_> = (0..15)
+        .map(|index| make_msg(index, "b".repeat(MAX_BODY_CHARS)))
+        .collect();
+    let bounded_mixed = action_context(&mixed, Some("2026-10-01T12:00:00Z"));
+    let total_mixed: usize = bounded_mixed
+        .iter()
+        .map(|m| m.body_text.chars().count())
+        .sum();
+    assert_eq!(total_mixed, MAX_TOTAL_BODY_CHARS);
+    assert_eq!(bounded_mixed[14].body_text.chars().count(), MAX_BODY_CHARS);
+    // Remaining budget after 12*800 floor (9_600) + 2*800 floor (1_600) + newest 10_000 = 14_800,
+    // which easily fills the other 2 new messages up to 10_000 each (need 18_400 more total ->
+    // they get 800 + 7_400 = 8_200 each) while background stays at the 800-char floor.
+    assert_eq!(bounded_mixed[12].body_text.chars().count(), 8_200);
+    assert_eq!(bounded_mixed[13].body_text.chars().count(), 8_200);
+    assert!(bounded_mixed[..12]
+        .iter()
+        .all(|m| m.body_text.chars().count() == MIN_MESSAGE_BODY_CHARS));
+
+    // Short messages are not padded; their unused share flows to longer messages.
+    let mut with_short: Vec<_> = (0..15)
+        .map(|index| make_msg(index, "c".repeat(MAX_BODY_CHARS)))
+        .collect();
+    for msg in &mut with_short[..10] {
+        msg.body_text = "ok".into();
+    }
+    let bounded_short = action_context(&with_short, None);
+    assert!(bounded_short[..10].iter().all(|m| m.body_text == "ok"));
+    let remaining_total: usize = bounded_short[10..]
+        .iter()
+        .map(|m| m.body_text.chars().count())
+        .sum();
+    assert_eq!(remaining_total, MAX_TOTAL_BODY_CHARS - 20);
+
+    // Multibyte UTF-8 characters truncate cleanly on char boundaries.
+    let multibyte: Vec<_> = (0..15)
+        .map(|index| make_msg(index, "é".repeat(MAX_BODY_CHARS)))
+        .collect();
+    let bounded_utf8 = action_context(&multibyte, None);
+    assert_eq!(
+        bounded_utf8
+            .iter()
+            .map(|m| m.body_text.chars().count())
+            .sum::<usize>(),
+        MAX_TOTAL_BODY_CHARS
+    );
+    assert_eq!(bounded_utf8[14].body_text.chars().count(), MAX_BODY_CHARS);
+}
+
+#[tokio::test]
+async fn brief_and_analyze_request_low_reasoning_and_fall_back_on_rejection() {
+    use axum::{extract::State, http::StatusCode, routing::post, Json, Router};
+    use std::sync::{Arc, Mutex};
+    type RequestLog = Arc<Mutex<Vec<serde_json::Value>>>;
+    async fn respond(
+        State((requests, reject_reasoning)): State<(RequestLog, bool)>,
+        Json(payload): Json<serde_json::Value>,
+    ) -> (StatusCode, Json<serde_json::Value>) {
+        let is_brief = payload["response_format"]["json_schema"]["name"] == "thread_brief";
+        let has_reasoning = payload.get("reasoning_effort").is_some();
+        requests.lock().unwrap().push(payload);
+        if reject_reasoning && has_reasoning {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "unsupported reasoning_effort"})),
+            );
+        }
+        let content = if is_brief {
+            json!({
+                "kind": "other",
+                "status": "Jane asked to meet.",
+                "summary": [],
+                "toClose": null,
+                "proposals": [],
+                "offeredTimes": null,
+                "statusEvidence": [{"sourceMessageId": "m1", "excerpt": "Can we meet Friday?"}],
+                "toCloseEvidence": [],
+                "awaitingReply": true
+            })
+            .to_string()
+        } else {
+            json!({"proposals": []}).to_string()
+        };
+        (
+            StatusCode::OK,
+            Json(json!({"choices":[{"message":{"content":content},"finish_reason":"stop"}]})),
+        )
+    }
+
+    for reject_reasoning in [false, true] {
+        let requests: RequestLog = Arc::new(Mutex::new(Vec::new()));
+        let app = Router::new()
+            .route("/chat/completions", post(respond))
+            .with_state((Arc::clone(&requests), reject_reasoning));
+        let (endpoint, server) = crate::test_util::serve(app).await;
+        let make_req = || AnalyzeRequest {
+            provider: AiProvider::Custom,
+            model: "test-model".into(),
+            endpoint: Some(endpoint.clone()),
+            subject: "Meeting".into(),
+            messages: vec![ActionMessageInput {
+                id: "m1".into(),
+                sender: "jane@example.com".into(),
+                recipients: vec!["me@example.com".into()],
+                sent_at: "2026-10-01T10:00:00Z".into(),
+                body_text: "Can we meet Friday?".into(),
+            }],
+            current_time: "2026-10-01T11:00:00Z".into(),
+            user_time_zone: "UTC".into(),
+            user_addresses: vec!["me@example.com".into()],
+            user_names: vec![],
+            goals: vec![],
+            focus_from: None,
+        };
+
+        assert!(brief(make_req(), "key").await.is_ok());
+        assert!(analyze(make_req(), "key").await.is_ok());
+        let calls = requests.lock().unwrap();
+        if reject_reasoning {
+            assert_eq!(calls.len(), 4);
+            assert_eq!(calls[0]["reasoning_effort"], json!("low"));
+            assert!(calls[1].get("reasoning_effort").is_none());
+            assert_eq!(calls[2]["reasoning_effort"], json!("low"));
+            assert!(calls[3].get("reasoning_effort").is_none());
+        } else {
+            assert_eq!(calls.len(), 2);
+            assert_eq!(calls[0]["reasoning_effort"], json!("low"));
+            assert_eq!(calls[1]["reasoning_effort"], json!("low"));
+        }
+        server.abort();
+    }
 }
 
 #[test]

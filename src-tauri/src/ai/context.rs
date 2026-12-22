@@ -36,43 +36,152 @@ pub(super) const MAX_BODY_CHARS: usize = 10_000;
 /// Earlier messages are background for the new ones, so each sends less.
 pub(super) const MAX_BACKGROUND_BODY_CHARS: usize = 2_000;
 
+/// Total character budget across all bodies sent in a single thread prompt, so
+/// a dense 15-message thread cannot balloon to 150,000 chars and squeeze
+/// context windows or drive runaway reasoning.
+pub(super) const MAX_TOTAL_BODY_CHARS: usize = 36_000;
+
+/// Guaranteed per-message floor when `MAX_TOTAL_BODY_CHARS` trims a dense
+/// thread (`MAX_MESSAGES * MIN_MESSAGE_BODY_CHARS <= MAX_TOTAL_BODY_CHARS`).
+pub(super) const MIN_MESSAGE_BODY_CHARS: usize = 800;
+
 pub(super) fn action_context(
     messages: &[ActionMessageInput],
     focus_from: Option<&str>,
 ) -> Vec<ActionMessageInput> {
-    let window = &messages[messages.len().saturating_sub(MAX_MESSAGES)..];
-    let bodies = focused_thread_bodies(
-        window
-            .iter()
-            .map(|message| (message.sent_at.as_str(), message.body_text.as_str())),
-        focus_from,
-    );
-    window
+    let window_start = messages.len().saturating_sub(MAX_MESSAGES);
+    let selected_indices: Vec<usize> = (window_start..messages.len()).collect();
+    selected_action_context(messages, &selected_indices, focus_from)
+}
+
+fn selected_action_context(
+    messages: &[ActionMessageInput],
+    selected_indices: &[usize],
+    focus_from: Option<&str>,
+) -> Vec<ActionMessageInput> {
+    let all_pairs: Vec<(&str, &str)> = messages
+        .iter()
+        .map(|message| (message.sent_at.as_str(), message.body_text.as_str()))
+        .collect();
+    let bodies = focused_selected_bodies(&all_pairs, selected_indices, focus_from);
+    selected_indices
         .iter()
         .zip(bodies)
-        .map(|(message, body_text)| ActionMessageInput {
-            id: message.id.clone(),
-            sender: message.sender.clone(),
-            recipients: message.recipients.clone(),
-            sent_at: message.sent_at.clone(),
-            body_text,
+        .map(|(&index, body_text)| {
+            let message = &messages[index];
+            ActionMessageInput {
+                id: message.id.clone(),
+                sender: message.sender.clone(),
+                recipients: message.recipients.clone(),
+                sent_at: message.sent_at.clone(),
+                body_text,
+            }
         })
         .collect()
 }
 
-/// Apply the same focus caps and quote handling to Summary and action extraction.
-pub(super) fn focused_thread_bodies<'a>(
-    messages: impl IntoIterator<Item = (&'a str, &'a str)>,
+/// Reduces a thread's `(sent_at, body_text)` pairs to bounded bodies for
+/// `selected_indices` (sorted, deduplicated indices into `all_messages`).
+/// Skipped earlier messages seed `ThreadHistory` so trailing quotes repeating
+/// omitted messages from the same thread are stripped, while quotes of
+/// external messages never present in `all_messages` stay intact. Selected
+/// bodies are capped per message (`MAX_BODY_CHARS` for new messages,
+/// `MAX_BACKGROUND_BODY_CHARS` for earlier background) and then bounded as a
+/// whole to `MAX_TOTAL_BODY_CHARS`.
+pub(super) fn focused_selected_bodies<'a>(
+    all_messages: &[(&'a str, &'a str)],
+    selected_indices: &[usize],
     focus_from: Option<&str>,
 ) -> Vec<String> {
-    bounded_bodies_capped(messages.into_iter().map(|(sent_at, body)| {
-        let cap = if is_new_message(sent_at, focus_from) {
-            MAX_BODY_CHARS
-        } else {
-            MAX_BACKGROUND_BODY_CHARS
-        };
-        (body, cap)
-    }))
+    let mut history = crate::quoted_history::ThreadHistory::default();
+    let mut sel_pos = 0;
+    let mut bodies = Vec::with_capacity(selected_indices.len());
+    let mut is_new_flags = Vec::with_capacity(selected_indices.len());
+    for (index, &(sent_at, body)) in all_messages.iter().enumerate() {
+        if selected_indices.get(sel_pos) == Some(&index) {
+            sel_pos += 1;
+            let is_new = is_new_message(sent_at, focus_from);
+            let cap = if is_new {
+                MAX_BODY_CHARS
+            } else {
+                MAX_BACKGROUND_BODY_CHARS
+            };
+            let new_len = history.new_text_len(body);
+            let new_text = if new_len < body.len() {
+                body[..new_len].trim_end()
+            } else {
+                body
+            };
+            let sent = truncate_chars(new_text, cap);
+            history.remember(&sent);
+            bodies.push(sent);
+            is_new_flags.push(is_new);
+        } else if sel_pos < selected_indices.len() {
+            let bounded_skipped = truncate_chars(body, MAX_BODY_CHARS);
+            history.remember(&bounded_skipped);
+        }
+    }
+    budget_bodies(&mut bodies, &is_new_flags, MAX_TOTAL_BODY_CHARS);
+    bodies
+}
+
+fn water_fill(indices: &[usize], lens: &[usize], alloc: &mut [usize], remaining: &mut usize) {
+    while *remaining > 0 {
+        let hungry: Vec<usize> = indices
+            .iter()
+            .copied()
+            .filter(|&i| alloc[i] < lens[i])
+            .collect();
+        if hungry.is_empty() {
+            break;
+        }
+        let share = *remaining / hungry.len();
+        if share == 0 {
+            for &i in hungry.iter().rev().take(*remaining) {
+                alloc[i] += 1;
+            }
+            *remaining = 0;
+            break;
+        }
+        for &i in &hungry {
+            let give = share.min(lens[i] - alloc[i]);
+            alloc[i] += give;
+            *remaining -= give;
+        }
+    }
+}
+
+fn budget_bodies(bodies: &mut [String], is_new: &[bool], total_budget: usize) {
+    let lens: Vec<usize> = bodies.iter().map(|b| b.chars().count()).collect();
+    if bodies.is_empty() || lens.iter().sum::<usize>() <= total_budget {
+        return;
+    }
+    let floor = MIN_MESSAGE_BODY_CHARS.min(total_budget / bodies.len());
+    let mut alloc: Vec<usize> = lens.iter().map(|&len| len.min(floor)).collect();
+    let mut remaining = total_budget.saturating_sub(alloc.iter().sum::<usize>());
+
+    let newest_new = is_new.iter().rposition(|&n| n);
+    if let Some(last_new) = newest_new {
+        water_fill(&[last_new], &lens, &mut alloc, &mut remaining);
+    }
+    let other_new: Vec<usize> = is_new
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &n)| (n && Some(i) != newest_new).then_some(i))
+        .collect();
+    water_fill(&other_new, &lens, &mut alloc, &mut remaining);
+    let background: Vec<usize> = is_new
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &n)| (!n).then_some(i))
+        .collect();
+    water_fill(&background, &lens, &mut alloc, &mut remaining);
+
+    for (index, body) in bodies.iter_mut().enumerate() {
+        if lens[index] > alloc[index] {
+            *body = truncate_chars(body, alloc[index]);
+        }
+    }
 }
 
 /// Keep the opening message and a few related requests in scope even when
@@ -115,12 +224,11 @@ pub(super) fn brief_context(
         )
         .collect();
     earlier.sort_unstable();
-    let selected: Vec<_> = earlier
+    let selected_indices: Vec<usize> = earlier
         .into_iter()
         .chain(recent_start..messages.len())
-        .map(|index| messages[index].clone())
         .collect();
-    action_context(&selected, focus_from)
+    selected_action_context(messages, &selected_indices, focus_from)
 }
 
 pub(super) fn truncate_chars(value: &str, max: usize) -> String {

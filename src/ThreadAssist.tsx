@@ -131,6 +131,9 @@ export function describeAnalysisError(message: string): { summary: string; retry
   if (/error sending request|timed out|connection|dns/i.test(message)) {
     return { summary: "Couldn't reach the AI provider. Check your connection and try again.", retryable: true };
   }
+  if (/ran out of output space|queue is busy/i.test(message)) {
+    return { summary: message, retryable: true };
+  }
   return { summary: message, retryable: false };
 }
 
@@ -596,12 +599,13 @@ export function ThreadAssist({ detail, providerChosen, summary, suggestions, sch
     </>
   );
 
+  const retryForce = !missingSummary && !missingSuggestions && !stale;
   const failureNotice = failure ? <div className="action-analysis-error" role="alert">
     <p>{failure.summary}</p>
-    <div className="action-analysis-error-actions">
-      {failure.retryable ? <button type="button" className="btn btn-sm" onClick={() => onRun(false)}><RotateCcw size={ICON_SIZE.sm} /> Try Again</button> : null}
-      {failure.retryable ? <details className="action-analysis-error-details"><summary>Technical details</summary><p>{error}</p></details> : null}
-    </div>
+    {failure.retryable ? <div className="action-analysis-error-actions">
+      <button type="button" className="btn btn-sm" onClick={() => onRun(retryForce)}><RotateCcw size={ICON_SIZE.sm} /> Try Again</button>
+      {error && error !== failure.summary ? <details className="action-analysis-error-details"><summary>Technical details</summary><p>{error}</p></details> : null}
+    </div> : null}
   </div> : null;
 
   const briefSection = summary.available ? <section id={THREAD_ASSIST_ID} className="context-section context-collapsible thread-assist" aria-labelledby="thread-assist-heading">

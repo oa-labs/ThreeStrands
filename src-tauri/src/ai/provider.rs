@@ -35,27 +35,39 @@ pub(super) struct ProviderDescriptor {
     pub(super) base_url: Option<&'static str>,
 }
 
-/// Whether a request asks the model to skip reasoning. The webview sends
-/// `Off` only for work routed to the user's fast model; everything else keeps
-/// the model's own default.
+/// Whether a request asks the model to skip or bound reasoning. The webview
+/// sends `Off` only for work routed to the user's fast model; thread briefs
+/// and action extraction request `Low` to preserve output headroom; everything
+/// else keeps the model's own default.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Reasoning {
     #[default]
     Default,
+    Low,
     Off,
 }
 
 impl AiProvider {
-    /// The request parameter that turns reasoning off, for providers that
-    /// document one. Fireworks accepts `reasoning_effort: "none"` on models
-    /// that can skip reasoning and rejects it on models that cannot, which the
-    /// caller answers by retrying with the model's default. Anthropic models
-    /// do not think unless asked, so they need nothing.
-    fn reasoning_off_parameter(self) -> Option<(&'static str, serde_json::Value)> {
-        match self {
-            Self::Fireworks => Some(("reasoning_effort", json!("none"))),
-            _ => None,
+    /// The request parameter that turns reasoning off or bounds its effort,
+    /// for providers that document one. Fireworks accepts
+    /// `reasoning_effort: "none"` on models that can skip reasoning; OpenAI,
+    /// Fireworks, Straitly, and custom OpenAI-compatible endpoints accept
+    /// `reasoning_effort: "low"`; OpenRouter uses `reasoning: {"effort": "low"}`.
+    /// Models that reject the parameter are retried with their default.
+    /// Anthropic models do not think unless asked, so they need nothing.
+    fn reasoning_parameter(
+        self,
+        reasoning: Reasoning,
+    ) -> Option<(&'static str, serde_json::Value)> {
+        match (self, reasoning) {
+            (_, Reasoning::Default) | (Self::Anthropic | Self::None, _) => None,
+            (Self::Fireworks, Reasoning::Off) => Some(("reasoning_effort", json!("none"))),
+            (_, Reasoning::Off) => None,
+            (Self::OpenRouter, Reasoning::Low) => Some(("reasoning", json!({"effort": "low"}))),
+            (Self::OpenAi | Self::Fireworks | Self::Straitly | Self::Custom, Reasoning::Low) => {
+                Some(("reasoning_effort", json!("low")))
+            }
         }
     }
 
@@ -390,7 +402,7 @@ pub(crate) async fn call_provider_reply(
 /// Sends a request, dropping optional parameters when the provider rejects
 /// it. A rejection does not say which parameter it objected to, so the
 /// combinations are tried from most to least capable: first without the
-/// request to skip reasoning (support varies by model), then without the
+/// reasoning override (support varies by model), then without the
 /// structured-output schema but with the reasoning switch restored (support
 /// varies by provider, model, and on OpenRouter the routed endpoint), then
 /// without either. Callers parse every reply with the same tolerant,
@@ -403,12 +415,12 @@ async fn send_with_fallbacks(
 ) -> Result<ProviderReply, String> {
     let requested = request.reasoning;
     let mut attempts = vec![(requested, schema)];
-    if request.disables_reasoning() {
+    if request.overrides_reasoning() {
         attempts.push((Reasoning::Default, schema));
     }
     if schema.is_some() {
         attempts.push((requested, None));
-        if request.disables_reasoning() {
+        if request.overrides_reasoning() {
             attempts.push((Reasoning::Default, None));
         }
     }
@@ -459,6 +471,7 @@ async fn send_with_fallbacks(
 fn describe_reasoning(reasoning: Reasoning) -> &'static str {
     match reasoning {
         Reasoning::Default => "at the model default",
+        Reasoning::Low => "low",
         Reasoning::Off => "off",
     }
 }
@@ -483,9 +496,14 @@ pub(super) struct ProviderRequest<'a> {
 }
 
 impl ProviderRequest<'_> {
-    /// Whether this request carries a parameter that turns reasoning off.
-    fn disables_reasoning(&self) -> bool {
-        self.reasoning == Reasoning::Off && self.provider.reasoning_off_parameter().is_some()
+    /// The reasoning parameter this request carries, when the provider supports it.
+    fn reasoning_parameter(&self) -> Option<(&'static str, serde_json::Value)> {
+        self.provider.reasoning_parameter(self.reasoning)
+    }
+
+    /// Whether this request carries a parameter that overrides reasoning.
+    fn overrides_reasoning(&self) -> bool {
+        self.reasoning_parameter().is_some()
     }
 }
 
@@ -690,10 +708,8 @@ fn openai_body(request: &ProviderRequest<'_>, schema: Option<&OutputSchema>) -> 
             body["provider"] = json!({"require_parameters": true});
         }
     }
-    if request.disables_reasoning() {
-        if let Some((parameter, value)) = request.provider.reasoning_off_parameter() {
-            body[parameter] = value;
-        }
+    if let Some((parameter, value)) = request.reasoning_parameter() {
+        body[parameter] = value;
     }
     // OpenRouter reports each request's price only when asked.
     if matches!(request.provider, AiProvider::OpenRouter) {
@@ -1170,7 +1186,13 @@ mod tests {
         assert!(openai_body(&provider_request(AiProvider::Straitly), None)
             .get("usage")
             .is_none());
-        assert!(AiProvider::Straitly.reasoning_off_parameter().is_none());
+        assert!(AiProvider::Straitly
+            .reasoning_parameter(Reasoning::Off)
+            .is_none());
+        assert_eq!(
+            AiProvider::Straitly.reasoning_parameter(Reasoning::Low),
+            Some(("reasoning_effort", json!("low")))
+        );
     }
 
     #[test]
@@ -1664,11 +1686,119 @@ mod tests {
             Reasoning::Off
         );
         assert_eq!(
+            serde_json::from_value::<Reasoning>(json!("low")).unwrap(),
+            Reasoning::Low
+        );
+        assert_eq!(
             serde_json::from_value::<Reasoning>(json!("default")).unwrap(),
             Reasoning::Default
         );
         assert!(serde_json::from_value::<Reasoning>(json!("none")).is_err());
         assert_eq!(Reasoning::default(), Reasoning::Default);
+    }
+
+    #[test]
+    fn low_reasoning_maps_per_provider_without_touching_anthropic() {
+        let request = |provider| ProviderRequest {
+            context: None,
+            feature: crate::ai::manifest::Feature::Brief,
+            reasoning: Reasoning::Low,
+            ..provider_request(provider)
+        };
+        for provider in [
+            AiProvider::OpenAi,
+            AiProvider::Fireworks,
+            AiProvider::Straitly,
+            AiProvider::Custom,
+        ] {
+            let body = openai_body(&request(provider), None);
+            assert_eq!(body["reasoning_effort"], json!("low"), "{provider:?}");
+            assert!(body.get("reasoning").is_none(), "{provider:?}");
+        }
+        let openrouter = openai_body(&request(AiProvider::OpenRouter), None);
+        assert_eq!(openrouter["reasoning"], json!({"effort": "low"}));
+        assert!(openrouter.get("reasoning_effort").is_none());
+        let anthropic = anthropic_body(&request(AiProvider::Anthropic), None);
+        assert!(anthropic.get("thinking").is_none());
+        assert!(anthropic.get("reasoning").is_none());
+        assert!(anthropic.get("reasoning_effort").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_rejected_low_reasoning_parameter_falls_back_before_the_schema() {
+        use axum::http::StatusCode;
+        type RequestLog = Arc<Mutex<Vec<serde_json::Value>>>;
+        async fn respond(
+            State((requests, rejects_reasoning, rejects_schema)): State<(RequestLog, bool, bool)>,
+            Json(payload): Json<serde_json::Value>,
+        ) -> (StatusCode, Json<serde_json::Value>) {
+            let has_reasoning =
+                payload.get("reasoning_effort").is_some() || payload.get("reasoning").is_some();
+            let rejected = (rejects_reasoning && has_reasoning)
+                || (rejects_schema && payload.get("response_format").is_some());
+            requests.lock().unwrap().push(payload);
+            if rejected {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({"error": "unsupported"})),
+                );
+            }
+            (
+                StatusCode::OK,
+                Json(json!({"choices":[{"message":{"content":"{\"suggestions\":[]}"}}]})),
+            )
+        }
+        let schema = contact_output_schema(&CONTACT_FIELDS);
+        for provider in [AiProvider::Custom, AiProvider::OpenRouter] {
+            for (rejects_reasoning, rejects_schema, expected) in [
+                (true, false, vec![(true, true), (false, true)]),
+                (
+                    true,
+                    true,
+                    vec![(true, true), (false, true), (true, false), (false, false)],
+                ),
+            ] {
+                let requests: RequestLog = Arc::new(Mutex::new(Vec::new()));
+                let app = Router::new()
+                    .route("/chat/completions", post(respond))
+                    .with_state((Arc::clone(&requests), rejects_reasoning, rejects_schema));
+                let (base_url, server) = crate::test_util::serve(app).await;
+                let request = ProviderRequest {
+                    context: None,
+                    feature: crate::ai::manifest::Feature::Brief,
+                    reasoning: Reasoning::Low,
+                    ..provider_request(provider)
+                };
+                let reply = super::super::requests::Runtime::new()
+                    .run(
+                        "brief",
+                        None,
+                        send_with_fallbacks(&base_url, request, Some(&schema), "key"),
+                    )
+                    .await;
+                assert!(
+                    reply.is_ok(),
+                    "{provider:?} {:?}: {:?}",
+                    (rejects_reasoning, rejects_schema),
+                    reply.err()
+                );
+                let carried = requests
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|call| {
+                        let has_reasoning = if matches!(provider, AiProvider::OpenRouter) {
+                            call.get("reasoning").is_some()
+                        } else {
+                            call.get("reasoning_effort").is_some()
+                        };
+                        (has_reasoning, call.get("response_format").is_some())
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(carried, expected, "{provider:?}");
+                server.abort();
+            }
+        }
     }
 
     #[tokio::test]
