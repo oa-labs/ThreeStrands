@@ -61,6 +61,9 @@ const LEGACY_PBE_OIDS: [&str; 11] = [
 const MAX_PKCS12_BYTES: usize = 256 * 1024;
 /// Most `SafeBag`s accepted across all ContentInfos.
 const MAX_BAGS: usize = 64;
+/// Most ContentInfos in the AuthenticatedSafe. Each encrypted one costs
+/// a full PBKDF2 run, so the count bounds the import's total work.
+const MAX_CONTENT_INFOS: usize = 8;
 /// Most certificates in an imported chain (leaf + intermediates).
 const MAX_CHAIN_DEPTH: usize = 8;
 /// PBKDF2 and PKCS#12-KDF iteration counts must lie in
@@ -146,6 +149,9 @@ pub fn parse_pkcs12(der: &[u8], password: &str) -> Result<ImportedIdentity, Pkcs
 
     let infos: Vec<ContentInfo> =
         Vec::from_der(auth_safe_bytes).map_err(|_| Pkcs12Error::Malformed)?;
+    if infos.len() > MAX_CONTENT_INFOS {
+        return Err(Pkcs12Error::TooManyItems);
+    }
     let mut collected = Collected::default();
     for info in &infos {
         if info.content_type == OID_DATA {
@@ -426,6 +432,9 @@ impl Collected {
                     self.certs.push(cert_bag.cert_value.as_bytes().to_vec());
                 }
             } else if bag.bag_id == pkcs12::PKCS_12_PKCS8_KEY_BAG_OID {
+                if !self.keys.is_empty() {
+                    return Err(Pkcs12Error::MultiplePrivateKeys);
+                }
                 let epki: pkcs12::pbe_params::EncryptedPrivateKeyInfo =
                     decode_bag_value(&bag.bag_value)?;
                 let plaintext = decrypt_pbes2(
