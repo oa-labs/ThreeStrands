@@ -52,6 +52,18 @@ describe("GmailSendingSettings", () => {
     expect(screen.queryByText("old@example.org")).not.toBeInTheDocument();
     expect(screen.queryByRole("list")).not.toBeInTheDocument();
   });
+  it("shows a signing row per sending address with the encrypted-reply note", async () => {
+    vi.spyOn(mailClient, "listIdentities").mockResolvedValue([{ address: "me@example.com" }, { address: "alias@example.org" }]);
+    vi.spyOn(mailClient, "signingIdentities").mockResolvedValue({ storeAvailable: true, candidates: [] });
+    vi.spyOn(mailClient, "getSigningPreferences").mockImplementation(async (_account, address) => ({
+      accountId: "me@example.com", address, signByDefault: false, certificateFingerprint: null,
+    }));
+    render(<GmailSendingSettings account="me@example.com" onClose={vi.fn()} />);
+    expect((await screen.findAllByText("No signing certificate for this address.")).length).toBeGreaterThan(0);
+    expect(screen.getByText(/may reply with encrypted mail/)).toBeVisible();
+    expect(await screen.findByRole("checkbox", { name: "Sign by Default for me@example.com" })).not.toBeChecked();
+    expect(await screen.findByRole("checkbox", { name: "Sign by Default for alias@example.org" })).not.toBeChecked();
+  });
   it("keeps cached addresses when Gmail refresh fails", async () => {
     vi.spyOn(mailClient, "listIdentities").mockResolvedValue([{ address: "cached@example.org" }]);
     vi.spyOn(mailClient, "refreshGmailAliases").mockRejectedValue(new Error("Connect to Gmail"));

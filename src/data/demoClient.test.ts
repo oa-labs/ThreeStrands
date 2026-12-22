@@ -19,6 +19,24 @@ describe("demo client state", () => {
     expect(await other.listThreads(DEMO_ACCOUNT_ID)).toEqual(originalThreads);
   });
 
+  it("offers a simulated signing certificate and round-trips signing preferences", async () => {
+    const preview = createDemoClient(defaultDemoDataset());
+    const identities = await preview.signingIdentities("ME@example.com");
+    expect(identities.storeAvailable).toBe(true);
+    expect(identities.candidates).toHaveLength(1);
+    expect(identities.candidates[0].subject).toContain("me@example.com");
+    expect(identities.candidates[0].fingerprint).toMatch(/^[0-9a-f]{64}$/);
+    expect(await preview.getSigningPreferences(DEMO_ACCOUNT_ID, "me@example.com")).toMatchObject({
+      signByDefault: false,
+      certificateFingerprint: null,
+    });
+    await preview.setSigningPreferences(DEMO_ACCOUNT_ID, "me@example.com", true, identities.candidates[0].fingerprint);
+    await expect(preview.getSigningPreferences(DEMO_ACCOUNT_ID, "ME@example.com")).resolves.toMatchObject({
+      signByDefault: true,
+      certificateFingerprint: identities.candidates[0].fingerprint,
+    });
+  });
+
   it("supports detached promise verification and contact group lookups", async () => {
     const preview = createDemoClient(defaultDemoDataset());
     const { verifyOpenPromises, listContactGroupRecipients } = preview;

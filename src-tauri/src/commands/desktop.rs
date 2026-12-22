@@ -249,6 +249,10 @@ pub(crate) fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + S
         commands::settings::reset_download_directory,
         commands::settings::set_download_prompt_each_time,
         commands::settings::set_snooze_returns_unread,
+        // S/MIME signing identities and preferences
+        commands::signing::signing_identities,
+        commands::signing::get_signing_preferences,
+        commands::signing::set_signing_preferences,
         // Split inboxes, snippets, and labels
         commands::settings::list_split_inboxes,
         commands::settings::create_split_inbox,

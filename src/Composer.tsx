@@ -5,8 +5,8 @@ import { createMailEventCoalescer, normalizeMailChanged, type MailChangedEvent }
 import { useAiAvailability } from "./useAiAvailability";
 import { draftSignatureSnapshot, type SignatureState } from "./signatures";
 import { SignaturesSettings } from "./SignaturesSettings";
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
-import { Paperclip, Sparkles, Trash, X } from "lucide-react";
+import { forwardRef, useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import { Lock, Paperclip, Sparkles, Trash, X } from "lucide-react";
 import { mailClient } from "./data/client";
 import type { Draft, OutboxItem, SendingIdentity } from "./correspondence";
 import type { Account, OfferedSlot, ReplyAssistContext, Snippet, ThreadTask } from "./domain";
@@ -32,6 +32,7 @@ import { plainTextToHtml } from "./richText";
 import { ComposeShortcutHints, FormattingHints } from "./FormattingHints";
 import { ScheduleSendPicker } from "./ScheduleSendPicker";
 import { ComposeSendActions } from "./ComposeSendActions";
+import { useSigningInfo } from "./SigningSettings";
 import { formatShortcut } from "./shortcutLabels";
 
 export type ComposerHandle = {
@@ -102,6 +103,15 @@ export const Composer = forwardRef<ComposerHandle, {
   // leaves aliases out of the picker and never blocks sending.
   const [identities, setIdentities] = useState<SendingIdentity[]>([]);
   const identityCache = useRef(new Map<string, SendingIdentity[]>());
+  // S/MIME signing for the chosen From address: candidates from the OS
+  // store plus that identity's sign-by-default preference. The toggle
+  // shows only when a certificate matches this From address, or signing
+  // is already on for this draft, so the user can always turn it off.
+  const signing = useSigningInfo(draft.account, draft.from ?? draft.account);
+  const hasSigningCandidate = (signing.identities?.candidates.length ?? 0) > 0;
+  const effectiveSign = draft.sign ?? signing.preference?.signByDefault ?? false;
+  const showSigningToggle = hasSigningCandidate || effectiveSign;
+  const signingHintId = useId();
   const [showBlankCopies, setShowBlankCopies] = useState(false);
   // The task this message finishes once sent, shown while it is still open.
   const completesTaskId = draft.completesTaskId ?? null;
@@ -161,7 +171,7 @@ export const Composer = forwardRef<ComposerHandle, {
       // Keep reopened saved drafts: their headers may be intentional edits.
       const untouchedResponse = initial.mode !== "new" && initial.revision === 0
         && bodyEditor.current?.isUntouchedEmpty()
-        && (["account", "from", "to", "cc", "bcc", "subject"] as const).every((field) => saved[field] === initial[field])
+        && (["account", "from", "sign", "to", "cc", "bcc", "subject"] as const).every((field) => saved[field] === initial[field])
         && saved.attachments.length === initial.attachments.length
         && saved.attachments.every((attachment, index) => attachment.id === initial.attachments[index].id)
         && (!saved.signature?.html.trim() || saved.signature.automatic);
@@ -214,6 +224,13 @@ export const Composer = forwardRef<ComposerHandle, {
     const value = !address || address === primary ? null : address;
     if ((latest.current.from ?? null) === value) return;
     void run(async () => { await flush(); const next = await mailClient.setDraftFrom(latest.current.id, value); replaceDraft(next); bodyEditor.current?.replaceSignature(next.signature); });
+  }
+  function toggleSign() {
+    void run(async () => {
+      replaceDraft({ ...latest.current, sign: !effectiveSign });
+      markChanged();
+      await flush();
+    });
   }
   function changeSignature(id: string) {
     void run(async () => {
@@ -645,6 +662,12 @@ export const Composer = forwardRef<ComposerHandle, {
       <footer>
         <ComposeSendActions busy={busy} onSend={() => send()} onSchedule={openSchedule} onSendAndArchive={onSendAndArchive} />
         <button className="btn-icon" onClick={attach} disabled={busy} aria-label="Attach Files" title={`Attach Files (${formatShortcut("Mod+Shift+a")})`} aria-keyshortcuts="Meta+Shift+A Control+Shift+A"><Paperclip size={ICON_SIZE.lg} /></button>
+        {showSigningToggle ? <>
+          <button type="button" className="btn btn-sm compose-signing-toggle" aria-pressed={effectiveSign} aria-label="Sign Message" aria-describedby={effectiveSign && !hasSigningCandidate ? signingHintId : undefined} title="Sign this message with S/MIME" disabled={busy} onClick={toggleSign}>
+            <Lock size={ICON_SIZE.md} aria-hidden="true" /> Sign
+          </button>
+          {effectiveSign && !hasSigningCandidate ? <span id={signingHintId} className="compose-signing-hint">No signing certificate for this address.</span> : null}
+        </> : null}
         <div className="compose-draft-status">
           <span className="save-status" role="status" title={status.detail}>{status.text}</span>
           <button className="btn-icon" disabled={busy} aria-label="Discard Draft" onClick={discard}><Trash size={ICON_SIZE.lg} /></button>

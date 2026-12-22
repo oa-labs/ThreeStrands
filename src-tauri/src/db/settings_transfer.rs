@@ -4,8 +4,8 @@
 //! commits on its own.
 
 use super::{
-    accounts, compose_settings, contact_groups, contacts, sender_rules, signatures, snippets,
-    split_inboxes, Database, DbResult,
+    accounts, compose_settings, contact_groups, contacts, sender_rules, signatures,
+    signing_preferences, snippets, split_inboxes, Database, DbResult, SigningPreference,
 };
 use crate::transfer::{
     TransferAccount, TransferBlockedSender, TransferContact, TransferContactGroup,
@@ -33,6 +33,7 @@ impl Database {
         calendar_accounts: &[crate::transfer::TransferCalendarAccount],
         retention_days: Option<i64>,
         signatures: Option<&crate::signatures::SignatureLibrary>,
+        signing_preferences: Option<&[SigningPreference]>,
     ) -> DbResult<()> {
         let sync_signatures = signatures.is_some() && self.replicated_sync_active()?;
         self.with_transaction(|transaction| {
@@ -166,6 +167,13 @@ impl Database {
                     let address = sender_rules::normalize_rule_match("address", &block.address)?;
                     sender_rules::insert_imported_blocked_sender(transaction, block, &address, &now)?;
                 }
+            }
+
+            // Signing preferences replace as a set, like blocked
+            // senders: an export from before signing (or with none
+            // set) has none to offer, so this device's stay.
+            if let Some(preferences) = signing_preferences {
+                signing_preferences::replace_signing_preferences(transaction, preferences)?;
             }
 
             // Imports replace retention, including older exports' Forever

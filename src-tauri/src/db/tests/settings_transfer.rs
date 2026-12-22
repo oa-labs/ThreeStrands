@@ -60,6 +60,7 @@ fn import_transfer_preserves_local_credentials_and_marks_new_accounts_for_connec
             &[],
             Some(90),
             None,
+            None,
         )
         .unwrap();
 
@@ -125,6 +126,7 @@ fn importing_retention_replaces_a_new_installations_default_including_forever() 
                 &[],
                 choice,
                 None,
+                None,
             )
             .unwrap();
         assert_eq!(database.retention_days().unwrap(), choice);
@@ -172,6 +174,7 @@ fn import_sets_up_only_the_chosen_accounts_and_never_disconnects_one() {
             None,
             None,
             &[],
+            None,
             None,
             None,
         )
@@ -242,6 +245,9 @@ fn a_late_settings_failure_rolls_back_every_imported_feature() {
             .set_calendar_selection("local-cal@example.com", &["local-cal@example.com".into()])
             .unwrap();
         database.set_retention_days(Some(30)).unwrap();
+        database
+            .set_signing_preference("connected@example.com", "connected@example.com", true, None)
+            .unwrap();
 
         let source = Database::open_memory();
         source.adopt_account("new@example.com").unwrap();
@@ -300,6 +306,12 @@ fn a_late_settings_failure_rolls_back_every_imported_feature() {
         }];
         assert_eq!(contacts.len(), 1);
         assert_eq!(groups.len(), 1);
+        let signing_preferences = vec![crate::db::SigningPreference {
+            account_id: "new@example.com".to_string(),
+            address: "new@example.com".to_string(),
+            sign_by_default: true,
+            certificate_fingerprint: None,
+        }];
 
         let tables = [
             "accounts",
@@ -312,6 +324,7 @@ fn a_late_settings_failure_rolls_back_every_imported_feature() {
             "calendar_accounts",
             "calendar_selections",
             "compose_settings",
+            "signing_preferences",
         ];
         let before: Vec<_> = tables
             .iter()
@@ -344,6 +357,7 @@ fn a_late_settings_failure_rolls_back_every_imported_feature() {
                 &calendar_accounts,
                 retention,
                 None,
+                Some(&signing_preferences),
             )
         };
         let error = import().unwrap_err();

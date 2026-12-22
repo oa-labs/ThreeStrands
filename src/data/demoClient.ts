@@ -17,7 +17,32 @@ import { demoCorrespondence } from "./demoCorrespondence";
 import type { MailClient } from "./clientTypes";
 import { DEMO_ACCOUNT_ID, defaultDemoDataset, type DemoDataset } from "./demoDataset";
 import { buildShowcaseDataset, SHOWCASE_WORK_ACCOUNT } from "./showcaseDataset";
-import type { GoogleOAuthClientSummary, ThreadDetail } from "../domain";
+import type { GoogleOAuthClientSummary, SigningPreference, ThreadDetail } from "../domain";
+
+/** One simulated signable certificate for the browser preview. */
+function demoSigningCandidate(address: string) {
+  const normalized = address.trim().toLowerCase();
+  let hash = 0;
+  for (let index = 0; index < normalized.length; index += 1) {
+    hash = (hash * 31 + normalized.charCodeAt(index)) >>> 0;
+  }
+  let fingerprint = "";
+  let state = hash || 1;
+  while (fingerprint.length < 64) {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    fingerprint += state.toString(16).padStart(8, "0");
+  }
+  const now = Date.now();
+  const day = 24 * 60 * 60 * 1000;
+  return {
+    fingerprint: fingerprint.slice(0, 64),
+    subject: `emailAddress=${normalized}`,
+    issuer: "CN=Demo Signing CA",
+    notBefore: new Date(now - 30 * day).toISOString(),
+    notAfter: new Date(now + 365 * day).toISOString(),
+    keyKind: "rsa" as const,
+  };
+}
 
 export { DEMO_ACCOUNT_ID };
 export { createDemoSharingClient, demoSharingClient } from "./demoSharing";
@@ -34,6 +59,9 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
   let tasks = seed.tasks;
   let goals = seed.goals ?? [];
   const scheduleEvents = seed.scheduleEvents;
+  const signingPreferences = new Map<string, SigningPreference>();
+  const signingPreferenceKey = (account: string, address: string) =>
+    `${account}\n${address.trim().toLowerCase()}`;
 
   const mail = createDemoMail(seed, {
     accounts: () => accounts,
@@ -153,6 +181,29 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       notes: demoNotes,
     }),
     ...demoSnippets,
+    // The demo has no OS key store, so it offers one simulated signing
+    // certificate per address (like its simulated delivery), with
+    // preferences kept in memory like the rest of the demo state.
+    signingIdentities: (address) => Promise.resolve({ storeAvailable: true, candidates: [demoSigningCandidate(address)] }),
+    getSigningPreferences: (account, address) =>
+      Promise.resolve(
+        signingPreferences.get(signingPreferenceKey(account, address)) ?? {
+          accountId: account,
+          address: address.trim().toLowerCase(),
+          signByDefault: false,
+          certificateFingerprint: null,
+        },
+      ),
+    setSigningPreferences: (account, address, signByDefault, certificateFingerprint) => {
+      const preference: SigningPreference = {
+        accountId: account,
+        address: address.trim().toLowerCase(),
+        signByDefault,
+        certificateFingerprint,
+      };
+      signingPreferences.set(signingPreferenceKey(account, address), preference);
+      return Promise.resolve(preference);
+    },
   };
 
   return client;

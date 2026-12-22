@@ -34,16 +34,22 @@ Current exports contain:
 - calendar accounts (address, provider, order, selected calendars, and
   availability calendars) in a `calendarAccounts` field that is left out
   when there are none, so such an export still imports into builds before
-  calendar accounts; and
+  calendar accounts;
+- S/MIME signing preferences per sending identity (sign by default and
+  the pinned certificate fingerprint) in a `signingPreferences` field
+  that is left out when none are set, so such an export still imports
+  into builds before signing — never keys or certificates, which stay
+  in the OS key store; and
 - the local mail-retention preference.
 
 The import replaces preferences, Split Inboxes, snippets, and saved contacts.
-It replaces signatures, groups, muted senders, and blocked senders when the
-bundle includes them; an earlier bundle without those fields preserves the
-destination's signatures, groups (before 0.79.0), muted senders (before
-0.122.0), or blocked senders (before blocks, or when the exporting device had
-none). The device-local record of which messages a rule already acted on is
-never exported.
+It replaces signatures, groups, muted senders, blocked senders, and signing
+preferences when the bundle includes them; an earlier bundle without those
+fields preserves the destination's signatures, groups (before 0.79.0), muted
+senders (before 0.122.0), blocked senders (before blocks, or when the
+exporting device had none), or signing preferences (before signing, or when
+the exporting device had none set). The device-local record of which messages
+a rule already acted on is never exported.
 
 Account import uses a two-step preview (`preview_settings_import` followed by
 `apply_settings_import(notHere)` or `cancel_settings_import`). Account metadata

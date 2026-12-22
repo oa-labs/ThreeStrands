@@ -349,6 +349,33 @@ impl Correspondence {
         let message_id_domain = provider
             .message_id_domain(draft.sender_address())
             .map_err(error)?;
+        if self.signing_requested(&draft) {
+            // Signing resolves the OS identity and signs, which can
+            // block on a system prompt: run it on a blocking thread.
+            // The compose edit lock stays held (it is not the database
+            // or accounts lock), so the draft cannot change under the
+            // queue; the database re-checks the revision regardless.
+            let database = self.database.clone();
+            let root = self.root.clone();
+            let id = id.to_string();
+            return tokio::task::spawn_blocking(move || {
+                let store = crate::smime::sign::platform_store();
+                database.queue_with_signing(
+                    &id,
+                    revision,
+                    archive_on_send,
+                    &identities,
+                    message_id_domain.as_deref(),
+                    &root,
+                    crate::correspondence::QueueSigning {
+                        store: store.as_deref(),
+                        now: std::time::SystemTime::now(),
+                    },
+                )
+            })
+            .await
+            .map_err(|error| format!("Signing this message was interrupted: {error}"))?;
+        }
         self.database.queue(
             id,
             revision,
@@ -357,6 +384,25 @@ impl Correspondence {
             message_id_domain.as_deref(),
             &self.root,
         )
+    }
+
+    /// Whether sending `draft` should sign, for choosing the blocking
+    /// signing path: the draft's own choice wins, then the sending
+    /// identity's sign-by-default preference. A preference read that
+    /// fails is treated as "sign" so the signing path's own read
+    /// reports the error instead of silently sending unsigned.
+    fn signing_requested(&self, draft: &Draft) -> bool {
+        if let Some(sign) = draft.sign {
+            return sign;
+        }
+        match self
+            .database
+            .signing_preference(&draft.account, draft.sender_address())
+        {
+            Ok(Some(preference)) => preference.sign_by_default,
+            Ok(None) => false,
+            Err(_) => true,
+        }
     }
 
     /// Schedules a draft under the scheduling lock, then the compose edit
@@ -389,6 +435,34 @@ impl Correspondence {
         let message_id_domain = provider
             .message_id_domain(draft.sender_address())
             .map_err(error)?;
+        if self.signing_requested(&draft) {
+            // As in `queue`: signing happens now, on a blocking
+            // thread, with no database or accounts lock held; the
+            // signed bytes are stored for the scheduled send.
+            let database = self.database.clone();
+            let root = self.root.clone();
+            let id = id.to_string();
+            let selection = selection.clone();
+            return tokio::task::spawn_blocking(move || {
+                let store = crate::smime::sign::platform_store();
+                database.schedule_draft_with_signing(
+                    &id,
+                    revision,
+                    &selection,
+                    &owner,
+                    &identities,
+                    message_id_domain.as_deref(),
+                    &root,
+                    unix_millis(),
+                    crate::correspondence::QueueSigning {
+                        store: store.as_deref(),
+                        now: std::time::SystemTime::now(),
+                    },
+                )
+            })
+            .await
+            .map_err(|error| format!("Signing this message was interrupted: {error}"))?;
+        }
         self.database.schedule_draft(
             id,
             revision,

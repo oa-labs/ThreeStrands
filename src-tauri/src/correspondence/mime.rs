@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::{error, Attachment, Draft};
 
-const MAX_ENCODED_MIME_BYTES: usize = 24 * 1024 * 1024;
+pub(crate) const MAX_ENCODED_MIME_BYTES: usize = 24 * 1024 * 1024;
 
 /// Reads addresses already stored from received mail, where a display name
 /// may hold an unquoted comma (`Daniel O'Connor, CFA® <dan@example.com>`)

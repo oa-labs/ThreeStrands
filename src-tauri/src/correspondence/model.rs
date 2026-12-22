@@ -130,6 +130,14 @@ pub struct Draft {
     /// `build_mime` time, not stored here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    /// Whether to sign this draft with S/MIME when it is queued or
+    /// scheduled. `None` (every draft written before this field, and
+    /// every synced or server-pulled draft) means "the sending
+    /// identity's sign-by-default preference"; `Some(true)`/`Some(false)`
+    /// is the composer's per-draft override. Signing never applies to
+    /// server-draft pushes (`build_draft_mime` stays unsigned).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign: Option<bool>,
     pub mode: String,
     pub source_id: Option<String>,
     pub thread_id: Option<String>,
@@ -425,6 +433,7 @@ impl Database {
             revision: 0,
             account: account.to_string(),
             from: None,
+            sign: None,
             mode: mode.into(),
             source_id: source_id.clone(),
             thread_id: None,
@@ -666,6 +675,7 @@ impl Database {
             revision: 0,
             account: account.to_string(),
             from,
+            sign: None,
             mode: "new".into(),
             source_id: None,
             thread_id: None,
@@ -854,6 +864,55 @@ impl Database {
         message_id_domain: Option<&str>,
         root: &Path,
     ) -> Result<OutboxItem, String> {
+        self.queue_inner(
+            id,
+            revision,
+            archive_on_send,
+            identities,
+            message_id_domain,
+            root,
+            None,
+        )
+    }
+
+    /// Queues a draft, signing its MIME first when the draft or the
+    /// sending identity's preference asks for it. Signing runs here —
+    /// after the unsigned bytes are built and before the outbox
+    /// insert, with no database lock held — so callers that may sign
+    /// run this on a blocking thread: resolving the OS identity and
+    /// signing can block on a system prompt.
+    pub(crate) fn queue_with_signing(
+        &self,
+        id: &str,
+        revision: i64,
+        archive_on_send: bool,
+        identities: &[crate::provider::SendingIdentity],
+        message_id_domain: Option<&str>,
+        root: &Path,
+        signing: QueueSigning<'_>,
+    ) -> Result<OutboxItem, String> {
+        self.queue_inner(
+            id,
+            revision,
+            archive_on_send,
+            identities,
+            message_id_domain,
+            root,
+            Some(signing),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn queue_inner(
+        &self,
+        id: &str,
+        revision: i64,
+        archive_on_send: bool,
+        identities: &[crate::provider::SendingIdentity],
+        message_id_domain: Option<&str>,
+        root: &Path,
+        signing: Option<QueueSigning<'_>>,
+    ) -> Result<OutboxItem, String> {
         if let Some(item) = self
             .outbox()?
             .into_iter()
@@ -878,7 +937,7 @@ impl Database {
         let sender_name = self
             .get_account(&d.account)?
             .and_then(|account| account.display_name);
-        let raw = build_mime(
+        let mut raw = build_mime(
             &d,
             identities,
             sender_name.as_deref(),
@@ -886,6 +945,15 @@ impl Database {
             &operation_id,
             root,
         )?;
+        if let Some(signing) = signing {
+            // No database lock is held here: every read above locked
+            // and released separately, and the insert below has not
+            // started. A signing failure aborts the queue with the
+            // draft untouched — never a silent unsigned send.
+            if let Some(signed) = self.sign_if_requested(&d, &raw, signing)? {
+                raw = signed;
+            }
+        }
         let item = OutboxItem {
             id: operation_id,
             draft: d.clone(),
@@ -900,5 +968,95 @@ impl Database {
         };
         self.insert_queued_send(&item, revision, &raw)?;
         Ok(item)
+    }
+
+    /// Signs `raw` when this draft asks for signing: the draft's own
+    /// `sign` choice wins over the sending identity's sign-by-default
+    /// preference. Returns `None` when the message sends unsigned.
+    /// Callers run this with no database or accounts lock held (see
+    /// [`Database::queue_with_signing`]); it may block on an OS prompt.
+    pub(crate) fn sign_if_requested(
+        &self,
+        draft: &Draft,
+        raw: &[u8],
+        signing: QueueSigning<'_>,
+    ) -> Result<Option<Vec<u8>>, String> {
+        use crate::smime::sign::sign_for_send;
+        let address = draft.sender_address();
+        let preference = self.signing_preference(&draft.account, address)?;
+        let requested = draft
+            .sign
+            .unwrap_or_else(|| preference.as_ref().is_some_and(|p| p.sign_by_default));
+        if !requested {
+            return Ok(None);
+        }
+        let pinned = preference.and_then(|p| p.certificate_fingerprint);
+        let signed = sign_for_send(raw, signing.store, address, pinned.as_deref(), signing.now)
+            .map_err(|failure| signing_send_error(address, failure))?;
+        within_signed_size_limit(signed).map(Some)
+    }
+}
+
+/// Signing re-encodes text and adds the signature part, so a message
+/// can grow past the local limit its unsigned bytes met.
+pub(crate) fn within_signed_size_limit(signed: Vec<u8>) -> Result<Vec<u8>, String> {
+    if signed.len() > super::mime::MAX_ENCODED_MIME_BYTES {
+        return Err(
+            "The signed message exceeds the 24 MB local limit. Remove an attachment, \
+                    or turn off signing for this message, and send again"
+                .into(),
+        );
+    }
+    Ok(signed)
+}
+
+/// Signing inputs for one queue/schedule: the platform identity
+/// store (`None` where no backend exists yet — deciding that signing
+/// was requested and then failing is the correct outcome there) and
+/// the instant the signature is made.
+pub(crate) struct QueueSigning<'a> {
+    pub store: Option<&'a dyn crate::smime::sign::SigningIdentityStore>,
+    pub now: std::time::SystemTime,
+}
+
+/// The user-facing sentence for a failed signing attempt. The draft
+/// stays put, so every variant tells the user how to send the
+/// message unsigned instead. [`SigningFailure`] itself carries no
+/// addresses or certificate data; `address` here is the user's own
+/// sending identity, named for their benefit.
+pub(crate) fn signing_send_error(
+    address: &str,
+    failure: crate::smime::sign::SigningFailure,
+) -> String {
+    use crate::smime::sign::{SigningFailure, StoreError};
+    match failure {
+        SigningFailure::NoStore => format!(
+            "Signing isn't available on this device for {address}. \
+             Turn off signing for this message to send it unsigned."
+        ),
+        SigningFailure::NoCandidates => format!(
+            "No signing certificate for {address}. \
+             Turn off signing for this message to send it unsigned."
+        ),
+        SigningFailure::PinnedUnavailable => format!(
+            "The signing certificate you picked for {address} is no longer available. \
+             Pick another certificate, or turn off signing for this message."
+        ),
+        SigningFailure::Store(StoreError::NotFound) => format!(
+            "The signing certificate for {address} is no longer available. \
+             Turn off signing for this message to send it unsigned."
+        ),
+        SigningFailure::Store(StoreError::Unavailable) => format!(
+            "Couldn't access the signing certificate for {address}. \
+             Try again, or turn off signing for this message to send it unsigned."
+        ),
+        SigningFailure::Store(StoreError::Backend(detail)) => format!(
+            "Couldn't use the signing certificate for {address} ({detail}). \
+             Turn off signing for this message to send it unsigned."
+        ),
+        SigningFailure::Sign(error) => format!(
+            "Couldn't sign this message for {address} ({error}). \
+             Turn off signing for this message to send it unsigned."
+        ),
     }
 }

@@ -341,6 +341,7 @@ fn settings_import_writes_exactly_these_rows() {
         &[],
         Some(180),
         Some(&library),
+        None,
     )
     .unwrap();
 
