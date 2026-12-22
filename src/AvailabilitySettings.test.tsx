@@ -85,7 +85,7 @@ describe("AvailabilitySettings working hours", () => {
   it("selects a 75-minute default duration", () => {
     const latest = renderSettings();
     const duration = screen.getByRole("combobox", { name: "Default Duration" });
-    expect(duration).toHaveAccessibleDescription("Used when an email doesn't say how long to meet, and to tell whether an offered date has room.");
+    expect(duration).toHaveAccessibleDescription("Used when an email doesn’t say how long to meet, and to tell whether an offered date has room.");
     expect(within(duration).getByRole("option", { name: "75 Minutes" })).toHaveValue("75");
     fireEvent.change(duration, { target: { value: "75" } });
     expect(latest.current.defaultDurationMinutes).toBe(75);

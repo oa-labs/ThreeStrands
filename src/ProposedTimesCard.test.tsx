@@ -477,6 +477,8 @@ describe("proposed times", () => {
       </MealProvider>);
       await screen.findAllByText("Free · Outside your usual hours");
       expect(check).toHaveBeenCalledWith({ times: times.slice(4, 6), assumedTimeZone: "America/New_York", preferences, inPerson: true });
+      // The hours in use are named, not an empty "Choose hours".
+      expect(screen.getByRole("combobox", { name: "Hours" })).not.toHaveValue("");
       expect(screen.queryByText(/Choose hours for this dinner invitation/)).not.toBeInTheDocument();
     });
 
@@ -516,7 +518,8 @@ describe("proposed times", () => {
       await screen.findByText("No 2 hr opening");
       const titles = [...container.querySelectorAll(".proposed-time-title")].map((title) => title.textContent);
       expect(titles[0]).toBe("1. Sat, Jan 9");
-      const partial = screen.getByText("Partially checked — no conflict found on checked calendars");
+      // Part of the day may be busy, so the open hours are named rather than a claim of no conflict.
+      const partial = screen.getByText(/^Partially checked — 5:00\s*–\s*9:00\sPM is open on checked calendars$/);
       expect(partial).not.toHaveTextContent(/Free/);
       expect(screen.getByText("Unable to check — no calendar could be checked")).not.toHaveTextContent(/Free/);
       for (const title of ["Fri, Jan 15", "Sat, Jan 16", "Thu, Feb 4"]) {

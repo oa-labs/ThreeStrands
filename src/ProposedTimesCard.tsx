@@ -221,16 +221,18 @@ export function ProposedTimesCard({ times: offered, preferences: givenPreference
     new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", timeZone: preferences.timeZone }).formatRange(new Date(start), new Date(end));
   const dayDetail = (row: CheckedProposedTime, minutes: number) => {
     const day = row.day!;
-    if (row.check?.status === "free") return `Free ${day.openings.map((opening) => formatClockRange(opening.start, opening.end)).join(", ")}`;
+    const openings = day.openings.map((opening) => formatClockRange(opening.start, opening.end)).join(", ");
+    if (row.check?.status === "free") return `Free ${openings}`;
     if (row.check?.status === "conflicting") return `No ${formatLength(minutes)} opening`;
-    if (row.check?.status === "partiallyChecked") return "Partially checked — no conflict found on checked calendars";
+    // Part of the day may be busy, so name what is open instead of claiming no conflict.
+    if (row.check?.status === "partiallyChecked") return `Partially checked — ${openings} is open on checked calendars`;
     if (row.check?.status === "unverified") return "Unable to check — no calendar could be checked";
     return "Not checked";
   };
   const issueCounts = new Map<string, number>();
   rows?.forEach((row) => { if (row.issue) issueCounts.set(row.issue, (issueCounts.get(row.issue) ?? 0) + 1); });
   const sharedIssues = [...issueCounts.entries()].filter(([, count]) => count >= 2).map(([issue]) => issue);
-  const currentYear = Number(new Intl.DateTimeFormat(undefined, { year: "numeric", timeZone: preferences.timeZone }).format(new Date()));
+  const currentYear = Number(new Intl.DateTimeFormat("en-US", { year: "numeric", timeZone: preferences.timeZone }).format(new Date()));
   type DayGroup = { key: string; heading: string; headingId: string; indices: number[] };
   let dayGroups: DayGroup[] | null = null;
   if (rows?.length && rows.every((row) => row.day)) {
@@ -327,7 +329,8 @@ export function ProposedTimesCard({ times: offered, preferences: givenPreference
         {lengths.map((minutes) => <option key={minutes} value={minutes}>{formatLength(minutes)}</option>)}
       </select>
     </label> : null}
-    <AvailabilityProfileSelect disabled={checking} meetingType={meetingType} />
+    {/* Exact times are checked without a meal's own hours, so name the hours in use rather than asking for some. */}
+    <AvailabilityProfileSelect disabled={checking} meetingType={meetingHours?.selectedId === null && !hasDateRow ? null : meetingType} />
     {converted ? <p className="context-status">Shown in your timezone, {friendlyZoneName(preferences.timeZone)}.</p> : null}
     {needsHoursChoice ? <>
       <p className="context-status" role="status">Choose hours for this {meetingType} invitation, or associate a profile in Settings → Availability.</p>
