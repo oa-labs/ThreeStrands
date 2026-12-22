@@ -739,6 +739,8 @@ test("saves an independent sender name for each account", async ({ page }) => {
 });
 
 test("reorders navbar accounts by dragging their icons", async ({ page }) => {
+  // Keep the open conversation unread, so its count can't clear before the order is checked.
+  await page.addInitScript(() => localStorage.setItem("threestrands.settings.markReadOnOpen", "false"));
   await page.goto("/");
 
   await page.getByRole("button", { name: /^Settings \((⌘|Ctrl\+),\)$/ }).click();
