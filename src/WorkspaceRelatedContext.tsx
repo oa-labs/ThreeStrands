@@ -39,7 +39,7 @@ export function WorkspaceRelatedContext({ target, accountIds, onOpenThread, sour
   const requestKey = JSON.stringify(contextQuery(target, accountIds));
   // A different target clears at once; a same-target reload (revision bump) keeps its rows.
   const lastRequestKey = useRef(requestKey);
-  if (lastRequestKey.current !== requestKey) { lastRequestKey.current = requestKey; setConversations([]); setFiles([]); setError(null); setFileError(null); }
+  if (lastRequestKey.current !== requestKey) { lastRequestKey.current = requestKey; setConversations([]); setFiles([]); setError(null); setFileError(null); setLoading(true); }
   const sourceMessage = target.kind === "task" ? target.task.sourceMessageId : target.event.sourceMessageId;
   const meeting = target.kind === "meeting";
   useEffect(() => {

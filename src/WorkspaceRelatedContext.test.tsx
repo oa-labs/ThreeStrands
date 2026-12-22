@@ -102,7 +102,15 @@ describe("automatic workspace context", () => {
     let resolveSecond!:(value:WorkspaceConversation[])=>void;
     const second=new Promise<WorkspaceConversation[]>((resolve)=>{resolveSecond=resolve;});
     candidates.mockImplementationOnce(()=>second);
+    // Watches every commit, including the one before the new target's effect runs.
+    const added:string[]=[];
+    const observer=new MutationObserver((records)=>{for(const record of records)for(const node of record.addedNodes)added.push(node.textContent??"");});
+    observer.observe(view.container,{childList:true,subtree:true});
     view.rerender(<WorkspaceRelatedContext {...props} target={meeting("second","Orion forecast")} />);
+    for(const record of observer.takeRecords())for(const node of record.addedNodes)added.push(node.textContent??"");
+    observer.disconnect();
+    expect(added.join(" ")).not.toMatch(/No related information/);
+    expect(screen.getByText(/Finding related information/)).toBeInTheDocument();
     expect(screen.queryByRole("button",{name:/Atlas forecast/})).not.toBeInTheDocument();
     expect(screen.queryByRole("region",{name:/Files/})).not.toBeInTheDocument();
     await act(async()=>resolveSecond([{threadId:"orion",accountId:"work@example.com",subject:"Orion forecast",sentAt:"2026-10-01T10:00:00Z",participants:["alice@example.com"]}]));
