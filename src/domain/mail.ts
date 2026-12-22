@@ -221,6 +221,45 @@ export type SearchReport = {
   serverSearchedAccounts: number;
 };
 
+/** The key algorithm of an S/MIME signing certificate the OS store offers. Mirrors the Rust `SigningKeyKind` serde names. */
+export type SigningKeyKind = "rsa" | "ecdsaP256" | "ecdsaP384";
+
+/** One signable certificate for a sending address: display metadata only, never key material. Mirrors the Rust candidate view. */
+export type SigningCandidate = {
+  fingerprint: string;
+  subject: string;
+  issuer: string;
+  /** RFC 3339 instants the certificate is valid from/until. */
+  notBefore: string;
+  notAfter: string;
+  keyKind: SigningKeyKind;
+};
+
+/**
+ * The signing identities available for one address. `storeAvailable`
+ * is false where this platform has no OS identity store yet (an
+ * empty `candidates` with a store means "no certificate for this
+ * address" instead).
+ */
+export type SigningIdentities = {
+  storeAvailable: boolean;
+  candidates: SigningCandidate[];
+};
+
+/**
+ * The per-sending-identity signing preference: sign by default, and
+ * optionally the pinned certificate fingerprint. This non-secret
+ * preference is all that settings transfer carries — keys stay in
+ * the OS store. Mirrors the Rust `SigningPreference` (sender address
+ * normalized, fingerprint lower-case hex or null).
+ */
+export type SigningPreference = {
+  accountId: string;
+  address: string;
+  signByDefault: boolean;
+  certificateFingerprint: string | null;
+};
+
 /** A creation or latest saved edit within a range, for the Today Done card. */
 export type DoneNote = {
   id: string;

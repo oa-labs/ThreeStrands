@@ -155,6 +155,9 @@ pub(crate) fn draft_from_server_copy(
         revision: base.map_or(1, |base| base.revision + 1),
         account: account.to_string(),
         from,
+        // A draft pulled from the server carries no local signing
+        // choice; it inherits the identity preference when sent.
+        sign: base.and_then(|base| base.sign),
         mode: base.map(|base| base.mode.clone()).unwrap_or_else(|| {
             if reply_id.is_some() {
                 "reply".into()

@@ -882,6 +882,44 @@ fn default_calendar_provider() -> String {
     "google".to_string()
 }
 
+/// A per-sending-identity S/MIME signing preference: sign by
+/// default, and the pinned signing certificate's fingerprint. This
+/// is the non-secret preference only — keys and certificates never
+/// leave the OS key store and are never exported. Added under
+/// format version 5.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct TransferSigningPreference {
+    pub account_id: String,
+    pub address: String,
+    #[serde(default)]
+    pub sign_by_default: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate_fingerprint: Option<String>,
+}
+
+impl From<crate::db::SigningPreference> for TransferSigningPreference {
+    fn from(preference: crate::db::SigningPreference) -> Self {
+        Self {
+            account_id: preference.account_id,
+            address: preference.address,
+            sign_by_default: preference.sign_by_default,
+            certificate_fingerprint: preference.certificate_fingerprint,
+        }
+    }
+}
+
+impl From<&TransferSigningPreference> for crate::db::SigningPreference {
+    fn from(preference: &TransferSigningPreference) -> Self {
+        Self {
+            account_id: preference.account_id.clone(),
+            address: preference.address.clone(),
+            sign_by_default: preference.sign_by_default,
+            certificate_fingerprint: preference.certificate_fingerprint.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TransferPayload {
@@ -918,6 +956,12 @@ struct TransferPayload {
     /// Earlier exports preserve the destination signature library and defaults.
     #[serde(default)]
     signatures: Option<crate::signatures::SignatureLibrary>,
+    /// Per-sending-identity signing preferences. Added under format
+    /// version 5. Left out when the exporting device has none, so
+    /// such an export still imports into builds before signing; an
+    /// export without it keeps this device's preferences.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    signing_preferences: Option<Vec<TransferSigningPreference>>,
 }
 
 impl TransferPayload {
@@ -957,6 +1001,10 @@ impl TransferPayload {
             self.blocked_senders.as_deref().unwrap_or_default(),
             &account_emails,
             &mut rule_ids,
+        )?;
+        validate_signing_preferences(
+            self.signing_preferences.as_deref().unwrap_or_default(),
+            &account_emails,
         )?;
         validate_calendar_accounts(&self.calendar_accounts)?;
         validate_contact_groups(
@@ -1238,6 +1286,35 @@ fn validate_blocked_senders<'a>(
     Ok(())
 }
 
+fn validate_signing_preferences(
+    preferences: &[TransferSigningPreference],
+    account_emails: &HashSet<String>,
+) -> Result<(), String> {
+    if preferences.len() > crate::db::signing_preferences::MAX_SIGNING_PREFERENCES {
+        return Err("The transfer contains too many signing preferences".to_string());
+    }
+    let mut seen = HashSet::new();
+    for preference in preferences {
+        // Reuse the database boundary's normalization (address key
+        // form, lower-case fingerprint) so an imported row stores
+        // exactly what the signing commands would store.
+        let normalized = crate::db::signing_preferences::normalize_preference(
+            &crate::db::SigningPreference::from(preference),
+        )
+        .map_err(|_| "The transfer contains an invalid signing preference".to_string())?;
+        let account = normalized.account_id.to_ascii_lowercase();
+        if !account_emails.contains(&account) {
+            return Err(
+                "The transfer contains a signing preference for an unknown account".to_string(),
+            );
+        }
+        if !seen.insert((account, normalized.address)) {
+            return Err("The transfer contains a duplicate signing preference".to_string());
+        }
+    }
+    Ok(())
+}
+
 fn validate_calendar_accounts(calendar_accounts: &[TransferCalendarAccount]) -> Result<(), String> {
     let mut calendar_emails = HashSet::new();
     for account in calendar_accounts {
@@ -1330,6 +1407,7 @@ pub struct ImportResult {
     pub contact_group_count: usize,
     pub sender_rule_count: usize,
     pub calendar_account_count: usize,
+    pub signing_preference_count: usize,
 }
 
 /// Builds the transfer payload from the database — every field the encrypted
@@ -1428,6 +1506,14 @@ fn build_export_payload(
         blocked_senders: (!blocked_senders.is_empty()).then_some(blocked_senders),
         calendar_accounts,
         signatures: Some(database.signature_library()?),
+        signing_preferences: {
+            let preferences: Vec<TransferSigningPreference> = database
+                .all_signing_preferences()?
+                .into_iter()
+                .map(TransferSigningPreference::from)
+                .collect();
+            (!preferences.is_empty()).then_some(preferences)
+        },
     })
 }
 
@@ -1572,6 +1658,13 @@ fn apply_import_choosing(
     not_here: &HashSet<String>,
 ) -> Result<ImportResult, String> {
     payload.validate()?;
+    let signing_preferences: Option<Vec<crate::db::SigningPreference>> =
+        payload.signing_preferences.as_ref().map(|preferences| {
+            preferences
+                .iter()
+                .map(crate::db::SigningPreference::from)
+                .collect()
+        });
     database.import_transfer_data(
         &payload.accounts,
         not_here,
@@ -1584,6 +1677,7 @@ fn apply_import_choosing(
         &payload.calendar_accounts,
         payload.retention_days,
         payload.signatures.as_ref(),
+        signing_preferences.as_deref(),
     )?;
     Ok(ImportResult {
         preferences: payload.preferences,
@@ -1594,6 +1688,7 @@ fn apply_import_choosing(
         contact_group_count: payload.contact_groups.as_ref().map_or(0, Vec::len),
         sender_rule_count: payload.sender_rules.as_ref().map_or(0, Vec::len),
         calendar_account_count: payload.calendar_accounts.len(),
+        signing_preference_count: payload.signing_preferences.as_ref().map_or(0, Vec::len),
     })
 }
 

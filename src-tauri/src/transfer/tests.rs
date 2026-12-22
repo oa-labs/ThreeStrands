@@ -229,6 +229,7 @@ fn payload() -> TransferPayload {
         sender_rules: None,
         blocked_senders: None,
         calendar_accounts: Vec::new(),
+        signing_preferences: None,
     }
 }
 
@@ -769,6 +770,95 @@ fn signatures_and_defaults_round_trip_and_the_preceding_export_preserves_them() 
         .unwrap()
         .signatures
         .is_empty());
+}
+
+#[test]
+fn signing_preferences_round_trip_replace_and_survive_preceding_exports() {
+    const FINGERPRINT: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let source = Database::open_memory();
+    source.adopt_account("person@example.com").unwrap();
+    source
+        .set_signing_preference(
+            "person@example.com",
+            "person@example.com",
+            true,
+            Some(FINGERPRINT),
+        )
+        .unwrap();
+    source
+        .set_signing_preference("person@example.com", "alias@example.com", false, None)
+        .unwrap();
+    let exported = build_export_payload(&source, payload().preferences).unwrap();
+    assert_eq!(exported.signing_preferences.as_ref().map(Vec::len), Some(2));
+    let encoded = encrypt(&exported, fixtures::PASSWORD).unwrap();
+
+    let destination = Database::open_memory();
+    // The destination starts from different preferences, including
+    // one the export does not carry: importing replaces the set.
+    destination
+        .set_signing_preference("person@example.com", "alias@example.com", true, None)
+        .unwrap();
+    destination
+        .set_signing_preference("person@example.com", "gone@example.com", true, None)
+        .unwrap();
+    let result =
+        apply_import(&destination, decrypt(&encoded, fixtures::PASSWORD).unwrap()).unwrap();
+    assert_eq!(result.signing_preference_count, 2);
+    assert_eq!(
+        destination.all_signing_preferences().unwrap(),
+        source.all_signing_preferences().unwrap()
+    );
+
+    // An export from before signing preferences existed (the frozen
+    // current fixture predates them) preserves this device's set.
+    let previous = decrypt(fixtures::V5_CURRENT, fixtures::PASSWORD).unwrap();
+    assert!(previous.signing_preferences.is_none());
+    apply_import(&destination, previous).unwrap();
+    assert_eq!(
+        destination.all_signing_preferences().unwrap(),
+        source.all_signing_preferences().unwrap()
+    );
+}
+
+#[test]
+fn signing_preferences_are_omitted_when_unset_and_validated_on_import() {
+    let database = Database::open_memory();
+    database.adopt_account("person@example.com").unwrap();
+    let exported = build_export_payload(&database, payload().preferences).unwrap();
+    assert!(exported.signing_preferences.is_none());
+    assert!(serde_json::to_value(&exported)
+        .unwrap()
+        .get("signingPreferences")
+        .is_none());
+
+    let preference = |account_id: &str, address: &str| TransferSigningPreference {
+        account_id: account_id.to_string(),
+        address: address.to_string(),
+        sign_by_default: true,
+        certificate_fingerprint: None,
+    };
+    let mut candidate = payload();
+    candidate.signing_preferences =
+        Some(vec![preference("ghost@example.com", "ghost@example.com")]);
+    assert_eq!(
+        candidate.validate().unwrap_err(),
+        "The transfer contains a signing preference for an unknown account"
+    );
+    candidate.signing_preferences = Some(vec![
+        preference("person@example.com", "alias@example.com"),
+        preference("person@example.com", "ALIAS@example.com"),
+    ]);
+    assert_eq!(
+        candidate.validate().unwrap_err(),
+        "The transfer contains a duplicate signing preference"
+    );
+    let mut bad_fingerprint = preference("person@example.com", "alias@example.com");
+    bad_fingerprint.certificate_fingerprint = Some("not-a-fingerprint".to_string());
+    candidate.signing_preferences = Some(vec![bad_fingerprint]);
+    assert_eq!(
+        candidate.validate().unwrap_err(),
+        "The transfer contains an invalid signing preference"
+    );
 }
 
 #[test]
@@ -1740,6 +1830,7 @@ fn current_fixture_payload() -> TransferPayload {
                 availability_calendar_ids: None,
             },
         ],
+        signing_preferences: None,
     }
 }
 

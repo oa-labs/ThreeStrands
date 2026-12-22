@@ -349,6 +349,7 @@ const ABOVE_BASELINE_OBJECTS: &[&str] = &[
     "table:message_verification",
     "table:message_smime_verification",
     "table:smime_certificates",
+    "table:signing_preferences",
 ];
 
 #[test]
@@ -1442,6 +1443,51 @@ fn v163_adds_smime_certificates_that_outlive_their_source_message() {
         )
         .unwrap();
     assert_eq!(source, None, "the certificate outlives its source message");
+    super::migrate(&mut connection).unwrap();
+}
+
+#[test]
+fn v164_adds_signing_preferences_keyed_by_account_and_address() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO accounts(email, color, status, sort_order, connected_at, provider) VALUES('me@example.com','#000','connected',0,'2026-01-01T00:00:00Z','gmail');
+             PRAGMA user_version=163;",
+        )
+        .unwrap();
+    assert!(connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='signing_preferences')",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+        == 0);
+    super::migrate(&mut connection).unwrap();
+    connection
+        .execute(
+            "INSERT INTO signing_preferences(account_id, address, sign_by_default, certificate_fingerprint)
+             VALUES('me@example.com','me@example.com',1,'ab')",
+            [],
+        )
+        .unwrap();
+    // The (account, address) key rejects a duplicate.
+    assert!(connection
+        .execute(
+            "INSERT INTO signing_preferences(account_id, address, sign_by_default, certificate_fingerprint)
+             VALUES('me@example.com','me@example.com',0,NULL)",
+            [],
+        )
+        .is_err());
+    // A different sending address on the same account is its own row.
+    connection
+        .execute(
+            "INSERT INTO signing_preferences(account_id, address, sign_by_default, certificate_fingerprint)
+             VALUES('me@example.com','alias@example.com',0,NULL)",
+            [],
+        )
+        .unwrap();
     super::migrate(&mut connection).unwrap();
 }
 

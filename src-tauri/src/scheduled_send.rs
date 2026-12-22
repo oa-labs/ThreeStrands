@@ -111,6 +111,63 @@ impl Database {
         root: &Path,
         at: i64,
     ) -> Result<OutboxItem, String> {
+        self.schedule_draft_inner(
+            id,
+            revision,
+            selection,
+            owner,
+            identities,
+            message_id_domain,
+            root,
+            at,
+            None,
+        )
+    }
+
+    /// Schedules a draft, signing its MIME first when the draft or
+    /// the sending identity's preference asks for it, exactly as
+    /// [`Database::queue_with_signing`] does for an immediate send.
+    /// The signed bytes are what get stored, so the scheduled send
+    /// delivers them unchanged when it comes due.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn schedule_draft_with_signing(
+        &self,
+        id: &str,
+        revision: i64,
+        selection: &Selection,
+        owner: &str,
+        identities: &[crate::provider::SendingIdentity],
+        message_id_domain: Option<&str>,
+        root: &Path,
+        at: i64,
+        signing: crate::correspondence::QueueSigning<'_>,
+    ) -> Result<OutboxItem, String> {
+        self.schedule_draft_inner(
+            id,
+            revision,
+            selection,
+            owner,
+            identities,
+            message_id_domain,
+            root,
+            at,
+            Some(signing),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn schedule_draft_inner(
+        &self,
+        id: &str,
+        revision: i64,
+        selection: &Selection,
+        owner: &str,
+        identities: &[crate::provider::SendingIdentity],
+        message_id_domain: Option<&str>,
+        root: &Path,
+        at: i64,
+        signing: Option<crate::correspondence::QueueSigning<'_>>,
+    ) -> Result<OutboxItem, String> {
         if let Some(item) = self
             .outbox()?
             .into_iter()
@@ -127,7 +184,7 @@ impl Database {
             .get_account(&draft.account)?
             .and_then(|a| a.display_name);
         let operation_id = uuid::Uuid::new_v4().to_string();
-        let raw = build_mime(
+        let mut raw = build_mime(
             &draft,
             identities,
             sender_name.as_deref(),
@@ -135,6 +192,14 @@ impl Database {
             &operation_id,
             root,
         )?;
+        if let Some(signing) = signing {
+            // Same contract as queueing: no database lock is held
+            // while signing, and a failure aborts the schedule with
+            // the draft untouched.
+            if let Some(signed) = self.sign_if_requested(&draft, &raw, signing)? {
+                raw = signed;
+            }
+        }
         self.insert_scheduled_draft(crate::db::ScheduledDraftRow {
             draft: &draft,
             revision,
