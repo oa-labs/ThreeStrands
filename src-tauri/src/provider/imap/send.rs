@@ -338,6 +338,14 @@ impl crate::provider::Delivery for ImapDelivery {
             identities,
         } = *self;
 
+        if session.proton_bridge
+            && matches!(
+                crate::smime::detect::detect(raw),
+                crate::smime::SmimeKind::DetachedSigned | crate::smime::SmimeKind::OpaqueSigned
+            )
+        {
+            return Err((true, super::signing_route::BLOCKED.into()));
+        }
         // Derive the envelope from the raw bytes. A From that is absent,
         // multiple, or not an identity, or no recipients, is a DEFINITE
         // failure with ZERO bytes on the wire.
@@ -705,6 +713,39 @@ mod provider_level_tests {
         match result {
             Ok(_) => panic!("expected prepare_delivery to fail"),
             Err(e) => e,
+        }
+    }
+
+    #[tokio::test]
+    async fn bridge_refuses_queued_signed_mail_before_the_envelope_but_allows_unsigned() {
+        for signed in [true, false] {
+            let srv = crate::test_util::smtp_server::start_with_org(
+                Script::Accept,
+                false,
+                Some("Proton AG"),
+            )
+            .await;
+            let provider = provider_for(&srv, "a@example.org", "a@example.org", vec![]);
+            let content = if signed {
+                "multipart/signed; protocol=\"application/pkcs7-signature\"; boundary=b"
+            } else {
+                "text/plain"
+            };
+            let raw = format!("From: a@example.org\r\nTo: b@example.org\r\nContent-Type: {content}\r\n\r\ntest\r\n");
+            let result = permit(&provider)
+                .await
+                .send_once(raw.as_bytes(), None)
+                .await;
+            if signed {
+                assert!(
+                    matches!(result,Err((true, ref reason)) if reason.contains("Proton Mail Bridge"))
+                );
+                assert!(!srv.saw("MAIL FROM"));
+                assert!(srv.body_bytes().is_empty());
+            } else {
+                assert!(result.is_ok());
+                assert!(srv.saw("MAIL FROM"));
+            }
         }
     }
 

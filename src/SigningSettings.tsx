@@ -16,6 +16,12 @@ export const SIGNING_ENCRYPTED_REPLY_NOTE =
 /** Dispatched (detail: the account email) when a signing preference is saved. */
 export const SIGNING_PREFERENCES_CHANGED_EVENT = "threestrands:signing-preferences-changed";
 
+export function signingWarning(route: SigningPreference["signingRoute"]) {
+  if (route === "protonBridge") return "Signing is unavailable because Proton Mail Bridge can invalidate S/MIME signatures.";
+  if (route === "possibleBridge") return "If you use Proton Mail Bridge, it may invalidate S/MIME signatures.";
+  return "";
+}
+
 export type SigningInfo = {
   identities: SigningIdentities | null;
   preference: SigningPreference | null;
@@ -106,6 +112,7 @@ function SigningIdentityRow({ account, address }: { account: string; address: st
   const [removeBusy, setRemoveBusy] = useState(false);
   const [removeError, setRemoveError] = useState("");
   const toggleId = useId();
+  const warning = signingWarning(preference?.signingRoute);
   const pickerId = useId();
   const passwordId = useId();
   const passwordInput = useRef<HTMLInputElement>(null);
@@ -241,12 +248,14 @@ function SigningIdentityRow({ account, address }: { account: string; address: st
               type="checkbox"
               aria-label={`Sign by Default for ${address}`}
               checked={preference.signByDefault}
-              disabled={saving}
+              aria-describedby={warning ? toggleId + "-warning" : undefined}
+              disabled={saving || preference.signingRoute === "protonBridge"}
               onChange={(event) => {
                 void save(event.target.checked, preference.certificateFingerprint);
               }}
             />
           </label>
+          {warning && <p id={toggleId + "-warning"} className="settings-hint">{warning}</p>}
           {managesIdentities ? (
             <div className="signing-actions">
               <button type="button" className="btn" disabled={picking || saving} onClick={() => void startImport()}>

@@ -32,7 +32,7 @@ import { plainTextToHtml } from "./richText";
 import { ComposeShortcutHints, FormattingHints } from "./FormattingHints";
 import { ScheduleSendPicker } from "./ScheduleSendPicker";
 import { ComposeSendActions } from "./ComposeSendActions";
-import { useSigningInfo } from "./SigningSettings";
+import { signingWarning, useSigningInfo } from "./SigningSettings";
 import { formatShortcut } from "./shortcutLabels";
 
 export type ComposerHandle = {
@@ -110,7 +110,11 @@ export const Composer = forwardRef<ComposerHandle, {
   const signing = useSigningInfo(draft.account, draft.from ?? draft.account);
   const hasSigningCandidate = (signing.identities?.candidates.length ?? 0) > 0;
   const effectiveSign = draft.sign ?? signing.preference?.signByDefault ?? false;
-  const showSigningToggle = hasSigningCandidate || effectiveSign;
+  const route = signing.preference?.signingRoute;
+  const blocked = route === "protonBridge";
+  const showSigningToggle = hasSigningCandidate || effectiveSign || blocked;
+  const warning = signingWarning(route);
+  const signingHint = warning || (effectiveSign && !hasSigningCandidate ? "No signing certificate for this address." : "");
   const signingHintId = useId();
   const [showBlankCopies, setShowBlankCopies] = useState(false);
   // The task this message finishes once sent, shown while it is still open.
@@ -659,14 +663,17 @@ export const Composer = forwardRef<ComposerHandle, {
       {!isReply ? writingTools : null}
       {/* Outside the scrolling body so a new attachment shows beside the Attach button, not below the signature. */}
       {draft.attachments.some((attachment) => !attachment.inline) && <ul className="attachment-list" aria-label="Attachments">{draft.attachments.filter((attachment) => !attachment.inline).map((a) => <li key={a.id}><span>{a.name} <small>{Math.ceil(a.size / 1024)} KB · {a.ready ? "Ready" : a.messageId ? "Download required" : "Attached on another device · Attach it again here"}</small></span>{!a.ready && a.messageId && <button className="btn btn-sm" disabled={busy} onClick={() => void run(async () => { await flush(); const next = await mailClient.fetchAttachment(draft.id, a.id); replaceDraft(next); })}>Download</button>}<button className="btn-icon btn-icon-sm" aria-label={`Remove ${a.name}`} disabled={busy} onClick={() => void run(async () => { await flush(); const next = await mailClient.removeAttachment(draft.id, a.id); replaceDraft(next); })}><X size={ICON_SIZE.sm} /></button></li>)}</ul>}
+      {showSigningToggle && signingHint && <div className="compose-signing-hint" id={signingHintId}>
+        {signingHint}
+        {blocked && effectiveSign && <> <button type="button" className="btn btn-sm" disabled={busy} onClick={toggleSign}>Turn Off Signing for This Message</button></>}
+      </div>}
       <footer>
         <ComposeSendActions busy={busy} onSend={() => send()} onSchedule={openSchedule} onSendAndArchive={onSendAndArchive} />
         <button className="btn-icon" onClick={attach} disabled={busy} aria-label="Attach Files" title={`Attach Files (${formatShortcut("Mod+Shift+a")})`} aria-keyshortcuts="Meta+Shift+A Control+Shift+A"><Paperclip size={ICON_SIZE.lg} /></button>
         {showSigningToggle ? <>
-          <button type="button" className="btn btn-sm compose-signing-toggle" aria-pressed={effectiveSign} aria-label="Sign Message" aria-describedby={effectiveSign && !hasSigningCandidate ? signingHintId : undefined} title="Sign this message with S/MIME" disabled={busy} onClick={toggleSign}>
+          <button type="button" className="btn btn-sm compose-signing-toggle" aria-pressed={effectiveSign} aria-label="Sign Message" aria-describedby={signingHint ? signingHintId : undefined} title={warning || "Sign this message with S/MIME"} disabled={busy || blocked} onClick={toggleSign}>
             <Lock size={ICON_SIZE.md} aria-hidden="true" /> Sign
           </button>
-          {effectiveSign && !hasSigningCandidate ? <span id={signingHintId} className="compose-signing-hint">No signing certificate for this address.</span> : null}
         </> : null}
         <div className="compose-draft-status">
           <span className="save-status" role="status" title={status.detail}>{status.text}</span>

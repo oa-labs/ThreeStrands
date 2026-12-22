@@ -990,6 +990,10 @@ impl Database {
         if !requested {
             return Ok(None);
         }
+        use crate::provider::imap::signing_route;
+        if signing_route::current(self, &draft.account)? == signing_route::Route::ProtonBridge {
+            return Err(signing_route::BLOCKED.into());
+        }
         let pinned = preference.and_then(|p| p.certificate_fingerprint);
         let signed = sign_for_send(raw, signing.store, address, pinned.as_deref(), signing.now)
             .map_err(|failure| signing_send_error(address, failure))?;

@@ -372,6 +372,7 @@ export interface MailClient extends CorrespondenceClient {
   /** Stored mail from one address in one account, including automated mail. */
   senderHistory(accountId: string, email: string, limit?: number): Promise<SenderHistory>;
   /** Trust signals from a message's stored headers; null when they are not cached. */
+  cachedMessageTrust(messageId: string): Promise<MessageTrust | null>;
   messageTrust(messageId: string): Promise<MessageTrust | null>;
   /** Explicitly check a message's sender signatures now, whatever the privacy setting says. */
   checkMessageTrust(messageId: string): Promise<MessageTrust | null>;

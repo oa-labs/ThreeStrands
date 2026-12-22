@@ -202,6 +202,7 @@ impl ServerCertVerifier for PinnedCertVerifier {
             Some(pin) => {
                 let got = Sha256Fingerprint::of_certificate(end_entity);
                 if pin.ct_eq(&got) {
+                    super::signing_route::observe(end_entity);
                     Ok(ServerCertVerified::assertion())
                 } else {
                     Err(TlsError::InvalidCertificate(

@@ -135,7 +135,8 @@ export const MessageCard = memo(function MessageCard({
     subject: subject ?? "",
     bulk,
     prior: priorThreadText,
-    enabled: isExpanded && !message.bodyPending && subject !== undefined && !senderAccount && !queuedItem,
+    enabled: isExpanded && !message.bodyPending && subject !== undefined && !queuedItem,
+    signatureOnly: Boolean(senderAccount),
   });
   const showTrustLink = useMemo(() => onShowLink ? (link: TrustLink) => onShowLink(message.id, link) : undefined, [onShowLink, message.id]);
   const markSpam = useMemo(() => onMarkSpam ? () => onMarkSpam(message.threadId) : undefined, [onMarkSpam, message.threadId]);

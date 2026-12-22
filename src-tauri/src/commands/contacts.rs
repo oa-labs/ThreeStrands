@@ -517,9 +517,14 @@ pub(crate) async fn sender_history(
 
 #[tauri::command]
 pub(crate) async fn message_trust(
+    cached_only: Option<bool>,
     message_id: String,
     state: State<'_, AppState>,
 ) -> AppResult<Option<sender_trust::MessageTrust>> {
+    if cached_only == Some(true) {
+        let database = state.database.clone();
+        return run_database_task(move || database.message_trust(&message_id)).await;
+    }
     // Best effort: a fresh verdict (persisted, or transient this once)
     // feeds the same read; failure just means "not checked". This
     // read is the automatic check, so it obeys the Verify Sender

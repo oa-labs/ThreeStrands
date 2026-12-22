@@ -83,6 +83,19 @@ describe("SigningSettingsList", () => {
     expect(screen.queryByRole("combobox", { name: /Signing Certificate/ })).not.toBeInTheDocument();
   });
 
+  it.each(["possibleBridge", "protonBridge"] as const)("warns for %s and blocks only confirmed Bridge", async (signingRoute) => {
+    const save = mockSigning([candidate()]);
+    vi.mocked(mailClient.getSigningPreferences).mockResolvedValue({
+      accountId: account, address: account, signByDefault: true, certificateFingerprint: null, signingRoute,
+    });
+    render(<SigningSettingsList account={account} addresses={[account]} />);
+    const toggle = await screen.findByRole("checkbox", { name: /Sign by Default/ });
+    expect(toggle).toBeChecked();
+    expect(toggle).toHaveAccessibleDescription(/Proton Mail Bridge/);
+    expect(toggle).toHaveProperty("disabled", signingRoute === "protonBridge");
+    expect(save).not.toHaveBeenCalled();
+  });
+
   it("saves the sign-by-default toggle through setSigningPreferences", async () => {
     const set = mockSigning([candidate()]);
     render(<SigningSettingsList account={account} addresses={[account]} />);

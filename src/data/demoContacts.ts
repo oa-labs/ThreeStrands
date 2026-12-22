@@ -73,7 +73,7 @@ export function createDemoContacts(sources: ContactsSources, seed: { contacts: D
   | "listContactGroupRecipients" | "renameContactGroup" | "updateContactGroup" | "addContactGroupMembers"
   | "removeContactGroupMembers" | "deleteContactGroup" | "listKeepInTouch" | "setKeepInTouch"
   | "snoozeKeepInTouch" | "markContacted" | "listContactTasks" | "contactGroupTimeline" | "contactTimeline"
-  | "contactActivity" | "senderHistory" | "listSenderRules" | "muteSender" | "deleteSenderRule" | "messageTrust" | "checkMessageTrust"
+  | "contactActivity" | "senderHistory" | "listSenderRules" | "muteSender" | "deleteSenderRule" | "cachedMessageTrust" | "messageTrust" | "checkMessageTrust"
   | "senderFamiliarity" | "confirmSenderDelivery" | "forgetSenderDelivery" | "contextCandidates" | "listFiles"
   | "fileStars" | "setFileStar" | "contactFiles" | "enrichContact" | "pinContact" | "unpinContact" | "unsubscribe"> {
   let contacts = seed.contacts;
@@ -619,6 +619,7 @@ export function createDemoContacts(sources: ContactsSources, seed: { contacts: D
       senderRules = senderRules.filter((rule) => rule.id !== id);
     },
     /** The preview has no stored headers; every sample sender reads as verified. */
+    async cachedMessageTrust() { return null; },
     async messageTrust(messageId): Promise<MessageTrust | null> {
       const message = sources.findMessage(messageId);
       if (!message) return null;

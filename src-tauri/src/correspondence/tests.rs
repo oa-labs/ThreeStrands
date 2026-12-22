@@ -664,6 +664,47 @@ fn saved_with_sign(db: &Database, sign: Option<bool>) -> Draft {
     db.save_draft(d).unwrap()
 }
 
+#[tokio::test]
+async fn bridge_probe_blocks_default_signing_before_key_access_until_smtp_changes() {
+    use crate::provider::imap::{
+        host_port_key,
+        signing_route::{inspect, Route},
+    };
+    use crate::test_util::smtp_server::{start_with_org, Script};
+    let db = database();
+    let account = db.compose_identity().unwrap();
+    let server = start_with_org(Script::Accept, false, Some("Proton AG")).await;
+    let mut settings = crate::test_util::fixtures::imap_settings();
+    settings.smtp_port = server.port;
+    settings
+        .pinned_fingerprints
+        .insert(host_port_key("127.0.0.1", server.port), server.pin.to_hex());
+    db.save_imap_account_settings(&account, &settings).unwrap();
+    assert_eq!(inspect(&db, &account).await.unwrap(), Route::ProtonBridge);
+    assert!(!server.saw("AUTH"));
+    let mut draft = saved_with_sign(&db, None);
+    db.set_signing_preference(&account, draft.sender_address(), true, None)
+        .unwrap();
+    let err = db
+        .sign_if_requested(&draft, b"", queue_signing(None))
+        .unwrap_err();
+    assert!(err.contains("Proton Mail Bridge"));
+    draft.sign = Some(false);
+    assert!(db
+        .sign_if_requested(&draft, b"", queue_signing(None))
+        .unwrap()
+        .is_none());
+    settings.smtp_host = "smtp.example.org".into();
+    db.save_imap_account_settings(&account, &settings).unwrap();
+    assert_eq!(inspect(&db, &account).await.unwrap(), Route::Other);
+    assert!(
+        db.signing_preference(&account, draft.sender_address())
+            .unwrap()
+            .unwrap()
+            .sign_by_default
+    );
+}
+
 #[test]
 fn queue_with_signing_stores_a_detached_signed_message() {
     let db = database();

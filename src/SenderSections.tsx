@@ -10,7 +10,7 @@ import { HoverTooltip } from "./AppChrome";
 import { ICON_SIZE } from "./iconSizes";
 import type { PriorThreadText } from "./quotedHistory";
 import { errorMessage, logBackgroundFailure } from "./errors";
-import { analyzeLinks, matchingRule, matchingSplit, SENDER_HISTORY_LIMIT, trustReport, type TrustFinding, type TrustLink, type TrustReport } from "./senderSignals";
+import { analyzeLinks, matchingRule, matchingSplit, SENDER_HISTORY_LIMIT, smimeFinding, trustReport, type TrustFinding, type TrustLink, type TrustReport } from "./senderSignals";
 import { SmimeCertificateDialog } from "./SmimeCertificateDialog";
 
 /** The bulk sender a Sender section is about. */
@@ -250,12 +250,13 @@ function readTrust(message: Message, key: string): Promise<TrustReads> {
 }
 
 /**
- * The trust report for a message someone else sent, or null until both of
+ * The trust report (only cached S/MIME for a connected sender), or null until both of
  * its reads finish (so nothing appears and then reorders) or while
  * `enabled` is false. The reader header and the Trust section both use it,
  * so they always agree.
  */
-export function useTrustReport({ message, subject, bulk, prior, enabled = true }: {
+export function useTrustReport({ message, subject, bulk, prior, enabled = true, signatureOnly = false }: {
+  signatureOnly?: boolean;
   message: Message;
   subject: string;
   bulk: boolean;
@@ -264,7 +265,7 @@ export function useTrustReport({ message, subject, bulk, prior, enabled = true }
 }): TrustReport | null {
   const [reads, setReads] = useState<TrustReads | null>(null);
   const [revision, setRevision] = useState(0);
-  const key = `${message.id}\n${message.sender}`;
+  const key = `${signatureOnly ? "signature" : "all"}\n${message.id}\n${message.sender}`;
   useEffect(() => {
     const refresh = () => { pendingTrustReads.clear(); setRevision((value) => value + 1); };
     let active = true;
@@ -279,18 +280,34 @@ export function useTrustReport({ message, subject, bulk, prior, enabled = true }
     return () => { active = false; stop?.(); window.removeEventListener(SENDER_FEEDBACK_CHANGED, refresh); };
   }, []);
   // `key` covers the message fields the reads use, so the message itself is not a trigger.
-  const loadTrust = useEffectEvent(() => readTrust(message, key));
+  const loadTrust = useEffectEvent(async (): Promise<TrustReads> => {
+    if (!signatureOnly) return readTrust(message, key);
+    // A connected From address skips automatic sender checks. Read only
+    // local evidence, including the root MIME shape for an unchecked signature.
+    const trust = await mailClient.cachedMessageTrust(message.id).catch(logBackgroundFailure("Cached signature"));
+    return { key, trust: trust ?? null, familiarity: null };
+  });
   useEffect(() => {
     if (!enabled) return;
     let active = true;
     loadTrust().then((loaded) => { if (active) setReads(loaded); });
     return () => { active = false; };
   }, [enabled, key, revision]);
-  const links = useMemo(() => enabled ? analyzeLinks(message.bodyHtml, prior) : null, [enabled, message.bodyHtml, prior]);
+  const links = useMemo(() => enabled && !signatureOnly ? analyzeLinks(message.bodyHtml, prior) : null, [enabled, signatureOnly, message.bodyHtml, prior]);
   return useMemo(() => {
-    if (!enabled || !links || reads?.key !== key) return null;
+    if (!enabled || reads?.key !== key) return null;
+    if (signatureOnly) {
+      const verdict = reads.trust?.smime;
+      if (!verdict) return null;
+      const finding = smimeFinding(verdict, parseAddress(message.sender).email.toLocaleLowerCase());
+      return {
+        summary: finding.tone === "warning" ? "careful" as const : null,
+        rows: [finding], details: [], unchecked: verdict.status === "notChecked",
+      };
+    }
+    if (!links) return null;
     return trustReport({ messageId: message.id, trust: reads.trust, links, familiarity: reads.familiarity, sender: message.sender, subject, attachments: message.attachments ?? [], bulk, sentAt: message.sentAt });
-  }, [enabled, links, reads, key, message.id, message.sender, message.sentAt, message.attachments, subject, bulk]);
+  }, [enabled, signatureOnly, links, reads, key, message.id, message.sender, message.sentAt, message.attachments, subject, bulk]);
 }
 
 /**

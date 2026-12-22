@@ -87,23 +87,40 @@ pub(crate) async fn signing_identities(address: String) -> AppResult<SigningIden
     .map_err(|error| AppError::message(format!("Signing identity lookup failed: {error}")))?
 }
 
+use crate::provider::imap::signing_route::{self, Route};
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SigningView {
+    #[serde(flatten)]
+    preference: crate::db::SigningPreference,
+    signing_route: Route,
+}
+
 /// The signing preference for one sending identity. An identity the
 /// user never configured reads as the default: don't sign, no pin.
-#[tauri::command(async)]
-pub(crate) fn get_signing_preferences(
+#[tauri::command]
+pub(crate) async fn get_signing_preferences(
     account: String,
     address: String,
     state: State<'_, AppState>,
-) -> AppResult<crate::db::SigningPreference> {
-    match state.database.signing_preference(&account, &address)? {
-        Some(preference) => Ok(preference),
-        None => Ok(crate::db::SigningPreference {
+) -> AppResult<SigningView> {
+    let signing_route = signing_route::inspect(&state.database, &account)
+        .await
+        .map_err(AppError::message)?;
+    let preference = match state.database.signing_preference(&account, &address)? {
+        Some(preference) => preference,
+        None => crate::db::SigningPreference {
             account_id: account,
             address: crate::db::signing_preferences::signing_address_key(&address),
             sign_by_default: false,
             certificate_fingerprint: None,
-        }),
-    }
+        },
+    };
+    Ok(SigningView {
+        preference,
+        signing_route,
+    })
 }
 
 /// Stores the signing preference for one sending identity (sign by
@@ -116,13 +133,28 @@ pub(crate) fn set_signing_preferences(
     sign_by_default: bool,
     certificate_fingerprint: Option<String>,
     state: State<'_, AppState>,
-) -> AppResult<crate::db::SigningPreference> {
-    Ok(state.database.set_signing_preference(
+) -> AppResult<SigningView> {
+    let signing_route =
+        signing_route::current(&state.database, &account).map_err(AppError::message)?;
+    if sign_by_default
+        && signing_route == Route::ProtonBridge
+        && !state
+            .database
+            .signing_preference(&account, &address)?
+            .is_some_and(|p| p.sign_by_default)
+    {
+        return Err(AppError::message(signing_route::BLOCKED));
+    }
+    let preference = state.database.set_signing_preference(
         &account,
         &address,
         sign_by_default,
         certificate_fingerprint.as_deref(),
-    )?)
+    )?;
+    Ok(SigningView {
+        preference,
+        signing_route,
+    })
 }
 
 /// Largest PKCS#12 file the picker accepts, matching the parser's

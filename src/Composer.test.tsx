@@ -2743,6 +2743,23 @@ describe("Composer signing toggle", () => {
     return vi.spyOn(mailClient, "saveDraft").mockImplementation(async (value) => ({ ...value, revision: value.revision + 1 }));
   }
 
+  it("requires an explicit unsigned choice for a default signed draft on Bridge", async () => {
+    vi.spyOn(mailClient, "listIdentities").mockResolvedValue([{ address: draft.account }]);
+    signingMocks({ candidates: [candidate], signByDefault: true }).mockResolvedValue({
+      accountId: draft.account, address: draft.account, signByDefault: true, certificateFingerprint: null, signingRoute: "protonBridge",
+    });
+    const save = saveMock();
+    renderComposer({ draft });
+    const toggle = await screen.findByRole("button", { name: "Sign Message" });
+    expect(toggle).toBeDisabled();
+    expect(toggle).toHaveAccessibleDescription(/Proton Mail Bridge/);
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Turn Off Signing/ })); });
+    await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ sign: false })));
+    expect(toggle).toBeDisabled();
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+  });
+
   it("shows the toggle off when a certificate matches and turns signing on for the draft", async () => {
     vi.spyOn(mailClient, "listIdentities").mockResolvedValue([{ address: draft.account }]);
     signingMocks({ candidates: [candidate], signByDefault: false });

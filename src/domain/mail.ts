@@ -272,6 +272,8 @@ export type ImportedSigningIdentity = SigningCandidate & {
  * normalized, fingerprint lower-case hex or null).
  */
 export type SigningPreference = {
+  /** Local outgoing server assessment. Never part of transferred settings. */
+  signingRoute?: "other" | "possibleBridge" | "protonBridge";
   accountId: string;
   address: string;
   signByDefault: boolean;

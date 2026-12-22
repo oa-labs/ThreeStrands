@@ -285,6 +285,7 @@ pub async fn probe_smtp_certificate(
         let leaf = verifier.collected_leaf().ok_or_else(|| {
             ProviderError::TransientTransport("the SMTP server presented no certificate".into())
         })?;
+        super::signing_route::observe(&leaf);
         Ok(connection::CertificateProbe {
             certificate: CertificateInfo::from_leaf(&leaf),
             trusted_by_platform: verifier.trusted_by_platform(),
@@ -680,6 +681,7 @@ impl Default for SmtpTimeouts {
 /// A connected, TLS-secured, authenticated SMTP session with NOTHING sent yet.
 /// Built by [`SmtpSession::connect`]; consumed by [`SmtpSession::send`].
 pub struct SmtpSession {
+    pub(super) proton_bridge: bool,
     client: mail_send::SmtpClient<TlsStream<TcpStream>>,
     timeouts: SmtpTimeouts,
 }
@@ -731,7 +733,19 @@ impl SmtpSession {
                 // under the (longer) COMMAND ceiling, or a slow-but-healthy
                 // server would be reported as a failure at the connect limit.
                 client.timeout = timeouts.command;
-                Ok(SmtpSession { client, timeouts })
+                let proton_bridge = super::signing_route::local(&endpoint.host)
+                    && client
+                        .stream
+                        .get_ref()
+                        .1
+                        .peer_certificates()
+                        .and_then(|chain| chain.first())
+                        .is_some_and(super::signing_route::observe);
+                Ok(SmtpSession {
+                    client,
+                    timeouts,
+                    proton_bridge,
+                })
             }
             Err(e) => Err(SmtpFailure {
                 phase: Phase::Prepare,

@@ -370,7 +370,7 @@ function certificateDate(iso: string): string | null {
  * the DKIM finding, and a trusted signature verifies the sender like a
  * DMARC pass does.
  */
-function smimeFinding(verdict: SmimeVerdict, fromEmail: string): TrustFinding {
+export function smimeFinding(verdict: SmimeVerdict, fromEmail: string): TrustFinding {
   const base = { key: "smime", kind: "smime" as const, smime: verdict };
   const cert = verdict.certificate;
   const issuer = cert ? shortIssuerName(cert.issuer) : null;

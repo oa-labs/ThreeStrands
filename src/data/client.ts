@@ -119,6 +119,7 @@ export const tauriClient: MailClient = {
   contactTimeline: (id, offset = 0, limit = 30, accountId) => read("contact_timeline", { id, offset, limit, accountId }),
   contactActivity: (id) => read("contact_activity", { id }),
   senderHistory: (accountId, email, limit) => read("sender_history", { accountId, email, limit }),
+  cachedMessageTrust: (messageId) => read("message_trust", { messageId, cachedOnly: true }),
   messageTrust: (messageId) => read("message_trust", { messageId }),
   checkMessageTrust: (messageId) => complete("check_message_trust", { messageId }),
   senderFamiliarity: (messageId, email, name) => read("sender_familiarity", { messageId, email, name }),

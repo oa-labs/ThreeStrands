@@ -39,6 +39,7 @@ mod sending_identity;
 mod session;
 mod settings;
 mod setup;
+pub(crate) mod signing_route;
 mod smtp;
 mod threading;
 pub(crate) use threading::gmail_thread_id;

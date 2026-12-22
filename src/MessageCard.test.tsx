@@ -861,6 +861,16 @@ describe("MessageCard", () => {
       expect(screen.queryByRole("note")).not.toBeInTheDocument();
     });
 
+    it("shows a cached signature from another connected account without automatic checks", async () => {
+      const { trust, familiarity } = reads(stranger);
+      const cached = vi.spyOn(mailClient, "cachedMessageTrust").mockResolvedValue({ ...verified, smime: smime("notChecked") });
+      render(<MessageCard message={{ ...message, sender: "Me <ME@example.com>" }} isExpanded {...stableProps} subject="Hello" accounts={[{ email: "me@example.com" } as Account]} />);
+      expect(await screen.findByRole("button", { name: /S\/MIME signed, not checked/ })).toBeInTheDocument();
+      expect(cached).toHaveBeenCalledWith(message.id);
+      expect(trust).not.toHaveBeenCalled();
+      expect(familiarity).not.toHaveBeenCalled();
+    });
+
     it("judges only expanded messages from someone else in a conversation", () => {
       const { trust } = reads(stranger);
       const { rerender } = render(<MessageCard message={message} isExpanded={false} {...stableProps} subject="Hello" />);

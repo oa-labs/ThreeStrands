@@ -105,7 +105,12 @@ impl FakeSmtp {
 /// Start a scripted TLS SMTP server. `implicit` = implicit TLS (wrap socket
 /// first); otherwise STARTTLS. Returns once it is listening.
 pub(crate) async fn start(script: Script, implicit: bool) -> FakeSmtp {
-    let (acceptor, pin) = crate::test_util::self_signed_acceptor("127.0.0.1");
+    start_with_org(script, implicit, None).await
+}
+
+pub(crate) async fn start_with_org(script: Script, implicit: bool, org: Option<&str>) -> FakeSmtp {
+    let server = crate::test_util::self_signed_with_org("127.0.0.1", org);
+    let (acceptor, pin) = (server.acceptor, server.fingerprint);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let log = Arc::new(Mutex::new(Vec::new()));

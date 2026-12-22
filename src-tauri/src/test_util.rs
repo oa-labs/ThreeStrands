@@ -87,9 +87,23 @@ pub(crate) struct SelfSigned {
 }
 
 pub(crate) fn self_signed(host: &str) -> SelfSigned {
+    self_signed_with_org(host, None)
+}
+
+pub(crate) fn self_signed_with_org(host: &str, org: Option<&str>) -> SelfSigned {
     use rustls::pki_types::PrivatePkcs8KeyDer;
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let cert = rcgen::generate_simple_self_signed(vec![host.to_string()]).unwrap();
+    let mut params = rcgen::CertificateParams::new(vec![host.to_string()]).unwrap();
+    if let Some(org) = org {
+        params
+            .distinguished_name
+            .push(rcgen::DnType::OrganizationName, org);
+    }
+    let signing_key = rcgen::KeyPair::generate().unwrap();
+    let cert = rcgen::CertifiedKey {
+        cert: params.self_signed(&signing_key).unwrap(),
+        signing_key,
+    };
     let config = rustls::ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(
