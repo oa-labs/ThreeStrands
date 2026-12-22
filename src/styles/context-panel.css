@@ -203,6 +203,7 @@
 .context-trust-summary { display:inline-flex; align-items:center; gap:var(--space-1); color:var(--muted); font-size:var(--text-meta); font-weight:var(--weight-medium); }
 .context-trust-careful { color:var(--warning); }
 .context-trust-known { color:var(--success); }
+.context-trust .context-row-detail { white-space:normal; overflow-wrap:anywhere; }
 .context-trust-details { margin-top:var(--space-1); }
 .context-trust-details-toggle { display:flex; align-items:center; width:100%; min-width:0; padding:var(--space-0-5) var(--context-row-inset); border:0; border-radius:var(--radius-sm); color:var(--muted); background:transparent; font:inherit; font-size:var(--text-meta); text-align:left; cursor:pointer; }
 .context-trust-details-toggle:hover { color:var(--text); background:var(--hover); }

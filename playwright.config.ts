@@ -28,6 +28,12 @@ export default defineConfig({
       use: { browserName: "webkit" },
     },
     {
+      name: "webkit-sender-checks",
+      testMatch: "read-triage.spec.ts",
+      grep: /wraps Sender checks descriptions/,
+      use: { browserName: "webkit" },
+    },
+    {
       name: "webkit-email-layout",
       testMatch: "email-rendering.spec.ts",
       grep: /fits the reader|bordered reply headers|whole signature blocks/,
