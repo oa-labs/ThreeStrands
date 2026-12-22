@@ -109,6 +109,44 @@ fn preferences_are_purged_with_their_account() {
 }
 
 #[test]
+fn clearing_a_pin_unpins_only_preferences_that_pinned_it() {
+    const OTHER: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    let db = database();
+    db.set_signing_preference(ACCOUNT, "you@example.com", true, Some(FINGERPRINT))
+        .unwrap();
+    db.set_signing_preference(ACCOUNT, "alias@example.com", false, Some(FINGERPRINT))
+        .unwrap();
+    db.set_signing_preference(ACCOUNT, "work@example.com", true, Some(OTHER))
+        .unwrap();
+    db.set_signing_preference(ACCOUNT, "plain@example.com", true, None)
+        .unwrap();
+
+    // Normalization applies here too: an upper-case fingerprint clears.
+    assert_eq!(
+        db.clear_signing_certificate_pin(&FINGERPRINT.to_uppercase())
+            .unwrap(),
+        2
+    );
+    let all = db.all_signing_preferences().unwrap();
+    for preference in &all {
+        if preference.address == "work@example.com" {
+            assert_eq!(
+                preference.certificate_fingerprint.as_deref(),
+                Some(OTHER),
+                "an unrelated pin stays"
+            );
+        } else {
+            assert_eq!(preference.certificate_fingerprint, None);
+        }
+    }
+    // Clearing again changes nothing, and a malformed fingerprint fails.
+    assert_eq!(db.clear_signing_certificate_pin(FINGERPRINT).unwrap(), 0);
+    assert!(db
+        .clear_signing_certificate_pin("not-a-fingerprint")
+        .is_err());
+}
+
+#[test]
 fn all_preferences_are_returned_in_account_address_order() {
     let db = database();
     db.set_signing_preference(ACCOUNT, "work@example.com", true, None)
