@@ -12,17 +12,23 @@ function initTourPaging(list: HTMLElement, tour: HTMLElement) {
     const anchors = starts.map((start) => ({ start, offset: start.getBoundingClientRect().top - top }));
     const previous = anchors.filter(({ offset }) => offset <= 1);
     const next = anchors[previous.length];
+    // True when nothing in the step is cut off with its title at the top stop.
+    const fits = (start: HTMLElement, offset: number) => {
+      const lastVisible = [...start.parentElement!.children].reverse().find((child) => child.getClientRects().length > 0);
+      return !lastVisible || lastVisible.getBoundingClientRect().bottom - offset <= window.innerHeight;
+    };
     let distance: number;
     if (event.shiftKey) {
       const target = previous.filter(({ offset }) => offset < -1).at(-1);
       if (!target) return;
-      distance = Math.max(target.offset, -pageDistance);
+      // Mirror Space: a step that fits is one stop, even when its title is
+      // more than a page back.
+      distance = fits(target.start, target.offset) ? target.offset : Math.max(target.offset, -pageDistance);
     } else {
-      const current = previous.at(-1)?.start.parentElement;
+      const current = previous.at(-1);
       // The desktop layout adds empty space around each step. Page within a
       // step only while it still has content below the viewport.
-      const lastVisible = current && [...current.children].reverse().find((child) => child.getClientRects().length > 0);
-      const atEnd = lastVisible && lastVisible.getBoundingClientRect().bottom <= window.innerHeight;
+      const atEnd = current && fits(current.start, 0);
       if (!next && atEnd) return;
       distance = next && atEnd ? next.offset : Math.min(next?.offset ?? pageDistance, pageDistance);
     }

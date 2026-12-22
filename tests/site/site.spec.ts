@@ -151,7 +151,7 @@ test.describe("feature claims", () => {
     // Notes sync but never travel in the settings export.
     await expect(page.locator("#privacy")).toContainText("Notes sync to your other devices too");
     await expect(page.locator("#privacy")).toContainText("Notes stay behind too; export them as Markdown");
-    await expect(page.locator(".privacy-shot")).toContainText("Trust checks run on your computer");
+    await expect(page.locator(".privacy-shot")).toContainText("ThreeStrands verifies senders’ DKIM signatures itself");
     await expect(sync).toContainText("Mail, attachment files, queued send payloads");
     await expect(sync).toContainText("Scheduled-send summaries share the account, subject, timing, sending computer, and last reported status");
     await expect(sync).toContainText("queued send payloads, and provider credentials stay on each device");
