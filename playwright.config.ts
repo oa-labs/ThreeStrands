@@ -45,6 +45,12 @@ export default defineConfig({
       use: { browserName: "webkit" },
     },
     {
+      name: "webkit-mail-shortcuts",
+      testMatch: "read-triage.spec.ts",
+      grep: /cycles Split Inboxes after selecting conversation sidebar text/,
+      use: { browserName: "webkit" },
+    },
+    {
       name: "webkit-mail-account-actions",
       testMatch: "mail-accounts.spec.ts",
       use: { browserName: "webkit" },
