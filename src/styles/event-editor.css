@@ -97,7 +97,7 @@
 .event-guest-remove { flex: none; }
 .event-guest-remove-slot { flex: none; width: var(--control-h-xs); }
 .calendar-event-save-actions { flex-wrap: wrap; align-items: center; }
-.calendar-event-save-context { flex: 1; display: grid; gap: var(--space-2); min-width: 0; }
+.calendar-event-save-context { flex: 1; display: grid; gap: var(--space-2); min-width: 0; overflow-wrap: anywhere; }
 .time-picker-field { position: relative; min-width: 0; }
 .time-picker-field input { font-variant-numeric: tabular-nums; }
 .time-picker-options { position: absolute; top: calc(100% + var(--space-1)); left: 0; right: 0; z-index: var(--z-local-popover); max-height: 14rem; overflow-y: auto; padding: var(--space-1); color: var(--text); }

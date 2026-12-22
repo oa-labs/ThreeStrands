@@ -269,7 +269,6 @@ export function EditCalendarEventDialog({
               disabled={saving} onSelect={selectTime}
             />
           </div> : null}
-          {error ? <p className="form-error" role="alert">{error}</p> : null}
           <div className="modal-form-actions calendar-event-save-actions">
             <div className="calendar-event-save-context">
               {event.seriesId ? <div className="calendar-event-scope-row">
@@ -282,6 +281,7 @@ export function EditCalendarEventDialog({
               </div> : null}
               {event.seriesId && scope === "series" ? <p id={scopeHintId} className="calendar-event-scope">Changes apply to every event in the series. Events you changed one at a time keep those changes.</p> : null}
               {invitees.length ? <p className="modal-form-context">Guests are notified of changes.</p> : null}
+              {error ? <p className="form-error" role="alert">{error}</p> : null}
             </div>
             <button type="button" className="btn" onClick={onClose} disabled={saving}>Cancel</button>
             <button type="submit" className="btn btn-primary" disabled={saving}>{saving ? "Saving…" : "Save Changes"}</button>

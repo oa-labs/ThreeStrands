@@ -78,7 +78,7 @@ for (const { width, columns } of [{ width: 1440, columns: 2 }, { width: 800, col
   });
 }
 
-test("rescheduling keeps the proposed time behind the pinned footer", async ({ page }) => {
+test("rescheduling keeps the proposed time behind the pinned footer and shows the save warning there", async ({ page }) => {
   await page.setViewportSize({ width: 1120, height: 720 });
   await page.clock.setFixedTime(new Date("2026-09-21T14:00:00Z"));
   await page.goto("/");
@@ -120,4 +120,16 @@ test("rescheduling keeps the proposed time behind the pinned footer", async ({ p
     const footerLayer = layers.findIndex((layer) => footer.contains(layer));
     return footerLayer >= 0 && footerLayer < layers.indexOf(marker);
   })).toBe(true);
+
+  await edit.getByRole("textbox", { name: "Title" }).fill("Updated project review");
+  await edit.evaluate((modal) => { modal.scrollTop = 0; });
+  await save.click();
+  const warning = edit.locator(".calendar-event-save-actions").getByRole("alert");
+  await expect(warning).toContainText("choose Save Changes again");
+  await expect(warning).toBeInViewport({ ratio: 1 });
+  await expect(save).toBeInViewport({ ratio: 1 });
+
+  await save.click();
+  await expect(edit).toBeHidden();
+  await expect(page.getByRole("region", { name: "Updated project review details" })).toBeVisible();
 });
