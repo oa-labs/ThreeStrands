@@ -1450,9 +1450,12 @@ fn v163_adds_smime_certificates_that_outlive_their_source_message() {
 fn v164_adds_signing_preferences_keyed_by_account_and_address() {
     let mut connection = Connection::open_in_memory().unwrap();
     connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
+    super::migrate(&mut connection).unwrap();
+    // Back to v163, keeping the tables that later migrations change.
     connection
         .execute_batch(
-            "INSERT INTO accounts(email, color, status, sort_order, connected_at, provider) VALUES('me@example.com','#000','connected',0,'2026-01-01T00:00:00Z','gmail');
+            "DROP TABLE signing_preferences;
+             INSERT INTO accounts(email, color, status, sort_order, connected_at, provider) VALUES('me@example.com','#000','connected',0,'2026-01-01T00:00:00Z','gmail');
              PRAGMA user_version=163;",
         )
         .unwrap();
