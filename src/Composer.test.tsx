@@ -2730,7 +2730,7 @@ describe("Composer signing toggle", () => {
   };
 
   function signingMocks({ candidates, signByDefault }: { candidates: typeof candidate[]; signByDefault: boolean }) {
-    vi.spyOn(mailClient, "signingIdentities").mockResolvedValue({ storeAvailable: true, candidates });
+    vi.spyOn(mailClient, "signingIdentities").mockResolvedValue({ storeAvailable: true, managesIdentities: false, candidates });
     return vi.spyOn(mailClient, "getSigningPreferences").mockImplementation(async (_account, address) => ({
       accountId: draft.account,
       address,
