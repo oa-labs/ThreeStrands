@@ -114,7 +114,7 @@ function RecordingReviewActions({
   onError,
 }: {
   recording: MeetingRecording;
-  /** Another action is in flight (saving or summarizing). */
+  /** A save is in flight. */
   disabled: boolean;
   onLockedChange(locked: boolean): void;
   onDismissed(): void;
@@ -602,7 +602,8 @@ export function MeetingFollowThroughDialog({
 
   const submit = async (submitted: FormEvent) => {
     submitted.preventDefault();
-    if (saving || !canSave) return;
+    // ⌘+Enter submits past a disabled button.
+    if (saving || recordingActionsLocked || !canSave) return;
     setSaving(true); setError(null);
     const accepted: AcceptedFollowThrough = {
       date: today,
@@ -783,10 +784,10 @@ export function MeetingFollowThroughDialog({
           </label>
           <RecordingReviewActions
             recording={recording}
-            disabled={saving || summarizing}
+            disabled={saving}
             onLockedChange={setRecordingActionsLocked}
-            onDismissed={close}
-            onDeleted={() => { discardFollowThroughRecovery(record.reviewId); onClose(); }}
+            onDismissed={() => { cancelSummarize(); close(); }}
+            onDeleted={() => { cancelSummarize(); discardFollowThroughRecovery(record.reviewId); onClose(); }}
             onError={setError}
           />
         </div> : null}

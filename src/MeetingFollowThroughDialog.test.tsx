@@ -893,6 +893,9 @@ describe("MeetingFollowThroughDialog", () => {
     expect(dialog.getByRole("button", { name: "Don't Review" })).toBeDisabled();
     expect(footerCancel).toBeDisabled();
     expect(save).toBeDisabled();
+    // A save that started would relabel the button at once.
+    fireEvent.keyDown(dialog.getByRole("textbox", { name: "Item 1" }), { key: "Enter", metaKey: true });
+    expect(save).toHaveTextContent("Save Follow-through");
 
     fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
     expect(remove).not.toHaveBeenCalled();
