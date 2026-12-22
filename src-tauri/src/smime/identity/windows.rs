@@ -244,6 +244,7 @@ mod imp {
 
     use sha2::{Digest, Sha256};
     use windows::core::BOOL;
+    use windows::Win32::Foundation::NTE_SILENT_CONTEXT;
     use windows::Win32::Security::Cryptography::{
         CertCloseStore, CertCreateCertificateContext, CertEnumCertificatesInStore,
         CertFreeCertificateChain, CertFreeCertificateContext, CertGetCertificateChain,
@@ -441,7 +442,7 @@ mod imp {
     /// UI is shown — used only to probe key presence while
     /// listing candidates; the signing path acquires without it
     /// so PIN/consent prompts can appear on the blocking thread.
-    fn acquire_key(cert_ptr: *const CERT_CONTEXT, silent: bool) -> Result<KeyGuard, ()> {
+    fn acquire_key(cert_ptr: *const CERT_CONTEXT, silent: bool) -> Result<KeyGuard, AcquireError> {
         let mut flags = CRYPT_ACQUIRE_PREFER_NCRYPT_KEY_FLAG.0;
         if silent {
             flags |= CRYPT_ACQUIRE_SILENT_FLAG.0;
@@ -462,16 +463,34 @@ mod imp {
                 Some(&mut caller_free),
             )
         };
-        result.map_err(|_| ())?;
+        result.map_err(|error| {
+            if error.code() == NTE_SILENT_CONTEXT {
+                AcquireError::NeedsInteraction
+            } else {
+                AcquireError::Unavailable
+            }
+        })?;
         let guard = KeyGuard {
             handle,
             ncrypt: spec == CERT_NCRYPT_KEY_SPEC,
             caller_free: caller_free.as_bool(),
         };
         if !guard.ncrypt {
-            return Err(());
+            return Err(AcquireError::Unavailable);
         }
         Ok(guard)
+    }
+
+    /// Why a private key could not be acquired.
+    #[derive(Debug)]
+    enum AcquireError {
+        /// The key exists but its provider needs UI (a smartcard
+        /// PIN, a consent prompt) to open it, which a silent
+        /// acquire refuses: the signing path will show that UI.
+        NeedsInteraction,
+        /// No usable NCrypt key: missing, a legacy-CSP handle, or
+        /// any other OS error.
+        Unavailable,
     }
 
     /// Certificate chain for `leaf_der` from
@@ -642,11 +661,12 @@ mod imp {
                 };
                 // An identity is a certificate *with* a usable
                 // private key. Probe silently so listing
-                // candidates can never prompt; keys that need
-                // interaction at acquire time are excluded here
-                // (see the bead note on this trade-off).
-                if acquire_key(ctx.ptr, true).is_err() {
-                    continue;
+                // candidates can never prompt. A key that only
+                // needs interaction (a smartcard PIN) is still a
+                // candidate: the signing path acquires it with UI.
+                match acquire_key(ctx.ptr, true) {
+                    Ok(_) | Err(AcquireError::NeedsInteraction) => {}
+                    Err(AcquireError::Unavailable) => continue,
                 }
                 candidates.push(candidate);
             }
