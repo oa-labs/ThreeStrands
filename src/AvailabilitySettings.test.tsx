@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import { describe, expect, it } from "vitest";
 import { AvailabilityProfilesSettings, makeDefaultAvailabilityProfile, nextWorkingWindow, summarizeAvailableHours, windowsOverlap } from "./AvailabilitySettings";
@@ -151,11 +151,62 @@ describe("AvailabilitySettings working hours", () => {
 
   it("splits a day around lunch with a second slot", () => {
     const latest = renderSettings();
-    fireEvent.change(screen.getByLabelText("Monday End"), { target: { value: "12:00" } });
+    const firstEnd = screen.getByLabelText("Monday End");
+    fireEvent.change(firstEnd, { target: { value: "12:00" } });
+    fireEvent.blur(firstEnd);
     fireEvent.click(screen.getByRole("button", { name: "Add Monday slot" }));
-    expect(screen.getByLabelText("Monday Start 2")).toHaveValue("13:00");
-    fireEvent.change(screen.getByLabelText("Monday End 2"), { target: { value: "17:00" } });
+    expect(screen.getByLabelText("Monday Start 2")).toHaveValue("1:00 PM");
+    const secondEnd = screen.getByLabelText("Monday End 2");
+    fireEvent.change(secondEnd, { target: { value: "17:00" } });
+    fireEvent.blur(secondEnd);
     expect(latest.current.workingWindows).toEqual([window(1, "09:00", "12:00"), window(1, "13:00", "17:00")]);
+  });
+
+  it("opens nearby suggestions on demand and keeps focus when Escape dismisses them", () => {
+    const latest = renderSettings({ ...basePreferences, workingWindows: [window(1, "09:07", "17:00")] });
+    const start = screen.getByRole("combobox", { name: "Monday Start" });
+    const end = screen.getByRole("combobox", { name: "Monday End" });
+    act(() => start.focus());
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    fireEvent.click(start);
+    expect(start).toHaveAttribute("aria-activedescendant", screen.getByRole("option", { name: "9:15 AM" }).id);
+    fireEvent.keyDown(start, { key: "Escape" });
+    expect(start).toHaveFocus();
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    expect(latest.current.workingWindows).toContainEqual(window(1, "09:07", "17:00"));
+    fireEvent.keyDown(start, { key: "ArrowDown" });
+    fireEvent.keyDown(start, { key: "Enter" });
+    expect(start).toHaveValue("9:15 AM");
+    act(() => end.focus());
+    expect(end).toHaveFocus();
+    expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+    fireEvent.click(end);
+    fireEvent.click(screen.getByRole("option", { name: "5:30 PM" }));
+    expect(latest.current.workingWindows).toContainEqual(window(1, "09:15", "17:30"));
+  });
+
+  it("keeps a reversed or invalid range local until both exact times are valid", () => {
+    const latest = renderSettings();
+    const start = screen.getByRole("combobox", { name: "Monday Start" });
+    const end = screen.getByRole("combobox", { name: "Monday End" });
+    fireEvent.change(start, { target: { value: "6:07pm" } });
+    expect(latest.current.workingWindows).toEqual(basePreferences.workingWindows);
+    fireEvent.blur(start);
+    expect(start).toHaveValue("6:07 PM");
+    expect(start).toHaveAccessibleDescription("End time must be after start time.");
+    expect(latest.current.workingWindows).toEqual(basePreferences.workingWindows);
+
+    fireEvent.change(end, { target: { value: "24:00" } });
+    fireEvent.blur(end);
+    expect(end).toHaveValue("24:00");
+    expect(end).toHaveAttribute("aria-invalid", "true");
+    expect(latest.current.workingWindows).toEqual(basePreferences.workingWindows);
+
+    fireEvent.change(end, { target: { value: "21:13" } });
+    fireEvent.keyDown(end, { key: "Enter" });
+    expect(end).toHaveValue("9:13 PM");
+    expect(end).not.toHaveAttribute("aria-invalid");
+    expect(latest.current.workingWindows).toEqual([window(1, "18:07", "21:13")]);
   });
 
   it("removes one slot and keeps the others", () => {
@@ -166,7 +217,7 @@ describe("AvailabilitySettings working hours", () => {
     expect(screen.queryByRole("button", { name: "Remove Tuesday slot 1" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Remove Monday slot 1" }));
     expect(latest.current.workingWindows).toEqual([window(1, "13:00", "17:00"), window(2, "09:00", "17:00")]);
-    expect(screen.getByLabelText("Monday Start")).toHaveValue("13:00");
+    expect(screen.getByLabelText("Monday Start")).toHaveValue("1:00 PM");
   });
 
   it("unchecking a day clears all of its slots", () => {
@@ -250,7 +301,9 @@ describe("AvailabilitySettings profiles", () => {
     expect(added).toMatchObject({ name: "New Profile", workingWindows: basePreferences.workingWindows, defaultDurationMinutes: 30 });
     expect(within(screen.getByRole("group", { name: "Profiles" })).getByRole("button", { name: "New Profile" })).toHaveAttribute("aria-pressed", "true");
 
-    fireEvent.change(screen.getByLabelText("Monday End"), { target: { value: "12:00" } });
+    const end = screen.getByLabelText("Monday End");
+    fireEvent.change(end, { target: { value: "12:00" } });
+    fireEvent.blur(end);
     fireEvent.change(screen.getByRole("combobox", { name: "Default Duration" }), { target: { value: "75" } });
     expect(latest.profiles.otherProfiles[0]).toMatchObject({ workingWindows: [window(1, "09:00", "12:00")], defaultDurationMinutes: 75 });
     expect(latest.preferences).toEqual(basePreferences);

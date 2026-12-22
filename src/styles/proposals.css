@@ -150,7 +150,6 @@
 .more-actions-item:hover, .more-actions-item:focus-visible { background: var(--hover); }
 .availability-window > label { display: flex; min-height: var(--control-h); align-items: center; gap: var(--space-1); }
 .availability-window > .settings-hint { align-self: center; }
-.availability-window input[type="time"] { min-width: 0; height: var(--control-h); padding: 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-xs); background: var(--input); color: var(--text); font: inherit; font-size: var(--text-control); }
 .settings-field-fixed { flex-wrap: nowrap; justify-content: flex-start; }
 .settings-field-fixed > span { flex: 0 0 150px; white-space: nowrap; }
 .settings-field-fixed.settings-field-inline select { flex: 0 0 auto; width: 200px; }

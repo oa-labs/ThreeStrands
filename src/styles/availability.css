@@ -119,6 +119,9 @@
 .availability-window { display: grid; grid-template-columns: 150px minmax(0, 1fr); align-items: start; gap: var(--space-1-5); font-size: var(--text-secondary); }
 .availability-slots { display: grid; justify-items: start; gap: var(--space-1-5); }
 .availability-slot { display: grid; grid-template-columns: 92px auto 92px var(--control-h-xs) var(--control-h-xs); align-items: center; gap: var(--space-1-5); }
+.availability-slot .time-picker-field input { box-sizing: border-box; width: 100%; min-width: 0; height: var(--control-h); padding: 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-xs); background: var(--input); color: var(--text); font: inherit; font-size: var(--text-control); font-variant-numeric: tabular-nums; }
+.availability-slot .time-picker-field [aria-invalid="true"] { border-color: var(--error); }
+.availability-slot-error { grid-column: 1 / -1; color: var(--error); font-size: var(--text-meta); }
 .availability-choice-list { display: grid; width: 100%; container-type: inline-size; border-top: 1px solid var(--border); }
 .availability-choice-columns, .availability-choice-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(12rem, 16rem); align-items: center; gap: var(--space-1-5) var(--space-3); }
 .availability-choice-list.has-actions :is(.availability-choice-columns, .availability-choice-row) { grid-template-columns: minmax(0, 1fr) minmax(12rem, 16rem) 6.5rem; }
