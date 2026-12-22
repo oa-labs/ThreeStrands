@@ -1,5 +1,5 @@
 import { useContext, useEffect, useId, useMemo, useRef, useState } from "react";
-import { IN_PERSON_MEETING_TYPES, type AvailabilityCandidate, type AvailabilityPreferences, type CheckedProposedTime, type MeetingType, type ProposedTime, type ScheduleEvent } from "./domain";
+import { IN_PERSON_MEETING_TYPES, type AvailabilityCandidate, type AvailabilityPreferences, type CheckedProposedTime, type MeetingType, type ProposedDay, type ProposedTime, type ScheduleEvent } from "./domain";
 import { mailClient } from "./data/client";
 import { CALENDAR_AVAILABILITY_CHANGED } from "./calendarAvailability";
 import { friendlyZoneName, timeZoneChoices } from "./calendarTime";
@@ -94,6 +94,7 @@ export function ProposedTimesCard({ times: offered, preferences: givenPreference
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState("");
   const [checking, setChecking] = useState(false);
+  const [checkingAction, setCheckingAction] = useState<"reply" | "accept" | "choose" | null>(null);
   const [spanEvents, setSpanEvents] = useState<ScheduleEvent[] | null>(null);
   useEffect(() => {
     const refresh = () => { setRows(null); setSelected(new Set()); setAttempt((value) => value + 1); };
@@ -159,9 +160,10 @@ export function ProposedTimesCard({ times: offered, preferences: givenPreference
     return Boolean(row.start && row.end && Date.parse(row.start) > Date.now());
   };
   // Recheck immediately before claiming any time works; keep other rows visible.
-  const recheck = async (proceed: (fresh: CheckedProposedTime[], chosen: number[]) => void) => {
+  const recheck = async (proceed: (fresh: CheckedProposedTime[], chosen: number[]) => void, action: "reply" | "accept" | "choose") => {
     const version = generation.current;
     setChecking(true);
+    setCheckingAction(action);
     setError("");
     try {
       const fresh = await mailClient.checkProposedTimes({ times, assumedTimeZone: zone, preferences, ...(inPerson ? { inPerson: true } : {}) });
@@ -183,17 +185,40 @@ export function ProposedTimesCard({ times: offered, preferences: givenPreference
       }
       proceed(fresh, [...selected].sort((a, b) => a - b));
     } catch (reason) { if (version === generation.current) setError(errorMessage(reason)); }
-    finally { setChecking(false); }
+    finally { setChecking(false); setCheckingAction(null); }
+  };
+  // A day is whole when its openings cover the day's hours with no gap.
+  const dayIsWhole = (day: ProposedDay): boolean => {
+    if (!day.openings.length) return false;
+    const sorted = [...day.openings].sort((left, right) => Date.parse(left.start) - Date.parse(right.start));
+    if (Date.parse(sorted[0].start) !== Date.parse(day.hoursStart) || Date.parse(sorted.at(-1)!.end) !== Date.parse(day.hoursEnd)) return false;
+    return sorted.every((opening, index) => index === 0 || Date.parse(sorted[index - 1].end) === Date.parse(opening.start));
   };
   const reply = () => recheck((fresh, chosen) => onReplyWithTimes(chosen.flatMap((index) => {
     const checked = fresh[index];
     return checked.day
-      ? checked.day.openings.map((opening) => ({ start: opening.start, end: opening.end, status: "verified" as const }))
+      ? checked.day.openings.map((opening) => ({
+        start: opening.start, end: opening.end, status: "verified" as const,
+        day: { date: checked.day!.date, whole: dayIsWhole(checked.day!), meetingType },
+      }))
       : [{ start: checked.start!, end: checked.end!, status: "verified" as const }];
-  })));
-  const accept = () => recheck((fresh, [index]) => onAcceptTime?.({ start: fresh[index].start!, end: fresh[index].end! }));
+  })), "reply");
+  const accept = () => recheck((fresh, [index]) => onAcceptTime?.({ start: fresh[index].start!, end: fresh[index].end! }), "accept");
+  // One ticked day can be taken at its first opening; the reply stays primary.
+  const chooseTime = () => recheck((fresh, [index]) => {
+    const first = fresh[index].day?.openings[0];
+    if (!first) return;
+    const minutes = times[index]?.durationMinutes ?? length;
+    onAcceptTime?.({ start: first.start, end: new Date(Date.parse(first.start) + minutes * 60_000).toISOString() });
+  }, "choose");
   const acceptable = Boolean(onAcceptTime) && !intoDraft && selected.size === 1
     && !(selected.size === 1 && rows?.[[...selected][0]]?.day);
+  const chooseable = Boolean(onAcceptTime) && !intoDraft && selected.size === 1
+    && Boolean(rows?.[[...selected][0]]?.day);
+  const onlyDaysSelected = selected.size > 0 && [...selected].every((index) => Boolean(rows?.[index]?.day));
+  const replyLabel = intoDraft
+    ? (onlyDaysSelected ? "Insert Selected Dates" : "Insert Selected Times")
+    : (onlyDaysSelected ? "Draft Reply With Selected Dates" : "Draft Reply With Selected Times");
   const durations = [...new Set(offered.map((time) => time.durationMinutes))];
   const lengths = [...new Set([...MEETING_LENGTHS, length])].sort((a, b) => a - b);
   const anySelectable = Boolean(rows?.some(selectable));
@@ -348,8 +373,9 @@ export function ProposedTimesCard({ times: offered, preferences: givenPreference
     {error ? <p role="alert">{error}</p> : null}
     <div className="meeting-scheduler-actions proposed-times-actions">
       {/* With one of the sender's own times chosen, taking it is the likelier answer than offering it back. */}
-      {acceptable ? <button type="button" className="btn btn-sm btn-primary" disabled={checking} title="Add this time to your calendar, then draft a reply confirming it" onClick={() => void accept()}>{checking ? "Checking…" : "Accept & Add to Calendar"}</button> : null}
-      <button type="button" className={`btn btn-sm${acceptable ? "" : " btn-primary"}`} disabled={!selected.size || checking} onClick={() => void reply()}>{checking && !acceptable ? "Checking…" : intoDraft ? "Insert Selected Times" : "Draft Reply With Selected Times"}</button>
+      {acceptable ? <button type="button" className="btn btn-sm btn-primary" disabled={checking} title="Add this time to your calendar, then draft a reply confirming it" onClick={() => void accept()}>{checkingAction === "accept" ? "Checking…" : "Accept & Add to Calendar"}</button> : null}
+      {chooseable ? <button type="button" className="btn btn-sm" disabled={checking} title="Choose a time on this day, add it to your calendar, then draft a reply confirming it" onClick={() => void chooseTime()}>{checkingAction === "choose" ? "Checking…" : "Choose a Time & Add to Calendar"}</button> : null}
+      <button type="button" className={`btn btn-sm${acceptable ? "" : " btn-primary"}`} disabled={!selected.size || checking} onClick={() => void reply()}>{checkingAction === "reply" ? "Checking…" : replyLabel}</button>
       <button type="button" className="btn btn-sm" disabled={checking || !calendarConnected} onClick={() => setAttempt((value) => value + 1)}>Check Again</button>
       <button type="button" className="btn-link context-link-button" disabled={checking} onClick={onFindOtherTimes}>Find Other Times</button>
     </div>
