@@ -181,6 +181,19 @@ describe("TodayWorkspace", () => {
       expect(mailClient.saveDailyNote).not.toHaveBeenCalled();
     });
 
+    it("leaves the date to the page and keeps the save status in the panel heading", async () => {
+      renderToday(); choose("Daily Note");
+      await waitFor(() => expect(box()).not.toHaveAttribute("readonly"));
+      expect(within(panel("Daily Note")).queryByRole("heading")).not.toBeInTheDocument();
+      expect(within(panel("Daily Note")).getByText(/Enter or click the note to write/)).toHaveClass("sr-only");
+      fireEvent.change(box(), { target: { value: "Changed" } });
+      const heading = document.querySelector<HTMLElement>(".today-panel-heading .today-panel-title")!.parentElement!;
+      const status = within(heading).getByText("Not saved yet");
+      expect(status).toHaveAttribute("role", "status");
+      choose("Agenda");
+      expect(status).not.toBeVisible();
+    });
+
     it("uses Tab to switch in read mode without focusing a control, Enter to write, and Escape to return to the panel", async () => {
       renderToday(); bindShortcuts();
       fireEvent.keyDown(document.body, { key: "Tab" });

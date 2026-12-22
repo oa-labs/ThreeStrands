@@ -150,6 +150,7 @@ function TodayLayout({
   const [inboxSelected, setInboxSelected] = useState(false);
   const agendaPanel = useRef<HTMLDivElement>(null);
   const notePanel = useRef<HTMLDivElement>(null);
+  const [noteStatusSlot, setNoteStatusSlot] = useState<HTMLDivElement | null>(null);
   const focusShownPanel = useRef(false);
   // Switching never focuses a control. Focus moves only when it sat inside the panel being hidden, so it is not lost.
   const selectPanel = (next: "agenda" | "note") => {
@@ -357,6 +358,7 @@ function TodayLayout({
             <h2>{panel === "agenda" ? <CalendarDays size={ICON_SIZE.md} aria-hidden="true" /> : <NotebookPen size={ICON_SIZE.md} aria-hidden="true" />}{panel === "agenda" ? "Agenda" : "Daily Note"}</h2>
           </div>
           <div className="today-schedule-actions">
+            <div ref={setNoteStatusSlot} hidden={panel !== "note"} />
             {panel === "agenda" ? <button type="button" className="btn-link" onClick={() => onOpenCalendar(shownDay)}>Open Calendar</button>
               : onOpenNote ? <button type="button" className="btn-link" onClick={() => void dailyNote.current?.openInNotes()}>Open in Notes</button> : null}
           </div>
@@ -390,7 +392,7 @@ function TodayLayout({
             footer={<p className="context-status">Connect a calendar in Settings to see today's agenda here.</p>} />}
         </div>
         <div ref={notePanel} role="region" aria-label="Daily Note" data-mailbox-tab-shortcut className="today-panel-content" hidden={panel !== "note"} tabIndex={-1}>
-          {noteVisited ? <TodayDailyNote key={dateInputValue(shownDay)} ref={dailyNote} date={dateInputValue(shownDay)} active={panel === "note"} refreshKey={refreshKey}
+          {noteVisited ? <TodayDailyNote key={dateInputValue(shownDay)} ref={dailyNote} date={dateInputValue(shownDay)} active={panel === "note"} statusSlot={noteStatusSlot} refreshKey={refreshKey}
             onLeave={() => notePanel.current?.focus()} onOpenNote={onOpenNote} onOpenEntity={onOpenEntity} /> : null}
         </div>
       </div>
