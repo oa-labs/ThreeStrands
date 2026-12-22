@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
+import { createPortal } from "react-dom";
 import { NoteEditor, type NoteEditorHandle } from "./NoteEditor";
 import { NoteConflictBanner } from "./NoteConflictBanner";
 import { NoteStarConflict } from "./NoteStarConflict";
@@ -18,10 +19,12 @@ import { formatShortcut } from "./shortcutLabels";
 export type TodayDailyNoteHandle = { focus(): void; openInNotes(): Promise<void> };
 
 /** The same daily note, draft recovery, and guarded save path as Notes. Opening it never writes. */
-export function TodayDailyNote({ ref, date, active, refreshKey, onLeave, onOpenNote, onOpenEntity }: {
+export function TodayDailyNote({ ref, date, active, statusSlot, refreshKey, onLeave, onOpenNote, onOpenEntity }: {
   ref?: Ref<TodayDailyNoteHandle>;
   date: string;
   active: boolean;
+  /** Where the save status shows: the panel heading, outside the note. */
+  statusSlot: HTMLElement | null;
   refreshKey: string;
   onLeave(): void;
   onOpenNote?(id: string): void;
@@ -87,11 +90,9 @@ export function TodayDailyNote({ ref, date, active, refreshKey, onLeave, onOpenN
   return <div className="today-daily-note" data-shortcut-scope="compose" onBlur={(event) => {
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) void flush();
   }}>
-    <div className="today-note-heading">
-      <h2 className="notes-editor-title">{formatNoteDate(date)}</h2>
-      <p className="notes-save-status" role="status">{status}</p>
-    </div>
-    <p className="context-status today-note-hint">Enter or click the note to write. Press Escape when you're done; then {formatShortcut("Tab")} switches to Agenda.</p>
+    {/* No date heading: the page heading names today, and the schedule controls name any other day. */}
+    {statusSlot ? createPortal(<p className="notes-save-status" role="status">{status}</p>, statusSlot) : null}
+    <p className="sr-only">Enter or click the note to write. Press Escape when you're done; then {formatShortcut("Tab")} switches to Agenda.</p>
     {editor.loadError ? <p className="form-error" role="alert">{editor.loadError}</p> : null}
     {conflictError ? <div role="alert"><p className="form-error">{conflictError}</p><button type="button" className="btn btn-sm" onClick={() => void reload()}>Try Again</button></div> : null}
     {editor.note?.trashed && !stale ? <p className="context-status">This daily note is in Trash. Open it in Notes to restore it.</p> : null}
