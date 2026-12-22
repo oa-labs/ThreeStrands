@@ -2,7 +2,7 @@
 title: Make Mail Easier to Read
 nav: Appearance and Accessibility
 summary: Adjust appearance, email zoom, text size, and keyboard navigation on this computer.
-reviewed: 0.212.0
+reviewed: next
 ---
 
 ## Appearance and Reading {#appearance-and-reading}
@@ -23,9 +23,9 @@ For when conversations are marked read, see [Reading & Triage](triage.html#mark-
 
 Use <kbd>⌘/Ctrl + k</kbd> for commands and <kbd>?</kbd> for shortcuts. Single-letter shortcuts apply outside editing fields; press <kbd>Escape</kbd> to step out of an input field and back to reading. <kbd>⌘/Ctrl + Shift + P</kbd> (or <kbd>F6</kbd>) moves between the composer and its side panel. Standard editing shortcuts keep their text-editing behavior inside fields.
 
-## Add a Backdrop to Today {#today-backdrop}
+## Add a Header Backdrop {#today-backdrop}
 
-**Show a Day and Evening Backdrop** (under **Settings → Appearance → Today Backdrop**) is off until you turn it on. It draws a soft sky in a header across the top of [Today](today.html), with a matching tint around its panels that fades down the page: dawn twilight from 5 am, daytime from 6 am, dusk from 6 pm, and a navy night sky with stars and the moon from 9 pm. It is decoration only: it never sits behind your lists, text stays readable in light and dark themes, and with reduced motion on the scene doesn't fade in. It stays on this computer and isn't part of exported settings.
+**Header Backdrop** (under **Settings → Appearance**) draws a soft sky behind workspace headers. It is **Off** until you turn it on; choose **Today Only** for [Today](today.html) alone, or **All Workspaces** to continue the same sky horizontally across every workspace, with a quiet gradient strip behind Mail headers. The scene follows the time of day: dawn twilight from 5 am, daytime from 6 am, dusk from 6 pm, and a navy night sky with stars and the moon from 9 pm. It is decoration only: it never sits behind your lists, text stays readable in light and dark themes, and with reduced motion on the scene doesn't fade in. It stays on this computer and isn't part of exported settings.
 
 ## Choose Your Starting View {#choose-your-starting-view}
 

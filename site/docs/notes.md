@@ -2,7 +2,7 @@
 title: Write Notes
 nav: Notes
 summary: Keep a note for each day and notes of your own, written in Markdown, linked to your mail, meetings, and contacts, and synced between your devices.
-reviewed: 0.215.0
+reviewed: next
 ---
 
 ## Open Notes {#open-notes}
@@ -45,6 +45,8 @@ The Markdown formats use the same keyboard shortcuts as email:
 | Normal text | <kbd>⌘/Ctrl + 0</kbd> |
 
 Select text to format it; the shortcuts for the selection appear at the bottom of the note, as in the email composer. Press the same formatting shortcut again to remove the format. Notes stores plain Markdown, so email's underline and text color formats are unavailable.
+
+To copy a whole note, use **Copy Note** in the note's header or **Copy Note** in the command palette (<kbd>⌘/Ctrl + k</kbd>). Apps that accept formatting get the formatted note, and plain-text apps get its Markdown.
 
 Pasting formatted text, such as from Google Docs, an email, or a web page, keeps its headings, paragraphs, lists, bold, and italics. Press <kbd>⌘/Ctrl + Shift + v</kbd> to paste as plain text instead.
 

@@ -2,7 +2,7 @@
 title: Reading and Triage
 nav: Reading and Triage
 summary: Work through your inbox from the keyboard — archive what's done, label and filter the rest, and split high-volume mail into its own tabs.
-reviewed: 0.215.0
+reviewed: next
 ---
 
 ## The Triage Loop {#the-triage-loop}
@@ -61,6 +61,7 @@ Open **Filters** above the list to narrow the current mailbox. Each filter has a
 - **Starred** — <kbd>Shift + s</kbd>
 - **Important** — <kbd>Shift + i</kbd>
 - **No Reply** — <kbd>Shift + r</kbd>, conversations you haven't replied to yet
+- **Has attachments** — conversations with files, with or without search text
 
 ## Split Inboxes {#split-inboxes}
 
@@ -128,6 +129,10 @@ Choose **Show link** to find the link in the message. **Details** expands the se
 <ts-shot scene="trust" alt="The warning's details explain a misleading link and offer a Show link action."></ts-shot>
 
 Risky attachments, including programs, macro-enabled Office files, disk images, attached web pages, and disguised filenames such as invoice.pdf.exe, show a warning and reason before opening. They are never previewed.
+
+## Signed Mail {#signed-mail}
+
+Messages signed with S/MIME show in the Trust section whether the signature and the sender's certificate check out, with **View certificate** for the details. An invalid signature is flagged at the top of the message. Messages signed with S/MIME in the opaque format show their content instead of a `.p7m` attachment, and the `smime.p7s` signature file no longer appears among a signed message's attachments. When you confirm a delivery on a message with a trusted S/MIME signature, the confirmation now also applies to that sender's future messages, as it already did for mail that passes DMARC. Checking a signature may need [lookups on the network](privacy.html#sender-signature-lookups).
 
 ## Files {#files}
 

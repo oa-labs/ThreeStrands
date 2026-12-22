@@ -2,7 +2,7 @@
 title: Writing Mail
 nav: Writing Mail
 summary: Write with rich text and snippets, keep context beside your draft, catch mistakes before you send, and undo or schedule delivery.
-reviewed: 0.212.0
+reviewed: next
 ---
 
 ## Start a Message {#start-a-message}
@@ -49,7 +49,7 @@ Formatting uses keyboard shortcuts:
 
 Press <kbd>⌘/Ctrl + Shift + v</kbd> to paste without formatting, in messages and signatures alike. Ordinary paste keeps the formatting.
 
-Typing `* ` starts a bulleted list and `1. ` starts a numbered one. Typing ```` ``` ```` on its own line and pressing <kbd>Enter</kbd> starts a code block, which keeps its spacing and line breaks and arrives in a fixed-width font. Press <kbd>Enter</kbd> on an empty last line to continue writing normally. Paste an image to place it inline.
+Typing `* ` starts a bulleted list and `1. ` starts a numbered one. Typing ```` ``` ```` on its own line and pressing <kbd>Enter</kbd> starts a code block, which keeps its spacing and line breaks and arrives in a fixed-width font. Press <kbd>Enter</kbd> on an empty last line to continue writing normally. Paste an image to place it inline. Pasting a table keeps it as a formatted table, with bold text and column alignment kept: this works for Markdown tables, tables copied from a web page or chat, and tab-separated rows from a spreadsheet.
 
 ## Snippets {#snippets}
 
@@ -66,6 +66,10 @@ Edit the **Plain Text** alternative separately, or choose **Regenerate from Sign
 <ts-shot scene="signatures" alt="The visual signature editor with formatted contact details, a formatting toolbar, and a separate plain-text alternative."></ts-shot>
 
 While composing, use the compact signature picker below the message to switch or remove a signature. Replies with no signature hide the picker. Your signature’s hosted images appear automatically while composing.
+
+## Sign a Message {#sign-a-message}
+
+You can sign outgoing mail with an S/MIME certificate. On macOS and Windows, ThreeStrands uses the certificates in your Keychain or Windows certificate store. On Linux, import a `.p12` or `.pfx` file instead. Set one up per sending address, or sign from an address by default, under **Settings → Mail Accounts → Sending Addresses…** (see [Signing certificates](mail-accounts.html#signing-certificates)). To sign just one message, turn **Sign** on in the composer footer before sending. People who receive signed mail may reply with encrypted mail, which ThreeStrands can't open yet.
 
 ## Attachments {#attachments}
 

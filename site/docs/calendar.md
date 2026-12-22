@@ -2,7 +2,7 @@
 title: Calendar
 nav: Calendar
 summary: Connect Google Calendar to see your day beside your mail, plan the week, create events, take meeting notes, answer invitations, and share free times.
-reviewed: 0.217.1
+reviewed: next
 ---
 
 ## Connect Google Calendar {#connect-google-calendar}
@@ -43,7 +43,7 @@ Each conversation has one **Availability** section in its side panel. Meeting su
 5. While reading, click **Draft Reply With N Times** or **Draft Reply With N Windows** (matching the number of checked options) to start a reply. While composing, use **Insert N Times** or **Insert N Windows**. Windows can be shared only after every selected calendar has been checked.
 6. Review the wording and recipients before sending.
 
-Find Times leaves at least an hour of notice by default; change **Minimum Notice** under **Shared Settings** in **Settings → Availability → Profiles**.
+Find Times leaves at least an hour of notice by default; change **Minimum Notice** under **Shared Settings** in **Settings → Availability → Profiles**. Also under **Shared Settings**, **Break Between Meetings** keeps that much time free before and after other meetings when suggesting times, and **Daily Meeting Limit** stops Find Times offering times on a day that already has that many meetings. Offered times with little break beside another meeting are marked **Tight**; in **Flexible Windows**, a window is marked only when the meeting can't fit in it with a break, rather than every window that starts or ends at a meeting.
 
 Once the reply is sent, ThreeStrands holds the times and windows it offered for seven days. Holds stay in ThreeStrands, and on your other devices when sync is on; they are never added to your calendar. When you find times in another conversation, a held time shows **Offered to** and who you offered it to, and other times are suggested first; you can still check it and offer it again. The conversation you offered the times in shows **Holding N times for …** with **Release**, and its ⋯ menu releases one time at a time. Adding the meeting to your calendar from the conversation releases its held times. If another meeting now overlaps a held time, the card says so and offers to release it.
 
@@ -100,7 +100,7 @@ Press <kbd>b</kbd> in Mail, **Today**, or Calendar to create an event, or press 
 
 Events imported or extracted with a date but no specific time default to a regular timed slot with **All day** unchecked until you mark it all-day. The **Calendar** list shows each account's primary calendar at the top. An event added from an email's Brief starts on the primary calendar of the account the email arrived on, and an event opened from an email lets you jump back to the source email from its details.
 
-As you type a **Location**, ThreeStrands suggests places from your other calendar events, most-used first. Choose one with the arrow keys and <kbd>Enter</kbd>, or keep typing your own.
+As you type a **Location**, ThreeStrands suggests the Locations on your guests' contacts, and your own, ahead of places from your calendar events, each with the person's name before the address. Click the empty field, press <kbd>↓</kbd>, or type a space to see them all, or type part of a guest's name or address to narrow the list. Choose one with the arrow keys and <kbd>Enter</kbd>, or keep typing your own. A contact's **Location** suggests places from your calendar events as you type, the same way.
 
 **Invite People** suggests your contacts and contact groups as you type a name or address, ranked by how often you email them, with saved contacts before people who are only in your mail history. Once someone is invited, the people you usually email with them come first, marked **Often emailed with**, ahead of pinned contacts. Press **Enter** or click a suggestion to add someone, or choose a group to invite everyone in it. Text that isn't an email address stays in the field with a note until you fix it.
 
@@ -109,6 +109,10 @@ When an email announces several events, **Get Brief** and **Ask About This Conve
 Click **Find a time** while creating or editing an event with guests to see each guest's busy times beside yours for the week, with **Suggested times** inside your working hours. Guests whose calendars can't be checked are marked **Availability unknown**.
 
 Open an event you manage to edit or delete it. Moving the start moves the end with it, keeping the event's length. Choose **Reschedule** on a meeting you organize to open the editor with guests' availability already showing. Guests are notified of changes. Event details show who has answered: the guest count adds a tally such as "2 going, 1 not going", and each guest is marked **Going**, **Not going**, **Maybe**, or **Awaiting**. Click an event's address to open it in Google Maps in your browser. Placeholders like "TBD" and online meetings like "Zoom" stay plain text.
+
+When you edit a repeating event you organize, choose **This Event** or **All Events** beside **Save Changes**. Changing all events updates every occurrence; occurrences you changed one at a time keep those changes. Deleting a repeating event offers **This Event**, **This and Following Events**, or **All Events**.
+
+Drag a timed meeting you organize in the week view onto another day or time to reschedule it, keeping its length. Drops land only on a future start time. When the meeting has guests or repeats, confirm the new time first — for a repeating meeting, choose **This Event** or **All Events** — and guests are notified of the new time.
 
 ## Take Meeting Notes {#take-meeting-notes}
 
@@ -134,7 +138,7 @@ When the meeting has no notes yet, **This meeting** offers **Add Note**. When [A
 
 ## Follow Through After a Meeting {#follow-through}
 
-**Follow-through** at the top of preparation says whether the meeting has been reviewed, and when. Click **Review Follow-through**, before or after the meeting, to write down its decisions and actions. Type them, or pick lines from the meeting's notes with **Add as Decision** and **Add as Task**, and **Link Task** to point at a task you already have instead of making another. Each action can be a **Task**, which appears in **Tasks**; a **Checklist** item, which stays in the note; or **Not Tracked**, for something someone else will do. Nothing is filled in for you, and nobody is assigned anything.
+**Follow-through** at the top of preparation says whether the meeting has been reviewed, and when. Click **Review Follow-through**, before or after the meeting, to write down its decisions and actions. Type them, or pick lines from the meeting's notes with **Add as Decision** and **Add as Task**, and **Link Task** to point at a task you already have instead of making another. Each action can be a **Task**, which appears in **Tasks**; a **Checklist** item, which stays in the note; **Waiting On**, for something another attendee promised, which becomes a waiting task with a follow-up date that the **Planning Inbox** shows only once that date arrives; or **Not Tracked**, for something someone else will do. Nothing is filled in for you, and nobody is assigned anything.
 
 Choose which of the meeting's notes to save to under **Save To**; the form shows exactly what it will add, and where. In a daily note it goes right after the meeting's line; in a meeting note it goes at the end, naming the meeting. Saving adds that one section and changes nothing else in the note. **Undo** in the message that follows removes it, as long as the note hasn't changed since. If the meeting has no note yet, click **Add Note** first; what you typed is kept. A review you close without saving is kept on this computer for 14 days, so you can pick it up again, even after quitting, or click **Discard**.
 

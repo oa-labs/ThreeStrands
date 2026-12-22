@@ -2,7 +2,7 @@
 title: Getting Started
 nav: Getting Started
 summary: Install ThreeStrands and connect Google Workspace Gmail, personal Gmail with an app password, IMAP, or Google Calendar.
-reviewed: 0.213.0
+reviewed: next
 ---
 
 ## Install the App {#install-the-app}
@@ -56,6 +56,8 @@ Proton Mail needs the local Bridge application and its own credentials. Follow [
 
 Open **Settings → Calendar Accounts → Connect Calendar**. Calendar uses its own Google sign-in and works on its own or alongside any mail account. See [Connect Google Calendar](calendar.html#connect-google-calendar) for the built-in and Workspace options.
 
+You can also start with only Google Calendar: the welcome screen offers **Google Calendar** alongside the mail providers. A calendar-only setup opens in **Today**. Without a mail account, you can still add tasks and goals; they belong to your calendar account. Add mail later from **Settings → Mail Accounts**.
+
 ## Make Your Accounts Recognizable {#make-your-accounts-recognizable}
 
 In **Settings → Mail Accounts**, each account has:
@@ -64,6 +66,12 @@ In **Settings → Mail Accounts**, each account has:
 - **Sender Name** — the name recipients see in the From line.
 - **A color** — click the account's avatar to change it.
 - **Order** — with two or more accounts, move them up or down. <kbd>⌘/Ctrl + 1</kbd> through <kbd>⌘/Ctrl + 9</kbd> switch accounts in this order, and <kbd>⌘/Ctrl + 0</kbd> shows all accounts together.
+
+## App Profiles {#app-profiles}
+
+**Settings → App Profiles** keeps isolated profiles on this computer. Each profile has its own mail, calendar, settings, AI configuration, local database, and keychain storage, while sharing downloaded transcription models. Create a profile in the default location or a chosen folder, rename it, and choose a default startup profile with **Set Default**. Switch profiles, or open several side by side. Each profile shows whether it is open, when it was last used, and its mail and calendar accounts.
+
+From the command line, launch a specific profile with `--profile <name>` or `--profile-dir <path>`. Run `threestrands --help` to see every command-line option, and `threestrands profiles` (add `--json` for scripts) to list your profiles.
 
 ## Settings Worth a Look {#settings-worth-a-look}
 

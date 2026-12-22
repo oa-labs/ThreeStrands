@@ -2,12 +2,12 @@
 title: Plan Your Day with Today
 nav: Today
 summary: Plan from an inbox of tasks, emails, contacts, commitments, and meetings beside the day's agenda or daily note, and prepare for meetings alongside their notes.
-reviewed: 0.215.0
+reviewed: next
 ---
 
 ## Open Today {#open-today}
 
-Click **Today** in the sidebar or press <kbd>0</kbd>. To start there every time, choose **Today** under **Settings → Appearance → Start With**. Otherwise the app remembers the view you last used. For an optional sky behind the header that follows the time of day, see [Add a Backdrop to Today](appearance.html#today-backdrop).
+Click **Today** in the sidebar or press <kbd>0</kbd>. To start there every time, choose **Today** under **Settings → Appearance → Start With**. Otherwise the app remembers the view you last used. For an optional sky behind the header that follows the time of day, see [Add a Header Backdrop](appearance.html#today-backdrop).
 
 <ts-shot scene="today" alt="Today with the Planning Inbox of tasks, emails, and contacts on the left and the day's agenda on the right."></ts-shot>
 
@@ -49,6 +49,7 @@ Use the filters above the list:
 - **All** combines tasks, emails, and contacts, with each item appearing once.
 - **Tasks** includes open tasks, including goal tasks and tasks in any note. Square `[ ]` checklists stay local to their notes.
 - **Emails** includes starred conversations and promises not yet turned into tasks. A conversation that already has an open task appears under **Tasks**. Scheduling a starred conversation opens its task form first; **Cancel** writes nothing and books no time.
+- **From Meetings** includes tasks suggested by meeting recaps, so they no longer crowd **All** and **Tasks**.
 - **Contacts** includes people due for a check-in, and says when you're up to date with your keep-in-touch goals. Sending an email to someone due for a check-in marks that check-in complete.
 - **Commitments** shows recent promises, tracked commitments, follow-ups due, and possible replies to starred conversations. Open a row for its source or task, turn a promise into a task, add it to your plan, or use **⋯** to draft a reply or dismiss a suggestion. Dismissal is device-local and applies to that message. Reply suggestions can use a Brief you already ran and work with local mail even when AI is off.
 - **Meetings** shows the day's meetings alongside quick actions to open notes or start preparation.
