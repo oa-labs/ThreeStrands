@@ -991,10 +991,23 @@ impl Database {
             return Ok(None);
         }
         let pinned = preference.and_then(|p| p.certificate_fingerprint);
-        sign_for_send(raw, signing.store, address, pinned.as_deref(), signing.now)
-            .map(Some)
-            .map_err(|failure| signing_send_error(address, failure))
+        let signed = sign_for_send(raw, signing.store, address, pinned.as_deref(), signing.now)
+            .map_err(|failure| signing_send_error(address, failure))?;
+        within_signed_size_limit(signed).map(Some)
     }
+}
+
+/// Signing re-encodes text and adds the signature part, so a message
+/// can grow past the local limit its unsigned bytes met.
+pub(crate) fn within_signed_size_limit(signed: Vec<u8>) -> Result<Vec<u8>, String> {
+    if signed.len() > super::mime::MAX_ENCODED_MIME_BYTES {
+        return Err(
+            "The signed message exceeds the 24 MB local limit. Remove an attachment, \
+                    or turn off signing for this message, and send again"
+                .into(),
+        );
+    }
+    Ok(signed)
 }
 
 /// Signing inputs for one queue/schedule: the platform identity

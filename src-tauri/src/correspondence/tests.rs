@@ -4782,3 +4782,17 @@ async fn summary_and_detail_reads_do_not_wait_for_compose_edits() {
     assert!(summary[0].get("body").is_none());
     assert_eq!(summary[0]["preview"], draft.body);
 }
+
+#[test]
+fn a_signed_message_over_the_local_limit_is_refused() {
+    use super::mime::MAX_ENCODED_MIME_BYTES;
+    use super::model::within_signed_size_limit;
+    let at_limit = vec![b'a'; MAX_ENCODED_MIME_BYTES];
+    assert_eq!(
+        within_signed_size_limit(at_limit).map(|bytes| bytes.len()),
+        Ok(MAX_ENCODED_MIME_BYTES)
+    );
+    let over = vec![b'a'; MAX_ENCODED_MIME_BYTES + 1];
+    let error = within_signed_size_limit(over).expect_err("over the limit");
+    assert!(error.contains("24 MB"), "{error}");
+}
