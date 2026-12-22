@@ -36,9 +36,12 @@ fn does_not_reoffer_own_or_already_answered_times_or_background_offers() {
         offered_times_error: None,
         offered_times: Some(crate::proposed_times::OfferedTimes {
             source_message_id: "m1".into(),
+            meeting_type: None,
             times: vec![crate::proposed_times::ProposedTime {
                 source_text: "Saturday at 2".into(),
                 local_start: Some("2026-10-31T14:00".into()),
+                local_date: None,
+                unclear: None,
                 duration_minutes: Some(60),
                 time_zone: None,
             }],
@@ -105,6 +108,86 @@ fn offered_time_sources_normalize_mail_formatting_and_restore_original_excerpts(
         brief.offered_times.unwrap().times[0].source_text,
         "We can meet Thursday at noon\n> for 45 minutes in London."
     );
+}
+
+#[test]
+fn brief_keeps_nine_date_only_dinner_options_with_next_year_dates() {
+    let messages = vec![ActionMessageInput {
+        id: "m1".into(),
+        sender: "sender@example.com".into(),
+        recipients: vec!["me@example.com".into()],
+        sent_at: "2026-12-22T10:00:00-05:00".into(),
+        body_text: "Dinner: Jan. 9, 15, 16 Feb. 4, 5, 6, 18, 19, 20".into(),
+    }];
+    // The prompt hands the model each message's sent date for the year rule.
+    let prompt: serde_json::Value = serde_json::from_str(
+        &build_action_prompt(
+            "Dinner",
+            &messages,
+            None,
+            "2026-12-22T12:00:00-05:00",
+            "America/New_York",
+            PromptUser {
+                addresses: &["me@example.com".to_string()],
+                names: &[],
+            },
+            &[],
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        prompt["emailContext"]["messages"][0]["sentAt"],
+        "2026-12-22T10:00:00-05:00"
+    );
+    let dates = [
+        "2027-01-09",
+        "2027-01-15",
+        "2027-01-16",
+        "2027-02-04",
+        "2027-02-05",
+        "2027-02-06",
+        "2027-02-18",
+        "2027-02-19",
+        "2027-02-20",
+    ];
+    let excerpts = ["Jan. 9", "15", "16", "Feb. 4", "5", "6", "18", "19", "20"];
+    let times: Vec<serde_json::Value> = dates
+        .iter()
+        .zip(excerpts)
+        .map(|(date, excerpt)| {
+            json!({"sourceText":excerpt,"localStart":null,"localDate":date,"unclear":null,"durationMinutes":null,"timeZone":null})
+        })
+        .collect();
+    let value = json!({"summary":["Choose a dinner date."],"proposals":[],"offeredTimes":{"sourceMessageId":"m1","meetingType":"dinner","times":times}});
+    let brief = parse_thread_brief(&value.to_string(), &messages).unwrap();
+    assert!(brief.offered_times_error.is_none());
+    let offer = brief.offered_times.unwrap();
+    assert_eq!(offer.meeting_type.as_deref(), Some("dinner"));
+    assert_eq!(offer.times.len(), 9);
+    assert_eq!(
+        offer
+            .times
+            .iter()
+            .map(|time| time.local_date.as_deref().unwrap())
+            .collect::<Vec<_>>(),
+        dates
+    );
+    assert!(offer.times.iter().all(|time| time.local_start.is_none()));
+    // A bad date, unclear kind, or meeting type withholds the whole offer
+    // while the summary survives.
+    for mutate in [
+        |offer: &mut serde_json::Value| offer["meetingType"] = json!("brunch"),
+        |offer: &mut serde_json::Value| offer["times"][0]["localDate"] = json!("2027-02-30"),
+        |offer: &mut serde_json::Value| offer["times"][0]["unclear"] = json!("week"),
+    ] {
+        let mut value = value.clone();
+        mutate(&mut value["offeredTimes"]);
+        let brief = parse_thread_brief(&value.to_string(), &messages).unwrap();
+        assert_eq!(brief.summary, "- Choose a dinner date.");
+        assert!(brief.offered_times.is_none());
+        assert!(brief.offered_times_error.is_some());
+    }
 }
 
 #[test]

@@ -158,7 +158,7 @@ pub(crate) fn validate_preferences(preferences: &AvailabilityPreferences) -> Res
 
 /// One weekday's windows sorted by start, with overlapping or touching
 /// windows merged so a slot is never offered twice.
-fn merged_windows(
+pub(crate) fn merged_windows(
     preferences: &AvailabilityPreferences,
     weekday: u8,
 ) -> Result<Vec<(NaiveTime, NaiveTime)>, String> {
@@ -213,7 +213,7 @@ pub(crate) fn generated_meeting_padding(
     drive.max(meeting_break)
 }
 
-fn local_datetime(zone: Tz, date: NaiveDate, time: NaiveTime) -> Option<DateTime<Utc>> {
+pub(crate) fn local_datetime(zone: Tz, date: NaiveDate, time: NaiveTime) -> Option<DateTime<Utc>> {
     let local = NaiveDateTime::new(date, time);
     match zone.from_local_datetime(&local) {
         LocalResult::Single(value) => Some(value.with_timezone(&Utc)),
@@ -606,7 +606,7 @@ const WINDOW_START_ALIGNMENT_MINUTES: i64 = 15;
 // Round inward so the times shown in the reply are within verified
 // availability. Every time zone in use is offset from UTC by a whole number of
 // quarter hours, so a quarter hour in UTC is one in local time too.
-fn shareable_window(
+pub(crate) fn shareable_window(
     start: DateTime<Utc>,
     end: DateTime<Utc>,
     duration: Duration,

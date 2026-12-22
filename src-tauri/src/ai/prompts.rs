@@ -72,9 +72,12 @@ pub(super) fn explicit_time_slots_rules() -> String {
     format!(
         r#"- Choose the latest incoming message with explicit alternatives for one meeting. Check later messages for a reply from the user or for a replacement, agreement, or cancellation that closes the offer. A sender matching userAddresses is the user.
 - Use the empty result for open-ended requests, independent events, superseded or answered offers, and availability from the user's own messages or draft.
-- Preserve all options from the selected message in sender order, each as {{"sourceText":"exact text from the email","localStart":"YYYY-MM-DDTHH:MM","durationMinutes":60,"timeZone":null}}. If there are more than {limit} options, use the empty result instead of returning a partial list.
-- Copy the shortest exact excerpt containing each option (including any numbering) into sourceText. Inherit shared day, AM/PM, date, timezone, or meeting length stated once across options (e.g. "Monday at 2:00 or 3:00 pm" yields Monday 14:00 and Monday 15:00); leave durationMinutes null if unstated.
-- localStart is wall clock without offset (infer an omitted year only when message dates and weekdays clearly establish it; null for unclear or contradictory dates/times). Set timeZone to an IANA identifier only when explicitly stated, otherwise null; native code resolves DST and calendar availability."#
+- Preserve all options from the selected message in sender order, each as {{"sourceText":"exact text from the email","localStart":"YYYY-MM-DDTHH:MM","localDate":"YYYY-MM-DD","unclear":null,"durationMinutes":60,"timeZone":null}}. Always include localDate and unclear, using null when they do not apply. If there are more than {limit} options, use the empty result instead of returning a partial list.
+- Copy the shortest exact excerpt containing each option (including any numbering) into sourceText. Inherit shared day, month, AM/PM, date, timezone, or meeting length stated once across options (e.g. "Monday at 2:00 or 3:00 pm" yields Monday 14:00 and Monday 15:00; "Jan. 9, 15, 16" yields Jan 9, Jan 15, and Jan 16, one entry per date); leave durationMinutes null if unstated.
+- A day offered with no time: set localStart to null, localDate to that day, and unclear to null. Bare dates listed as options for one meeting are explicit alternatives.
+- Omitted year: use the next occurrence on or after the selected message's sent date (its sentAt) for both localStart and localDate, unless a stated weekday contradicts that year; then set both to null and unclear to "date".
+- A vague part of a day ("Friday evening"): set both localStart and localDate to null and unclear to "time". An unknown day or month: set both to null and unclear to "date".
+- localStart is wall clock without offset; null for unclear or contradictory dates or times when localDate does not apply. Set timeZone to an IANA identifier only when explicitly stated, otherwise null; native code resolves DST and calendar availability."#
     )
 }
 
@@ -131,9 +134,71 @@ mod tests {
         for prompt in [&brief, &find_times] {
             assert_eq!(prompt.matches(&rules).count(), 1);
         }
-        assert!(brief.contains(r#"{"sourceMessageId":"message-id","times":[...]}"#));
+        assert!(
+            brief.contains(r#"{"sourceMessageId":"message-id","meetingType":null,"times":[...]}"#)
+        );
         assert!(brief.contains("empty result is null"));
         assert!(find_times.contains("empty result is []"));
+    }
+
+    #[test]
+    fn slot_rules_teach_date_only_offers_next_occurrence_years_and_unclear_kinds() {
+        let rules = explicit_time_slots_rules();
+        for phrase in [
+            "A day offered with no time",
+            "localDate to that day",
+            "Bare dates listed as options for one meeting are explicit alternatives",
+            "next occurrence on or after the selected message's sent date (its sentAt)",
+            "unless a stated weekday contradicts that year",
+            "A vague part of a day",
+            "\"Friday evening\"",
+            "unclear to \"time\"",
+            "An unknown day or month",
+            "unclear to \"date\"",
+            "\"Jan. 9, 15, 16\" yields Jan 9, Jan 15, and Jan 16, one entry per date",
+            "\"localDate\":\"YYYY-MM-DD\"",
+        ] {
+            assert!(rules.contains(phrase), "missing rule: {phrase}");
+        }
+        let brief = crate::ai::brief::brief_system_prompt(false);
+        assert!(brief.contains(
+            "Set meetingType to breakfast, lunch, dinner, or coffee only when that meal or \
+             coffee is the purpose of the meeting"
+        ));
+        assert!(brief.contains("an incidental mention in the body"));
+        assert!(brief.contains("does not count"));
+        // Both output schemas carry the new fields for strict providers.
+        let brief_schema = crate::ai::brief::brief_output_schema().schema;
+        let offered = &brief_schema["properties"]["offeredTimes"];
+        assert!(offered["properties"]["meetingType"]["enum"]
+            .as_array()
+            .is_some_and(|values| values.iter().any(|value| value.as_str() == Some("dinner"))));
+        let slot = &offered["properties"]["times"]["items"]["properties"];
+        assert!(slot["localDate"].is_object());
+        // The string values the unclear field allows, null aside.
+        fn unclear_kinds<'a>(slot: &'a serde_json::Value) -> Vec<&'a str> {
+            let mut kinds: Vec<&'a str> = slot["unclear"]["enum"]
+                .as_array()
+                .map(|values| values.iter().filter_map(|value| value.as_str()).collect())
+                .unwrap_or_default();
+            kinds.sort_unstable();
+            kinds
+        }
+        assert_eq!(
+            unclear_kinds(slot),
+            ["date", "time"],
+            "{:?}",
+            slot["unclear"]
+        );
+        let find_schema = crate::ai::find_times::find_times_output_schema().schema;
+        let slot = &find_schema["properties"]["proposedTimes"]["items"]["properties"];
+        assert!(slot["localDate"].is_object());
+        assert_eq!(
+            unclear_kinds(slot),
+            ["date", "time"],
+            "{:?}",
+            slot["unclear"]
+        );
     }
 
     #[test]
