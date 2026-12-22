@@ -76,6 +76,55 @@ test("confirms and forgets a legitimate new email from the sender warning", asyn
   await expect(confirm).toBeVisible();
 });
 
+test("wraps Sender checks descriptions in a narrow sidebar", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("complementary", { name: "Conversation context" })).toBeVisible();
+  await page.evaluate(async () => {
+    const resources = performance.getEntriesByType("resource");
+    const reactPath = resources.find((entry) => new URL(entry.name).pathname.endsWith("/react.js"))!.name;
+    const domPath = resources.find((entry) => new URL(entry.name).pathname.endsWith("/react-dom_client.js"))!.name;
+    const senderPath = "/src/SenderSections.tsx";
+    const clientPath = "/src/data/client.ts";
+    const [{ default: React }, { default: ReactDOM }, { TrustSection }, { mailClient }] = await Promise.all([
+      import(reactPath), import(domPath), import(senderPath), import(clientPath),
+    ]);
+    const panel = document.createElement("aside");
+    panel.id = "sender-checks-layout-fixture";
+    panel.className = "context-panel";
+    Object.assign(panel.style, { position: "fixed", top: "0", left: "0", bottom: "0", width: "260px" });
+    document.body.append(panel);
+    mailClient.messageTrust = async () => ({
+      fromDomain: "bulletin.example", replyTo: null,
+      authentication: { dkim: "neutral", dmarc: null, spf: null, dkimDomains: [], spfDomains: [], dkimAligned: false },
+    });
+    mailClient.senderFamiliarity = async () => null;
+    const message = {
+      id: "bulletin-message", threadId: "bulletin-thread", sender: "Studio Bulletin <news@bulletin.example>",
+      recipients: [], attachments: [], unread: false, sentAt: new Date().toISOString(),
+      bodyHtml: '<a href="https://bulletin.example">Read more</a><img src="https://bulletin.example/pixel" width="1" height="1">',
+      bodyText: "Read more",
+    };
+    ReactDOM.createRoot(panel).render(React.createElement(TrustSection, { message, subject: "Studio Bulletin", bulk: true }));
+  });
+
+  const checks = page.locator("#sender-checks-layout-fixture").getByRole("region", { name: "Sender checks" });
+  const details = checks.getByRole("button", { name: /^Details/ });
+  await details.press("Enter");
+  await expect(details).toHaveAttribute("aria-expanded", "true");
+  for (const description of [/couldn't verify a DKIM signature/, /if remote images load/]) {
+    const detail = checks.getByText(description);
+    await expect(detail).toBeVisible();
+    const layout = await detail.evaluate((element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const lines = new Set([...range.getClientRects()].map((rect) => rect.top)).size;
+      return { lines, fits: element.scrollWidth <= element.clientWidth };
+    });
+    expect(layout.lines).toBeGreaterThan(1);
+    expect(layout.fits).toBe(true);
+  }
+});
+
 for (const count of [0, 1, 3]) {
   test(`aligns ${count === 0 ? "the Get Brief icon" : count === 1 ? "a brief paragraph" : `${count} brief bullets`}, wrapped text, and the section header with Find Times`, async ({ page }) => {
     await page.goto("/");
