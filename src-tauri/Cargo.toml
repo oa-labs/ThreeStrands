@@ -112,8 +112,8 @@ sha1 = "0.11"
 # declaring them adds no crate to Cargo.lock.
 rustls-webpki = { version = "0.103", default-features = false, features = ["std", "ring"] }
 rustls-pki-types = { version = "1", features = ["std"] }
-p256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
-p384 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
+p384 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
 ed25519-dalek = "3"
 # --- Phase 2 IMAP (Slice 1: connection + STARTTLS cert pinning) ----------
 # Promoted from [dev-dependencies] (where they backed the Slice 0 spike) to
@@ -175,6 +175,19 @@ tauri-plugin-single-instance = "2"
 # declaring it adds no crate to Cargo.lock.
 [target.'cfg(target_os = "linux")'.dependencies]
 rustls-native-certs = "0.8"
+# S/MIME signing on Linux (smime/pkcs12.rs) imports a PKCS#12 (.p12/.pfx)
+# file, since Linux has no system certificate store with private keys.
+# Developer-approved 2026-12-22: pkcs12 for the PFX/SafeBag types and the
+# PKCS#12 MAC key derivation, pkcs5 for the PBES2 parameter types only, and
+# pbkdf2. We decrypt PBES2 (AES-CBC) ourselves with aes/cbc, already compiled
+# into the Linux build through keyring's Secret Service store. No des: files
+# with legacy 3DES/RC2 encryption are refused with a re-export hint.
+# Repeated under [dev-dependencies] so the parser's tests run everywhere.
+pkcs12 = { version = "=0.2.0-rc.0", default-features = false, features = ["kdf"] }
+pkcs5 = { version = "0.8.1", default-features = false, features = ["alloc"] }
+pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac"] }
+aes = "0.9"
+cbc = { version = "0.2", features = ["alloc"] }
 
 # Default-app registration (Settings → Default Apps) and relaunching after an
 # update, both through NSWorkspace; Files previews through Quick Look; the
@@ -235,6 +248,13 @@ tokio = { version = "1", features = ["test-util"] }
 # verifier's reject/accept tests run against real DER bytes rather than a
 # hand-rolled fixture (src/provider/imap/tls.rs).
 rcgen = "0.14"
+# Test-only copies of the Linux PKCS#12 import dependencies (see the Linux
+# target section), so smime/pkcs12.rs is tested on every platform.
+pkcs12 = { version = "=0.2.0-rc.0", default-features = false, features = ["kdf"] }
+pkcs5 = { version = "0.8.1", default-features = false, features = ["alloc"] }
+pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac"] }
+aes = "0.9"
+cbc = { version = "0.2", features = ["alloc"] }
 
 # Line tables keep file/line backtraces while making debug builds far
 # smaller than full debug info.
