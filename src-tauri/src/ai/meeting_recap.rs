@@ -251,6 +251,40 @@ fn unique_trimmed(values: &[String]) -> Vec<String> {
     out
 }
 
+/// Removes JSON structure a model left at the end of the summary string, as in
+/// `...on the Shelf.},`. The reply is still valid JSON, so decoding keeps it.
+/// Only a tail holding a `}` or `]` with no opener counts, so prose ending in a
+/// matched brace or bracket is untouched.
+fn strip_json_residue(summary: &str) -> &str {
+    let count = |wanted: char| summary.chars().filter(|&c| c == wanted).count();
+    let mut extra_braces = count('}').saturating_sub(count('{'));
+    let mut extra_brackets = count(']').saturating_sub(count('['));
+    let mut unpaired_quote = count('"') % 2 == 1;
+    let mut removed_closer = false;
+    let mut rest = summary.trim_end();
+    while let Some(last) = rest.chars().next_back() {
+        match last {
+            '}' if extra_braces > 0 => {
+                extra_braces -= 1;
+                removed_closer = true;
+            }
+            ']' if extra_brackets > 0 => {
+                extra_brackets -= 1;
+                removed_closer = true;
+            }
+            '"' if unpaired_quote => unpaired_quote = false,
+            ',' => {}
+            _ => break,
+        }
+        rest = rest.strip_suffix(last).unwrap_or(rest).trim_end();
+    }
+    if removed_closer {
+        rest
+    } else {
+        summary
+    }
+}
+
 fn cap_summary_words(raw: &str, max_words: usize) -> String {
     let mut count = 0usize;
     let mut lines_out: Vec<String> = Vec::new();
@@ -542,7 +576,10 @@ pub(crate) fn parse_and_validate_recap(
         segments.iter().map(|seg| (seg.id, seg)).collect();
     let mut withheld_count = 0usize;
 
-    let summary = cap_summary_words(&parsed.summary, policy::MAX_RECAP_SUMMARY_WORDS);
+    let summary = cap_summary_words(
+        strip_json_residue(&parsed.summary),
+        policy::MAX_RECAP_SUMMARY_WORDS,
+    );
 
     let mut decisions = Vec::new();
     for item in parsed.decisions.into_iter().take(MAX_RECAP_DECISIONS) {
@@ -1055,6 +1092,32 @@ mod tests {
         assert_eq!(recap.actions[1].assignee.as_deref(), Some("Dana Lee"));
         assert_eq!(recap.actions[2].assignee, None);
         assert_eq!(recap.actions[3].assignee.as_deref().map(str::len), Some(80));
+    }
+
+    #[test]
+    fn strips_leaked_json_closers_from_the_end_of_the_summary_only() {
+        let parse = |summary: &str| {
+            let json = serde_json::json!({ "summary": summary }).to_string();
+            parse_and_validate_recap(&json, &sample_segments(), true, None, &[], &[], false, None)
+                .unwrap()
+                .summary
+        };
+        let clean = "**Films**\n- Die Hard, Elf on the Shelf.";
+        for residue in ["},", "}", "\"},", "\n  },\n", "}]}", "], }"] {
+            assert_eq!(parse(&format!("{clean}{residue}")), clean, "{residue:?}");
+        }
+        assert_eq!(parse("They said \"yes.\"\"},"), "They said \"yes.\"");
+        assert_eq!(parse("},"), "");
+        for prose in [
+            "The template is {name}",
+            "Ship it [pending QA],",
+            "Return {\"ok\": [true]}",
+            "A stray } in the middle stays.",
+            "They agreed to call it \"Elf\"",
+            "Next up,",
+        ] {
+            assert_eq!(parse(prose), prose);
+        }
     }
 
     #[test]
