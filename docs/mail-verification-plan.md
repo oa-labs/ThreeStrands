@@ -75,7 +75,7 @@ Settled by the developer on 2026-12-21:
 | Track scope | Combine S/MIME and client-side DKIM under one **Mail Verification** track. Build **Phase 1 only** (inbound S/MIME signature verification + opaque-signed rendering + client-side DKIM) first; defer outbound signing (Phase 2) and encrypt/decrypt (Phase 3). | Restores cryptographic sender verification for incoming mail first without committing to private-key UX or encryption workflows before Phase 1 lands. |
 | Platform priority | Desktop first (**macOS, Windows, Linux**). Android follows later. | Covers the primary desktop builds first; mobile OS trust and `KeyChain` JNI bridges are a separate follow-up. |
 | CMS implementation (Option A) | Pure-Rust CMS parsing and cryptographic signature verification (`cms`, `x509-cert`, `rsa`, `p256`, `p384`, subject to `pnpm supply-chain` / `cargo vet` / `cargo deny` and 7-day release age) paired with OS trust stores (and later OS private-key stores). | One memory-safe, fuzzable CMS implementation across all platforms, reusing crates already in `src-tauri/Cargo.lock` (`der`, `spki`, `const-oid`, `aes`, `cbc`, `sha1`, `sha2`, `x509-parser`, `security-framework`, `rustls-native-certs`, `windows = "=0.62.2"`). |
-| Revocation checking | Use **OS default revocation behavior** for now (macOS `SecTrust` / Windows `CertGetCertificateChain` defaults, soft-failing when revocation status is unknown or offline). Linux has no such OS service, so its backend does not check revocation. | Matches standard desktop OS mail clients without custom revocation stacks. Note: network OCSP/CRL checks contact the issuing CA when evaluating a certificate, revealing that mail from that sender is being checked; an offline/cached-only option can be considered later if needed. |
+| Revocation checking | Use **OS default revocation behavior** for now (macOS `SecTrust` / Windows `CertGetCertificateChain` defaults, soft-failing when revocation status is unknown or offline). Linux has no such OS service, so its backend does not check revocation. **Update 2026-12-22:** automatic checks evaluate offline in every Verify Sender Signatures mode (macOS fetch disabled; Windows cache-only retrieval/revocation, no AIA), and only explicit checks use these defaults. | Matches standard desktop OS mail clients without custom revocation stacks. Note: network OCSP/CRL checks contact the issuing CA when evaluating a certificate, revealing that mail from that sender is being checked; automatic evaluation therefore fetches nothing (see [DNS privacy note](#dns-privacy-note)). |
 | Expired certificates on historical mail | Strict **current-time validity check**: a message signed in the past with a certificate that has since expired is reported as **"Expired certificate"**. | Avoids relying on untrusted sender-chosen `Date:` or `signingTime` claims to grant a green verified badge. |
 | DKIM verifier (Stage 0) | **In-house RFC 6376 verifier** on the approved S/MIME crates (`rsa`, `ed25519-dalek`, `sha2`); not `mail-auth`. | `mail-auth` 0.17's pure-Rust mode needs `rsa ^0.9` (the older `der 0.7` RustCrypto generation, so two stacks would ship), its default mode builds `aws-lc-rs` (C/assembly), and it brings SPF, ARC, ML-DSA, and `mail-parser` that Phase 1 does not use. |
 | DNS resolution (Stage 0) | **OS resolver APIs**, no new crates: macOS `DNSServiceQueryRecord` (`dns_sd` in libSystem), Windows `DnsQuery_W` (`windows = "=0.62.2"`, feature `Win32_NetworkManagement_Dns`), Linux `res_nquery` (libresolv). | `hickory-resolver` 0.26 added 17 unvetted crates (about 187k lines to review, much of it a cache we would not use). OS resolvers follow system DNS settings (VPN split DNS, encrypted DNS profiles). Cost: a small `unsafe` FFI shim per platform and an in-house TXT answer parser, which must refuse malformed wire data without panicking. |
@@ -146,6 +146,16 @@ These invariants apply across all phases of Mail Verification:
     plus the header bytes. Persist the compact verdict,
     never the raw bytes for ordinary non-S/MIME mail, so a message is fetched
     at most once.
+  - **Verify Sender Signatures setting (2026-12-22):** the Trust-section
+    read is the automatic check, so it obeys **Settings → Privacy →
+    Verify Sender Signatures** (`known` default, `all`, `manual`; stored
+    on this device only, never exported or synced). `manual` performs no
+    automatic DKIM/DMARC lookups; `known` queries only signatures whose
+    `d=` aligns with the From domain, and only when the user has sent
+    mail to the From address or saved it as a contact; `all` is ungated.
+    The Trust section's **Check Sender Signatures** button and one-click
+    unsubscribe are explicit requests and always run the full check. A
+    skipped check persists nothing and reads as "not checked".
   - IMAP needs none of this: its raw bytes are already in the body cache, so
     verification costs no extra server traffic.
   - Respect Gmail API quota accounting in `src-tauri/src/provider/gmail/quota.rs`
@@ -229,8 +239,14 @@ mail the user. Mitigations in Phase 1:
 - Use the OS resolver, so lookups go wherever the user's system DNS
   configuration already sends them (including VPN and encrypted DNS
   profiles) rather than to a resolver ThreeStrands picks.
-- Leave room for a future user toggle or optional DNS-over-HTTPS (DoH)
-  resolver if stricter resolver privacy is requested.
+- Gate automatic lookups behind **Verify Sender Signatures**
+  (2026-12-22): by default only known senders' aligned signatures are
+  queried, so merely opening a stranger's mail reveals nothing to
+  their chosen DNS name; explicit checks (button, unsubscribe) still
+  run in full. Automatic S/MIME chain evaluation fetches nothing in
+  any mode. The setting itself stays on this device.
+- Leave room for a future optional DNS-over-HTTPS (DoH) resolver if
+  stricter resolver privacy is requested.
 
 ## Phase 1B — Inbound S/MIME verification and opaque-signed rendering
 
@@ -327,7 +343,9 @@ Platform backends (desktop first):
 
 - Persist the verification outcome and certificate metadata (`subject`,
   `san_emails`, `issuer`, `not_before`, `not_after`, `sha256_fingerprint`,
-  `algorithm`, `verified_at`).
+  `algorithm`, `verified_at`). Automatic (offline) evaluation persists
+  only `Trusted`; every other automatic outcome stays transient so an
+  explicit check can still run with network access.
 - Harvest the leaf certificate of each trusted signer into a
   `smime_certificates` table keyed by `(account_id, email,
   sha256_fingerprint)`, so Phase 3 encryption has recipient certificates ready.

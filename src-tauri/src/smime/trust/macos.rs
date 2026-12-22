@@ -5,7 +5,8 @@
 //! Stage 3b (threestrands-u2z.7). The verifier holds only DER bytes
 //! (Core Foundation objects are not `Send`/`Sync`) and builds fresh
 //! Security.framework objects per call. Revocation and network fetch
-//! stay at the OS defaults; validity is evaluated against the
+//! stay at the OS defaults for explicit checks; automatic checks
+//! disable network fetch. Validity is evaluated against the
 //! caller-supplied instant, never a sender-chosen `signingTime`.
 //! The Apple S/MIME policy carries no email address: the
 //! platform-neutral layer matches `From` against the SAN itself.
@@ -114,6 +115,7 @@ impl SmimeTrustVerifier for MacosTrustVerifier {
         leaf_der: &[u8],
         intermediates_der: &[Vec<u8>],
         now: SystemTime,
+        allow_network: bool,
     ) -> TrustResult {
         let leaf = match SecCertificate::from_der(leaf_der) {
             Ok(certificate) => certificate,
@@ -136,6 +138,12 @@ impl SmimeTrustVerifier for MacosTrustVerifier {
             Err(_) => return TrustResult::Unavailable,
         };
         if trust.set_trust_verify_date(&cf_date(now)).is_err() {
+            return TrustResult::Unavailable;
+        }
+        // Automatic evaluation must not fetch over the network:
+        // trustd would tell the issuer (and the sender) the message
+        // was checked. Failing to disable fetch fails closed.
+        if !allow_network && trust.set_network_fetch_allowed(false).is_err() {
             return TrustResult::Unavailable;
         }
         if !self.anchors_der.is_empty() {
@@ -246,35 +254,39 @@ mod tests {
     #[test]
     fn trusted_chain_within_validity() {
         let leaf = pem_der(LEAF_PEM);
-        let result = anchored().evaluate(&leaf, &[intermediate_der()], inside_validity(&leaf));
+        let result =
+            anchored().evaluate(&leaf, &[intermediate_der()], inside_validity(&leaf), true);
         assert_eq!(result, TrustResult::Trusted);
     }
 
     #[test]
     fn expired_leaf_reports_expired() {
         let leaf = pem_der(LEAF_PEM);
-        let result = anchored().evaluate(&leaf, &[intermediate_der()], after_validity(&leaf));
+        let result = anchored().evaluate(&leaf, &[intermediate_der()], after_validity(&leaf), true);
         assert_eq!(result, TrustResult::Expired);
     }
 
     #[test]
     fn not_yet_valid_leaf_reports_expired() {
         let leaf = pem_der(LEAF_PEM);
-        let result = anchored().evaluate(&leaf, &[intermediate_der()], before_validity(&leaf));
+        let result =
+            anchored().evaluate(&leaf, &[intermediate_der()], before_validity(&leaf), true);
         assert_eq!(result, TrustResult::Expired);
     }
 
     #[test]
     fn tls_eku_leaf_is_not_trusted() {
         let leaf = pem_der(LEAF_TLS_PEM);
-        let result = anchored().evaluate(&leaf, &[intermediate_der()], inside_validity(&leaf));
+        let result =
+            anchored().evaluate(&leaf, &[intermediate_der()], inside_validity(&leaf), true);
         assert_eq!(result, TrustResult::UntrustedIssuer);
     }
 
     #[test]
     fn ec_leaf_is_trusted() {
         let leaf = pem_der(LEAF_EC_PEM);
-        let result = anchored().evaluate(&leaf, &[intermediate_der()], inside_validity(&leaf));
+        let result =
+            anchored().evaluate(&leaf, &[intermediate_der()], inside_validity(&leaf), true);
         assert_eq!(result, TrustResult::Trusted);
     }
 
@@ -282,14 +294,14 @@ mod tests {
     fn test_chain_is_untrusted_via_system_roots() {
         let leaf = pem_der(LEAF_PEM);
         let verifier = MacosTrustVerifier::production();
-        let result = verifier.evaluate(&leaf, &[intermediate_der()], inside_validity(&leaf));
+        let result = verifier.evaluate(&leaf, &[intermediate_der()], inside_validity(&leaf), true);
         assert_eq!(result, TrustResult::UntrustedIssuer);
     }
 
     #[test]
     fn missing_intermediate_is_untrusted() {
         let leaf = pem_der(LEAF_PEM);
-        let result = anchored().evaluate(&leaf, &[], inside_validity(&leaf));
+        let result = anchored().evaluate(&leaf, &[], inside_validity(&leaf), true);
         assert_eq!(result, TrustResult::UntrustedIssuer);
     }
 
@@ -298,21 +310,36 @@ mod tests {
         let verifier = anchored();
         let garbage = b"this is not a certificate".to_vec();
         assert_eq!(
-            verifier.evaluate(&garbage, &[intermediate_der()], SystemTime::now()),
+            verifier.evaluate(&garbage, &[intermediate_der()], SystemTime::now(), true),
             TrustResult::UntrustedIssuer
         );
 
         let leaf = pem_der(LEAF_PEM);
         let truncated = &leaf[..leaf.len() / 2];
         assert_eq!(
-            verifier.evaluate(truncated, &[intermediate_der()], SystemTime::now()),
+            verifier.evaluate(truncated, &[intermediate_der()], SystemTime::now(), true),
             TrustResult::UntrustedIssuer
         );
 
         // Garbage intermediates are skipped, so with no usable chain
         // the leaf stays untrusted rather than trusted.
         assert_eq!(
-            verifier.evaluate(&leaf, &[garbage], inside_validity(&leaf)),
+            verifier.evaluate(&leaf, &[garbage], inside_validity(&leaf), true),
+            TrustResult::UntrustedIssuer
+        );
+    }
+
+    #[test]
+    fn offline_evaluation_still_trusts_a_presented_chain() {
+        let leaf = pem_der(LEAF_PEM);
+        let verifier = anchored();
+        let now = inside_validity(&leaf);
+        assert_eq!(
+            verifier.evaluate(&leaf, &[intermediate_der()], now, false),
+            TrustResult::Trusted
+        );
+        assert_eq!(
+            verifier.evaluate(&leaf, &[], now, false),
             TrustResult::UntrustedIssuer
         );
     }

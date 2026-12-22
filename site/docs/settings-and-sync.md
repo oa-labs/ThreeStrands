@@ -2,14 +2,14 @@
 title: Settings Transfer and Sync
 nav: Settings Transfer
 summary: Move selected settings safely, compare transfer with sync, and replace a computer.
-reviewed: 0.213.0
+reviewed: next
 ---
 
 ## Export and Import Settings {#export-and-import-settings}
 
 Use an encrypted export to move selected settings or keep a settings backup. **It is not a backup of mail, drafts, tasks, goals, or queued sends.** Notes and meeting recordings aren't included either. Mail and drafts belong to the mail provider, and meeting recordings stay on the Mac where they were recorded; use [encrypted sync](sync.html) for tasks, goals, and notes. To keep a copy of your notes as files, use [Export to Markdown Folder](notes.html#export-your-notes).
 
-The file includes preferences, account list, Split Inboxes, retention setting, snippets, signatures and their defaults, each account's **Writing Profile**, muted and blocked senders, and saved contacts and groups. Sign-in tokens, imported Google OAuth client secrets, passwords, and API keys stay on the device.
+The file includes preferences, account list, Split Inboxes, retention setting, snippets, signatures and their defaults, S/MIME signing preferences, each account's **Writing Profile**, muted and blocked senders, and saved contacts and groups. Sign-in tokens, imported Google OAuth client secrets, passwords, and API keys stay on the device. [App Profiles](getting-started.html#app-profiles) each keep their own settings and accounts on this computer, so export the profile you want to move or back up.
 
 **Before importing:** import replaces the destination's preferences, Split Inboxes, signatures and defaults, snippets, saved contacts and groups, muted and blocked senders, and retention setting. Existing connected accounts stay connected. Export the destination's settings first if you may need to restore them.
 

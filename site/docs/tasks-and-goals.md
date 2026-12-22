@@ -2,7 +2,7 @@
 title: Tasks and Goals
 nav: Tasks and Goals
 summary: Turn conversations into actions, follow-ups, and waiting-fors, then link them to the quarterly or yearly goals they move forward.
-reviewed: 0.212.0
+reviewed: next
 ---
 
 ## Create a Task {#create-a-task}
@@ -12,6 +12,7 @@ reviewed: 0.212.0
 - **From a promise** — **Today** lists things you said you would do in your sent mail under **Emails** and **Commitments**; turn one into a task from there.
 - **In a note** — type `/Task` in a [note](notes.html#write) for a round task. It appears in **Tasks**, and checking it off in either place checks it off in both. **Open Note** in its details opens the note.
 - **On Today** — type into **Add a task** at the end of the [Planning Inbox](today.html#plan-your-day).
+- **From a meeting recap** — tasks suggested by meeting recaps gather under the **From Meetings** filter in the [Planning Inbox](today.html#plan-your-day), separate from tasks you wrote yourself.
 
 Use **Description** for any detail. To write about a task at length, click **Add Note** in its details to start a note linked to it, or type `@` and the task's name in any note to link it.
 

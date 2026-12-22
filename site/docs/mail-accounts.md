@@ -2,7 +2,7 @@
 title: Manage Mail Accounts
 nav: Mail Accounts
 summary: Connect, recognize, reconnect, and remove accounts without confusing local setup with other devices.
-reviewed: 0.213.0
+reviewed: next
 ---
 
 ## Connect an Account {#connect-an-account}
@@ -30,6 +30,12 @@ Aliases are refreshed independently on each computer. The verified sending-addre
 Under **Settings → Mail Accounts**, open **More actions (`⋯`) → Sending Addresses…** to add any additional addresses your mail server lets you send from. Choose the **Default From address** for new messages and optionally set a **Reply-To** for each address. A reply uses a matching sending address from the original message when one is available. The default applies when there is no match. Expand **Advanced settings** on the account card to choose **Save sent messages** or use **Edit server settings…** to update credentials or ports.
 
 If a connection drops during a send, **Check Sent Mail** can confirm submission when your mail server saves its own copy and ThreeStrands finds a unique match. A missing copy leaves delivery uncertain.
+
+## Signing Certificates {#signing-certificates}
+
+Each sending address can sign outgoing mail with an S/MIME certificate. Under **Settings → Mail Accounts**, open **More actions (`⋯`) → Sending Addresses…**: the **Signing** section shows the certificate found for each address — who it names, who issued it, and when it expires — or **No signing certificate for this address.**
+
+On macOS and Windows, ThreeStrands uses the certificates in your Keychain or Windows certificate store; there is nothing to import. On Linux, click **Import Certificate…**, choose a `.p12` or `.pfx` file, enter the file's password, and click **Import**. **Remove Certificate** removes a certificate you imported on Linux. Turn on **Sign by Default** to sign mail from that address without touching the per-message **Sign** control in the composer (see [Sign a Message](compose.html#sign-a-message)). When several certificates match an address, pin one with the **Signing Certificate** picker; **Automatic** uses the certificate expiring last. People who receive signed mail may reply with encrypted mail, which ThreeStrands can't open yet.
 
 ## Switch and Recognize Accounts {#switch-and-recognize-accounts}
 

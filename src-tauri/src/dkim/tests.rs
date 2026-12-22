@@ -401,6 +401,125 @@ async fn ed25519_aligned_pass_exact_domain_no_dmarc_policy() {
     assert_eq!(resolver.calls_for(&dns_name("_dmarc.example.com")), 1);
 }
 
+#[test]
+fn aligned_signature_gate_reads_the_signing_domain() {
+    let headers = base_headers("Alice <alice@example.com>");
+    let body = "Hello body.\r\n";
+    let key = ed_key(7);
+    let aligned = sign_message(
+        &headers,
+        body,
+        &TestKey::Ed(&key),
+        &SignOptions::new("example.com"),
+    );
+    assert!(
+        has_aligned_signature(&aligned),
+        "exact-domain signer aligns"
+    );
+
+    let unaligned = sign_message(
+        &headers,
+        body,
+        &TestKey::Ed(&key),
+        &SignOptions::new("other.example"),
+    );
+    assert!(
+        !has_aligned_signature(&unaligned),
+        "a third-party signer does not align"
+    );
+
+    // A parent-domain signer aligns for a subdomain From.
+    let subdomain_headers = base_headers("alice@mail.example.com");
+    let parent = sign_message(
+        &subdomain_headers,
+        body,
+        &TestKey::Ed(&key),
+        &SignOptions::new("example.com"),
+    );
+    assert!(has_aligned_signature(&parent));
+
+    let unsigned: Vec<u8> = headers
+        .iter()
+        .map(|(name, value)| format!("{name}: {value}\r\n"))
+        .collect::<String>()
+        .into_bytes();
+    assert!(!has_aligned_signature(&unsigned));
+}
+
+#[tokio::test]
+async fn aligned_only_queries_aligned_signatures_and_skips_the_rest() {
+    let key = ed_key(7);
+    let headers = base_headers("Alice <alice@example.com>");
+    let body = "Hello body.\r\n";
+    // An unaligned signature over the base headers, then an aligned
+    // one over the same headers (neither signs DKIM-Signature).
+    let inner = sign_message(
+        &headers,
+        body,
+        &TestKey::Ed(&key),
+        &SignOptions::new("other.example"),
+    );
+    let inner_text = std::str::from_utf8(&inner).expect("fixture is UTF-8");
+    let inner_value = inner_text
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("DKIM-Signature: "))
+        .expect("inner signature header")
+        .to_string();
+    let mut outer_headers = headers.clone();
+    outer_headers.push(("DKIM-Signature".into(), inner_value));
+    let message = sign_message(
+        &outer_headers,
+        body,
+        &TestKey::Ed(&key),
+        &SignOptions::new("example.com"),
+    );
+
+    let resolver = MockResolver::new();
+    script_key(&resolver, "test", "example.com", &ed_key_record(&key));
+    script_key(&resolver, "test", "other.example", &ed_key_record(&key));
+    script_no_dmarc(&resolver, "example.com");
+
+    let outcome = verify_dkim_aligned_only(&message, now(), &resolver).await;
+    assert_eq!(
+        outcome.summary,
+        VerificationSummary::AlignedPass {
+            dmarc: DmarcOutcome::NoPolicy,
+            signer_domains: vec!["example.com".to_string()],
+        }
+    );
+    assert_eq!(
+        outcome.signatures.len(),
+        1,
+        "only the aligned signature ran"
+    );
+    assert_eq!(
+        resolver.calls_for(&dns_name("test._domainkey.example.com")),
+        1
+    );
+    assert_eq!(
+        resolver.calls_for(&dns_name("test._domainkey.other.example")),
+        0,
+        "the unaligned signature never reaches DNS"
+    );
+    assert_eq!(resolver.calls_for(&dns_name("_dmarc.example.com")), 1);
+
+    // The full check runs both, for contrast.
+    let outcome = verify(&message, &resolver).await;
+    assert_eq!(
+        outcome.summary,
+        VerificationSummary::AlignedPass {
+            dmarc: DmarcOutcome::NoPolicy,
+            signer_domains: vec!["example.com".to_string(), "other.example".to_string()],
+        }
+    );
+    assert_eq!(outcome.signatures.len(), 2);
+    assert_eq!(
+        resolver.calls_for(&dns_name("test._domainkey.other.example")),
+        1
+    );
+}
+
 #[tokio::test]
 async fn aligned_pass_parent_domain_dmarc_pass_and_walk_order() {
     let opts = SignOptions::new("example.com");

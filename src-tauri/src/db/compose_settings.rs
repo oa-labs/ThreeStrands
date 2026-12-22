@@ -1,9 +1,60 @@
-//! Compose settings: the most recently chosen sending account and how long
-//! locally cached mail is kept.
+//! Compose settings: the most recently chosen sending account, how long
+//! locally cached mail is kept, and which sender signatures are checked
+//! automatically.
 
 use super::{Database, DatabaseError, DbResult};
 use crate::correspondence::validate_retention_days;
 use rusqlite::{params, OptionalExtension};
+
+/// When sender signatures (DKIM/DMARC) are checked automatically, from
+/// Settings → Privacy → Verify Sender Signatures. Stored on this device
+/// only: settings export and replicated sync never carry it. An
+/// unknown or invalid stored value reads as [`Self::Known`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SignatureVerification {
+    /// Automatically, only for people the user knows (mail sent to them
+    /// or a saved contact) and signatures aligned with their domain.
+    Known,
+    /// Automatically, for everyone (the original behavior).
+    All,
+    /// Never automatically; only when the user asks (the Trust
+    /// section's check button or one-click unsubscribe).
+    Manual,
+}
+
+impl SignatureVerification {
+    /// The stored spelling (`compose_settings.value`).
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Known => "known",
+            Self::All => "all",
+            Self::Manual => "manual",
+        }
+    }
+
+    /// The stored spelling, with any unknown value read as the
+    /// default, [`Self::Known`].
+    pub(crate) fn from_stored(value: Option<&str>) -> Self {
+        match value {
+            Some("all") => Self::All,
+            Some("manual") => Self::Manual,
+            _ => Self::Known,
+        }
+    }
+
+    /// Parses a value offered by a caller, refusing anything outside
+    /// the three choices.
+    pub(crate) fn parse(value: &str) -> DbResult<Self> {
+        match value {
+            "known" => Ok(Self::Known),
+            "all" => Ok(Self::All),
+            "manual" => Ok(Self::Manual),
+            _ => Err(DatabaseError::Validation(format!(
+                "unknown signature verification setting: {value}"
+            ))),
+        }
+    }
+}
 
 impl Database {
     pub fn compose_identity(&self) -> DbResult<String> {
@@ -71,6 +122,35 @@ impl Database {
     pub fn set_retention_days(&self, days: Option<i64>) -> DbResult<()> {
         validate_retention_days(days).map_err(DatabaseError::Validation)?;
         self.with_transaction(|transaction| write_retention_days(transaction, days))
+    }
+
+    /// When sender signatures are checked automatically on this
+    /// device. New installations and unknown stored values read as
+    /// [`SignatureVerification::Known`].
+    pub fn signature_verification(&self) -> DbResult<SignatureVerification> {
+        self.with_connection(|connection| {
+            let value: Option<String> = connection
+                .query_row(
+                    "SELECT value FROM compose_settings WHERE key='signature_verification'",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            Ok(SignatureVerification::from_stored(value.as_deref()))
+        })
+    }
+
+    /// Stores the Verify Sender Signatures choice on this device
+    /// only. Callers must not record it for replicated sync or
+    /// settings export.
+    pub fn set_signature_verification(&self, setting: SignatureVerification) -> DbResult<()> {
+        self.with_connection(|connection| {
+            connection.execute(
+                "INSERT INTO compose_settings VALUES ('signature_verification',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [setting.as_str()],
+            )?;
+            Ok(())
+        })
     }
 
     /// Custom downloads folder chosen on this device, or `None` to use the

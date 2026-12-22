@@ -373,6 +373,8 @@ export interface MailClient extends CorrespondenceClient {
   senderHistory(accountId: string, email: string, limit?: number): Promise<SenderHistory>;
   /** Trust signals from a message's stored headers; null when they are not cached. */
   messageTrust(messageId: string): Promise<MessageTrust | null>;
+  /** Explicitly check a message's sender signatures now, whatever the privacy setting says. */
+  checkMessageTrust(messageId: string): Promise<MessageTrust | null>;
   /** How well the user knows `email`, the sender of `messageId`, who goes by `name`. */
   senderFamiliarity(messageId: string, email: string, name: string): Promise<SenderFamiliarity>;
   confirmSenderDelivery(messageId: string, linkOrigins: string[]): Promise<void>;

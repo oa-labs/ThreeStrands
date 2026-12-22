@@ -73,7 +73,7 @@ export function createDemoContacts(sources: ContactsSources, seed: { contacts: D
   | "listContactGroupRecipients" | "renameContactGroup" | "updateContactGroup" | "addContactGroupMembers"
   | "removeContactGroupMembers" | "deleteContactGroup" | "listKeepInTouch" | "setKeepInTouch"
   | "snoozeKeepInTouch" | "markContacted" | "listContactTasks" | "contactGroupTimeline" | "contactTimeline"
-  | "contactActivity" | "senderHistory" | "listSenderRules" | "muteSender" | "deleteSenderRule" | "messageTrust"
+  | "contactActivity" | "senderHistory" | "listSenderRules" | "muteSender" | "deleteSenderRule" | "messageTrust" | "checkMessageTrust"
   | "senderFamiliarity" | "confirmSenderDelivery" | "forgetSenderDelivery" | "contextCandidates" | "listFiles"
   | "fileStars" | "setFileStar" | "contactFiles" | "enrichContact" | "pinContact" | "unpinContact" | "unsubscribe"> {
   let contacts = seed.contacts;
@@ -630,6 +630,10 @@ export function createDemoContacts(sources: ContactsSources, seed: { contacts: D
         replyTo: null,
         smime: null,
       };
+    },
+    /** The preview checks nothing on the network, so an explicit check reads the same. */
+    async checkMessageTrust(messageId) {
+      return this.messageTrust(messageId);
     },
     /** Read from the sample conversations and saved contacts, as the app reads its cache. */
     async senderFamiliarity(messageId, email, name): Promise<SenderFamiliarity> {

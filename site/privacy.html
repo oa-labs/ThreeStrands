@@ -56,7 +56,7 @@
             ThreeStrands is built so that your mail never passes through us. This policy explains what the
             app keeps on your computer, which services it talks to on your behalf, and how to remove it all.
           </p>
-          <p class="fine-print">Effective <time datetime="2026-11-27">November 27, 2026</time></p>
+          <p class="fine-print">Effective <time datetime="2026-12-22">December 22, 2026</time></p>
         </div>
       </section>
 
@@ -123,6 +123,7 @@
                 <li><strong>Contacts</strong> — profiles you save, edit, or import (including phone numbers, notes, photos, groups, birthdays, and Keep in Touch reminders), a record of who you have corresponded with built from your mail, and, if enabled on macOS, a read-only local cache from selected Apple Mac Contacts address books (names, email addresses, phone numbers, companies, and job titles).</li>
                 <li><strong>Meeting recordings</strong> — on macOS when enabled, recordings of your microphone and Mac system audio saved strictly on this Mac under the <code>recordings/</code> folder until deleted by your configured retention setting or by you.</li>
                 <li><strong>Attachments</strong> — files you attach while composing, and temporary copies of attachments you open, which are cleared after 24 hours.</li>
+                <li><strong>Sender verification</strong> — the result of each signature check, and the S/MIME certificates of senders whose signed mail was trusted. Certificates are never exported or synced. A signing certificate and private key you import on Linux are kept in the operating system's credential store.</li>
                 <li><strong>AI records</strong> — cached AI results and daily request, token, and estimated-cost totals. Usage totals do not contain message content.</li>
                 <li><strong>Reading activity</strong> — local signals, such as which senders you open and archive, that tune the app on your computer. They are never sent anywhere.</li>
                 <li><strong>Backups and logs</strong> — automatic database backups used for recovery, and diagnostic logs. Logs can include email addresses, error messages, and redacted diagnostic details.</li>
@@ -148,6 +149,10 @@
                 <dd>IMAP reads and synchronizes your mail and folders; SMTP submits outgoing messages. Provider searches beyond the local cache send your query to the mail server where supported. Connections use TLS and the credentials you supply. With Proton Mail Bridge, the app connects to the Bridge running on your computer, which communicates with Proton Mail. Google Calendar is a separate, optional connection; IMAP does not grant calendar or address-book access.</dd>
                 <dt>Your AI provider</dt>
                 <dd>Only if you configure one. See <a href="#ai">Optional AI Features</a>.</dd>
+                <dt>Your DNS resolver</dt>
+                <dd>To check that a message really comes from the domain it claims, the app looks up that domain's public signing key (DKIM) and email policy (DMARC). By default this happens automatically only for senders you've written to or saved as a contact, and only for signatures from their own domain. Under <strong>Settings → Privacy → Verify Sender Signatures</strong> you can instead choose to check everyone automatically, or no one automatically and only when you ask with <strong>Check Sender Signatures</strong> or Unsubscribe. The choice stays on this device. The lookups use your operating system's DNS resolver and carry domain names, never message content, so whoever runs that resolver can see which senders' domains are being checked. The sender chooses the name that is looked up, so a sender who makes it unique to you could learn that you opened their message, even with remote images blocked.</dd>
+                <dt>Certificate authorities</dt>
+                <dd>Automatic checks of a message signed with an S/MIME certificate never contact the network. When you explicitly check such a message, or choose Unsubscribe, macOS and Windows may contact its certificate authority, or another address named in the certificate, to check whether it has been revoked or to complete the chain. That reveals your IP address to whoever runs that address. Linux does not check revocation.</dd>
                 <dt>Image hosts</dt>
                 <dd>Remote images in email are blocked by default. When you load them, your computer fetches them directly from the sender's image host, which can see your IP address. No cookies or browser identifiers are sent.</dd>
                 <dt>Mailing list senders</dt>

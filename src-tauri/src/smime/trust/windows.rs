@@ -16,13 +16,14 @@ use windows::Win32::Foundation::FILETIME;
 use windows::Win32::Security::Cryptography::{
     szOID_PKIX_KP_EMAIL_PROTECTION, CertAddEncodedCertificateToStore, CertCloseStore,
     CertCreateCertificateContext, CertFreeCertificateChain, CertFreeCertificateContext,
-    CertGetCertificateChain, CertOpenStore, CertVerifyCertificateChainPolicy, CERT_CHAIN_CONTEXT,
+    CertGetCertificateChain, CertOpenStore, CertVerifyCertificateChainPolicy,
+    CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL, CERT_CHAIN_CONTEXT, CERT_CHAIN_DISABLE_AIA,
     CERT_CHAIN_PARA, CERT_CHAIN_POLICY_BASE, CERT_CHAIN_POLICY_IGNORE_ALL_REV_UNKNOWN_FLAGS,
     CERT_CHAIN_POLICY_PARA, CERT_CHAIN_POLICY_STATUS, CERT_CHAIN_REVOCATION_ACCUMULATIVE_TIMEOUT,
-    CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT, CERT_CONTEXT, CERT_QUERY_ENCODING_TYPE,
-    CERT_STORE_ADD_ALWAYS, CERT_STORE_DEFER_CLOSE_UNTIL_LAST_FREE_FLAG, CERT_STORE_PROV_MEMORY,
-    CERT_USAGE_MATCH, CTL_USAGE, HCERTSTORE, PKCS_7_ASN_ENCODING, USAGE_MATCH_TYPE_AND,
-    X509_ASN_ENCODING,
+    CERT_CHAIN_REVOCATION_CHECK_CACHE_ONLY, CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT,
+    CERT_CONTEXT, CERT_QUERY_ENCODING_TYPE, CERT_STORE_ADD_ALWAYS,
+    CERT_STORE_DEFER_CLOSE_UNTIL_LAST_FREE_FLAG, CERT_STORE_PROV_MEMORY, CERT_USAGE_MATCH,
+    CTL_USAGE, HCERTSTORE, PKCS_7_ASN_ENCODING, USAGE_MATCH_TYPE_AND, X509_ASN_ENCODING,
 };
 
 use super::windows_status::outcome_from_statuses;
@@ -120,6 +121,7 @@ impl SmimeTrustVerifier for CryptoApiTrustVerifier {
         leaf_der: &[u8],
         intermediates_der: &[Vec<u8>],
         now: SystemTime,
+        allow_network: bool,
     ) -> TrustResult {
         // Malformed or oversized DER can never be a trusted leaf. The
         // length check also keeps the `windows` crate's internal
@@ -215,6 +217,18 @@ impl SmimeTrustVerifier for CryptoApiTrustVerifier {
             ..Default::default()
         };
 
+        // Automatic evaluation stays offline: cache-only URL
+        // retrieval and revocation, and no AIA fetch, so checking a
+        // certificate cannot tell its issuer the message was opened.
+        // Explicit checks keep the OS defaults above.
+        let mut chain_flags = CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT
+            | CERT_CHAIN_REVOCATION_ACCUMULATIVE_TIMEOUT;
+        if !allow_network {
+            chain_flags |= CERT_CHAIN_CACHE_ONLY_URL_RETRIEVAL
+                | CERT_CHAIN_DISABLE_AIA
+                | CERT_CHAIN_REVOCATION_CHECK_CACHE_ONLY;
+        }
+
         let mut chain_ptr: *mut CERT_CHAIN_CONTEXT = ptr::null_mut();
         // SAFETY: `leaf.ptr` is a live context owned by `leaf`, which
         // outlives the call; `filetime`, the memory store, and
@@ -228,8 +242,7 @@ impl SmimeTrustVerifier for CryptoApiTrustVerifier {
                 Some(&filetime),
                 Some(store.handle),
                 &chain_para,
-                CERT_CHAIN_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT
-                    | CERT_CHAIN_REVOCATION_ACCUMULATIVE_TIMEOUT,
+                chain_flags,
                 None,
                 &mut chain_ptr,
             )

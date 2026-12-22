@@ -2,7 +2,7 @@
 title: Compatibility and Limitations
 nav: Compatibility
 summary: Check mail, calendar, platform, recording, Android, offline, and delivery support before setting up.
-reviewed: 0.213.0
+reviewed: next
 ---
 
 ## Platforms {#platforms}
@@ -23,6 +23,7 @@ Safe attachment previews are available on macOS and Windows. Linux does not curr
 | Calendar | [Google Calendar](calendar.html#connect-google-calendar) with built-in Google sign-in when available, or a Workspace OAuth client | Separate connection from mail. CalDAV is unavailable. |
 | Contacts | Local profiles; CSV and vCard import/export; read-only **Mac Contacts** (macOS) | No ongoing Google Contacts or CardDAV synchronization |
 | AI | Supported providers or a compatible custom endpoint | Optional; requires your own key and provider access |
+| S/MIME signing | macOS Keychain, Windows certificate store, or a `.p12`/`.pfx` file you import on Linux | Signing and signature verification only; encrypted mail can't be opened yet. See [Signing certificates](mail-accounts.html#signing-certificates). |
 
 IMAP support does not mean every provider's login method is supported. Check whether the provider allows password or app-password IMAP and SMTP access. Gmail via IMAP uses Gmail's conversation grouping when the server supplies it, and supports creating, renaming, and deleting native Gmail labels; general IMAP servers support folder management (**Manage Folders…**) and keyword labels where permitted, with structural edits performed on the account's **IMAP Editing Device** under Replicated Sync.
 

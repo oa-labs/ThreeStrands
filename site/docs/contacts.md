@@ -2,7 +2,7 @@
 title: Contacts
 nav: Contacts
 summary: Keep profiles, groups, and Keep in Touch reminders for the people you write to, and bring your address book in or out with CSV or vCard.
-reviewed: 0.215.0
+reviewed: next
 ---
 
 ## The Address Book {#the-address-book}
@@ -35,7 +35,7 @@ Use **Refresh now** to update immediately; automatic refresh runs every two minu
 
 ## Groups {#groups}
 
-Click **New Group** to name a group in a short dialog, then **Add Members**. Use **Rename…** on a group to change its name. **Email Group** starts a new message to everyone in the group. Typing a group's name in To or Cc also offers the whole group, which expands into individual recipients.
+Click **New Group** to name a group in a short dialog, then **Add Members**. Use **Rename…** on a group to change its name. Give a group its own color and icon when you create it, or with **Edit…** on the group; they show on the group in **Contacts** and in recipient suggestions, and sync to your other devices. **Email Group** starts a new message to everyone in the group. Typing a group's name in To or Cc also offers the whole group, which expands into individual recipients.
 
 When you choose **Add Members**, existing members and your pending selections
 help prioritize people you often email together. Recommendations use cached

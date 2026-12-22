@@ -2,7 +2,7 @@
 title: Reading and Triage
 nav: Reading and Triage
 summary: Work through your inbox from the keyboard — archive what's done, label and filter the rest, and split high-volume mail into its own tabs.
-reviewed: 0.215.0
+reviewed: next
 ---
 
 ## The Triage Loop {#the-triage-loop}
@@ -61,6 +61,7 @@ Open **Filters** above the list to narrow the current mailbox. Each filter has a
 - **Starred** — <kbd>Shift + s</kbd>
 - **Important** — <kbd>Shift + i</kbd>
 - **No Reply** — <kbd>Shift + r</kbd>, conversations you haven't replied to yet
+- **Has attachments** — conversations with files, with or without search text
 
 ## Split Inboxes {#split-inboxes}
 
@@ -114,7 +115,7 @@ If a message’s unsubscribe header has no usable option, ThreeStrands looks for
 
 ## Trust and Attachment Warnings {#trust-and-attachment-warnings}
 
-ThreeStrands checks each message for common email tricks, entirely on your computer, and shows what it finds beside the sender's name:
+ThreeStrands checks each message for common email tricks and shows what it finds beside the sender's name. The checks run on your computer. Verifying the sender's signature also needs [lookups on the network](privacy.html#sender-signature-lookups).
 
 - A small gray shield marks a **Known sender**: someone you write to or have saved as a contact, whose email is verified as coming from them. It is not a promise that every message is safe.
 - An amber **Be careful** warning names what looks wrong, such as a familiar name used by a new address (**Name doesn't match the sender**), a **New sender** writing unexpectedly, a lookalike domain, a subject line that disguises words with look-alike letters, a misleading link, or a risky attachment from someone you have not written to.
@@ -123,11 +124,15 @@ Hover over the shield or warning to see every finding and the sender details, or
 
 If a warning is about mail you expected, such as a colleague writing from a new address, review the stated scope and choose **Trust this sender** in the warning banner above the message (or **Trust this address for this account** in the warning's details). ThreeStrands remembers that sending address and its verified link destinations across verified mail from that sender over up to a year for this mail account, including a Reply-To address when shown, so matching verified mail gets a quieter assessment. Specific link or security warnings and changes in how the mail is delivered still warn. Confirmations sync to your other devices for the same mail account; choose **Forget confirmation** in the side panel's **Sender checks** section to undo one.
 
-Choose **Show link** to find the link in the message. **Details** expands the mail server’s sender checks, the sites links open, and tracking images. Links in folded quoted history are left out of these warnings. Remote images remain blocked until you allow them, subject to your privacy settings.
+Choose **Show link** to find the link in the message. **Details** expands the sender checks, the sites links open, and tracking images. ThreeStrands verifies the sender's DKIM signature itself, so a sender is marked as verified without relying on what a mail server claims. If a message was not checked automatically, **Check Sender Signatures** in its Sender checks runs the check when you ask; see [Sender Signature Lookups](privacy.html#sender-signature-lookups) for the **Settings → Privacy** choice that controls automatic checks. Links in folded quoted history are left out of these warnings. Remote images remain blocked until you allow them, subject to your privacy settings.
 
 <ts-shot scene="trust" alt="The warning's details explain a misleading link and offer a Show link action."></ts-shot>
 
 Risky attachments, including programs, macro-enabled Office files, disk images, attached web pages, and disguised filenames such as invoice.pdf.exe, show a warning and reason before opening. They are never previewed.
+
+## Signed Mail {#signed-mail}
+
+Messages signed with S/MIME show in the Trust section whether the signature and the sender's certificate check out, with **View certificate** for the details. An invalid signature is flagged at the top of the message. Messages signed with S/MIME in the opaque format show their content instead of a `.p7m` attachment, and the `smime.p7s` signature file no longer appears among a signed message's attachments. When you confirm a delivery on a message with a trusted S/MIME signature, the confirmation also applies to that sender's future messages, as it does for mail that passes DMARC. Checking a signature may need [lookups on the network](privacy.html#sender-signature-lookups).
 
 ## Files {#files}
 

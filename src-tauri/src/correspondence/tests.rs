@@ -294,6 +294,59 @@ fn retention_days_rejects_values_outside_the_supported_options() {
 }
 
 #[test]
+fn signature_verification_defaults_to_known_and_round_trips() {
+    use crate::db::SignatureVerification;
+
+    let db = database();
+    assert_eq!(
+        db.signature_verification().unwrap(),
+        SignatureVerification::Known
+    );
+    for setting in [
+        SignatureVerification::All,
+        SignatureVerification::Manual,
+        SignatureVerification::Known,
+    ] {
+        db.set_signature_verification(setting).unwrap();
+        assert_eq!(db.signature_verification().unwrap(), setting);
+        assert_eq!(
+            SignatureVerification::parse(setting.as_str()).unwrap(),
+            setting
+        );
+    }
+    for invalid in ["", "everyone", "KNOWN", "auto"] {
+        assert!(SignatureVerification::parse(invalid).is_err(), "{invalid}");
+    }
+    assert_eq!(
+        db.signature_verification().unwrap(),
+        SignatureVerification::Known,
+        "refused values leave the stored choice alone"
+    );
+}
+
+#[test]
+fn signature_verification_unknown_stored_value_reads_as_known() {
+    use crate::db::SignatureVerification;
+
+    assert_eq!(
+        SignatureVerification::from_stored(None),
+        SignatureVerification::Known
+    );
+    assert_eq!(
+        SignatureVerification::from_stored(Some("bogus")),
+        SignatureVerification::Known
+    );
+    assert_eq!(
+        SignatureVerification::from_stored(Some("all")),
+        SignatureVerification::All
+    );
+    assert_eq!(
+        SignatureVerification::from_stored(Some("manual")),
+        SignatureVerification::Manual
+    );
+}
+
+#[test]
 fn reconnect_bootstrap_sets_only_a_missing_compose_identity() {
     let db = Database::open_memory();
     db.adopt_account("first@example.com").unwrap();

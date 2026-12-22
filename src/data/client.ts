@@ -120,6 +120,7 @@ export const tauriClient: MailClient = {
   contactActivity: (id) => read("contact_activity", { id }),
   senderHistory: (accountId, email, limit) => read("sender_history", { accountId, email, limit }),
   messageTrust: (messageId) => read("message_trust", { messageId }),
+  checkMessageTrust: (messageId) => complete("check_message_trust", { messageId }),
   senderFamiliarity: (messageId, email, name) => read("sender_familiarity", { messageId, email, name }),
   confirmSenderDelivery: (messageId, linkOrigins) => complete("confirm_sender_delivery", { messageId, linkOrigins }),
   forgetSenderDelivery: (id) => complete("forget_sender_delivery", { id }),

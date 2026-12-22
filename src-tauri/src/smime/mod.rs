@@ -170,18 +170,27 @@ pub enum SmimeError {
 /// Verify a raw RFC 5322 message's outermost S/MIME signature, if any.
 ///
 /// `now` is the evaluation instant for certificate validity (strict
-/// current-time check) and is passed on to the trust verifier. The
-/// `From:` mailbox used for the identity check comes from the root
-/// headers of `raw` itself. Malformed input yields a `Malformed`
-/// report, never a panic and never an `InvalidSignature` (which is
-/// reserved for well-formed messages whose signature does not match).
-pub fn verify(raw: &[u8], trust: &dyn SmimeTrustVerifier, now: SystemTime) -> VerificationReport {
+/// current-time check) and is passed on to the trust verifier.
+/// `allow_network` is forwarded to the trust verifier: automatic
+/// checks pass `false` so chain evaluation fetches nothing, explicit
+/// checks pass `true` for the OS defaults. The `From:` mailbox used
+/// for the identity check comes from the root headers of `raw`
+/// itself. Malformed input yields a `Malformed` report, never a
+/// panic and never an `InvalidSignature` (which is reserved for
+/// well-formed messages whose signature does not match).
+pub fn verify(
+    raw: &[u8],
+    trust: &dyn SmimeTrustVerifier,
+    now: SystemTime,
+    allow_network: bool,
+) -> VerificationReport {
     let kind = detect::detect(raw);
     let headers = detect::root_headers(raw);
     let ctx = cms::VerifyContext {
         from: detect::single_from_address(&headers),
         now,
         trust,
+        allow_network,
     };
     match kind {
         SmimeKind::NotSmime => VerificationReport {

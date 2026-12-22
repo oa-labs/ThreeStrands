@@ -31,6 +31,21 @@ approval and boundary-level regression tests.
   One-click unsubscribe additionally requires a verified signature
   covering both `List-Unsubscribe` and `List-Unsubscribe-Post`, with
   exactly one copy of each header.
+- **Automatic verification obeys Verify Sender Signatures**: A DNS
+  lookup (or a certificate fetch) can tell a sender the message was
+  opened, so the Trust-section read — the automatic check — follows
+  the device-local **Settings → Privacy** choice (`known` by default,
+  `all`, or `manual`; never exported or synced, and an unknown stored
+  value reads as `known`). `manual` performs no automatic DKIM/DMARC
+  lookups. `known` looks up only signatures whose `d=` aligns with
+  the From domain (the existing alignment rule) and only when the
+  user has sent mail to the From address or saved it as a contact, so
+  a spoofed known address cannot direct a lookup elsewhere. `all` is
+  the ungated check. The Trust section's **Check Sender
+  Signatures** button and one-click unsubscribe are explicit
+  requests and always run the full check. A check skipped by the
+  setting persists nothing and reads as "not checked", never as a
+  failure — as do all transient results.
 - **Client-side S/MIME verification**: Only the root MIME entity can
   make a message S/MIME-signed (a nested signed part never earns a
   verdict or hides an attachment). Detached `multipart/signed` and
@@ -43,6 +58,12 @@ approval and boundary-level regression tests.
   the Linux backend checks no revocation, falls back to TLS roots
   where the distribution publishes no email-protection roots
   (Debian/Ubuntu), and fails closed on `rfc822Name` name constraints.
+  Automatic chain evaluation uses no network in every
+  Verify Sender Signatures mode (macOS network fetch disabled;
+  Windows cache-only URL retrieval and revocation with no AIA;
+  Linux already offline); explicit checks use the OS defaults. Only
+  a Trusted automatic result is persisted — any other automatic
+  outcome is transient, so an explicit check can still run.
   A final verdict is persisted once per message in
   `message_smime_verification` and never re-verified;
   `trustUnavailable` is transient and never stored. Opaque-signed

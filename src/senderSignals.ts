@@ -261,6 +261,14 @@ export type TrustReport = {
   summary: "careful" | "known" | null;
   rows: TrustFinding[];
   details: TrustFinding[];
+  /**
+   * True when a sender signature was not checked automatically (the
+   * Verify Sender Signatures setting skipped it, or no verdict is
+   * stored yet), so the Trust surfaces can offer an explicit check.
+   * False when headers are not stored at all, and whenever a verdict
+   * — even a neutral or transient one — is on show.
+   */
+  unchecked: boolean;
   feedback?: {
     requester: string;
     replyTo: string | null;
@@ -789,7 +797,8 @@ export function trustReport({ messageId, trust, links, familiarity, sender, subj
   const summary = warnings.length > 0
     ? "careful"
     : acquainted && (authentication?.tone === "verified" || smime?.status === "trusted") ? "known" : null;
-  return { summary, rows, details, ...(feedback ? { feedback } : {}) };
+  const unchecked = Boolean(trust && (!trust.authentication || trust.smime?.status === "notChecked" || trust.smime?.provisional));
+  return { summary, rows, details, unchecked, ...(feedback ? { feedback } : {}) };
 }
 
 /**

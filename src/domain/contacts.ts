@@ -214,6 +214,8 @@ export type SmimeVerdict = {
   signingTime: string | null;
   /** When ThreeStrands verified the signature (ISO 8601). */
   verifiedAt: string | null;
+  /** Shown once but not stored, so an explicit check can still reach a final result. */
+  provisional?: boolean;
 };
 
 /** Display metadata for an S/MIME signer certificate. */

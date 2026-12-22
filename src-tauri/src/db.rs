@@ -97,6 +97,7 @@ mod system_contacts;
 pub(crate) mod task_suggestions;
 mod tasks;
 mod threads;
+pub(crate) use compose_settings::SignatureVerification;
 pub(crate) use threads::AccountInboxCount;
 mod today;
 mod triage;

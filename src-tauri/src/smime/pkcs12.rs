@@ -1099,7 +1099,7 @@ Hello signed world.\r\n";
             .expect("software signer builds");
         assert_eq!(signer.key_kind(), imported.key_kind);
         let wrapped = wrap_signed(SIMPLE, &signer, test_now()).expect("wrap signs");
-        let report = verify(&wrapped, &MockTrustVerifier::trusted(), test_now());
+        let report = verify(&wrapped, &MockTrustVerifier::trusted(), test_now(), true);
         assert_eq!(report.kind, SmimeKind::DetachedSigned, "{report:?}");
         assert_eq!(report.outcome, SmimeOutcome::Trusted, "{report:?}");
     }
