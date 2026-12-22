@@ -28,6 +28,11 @@ export default defineConfig({
       use: { browserName: "webkit" },
     },
     {
+      name: "webkit-smime",
+      testMatch: "smime.spec.ts",
+      use: { browserName: "webkit" },
+    },
+    {
       name: "webkit-sender-checks",
       testMatch: "read-triage.spec.ts",
       grep: /wraps Sender checks descriptions/,

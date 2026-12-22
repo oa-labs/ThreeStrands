@@ -29,7 +29,7 @@ advertises and how it changes the design.
 
 | Question | Decision |
 | --- | --- |
-| Which servers | Any standards-compliant IMAP server, whose extension support isn't known in advance. That includes ISP and hosting servers and local bridges such as Proton Mail Bridge, which the primary user runs. The design has to work on a plain IMAP4rev1 server and use newer extensions when a server advertises them. Nothing branches on the server's identity. |
+| Which servers | Any standards-compliant IMAP server, whose extension support isn't known in advance. That includes ISP and hosting servers and local bridges such as Proton Mail Bridge, which the primary user runs. The design has to work on a plain IMAP4rev1 server and use newer extensions when a server advertises them. IMAP capabilities drive sync. Outgoing S/MIME signing has a separate SMTP compatibility check (see Sending). |
 | Authentication | Password or app password only in v1, stored in the OS keychain, TLS required. OAuth2 (XOAUTH2/OAUTHBEARER) can be added later inside the same credential envelope. |
 | Labels | System states use folders. Archive, Trash, Spam and Sent map to special-use folders. The user's existing folders appear as locations and have their own management controls. ThreeStrands user labels are stored one of two ways, set per account: as IMAP keywords when `PERMANENTFLAGS` includes `\*`, or as **label folders**, copies in children of a container mailbox the user picks at setup. The primary account uses label folders (decided 2026-10-08). See [User labels](#user-labels). |
 | Calendar and contacts | Mail first. IMAP v1 covers mail and server search. CalDAV/CardDAV is a later step that needs a calendar provider interface. A Google Calendar connection still works alongside an IMAP mail account. |
@@ -569,6 +569,19 @@ current locations:
   settings. Archive is never turned off for an account.
 
 ## Sending
+
+Proton Mail Bridge can turn a detached S/MIME signature into an ordinary
+attachment. A loopback SMTP endpoint whose pinned certificate names Proton AG
+as its organization disables signing across all From addresses. A local SMTP
+port of 1025 alone warrants a warning. The UI can inspect an existing local
+pin with a credential-free SMTP certificate probe. Observations stay in memory
+and apply only to the matching fingerprint. They never grant certificate trust.
+
+The authenticated SMTP connection checks its actual leaf again before
+submitting signed mail, including scheduled messages. A refusal leaves the
+signature intact and reports definite non-delivery. Only an explicit draft
+choice can override a saved signing default for that message. Changing SMTP
+servers preserves the default and certificate selection.
 
 1. **Choose the From address** from the account's identities (see
    [Identities](#identities)).

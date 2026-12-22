@@ -52,11 +52,8 @@
 .message-trust { display: inline-flex; min-width: 0; }
 .message-trust-badge { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; padding: var(--space-0-5) var(--space-1); border: 0; border-radius: var(--radius-sm); background: transparent; font: inherit; font-size: var(--text-meta); cursor: pointer; }
 .message-trust-badge:hover { background: var(--hover); }
-.message-trust-known { color: var(--muted); }
-/* A detected S/MIME signature with no trust outcome: the same quiet muted
-   tone as a known sender, under its own class so tests can tell the
-   unchecked badge from a verified one. */
-.message-trust-smime { color: var(--muted); }
+.message-trust-known, .message-trust-smime { color: var(--muted); }
+.message-trust-verified { color: var(--accent); }
 .message-trust-careful { color: var(--warning); font-weight: var(--weight-medium); }
 .message-trust-careful svg { flex: 0 0 auto; }
 .message-trust-headline { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

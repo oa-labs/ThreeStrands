@@ -598,19 +598,20 @@ describe("MessageCard", () => {
       expect(within(card).getByText("Sender verified")).toBeVisible();
     });
 
-    it("shows a quiet S/MIME shield beside the sender only for a trusted signature, opening the certificate", async () => {
+    it("shows a quiet S/MIME badge beside the sender only for a trusted signature, opening the certificate", async () => {
       reads(stranger, { ...verified, smime: smime("trusted") });
       render(<MessageCard message={message} isExpanded {...stableProps} subject="Hello" />);
       const badge = await screen.findByRole("button", { name: "S/MIME verified. View certificate" });
-      expect(badge).toHaveClass("message-trust-known");
+      expect(badge).toHaveClass("message-trust-known", "message-trust-verified");
+      expect(badge.querySelector(".lucide-badge-check")).not.toBeNull();
       expect(screen.queryByRole("button", { name: /not checked|not opened/ })).not.toBeInTheDocument();
-      // A stranger with a DMARC pass alone earns no known shield; the S/MIME shield stands on its own.
+      // A stranger with a DMARC pass alone earns no known shield; the S/MIME badge stands on its own.
       expect(screen.queryByRole("button", { name: "Known sender. Show sender details" })).not.toBeInTheDocument();
       fireEvent.click(badge);
       expect(await screen.findByRole("dialog", { name: "Signing Certificate" })).toBeVisible();
     });
 
-    it("shows no S/MIME shield when the certificate has expired", async () => {
+    it("shows no S/MIME badge when the certificate has expired", async () => {
       reads(stranger, { ...verified, smime: smime("expired") });
       render(<MessageCard message={message} isExpanded {...stableProps} subject="Hello" />);
       expect(await screen.findByRole("button", { name: /^Be careful: Expired certificate/ })).toBeInTheDocument();
@@ -646,7 +647,7 @@ describe("MessageCard", () => {
     it.each([
       [{ ...smime("trustUnavailable") }, "S/MIME signed, certificate not checked. Show sender details"] as [SmimeVerdict, string],
       [{ ...smime("unsupportedEncrypted"), kind: "encrypted" as const, certificate: null }, "Encrypted with S/MIME, not opened. Show sender details"] as [SmimeVerdict, string],
-    ])("names only the detection on the award badge for %s, never verification", async (verdict, name) => {
+    ])("names only the detection on the neutral badge for %s, never verification", async (verdict, name) => {
       reads(stranger, { ...verified, authentication: null, smime: verdict });
       render(<MessageCard message={message} isExpanded {...stableProps} subject="Hello" />);
       const badge = await screen.findByRole("button", { name });

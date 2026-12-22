@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { Award, ShieldCheck, TriangleAlert } from "lucide-react";
+import { Award, BadgeCheck, Lock, ShieldCheck, TriangleAlert } from "lucide-react";
 import { placeHoverCard } from "./AddressWithCard";
 import { ICON_SIZE } from "./iconSizes";
 import { SenderFeedback, SpamActionButton, type SpamActions, TrustDetails, trustRow } from "./SenderSections";
@@ -18,10 +18,10 @@ const TRUST_CARD_CLOSE_DELAY_MS = 150;
  * shows every row and the folded Details, and clicking keeps them open until
  * the user clicks again, presses Escape, or moves focus away. A warning's
  * details also offer the account-scoped trust action. A trusted S/MIME
- * signature adds its own quiet shield beside it, opening the signing
+ * signature adds its own verification badge beside it, opening the signing
  * certificate, even when the sender is otherwise unknown. A detected
  * S/MIME message that is neither trusted nor a warning (not checked,
- * certificate not checked, or encrypted) instead gets a quiet award
+ * certificate not checked, or encrypted) gets a neutral signature or lock
  * badge naming only that detection — never trust — opening the same
  * details, where an unchecked signature offers an explicit check.
  */
@@ -86,9 +86,10 @@ export function TrustBadge({ messageId, report, onShowLink }: { messageId: strin
   // A detected S/MIME message the verdict neither trusts nor warns about
   // (not checked, certificate not checked, encrypted) still earns a badge
   // beside the sender, so detection is visible before any check runs.
-  // Warnings keep their careful badge above; trusted keeps its shield.
+  // Warnings retain their existing badge and banner priority.
   const uncheckedSmime = !smime && smimeFinding?.tone !== "warning" ? smimeFinding?.smime : undefined;
   if (report.summary === null && !smime && !uncheckedSmime) return null;
+  const DetectionIcon = uncheckedSmime?.kind === "encrypted" ? Lock : Award;
   const careful = report.summary === "careful";
   const label = careful ? "Be careful" : report.summary === "known" ? "Known sender" : smimeFinding?.title ?? "Known sender";
   const bannered = strongWarnings(report).length > 0;
@@ -118,11 +119,11 @@ export function TrustBadge({ messageId, report, onShowLink }: { messageId: strin
       {smime ? (
         <button
           type="button"
-          className="message-trust-badge message-trust-known"
+          className="message-trust-badge message-trust-known message-trust-verified"
           aria-label="S/MIME verified. View certificate"
           onClick={() => setCertificateOpen(true)}
         >
-          <ShieldCheck size={ICON_SIZE.xs} aria-hidden="true" />
+          <BadgeCheck size={ICON_SIZE.sm} aria-hidden="true" />
         </button>
       ) : null}
       {uncheckedSmime ? (
@@ -134,12 +135,21 @@ export function TrustBadge({ messageId, report, onShowLink }: { messageId: strin
           aria-controls={open ? cardId : undefined}
           onClick={() => { cancelClose(); setPinned(!pinned); }}
         >
-          <Award size={ICON_SIZE.xs} aria-hidden="true" />
+          <DetectionIcon size={ICON_SIZE.sm} aria-hidden="true" />
         </button>
       ) : null}
       {open && (report.summary !== null || uncheckedSmime) ? createPortal(
         <div
           ref={cardRef}
+          onMouseDown={(event) => {
+            // WebKit can blur the focused badge with no related target before
+            // a card button gets its click. Keep focus inside the card.
+            const button = event.target instanceof Element ? event.target.closest("button") : null;
+            if (event.button === 0 && button && anchorRef.current?.contains(document.activeElement)) {
+              event.preventDefault();
+              button.focus({ preventScroll: true });
+            }
+          }}
           id={cardId}
           className="address-card message-trust-card"
           role="group"
@@ -152,7 +162,7 @@ export function TrustBadge({ messageId, report, onShowLink }: { messageId: strin
           onClick={(event) => event.stopPropagation()}
         >
           <div className={`context-trust-summary ${careful ? "context-trust-careful" : "context-trust-known"}`}>
-            {careful ? <TriangleAlert size={ICON_SIZE.xs} aria-hidden="true" /> : report.summary === null ? <Award size={ICON_SIZE.xs} aria-hidden="true" /> : <ShieldCheck size={ICON_SIZE.xs} aria-hidden="true" />}
+            {careful ? <TriangleAlert size={ICON_SIZE.xs} aria-hidden="true" /> : report.summary === null ? <DetectionIcon size={ICON_SIZE.sm} aria-hidden="true" /> : <ShieldCheck size={ICON_SIZE.xs} aria-hidden="true" />}
             {label}
           </div>
           {report.rows.map((finding) => trustRow(finding, onShowLink ? (link) => { close(); onShowLink(link); } : undefined))}
