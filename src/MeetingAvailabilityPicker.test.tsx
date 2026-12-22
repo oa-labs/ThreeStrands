@@ -73,6 +73,22 @@ describe("meeting rescheduling", () => {
     await waitFor(() => expect(screen.queryByText("stale@example.com")).not.toBeInTheDocument());
   });
 
+  it("keeps the calendar and suggestions up, but not selectable, while another week loads", async () => {
+    render(picker());
+    const suggestions = await screen.findByRole("complementary", { name: "Suggested Times" });
+    let resolveNext!: (value: MeetingAvailabilityResult) => void;
+    vi.mocked(mailClient.meetingAvailability).mockImplementationOnce(() => new Promise((resolve) => { resolveNext = resolve; }));
+    fireEvent.click(screen.getByRole("button", { name: "Next Week" }));
+    expect(screen.getByRole("complementary", { name: "Suggested Times" })).toBe(suggestions);
+    expect(within(suggestions).getByRole("button")).toBeDisabled();
+    expect(screen.getAllByRole("button", { name: /^Select / }).every((slot) => (slot as HTMLButtonElement).disabled)).toBe(true);
+    expect(screen.getByText(/Checking your calendars/)).toBeVisible();
+    expect(screen.queryByText("Calendar checked")).not.toBeInTheDocument();
+    resolveNext(structuredClone(result));
+    await waitFor(() => expect(within(suggestions).getByRole("button")).toBeEnabled());
+    expect(screen.getAllByText("Calendar checked")).toHaveLength(2);
+  });
+
   it("offers retry after a failed availability request", async () => {
     vi.mocked(mailClient.meetingAvailability).mockRejectedValueOnce(new Error("Offline"));
     render(picker());

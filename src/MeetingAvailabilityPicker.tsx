@@ -50,10 +50,14 @@ export function MeetingAvailabilityPicker({ eventId, accountId, calendarId, atte
   }, [request, key, validDuration]);
   const result = state?.key === key ? state.result : undefined;
   const error = state?.key === key ? state.error : undefined;
+  const loading = validDuration && !result && !error;
+  // Keep the last result's layout up while the next one loads, so changing weeks doesn't collapse the dialog.
+  const shown = result ?? (loading ? state?.result : undefined);
+  const hasTimeline = shown !== undefined;
   useEffect(() => {
     if (scroll.current) scroll.current.scrollTop = Number.isFinite(start) && schedulingDay(start, timeZone) === day
       ? Math.max(0, (start - schedulingDayStart(day, timeZone)) / 3_600_000 - 1) * 48 : 8 * 48;
-  }, [day, result, start, timeZone]);
+  }, [day, hasTimeline, start, timeZone]);
   const dayStart = schedulingDayStart(day, timeZone);
   const dayEnd = schedulingDayStart(shiftSchedulingDay(day, 1), timeZone);
   const dayLength = dayEnd - dayStart;
@@ -70,12 +74,12 @@ export function MeetingAvailabilityPicker({ eventId, accountId, calendarId, atte
     }
     return `${date(at)} · ${hourFormat.formatRange(at, until)}`;
   };
-  const people = result ? [{ ...result.own, label: "You" }, ...result.guests.map((guest) => ({ ...guest, label: guest.email }))] : [];
-  const conflicts = result && Number.isFinite(start) && Number.isFinite(end) ? schedulingConflicts(result, start, end) : [];
-  const labels = conflicts.map((person) => person === result?.own ? "your calendar" : person.email);
+  const people = shown ? [{ ...shown.own, label: "You" }, ...shown.guests.map((guest) => ({ ...guest, label: guest.email }))] : [];
+  const conflicts = shown && Number.isFinite(start) && Number.isFinite(end) ? schedulingConflicts(shown, start, end) : [];
+  const labels = conflicts.map((person) => person === shown?.own ? "your calendar" : person.email);
   const position = (at: number) => `${(at - dayStart) / dayLength * 100}%`;
   const ticks = Array.from({ length: Math.ceil(dayLength / (SCHEDULING_STEP_MINUTES * 60_000)) }, (_, index) => dayStart + index * SCHEDULING_STEP_MINUTES * 60_000);
-  return <section className="meeting-availability" aria-label="Find a Time" aria-busy={validDuration && !result && !error}>
+  return <section className="meeting-availability" aria-label="Find a Time" aria-busy={loading}>
     <div className="meeting-availability-toolbar">
       <button type="button" className="btn-icon btn-icon-sm" aria-label="Previous Week" disabled={disabled} onClick={() => setDay(shiftSchedulingDay(day, -7))}><ChevronLeft size={ICON_SIZE.sm} /></button>
       <strong>{date(schedulingDayStart(week, timeZone))} – {date(schedulingDayStart(shiftSchedulingDay(week, 6), timeZone))}</strong>
@@ -86,12 +90,12 @@ export function MeetingAvailabilityPicker({ eventId, accountId, calendarId, atte
     <div className="meeting-availability-days" role="group" aria-label="Choose Day">
       {Array.from({ length: 7 }, (_, index) => shiftSchedulingDay(week, index)).map((value) => <button type="button" className="btn btn-sm" key={value} aria-pressed={day === value} disabled={disabled} onClick={() => setDay(value)}>{date(schedulingDayStart(value, timeZone))}</button>)}
     </div>
-    {!validDuration ? <p className="modal-form-context" role="status">Choose a meeting duration between 5 minutes and 12 hours to find a time.</p> : error ? <p className="modal-form-context" role="alert">Could not check availability: {error} <button type="button" className="btn-link" onClick={() => setAttempt((value) => value + 1)}>Try Again</button></p> : !result ? <p className="modal-form-context" role="status">Checking your calendars and guests’ availability…</p> : <>
-      <p className="modal-form-context" role="status">{schedulingCoverage(result)}</p>
+    {!validDuration ? <p className="modal-form-context" role="status">Choose a meeting duration between 5 minutes and 12 hours to find a time.</p> : error ? <p className="modal-form-context" role="alert">Could not check availability: {error} <button type="button" className="btn-link" onClick={() => setAttempt((value) => value + 1)}>Try Again</button></p> : !shown ? <p className="modal-form-context" role="status">Checking your calendars and guests’ availability…</p> : <>
+      <p className="modal-form-context" role="status">{loading ? "Checking your calendars and guests’ availability…" : schedulingCoverage(shown)}</p>
       <div className="meeting-availability-layout">
         <div className="meeting-availability-calendar">
           <div className="meeting-availability-lane-headings" style={{ gridTemplateColumns: `4.5rem repeat(${people.length}, minmax(9rem, 1fr))`, minWidth: `${4.5 + people.length * 9}rem` }}>
-            <span>Time</span>{people.map((person) => <span key={person.email} title={person.email}>{person.label}<small>{person.checked ? "Calendar checked" : "Availability unknown"}</small></span>)}
+            <span>Time</span>{people.map((person) => <span key={person.email} title={person.email}>{person.label}<small>{loading ? "Checking…" : person.checked ? "Calendar checked" : "Availability unknown"}</small></span>)}
           </div>
           <div className="meeting-availability-scroll" ref={scroll} style={{ minWidth: `${4.5 + people.length * 9}rem` }}>
             <div className="meeting-availability-timeline" style={{ height: dayLength / 3_600_000 * 48 }}>
@@ -105,7 +109,7 @@ export function MeetingAvailabilityPicker({ eventId, accountId, calendarId, atte
                   })}
                 </div>)}
                 <div className="meeting-availability-time-targets" role="group" aria-label={`Choose a time on ${date(dayStart)}`}>
-                  {ticks.map((at) => <button type="button" className="meeting-availability-slot" key={at} aria-label={`Select ${slotLabel(at, at + end - start)}`} disabled={disabled || at <= Date.now()} style={{ top: position(at), height: `${SCHEDULING_STEP_MINUTES * 60_000 / dayLength * 100}%` }} onClick={() => onSelect(at, at + end - start)} />)}
+                  {ticks.map((at) => <button type="button" className="meeting-availability-slot" key={at} aria-label={`Select ${slotLabel(at, at + end - start)}`} disabled={disabled || loading || at <= Date.now()} style={{ top: position(at), height: `${SCHEDULING_STEP_MINUTES * 60_000 / dayLength * 100}%` }} onClick={() => onSelect(at, at + end - start)} />)}
                 </div>
                 {end > dayStart && start < dayEnd ? <span className="meeting-availability-proposal" style={{ top: position(Math.max(start, dayStart)), height: `${(Math.min(end, dayEnd) - Math.max(start, dayStart)) / dayLength * 100}%` }}>Proposed · {time(start)} – {time(end)}</span> : null}
               </div>
@@ -115,12 +119,12 @@ export function MeetingAvailabilityPicker({ eventId, accountId, calendarId, atte
         <aside className="meeting-availability-suggestions" aria-label="Suggested Times">
           <h3>Suggested Times</h3>
           <p className="modal-form-context">Within your working hours. Guests’ working hours may differ.</p>
-          {!result.candidates.length ? <p className="modal-form-context">No open times found in your working hours this week.</p> : result.candidates.map((candidate) => {
+          {!shown.candidates.length ? <p className="modal-form-context">No open times found in your working hours this week.</p> : shown.candidates.map((candidate) => {
             const from = Date.parse(candidate.start);
             const until = Date.parse(candidate.end);
             if (!Number.isFinite(from) || !Number.isFinite(until) || until <= from) return null;
             return <button type="button" key={candidate.start} className="btn btn-sm btn-wrap"
-              aria-pressed={from === start && until === end} disabled={disabled}
+              aria-pressed={from === start && until === end} disabled={disabled || loading}
               onClick={() => { setDay(schedulingDay(from, timeZone)); onSelect(from, until); }}>
               {suggestionLabel(from, until)}
             </button>;
