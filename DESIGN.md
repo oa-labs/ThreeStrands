@@ -216,6 +216,26 @@ Every context panel and workspace side rail shares two left edges inside
   centered italic timestamp footer) use symmetric `--context-row-inset` inline
   padding and a single top rule above the metadata footer.
 
+### Loading and refreshing
+
+- **Reloading is not emptying.** When a surface reloads (paging dates, changing
+  a search or filter, Refresh, or a background change), keep its content in place
+  until the replacement arrives. A loading message stands in for content only
+  when there is nothing to show yet.
+- **Old content must not pass as current.** While it answers an earlier question,
+  disable any action that would be wrong to take on it, such as picking last
+  week's suggested time, and say that it is loading. A search result still names
+  exactly what it picks, so it stays enabled.
+- **A different record is the exception.** Never show one conversation's,
+  person's, or event's details under another's name. Clear them, and delay the
+  loading message so a fast load does not flash it.
+- **Status must not move content.** Reuse an existing line or overlay the message
+  rather than inserting a row above the content.
+- **Empty states wait for the answer.** Do not say there are no results while a
+  request is pending.
+- **Test it.** Check that the content is still there while the second request is
+  pending.
+
 ## AI actions
 
 - **Proposals, never mutations**: AI output is a proposal, never a direct
