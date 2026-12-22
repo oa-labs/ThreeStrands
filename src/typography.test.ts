@@ -199,6 +199,22 @@ describe("component typography", () => {
     expect(subsection[0].nodes.some((node) => node.type === "decl" && node.prop === "gap" && node.value === "var(--space-3)")).toBe(true);
   });
 
+  it("gives modals and signing settings a UI text default with row addresses subordinate to the section heading", () => {
+    const weightOf = (selector: string) => {
+      let value: string | undefined;
+      css.walkRules((rule) => {
+        if (rule.selectors.includes(selector)) rule.walkDecls("font-weight", (declaration) => { value = declaration.value; });
+      });
+      return value;
+    };
+    expect(sizeOf(".modal")).toBe("--text-body");
+    expect(sizeOf(".signing-settings")).toBe("--text-body");
+    expect(sizeOf(".signing-identity-address")).toBe("--text-body");
+    expect(rolePx(sizeOf(".signing-identity-address")!)).toBeLessThanOrEqual(rolePx(sizeOf(".signing-settings h4")!));
+    expect(weightOf(".signing-identity-address")).toBe("var(--weight-medium)");
+    expect(weightOf(".signing-settings h4")).toBe("var(--weight-semibold)");
+  });
+
   it("gives every primary workspace a UI text default rather than the inherited shell size", () => {
     // Keyed by workspace id, so adding a workspace fails type checking until its root is listed here.
     const roots: Record<Exclude<RightWorkspace, null>, string> = {
