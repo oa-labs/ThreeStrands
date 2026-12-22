@@ -143,6 +143,10 @@ pub struct MeetingRecording {
     pub transcription_wait_reason: Option<&'static str>,
     pub has_recap: bool,
     pub reviewed_operation_id: Option<String>,
+    /// The user dismissed this recording's review (Don't Review): it
+    /// leaves the tray's Review list and automatic summaries, while the
+    /// recording, its audio, and its transcript stay.
+    pub review_dismissed: bool,
     /// The newest recording of an occurrence that ended unexpectedly and
     /// can be continued (see [`Database::continuable_recording`]); set by
     /// the recording runtime, which also checks the audio is on disk.
@@ -235,7 +239,7 @@ pub struct TrayWaitingRecording {
 }
 
 const RECORDING_COLUMNS: &str =
-    "id,event_ref,title,started_at,ended_at,duration_ms,state,error,audio_deleted_at,audio_dir,recap_json IS NOT NULL,reviewed_operation_id";
+    "id,event_ref,title,started_at,ended_at,duration_ms,state,error,audio_deleted_at,audio_dir,recap_json IS NOT NULL,reviewed_operation_id,review_dismissed_at IS NOT NULL";
 
 fn read_recording(connection: &Connection, row: &rusqlite::Row<'_>) -> DbResult<MeetingRecording> {
     let id: String = row.get(0)?;
@@ -258,6 +262,7 @@ fn read_recording(connection: &Connection, row: &rusqlite::Row<'_>) -> DbResult<
         audio_dir: row.get(9)?,
         has_recap: row.get(10)?,
         reviewed_operation_id: row.get(11)?,
+        review_dismissed: row.get(12)?,
         continuable: false,
         id,
     })
@@ -451,8 +456,9 @@ impl Database {
     }
 
     /// Reopens a continuable recording for appending: back to `recording`
-    /// with its ending, error, interruption, and transcription results
-    /// cleared and its transcript lines deleted, in one transaction
+    /// with its ending, error, interruption, review dismissal, and
+    /// transcription results cleared and its transcript lines deleted, in
+    /// one transaction
     /// guarded by the same eligibility as [`Self::continuable_recording`]
     /// for the recording's own event. Keeps the id, started_at,
     /// duration_ms, title, attendees, event reference, audio_dir, and
@@ -463,7 +469,7 @@ impl Database {
         self.with_transaction(|tx| {
             let changed = tx.execute(
                 "UPDATE meeting_recordings SET state='recording',ended_at=NULL,error=NULL,
-                    interrupted_at=NULL,engine=NULL,model=NULL,recap_json=NULL
+                    interrupted_at=NULL,review_dismissed_at=NULL,engine=NULL,model=NULL,recap_json=NULL
                  WHERE id=?1
                    AND event_ref IS NOT NULL
                    AND event_target IS NOT NULL
@@ -483,6 +489,24 @@ impl Database {
                 "DELETE FROM meeting_recording_segments WHERE recording_id=?1",
                 [id],
             )?;
+            Ok(())
+        })
+    }
+
+    /// Notes that the user dismissed this recording's review at `at`
+    /// (Don't Review). The recording, its audio, and its transcript stay;
+    /// only the tray's Review list, Review Last Recording, and automatic
+    /// summaries stop offering it. Continuing an interrupted recording
+    /// clears the dismissal (see [`Self::reopen_recording`]).
+    pub fn dismiss_recording_review(&self, id: &str, at: &str) -> DbResult<()> {
+        self.with_connection(|c| {
+            let changed = c.execute(
+                "UPDATE meeting_recordings SET review_dismissed_at=?2 WHERE id=?1",
+                params![id, at],
+            )?;
+            if changed == 0 {
+                return Err(DatabaseError::NotFound("Recording"));
+            }
             Ok(())
         })
     }
@@ -703,7 +727,8 @@ impl Database {
             c.query_row(
                 &format!(
                     "SELECT {RECORDING_COLUMNS} FROM meeting_recordings
-                     WHERE state='transcribed' ORDER BY started_at DESC, id DESC LIMIT 1"
+                     WHERE state='transcribed' AND review_dismissed_at IS NULL
+                     ORDER BY started_at DESC, id DESC LIMIT 1"
                 ),
                 [],
                 |row| Ok(read_recording(c, row)),
@@ -737,6 +762,7 @@ impl Database {
             let mut statement = c.prepare(
                 "SELECT id, title, duration_ms FROM meeting_recordings
                  WHERE state='transcribed' AND reviewed_operation_id IS NULL
+                   AND review_dismissed_at IS NULL
                  ORDER BY started_at DESC, id DESC",
             )?;
             let rows = statement.query_map([], |row| {
@@ -1196,6 +1222,67 @@ mod tests {
     }
 
     #[test]
+    fn dismissing_a_review_takes_the_recording_out_of_the_tray_and_latest_choice() {
+        let database = Database::open_memory();
+        create(&database, "older", None, "2026-11-27T10:00:00Z");
+        create(&database, "newer", None, "2026-11-27T11:00:00Z");
+        for id in ["older", "newer"] {
+            database.save_transcript(id, &[], "e", "m", None).unwrap();
+        }
+        assert_eq!(
+            database.latest_transcribed_recording().unwrap().unwrap().id,
+            "newer"
+        );
+        assert!(
+            !database
+                .recording("newer")
+                .unwrap()
+                .unwrap()
+                .review_dismissed
+        );
+
+        database
+            .dismiss_recording_review("newer", "2026-11-27T12:00:00Z")
+            .unwrap();
+        let dismissed = database.recording("newer").unwrap().unwrap();
+        assert!(dismissed.review_dismissed);
+        assert_eq!(
+            serde_json::to_value(&dismissed).unwrap()["reviewDismissed"],
+            true
+        );
+        assert_eq!(
+            dismissed.state,
+            RecordingState::Transcribed,
+            "the recording, its audio, and its transcript stay"
+        );
+        let tray_ids = database
+            .unreviewed_transcribed_recordings()
+            .unwrap()
+            .into_iter()
+            .map(|review| review.recording_id)
+            .collect::<Vec<_>>();
+        assert_eq!(tray_ids, ["older"]);
+        assert_eq!(
+            database.latest_transcribed_recording().unwrap().unwrap().id,
+            "older",
+            "Review Last Recording takes the latest undismissed transcript"
+        );
+
+        database
+            .dismiss_recording_review("older", "2026-11-27T12:05:00Z")
+            .unwrap();
+        assert!(database.latest_transcribed_recording().unwrap().is_none());
+        assert!(database
+            .unreviewed_transcribed_recordings()
+            .unwrap()
+            .is_empty());
+        assert!(matches!(
+            database.dismiss_recording_review("missing", "2026-11-27T12:06:00Z"),
+            Err(DatabaseError::NotFound(_))
+        ));
+    }
+
+    #[test]
     fn tray_rows_carry_each_recordings_length() {
         let database = Database::open_memory();
         create(&database, "waiting", None, "2026-11-27T10:00:00Z");
@@ -1506,7 +1593,7 @@ mod tests {
     }
 
     #[test]
-    fn reopening_clears_the_transcript_recap_and_engine_and_keeps_the_recording() {
+    fn reopening_clears_the_transcript_recap_engine_and_review_dismissal_and_keeps_the_recording() {
         let database = Database::open_memory();
         let reference = event("e1");
         database
@@ -1542,6 +1629,19 @@ mod tests {
             )
             .unwrap();
         database.save_recording_recap("r1", "{}").unwrap();
+        database
+            .dismiss_recording_review("r1", "2026-11-27T10:20:00Z")
+            .unwrap();
+        assert!(database.recording("r1").unwrap().unwrap().review_dismissed);
+        assert_eq!(
+            database
+                .continuable_recording(&reference)
+                .unwrap()
+                .unwrap()
+                .id,
+            "r1",
+            "a dismissed interrupted recording can still be continued"
+        );
 
         database.reopen_recording("r1").unwrap();
         let recording = database.recording("r1").unwrap().unwrap();
@@ -1551,6 +1651,10 @@ mod tests {
         assert_eq!(recording.duration_ms, 60_000, "the old length is kept");
         assert_eq!(recording.started_at, "2026-11-27T10:00:00Z");
         assert_eq!(recording.title, "Weekly Sync");
+        assert!(
+            !recording.review_dismissed,
+            "reopening clears the dismissal"
+        );
         assert_eq!(recording.event_ref, Some(reference));
         assert_eq!(recording.audio_dir, "/audio/r1");
         assert_eq!(recording.tracks.len(), 2, "track rows are kept");

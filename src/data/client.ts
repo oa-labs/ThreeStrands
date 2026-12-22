@@ -314,6 +314,7 @@ export const tauriClient: MailClient = {
   stopRecording: () => complete("recording_stop"),
   listRecordings: (eventRef) => read("list_recordings", { eventRef }),
   deleteRecording: (id) => complete("delete_recording", { id }),
+  dismissRecordingReview: (id) => complete("dismiss_recording_review", { id }),
   deleteRecordingAudio: (id) => complete("delete_recording_audio", { id }),
   recordingsUsage: () => read("recordings_usage"),
   deleteAllRecordingAudio: () => complete("delete_all_recording_audio"),

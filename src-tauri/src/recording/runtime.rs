@@ -915,6 +915,19 @@ impl RecordingRuntime {
         Ok(())
     }
 
+    /// Dismisses a recording's review (Don't Review): the recording, its
+    /// audio, and its transcript stay, but it leaves the tray's Review
+    /// list. Like a deletion, this publishes `recordings-changed` and
+    /// refreshes the tray so the menu bar rebuilds without it.
+    pub fn dismiss_recording_review(&self, id: &str) -> Result<(), String> {
+        self.refuse_active(id)?;
+        self.database
+            .dismiss_recording_review(id, &rfc3339(self.clock.now()))
+            .map_err(String::from)?;
+        self.notify_recordings_changed(id);
+        Ok(())
+    }
+
     pub fn delete_recording_audio(&self, id: &str) -> Result<(), String> {
         self.refuse_active(id)?;
         if self

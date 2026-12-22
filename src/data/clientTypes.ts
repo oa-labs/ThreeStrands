@@ -594,6 +594,8 @@ export interface MailClient extends CorrespondenceClient {
   /** The recordings of one event occurrence, newest first. */
   listRecordings(eventRef: NoteReference): Promise<MeetingRecording[]>;
   deleteRecording(id: string): Promise<void>;
+  /** Dismisses the recording's review (Don't Review); the recording, its audio, and its transcript stay. */
+  dismissRecordingReview(id: string): Promise<void>;
   /** Deletes the audio but keeps the recording and anything made from it. */
   deleteRecordingAudio(id: string): Promise<void>;
   recordingsUsage(): Promise<RecordingsUsage>;

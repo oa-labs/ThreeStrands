@@ -630,6 +630,31 @@ fn deleting_a_recording_removes_its_row_and_its_audio_folder() {
 }
 
 #[test]
+fn dismissing_a_review_marks_the_recording_and_notifies() {
+    let h = Harness::new();
+    h.finished("r1", "2026-11-27T09:00:00Z", RecordingState::Transcribed);
+    h.runtime.dismiss_recording_review("r1").unwrap();
+    let recording = h.database.recording("r1").unwrap().unwrap();
+    assert!(recording.review_dismissed);
+    assert_eq!(
+        recording.state,
+        RecordingState::Transcribed,
+        "the recording itself stays"
+    );
+    assert_eq!(
+        h.calls.take(),
+        vec![
+            Call::Changed("r1".into()),
+            Call::Tray(RecordingPhase::Idle, false)
+        ]
+    );
+    assert_eq!(
+        h.runtime.dismiss_recording_review("missing").unwrap_err(),
+        "Recording not found"
+    );
+}
+
+#[test]
 fn deleting_audio_keeps_the_recording_and_notes_when() {
     let h = Harness::new();
     let dir = h.finished("r1", "2026-11-27T09:00:00Z", RecordingState::Recorded);

@@ -292,7 +292,7 @@ export function useMeetingRecording({ onNotice, onOpenSettings, onOpenMeeting }:
     if (!settings?.summarizeWithAi || readAiProvider() === "none" || autoSummarized.current.has(recordingId)) return;
     try {
       const ctx = await mailClient.recordingReviewContext(recordingId);
-      if (ctx.recording.state !== "transcribed" || ctx.recap || ctx.recording.reviewedOperationId || ctx.overBudget) return;
+      if (ctx.recording.state !== "transcribed" || ctx.recap || ctx.recording.reviewedOperationId || ctx.recording.reviewDismissed || ctx.overBudget) return;
       autoSummarized.current.add(recordingId);
       const cfg = readAiRequestConfig("summarizing a meeting recording", "meetingRecap");
       const instructions = readMeetingSummaryInstructions();

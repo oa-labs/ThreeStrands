@@ -84,6 +84,8 @@ You can also choose **Review “…”** in the menu bar menu, or run **Review L
 
 In the review, **Summarize** uses your [AI provider](ai.html) to draft a summary and suggested decisions, actions, and open questions from the transcript. Each suggestion shows the transcript lines it came from; edit or remove any before saving. Check **Include My Notes** to send your notes about the meeting too. Check **Attach Transcript** to add the whole transcript to the note as a file, choose a note under **Save To**, and click **Save Follow-through**. For a recording you started without a calendar event, pick one of today's meetings, or save it to a new meeting note or your daily note.
 
+If a recording isn't worth a note, choose **Don't Review** in the review to dismiss it. The recording, its audio, and its transcript stay, and its meeting's **Recording** section still offers **Review**, but it leaves the menu bar's Review list, **Review Last Recording**, and automatic summaries. Choose **Delete Recording** there instead to remove the recording, its audio, and its transcript from this Mac, after confirming.
+
 To have a summary waiting when you open the review, turn on **Summarize with AI** under **Settings → Meeting Recording → Summaries**; these automatic summaries never include your notes. If you open the review while one is still running, it shows **Summarizing…** and fills in the summary, decisions, and actions when it finishes, unless you've already started writing your own. **Summary Instructions** there change what summaries emphasize, starting from presets such as **Executive Brief** and **1:1 & Coaching**.
 
 ## Storage, Retention, and Deletion {#storage-retention-and-deletion}

@@ -11,6 +11,7 @@ import type {
   RecordingSettings, ScheduleEvent,
 } from "./domain";
 import { errorMessage } from "./errors";
+import { InlineConfirm } from "./InlineConfirm";
 import {
   discardFollowThroughRecovery, readFollowThroughRecovery, saveFollowThroughRecovery, summaryNoteMarkdown,
   type FollowThroughRecovery, type ReviewEvidence, type ReviewItem,
@@ -95,6 +96,75 @@ function excerptLines(source: MeetingNoteSource | undefined): string[] {
 }
 
 /**
+ * The footer's recording actions, on the Attach Transcript line: Delete
+ * Recording (outlined danger, left) and Don't Review. Deleting asks first
+ * (the same confirmation as TranscriptDialog); Don't Review dismisses the
+ * review and keeps the recording, and hides once the recording is already
+ * dismissed or has a saved follow-through. While the confirmation is open
+ * or either action is busy, `onLockedChange` locks the footer's Cancel and
+ * Save, which would conflict. A failure reports through `onError` and
+ * keeps the dialog open.
+ */
+function RecordingReviewActions({
+  recording,
+  disabled,
+  onLockedChange,
+  onDismissed,
+  onDeleted,
+  onError,
+}: {
+  recording: MeetingRecording;
+  /** A save is in flight. */
+  disabled: boolean;
+  onLockedChange(locked: boolean): void;
+  onDismissed(): void;
+  onDeleted(): void;
+  onError(message: string): void;
+}) {
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => onLockedChange(confirmingDelete || busy), [confirmingDelete, busy, onLockedChange]);
+  const showDontReview = !recording.reviewDismissed && !recording.reviewedOperationId;
+  const dismiss = async () => {
+    setBusy(true);
+    try {
+      await mailClient.dismissRecordingReview(recording.id);
+      onDismissed();
+    } catch (reason) {
+      onError(errorMessage(reason));
+      setBusy(false);
+    }
+  };
+  const remove = async () => {
+    setBusy(true);
+    try {
+      await mailClient.deleteRecording(recording.id);
+      onDeleted();
+    } catch (reason) {
+      onError(errorMessage(reason));
+      setBusy(false);
+    }
+  };
+  return <>
+    <span className="follow-through-recording-actions">
+      <button type="button" className="btn btn-danger" disabled={disabled || busy || confirmingDelete} onClick={() => setConfirmingDelete(true)}>Delete Recording</button>
+      {showDontReview ? <button type="button" className="btn" disabled={disabled || busy || confirmingDelete} onClick={() => void dismiss()}>Don't Review</button> : null}
+    </span>
+    {confirmingDelete ? <InlineConfirm
+      ariaLabel="Confirm Delete Recording"
+      title="Delete this recording?"
+      cancelLabel="Cancel"
+      onCancel={() => setConfirmingDelete(false)}
+      disabled={busy}
+      focusCancel
+      actions={[{ label: "Delete Recording", className: "btn-danger", onClick: () => void remove() }]}
+    >
+      The recording, its audio, and its transcript are removed from this Mac. This can't be undone.
+    </InlineConfirm> : null}
+  </>;
+}
+
+/**
  * Review Follow-through: the user records the meeting's summary, decisions,
  * actions, and open questions, typed, picked from its notes, or optionally
  * summarized from a recording transcript, and saves them as one dated section.
@@ -147,6 +217,7 @@ export function MeetingFollowThroughDialog({
   });
   const [sourceIndex, setSourceIndex] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [recordingActionsLocked, setRecordingActionsLocked] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [reviewCtx, setReviewCtx] = useState<RecordingReviewContext | null>(null);
   const [recap, setRecap] = useState<MeetingRecap | null>(null);
@@ -531,7 +602,8 @@ export function MeetingFollowThroughDialog({
 
   const submit = async (submitted: FormEvent) => {
     submitted.preventDefault();
-    if (saving || !canSave) return;
+    // ⌘+Enter submits past a disabled button.
+    if (saving || recordingActionsLocked || !canSave) return;
     setSaving(true); setError(null);
     const accepted: AcceptedFollowThrough = {
       date: today,
@@ -705,10 +777,20 @@ export function MeetingFollowThroughDialog({
       </div>
       {error ? <p className="form-error" role="alert">{error}</p> : null}
       <div className="modal-form-actions follow-through-save-actions">
-        {recording ? <label className="modal-form-check">
-          <input type="checkbox" checked={attachTranscript} disabled={saving} onChange={(change) => toggleAttachTranscript(change.target.checked)} />
-          Attach Transcript
-        </label> : null}
+        {recording ? <div className="follow-through-recording-row">
+          <label className="modal-form-check">
+            <input type="checkbox" checked={attachTranscript} disabled={saving} onChange={(change) => toggleAttachTranscript(change.target.checked)} />
+            Attach Transcript
+          </label>
+          <RecordingReviewActions
+            recording={recording}
+            disabled={saving}
+            onLockedChange={setRecordingActionsLocked}
+            onDismissed={() => { cancelSummarize(); close(); }}
+            onDeleted={() => { cancelSummarize(); discardFollowThroughRecovery(record.reviewId); onClose(); }}
+            onError={setError}
+          />
+        </div> : null}
         {/* Cancel and Save share the Save To row, so they line up with its menu. */}
         <div className="follow-through-save-row">
           <label className="follow-through-save-to">Save To
@@ -721,8 +803,8 @@ export function MeetingFollowThroughDialog({
                 <option value="dailyNote">Daily note, {dayLabel(reference ? eventDay : today)}</option>
               </select>}
           </label>
-          <button type="button" className="btn" onClick={close} disabled={saving}>Cancel</button>
-          <button type="submit" className="btn btn-primary" disabled={saving || !canSave}>{saving ? "Saving…" : "Save Follow-through"}</button>
+          <button type="button" className="btn" onClick={close} disabled={saving || recordingActionsLocked}>Cancel</button>
+          <button type="submit" className="btn btn-primary" disabled={saving || !canSave || recordingActionsLocked}>{saving ? "Saving…" : "Save Follow-through"}</button>
         </div>
         <p className="modal-form-hint follow-through-save-hint">
           <span id={placementId}>{placement}</span>

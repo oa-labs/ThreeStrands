@@ -809,6 +809,137 @@ describe("MeetingFollowThroughDialog", () => {
     expect(first).toHaveAttribute("aria-expanded", "false");
     expect(second).toHaveAttribute("aria-expanded", "true");
   });
+
+  const mockRecordingReads = () => {
+    vi.spyOn(mailClient, "recordingReviewContext").mockResolvedValue(reviewContext());
+    vi.spyOn(mailClient, "recordingSettings").mockResolvedValue(recSettings());
+  };
+
+  it("shows Delete Recording and Don't Review on the Attach Transcript line, and neither without a recording", () => {
+    mockRecordingReads();
+    const { dialog } = renderReview({ recording: recording() });
+    const deleteRecording = dialog.getByRole("button", { name: "Delete Recording" });
+    const dontReview = dialog.getByRole("button", { name: "Don't Review" });
+    expect(deleteRecording).toHaveClass("btn", "btn-danger");
+    expect(dontReview).toHaveClass("btn");
+    expect(dontReview).not.toHaveClass("btn-danger");
+    const row = deleteRecording.closest(".follow-through-recording-row")!;
+    expect(row).toContainElement(dialog.getByRole("checkbox", { name: "Attach Transcript" }));
+    expect([...row.querySelectorAll(":scope > .follow-through-recording-actions > button")].map((button) => button.textContent))
+      .toEqual(["Delete Recording", "Don't Review"]);
+    cleanup();
+
+    const bare = renderReview();
+    expect(bare.dialog.queryByRole("button", { name: "Don't Review" })).not.toBeInTheDocument();
+    expect(bare.dialog.queryByRole("button", { name: "Delete Recording" })).not.toBeInTheDocument();
+    expect(bare.dialog.queryByRole("checkbox", { name: "Attach Transcript" })).not.toBeInTheDocument();
+  });
+
+  it("hides Don't Review when the recording is already dismissed or reviewed, but still offers Delete Recording", () => {
+    mockRecordingReads();
+    const dismissed = renderReview({ recording: recording({ reviewDismissed: true }) });
+    expect(dismissed.dialog.queryByRole("button", { name: "Don't Review" })).not.toBeInTheDocument();
+    expect(dismissed.dialog.getByRole("button", { name: "Delete Recording" })).toBeInTheDocument();
+    cleanup();
+
+    const reviewed = renderReview({ recording: recording({ reviewedOperationId: "op-1" }) });
+    expect(reviewed.dialog.queryByRole("button", { name: "Don't Review" })).not.toBeInTheDocument();
+    expect(reviewed.dialog.getByRole("button", { name: "Delete Recording" })).toBeInTheDocument();
+  });
+
+  it("Don't Review dismisses the recording and closes the dialog", async () => {
+    mockRecordingReads();
+    const dismiss = vi.spyOn(mailClient, "dismissRecordingReview").mockResolvedValue(undefined);
+    const remove = vi.spyOn(mailClient, "deleteRecording").mockResolvedValue(undefined);
+    const { dialog, onClose } = renderReview({ recording: recording() });
+    fireEvent.click(dialog.getByRole("button", { name: "Don't Review" }));
+    await waitFor(() => expect(dismiss).toHaveBeenCalledExactlyOnceWith("rec-1"));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it("keeps the dialog open and says why when dismissing fails", async () => {
+    mockRecordingReads();
+    vi.spyOn(mailClient, "dismissRecordingReview").mockRejectedValue(new Error("Recording not found"));
+    const { dialog, onClose } = renderReview({ recording: recording() });
+    fireEvent.click(dialog.getByRole("button", { name: "Don't Review" }));
+    expect(await dialog.findByRole("alert")).toHaveTextContent("Recording not found");
+    expect(onClose).not.toHaveBeenCalled();
+    expect(dialog.getByRole("button", { name: "Don't Review" })).toBeEnabled();
+  });
+
+  it("asks before deleting, locks Cancel and Save while confirming, and deletes only when confirmed", async () => {
+    mockRecordingReads();
+    const dismiss = vi.spyOn(mailClient, "dismissRecordingReview").mockResolvedValue(undefined);
+    const remove = vi.spyOn(mailClient, "deleteRecording").mockResolvedValue(undefined);
+    saveFollowThroughRecovery({
+      reference, reviewId: "r-del", operationId: "op-del", destinationNoteId: DAILY.noteId,
+      items: [{ id: "i", kind: "task", text: "Old" }], recordingId: "rec-1", updatedAt: 0,
+    });
+    const { dialog, onClose } = renderReview({ recording: recording() });
+    expect(dialog.getByRole("textbox", { name: "Item 1" })).toHaveValue("Old");
+    const saveRow = within(dialog.getByRole("button", { name: "Save Follow-through" }).parentElement!);
+    const footerCancel = saveRow.getByRole("button", { name: "Cancel" });
+    const save = dialog.getByRole("button", { name: "Save Follow-through" });
+    expect(save).toBeEnabled();
+    expect(footerCancel).toBeEnabled();
+
+    fireEvent.click(dialog.getByRole("button", { name: "Delete Recording" }));
+    const confirm = dialog.getByRole("group", { name: "Confirm Delete Recording" });
+    expect(within(confirm).getByText("Delete this recording?")).toBeInTheDocument();
+    expect(confirm).toHaveTextContent("The recording, its audio, and its transcript are removed from this Mac. This can't be undone.");
+    await waitFor(() => expect(within(confirm).getByRole("button", { name: "Cancel" })).toHaveFocus());
+    expect(remove).not.toHaveBeenCalled();
+    expect(dialog.getByRole("button", { name: "Don't Review" })).toBeDisabled();
+    expect(footerCancel).toBeDisabled();
+    expect(save).toBeDisabled();
+    // A save that started would relabel the button at once.
+    fireEvent.keyDown(dialog.getByRole("textbox", { name: "Item 1" }), { key: "Enter", metaKey: true });
+    expect(save).toHaveTextContent("Save Follow-through");
+
+    fireEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
+    expect(remove).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    await waitFor(() => expect(dialog.queryByRole("group", { name: "Confirm Delete Recording" })).not.toBeInTheDocument());
+    expect(dialog.getByRole("button", { name: "Don't Review" })).toBeEnabled();
+    expect(footerCancel).toBeEnabled();
+    expect(save).toBeEnabled();
+
+    fireEvent.click(dialog.getByRole("button", { name: "Delete Recording" }));
+    fireEvent.click(within(dialog.getByRole("group", { name: "Confirm Delete Recording" })).getByRole("button", { name: "Delete Recording" }));
+    await waitFor(() => expect(remove).toHaveBeenCalledExactlyOnceWith("rec-1"));
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(dismiss).not.toHaveBeenCalled();
+    expect(readFollowThroughRecovery(reference)).toBeNull();
+  });
+
+  it("disables the confirmation while the delete is running", async () => {
+    mockRecordingReads();
+    let finish!: () => void;
+    vi.spyOn(mailClient, "deleteRecording").mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const { dialog, onClose } = renderReview({ recording: recording() });
+    fireEvent.click(dialog.getByRole("button", { name: "Delete Recording" }));
+    fireEvent.click(within(dialog.getByRole("group", { name: "Confirm Delete Recording" })).getByRole("button", { name: "Delete Recording" }));
+    const confirm = dialog.getByRole("group", { name: "Confirm Delete Recording" });
+    expect(within(confirm).getByRole("button", { name: "Delete Recording" })).toBeDisabled();
+    expect(within(confirm).getByRole("button", { name: "Cancel" })).toBeDisabled();
+    expect(dialog.getByRole("button", { name: "Don't Review" })).toBeDisabled();
+    await act(async () => { finish(); });
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  });
+
+  it("stays open and says why when deleting fails", async () => {
+    mockRecordingReads();
+    vi.spyOn(mailClient, "deleteRecording").mockRejectedValue(new Error("Recording is in use"));
+    const { dialog, onClose } = renderReview({ recording: recording() });
+    fireEvent.click(dialog.getByRole("button", { name: "Delete Recording" }));
+    fireEvent.click(within(dialog.getByRole("group", { name: "Confirm Delete Recording" })).getByRole("button", { name: "Delete Recording" }));
+    expect(await dialog.findByRole("alert")).toHaveTextContent("Recording is in use");
+    expect(onClose).not.toHaveBeenCalled();
+    const confirm = dialog.getByRole("group", { name: "Confirm Delete Recording" });
+    expect(within(confirm).getByRole("button", { name: "Delete Recording" })).toBeEnabled();
+    expect(within(confirm).getByRole("button", { name: "Cancel" })).toBeEnabled();
+  });
 });
 
 describe("MeetingFollowUpDialog", () => {
