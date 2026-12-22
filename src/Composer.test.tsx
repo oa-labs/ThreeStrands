@@ -2716,3 +2716,90 @@ describe("Composer sending-address picker", () => {
     expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
   });
 });
+
+describe("Composer signing toggle", () => {
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+  const candidate = {
+    fingerprint: "aa".repeat(32),
+    subject: "CN=First Example",
+    issuer: "CN=Example Signing CA",
+    notBefore: "2026-01-01T00:00:00.000Z",
+    notAfter: "2027-06-05T00:00:00.000Z",
+    keyKind: "rsa" as const,
+  };
+
+  function signingMocks({ candidates, signByDefault }: { candidates: typeof candidate[]; signByDefault: boolean }) {
+    vi.spyOn(mailClient, "signingIdentities").mockResolvedValue({ storeAvailable: true, candidates });
+    return vi.spyOn(mailClient, "getSigningPreferences").mockImplementation(async (_account, address) => ({
+      accountId: draft.account,
+      address,
+      signByDefault,
+      certificateFingerprint: null,
+    }));
+  }
+
+  function saveMock() {
+    return vi.spyOn(mailClient, "saveDraft").mockImplementation(async (value) => ({ ...value, revision: value.revision + 1 }));
+  }
+
+  it("shows the toggle off when a certificate matches and turns signing on for the draft", async () => {
+    vi.spyOn(mailClient, "listIdentities").mockResolvedValue([{ address: draft.account }]);
+    signingMocks({ candidates: [candidate], signByDefault: false });
+    const save = saveMock();
+    renderComposer({ draft });
+    const toggle = await screen.findByRole("button", { name: "Sign Message" });
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await act(async () => { fireEvent.click(toggle); });
+    await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ sign: true })));
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-pressed", "true"));
+  });
+
+  it("hides the toggle when no certificate matches the chosen From and signing is off", async () => {
+    vi.spyOn(mailClient, "listIdentities").mockResolvedValue([{ address: draft.account }]);
+    const preferences = signingMocks({ candidates: [], signByDefault: false });
+    saveMock();
+    renderComposer({ draft });
+    await waitFor(() => expect(preferences).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Sign Message" })).not.toBeInTheDocument());
+  });
+
+  it("shows the toggle on with no-certificate feedback so signing can be turned off", async () => {
+    vi.spyOn(mailClient, "listIdentities").mockResolvedValue([{ address: draft.account }]);
+    signingMocks({ candidates: [], signByDefault: false });
+    const save = saveMock();
+    renderComposer({ draft: { ...draft, sign: true } });
+    const toggle = await screen.findByRole("button", { name: "Sign Message" });
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("No signing certificate for this address.")).toBeVisible();
+    expect(toggle).toHaveAccessibleDescription(/No signing certificate/);
+    await act(async () => { fireEvent.click(toggle); });
+    await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ sign: false })));
+  });
+
+  it("reflects and overrides the identity's sign-by-default preference", async () => {
+    vi.spyOn(mailClient, "listIdentities").mockResolvedValue([{ address: draft.account }]);
+    signingMocks({ candidates: [candidate], signByDefault: true });
+    const save = saveMock();
+    renderComposer({ draft });
+    const toggle = await screen.findByRole("button", { name: "Sign Message" });
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    await act(async () => { fireEvent.click(toggle); });
+    await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ sign: false })));
+    await waitFor(() => expect(toggle).toHaveAttribute("aria-pressed", "false"));
+  });
+
+  it("surfaces a signing failure at send as the compose error and keeps the draft", async () => {
+    vi.spyOn(mailClient, "listIdentities").mockResolvedValue([{ address: draft.account }]);
+    signingMocks({ candidates: [candidate], signByDefault: false });
+    saveMock();
+    vi.spyOn(mailClient, "queueDraft").mockRejectedValue(new Error("Signing failed: no signing certificate for this address."));
+    const onQueued = vi.fn();
+    renderComposer({ draft: { ...draft, to: "client@example.com", subject: "Quarterly numbers", sign: true }, onQueued });
+    await screen.findByRole("button", { name: "Sign Message" });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Signing failed");
+    expect(onQueued).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox", { name: "Subject" })).toHaveValue("Quarterly numbers");
+  });
+});

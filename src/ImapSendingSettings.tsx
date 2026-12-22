@@ -6,6 +6,7 @@ import type { ImapSendingOptions, SendingIdentity, SendingIdentityInput } from "
 import { useSettingsOperation } from "./settingsOperations";
 import { errorMessage } from "./errors";
 import { ICON_SIZE } from "./iconSizes";
+import { SigningSettingsList } from "./SigningSettings";
 
 /** One editable secondary-identity row (address + optional display name). */
 type IdentityRow = { address: string; displayName: string; replyTo: string; isDefault: boolean };
@@ -156,6 +157,7 @@ export function ImapSendingAddressesDialog({ account, onClose }: { account: stri
               </button>
               {addressesSaved && !addressesChanged && <p className="settings-hint" role="status">Addresses saved.</p>}
             </div>
+            <SigningSettingsList account={account} addresses={options.identities.map((identity) => identity.address)} />
             {error && <p className="form-error" role="alert">{error}</p>}
           </>
         )}

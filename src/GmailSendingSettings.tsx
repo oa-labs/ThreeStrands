@@ -3,6 +3,7 @@ import { Modal } from "./AppChrome";
 import { mailClient } from "./data/client";
 import type { SendingIdentity } from "./domain";
 import { errorMessage } from "./errors";
+import { SigningSettingsList } from "./SigningSettings";
 
 export function GmailSendingSettings({ account, onClose }: { account: string; onClose(): void }) {
   const helpId = useId();
@@ -36,6 +37,7 @@ export function GmailSendingSettings({ account, onClose }: { account: string; on
         {identity.isDefault || identity.replyTo ? <span className="sending-identity-detail">{[identity.isDefault ? "Default for new messages" : "", identity.replyTo ? `Replies to ${identity.replyTo}` : ""].filter(Boolean).join(" · ")}</span> : null}
       </li>)}</ul> : null}
       <button type="button" className="btn btn-sm" disabled={loading || busy} aria-describedby={helpId} onClick={() => { void refresh(); }}>{busy ? "Refreshing…" : "Refresh from Gmail"}</button>
+      <SigningSettingsList account={account} addresses={identities.length > 0 ? identities.map((identity) => identity.address) : [account]} />
       {error ? <p className="form-error" role="alert">{error}</p> : null}
     </div>
   </Modal>;
