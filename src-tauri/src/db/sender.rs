@@ -271,6 +271,7 @@ pub(crate) fn smime_verdict_from_stored(row: &StoredSmimeVerification) -> SmimeV
         signature_algorithm: signer.and_then(|signer| signer.signature_algorithm.clone()),
         signing_time: signer.and_then(|signer| signer.signing_time.clone()),
         verified_at: Some(row.verified_at.clone()),
+        provisional: false,
     }
 }
 
@@ -535,12 +536,16 @@ impl Database {
             None => self.stored_verification(message_id)?,
         };
         trust.authentication = row.as_ref().and_then(authentication_from_stored);
-        let smime_row = match smime_verdict {
-            Some(row) => Some(row.clone()),
-            None => self.stored_smime_verification(message_id)?,
-        };
+        let stored_smime = self.stored_smime_verification(message_id)?;
+        // A fresh verdict that was not stored is an offline or unavailable
+        // result that an explicit check can still improve on.
+        let provisional = smime_verdict.is_some() && stored_smime.is_none();
+        let smime_row = smime_verdict.cloned().or(stored_smime);
         trust.smime = match smime_row {
-            Some(row) => Some(smime_verdict_from_stored(&row)),
+            Some(row) => Some(SmimeVerdict {
+                provisional,
+                ..smime_verdict_from_stored(&row)
+            }),
             None => payload_smime_kind(&raw_message).map(|kind| SmimeVerdict {
                 kind: kind.as_str().to_string(),
                 status: "notChecked".to_string(),
@@ -549,6 +554,7 @@ impl Database {
                 signature_algorithm: None,
                 signing_time: None,
                 verified_at: None,
+                provisional: false,
             }),
         };
         Ok(Some(trust))

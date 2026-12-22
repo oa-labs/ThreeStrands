@@ -364,8 +364,11 @@ export function TrustSection({ message, subject, bulk, prior, onShowLink }: {
 }) {
   const report = useTrustReport({ message, subject, bulk, prior });
   if (!report || report.summary === "careful") return null;
-  if (report.rows.length === 0 && report.details.length === 0) return null;
-  if (!report.feedback?.relevant && (report.summary === "known" || (!bulk && !report.summary))) return null;
+  // An unchecked message keeps the section, so the check can always be asked for.
+  if (!report.unchecked) {
+    if (report.rows.length === 0 && report.details.length === 0) return null;
+    if (!report.feedback?.relevant && (report.summary === "known" || (!bulk && !report.summary))) return null;
+  }
   return (
     // The id keeps the collapse state the section had under its earlier Trust title.
     <ContextSection

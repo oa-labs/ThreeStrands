@@ -797,7 +797,7 @@ export function trustReport({ messageId, trust, links, familiarity, sender, subj
   const summary = warnings.length > 0
     ? "careful"
     : acquainted && (authentication?.tone === "verified" || smime?.status === "trusted") ? "known" : null;
-  const unchecked = Boolean(trust && (!trust.authentication || trust.smime?.status === "notChecked"));
+  const unchecked = Boolean(trust && (!trust.authentication || trust.smime?.status === "notChecked" || trust.smime?.provisional));
   return { summary, rows, details, unchecked, ...(feedback ? { feedback } : {}) };
 }
 

@@ -72,6 +72,9 @@ pub struct SmimeVerdict {
     pub signing_time: Option<String>,
     /// When ThreeStrands verified the signature (RFC 3339).
     pub verified_at: Option<String>,
+    /// True for a result shown once but not stored, so an explicit check
+    /// can still reach a final one.
+    pub provisional: bool,
 }
 
 /// Display metadata for an S/MIME signer certificate.

@@ -124,6 +124,28 @@ describe("TrustSection check button", () => {
     await waitFor(() => expect(mailClient.messageTrust).toHaveBeenCalledTimes(2));
   });
 
+  it("offers the check on quiet mail that is not bulk", async () => {
+    vi.mocked(mailClient.messageTrust).mockResolvedValue(trustWith(null));
+    vi.mocked(mailClient.senderFamiliarity).mockResolvedValue({ ...familiarity, sentCount: 3, firstSentAt: "2026-01-01T00:00:00Z" });
+    render(<TrustSection message={message} subject="Hello" bulk={false} />);
+    const section = await screen.findByRole("region", { name: "Sender checks" });
+    expect(within(section).getByRole("button", { name: "Check Sender Signatures" })).toBeVisible();
+  });
+
+  it("offers the check on a certificate result that was not stored", async () => {
+    vi.mocked(mailClient.messageTrust).mockResolvedValue({
+      ...trustWith({ spf: null, dkim: "pass", dmarc: "pass", dkimDomains: ["example.com"], spfDomains: [], dkimAligned: true }),
+      smime: {
+        kind: "detachedSigned", status: "trustUnavailable", certificate: null, digestAlgorithm: null,
+        signatureAlgorithm: null, signingTime: null, verifiedAt: "2026-09-01T00:00:00Z", provisional: true,
+      },
+    });
+    vi.mocked(mailClient.senderFamiliarity).mockResolvedValue(familiarity);
+    render(<TrustSection message={message} subject="Hello" bulk />);
+    const section = await screen.findByRole("region", { name: "Sender checks" });
+    expect(within(section).getByRole("button", { name: "Check Sender Signatures" })).toBeVisible();
+  });
+
   it("offers no check button once a verdict is on show", async () => {
     vi.mocked(mailClient.messageTrust).mockResolvedValue(trustWith({
       spf: null, dkim: "pass", dmarc: "pass", dkimDomains: ["example.com"], spfDomains: [], dkimAligned: true,
