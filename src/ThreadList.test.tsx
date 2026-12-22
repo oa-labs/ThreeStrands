@@ -52,11 +52,12 @@ describe("ThreadList", () => {
     const hovered = screen.getByRole("button", { name: "Parked pointer" });
     const selected = screen.getByRole("button", { name: "Current conversation" });
     expect(background(hovered)).toBe("var(--hover)");
+    const selectedBackground = "color-mix(in srgb, var(--selected) 75%, var(--surface))";
 
     for (const key of ["j", "k", "ArrowDown", "ArrowUp", "Tab"]) {
       fireEvent.keyDown(window, { key });
       expect(background(hovered)).toBe("transparent");
-      expect(background(selected)).toBe("var(--selected)");
+      expect(background(selected)).toBe(selectedBackground);
       expect(selected).toHaveAttribute("aria-selected", "true");
       // Enter/leave can happen when keyboard scrolling moves rows beneath
       // the stationary pointer. Only movement or a press restores hover.
@@ -68,7 +69,7 @@ describe("ThreadList", () => {
     fireEvent.keyDown(window, { key: "j" });
     fireEvent.pointerDown(hovered);
     expect(background(hovered)).toBe("var(--hover)");
-    expect(background(selected)).toBe("var(--selected)");
+    expect(background(selected)).toBe(selectedBackground);
 
     fireEvent.keyDown(window, { key: "Shift" });
     fireEvent.keyDown(window, { key: "j", isComposing: true });

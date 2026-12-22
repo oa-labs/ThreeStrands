@@ -441,7 +441,16 @@ kbd {
 }
 /* A parked pointer must not compete with the keyboard selection. */
 :where(.thread-list:not([data-input-mode="keyboard"])) .thread-row:hover { background: var(--hover); }
-.thread-row.selected { background: var(--selected); box-shadow: inset 2px 0 var(--accent); }
+/* Extend the selection to the pane edges while keeping the row content aligned. */
+.thread-row.selected {
+  width: calc(100% + 2 * var(--list-gutter));
+  margin-inline: calc(var(--list-gutter) * -1);
+  padding-inline: calc(var(--space-2) + var(--list-gutter)) calc(var(--list-row-inset) + var(--list-gutter));
+  border-radius: 0;
+  background: color-mix(in srgb, var(--selected) 75%, var(--surface));
+  box-shadow: inset 2px 0 var(--accent);
+  outline-offset: -2px;
+}
 .unread-dot { width: var(--dot-size); height: var(--dot-size); flex: 0 0 auto; margin-top: var(--space-1-5); border-radius: var(--radius-circle); }
 .unread-dot.visible { background: var(--unread); }
 .thread-content { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: var(--space-1); }

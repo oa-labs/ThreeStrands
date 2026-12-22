@@ -873,6 +873,22 @@ test("cycles Split Inboxes after selecting conversation sidebar text", async ({ 
   await expect(main).toHaveAttribute("aria-selected", "true");
   await expect(starred).toBeVisible();
 
+  const list = page.getByRole("listbox");
+  const selected = list.getByRole("option", { selected: true });
+  await expect(selected).toHaveCSS("border-radius", "0px");
+  const listBounds = await list.evaluate((element) => ({
+    x: element.getBoundingClientRect().x,
+    width: element.clientWidth,
+  }));
+  const rowBox = await selected.boundingBox();
+  expect(rowBox!.x).toBeCloseTo(listBounds.x, 0);
+  expect(rowBox!.width).toBeCloseTo(listBounds.width, 0);
+  const subjects = await list.locator(".thread-subject").evaluateAll((elements) => (
+    elements.map((element) => element.getBoundingClientRect().left)
+  ));
+  expect(subjects.length).toBeGreaterThan(1);
+  expect(new Set(subjects).size).toBe(1);
+
   const sidebarText = context.getByText("Archive a conversation", { exact: true });
   for (const [key, destination] of [["Tab", starred], ["Shift+Tab", main]] as const) {
     await sidebarText.dblclick({ position: { x: 14, y: 8 } });
