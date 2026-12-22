@@ -115,7 +115,9 @@ export function FilesWorkspace({ accountId, accountIds, onOpenThread, onOpenNote
   // Notes belong to no single account, so their files stay visible under any account scope.
   const queryKey = JSON.stringify({ accountIds: scoped, search, sender, type, direction: direction || undefined, starred, excludeCalendar: excludeCalendar || undefined, includeNotes: true, after: after ? localDayStart(after) : undefined, before: before ? localDayStart(before, 1) : undefined });
   const lastQuery = useRef(queryKey);
-  if (lastQuery.current!==queryKey) { lastQuery.current=queryKey; setLoad((current) => ({ offset: 0, count: PAGE_SIZE, attempt: current.attempt+1 })); setFiles([]); setSelected(null); }
+  // The query the shown rows answer, so a failed new query can drop them while a failed reload keeps them.
+  const loadedQuery = useRef(queryKey);
+  if (lastQuery.current!==queryKey) { lastQuery.current=queryKey; setLoad((current) => ({ offset: 0, count: PAGE_SIZE, attempt: current.attempt+1 })); }
   const lastRefresh = useRef(refreshKey);
   if (lastRefresh.current!==refreshKey) { lastRefresh.current=refreshKey; reload(); }
   useEffect(() => {
@@ -134,8 +136,14 @@ export function FilesWorkspace({ accountId, accountIds, onOpenThread, onOpenNote
         setFiles((previous) => load.offset ? [...previous,...page.filter((file) => !previous.some((existing) => keyFor(existing)===keyFor(file)))] : page);
         setTotal(results[results.length-1].total);
         setHiddenCalendar(results[results.length-1].hiddenCalendar ?? 0);
+        loadedQuery.current = queryKey;
         if (!load.offset) setSelected((current) => page.some((file) => keyFor(file)===current) ? current : page[0] ? keyFor(page[0]) : null);
-      }).catch((reason) => { if (active) setError(errorMessage(reason)); }).finally(() => { if (active) setLoading(false); });
+      }).catch((reason) => {
+        if (!active) return;
+        // A failed new query must not leave the previous query's rows looking current; a failed reload or Load More keeps them.
+        if (!load.offset && loadedQuery.current !== queryKey) { setFiles([]); setSelected(null); setTotal(0); setHiddenCalendar(0); }
+        setError(errorMessage(reason));
+      }).finally(() => { if (active) setLoading(false); });
     }, 150);
     return () => { active=false; window.clearTimeout(timer); };
   }, [queryKey, load]);

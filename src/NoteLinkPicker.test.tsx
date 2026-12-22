@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mailClient } from "./data/client";
 import { NoteLinkPicker, type NoteLinkChoice } from "./NoteLinkPicker";
@@ -39,6 +39,35 @@ describe("NoteLinkPicker", () => {
     vi.spyOn(mailClient, "noteLinkChoices").mockRejectedValue(new Error("Search failed"));
     render(<NoteLinkPicker onClose={vi.fn()} onSelect={vi.fn()} />);
     expect(await screen.findByRole("alert")).toHaveTextContent("Search failed");
+    expect(screen.queryByText("No matching items on this device.")).not.toBeInTheDocument();
+  });
+
+  it("keeps the previous rows selectable while a new search loads", async () => {
+    let resolveSecond!: (rows: NoteLinkChoice[]) => void;
+    const second = new Promise<NoteLinkChoice[]>((resolve) => { resolveSecond = resolve; });
+    const choices = vi.spyOn(mailClient, "noteLinkChoices").mockResolvedValueOnce([thread]).mockImplementationOnce(() => second);
+    const onSelect = vi.fn().mockResolvedValue(undefined);
+    render(<NoteLinkPicker onClose={vi.fn()} onSelect={onSelect} />);
+    expect(await screen.findByRole("button", { name: /Re: Quarterly plan/ })).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search" }), { target: { value: "new" } });
+    await waitFor(() => expect(choices).toHaveBeenLastCalledWith("conversation", "new"));
+    const retained = screen.getByRole("button", { name: /Re: Quarterly plan/ });
+    expect(retained).toBeEnabled();
+    expect(screen.queryByText("Searching…")).not.toBeInTheDocument();
+    expect(screen.queryByText("No matching items on this device.")).not.toBeInTheDocument();
+    fireEvent.click(retained);
+    expect(onSelect).toHaveBeenCalledWith(thread);
+    await act(async () => resolveSecond([]));
+    expect(await screen.findByText("No matching items on this device.")).toBeInTheDocument();
+  });
+
+  it("clears the rows and shows the error when the next search fails", async () => {
+    vi.spyOn(mailClient, "noteLinkChoices").mockResolvedValueOnce([thread]).mockRejectedValueOnce(new Error("Search failed"));
+    render(<NoteLinkPicker onClose={vi.fn()} onSelect={vi.fn()} />);
+    expect(await screen.findByRole("button", { name: /Re: Quarterly plan/ })).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search" }), { target: { value: "new" } });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Search failed");
+    expect(screen.queryByRole("button", { name: /Re: Quarterly plan/ })).not.toBeInTheDocument();
     expect(screen.queryByText("No matching items on this device.")).not.toBeInTheDocument();
   });
 });

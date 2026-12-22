@@ -13,22 +13,23 @@ type OpenNote = (id: string, markerId?: string, referenceHref?: string) => void;
 /** Notes outside Trash that link to any of `references`, one row per note,
  * reloaded when notes change. */
 export function useNoteBacklinks(references: NoteReference[], refreshKey: string | number = "") {
-  const [rows, setRows] = useState<NoteBacklink[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [state, setState] = useState<{ key: string; rows: NoteBacklink[]; error?: string }>({ key: "", rows: [] });
   const [revision, setRevision] = useState(0);
   const key = references.map(noteReferenceKey).join(";");
   const changed = useCallback(() => setRevision((v) => v + 1), []);
   useNoteChanges(changed);
   useEffect(() => {
     let active = true;
-    setRows([]); setError(null);
+    setState((previous) => previous.error ? { ...previous, error: undefined } : previous);
     if (!references.length) return;
-    void Promise.all(references.map((reference) => mailClient.noteBacklinks(reference))).then((groups) => groups.flat().filter((row, index, rows) => rows.findIndex((other) => other.noteId === row.noteId) === index)).then((rows) => { if (active) setRows(rows); }, (reason) => { if (active) setError(errorMessage(reason)); });
+    void Promise.all(references.map((reference) => mailClient.noteBacklinks(reference))).then((groups) => groups.flat().filter((row, index, rows) => rows.findIndex((other) => other.noteId === row.noteId) === index)).then((rows) => { if (active) setState({ key, rows }); }, (reason) => { if (active) setState((previous) => ({ key, rows: previous.key === key ? previous.rows : [], error: errorMessage(reason) })); });
     return () => { active = false; };
     // Reference identity, independent of the caller's object allocation.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, revision, refreshKey]);
-  return { rows, error };
+  // Rows answering these references stay up across a reload; a different set of references shows none.
+  const current = state.key === key ? state : null;
+  return { rows: current?.rows ?? [], error: current?.error ?? null };
 }
 
 /** The Notes section listing backlinks; opening a row selects its link. */

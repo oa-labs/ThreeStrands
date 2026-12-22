@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { MessageSquareText } from "lucide-react";
 import { mailClient } from "./data/client";
 import type { WorkspaceContextTarget, WorkspaceConversation, WorkspaceFile } from "./domain";
@@ -37,6 +37,9 @@ export function WorkspaceRelatedContext({ target, accountIds, onOpenThread, sour
   const [loading, setLoading] = useState(true);
   const [revision, setRevision] = useState(0);
   const requestKey = JSON.stringify(contextQuery(target, accountIds));
+  // A different target clears at once; a same-target reload (revision bump) keeps its rows.
+  const lastRequestKey = useRef(requestKey);
+  if (lastRequestKey.current !== requestKey) { lastRequestKey.current = requestKey; setConversations([]); setFiles([]); setError(null); setFileError(null); }
   const sourceMessage = target.kind === "task" ? target.task.sourceMessageId : target.event.sourceMessageId;
   const meeting = target.kind === "meeting";
   useEffect(() => {
@@ -46,7 +49,7 @@ export function WorkspaceRelatedContext({ target, accountIds, onOpenThread, sour
   }, []);
   useEffect(() => {
     let active = true;
-    setConversations([]); setFiles([]); setError(null); setFileError(null); setLoading(true);
+    setError(null); setFileError(null); setLoading(true);
     const timer = window.setTimeout(() => {
       const query = JSON.parse(requestKey) as ReturnType<typeof contextQuery>;
       void mailClient.contextCandidates(query).then(async (candidates) => {
@@ -68,7 +71,7 @@ export function WorkspaceRelatedContext({ target, accountIds, onOpenThread, sour
   const conversationRows = source ? conversations.filter((item) => item.threadId !== source.threadId) : conversations;
   const conversationReason = sharedReason(conversationRows);
   return <>
-    {loading ? <p className="context-status" role="status">Finding related information…</p> : null}
+    {loading && !conversations.length && !files.length && !source ? <p className="context-status" role="status">Finding related information…</p> : null}
     {error ? <p className="form-error" role="alert">{error}<button type="button" className="btn-link" onClick={() => setRevision((value) => value + 1)}>Try Again</button></p> : null}
     {fileError ? <p className="form-error" role="alert">{fileError}<button type="button" className="btn-link" onClick={() => setRevision((value) => value + 1)}>Try Again</button></p> : null}
     {files.length ? <ContextSection id="workspace-files" title="Files" count={files.length} limit={CONTEXT_POLICY.rows} note={fileReason} rows={files.map((file) => <WorkspaceFileRow key={`${file.messageId}:${file.attachment.id}`} file={file} showReason={!fileReason} onOpenThread={onOpenThread} />)} /> : null}

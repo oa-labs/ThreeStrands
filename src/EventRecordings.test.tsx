@@ -1,8 +1,8 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mailClient } from "./data/client";
 import type { MeetingRecording, TranscriptionModelStatus } from "./domain";
-import { EventRecordings } from "./EventRecordings";
+import { EventRecordings, useEventRecordings } from "./EventRecordings";
 import { RecordingContext } from "./recordingContext";
 import { recordingController } from "./test/recordingController";
 import { IDLE_RECORDING_STATUS } from "./useMeetingRecording";
@@ -120,6 +120,56 @@ describe("EventRecordings", () => {
     list.mockResolvedValue([row()]);
     view.rerender(<RecordingContext.Provider value={recordingController({ recordingsVersion: 1 })}><EventRecordings occurrence={occurrence} /></RecordingContext.Provider>);
     expect(await screen.findByText("42 min · Waiting to transcribe")).toBeInTheDocument();
+  });
+
+  it("keeps the rows while a new recordings version loads, and when that reload fails", async () => {
+    const list = vi.spyOn(mailClient, "listRecordings").mockResolvedValue([row()]);
+    const view = renderSection();
+    expect(await screen.findByText("42 min · Waiting to transcribe")).toBeInTheDocument();
+    let resolveSecond!: (found: MeetingRecording[]) => void;
+    const second = new Promise<MeetingRecording[]>((resolve) => { resolveSecond = resolve; });
+    list.mockImplementationOnce(() => second);
+    view.rerender(<RecordingContext.Provider value={recordingController({ recordingsVersion: 1 })}><EventRecordings occurrence={occurrence} /></RecordingContext.Provider>);
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("region", { name: "Recording" })).toBeInTheDocument();
+    expect(screen.getByText("42 min · Waiting to transcribe")).toBeInTheDocument();
+    await act(async () => resolveSecond([row({ id: "r2", durationMs: 18 * 60_000 })]));
+    expect(await screen.findByText("18 min · Waiting to transcribe")).toBeInTheDocument();
+    list.mockRejectedValueOnce(new Error("Recordings unavailable"));
+    view.rerender(<RecordingContext.Provider value={recordingController({ recordingsVersion: 2 })}><EventRecordings occurrence={occurrence} /></RecordingContext.Provider>);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Recordings unavailable");
+    expect(screen.getByText("18 min · Waiting to transcribe")).toBeInTheDocument();
+  });
+
+  it("shows none of the previous occurrence's recordings once the occurrence changes", async () => {
+    const other: NoteReference = { ...occurrence, id: "evt2" };
+    const list = vi.spyOn(mailClient, "listRecordings").mockResolvedValue([row()]);
+    const view = renderSection();
+    expect(await screen.findByRole("region", { name: "Recording" })).toBeInTheDocument();
+    let resolveSecond!: (found: MeetingRecording[]) => void;
+    const second = new Promise<MeetingRecording[]>((resolve) => { resolveSecond = resolve; });
+    list.mockImplementationOnce(() => second);
+    view.rerender(<RecordingContext.Provider value={recordingController()}><EventRecordings occurrence={other} /></RecordingContext.Provider>);
+    expect(screen.queryByRole("region", { name: "Recording" })).not.toBeInTheDocument();
+    await act(async () => resolveSecond([row({ id: "r9", eventRef: other })]));
+    expect(await screen.findByRole("region", { name: "Recording" })).toBeInTheDocument();
+  });
+
+  it("keeps rows across a manual refresh and shows none while disabled", async () => {
+    const list = vi.spyOn(mailClient, "listRecordings").mockResolvedValue([row()]);
+    const { result, rerender } = renderHook(({ enabled }: { enabled: boolean }) => useEventRecordings(occurrence, enabled, 0), { initialProps: { enabled: true } });
+    await waitFor(() => expect(result.current.rows).toHaveLength(1));
+    let resolveRefresh!: (found: MeetingRecording[]) => void;
+    const refreshing = new Promise<MeetingRecording[]>((resolve) => { resolveRefresh = resolve; });
+    list.mockImplementationOnce(() => refreshing);
+    act(() => result.current.refresh());
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    expect(result.current.rows).toHaveLength(1);
+    await act(async () => resolveRefresh([row({ id: "r2" })]));
+    await waitFor(() => expect(result.current.rows[0]?.id).toBe("r2"));
+    rerender({ enabled: false });
+    expect(result.current.rows).toEqual([]);
+    expect(result.current.error).toBeNull();
   });
 
   const model = (state: TranscriptionModelStatus["state"]): TranscriptionModelStatus => ({ model: "fast", bytes: 190_000_000, state, receivedBytes: 0, error: null });

@@ -16,22 +16,22 @@ import { useRecording } from "./recordingContext";
 
 /** The recordings of one occurrence, read again when the recorder says they changed. */
 export function useEventRecordings(occurrence: NoteReference, enabled: boolean, version: number) {
-  const [rows, setRows] = useState<MeetingRecording[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [state, setState] = useState<{ key: string; rows: MeetingRecording[]; error?: string }>({ key: "", rows: [] });
   const [reload, setReload] = useState(0);
   const key = noteReferenceKey(occurrence);
   const refresh = useCallback(() => setReload((count) => count + 1), []);
   useEffect(() => {
     let active = true;
-    setRows([]);
-    setError(null);
+    setState((previous) => previous.error ? { ...previous, error: undefined } : previous);
     if (!enabled) return;
-    mailClient.listRecordings(occurrence).then((found) => { if (active) setRows(found); }, (reason: unknown) => { if (active) setError(errorMessage(reason)); });
+    mailClient.listRecordings(occurrence).then((found) => { if (active) setState({ key, rows: found }); }, (reason: unknown) => { if (active) setState((previous) => ({ key, rows: previous.key === key ? previous.rows : [], error: errorMessage(reason) })); });
     return () => { active = false; };
     // The reference's content is the identity, not the caller's object.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, enabled, version, reload]);
-  return { rows, error, refresh };
+  // Rows answering this occurrence stay up across a reload; another occurrence, or disabled, shows none.
+  const current = enabled && state.key === key ? state : null;
+  return { rows: current?.rows ?? [], error: current?.error ?? null, refresh };
 }
 
 /** The latest whole percent of each transcription, from `transcription-progress`. */
@@ -85,7 +85,7 @@ export function EventRecordings({ occurrence, onReview }: { occurrence: NoteRefe
   if (!recording.supported) return null;
   const failure = error ?? actionError;
   const dialog = viewing ? <TranscriptDialog recording={viewing} onClose={() => setViewing(null)} onDeleted={() => { setViewing(null); refresh(); }} /> : null;
-  // Rows are briefly empty while they are read again; the open transcript stays.
+  // The open transcript stays up while its rows are read again.
   if (!rows.length && !failure) return dialog;
   return <>
     {dialog}

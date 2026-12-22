@@ -49,7 +49,10 @@ export function NoteLinkAutocomplete({ onSearchNotes, onSearchEntities }: {
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [allowed, open, query, onSearchNotes, onSearchEntities]);
   const current = result?.query === query ? result : null;
-  const items = current?.items ?? [];
+  // Keep the previous query's items while the next one loads, but never across the [[ and @ triggers;
+  // a failed search for the current query shows its error instead of stale items.
+  const retained = result && !current && !result.error && result.query.startsWith("[[") === query.startsWith("[[") ? result.items : [];
+  const items = current?.error ? [] : current?.items ?? retained;
   return <AutocompleteRoot regex={allowed ? NOTE_LINK_TRIGGER : null} queryBuilder={queryFromMatch} filter={showAll} followCursor
     onOpenChange={(event) => { setOpen(event.detail); if (!event.detail) setResult(null); }} onQueryChange={(event) => setQuery(event.detail)}>
     <AutocompletePositioner className="note-autocomplete-positioner">

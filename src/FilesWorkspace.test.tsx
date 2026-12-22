@@ -464,5 +464,47 @@ describe("Files workspace", () => {
     expect(query.mock.calls.at(-1)?.[0].after).toBeUndefined();
     expect(query.mock.calls.at(-1)?.[0].before).toBeUndefined();
   });
+  it("keeps the previous rows and details while a new query loads, then replaces them", async () => {
+    const other: WorkspaceFile = { ...report, messageId: "files-other", attachment: { ...report.attachment, id: "other", filename: "budget.xlsx" } };
+    let resolveSecond!: (value: { files: WorkspaceFile[]; total: number }) => void;
+    const second = new Promise<{ files: WorkspaceFile[]; total: number }>((resolve) => { resolveSecond = resolve; });
+    const query = vi.spyOn(mailClient, "listFiles").mockResolvedValueOnce({ files: [report], total: 1 }).mockImplementationOnce(() => second);
+    render(<FilesWorkspace accountId={report.accountId} accountIds={[report.accountId]} onOpenThread={vi.fn()} />);
+    const list = within(await screen.findByRole("list", { name: "File list" }));
+    await list.findByRole("button", { name: /^forecast\.pdf/ });
+    fireEvent.change(screen.getByLabelText("Search Files"), { target: { value: "budget" } });
+    await waitFor(() => expect(query).toHaveBeenLastCalledWith(expect.objectContaining({ search: "budget", offset: 0 })));
+    // The previous page and its details stay up while the new query is in flight.
+    expect(list.getByRole("button", { name: /^forecast\.pdf/ })).toBeInTheDocument();
+    expect(within(screen.getByRole("complementary", { name: "File context" })).getByRole("heading", { name: "forecast.pdf" })).toBeInTheDocument();
+    await act(async () => resolveSecond({ files: [other], total: 1 }));
+    expect(await list.findByRole("button", { name: /^budget\.xlsx/ })).toBeInTheDocument();
+    expect(list.queryByRole("button", { name: /^forecast\.pdf/ })).not.toBeInTheDocument();
+    expect(within(screen.getByRole("complementary", { name: "File context" })).getByRole("heading", { name: "budget.xlsx" })).toBeInTheDocument();
+  });
+  it("clears the previous rows when a new query fails, but keeps them when a reload of the same query fails", async () => {
+    const query = vi.spyOn(mailClient, "listFiles").mockResolvedValue({ files: [report], total: 1 });
+    const props = { accountId: report.accountId, accountIds: [report.accountId], onOpenThread: vi.fn() };
+    const view = render(<FilesWorkspace {...props} refreshKey="1" />);
+    expect(await screen.findByRole("button", { name: /^forecast\.pdf/ })).toBeInTheDocument();
+    query.mockRejectedValueOnce(new Error("Reload failed"));
+    view.rerender(<FilesWorkspace {...props} refreshKey="2" />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Reload failed");
+    expect(screen.getByRole("button", { name: /^forecast\.pdf/ })).toBeInTheDocument();
+    query.mockRejectedValueOnce(new Error("Search failed"));
+    fireEvent.change(screen.getByLabelText("Search Files"), { target: { value: "budget" } });
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Search failed"));
+    expect(screen.queryByRole("button", { name: /^forecast\.pdf/ })).not.toBeInTheDocument();
+    expect(within(screen.getByRole("complementary", { name: "File context" })).queryByRole("heading", { name: "forecast.pdf" })).not.toBeInTheDocument();
+  });
+  it("keeps the loaded rows when Load More fails", async () => {
+    vi.spyOn(mailClient, "listFiles").mockImplementation(async ({ offset = 0 }) => offset ? Promise.reject(new Error("Paging failed")) : { files: [report], total: 2 });
+    render(<FilesWorkspace accountId={report.accountId} accountIds={[report.accountId]} onOpenThread={vi.fn()} />);
+    expect(await screen.findByRole("button", { name: /^forecast\.pdf/ })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Load more files" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Paging failed");
+    expect(screen.getByRole("button", { name: /^forecast\.pdf/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Load more files" })).toBeEnabled();
+  });
 
 });

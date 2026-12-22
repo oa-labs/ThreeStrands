@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import postcss from "postcss";
 import { createRef } from "react";
-import { MarkdownEditor, type EditorHandle } from "@meowdown/react";
+import { MarkdownEditor, type EditorHandle, type WikilinkItem } from "@meowdown/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NoteLinkAutocomplete, NOTE_LINK_TRIGGER } from "./NoteLinkAutocomplete";
 import { markdownEntityLink } from "./noteEntities";
@@ -127,6 +127,43 @@ describe("note link autocomplete", () => {
     await screen.findByRole("group", { name: "Mail" });
     await act(async () => resolveFirst([contact]));
     expect(screen.queryByRole("group", { name: "Contacts" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the previous items while the next query loads, then shows its error instead of them", async () => {
+    let rejectSecond!: (reason: unknown) => void;
+    const second = new Promise<NoteLinkChoice[]>((_resolve, reject) => { rejectSecond = reject; });
+    const onSearchEntities = vi.fn(async (query: string) => query === "Ada" ? [contact] : second);
+    const { type } = await mount({ onSearchEntities });
+    await type("@Ada");
+    await screen.findByRole("group", { name: "Contacts" });
+    await type(" review");
+    await waitFor(() => expect(onSearchEntities).toHaveBeenCalledWith("Ada review"));
+    expect(screen.getByRole("group", { name: "Contacts" })).toBeInTheDocument();
+    // The empty placeholder stays in the DOM but hidden while retained items show.
+    expect(screen.queryByText("Searching…")).not.toBeVisible();
+    await act(async () => { rejectSecond(new Error("Search unavailable")); });
+    expect(await screen.findByText("Search unavailable")).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Contacts" })).not.toBeInTheDocument();
+  });
+
+  it("does not carry items across the [[ and @ triggers", async () => {
+    let resolveNotes!: (items: WikilinkItem[]) => void;
+    const notes = new Promise<WikilinkItem[]>((resolve) => { resolveNotes = resolve; });
+    const onSearchNotes = vi.fn(async (query: string) => query === "@Ada" ? notes : []);
+    const { type, ref } = await mount({ onSearchNotes });
+    await type("@Ada");
+    await screen.findByRole("group", { name: "Contacts" });
+    // Type [[ just before the @ trigger, then jump to the end: the open popup's query
+    // becomes a notes search while the entity result is still the last one held.
+    const atTrigger = ref.current!.getEditor()!.view.state.selection.from - 4;
+    act(() => ref.current!.setSelection({ type: "text", anchor: atTrigger, head: atTrigger }));
+    await type("[[");
+    act(() => ref.current!.setSelection("end"));
+    await waitFor(() => expect(onSearchNotes).toHaveBeenCalledWith("@Ada"));
+    expect(screen.queryByRole("group", { name: "Contacts" })).not.toBeInTheDocument();
+    expect(screen.getByText("Searching…")).toBeVisible();
+    await act(async () => resolveNotes([{ target: "Ada's notes" }]));
+    expect(await screen.findByRole("group", { name: "Notes" })).toBeInTheDocument();
   });
 
   it("shows search errors and recovers when the query changes", async () => {
