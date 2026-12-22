@@ -229,6 +229,7 @@ export function AvailabilityProfilesSettings({
   const noticeHintId = useId();
   const breakHintId = useId();
   const dailyLimitHintId = useId();
+  const durationHintId = useId();
   const profilesHintId = useId();
   const editorHeadingId = useId();
   const sharedHeadingId = useId();
@@ -451,7 +452,8 @@ export function AvailabilityProfilesSettings({
           })}
         </div>
         <h4>Meetings</h4>
-        <label className="settings-field settings-field-inline settings-field-fixed"><span>Default Duration</span><select value={editing.defaultDurationMinutes} onChange={(event) => updateHours({ defaultDurationMinutes: Number(event.target.value) })}>{DEFAULT_MEETING_DURATION_OPTIONS.map((value) => <option key={value} value={value}>{value} Minutes</option>)}</select></label>
+        <label className="settings-field settings-field-inline settings-field-fixed"><span>Default Duration</span><select value={editing.defaultDurationMinutes} aria-describedby={durationHintId} onChange={(event) => updateHours({ defaultDurationMinutes: Number(event.target.value) })}>{DEFAULT_MEETING_DURATION_OPTIONS.map((value) => <option key={value} value={value}>{value} Minutes</option>)}</select></label>
+        <p className="settings-hint" id={durationHintId}>Used when an email doesn't say how long to meet, and to tell whether an offered date has room.</p>
       </section>
       <section className="availability-shared-settings" aria-labelledby={sharedHeadingId}>
         <h3 id={sharedHeadingId}>Shared Settings</h3>

@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FindTimesCard } from "./FindTimesCard";
 import { ProposedTimesCard } from "./ProposedTimesCard";
@@ -7,7 +8,8 @@ import { CALENDAR_AVAILABILITY_CHANGED } from "./calendarAvailability";
 import { AvailabilityProfileChoiceContext } from "./AvailabilityProfileChoice";
 import { clearScheduleCache } from "./calendarScheduleCache";
 import { mailClient } from "./data/client";
-import type { AvailabilityPreferences, CheckedProposedTime, ProposedTime } from "./domain";
+import type { AvailabilityPreferences, AvailabilityProfiles, CheckedProposedTime, ProposedTime } from "./domain";
+import { availabilityWithProfile, meetingAvailabilityProfileId } from "./settings";
 
 const preferences: AvailabilityPreferences = { timeZone: "America/New_York", workingWindows: [1,2,3,4,5].map((weekday) => ({weekday, start:"09:00",end:"17:00"})), defaultDurationMinutes:30, slotIncrementMinutes:30, driveTimeBufferMinutes:15, minimumNoticeMinutes: 60, meetingBreakMinutes: 0, maxMeetingsPerDay: 0 };
 const locals = ["2026-10-31T14:00","2026-10-31T19:00","2026-11-01T16:00","2026-11-01T19:00","2026-11-02T19:00","2026-11-03T19:00","2026-11-04T19:00"];
@@ -19,6 +21,35 @@ const row = (index: number, status = "free"): CheckedProposedTime => ({
   check:{status:status as "free", conflicts:[], checkedCalendarCount:status === "unverified" ? 0 : 1, totalCalendarCount:2, uncheckedCalendars:status === "partiallyChecked" ? ["Personal"] : [], errors:[]},
 });
 const props = () => ({ times, preferences, calendarConnected:true, onReplyWithTimes:vi.fn(), onFindOtherTimes:vi.fn(), onOpenCalendarSettings:vi.fn() });
+const dinnerDates = ["2027-01-09","2027-01-15","2027-01-16","2027-02-04","2027-02-05","2027-02-06","2027-02-18","2027-02-19","2027-02-20"];
+const dinnerTimes: ProposedTime[] = ["Jan. 9","15","16","Feb. 4","5","6","18","19","20"].map((sourceText, index) => ({ sourceText, localStart:null, localDate:dinnerDates[index], durationMinutes:null, timeZone:null }));
+const dayRow = (date: string, patch: Partial<CheckedProposedTime> = {}, openings?: { start: string; end: string }[]): CheckedProposedTime => ({
+  start:null, end:null, issue:null, outsideWorkingHours:false,
+  check:{status:"free", conflicts:[], checkedCalendarCount:1, totalCalendarCount:1, uncheckedCalendars:[], errors:[]},
+  day:{ date, hoursStart:`${date}T17:00:00-05:00`, hoursEnd:`${date}T21:00:00-05:00`, openings: openings ?? [{ start:`${date}T17:00:00-05:00`, end:`${date}T21:00:00-05:00` }] },
+  ...patch,
+});
+const dinnerDayRows = () => dinnerDates.map((date, index) => index === 1
+  ? dayRow(date, {}, [{ start:`${date}T17:00:00-05:00`, end:`${date}T19:00:00-05:00` }, { start:`${date}T19:00:00-05:00`, end:`${date}T21:00:00-05:00` }])
+  : dayRow(date));
+function MealProvider({ associated = true, children }: { associated?: boolean; children: ReactNode }) {
+  const [chosenId, setChosenId] = useState<string>();
+  const profiles: AvailabilityProfiles = {
+    defaultProfile: { id: "work", name: "Work" },
+    otherProfiles: [{ id: "dinner", name: "Dinner", workingWindows: [{ weekday: 6, start: "17:00", end: "21:00" }], defaultDurationMinutes: 120 }],
+    accountDefaults: {},
+    meetingTypeProfiles: associated ? { dinner: "dinner" } : {},
+  };
+  return <AvailabilityProfileChoiceContext.Provider value={{
+    profiles: [profiles.defaultProfile, ...profiles.otherProfiles],
+    selectedId: chosenId ?? "work", scope: "conversation", onSelect: setChosenId,
+    manual: Boolean(chosenId), onReset: () => setChosenId(undefined),
+    forMeetingType: (type) => {
+      const id = meetingAvailabilityProfileId(profiles, null, chosenId, type);
+      return { selectedId: id, preferences: availabilityWithProfile(preferences, profiles, id ?? "work") };
+    },
+  }}>{children}</AvailabilityProfileChoiceContext.Provider>;
+}
 beforeEach(() => {
   clearScheduleCache();
   vi.useFakeTimers({toFake:["Date"]});
@@ -101,7 +132,8 @@ describe("proposed times", () => {
     vi.spyOn(mailClient,"checkProposedTimes").mockResolvedValue([{start:null,end:null,issue:"Couldn’t tell the date or time; ask the sender in your reply",check:null,outsideWorkingHours:false}]);
     const {container} = render(<ProposedTimesCard {...props()} times={[{sourceText,localStart:null,durationMinutes:60,timeZone:null}]} />);
     await screen.findByText("Couldn’t tell the date or time; ask the sender in your reply");
-    expect(screen.getByText(`1. ${sourceText}`)).toBeInTheDocument();
+    // h67.2: unresolved rows show the email's words without an invented number.
+    expect(screen.getByText(sourceText)).toBeInTheDocument();
     expect(container.querySelector("img")).toBeNull();
   });
 
@@ -364,6 +396,202 @@ describe("proposed times", () => {
     await screen.findByRole("region",{name:"Proposed times"});
     expect(screen.getAllByRole("checkbox", {name:/^Include \d+\./})).toHaveLength(7);
     saveAiProvider("none");
+  });
+
+  describe("offered dates", () => {
+    it("shows nine Dinner dates grouped by month, ticks free days, and drafts every opening", async () => {
+      const rows = dinnerDayRows();
+      const check = vi.spyOn(mailClient, "checkProposedTimes").mockResolvedValue(rows);
+      vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({
+        events: [{ id: "standup", accountId: "you@example.com", title: "Standup", allDay: false, start: "2027-01-09T21:30:00-05:00", end: "2027-01-09T22:00:00-05:00" }],
+        errors: [],
+      });
+      const onReplyWithTimes = vi.fn();
+      const onAcceptTime = vi.fn();
+      const { container } = render(<MealProvider>
+        <FindTimesCard plan={{ query: null, proposedTimes: dinnerTimes, meetingType: "dinner", durationMinutes: 120, durationIsDefault: true, timeZoneAssumed: false }}
+          preferences={preferences} calendarConnected ai={null} onAddToCalendar={vi.fn()} onConfirmTime={vi.fn()}
+          onReplyWithTimes={onReplyWithTimes} onAcceptTime={onAcceptTime} onOpenCalendarSettings={vi.fn()} />
+      </MealProvider>);
+      await screen.findAllByText(/Free 5:00/);
+      expect(screen.getByText("9 proposed dates")).toBeInTheDocument();
+      expect(screen.queryByText(/Times in /)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Change sender’s timezone" })).not.toBeInTheDocument();
+      // FindTimesCard passes plan.meetingType: the dinner profile supplies hours and the 120-minute length, in person.
+      expect(check).toHaveBeenCalledWith(expect.objectContaining({
+        inPerson: true,
+        preferences: expect.objectContaining({ defaultDurationMinutes: 120, workingWindows: [{ weekday: 6, start: "17:00", end: "21:00" }] }),
+      }));
+      expect(check.mock.lastCall?.[0].times.map((time) => time.durationMinutes)).toEqual(Array(9).fill(120));
+      expect(screen.getByRole("combobox", { name: "Hours" })).toHaveValue("dinner");
+      expect(screen.getByRole("combobox", { name: "Meeting length" })).toHaveValue("120");
+      expect([...container.querySelectorAll(".proposed-time-title")].map((title) => title.textContent)).toEqual([
+        "Sat, Jan 9", "Fri, Jan 15", "Sat, Jan 16", "Thu, Feb 4", "Fri, Feb 5", "Sat, Feb 6", "Thu, Feb 18", "Fri, Feb 19", "Sat, Feb 20",
+      ]);
+      const january = screen.getByRole("group", { name: "January 2027" });
+      const february = screen.getByRole("group", { name: "February 2027" });
+      expect(screen.getByRole("heading", { name: "January 2027" })).toBeInTheDocument();
+      expect(within(january as HTMLElement).getAllByRole("listitem")).toHaveLength(3);
+      expect(within(february as HTMLElement).getAllByRole("listitem")).toHaveLength(6);
+      expect(screen.getByText(/Free 5:00\s*–\s*7:00 PM, 7:00\s*–\s*9:00 PM/)).toBeInTheDocument();
+      expect(screen.queryByText("Tight")).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("checkbox", { name: "Include Sat, Jan 9" }));
+      // A day row never offers Accept & Add to Calendar.
+      expect(screen.queryByRole("button", { name: "Accept & Add to Calendar" })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("checkbox", { name: "Include Fri, Jan 15" }));
+      fireEvent.click(screen.getByRole("button", { name: "Draft Reply With Selected Times" }));
+      await waitFor(() => expect(onReplyWithTimes).toHaveBeenCalledWith([
+        { start: "2027-01-09T17:00:00-05:00", end: "2027-01-09T21:00:00-05:00", status: "verified" },
+        { start: "2027-01-15T17:00:00-05:00", end: "2027-01-15T19:00:00-05:00", status: "verified" },
+        { start: "2027-01-15T19:00:00-05:00", end: "2027-01-15T21:00:00-05:00", status: "verified" },
+      ]));
+      expect(onAcceptTime).not.toHaveBeenCalled();
+      // The day preview opens on the day's first opening.
+      fireEvent.click(screen.getByRole("button", { name: "Sat, Jan 9" }));
+      expect(await screen.findByText("This time")).toBeInTheDocument();
+    });
+
+    it("asks for hours instead of checking dates when no dinner profile is associated, until one is chosen", async () => {
+      const check = vi.spyOn(mailClient, "checkProposedTimes").mockResolvedValue(dinnerDayRows());
+      render(<MealProvider associated={false}>
+        <ProposedTimesCard times={dinnerTimes} preferences={preferences} meetingType="dinner" calendarConnected
+          onReplyWithTimes={vi.fn()} onFindOtherTimes={vi.fn()} onOpenCalendarSettings={vi.fn()} />
+      </MealProvider>);
+      expect(await screen.findByRole("status")).toHaveTextContent("Choose hours for this dinner invitation, or associate a profile in Settings → Availability.");
+      expect(check).not.toHaveBeenCalled();
+      expect(screen.getByText("9 proposed dates")).toBeInTheDocument();
+      expect(screen.getByText("Sat, Jan 9")).toBeInTheDocument();
+      expect(screen.getByRole("combobox", { name: "Hours" })).toHaveValue("");
+      expect(screen.getByRole("checkbox", { name: "Include Sat, Jan 9" })).toBeDisabled();
+      fireEvent.change(screen.getByRole("combobox", { name: "Hours" }), { target: { value: "dinner" } });
+      await screen.findAllByText(/Free 5:00/);
+      expect(check).toHaveBeenCalledWith(expect.objectContaining({ inPerson: true, preferences: expect.objectContaining({ defaultDurationMinutes: 120 }) }));
+      expect(screen.queryByText(/Choose hours for this dinner invitation/)).not.toBeInTheDocument();
+    });
+
+    it("keeps checking exact times with the account's preferences when no dinner profile is associated", async () => {
+      const check = vi.spyOn(mailClient, "checkProposedTimes").mockResolvedValue([row(4), row(5)]);
+      render(<MealProvider associated={false}>
+        <ProposedTimesCard times={times.slice(4, 6)} preferences={preferences} meetingType="dinner" calendarConnected
+          onReplyWithTimes={vi.fn()} onFindOtherTimes={vi.fn()} onOpenCalendarSettings={vi.fn()} />
+      </MealProvider>);
+      await screen.findAllByText("Free · Outside your usual hours");
+      expect(check).toHaveBeenCalledWith({ times: times.slice(4, 6), assumedTimeZone: "America/New_York", preferences, inPerson: true });
+      expect(screen.queryByText(/Choose hours for this dinner invitation/)).not.toBeInTheDocument();
+    });
+
+    it("follows a profile change's length until the user picks one on the card", async () => {
+      const check = vi.spyOn(mailClient, "checkProposedTimes").mockResolvedValue([dayRow("2027-01-09")]);
+      render(<MealProvider>
+        <ProposedTimesCard times={dinnerTimes.slice(0, 1)} preferences={preferences} meetingType="dinner" calendarConnected
+          onReplyWithTimes={vi.fn()} onFindOtherTimes={vi.fn()} onOpenCalendarSettings={vi.fn()} />
+      </MealProvider>);
+      await screen.findByText(/Free 5:00\s*–\s*9:00 PM/);
+      expect(screen.getByRole("combobox", { name: "Meeting length" })).toHaveValue("120");
+      fireEvent.change(screen.getByRole("combobox", { name: "Hours" }), { target: { value: "work" } });
+      await waitFor(() => expect(check.mock.lastCall?.[0].times[0].durationMinutes).toBe(30));
+      expect(screen.getByRole("combobox", { name: "Meeting length" })).toHaveValue("30");
+      fireEvent.change(screen.getByRole("combobox", { name: "Meeting length" }), { target: { value: "60" } });
+      await waitFor(() => expect(check.mock.lastCall?.[0].times[0].durationMinutes).toBe(60));
+      fireEvent.change(screen.getByRole("combobox", { name: "Hours" }), { target: { value: "dinner" } });
+      await waitFor(() => expect(check.mock.calls.length).toBeGreaterThan(3));
+      expect(check.mock.lastCall?.[0].times[0].durationMinutes).toBe(60);
+      expect(screen.getByRole("combobox", { name: "Meeting length" })).toHaveValue("60");
+    });
+
+    it("never calls a partially checked or unchecked day free, and names a conflicting day's missing opening", async () => {
+      const dates = ["2027-01-09", "2027-01-15", "2027-01-16", "2027-02-04"];
+      const offered: ProposedTime[] = dates.map((localDate, index) => ({
+        sourceText: index === 0 ? "1) Jan. 9" : localDate, localStart: null, localDate, durationMinutes: 120, timeZone: null,
+      }));
+      const rows: CheckedProposedTime[] = [
+        dayRow(dates[0]),
+        dayRow(dates[1], { check: { status: "conflicting", conflicts: [], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] } }, []),
+        dayRow(dates[2], { check: { status: "partiallyChecked", conflicts: [], checkedCalendarCount: 1, totalCalendarCount: 2, uncheckedCalendars: ["Personal"], errors: [] } }),
+        dayRow(dates[3], { check: { status: "unverified", conflicts: [], checkedCalendarCount: 0, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] } }),
+      ];
+      vi.spyOn(mailClient, "checkProposedTimes").mockResolvedValue(rows);
+      const { container } = render(<ProposedTimesCard times={offered} preferences={preferences} calendarConnected
+        onReplyWithTimes={vi.fn()} onFindOtherTimes={vi.fn()} onOpenCalendarSettings={vi.fn()} />);
+      await screen.findByText("No 2 hr opening");
+      const titles = [...container.querySelectorAll(".proposed-time-title")].map((title) => title.textContent);
+      expect(titles[0]).toBe("1. Sat, Jan 9");
+      const partial = screen.getByText("Partially checked — no conflict found on checked calendars");
+      expect(partial).not.toHaveTextContent(/Free/);
+      expect(screen.getByText("Unable to check — no calendar could be checked")).not.toHaveTextContent(/Free/);
+      for (const title of ["Fri, Jan 15", "Sat, Jan 16", "Thu, Feb 4"]) {
+        expect(screen.getByRole("checkbox", { name: `Include ${title}` })).toBeDisabled();
+      }
+      expect(screen.getByRole("checkbox", { name: "Include 1. Sat, Jan 9" })).toBeEnabled();
+    });
+
+    it("opens the hours in the day preview when a single offered day has no opening", async () => {
+      const offered: ProposedTime[] = [{ sourceText: "Jan. 9", localStart: null, localDate: "2027-01-09", durationMinutes: 120, timeZone: null }];
+      vi.spyOn(mailClient, "checkProposedTimes").mockResolvedValue([
+        dayRow("2027-01-09", { check: { status: "conflicting", conflicts: [], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] } }, []),
+      ]);
+      render(<ProposedTimesCard times={offered} preferences={preferences} calendarConnected
+        onReplyWithTimes={vi.fn()} onFindOtherTimes={vi.fn()} onOpenCalendarSettings={vi.fn()} />);
+      expect(await screen.findByText("No 2 hr opening")).toBeInTheDocument();
+      expect(await screen.findByText("This time")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Sat, Jan 9" })).toHaveAttribute("aria-expanded", "true");
+    });
+
+    it("does not group days in one month of the current year, and summarizes mixed dates and times", async () => {
+      vi.spyOn(mailClient, "checkProposedTimes").mockResolvedValue([dayRow("2026-11-02"), dayRow("2026-11-03")]);
+      const november: ProposedTime[] = ["2026-11-02", "2026-11-03"].map((localDate) => ({ sourceText: localDate, localStart: null, localDate, durationMinutes: 120, timeZone: null }));
+      const view = render(<ProposedTimesCard times={november} preferences={preferences} calendarConnected
+        onReplyWithTimes={vi.fn()} onFindOtherTimes={vi.fn()} onOpenCalendarSettings={vi.fn()} />);
+      await screen.findAllByText(/Free 5:00/);
+      expect(screen.getByText(/2 proposed dates/)).toBeInTheDocument();
+      expect(screen.queryByRole("heading", { name: "November" })).not.toBeInTheDocument();
+      expect(screen.getAllByRole("list")).toHaveLength(1);
+      view.unmount();
+
+      vi.spyOn(mailClient, "checkProposedTimes").mockResolvedValue([{ ...row(0), start: row(0).start, end: row(0).end }, dayRow("2027-01-09")]);
+      render(<ProposedTimesCard times={[times[0], dinnerTimes[0]]} preferences={preferences} calendarConnected
+        onReplyWithTimes={vi.fn()} onFindOtherTimes={vi.fn()} onOpenCalendarSettings={vi.fn()} />);
+      await screen.findByText(/Free 5:00\s*–\s*9:00 PM/);
+      expect(screen.getByText("2 proposed dates and times")).toBeInTheDocument();
+      expect(screen.getByText(/^Times in Eastern Time/)).toBeInTheDocument();
+    });
+
+    it("shows a repeated issue once and points those rows at it, without inventing numbers for bare fragments", async () => {
+      const issue = "Date unclear; ask which day they mean";
+      vi.spyOn(mailClient, "checkProposedTimes").mockResolvedValue([
+        { start: null, end: null, issue, check: null, outsideWorkingHours: false, day: null },
+        { start: null, end: null, issue, check: null, outsideWorkingHours: false, day: null },
+      ]);
+      const { container } = render(<ProposedTimesCard times={[
+        { sourceText: "5", localStart: null, localDate: null, unclear: "date", durationMinutes: null, timeZone: null },
+        { sourceText: "6", localStart: null, localDate: null, unclear: "date", durationMinutes: null, timeZone: null },
+      ]} preferences={preferences} calendarConnected onReplyWithTimes={vi.fn()} onFindOtherTimes={vi.fn()} onOpenCalendarSettings={vi.fn()} />);
+      await screen.findAllByText(issue);
+      expect(screen.getAllByText(issue)).toHaveLength(1);
+      expect([...container.querySelectorAll(".proposed-time-title")].map((title) => title.textContent)).toEqual(["5", "6"]);
+      for (const name of ["Include 5", "Include 6"]) {
+        expect(screen.getByRole("checkbox", { name })).toHaveAccessibleDescription(issue);
+      }
+    });
+
+    it("treats changed openings on recheck as an availability change instead of drafting", async () => {
+      const opened = dayRow("2027-01-09", {}, [
+        { start: "2027-01-09T17:00:00-05:00", end: "2027-01-09T19:00:00-05:00" },
+        { start: "2027-01-09T19:00:00-05:00", end: "2027-01-09T21:00:00-05:00" },
+      ]);
+      const check = vi.spyOn(mailClient, "checkProposedTimes").mockResolvedValue([opened]);
+      const onReplyWithTimes = vi.fn();
+      render(<ProposedTimesCard times={[{ sourceText: "Jan. 9", localStart: null, localDate: "2027-01-09", durationMinutes: 120, timeZone: null }]}
+        preferences={preferences} calendarConnected onReplyWithTimes={onReplyWithTimes} onFindOtherTimes={vi.fn()} onOpenCalendarSettings={vi.fn()} />);
+      await screen.findByText(/Free 5:00\s*–\s*7:00 PM, 7:00\s*–\s*9:00 PM/);
+      fireEvent.click(screen.getByRole("checkbox", { name: "Include Sat, Jan 9" }));
+      check.mockResolvedValue([dayRow("2027-01-09")]);
+      fireEvent.click(screen.getByRole("button", { name: "Draft Reply With Selected Times" }));
+      await screen.findByRole("alert");
+      expect(screen.getByRole("alert")).toHaveTextContent("Availability changed");
+      expect(onReplyWithTimes).not.toHaveBeenCalled();
+      expect(await screen.findByText(/Free 5:00\s*–\s*9:00 PM/)).toBeInTheDocument();
+    });
   });
 
   describe("the sender's timezone", () => {
