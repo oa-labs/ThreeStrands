@@ -2,7 +2,9 @@
 
 **Status:** Phase 1 implemented 2026-12-21 (Stages 0–4 and the follow-ups in
 [Stage breakdown](#stage-breakdown-for-phase-1)). Windows and Linux trust
-backends are compile-checked only. Phases 2 and 3 are not started.
+backends are compile-checked only. Phase 2 signing implemented 2026-12-22 on
+macOS and Windows (Windows compile-checked only); Linux signing waits on crate
+approval. Phase 3 is not started.
 **Baseline:** `0.217.1`, reviewed 2026-12-21.
 **Builds on:** [Mail safety and privacy invariants](mail-safety-invariants.md),
 [Email rendering policy](email-rendering-policy.md),
@@ -361,28 +363,49 @@ outcomes in `trustReport`:
 
 ### Phase 2 — Outbound S/MIME signing
 
-- **OS identity discovery and private-key signing (`src-tauri/src/smime/identity/`):**
-  - **macOS:** Query Keychain (`SecItemCopyMatching` for `kSecClassIdentity`
-    matching the sending email + Email Protection EKU) and sign hashes via
-    `SecKeyCreateSignature` so private keys never leave Keychain / Secure
-    Enclave / smartcards.
-  - **Windows:** Enumerate the `"MY"` user store via CryptoAPI and sign via CNG
-    (`NCryptSignHash` / `CryptAcquireCertificatePrivateKey`), supporting TPM
-    and smartcards/YubiKeys.
-  - **Linux:** Import PKCS#12 (`.p12` / `.pfx`) bundles encrypted locally with
-    the wrapping key stored in `keyring` (optional PKCS#11 later).
-- **MIME wrapping:** Split `build_mime` in `src-tauri/src/correspondence/mime.rs`
-  into inner MIME construction plus optional `multipart/signed` wrapping
-  (`micalg=sha-256`, `protocol="application/pkcs7-signature"`, attaching leaf +
-  intermediate certs). Works uniformly for both Gmail API send and IMAP/SMTP
-  because both transmit raw RFC 5322 bytes from `build_mime`.
-- **Settings and Compose UI:** Account/identity picker for signing certificate
-  (or auto-match by address), "Sign outgoing messages by default" toggle, and
-  Compose toolbar toggle with clear feedback if no valid identity matches the
-  chosen `From` alias.
-- **Settings transfer:** Follow [settings-transfer.md](settings-transfer.md).
-  Export only non-secret preferences (e.g., sign-by-default flag and
-  certificate fingerprint hint) — never private keys.
+Implemented 2026-12-22 on macOS and Windows (epic `threestrands-9b9`).
+
+- **Signing core (`src-tauri/src/smime/sign.rs`):** builds a detached CMS
+  `SignedData` (v1, `issuerAndSerialNumber`, signed attributes contentType,
+  signingTime, messageDigest, smimeCapabilities) from the `cms`/`x509-cert`
+  types, with the `cms` `builder` feature still off. `wrap_signed` turns the
+  message `build_mime` produces into `multipart/signed`
+  (`protocol="application/pkcs7-signature"`, `micalg=sha-256` or `sha-384`),
+  moving the content headers into the signed entity and re-encoding text as
+  quoted-printable so the signed bytes survive 7-bit transport. RSA (≥ 2048
+  bits) signs PKCS#1 v1.5 with SHA-256; ECDSA P-256 and P-384 sign with
+  SHA-256 and SHA-384. Private keys never leave the OS store.
+- **Choosing a certificate:** an identity can sign as an address when its
+  leaf would pass the inbound policy for that sender, with the address in an
+  `rfc822Name` SAN (no subject `emailAddress` fallback). The certificate
+  expiring last is used unless the user pins one.
+- **macOS (`smime/identity/macos.rs`):** Keychain identities, chain from
+  `SecTrust` with the root dropped (no network fetch; falls back to the leaf
+  alone), signing with `SecKey::create_signature`.
+- **Windows (`smime/identity/windows.rs`):** the current-user `MY` store,
+  chain from `CertGetCertificateChain`, NCrypt keys only, signing with
+  `NCryptSignHash`. A key that needs a PIN or consent to open is still
+  offered and prompts at signing time.
+- **Linux (not built):** import an encrypted PKCS#12 file and keep the
+  decrypted PKCS#8 key in the system keyring. Needs `pkcs12`, `pkcs5` (types
+  only), and `pbkdf2`, waiting on developer approval (bead
+  `threestrands-9b9.6`).
+- **When signing happens:** at Send or Schedule, on a blocking thread with no
+  database or accounts lock held, since the OS may prompt. Server-draft
+  copies are never signed. If signing was requested and fails, the send
+  fails with a clear error and the draft stays; it never falls back to
+  unsigned. A signed message over the 24 MB local limit is refused.
+- **Settings and Compose:** per sending address, Sign by Default (off by
+  default) and a certificate picker when several match, under Sending
+  Addresses. The Compose Sign toggle appears only when the From address has a
+  certificate or the draft already asks to sign, and its choice is stored as
+  `Draft.sign`.
+- **Settings transfer:** exports only the per-address preference (sign by
+  default, pinned fingerprint), never keys or certificates.
+- **Known gaps:** recipients' clients may save the user's certificate and
+  reply encrypted, which ThreeStrands can't open until Phase 3 (the settings
+  note says so). Scheduling does not yet warn when the certificate expires
+  before the send time. Windows signing has not run on Windows.
 
 ### Phase 3 — S/MIME decryption and encryption
 
