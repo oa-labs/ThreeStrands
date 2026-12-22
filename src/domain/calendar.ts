@@ -258,6 +258,12 @@ export type AvailabilityCandidate = {
   meetingMinutes?: number;
   /** Other conversations this time was already offered in, while the offer is held. */
   heldBy?: HeldBy[];
+  /**
+   * Display metadata for one opening of a sender-offered day: wording only,
+   * never sent to the backend or held. `whole` when the day's openings cover
+   * all of its hours, so the reply can name the date alone.
+   */
+  day?: { date: string; whole: boolean; meetingType: MeetingType | null };
 };
 
 /** A time a draft offers; held once the message is sent. */

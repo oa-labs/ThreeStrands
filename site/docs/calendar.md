@@ -57,12 +57,12 @@ If a brief already suggested a meeting, Find Times starts with those dates. If t
 
 With an AI provider, when an email offers several meeting times, such as "1. Tuesday at 10 or 2. Wednesday at 3", its brief picks them up and Find Times lists each option with its number from the email. Every exact option is checked against your calendars, and each is marked **Free** or **Conflict**, or **Outside your usual hours**. Conflicts, evenings, and weekends stay in the list so you can see why a time doesn't work.
 
-An email can also offer dates with no times, such as "Dinner: Jan. 9, 15, 16". Each date is checked against the hours and default meeting length of the profile for that meal or coffee, or your account's profile when the email names none: a date that fits shows every free opening long enough for the meeting, and one that doesn't says so. Tick a free date to offer all its openings in your reply. If the meal or coffee has no associated profile, choose hours on the card before the dates are checked.
+An email can also offer dates with no times, such as "Dinner: Jan. 9, 15, 16". Each date is checked against the hours and default meeting length of the profile for that meal or coffee, or your account's profile when the email names none: a date that fits shows every free opening long enough for the meeting, and one that doesn't says so. Tick a free date to offer it in your reply: a wholly free day is named by its date alone, and a partly free day lists its free openings with their timezone. If the meal or coffee has no associated profile, choose hours on the card before the dates are checked.
 
-1. Select the free times you want to accept.
-2. Click **Draft Reply With Selected Times**, or **Insert Selected Times** while composing. The times are checked again first; if your calendar changed, the list updates for you to review.
+1. Select the free times or dates you want to accept.
+2. Click **Draft Reply With Selected Times** (or **Draft Reply With Selected Dates** when only dates are selected), or **Insert Selected Times** (**Insert Selected Dates**) while composing. The times are checked again first; if your calendar changed, the list updates for you to review.
 
-To take one of the times, select just that one and click **Accept & Add to Calendar**. The new event opens already filled in, and once you save it, a reply confirming the time is drafted for you.
+To take one of the times, select just that one and click **Accept & Add to Calendar**. The new event opens already filled in, and once you save it, a reply confirming the time you saved is drafted for you, even if you changed it. To take one of the dates, select just that one and click **Choose a Time & Add to Calendar**. The new event opens at the first free time that day; change it if you like, and the reply confirms the time you saved, or only the date if you save an all-day event.
 
 If the email doesn't name a timezone, use **Change** beside **Times in …** to switch to the sender's timezone. Open **From the email** under an option to see its original wording. **Check Again** repeats the check, and **Find Other Times** searches your usual hours instead. If the offered times couldn't be verified, the brief still appears with a warning, and **Find Times** retries.
 

@@ -436,14 +436,16 @@ describe("proposed times", () => {
       expect(screen.getByText(/Free 5:00\s*–\s*7:00 PM, 7:00\s*–\s*9:00 PM/)).toBeInTheDocument();
       expect(screen.queryByText("Tight")).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole("checkbox", { name: "Include Sat, Jan 9" }));
-      // A day row never offers Accept & Add to Calendar.
+      // A day row never offers Accept & Add to Calendar; one ticked day offers choosing a time instead.
       expect(screen.queryByRole("button", { name: "Accept & Add to Calendar" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Choose a Time & Add to Calendar" })).toBeInTheDocument();
       fireEvent.click(screen.getByRole("checkbox", { name: "Include Fri, Jan 15" }));
-      fireEvent.click(screen.getByRole("button", { name: "Draft Reply With Selected Times" }));
+      expect(screen.queryByRole("button", { name: "Choose a Time & Add to Calendar" })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Draft Reply With Selected Dates" }));
       await waitFor(() => expect(onReplyWithTimes).toHaveBeenCalledWith([
-        { start: "2027-01-09T17:00:00-05:00", end: "2027-01-09T21:00:00-05:00", status: "verified" },
-        { start: "2027-01-15T17:00:00-05:00", end: "2027-01-15T19:00:00-05:00", status: "verified" },
-        { start: "2027-01-15T19:00:00-05:00", end: "2027-01-15T21:00:00-05:00", status: "verified" },
+        { start: "2027-01-09T17:00:00-05:00", end: "2027-01-09T21:00:00-05:00", status: "verified", day: { date: "2027-01-09", whole: true, meetingType: "dinner" } },
+        { start: "2027-01-15T17:00:00-05:00", end: "2027-01-15T19:00:00-05:00", status: "verified", day: { date: "2027-01-15", whole: true, meetingType: "dinner" } },
+        { start: "2027-01-15T19:00:00-05:00", end: "2027-01-15T21:00:00-05:00", status: "verified", day: { date: "2027-01-15", whole: true, meetingType: "dinner" } },
       ]));
       expect(onAcceptTime).not.toHaveBeenCalled();
       // The day preview opens on the day's first opening.
@@ -589,11 +591,119 @@ describe("proposed times", () => {
       await screen.findByText(/Free 5:00\s*–\s*7:00 PM, 7:00\s*–\s*9:00 PM/);
       fireEvent.click(screen.getByRole("checkbox", { name: "Include Sat, Jan 9" }));
       check.mockResolvedValue([dayRow("2027-01-09")]);
-      fireEvent.click(screen.getByRole("button", { name: "Draft Reply With Selected Times" }));
+      fireEvent.click(screen.getByRole("button", { name: "Draft Reply With Selected Dates" }));
       await screen.findByRole("alert");
       expect(screen.getByRole("alert")).toHaveTextContent("Availability changed");
       expect(onReplyWithTimes).not.toHaveBeenCalled();
       expect(await screen.findByText(/Free 5:00\s*–\s*9:00 PM/)).toBeInTheDocument();
+    });
+
+    it("labels the reply for dates and offers Choose a Time for exactly one ticked day", async () => {
+      vi.spyOn(mailClient, "checkProposedTimes").mockResolvedValue([
+        dayRow("2027-01-09"), dayRow("2027-01-15"), dayRow("2027-01-16"),
+      ]);
+      render(<MealProvider>
+        <ProposedTimesCard times={dinnerTimes.slice(0, 3)} preferences={preferences} meetingType="dinner" calendarConnected
+          onReplyWithTimes={vi.fn()} onAcceptTime={vi.fn()} onFindOtherTimes={vi.fn()} onOpenCalendarSettings={vi.fn()} />
+      </MealProvider>);
+      await screen.findAllByText(/Free 5:00/);
+      // Nothing ticked: the reply keeps its Times label and no choice is offered.
+      expect(screen.queryByRole("button", { name: "Choose a Time & Add to Calendar" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Draft Reply With Selected Times" })).toBeDisabled();
+      fireEvent.click(screen.getByRole("checkbox", { name: "Include Sat, Jan 9" }));
+      const choose = screen.getByRole("button", { name: "Choose a Time & Add to Calendar" });
+      expect(choose).toHaveClass("btn-sm");
+      expect(choose).not.toHaveClass("btn-primary");
+      expect(screen.queryByRole("button", { name: "Accept & Add to Calendar" })).not.toBeInTheDocument();
+      const reply = screen.getByRole("button", { name: "Draft Reply With Selected Dates" });
+      expect(reply).toHaveClass("btn-primary");
+      // Two ticked days are a reply, not a choice.
+      fireEvent.click(screen.getByRole("checkbox", { name: "Include Fri, Jan 15" }));
+      expect(screen.queryByRole("button", { name: "Choose a Time & Add to Calendar" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Draft Reply With Selected Dates" })).toBeEnabled();
+      fireEvent.click(screen.getByRole("checkbox", { name: "Include Sat, Jan 9" }));
+      fireEvent.click(screen.getByRole("checkbox", { name: "Include Fri, Jan 15" }));
+      expect(screen.getByRole("button", { name: "Draft Reply With Selected Times" })).toBeDisabled();
+    });
+
+    it("keeps the Times labels when a day is ticked together with an exact time", async () => {
+      vi.spyOn(mailClient, "checkProposedTimes").mockResolvedValue([row(0), dayRow("2027-01-09")]);
+      render(<MealProvider>
+        <ProposedTimesCard times={[times[0], dinnerTimes[0]]} preferences={preferences} meetingType="dinner" calendarConnected
+          onReplyWithTimes={vi.fn()} onAcceptTime={vi.fn()} onFindOtherTimes={vi.fn()} onOpenCalendarSettings={vi.fn()} />
+      </MealProvider>);
+      await screen.findByText(/Free 5:00\s*–\s*9:00 PM/);
+      const boxes = screen.getAllByRole("checkbox", { name: /^Include / });
+      fireEvent.click(boxes[0]);
+      expect(screen.getByRole("button", { name: "Accept & Add to Calendar" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Draft Reply With Selected Times" })).toBeEnabled();
+      fireEvent.click(boxes[1]);
+      expect(screen.queryByRole("button", { name: "Accept & Add to Calendar" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Choose a Time & Add to Calendar" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Draft Reply With Selected Times" })).toBeEnabled();
+    });
+
+    it("hides Choose a Time while writing a draft or without an accept handler", async () => {
+      vi.spyOn(mailClient, "checkProposedTimes").mockResolvedValue([dayRow("2027-01-09")]);
+      const view = render(<MealProvider>
+        <ProposedTimesCard times={dinnerTimes.slice(0, 1)} preferences={preferences} meetingType="dinner" calendarConnected intoDraft
+          onReplyWithTimes={vi.fn()} onAcceptTime={vi.fn()} onFindOtherTimes={vi.fn()} onOpenCalendarSettings={vi.fn()} />
+      </MealProvider>);
+      await screen.findByText(/Free 5:00\s*–\s*9:00 PM/);
+      fireEvent.click(screen.getByRole("checkbox", { name: "Include Sat, Jan 9" }));
+      expect(screen.queryByRole("button", { name: "Choose a Time & Add to Calendar" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Insert Selected Dates" })).toBeEnabled();
+      view.unmount();
+
+      render(<MealProvider>
+        <ProposedTimesCard times={dinnerTimes.slice(0, 1)} preferences={preferences} meetingType="dinner" calendarConnected
+          onReplyWithTimes={vi.fn()} onFindOtherTimes={vi.fn()} onOpenCalendarSettings={vi.fn()} />
+      </MealProvider>);
+      await screen.findByText(/Free 5:00\s*–\s*9:00 PM/);
+      fireEvent.click(screen.getByRole("checkbox", { name: "Include Sat, Jan 9" }));
+      expect(screen.queryByRole("button", { name: "Choose a Time & Add to Calendar" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Draft Reply With Selected Dates" })).toBeEnabled();
+    });
+
+    it("chooses a time from the first opening plus the meeting length, rechecking first", async () => {
+      const opened = dayRow("2027-01-09", {}, [
+        { start: "2027-01-09T17:00:00-05:00", end: "2027-01-09T19:00:00-05:00" },
+        { start: "2027-01-09T19:00:00-05:00", end: "2027-01-09T21:00:00-05:00" },
+      ]);
+      const check = vi.spyOn(mailClient, "checkProposedTimes").mockResolvedValue([opened]);
+      const onAcceptTime = vi.fn();
+      const onReplyWithTimes = vi.fn();
+      render(<MealProvider>
+        <ProposedTimesCard times={dinnerTimes.slice(0, 1)} preferences={preferences} meetingType="dinner" calendarConnected
+          onReplyWithTimes={onReplyWithTimes} onAcceptTime={onAcceptTime} onFindOtherTimes={vi.fn()} onOpenCalendarSettings={vi.fn()} />
+      </MealProvider>);
+      await screen.findByText(/Free 5:00\s*–\s*7:00 PM, 7:00\s*–\s*9:00 PM/);
+      fireEvent.click(screen.getByRole("checkbox", { name: "Include Sat, Jan 9" }));
+      fireEvent.click(screen.getByRole("button", { name: "Choose a Time & Add to Calendar" }));
+      await waitFor(() => expect(onAcceptTime).toHaveBeenCalledWith({
+        start: "2027-01-09T17:00:00-05:00", end: "2027-01-10T00:00:00.000Z",
+      }));
+      expect(check).toHaveBeenCalledTimes(2);
+      expect(onReplyWithTimes).not.toHaveBeenCalled();
+    });
+
+    it("does not choose a time when the day's openings change on recheck", async () => {
+      const opened = dayRow("2027-01-09", {}, [
+        { start: "2027-01-09T17:00:00-05:00", end: "2027-01-09T19:00:00-05:00" },
+        { start: "2027-01-09T19:00:00-05:00", end: "2027-01-09T21:00:00-05:00" },
+      ]);
+      const check = vi.spyOn(mailClient, "checkProposedTimes").mockResolvedValue([opened]);
+      const onAcceptTime = vi.fn();
+      render(<MealProvider>
+        <ProposedTimesCard times={dinnerTimes.slice(0, 1)} preferences={preferences} meetingType="dinner" calendarConnected
+          onReplyWithTimes={vi.fn()} onAcceptTime={onAcceptTime} onFindOtherTimes={vi.fn()} onOpenCalendarSettings={vi.fn()} />
+      </MealProvider>);
+      await screen.findByText(/Free 5:00\s*–\s*7:00 PM, 7:00\s*–\s*9:00 PM/);
+      fireEvent.click(screen.getByRole("checkbox", { name: "Include Sat, Jan 9" }));
+      check.mockResolvedValue([dayRow("2027-01-09")]);
+      fireEvent.click(screen.getByRole("button", { name: "Choose a Time & Add to Calendar" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("Availability changed");
+      expect(onAcceptTime).not.toHaveBeenCalled();
     });
   });
 
