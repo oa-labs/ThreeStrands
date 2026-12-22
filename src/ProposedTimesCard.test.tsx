@@ -416,6 +416,9 @@ describe("proposed times", () => {
       await screen.findAllByText(/Free 5:00/);
       expect(screen.getByText("9 proposed dates")).toBeInTheDocument();
       expect(screen.getByText("Check the dates you want to offer.")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Draft Reply With Selected Dates" })).toBeDisabled();
+      // An action like Check Again, so it looks like one.
+      expect(screen.getByRole("button", { name: "Find Other Times" })).toHaveClass("btn");
       // The email is open beside the card, so rows don't repeat it.
       expect(screen.queryByText("From the email")).not.toBeInTheDocument();
       expect(screen.queryByText(/Times in /)).not.toBeInTheDocument();
@@ -610,9 +613,9 @@ describe("proposed times", () => {
           onReplyWithTimes={vi.fn()} onAcceptTime={vi.fn()} onFindOtherTimes={vi.fn()} onOpenCalendarSettings={vi.fn()} />
       </MealProvider>);
       await screen.findAllByText(/Free 5:00/);
-      // Nothing ticked: the reply keeps its Times label and no choice is offered.
+      // Nothing ticked: the reply names the dates the email offers, and no choice is offered.
       expect(screen.queryByRole("button", { name: "Choose a Time & Add to Calendar" })).not.toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Draft Reply With Selected Times" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Draft Reply With Selected Dates" })).toBeDisabled();
       fireEvent.click(screen.getByRole("checkbox", { name: "Include Sat, Jan 9" }));
       const choose = screen.getByRole("button", { name: "Choose a Time & Add to Calendar" });
       expect(choose).toHaveClass("btn-sm");
@@ -626,7 +629,7 @@ describe("proposed times", () => {
       expect(screen.getByRole("button", { name: "Draft Reply With Selected Dates" })).toBeEnabled();
       fireEvent.click(screen.getByRole("checkbox", { name: "Include Sat, Jan 9" }));
       fireEvent.click(screen.getByRole("checkbox", { name: "Include Fri, Jan 15" }));
-      expect(screen.getByRole("button", { name: "Draft Reply With Selected Times" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Draft Reply With Selected Dates" })).toBeDisabled();
     });
 
     it("keeps the Times labels when a day is ticked together with an exact time", async () => {

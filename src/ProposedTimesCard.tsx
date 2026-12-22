@@ -215,18 +215,21 @@ export function ProposedTimesCard({ times: offered, preferences: givenPreference
     && !(selected.size === 1 && rows?.[[...selected][0]]?.day);
   const chooseable = Boolean(onAcceptTime) && !intoDraft && selected.size === 1
     && Boolean(rows?.[[...selected][0]]?.day);
-  const onlyDaysSelected = selected.size > 0 && [...selected].every((index) => Boolean(rows?.[index]?.day));
+  const dateInputCount = offered.filter((time) => !time.localStart && time.localDate).length;
+  const exactInputCount = offered.filter((time) => Boolean(time.localStart)).length;
+  // Names what is ticked, or what the email offers until something is.
+  const replyWithDates = selected.size > 0
+    ? [...selected].every((index) => Boolean(rows?.[index]?.day))
+    : dateInputCount > 0 && exactInputCount === 0;
   const replyLabel = intoDraft
-    ? (onlyDaysSelected ? "Insert Selected Dates" : "Insert Selected Times")
-    : (onlyDaysSelected ? "Draft Reply With Selected Dates" : "Draft Reply With Selected Times");
+    ? (replyWithDates ? "Insert Selected Dates" : "Insert Selected Times")
+    : (replyWithDates ? "Draft Reply With Selected Dates" : "Draft Reply With Selected Times");
   const durations = [...new Set(offered.map((time) => time.durationMinutes))];
   const lengths = [...new Set([...MEETING_LENGTHS, length])].sort((a, b) => a - b);
   const anySelectable = Boolean(rows?.some(selectable));
   const hasExactTime = offered.some((time) => Boolean(time.localStart));
   // Mention the reader's own zone only when it differs from the zone the email's times are in.
   const converted = offered.some((time) => Boolean(time.localStart) && (time.timeZone ?? zone) !== preferences.timeZone);
-  const dateInputCount = offered.filter((time) => !time.localStart && time.localDate).length;
-  const exactInputCount = offered.filter((time) => Boolean(time.localStart)).length;
   const summaryKind = dateInputCount && exactInputCount ? "dates and times"
     : dateInputCount ? (offered.length === 1 ? "date" : "dates")
     : offered.length === 1 ? "time" : "times";
@@ -376,7 +379,7 @@ export function ProposedTimesCard({ times: offered, preferences: givenPreference
       {chooseable ? <button type="button" className="btn btn-sm" disabled={checking} title="Choose a time on this day, add it to your calendar, then draft a reply confirming it" onClick={() => void chooseTime()}>{checkingAction === "choose" ? "Checking…" : "Choose a Time & Add to Calendar"}</button> : null}
       <button type="button" className={`btn btn-sm${acceptable ? "" : " btn-primary"}`} disabled={!selected.size || checking} onClick={() => void reply()}>{checkingAction === "reply" ? "Checking…" : replyLabel}</button>
       <button type="button" className="btn btn-sm" disabled={checking || !calendarConnected} onClick={() => setAttempt((value) => value + 1)}>Check Again</button>
-      <button type="button" className="btn-link context-link-button" disabled={checking} onClick={onFindOtherTimes}>Find Other Times</button>
+      <button type="button" className="btn btn-sm" disabled={checking} onClick={onFindOtherTimes}>Find Other Times</button>
     </div>
   </section>;
 }
