@@ -304,7 +304,7 @@ describe("AvailabilitySettings profiles", () => {
   it("chooses each account's profile, and the default profile stores nothing", () => {
     const latest = renderWithProfiles();
     const work = screen.getByRole("combobox", { name: "Work work@example.com" });
-    expect(within(work).getByRole("option", { name: "Use default · Work" })).toHaveValue("default");
+    expect(within(work).getByRole("option", { name: "Work (Default)" })).toHaveValue("default");
     const home = screen.getByRole("combobox", { name: "home@example.com" });
     expect(work).toHaveValue("default");
     expect(home).toHaveValue("church");

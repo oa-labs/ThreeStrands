@@ -18,9 +18,17 @@ const unnamed: Account = { ...settingsAccount, email: "home@example.com", nickna
 describe("AvailabilityAccountDefaultsSettings", () => {
   it("names each account first, with its address beneath, and says what the default resolves to", () => {
     render(<AvailabilityAccountDefaultsSettings profiles={withLunch} onProfilesChange={vi.fn()} accounts={[named, displayNamed, unnamed]} />);
-    expect(screen.getByRole("combobox", { name: "Work work@example.com" })).toHaveDisplayValue("Use default · Meetings");
+    expect(screen.getByRole("combobox", { name: "Work work@example.com" })).toHaveDisplayValue("Meetings (Default)");
     expect(screen.getByRole("combobox", { name: "Jody jody@example.com" })).toBeInTheDocument();
     expect(screen.getByRole("combobox", { name: "home@example.com" })).toBeInTheDocument();
+  });
+
+  it("shows the built-in default name once alongside other profile choices", () => {
+    const profiles = { ...withLunch, defaultProfile: DEFAULT_AVAILABILITY_PROFILES.defaultProfile };
+    render(<AvailabilityAccountDefaultsSettings profiles={profiles} onProfilesChange={vi.fn()} accounts={[named]} />);
+    const select = screen.getByRole("combobox", { name: "Work work@example.com" });
+    expect(select).toHaveDisplayValue("Default");
+    expect(within(select).getByRole("option", { name: "Lunch" })).toHaveValue("lunch");
   });
 
   it("points to Profiles when no other profile exists or no account is connected", () => {

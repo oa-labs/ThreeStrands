@@ -41,6 +41,8 @@ function AccountDefaultRow({ account, profiles, onProfilesChange }: {
 }) {
   const identityId = useId();
   const { name, address } = availabilityAccountIdentity(account);
+  const { defaultProfile } = profiles;
+  const defaultLabel = defaultProfile.name.toLowerCase() === "default" ? defaultProfile.name : `${defaultProfile.name} (Default)`;
   return (
     <div className="availability-choice-row">
       <span className="availability-choice-subject">
@@ -52,10 +54,10 @@ function AccountDefaultRow({ account, profiles, onProfilesChange }: {
         const { [key]: _previous, ...others } = profiles.accountDefaults;
         onProfilesChange({
           ...profiles,
-          accountDefaults: event.target.value === profiles.defaultProfile.id ? others : { ...others, [key]: event.target.value },
+          accountDefaults: event.target.value === defaultProfile.id ? others : { ...others, [key]: event.target.value },
         });
       }}>
-        <option value={profiles.defaultProfile.id}>Use default · {profiles.defaultProfile.name}</option>
+        <option value={defaultProfile.id}>{defaultLabel}</option>
         {profiles.otherProfiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
       </select>
     </div>
