@@ -1,9 +1,10 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { ShieldCheck, TriangleAlert } from "lucide-react";
+import { Award, ShieldCheck, TriangleAlert } from "lucide-react";
 import { placeHoverCard } from "./AddressWithCard";
 import { ICON_SIZE } from "./iconSizes";
 import { SenderFeedback, SpamActionButton, type SpamActions, TrustDetails, trustRow } from "./SenderSections";
+import type { SmimeVerdict } from "./domain";
 import { trustHeadline, type TrustLink, type TrustReport } from "./senderSignals";
 import { SmimeCertificateDialog } from "./SmimeCertificateDialog";
 
@@ -18,7 +19,11 @@ const TRUST_CARD_CLOSE_DELAY_MS = 150;
  * the user clicks again, presses Escape, or moves focus away. A warning's
  * details also offer the account-scoped trust action. A trusted S/MIME
  * signature adds its own quiet shield beside it, opening the signing
- * certificate, even when the sender is otherwise unknown.
+ * certificate, even when the sender is otherwise unknown. A detected
+ * S/MIME message that is neither trusted nor a warning (not checked,
+ * certificate not checked, or encrypted) instead gets a quiet award
+ * badge naming only that detection — never trust — opening the same
+ * details, where an unchecked signature offers an explicit check.
  */
 export function TrustBadge({ messageId, report, onShowLink }: { messageId: string; report: TrustReport; onShowLink?(link: TrustLink): void }) {
   const [hovered, setHovered] = useState(false);
@@ -78,9 +83,14 @@ export function TrustBadge({ messageId, report, onShowLink }: { messageId: strin
   const headline = trustHeadline(report);
   const smimeFinding = [...report.rows, ...report.details].find((finding) => finding.kind === "smime");
   const smime = smimeFinding?.smime?.status === "trusted" ? smimeFinding.smime : undefined;
-  if (report.summary === null && !smime) return null;
+  // A detected S/MIME message the verdict neither trusts nor warns about
+  // (not checked, certificate not checked, encrypted) still earns a badge
+  // beside the sender, so detection is visible before any check runs.
+  // Warnings keep their careful badge above; trusted keeps its shield.
+  const uncheckedSmime = !smime && smimeFinding?.tone !== "warning" ? smimeFinding?.smime : undefined;
+  if (report.summary === null && !smime && !uncheckedSmime) return null;
   const careful = report.summary === "careful";
-  const label = careful ? "Be careful" : "Known sender";
+  const label = careful ? "Be careful" : report.summary === "known" ? "Known sender" : smimeFinding?.title ?? "Known sender";
   const bannered = strongWarnings(report).length > 0;
   return (
     <span
@@ -115,7 +125,19 @@ export function TrustBadge({ messageId, report, onShowLink }: { messageId: strin
           <ShieldCheck size={ICON_SIZE.xs} aria-hidden="true" />
         </button>
       ) : null}
-      {open && report.summary !== null ? createPortal(
+      {uncheckedSmime ? (
+        <button
+          type="button"
+          className="message-trust-badge message-trust-smime"
+          aria-label={uncheckedSmimeLabel(uncheckedSmime)}
+          aria-expanded={pinned}
+          aria-controls={open ? cardId : undefined}
+          onClick={() => { cancelClose(); setPinned(!pinned); }}
+        >
+          <Award size={ICON_SIZE.xs} aria-hidden="true" />
+        </button>
+      ) : null}
+      {open && (report.summary !== null || uncheckedSmime) ? createPortal(
         <div
           ref={cardRef}
           id={cardId}
@@ -130,7 +152,7 @@ export function TrustBadge({ messageId, report, onShowLink }: { messageId: strin
           onClick={(event) => event.stopPropagation()}
         >
           <div className={`context-trust-summary ${careful ? "context-trust-careful" : "context-trust-known"}`}>
-            {careful ? <TriangleAlert size={ICON_SIZE.xs} aria-hidden="true" /> : <ShieldCheck size={ICON_SIZE.xs} aria-hidden="true" />}
+            {careful ? <TriangleAlert size={ICON_SIZE.xs} aria-hidden="true" /> : report.summary === null ? <Award size={ICON_SIZE.xs} aria-hidden="true" /> : <ShieldCheck size={ICON_SIZE.xs} aria-hidden="true" />}
             {label}
           </div>
           {report.rows.map((finding) => trustRow(finding, onShowLink ? (link) => { close(); onShowLink(link); } : undefined))}
@@ -186,4 +208,15 @@ export function TrustBanner({ messageId, report, onShowLink, inSpam, onMarkSpam,
 
 function strongWarnings(report: TrustReport) {
   return report.rows.filter((finding) => finding.tone === "warning" && finding.strong);
+}
+
+/**
+ * The award badge's accessible name for a detected S/MIME message whose
+ * verdict is neither trusted nor a warning. It states the detection and
+ * the lack of a check only, so it can never read as verification.
+ */
+function uncheckedSmimeLabel(verdict: SmimeVerdict): string {
+  if (verdict.kind === "encrypted") return "Encrypted with S/MIME, not opened. Show sender details";
+  if (verdict.status === "trustUnavailable") return "S/MIME signed, certificate not checked. Show sender details";
+  return "S/MIME signed, not checked. Show sender details";
 }

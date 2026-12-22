@@ -603,6 +603,7 @@ describe("MessageCard", () => {
       render(<MessageCard message={message} isExpanded {...stableProps} subject="Hello" />);
       const badge = await screen.findByRole("button", { name: "S/MIME verified. View certificate" });
       expect(badge).toHaveClass("message-trust-known");
+      expect(screen.queryByRole("button", { name: /not checked|not opened/ })).not.toBeInTheDocument();
       // A stranger with a DMARC pass alone earns no known shield; the S/MIME shield stands on its own.
       expect(screen.queryByRole("button", { name: "Known sender. Show sender details" })).not.toBeInTheDocument();
       fireEvent.click(badge);
@@ -614,7 +615,53 @@ describe("MessageCard", () => {
       render(<MessageCard message={message} isExpanded {...stableProps} subject="Hello" />);
       expect(await screen.findByRole("button", { name: /^Be careful: Expired certificate/ })).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "S/MIME verified. View certificate" })).not.toBeInTheDocument();
+      // The warning stays on the careful badge; no award badge softens it.
+      expect(screen.queryByRole("button", { name: /not checked|not opened/ })).not.toBeInTheDocument();
       expect(screen.queryByRole("dialog", { name: "Signing Certificate" })).not.toBeInTheDocument();
+    });
+
+    it("shows a compact award badge for a detected S/MIME signature that has not been checked, without implying trust", async () => {
+      const check = vi.spyOn(mailClient, "checkMessageTrust");
+      // The verdict native payload detection returns before any check runs:
+      // kind from the root part, no certificate, nothing verified.
+      const unchecked: SmimeVerdict = { ...smime("notChecked"), certificate: null, verifiedAt: null, signingTime: null };
+      reads(stranger, { ...verified, authentication: null, smime: unchecked });
+      render(<MessageCard message={message} isExpanded {...stableProps} subject="Hello" />);
+      const badge = await screen.findByRole("button", { name: "S/MIME signed, not checked. Show sender details" });
+      expect(badge).toHaveClass("message-trust-smime");
+      expect(badge).not.toHaveClass("message-trust-known", "message-trust-careful");
+      expect(badge.querySelector(".lucide-award")).not.toBeNull();
+      expect(screen.queryByRole("button", { name: "S/MIME verified. View certificate" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Known sender. Show sender details" })).not.toBeInTheDocument();
+      // Detection alone spends no explicit check; only the button in the details does.
+      expect(check).not.toHaveBeenCalled();
+
+      fireEvent.click(badge);
+      const card = screen.getByRole("group", { name: "Sender details: S/MIME not checked" });
+      expect(card).toHaveTextContent("ThreeStrands has not checked this S/MIME signature yet");
+      expect(within(card).getByRole("button", { name: "Check Sender Signatures" })).toBeInTheDocument();
+      expect(check).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [{ ...smime("trustUnavailable") }, "S/MIME signed, certificate not checked. Show sender details"] as [SmimeVerdict, string],
+      [{ ...smime("unsupportedEncrypted"), kind: "encrypted" as const, certificate: null }, "Encrypted with S/MIME, not opened. Show sender details"] as [SmimeVerdict, string],
+    ])("names only the detection on the award badge for %s, never verification", async (verdict, name) => {
+      reads(stranger, { ...verified, authentication: null, smime: verdict });
+      render(<MessageCard message={message} isExpanded {...stableProps} subject="Hello" />);
+      const badge = await screen.findByRole("button", { name });
+      expect(badge).toHaveClass("message-trust-smime");
+      expect(badge).not.toHaveClass("message-trust-known", "message-trust-careful");
+      expect(screen.queryByRole("button", { name: "S/MIME verified. View certificate" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Known sender. Show sender details" })).not.toBeInTheDocument();
+    });
+
+    it("shows no award badge for a message with no S/MIME detection", async () => {
+      const { familiarity } = reads(stranger, { ...verified, smime: null });
+      render(<MessageCard message={message} isExpanded {...stableProps} subject="Hello" />);
+      await waitFor(() => expect(familiarity).toHaveBeenCalled());
+      await act(async () => {});
+      expect(screen.queryByRole("button", { name: /S\/MIME/ })).not.toBeInTheDocument();
     });
 
     it("heads the message with a strong warning when the S/MIME signature is invalid", async () => {
