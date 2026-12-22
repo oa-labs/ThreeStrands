@@ -243,7 +243,25 @@ export type SigningCandidate = {
  */
 export type SigningIdentities = {
   storeAvailable: boolean;
+  /**
+   * Whether the store is managed by ThreeStrands itself (currently
+   * the Linux PKCS#12 store), so the UI offers import and remove.
+   * False for OS stores, whose certificates the user manages in the
+   * OS UI instead.
+   */
+  managesIdentities: boolean;
   candidates: SigningCandidate[];
+};
+
+/** A PKCS#12 file picked for import, held natively under an opaque token until the password is submitted. */
+export type SigningIdentityFile = {
+  token: string;
+  fileName: string;
+};
+
+/** The certificate an import stored, with every address it can sign for. */
+export type ImportedSigningIdentity = SigningCandidate & {
+  addresses: string[];
 };
 
 /**

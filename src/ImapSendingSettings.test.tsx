@@ -132,7 +132,7 @@ describe("ImapSendingAddressesDialog", () => {
 
   it("shows a signing row per sending address with the encrypted-reply note", async () => {
     vi.spyOn(mailClient, "getImapSendingOptions").mockResolvedValue(options);
-    vi.spyOn(mailClient, "signingIdentities").mockResolvedValue({ storeAvailable: true, candidates: [] });
+    vi.spyOn(mailClient, "signingIdentities").mockResolvedValue({ storeAvailable: true, managesIdentities: false, candidates: [] });
     vi.spyOn(mailClient, "getSigningPreferences").mockImplementation(async (_account, address) => ({
       accountId: "me@proton.me", address, signByDefault: false, certificateFingerprint: null,
     }));

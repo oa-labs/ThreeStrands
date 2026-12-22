@@ -184,7 +184,12 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
     // The demo has no OS key store, so it offers one simulated signing
     // certificate per address (like its simulated delivery), with
     // preferences kept in memory like the rest of the demo state.
-    signingIdentities: (address) => Promise.resolve({ storeAvailable: true, candidates: [demoSigningCandidate(address)] }),
+    signingIdentities: (address) => Promise.resolve({ storeAvailable: true, managesIdentities: false, candidates: [demoSigningCandidate(address)] }),
+    // The demo imitates an OS store, so it never manages identities
+    // itself: importing or removing a file is unavailable here.
+    chooseSigningIdentityFile: () => Promise.reject(new Error("Importing a signing certificate isn't available in the demo.")),
+    importSigningIdentity: () => Promise.reject(new Error("Importing a signing certificate isn't available in the demo.")),
+    removeSigningIdentity: () => Promise.reject(new Error("Removing a signing certificate isn't available in the demo.")),
     getSigningPreferences: (account, address) =>
       Promise.resolve(
         signingPreferences.get(signingPreferenceKey(account, address)) ?? {
