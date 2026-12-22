@@ -127,6 +127,26 @@ impl Database {
         })
     }
 
+    /// Clears the pinned certificate on every preference that pins
+    /// `fingerprint` (used when that signing certificate is removed
+    /// from the store, so sends auto-pick another identity instead of
+    /// failing on a pin that can never resolve). Returns how many
+    /// preferences changed.
+    #[allow(
+        dead_code,
+        reason = "called by remove_signing_identity, compiled on Linux and in tests"
+    )]
+    pub fn clear_signing_certificate_pin(&self, fingerprint: &str) -> DbResult<usize> {
+        let fingerprint = normalize_certificate_fingerprint(fingerprint)?;
+        self.with_connection(|c| {
+            Ok(c.execute(
+                "UPDATE signing_preferences SET certificate_fingerprint=NULL \
+                 WHERE certificate_fingerprint=?1",
+                params![fingerprint],
+            )?)
+        })
+    }
+
     /// Every stored signing preference, in (account, address) order.
     /// Settings transfer exports exactly this list.
     pub fn all_signing_preferences(&self) -> DbResult<Vec<SigningPreference>> {

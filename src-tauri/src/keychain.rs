@@ -72,6 +72,7 @@ pub(crate) enum KeychainDomain {
     OrgChannel,
     ReplicatedSync,
     ReplicatedSyncS3,
+    SmimeSigning,
 }
 
 impl KeychainDomain {
@@ -86,6 +87,7 @@ impl KeychainDomain {
             Self::OrgChannel => "app.threestrands.org-channel",
             Self::ReplicatedSync => "app.threestrands.replicated-sync",
             Self::ReplicatedSyncS3 => "app.threestrands.replicated-sync.s3",
+            Self::SmimeSigning => "app.threestrands.smime-signing",
         }
     }
 
@@ -99,6 +101,7 @@ impl KeychainDomain {
             Self::OrgChannel => "org-channel",
             Self::ReplicatedSync => "replicated-sync",
             Self::ReplicatedSyncS3 => "replicated-sync.s3",
+            Self::SmimeSigning => "smime-signing",
         }
     }
 }
@@ -283,7 +286,7 @@ mod tests {
     use std::collections::HashSet;
     use std::path::Path;
 
-    const ALL_DOMAINS: [KeychainDomain; 8] = [
+    const ALL_DOMAINS: [KeychainDomain; 9] = [
         KeychainDomain::Mail,
         KeychainDomain::Calendar,
         KeychainDomain::OAuthClient,
@@ -292,6 +295,7 @@ mod tests {
         KeychainDomain::OrgChannel,
         KeychainDomain::ReplicatedSync,
         KeychainDomain::ReplicatedSyncS3,
+        KeychainDomain::SmimeSigning,
     ];
 
     #[test]
@@ -328,6 +332,10 @@ mod tests {
         assert_eq!(
             scope.service_name(KeychainDomain::ReplicatedSyncS3),
             "app.threestrands.replicated-sync.s3"
+        );
+        assert_eq!(
+            scope.service_name(KeychainDomain::SmimeSigning),
+            "app.threestrands.smime-signing"
         );
     }
 

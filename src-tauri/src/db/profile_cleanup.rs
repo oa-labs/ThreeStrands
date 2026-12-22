@@ -217,6 +217,11 @@ pub(crate) fn collect_from_connection(connection: &Connection) -> Vec<(KeychainD
         }
     }
 
+    // Imported S/MIME signing identities (Linux): one entry holding
+    // every imported certificate and key, present regardless of what
+    // the database records, so deleting a profile deletes them too.
+    push(KeychainDomain::SmimeSigning, "identities".into());
+
     entries
         .into_iter()
         .map(|(order, account)| (order_to_domain(order), account))
@@ -263,6 +268,7 @@ const fn domain_order(domain: KeychainDomain) -> u8 {
         KeychainDomain::OrgChannel => 5,
         KeychainDomain::ReplicatedSync => 6,
         KeychainDomain::ReplicatedSyncS3 => 7,
+        KeychainDomain::SmimeSigning => 8,
     }
 }
 
@@ -275,7 +281,8 @@ const fn order_to_domain(order: u8) -> KeychainDomain {
         4 => KeychainDomain::NotePublishing,
         5 => KeychainDomain::OrgChannel,
         6 => KeychainDomain::ReplicatedSync,
-        _ => KeychainDomain::ReplicatedSyncS3,
+        7 => KeychainDomain::ReplicatedSyncS3,
+        _ => KeychainDomain::SmimeSigning,
     }
 }
 
@@ -312,5 +319,18 @@ mod tests {
             KeychainDomain::Mail,
             "ai-provider-api-key:custom:local-ollama".into()
         )));
+        assert!(entries.contains(&(KeychainDomain::SmimeSigning, "identities".into())));
+    }
+
+    #[test]
+    fn empty_database_still_carries_the_signing_identities_entry() {
+        let database = Database::open_memory();
+        let entries = database
+            .with_connection(|conn| Ok(collect_from_connection(conn)))
+            .unwrap();
+        assert_eq!(
+            entries,
+            vec![(KeychainDomain::SmimeSigning, "identities".to_string())]
+        );
     }
 }
