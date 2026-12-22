@@ -1084,7 +1084,11 @@ pub(crate) async fn check_proposed_times(
             }
         })
         .collect();
-    if let Some((start, end)) = coverage_range(&rows)? {
+    if let Some((start, end)) = read_range(
+        &rows,
+        request.in_person,
+        request.preferences.drive_time_buffer_minutes,
+    )? {
         let coverage = freebusy_coverage(
             &state.auth_config,
             &state.database,

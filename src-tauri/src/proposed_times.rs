@@ -476,6 +476,22 @@ pub fn coverage_range(rows: &[CheckedProposedTime]) -> Result<Option<(String, St
     Ok(Some((start.to_rfc3339(), end.to_rfc3339())))
 }
 
+/// The range to read calendars over: `coverage_range`, widened for an
+/// in-person meeting so an event ending just before the first day's hours, or
+/// starting just after the last day's, still keeps its drive time free.
+pub fn read_range(
+    rows: &[CheckedProposedTime],
+    in_person: bool,
+    drive_time_buffer_minutes: u32,
+) -> Result<Option<(String, String)>, String> {
+    match coverage_range(rows)? {
+        Some((start, end)) if in_person && rows.iter().any(|row| row.day.is_some()) => {
+            availability::buffered_range(&start, &end, drive_time_buffer_minutes).map(Some)
+        }
+        range => Ok(range),
+    }
+}
+
 pub fn check_resolved(
     rows: &mut [CheckedProposedTime],
     busy: &[crate::models::BusyInterval],
@@ -589,6 +605,36 @@ mod tests {
             .unwrap()
             .with_timezone(&Utc)
     }
+    #[test]
+    fn in_person_days_read_far_enough_to_see_events_beside_their_hours() {
+        let day = CheckedProposedTime {
+            start: None,
+            end: None,
+            issue: None,
+            outside_working_hours: false,
+            check: None,
+            day: Some(ProposedDay {
+                date: "2027-01-09".into(),
+                hours_start: "2027-01-09T22:00:00+00:00".into(),
+                hours_end: "2027-01-10T02:00:00+00:00".into(),
+                openings: Vec::new(),
+            }),
+        };
+        let rows = [day];
+        assert_eq!(
+            read_range(&rows, true, 30).unwrap(),
+            Some((
+                "2027-01-09T21:30:00+00:00".into(),
+                "2027-01-10T02:30:00+00:00".into()
+            ))
+        );
+        assert_eq!(
+            read_range(&rows, false, 30).unwrap(),
+            coverage_range(&rows).unwrap()
+        );
+        assert_eq!(read_range(&[], true, 30).unwrap(), None);
+    }
+
     #[test]
     fn coverage_is_bounded_without_silently_clamping_the_offer() {
         let start = now();
