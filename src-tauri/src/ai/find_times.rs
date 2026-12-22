@@ -61,7 +61,7 @@ pub(super) fn find_times_system_prompt() -> String {
 #[allow(dead_code)]
 #[derive(JsonSchema)]
 #[serde(rename_all = "lowercase")]
-enum MeetingType {
+pub(crate) enum MeetingType {
     Breakfast,
     Lunch,
     Dinner,
@@ -182,7 +182,7 @@ fn build_find_times_prompt(
     .map_err(display)
 }
 
-fn find_times_output_schema() -> OutputSchema {
+pub(super) fn find_times_output_schema() -> OutputSchema {
     OutputSchema {
         name: "find_times_search",
         description: "The days, part of the day, and meeting length to search the user's calendar for open times.",
@@ -817,6 +817,11 @@ mod tests {
             MAX_FIND_TIMES_DRAFT_CHARS
         );
         assert_eq!(prompt["currentTime"], NOW);
+        // Each message carries its sent date, for the omitted-year rule.
+        assert_eq!(
+            prompt["emailContext"]["messages"][0]["sentAt"],
+            "2026-10-15T06:14:00-04:00"
+        );
         assert!(prompt["currentSearch"].is_null());
         // Message ids are never sent; nothing in this request cites a message.
         assert!(prompt["emailContext"]["messages"][0]
@@ -868,6 +873,79 @@ mod tests {
         assert!(parsed.proposed_times[1].local_start.is_none());
         assert!(parse_time_search(&search(json!({"proposedTimes":[{"sourceText":"bad","localStart":"2026-02-30T19:00","durationMinutes":60,"timeZone":null}]})),NOW).is_err());
         assert!(parse_time_search(&search(json!({"proposedTimes":[{"sourceText":"bad","localStart":null,"durationMinutes":null,"timeZone":null,"book":true}]})),NOW).is_err());
+    }
+
+    #[test]
+    fn keeps_nine_date_only_dinner_options_with_next_year_dates() {
+        let dates = [
+            "2027-01-09",
+            "2027-01-15",
+            "2027-01-16",
+            "2027-02-04",
+            "2027-02-05",
+            "2027-02-06",
+            "2027-02-18",
+            "2027-02-19",
+            "2027-02-20",
+        ];
+        let excerpts = ["Jan. 9", "15", "16", "Feb. 4", "5", "6", "18", "19", "20"];
+        let times: Vec<serde_json::Value> = dates
+            .iter()
+            .zip(excerpts)
+            .map(|(date, excerpt)| {
+                json!({"sourceText":excerpt,"localStart":null,"localDate":date,"unclear":null,"durationMinutes":null,"timeZone":null})
+            })
+            .collect();
+        let content = search(json!({
+            "rangeStart": "2026-12-22T00:00:00-05:00",
+            "rangeEnd": "2026-12-29T00:00:00-05:00",
+            "meetingType": "dinner",
+            "proposedTimes": times,
+        }));
+        let parsed = parse_time_search(&content, "2026-12-22T10:00:00-05:00").unwrap();
+        assert_eq!(parsed.meeting_type.as_deref(), Some("dinner"));
+        assert_eq!(parsed.proposed_times.len(), 9);
+        assert_eq!(
+            parsed
+                .proposed_times
+                .iter()
+                .map(|time| time.local_date.as_deref().unwrap())
+                .collect::<Vec<_>>(),
+            dates
+        );
+        assert!(parsed
+            .proposed_times
+            .iter()
+            .all(|time| time.local_start.is_none() && time.unclear.is_none()));
+        // The same proof as exact offers: excerpts must match the email,
+        // whose sent date anchors the omitted year.
+        let dinner = ActionMessageInput {
+            id: "m1".into(),
+            sender: "sender@example.com".into(),
+            recipients: Vec::new(),
+            sent_at: "2026-12-22T10:00:00-05:00".into(),
+            body_text: "Dinner: Jan. 9, 15, 16 Feb. 4, 5, 6, 18, 19, 20".into(),
+        };
+        let mut parsed = parsed.clone();
+        verify_search_sources(&mut parsed, std::slice::from_ref(&dinner), &[]).unwrap();
+        assert_eq!(parsed.proposed_times.len(), 9);
+        // Bad dates and unknown unclear kinds are refused, old keys aside.
+        for bad in [
+            json!([{"sourceText":"Jan. 9","localStart":null,"localDate":"2027-02-30","unclear":null,"durationMinutes":null,"timeZone":null}]),
+            json!([{"sourceText":"Jan. 9","localStart":null,"localDate":"2027-1-09","unclear":null,"durationMinutes":null,"timeZone":null}]),
+            json!([{"sourceText":"Friday evening","localStart":null,"localDate":null,"unclear":"week","durationMinutes":null,"timeZone":null}]),
+        ] {
+            let content = search(json!({"proposedTimes": bad}));
+            assert!(parse_time_search(&content, NOW).is_err(), "{bad}");
+        }
+        // Older proposed times without the new keys still parse.
+        let parsed = parse_time_search(
+            &search(json!({"proposedTimes":[{"sourceText":"Saturday at 2 PM","localStart":"2026-10-31T14:00","durationMinutes":60,"timeZone":null}]})),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(parsed.proposed_times[0].local_date, None);
+        assert_eq!(parsed.proposed_times[0].unclear, None);
     }
 
     #[test]

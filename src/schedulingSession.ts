@@ -255,7 +255,7 @@ export function seedFromOfferedTimes(offered: OfferedTimes, defaultDurationMinut
   const duration = offered.times[0]?.durationMinutes;
   const stated = duration && offered.times.every((time) => time.durationMinutes === duration) ? duration : null;
   return {
-    plan: { query: null, proposedTimes: offered.times, durationMinutes: stated ?? defaultDurationMinutes, ...defaultLength(stated), timeZoneAssumed: false },
+    plan: { ...(offered.meetingType ? { meetingType: offered.meetingType } : {}), query: null, proposedTimes: offered.times, durationMinutes: stated ?? defaultDurationMinutes, ...defaultLength(stated), timeZoneAssumed: false },
     reason: "Times offered in this conversation.",
     source: { kind: "offered", sourceMessageId: offered.sourceMessageId },
     readFrom,

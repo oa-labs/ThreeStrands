@@ -186,11 +186,15 @@ describe("scheduling seeds", () => {
   it("checks offered times directly, keeping a length only when they all share it", () => {
     const offered = (durations: (number | null)[]): OfferedTimes => ({
       sourceMessageId: "m2",
+      meetingType: "dinner",
       times: durations.map((durationMinutes, index) => ({ sourceText: `Option ${index + 1}`, localStart: `2027-01-0${index + 4}T10:00`, durationMinutes, timeZone: null })),
     });
     expect(seedFromOfferedTimes(offered([45, 45]), 30)).toMatchObject({
-      plan: { query: null, durationMinutes: 45, timeZoneAssumed: false }, reason: "Times offered in this conversation.", source: { kind: "offered", sourceMessageId: "m2" },
+      plan: { query: null, durationMinutes: 45, meetingType: "dinner", timeZoneAssumed: false }, reason: "Times offered in this conversation.", source: { kind: "offered", sourceMessageId: "m2" },
     });
+    const untyped = offered([45]);
+    delete untyped.meetingType;
+    expect(seedFromOfferedTimes(untyped, 30).plan.meetingType).toBeUndefined();
     const mixed = seedFromOfferedTimes(offered([45, 60]), 30, "read-1");
     expect(mixed.plan).toMatchObject({ durationMinutes: 30, durationIsDefault: true });
     expect(mixed.plan.proposedTimes).toHaveLength(2);
