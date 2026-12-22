@@ -4,6 +4,70 @@ What's new in ThreeStrands, written for the people who use it. Each release's no
 
 ## Unreleased
 
+## 0.218.0 — 2026-12-22
+
+### New
+- Delete **This Event**, **This and Following Events**, or **All Events** when removing a repeating calendar event.
+- Drag and drop meetings you organize onto a future day or time in the **Calendar** week view to reschedule them.
+- Messages signed with S/MIME now show in the Trust section whether the
+  signature and the sender's certificate check out, with **View certificate**
+  for the details. An invalid signature is flagged at the top of the message.
+- Messages signed with S/MIME in the opaque format now show their content
+  instead of a `.p7m` attachment, and the `smime.p7s` signature file no
+  longer appears among a signed message's attachments.
+- The Trust section now verifies senders' DKIM signatures itself, so a verified sender is marked as such without trusting what any mail server claims.
+- List mail with a verified one-click unsubscribe header can now be unsubscribed in one click, without opening a web page.
+- **Settings → Privacy → Verify Sender Signatures** lets you choose who is checked automatically — people you know by default, everyone, or only when you ask with **Check Sender Signatures** or Unsubscribe — which limits who can learn you opened a message from a signature lookup.
+- You can now sign outgoing mail with an S/MIME certificate. macOS and
+  Windows use the certificates in your Keychain or Windows certificate
+  store. On Linux, import a .p12 or .pfx file. Choose **Sending
+  Addresses** in **Settings → Mail Accounts** to import a certificate or
+  sign from an address by default, or turn **Sign** on for one message in
+  the composer. People who receive signed mail may reply with encrypted
+  mail, which ThreeStrands can't open yet.
+- **Unanswered Sent Follow-Up** in **Agents** spots sent emails with unanswered questions or offered meeting times (defaulting to a 3-day wait and a **Daily** schedule once enabled) and stages a follow-up draft for your review, plus a **Gentle Close** option after 5 days or on repeat follow-ups. It warns when an offered meeting time has passed or conflicted with a booking, uses Reply All for multi-recipient threads, and lets you add a **Waiting for Reply** task directly.
+
+### Improved
+- Thread briefs and suggestions now bound reasoning effort on supported providers and keep long-thread context within a total size budget so long conversations are less likely to run out of output space.
+- Clarified **ThreeStrands (default)** as the default Google Calendar sign-in in **Settings → Calendar Accounts**, and pre-selected it over organization setups when reconnecting a Google Workspace calendar whose previous setup is missing.
+- With **Settings → Appearance → Header Backdrop** set to **All Workspaces**, Mail's quiet sky strip now spans the full width of the app across the inbox, conversation reader, and right side panel (including the person header, Schedule sidebar, empty states, and collapsed panel strip) at one synchronized height with split-inbox tabs moved cleanly below the header. Long conversation subjects truncate to a single line in the reader header (hover to see the full subject), and right-rail actions such as **Find Times** and **Get Brief** sit beside the contact so the rail stays steady as suggestions load.
+- Mail's header is now the same height as the headers in the rest of the app.
+- The side panel's header shows the person you're corresponding with as a compact card: their picture or initial and their name, lined up with the conversation's subject. Their address and role are a hover away, on the name's contact card.
+- Mail's inbox, conversation, and side panel headers now line up at one height, with the conversation subject level with the inbox title, whether **Header Backdrop** is on or off. The conversation header names the account the same way as the inbox, hides labels that repeat the folder you're in, mutes **Re:** and **Fwd:**, and groups its buttons by task.
+- In the Mail side panel, hover over a person's name to see their contact card, or click it to open them in **Contacts**.
+- The selected conversation now has a softer, full-width highlight with square corners and a clear accent line.
+- When you confirm a delivery on a message with a trusted S/MIME signature,
+  the confirmation now also applies to that sender's future messages, as it
+  already did for mail that passes DMARC.
+- Meeting **Preparation** now shows saved **Contact notes** for attendees (auto-collapsed on meetings with more than four external attendees) and opens the contact when clicked.
+- **All Notes** and **Starred** in **Notes** now sort by when each note was last edited rather than when it was last opened, so viewing an older note without changing it no longer moves it to the top of the list.
+- Open-ended meeting suggestions now appear as follow-up tasks in **Suggestions** instead of showing a second **Find Times** button, while the header's **Find Times** button still reuses the suggested date range.
+- The **Daily Note** in **Today** no longer repeats the date or shows writing instructions, so your
+  note starts higher and lines up with the heading above it.
+- Workspace headers across Today, Mail, Calendar, Tasks, Notes, Contacts, Files, and Inbox Assistants now share a consistent height, title position, and eyebrow layout, with the Calendar header spanning above the right side panel.
+- The optional Day and Evening Backdrop in **Settings → Appearance → Header Backdrop** now offers **Off**, **Today Only**, and **All Workspaces**, continuing horizontally as one sky scene across workspaces with a quiet gradient strip behind Mail headers.
+
+### Fixed
+- Archiving or moving to the next conversation no longer makes Mail's headers flash: the conversation header and side panel stay in place while the next conversation opens, and "Loading conversation…" appears only if opening takes a moment.
+- The conversation toolbar's buttons no longer shift between conversations. **Unsubscribe** always keeps its place and is unavailable when a message has no unsubscribe link.
+- When a brief runs out of output space, the **Brief** card now offers a **Try Again** button, and retrying after a failed refresh runs the refresh again.
+- Stopped offering or accepting organization Google sign-in setups for personal `@gmail.com` and `@googlemail.com` calendar accounts; they now always use ThreeStrands’ default Google Calendar sign-in (or report when it is unavailable in a local build).
+- When Google stops accepting a calendar account's sign-in, **Settings → Calendar Accounts** now marks that account
+  **Needs reconnect** with a **Reconnect** button instead of showing it as connected.
+- One calendar account that can't load no longer hides the calendars of your other accounts; the error now appears on
+  the account it belongs to.
+- <kbd>Tab</kbd> and <kbd>Shift</kbd>+<kbd>Tab</kbd> still switch between Split Inboxes after you select text in the conversation sidebar.
+- Searching and filtering in **Files**, searching in **Link to…**, and typing a link in a note no longer empty the results and refill them on each change.
+- Related files and conversations, linked notes, and meeting recordings stay in place while they refresh instead of disappearing and reappearing.
+- **Find Times** and **Get Brief** are the same width when they're stacked in Mail's side panel.
+- Clicking the body of an HTML email in a conversation now selects that message, matching clicking its header.
+- Clicking a sender's name in the reader no longer leaves it underlined.
+- Suggested times in **Reschedule** use compact time ranges and the standard button text size. The proposed time stays behind the pinned **Edit Event** footer as you scroll.
+- Availability warnings and save errors stay visible beside **Save Changes** in **Edit Event**.
+- Changing weeks or choosing **Refresh** while finding a new meeting time no longer makes the calendar and suggested times vanish and reappear.
+- Mail Accounts and Calendar Accounts show a single **Disconnect Account** action when Replicated Sync is inactive or you haven’t joined or created a sync group.
+- Long **Sender checks** descriptions wrap in the conversation sidebar so you can read the full text.
+
 ## 0.217.1 — 2026-12-20
 
 ### Improved
