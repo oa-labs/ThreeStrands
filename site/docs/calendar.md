@@ -57,6 +57,8 @@ If a brief already suggested a meeting, Find Times starts with those dates. If t
 
 With an AI provider, when an email offers several meeting times, such as "1. Tuesday at 10 or 2. Wednesday at 3", its brief picks them up and Find Times lists each option with its number from the email. Every exact option is checked against your calendars, and each is marked **Free** or **Conflict**, or **Outside your usual hours**. Conflicts, evenings, and weekends stay in the list so you can see why a time doesn't work.
 
+An email can also offer dates with no times, such as "Dinner: Jan. 9, 15, 16". Each date is checked against the hours and default meeting length of the profile for that meal or coffee, or your account's profile when the email names none: a date that fits shows every free opening long enough for the meeting, and one that doesn't says so. Tick a free date to offer all its openings in your reply. If the meal or coffee has no associated profile, choose hours on the card before the dates are checked.
+
 1. Select the free times you want to accept.
 2. Click **Draft Reply With Selected Times**, or **Insert Selected Times** while composing. The times are checked again first; if your calendar changed, the list updates for you to review.
 
