@@ -292,6 +292,26 @@ pub(crate) fn set_snooze_returns_unread(value: bool, state: State<'_, AppState>)
     Ok(())
 }
 
+/// The Verify Sender Signatures choice (`known`, `all`, or `manual`).
+/// Kept on this device only: unlike retention, the setter records
+/// nothing for replicated sync, and settings transfer never carries it.
+#[tauri::command]
+pub(crate) async fn get_signature_verification(state: State<'_, AppState>) -> AppResult<String> {
+    let database = state.database.clone();
+    let setting = run_database_task(move || database.signature_verification()).await?;
+    Ok(setting.as_str().to_string())
+}
+
+#[tauri::command(async)]
+pub(crate) fn set_signature_verification(
+    value: String,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    let setting = crate::db::SignatureVerification::parse(&value)?;
+    state.database.set_signature_verification(setting)?;
+    Ok(())
+}
+
 #[tauri::command(async)]
 pub(crate) fn set_retention_days(days: Option<i64>, state: State<'_, AppState>) -> AppResult<()> {
     state.database.set_retention_days(days)?;

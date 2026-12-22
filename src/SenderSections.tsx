@@ -167,19 +167,57 @@ function detailsSummary(details: TrustFinding[]): string {
   }).join(" · ");
 }
 
+/**
+ * Explicitly checks a message's sender signatures when the Verify
+ * Sender Signatures setting skipped the automatic check. The
+ * refreshed trust read (automatic, now returning the stored verdict)
+ * replaces the report through the same refresh the sender-feedback
+ * actions use.
+ */
+function CheckSenderSignatures({ messageId }: { messageId: string }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const check = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await mailClient.checkMessageTrust(messageId);
+      window.dispatchEvent(new Event(SENDER_FEEDBACK_CHANGED));
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="context-sender-actions">
+      <button type="button" className="btn btn-sm" disabled={busy} onClick={() => { void check(); }}>
+        {busy ? "Checking…" : "Check Sender Signatures"}
+      </button>
+      {error ? <p role="alert">Couldn’t check sender signatures: {error}</p> : null}
+    </div>
+  );
+}
+
 /** The folded Details under a trust report: sender checks, sites, and tracking. */
-export function TrustDetails({ details }: { details: TrustFinding[] }) {
+export function TrustDetails({ details, messageId, unchecked = false }: { details: TrustFinding[]; messageId?: string; unchecked?: boolean }) {
   const [open, setOpen] = useState(false);
   const id = useId();
-  if (details.length === 0) return null;
+  const showCheck = unchecked && Boolean(messageId);
+  // With nothing left to fold (the not-checked row moved up into the
+  // section's rows), the explicit-check button still belongs here.
+  if (details.length === 0 && !showCheck) return null;
   return (
     <div className="context-trust-details">
-      <button type="button" className="context-trust-details-toggle" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
-        <span className="context-row-glyph" aria-hidden="true">{open ? <ChevronDown size={ICON_SIZE.xs} /> : <ChevronRight size={ICON_SIZE.xs} />}</span>
-        <span className="context-trust-details-label">Details</span>
-        <span className="context-trust-details-summary">{detailsSummary(details)}</span>
-      </button>
-      <div id={id} hidden={!open}>{details.map((finding) => trustRow(finding))}</div>
+      {details.length > 0 ? <>
+        <button type="button" className="context-trust-details-toggle" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
+          <span className="context-row-glyph" aria-hidden="true">{open ? <ChevronDown size={ICON_SIZE.xs} /> : <ChevronRight size={ICON_SIZE.xs} />}</span>
+          <span className="context-trust-details-label">Details</span>
+          <span className="context-trust-details-summary">{detailsSummary(details)}</span>
+        </button>
+        <div id={id} hidden={!open}>{details.map((finding) => trustRow(finding))}</div>
+      </> : null}
+      {showCheck && messageId ? <CheckSenderSignatures key={`check-${messageId}`} messageId={messageId} /> : null}
     </div>
   );
 }
@@ -337,7 +375,7 @@ export function TrustSection({ message, subject, bulk, prior, onShowLink }: {
       label="Sender checks"
       limit={report.rows.length}
       rows={report.rows.map((finding) => trustRow(finding, onShowLink))}
-      closing={<><TrustDetails key={`details-${message.id}`} details={report.details} />{report.feedback ? <SenderFeedback key={`feedback-${message.id}`} messageId={message.id} feedback={report.feedback} /> : null}</>}
+      closing={<><TrustDetails key={`details-${message.id}`} details={report.details} messageId={message.id} unchecked={report.unchecked} />{report.feedback ? <SenderFeedback key={`feedback-${message.id}`} messageId={message.id} feedback={report.feedback} /> : null}</>}
     />
   );
 }

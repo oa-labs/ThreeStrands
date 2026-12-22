@@ -521,9 +521,28 @@ pub(crate) async fn message_trust(
     state: State<'_, AppState>,
 ) -> AppResult<Option<sender_trust::MessageTrust>> {
     // Best effort: a fresh verdict (persisted, or transient this once)
-    // feeds the same read; failure just means "not checked".
+    // feeds the same read; failure just means "not checked". This
+    // read is the automatic check, so it obeys the Verify Sender
+    // Signatures setting.
     let (verdict, smime_verdict) =
         crate::mail_verification::ensure_for_message(&state, &message_id).await;
+    let database = state.database.clone();
+    run_database_task(move || {
+        database.message_trust_with_verdicts(&message_id, verdict.as_ref(), smime_verdict.as_ref())
+    })
+    .await
+}
+
+/// The Trust section's check button: an explicit request, so the
+/// full check runs whatever the Verify Sender Signatures setting
+/// says, and the refreshed trust read comes back with the verdict.
+#[tauri::command]
+pub(crate) async fn check_message_trust(
+    message_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<Option<sender_trust::MessageTrust>> {
+    let (verdict, smime_verdict) =
+        crate::mail_verification::ensure_for_message_explicit(&state, &message_id).await;
     let database = state.database.clone();
     run_database_task(move || {
         database.message_trust_with_verdicts(&message_id, verdict.as_ref(), smime_verdict.as_ref())

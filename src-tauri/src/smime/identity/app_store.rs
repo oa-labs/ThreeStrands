@@ -420,7 +420,7 @@ Hello signed world.\r\n";
 
         let wrapped = sign_for_send(SIMPLE, Some(&store), "alice@example.com", None, test_now())
             .expect("signs through the store");
-        let report = verify(&wrapped, &MockTrustVerifier::trusted(), test_now());
+        let report = verify(&wrapped, &MockTrustVerifier::trusted(), test_now(), true);
         assert_eq!(report.outcome, SmimeOutcome::Trusted, "{report:?}");
     }
 

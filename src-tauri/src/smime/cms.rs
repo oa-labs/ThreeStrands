@@ -184,11 +184,13 @@ impl DigestKind {
 
 /// Per-message inputs the cryptographic layer must not guess: the
 /// single `From:` mailbox (root header, extracted by the caller), the
-/// evaluation instant, and the trust verifier.
+/// evaluation instant, the trust verifier, and whether chain
+/// evaluation may fetch over the network.
 pub struct VerifyContext<'a> {
     pub from: Option<String>,
     pub now: SystemTime,
     pub trust: &'a dyn SmimeTrustVerifier,
+    pub allow_network: bool,
 }
 
 /// Verify every `SignerInfo` of a parsed `SignedData` against
@@ -367,7 +369,9 @@ fn verify_signer(
             .filter(|(index, _)| *index != leaf_index)
             .map(|(_, der)| der.clone())
             .collect();
-        let trust = ctx.trust.evaluate(&leaf_der, &intermediates, ctx.now);
+        let trust = ctx
+            .trust
+            .evaluate(&leaf_der, &intermediates, ctx.now, ctx.allow_network);
         flags.outcome(trust)
     };
     // Carry the leaf DER for trusted-sender certificate harvest. Empty

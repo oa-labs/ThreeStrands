@@ -457,6 +457,28 @@ impl Database {
         })
     }
 
+    /// Whether the sender of `message_id` is someone the user knows:
+    /// the user has sent mail to the From address (in any account) or
+    /// saved it as a contact. This is the same pair of signals
+    /// [`Self::sender_familiarity`] reports as `sentCount` and
+    /// `contactName`, so the automatic-verification gate and the
+    /// Trust section's history agree. A missing message or sender
+    /// address is not known.
+    pub fn sender_is_known(&self, message_id: &str) -> DbResult<bool> {
+        self.with_read_connection(|connection| {
+            let known: i64 = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM messages WHERE id = ?1 AND (
+                     EXISTS(SELECT 1 FROM contact_interactions
+                            WHERE direction = 'sent' AND email = messages.sender_email)
+                     OR EXISTS(SELECT 1 FROM contact_addresses
+                               WHERE email = messages.sender_email)))",
+                [message_id],
+                |row| row.get(0),
+            )?;
+            Ok(known != 0)
+        })
+    }
+
     /// Trust signals read from the message's stored headers, or None when
     /// its provider payload is not cached (or cannot be read). The
     /// authentication verdicts come from the persisted DKIM verdict when

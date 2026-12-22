@@ -39,7 +39,7 @@ fn trusted() -> MockTrustVerifier {
 }
 
 fn verify_with(raw: &[u8], trust: &MockTrustVerifier, now: SystemTime) -> VerificationReport {
-    verify(raw, trust, now)
+    verify(raw, trust, now, true)
 }
 
 /// A `now` inside the committed fixtures' validity window. Fixtures

@@ -1562,3 +1562,67 @@ fn expired_harvested_certificates_are_pruned() {
         0
     );
 }
+
+#[test]
+fn sender_is_known_only_for_sent_to_or_saved_senders() {
+    let database = database();
+    database
+        .upsert_thread(
+            ACCOUNT,
+            &[from(
+                "incoming",
+                "chat",
+                "2026-09-03T10:00:00Z",
+                "Ana Ruiz <ana@studio.example>",
+                &["INBOX"],
+            )],
+        )
+        .unwrap();
+    assert!(
+        !database.sender_is_known("incoming").unwrap(),
+        "merely received mail does not make a sender known"
+    );
+    assert!(
+        !database.sender_is_known("missing").unwrap(),
+        "a missing message is not known"
+    );
+
+    // Mail the user sent to Ana makes her known. (One upsert for the
+    // thread, as `sender_familiarity`'s own tests seed it.)
+    let mut sent = message("outgoing", "chat", "2026-09-04T10:00:00Z", "Thanks");
+    sent.from = ACCOUNT.into();
+    sent.to = vec!["Ana Ruiz <ana@studio.example>".into()];
+    database
+        .upsert_thread(
+            ACCOUNT,
+            &[
+                from(
+                    "incoming",
+                    "chat",
+                    "2026-09-03T10:00:00Z",
+                    "Ana Ruiz <ana@studio.example>",
+                    &["INBOX"],
+                ),
+                sent,
+            ],
+        )
+        .unwrap();
+    assert!(database.sender_is_known("incoming").unwrap());
+
+    // A saved contact counts without any sent mail.
+    database
+        .upsert_thread(
+            ACCOUNT,
+            &[from(
+                "from-jane",
+                "jane",
+                "2026-09-03T10:00:00Z",
+                "Jane Rivera <jane@partner.example>",
+                &["INBOX"],
+            )],
+        )
+        .unwrap();
+    assert!(!database.sender_is_known("from-jane").unwrap());
+    save_contact(&database, "Jane Rivera", &["jane@partner.example"]);
+    assert!(database.sender_is_known("from-jane").unwrap());
+}

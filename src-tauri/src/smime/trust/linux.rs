@@ -61,7 +61,10 @@ impl SmimeTrustVerifier for LinuxTrustVerifier {
         leaf_der: &[u8],
         intermediates_der: &[Vec<u8>],
         now: SystemTime,
+        _allow_network: bool,
     ) -> TrustResult {
+        // Path validation against local roots never touches the
+        // network, in either mode.
         let anchors = SYSTEM_ANCHORS.get_or_init(load_anchors);
         pathval::validate(anchors, leaf_der, intermediates_der, now)
     }

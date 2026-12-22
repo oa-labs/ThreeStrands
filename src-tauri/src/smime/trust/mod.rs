@@ -59,6 +59,14 @@ pub enum TrustResult {
 /// `signingTime` or `Date:` — matching the strict current-time rule in
 /// `docs/mail-verification-plan.md`.
 ///
+/// `allow_network` separates automatic evaluation from an explicit
+/// user-requested check: automatic evaluation must not fetch
+/// intermediates or revocation data over the network (a fetch would
+/// tell the issuer, and with it the sender, that the message was
+/// opened), so backends disable network retrieval when it is false.
+/// Linux path validation is already offline and ignores the flag.
+/// Explicit checks pass `true` for the OS defaults.
+///
 /// Implementations must not panic on malformed DER: the bytes come from
 /// an untrusted message, so return [`TrustResult::UntrustedIssuer`] or
 /// [`TrustResult::Unavailable`] instead.
@@ -68,6 +76,7 @@ pub trait SmimeTrustVerifier: Send + Sync {
         leaf_der: &[u8],
         intermediates_der: &[Vec<u8>],
         now: SystemTime,
+        allow_network: bool,
     ) -> TrustResult;
 }
 
@@ -82,6 +91,7 @@ impl SmimeTrustVerifier for UnavailableTrustVerifier {
         _leaf_der: &[u8],
         _intermediates_der: &[Vec<u8>],
         _now: SystemTime,
+        _allow_network: bool,
     ) -> TrustResult {
         TrustResult::Unavailable
     }
@@ -126,6 +136,7 @@ impl SmimeTrustVerifier for MockTrustVerifier {
         _leaf_der: &[u8],
         _intermediates_der: &[Vec<u8>],
         _now: SystemTime,
+        _allow_network: bool,
     ) -> TrustResult {
         self.result
     }

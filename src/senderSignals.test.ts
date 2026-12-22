@@ -281,7 +281,25 @@ describe("trust findings", () => {
     expect(first(trust(null))).toMatchObject({ tone: "info", title: "No sender checks", detail: "ThreeStrands has not checked this sender yet" });
     expect(first(trust(verdicts("neutral", null)))).toMatchObject({ tone: "info", title: "No sender checks", detail: "ThreeStrands couldn't verify a DKIM signature for this message" });
     expect(first(trust(verdicts("none", null)))).toMatchObject({ tone: "info", title: "No sender checks", detail: "This message has no DKIM signature" });
-    expect(report(null)).toEqual({ summary: null, rows: [], details: [] });
+    expect(report(null)).toEqual({ summary: null, rows: [], details: [], unchecked: false });
+  });
+
+  it("marks only an unskipped, unverdicted message unchecked for the check button", () => {
+    // No DKIM verdict: the setting may have skipped the check.
+    expect(report(trust(null)).unchecked).toBe(true);
+    // Any stored verdict — pass or neutral — counts as checked.
+    expect(report(trust(verdicts("pass", "pass", true, ["launch.example"]))).unchecked).toBe(false);
+    expect(report(trust(verdicts("neutral", null))).unchecked).toBe(false);
+    // An unchecked S/MIME signature alone also offers the check.
+    const smimeNotChecked = trust(verdicts("pass", "pass", true, ["launch.example"]), {
+      smime: {
+        kind: "detachedSigned", status: "notChecked", certificate: null,
+        digestAlgorithm: null, signatureAlgorithm: null, signingTime: null, verifiedAt: null,
+      },
+    });
+    expect(report(smimeNotChecked).unchecked).toBe(true);
+    // No stored headers at all: nothing to check.
+    expect(report(null).unchecked).toBe(false);
   });
 
   it("lists warnings as rows and folds the verdict, sites, and tracking into details", () => {

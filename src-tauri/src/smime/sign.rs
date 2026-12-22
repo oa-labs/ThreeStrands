@@ -1487,7 +1487,7 @@ Hello signed world.\r\n\
 Second line.\r\n";
 
     fn assert_trusted(wrapped: &[u8], now: SystemTime) -> crate::smime::VerificationReport {
-        let report = verify(wrapped, &MockTrustVerifier::trusted(), now);
+        let report = verify(wrapped, &MockTrustVerifier::trusted(), now, true);
         assert_eq!(report.kind, SmimeKind::DetachedSigned, "{report:?}");
         assert_eq!(report.outcome, SmimeOutcome::Trusted, "{report:?}");
         report
@@ -1723,7 +1723,7 @@ Second line.\r\n";
             .expect("body present");
         let mut tampered = wrapped.clone();
         tampered[pos] = b'J';
-        let report = verify(&tampered, &MockTrustVerifier::trusted(), test_now());
+        let report = verify(&tampered, &MockTrustVerifier::trusted(), test_now(), true);
         assert_eq!(report.outcome, SmimeOutcome::InvalidSignature, "{report:?}");
     }
 

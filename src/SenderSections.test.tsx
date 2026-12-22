@@ -5,7 +5,7 @@ import { mailClient } from "./data/client";
 import type { Message, MessageTrust, SenderDeliveryPattern, SenderFamiliarity, SmimeVerdict } from "./domain";
 import type { TrustReport } from "./senderSignals";
 
-vi.mock("./data/client", () => ({ mailClient: { confirmSenderDelivery: vi.fn(), forgetSenderDelivery: vi.fn(), messageTrust: vi.fn(), senderFamiliarity: vi.fn() } }));
+vi.mock("./data/client", () => ({ mailClient: { confirmSenderDelivery: vi.fn(), forgetSenderDelivery: vi.fn(), messageTrust: vi.fn(), checkMessageTrust: vi.fn(), senderFamiliarity: vi.fn() } }));
 
 const pattern = (id: string, linkOrigins: string[]): SenderDeliveryPattern => ({
   id, senderEmail: "requests@signing.example", replyTo: null, linkOrigins, authenticated: true,
@@ -92,5 +92,56 @@ describe("TrustSection S/MIME row", () => {
     const section = await screen.findByRole("region", { name: "Sender checks" });
     expect(within(section).getByText("S/MIME not checked")).toBeVisible();
     expect(within(section).queryByRole("button", { name: "View certificate" })).not.toBeInTheDocument();
+  });
+});
+
+describe("TrustSection check button", () => {
+  const message: Message = {
+    id: "m1", threadId: "t1", sender: "Ada Lovelace <ada@example.com>", recipients: ["me@example.com"],
+    sentAt: "2026-09-01T10:00:00Z", bodyHtml: "<p>Hello</p>", bodyText: "Hello", unread: false, attachments: [],
+  };
+  const familiarity: SenderFamiliarity = {
+    sentCount: 0, firstSentAt: null, receivedBefore: true, firstReceivedAt: "2026-01-01T00:00:00Z",
+    contactName: null, nameMatches: [], knownDomains: [],
+  };
+  const trustWith = (authentication: MessageTrust["authentication"]): MessageTrust => ({
+    fromDomain: "example.com", authentication, replyTo: null, smime: null,
+  });
+
+  afterEach(() => { cleanup(); vi.clearAllMocks(); });
+
+  it("offers an explicit check when no DKIM verdict was computed automatically", async () => {
+    vi.mocked(mailClient.messageTrust).mockResolvedValue(trustWith(null));
+    vi.mocked(mailClient.senderFamiliarity).mockResolvedValue(familiarity);
+    vi.mocked(mailClient.checkMessageTrust).mockResolvedValue(trustWith(null));
+    render(<TrustSection message={message} subject="Hello" bulk />);
+    const section = await screen.findByRole("region", { name: "Sender checks" });
+    expect(within(section).getByText("ThreeStrands has not checked this sender yet")).toBeVisible();
+
+    fireEvent.click(within(section).getByRole("button", { name: "Check Sender Signatures" }));
+    await waitFor(() => expect(mailClient.checkMessageTrust).toHaveBeenCalledWith("m1"));
+    // The refreshed read replaces the report.
+    await waitFor(() => expect(mailClient.messageTrust).toHaveBeenCalledTimes(2));
+  });
+
+  it("offers no check button once a verdict is on show", async () => {
+    vi.mocked(mailClient.messageTrust).mockResolvedValue(trustWith({
+      spf: null, dkim: "pass", dmarc: "pass", dkimDomains: ["example.com"], spfDomains: [], dkimAligned: true,
+    }));
+    vi.mocked(mailClient.senderFamiliarity).mockResolvedValue(familiarity);
+    render(<TrustSection message={message} subject="Hello" bulk />);
+    const section = await screen.findByRole("region", { name: "Sender checks" });
+    expect(within(section).getByText("Sender verified")).toBeVisible();
+    expect(within(section).queryByRole("button", { name: "Check Sender Signatures" })).not.toBeInTheDocument();
+  });
+
+  it("shows an alert instead of failing silently when the check cannot run", async () => {
+    vi.mocked(mailClient.messageTrust).mockResolvedValue(trustWith(null));
+    vi.mocked(mailClient.senderFamiliarity).mockResolvedValue(familiarity);
+    vi.mocked(mailClient.checkMessageTrust).mockRejectedValue(new Error("provider unavailable"));
+    render(<TrustSection message={message} subject="Hello" bulk />);
+    const section = await screen.findByRole("region", { name: "Sender checks" });
+    fireEvent.click(await within(section).findByRole("button", { name: "Check Sender Signatures" }));
+    expect(await within(section).findByRole("alert")).toHaveTextContent("provider unavailable");
   });
 });

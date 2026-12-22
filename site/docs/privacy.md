@@ -75,10 +75,10 @@ Checks run locally and explain suspicious addresses, display-name mismatches, ne
 
 ## Sender Signature Lookups {#sender-signature-lookups}
 
-When you open a message someone else sent, or choose **Unsubscribe**, ThreeStrands checks the sender's signature. There is no setting to turn this off.
+When you open a message someone else sent, ThreeStrands can check the sender's signature automatically — or only when you ask. **Settings → Privacy → Verify Sender Signatures** chooses: **Automatically for People You Know** (the default) checks only senders you've written to or saved as a contact, and only signatures from their own domain; **Automatically for Everyone** checks every sender; **Only When I Ask** never checks on its own. **Check Sender Signatures** in a message's Sender checks, and **Unsubscribe**, always check. The choice stays on this device; it is not exported or synced.
 
 - **DKIM and DMARC:** the app looks up the signing domain's public key and email policy through your operating system's DNS resolver. The lookup carries domain names, never message content, but whoever runs your resolver can see which domains are checked. A sender chooses the name that is looked up, so one who makes it unique to you could learn that you opened the message, even with remote images blocked. The result is saved, so reopening a message doesn't check it again.
-- **S/MIME:** macOS and Windows check the sender's certificate and may contact its certificate authority, or another address named in the certificate, which reveals your IP address to it. Linux does not check for revocation.
+- **S/MIME:** automatic checks never contact the network. When you explicitly check a signed message, or choose **Unsubscribe**, macOS and Windows may contact its certificate authority, or another address named in the certificate, which reveals your IP address to it. Linux does not check for revocation.
 
 ThreeStrands keeps the S/MIME certificates of senders whose signed mail was trusted on this computer. They are never exported or synced. On Linux, a signing certificate you import is kept, with its private key, in your operating system's credential store.
 

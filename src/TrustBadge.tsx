@@ -134,7 +134,7 @@ export function TrustBadge({ messageId, report, onShowLink }: { messageId: strin
             {label}
           </div>
           {report.rows.map((finding) => trustRow(finding, onShowLink ? (link) => { close(); onShowLink(link); } : undefined))}
-          <TrustDetails details={report.details} />
+          <TrustDetails details={report.details} messageId={messageId} unchecked={report.unchecked} />
           {careful && report.feedback ? <SenderFeedback key={messageId} messageId={messageId} feedback={report.feedback} /> : null}
         </div>,
         document.body,

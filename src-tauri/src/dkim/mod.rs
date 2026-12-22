@@ -723,6 +723,44 @@ fn aligns_loosely(from_domain: &str, signer_domain: &str) -> bool {
     is_domain_or_subdomain(from_domain, signer_domain)
 }
 
+/// The `d=` signing domain of one DKIM-Signature header, read
+/// leniently (tag list plus domain cleaning only): the privacy gate
+/// asks which domains verification *would* query before paying for
+/// strict parsing, and strict parsing still happens inside
+/// [`evaluate_signature`] before any DNS query. `None` when the
+/// header carries no usable `d=`.
+fn signature_domain(field: &HeaderField) -> Option<String> {
+    let tag_list = parse_tag_list(&field.value)?;
+    let raw = tag_list.tags.get("d")?;
+    clean_domain(raw)
+}
+
+fn header_signature_domain(headers: &[HeaderField], index: usize) -> Option<String> {
+    signature_domain(headers.get(index)?)
+}
+
+/// Whether `raw` carries at least one DKIM signature whose `d=`
+/// aligns loosely with the single From domain. Automatic
+/// verification in the "people you know" mode runs only then, so a
+/// spoofed known address cannot direct a DNS lookup at an unrelated
+/// domain.
+pub(crate) fn has_aligned_signature(raw: &[u8]) -> bool {
+    let parsed = parse_message(raw);
+    let Some(from_domain) = parse::from_domain(&parsed.headers) else {
+        return false;
+    };
+    parsed
+        .headers
+        .iter()
+        .enumerate()
+        .filter(|(_, field)| field.name_lower == "dkim-signature")
+        .take(MAX_DKIM_SIGNATURES)
+        .any(|(index, _)| {
+            header_signature_domain(&parsed.headers, index)
+                .is_some_and(|domain| aligns_loosely(&from_domain, &domain))
+        })
+}
+
 /// Verify all DKIM signatures on a message and summarize the outcome.
 ///
 /// `raw` is the exact RFC 5322 byte string; bare-LF line endings are
@@ -737,6 +775,31 @@ pub async fn verify_dkim(
     raw: &[u8],
     now: SystemTime,
     resolver: &dyn TxtResolver,
+) -> VerificationOutcome {
+    verify_dkim_inner(raw, now, resolver, false).await
+}
+
+/// Like [`verify_dkim`], but signatures whose `d=` does not align
+/// loosely with the From domain are not evaluated at all: no DNS
+/// query is issued for them and they contribute no outcome. This is
+/// the automatic check for the "people you know" privacy mode, where
+/// an aligned signature from a known sender is the only one worth
+/// querying. Callers gate on [`has_aligned_signature`] first, so an
+/// all-unaligned message never reaches here; if it does, the result
+/// reads as no signature rather than a pass or failure.
+pub(crate) async fn verify_dkim_aligned_only(
+    raw: &[u8],
+    now: SystemTime,
+    resolver: &dyn TxtResolver,
+) -> VerificationOutcome {
+    verify_dkim_inner(raw, now, resolver, true).await
+}
+
+async fn verify_dkim_inner(
+    raw: &[u8],
+    now: SystemTime,
+    resolver: &dyn TxtResolver,
+    aligned_only: bool,
 ) -> VerificationOutcome {
     let parsed = parse_message(raw);
     let from_domain = parse::from_domain(&parsed.headers);
@@ -775,6 +838,18 @@ pub async fn verify_dkim(
         );
     } else {
         for &index in &signature_indices {
+            if aligned_only {
+                // Skip before evaluation (and therefore before any
+                // DNS query) unless this signature's domain aligns
+                // with the From domain.
+                let aligned = from_domain.as_ref().is_some_and(|from| {
+                    header_signature_domain(&parsed.headers, index)
+                        .is_some_and(|domain| aligns_loosely(from, &domain))
+                });
+                if !aligned {
+                    continue;
+                }
+            }
             let outcome =
                 evaluate_signature(&parsed.headers, &parsed.body, index, now_secs, resolver).await;
             signatures.push(outcome);

@@ -12,6 +12,17 @@
 //! from its body cache with no extra traffic. Raw bytes are never
 //! stored. Nothing here logs a message id together with a domain,
 //! selector, DNS name, or certificate detail above debug level.
+//!
+//! Automatic checks (the Trust section read) obey the Verify Sender
+//! Signatures setting, because a DNS lookup or a certificate fetch
+//! can tell a sender the message was opened: `manual` never looks
+//! anything up, `known` (the default) looks only for known senders'
+//! aligned signatures, and `all` checks everyone. Automatic S/MIME
+//! chain evaluation is offline in every mode, and only a Trusted
+//! offline result is persisted. Explicit checks (the Trust section's
+//! check button and one-click unsubscribe) always run the full
+//! check with the OS defaults. A check skipped by the setting
+//! stores nothing and reads as not checked.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -20,12 +31,13 @@ use std::time::SystemTime;
 use chrono::Utc;
 
 use crate::db::{
-    payload_smime_kind, Database, PayloadSmimeKind, SmimeCertificateRecord, StoredSignature,
-    StoredSmimeCertificate, StoredSmimeSigner, StoredSmimeVerification, StoredVerification,
+    payload_smime_kind, Database, PayloadSmimeKind, SignatureVerification, SmimeCertificateRecord,
+    StoredSignature, StoredSmimeCertificate, StoredSmimeSigner, StoredSmimeVerification,
+    StoredVerification,
 };
 use crate::dkim::{
-    verify_dkim, DmarcOutcome, NeutralReason, SignatureOutcome, SigningAlgorithm,
-    VerificationOutcome, VerificationSummary,
+    has_aligned_signature, verify_dkim, verify_dkim_aligned_only, DmarcOutcome, NeutralReason,
+    SignatureOutcome, SigningAlgorithm, VerificationOutcome, VerificationSummary,
 };
 use crate::dns::{CachingResolver, SharedTxtResolver};
 use crate::mime::{MimePart, RawMessage};
@@ -36,6 +48,17 @@ use crate::{run_database_task, AppState};
 /// instead of paying a `format=raw` fetch (which re-downloads attachments
 /// the synced payload leaves out).
 const GMAIL_RAW_SIZE_LIMIT: u64 = 5 * 1024 * 1024;
+
+/// Who asked for a check. Automatic checks ride along with reading
+/// the Trust section, so they obey the Verify Sender Signatures
+/// setting and keep S/MIME chain evaluation offline. Explicit
+/// checks (the Trust section's check button, one-click
+/// unsubscribe) always run in full.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VerificationRequest {
+    Automatic,
+    Explicit,
+}
 
 pub(crate) struct MailVerificationService {
     database: Arc<Database>,
@@ -82,9 +105,54 @@ impl MailVerificationService {
         self
     }
 
+    /// The full check: every DKIM signature, DMARC for aligned
+    /// passes, and S/MIME chain evaluation with the OS defaults
+    /// (network allowed). Used for explicit requests — the Trust
+    /// section's check button and one-click unsubscribe — which the
+    /// Verify Sender Signatures setting never gates.
+    pub async fn ensure_verdicts(
+        &self,
+        message_id: &str,
+        fetch: &dyn MailFetch,
+        gmail_size_gate: bool,
+    ) -> (Option<StoredVerification>, Option<StoredSmimeVerification>) {
+        self.run_verification(
+            message_id,
+            fetch,
+            gmail_size_gate,
+            VerificationRequest::Explicit,
+        )
+        .await
+    }
+
+    /// The automatic check behind reading the Trust section. Honors
+    /// the Verify Sender Signatures setting: `manual` performs no
+    /// DKIM lookups, `known` only queries aligned signatures of
+    /// known senders, and `all` behaves like the full check for
+    /// DKIM. S/MIME chain evaluation is offline in every mode here,
+    /// and only a Trusted result is persisted; every other outcome
+    /// stays transient so an explicit check can still run. A DKIM
+    /// half skipped by the setting reports `None` and stores
+    /// nothing, reading as not checked.
+    pub(crate) async fn ensure_verdicts_automatic(
+        &self,
+        message_id: &str,
+        fetch: &dyn MailFetch,
+        gmail_size_gate: bool,
+    ) -> (Option<StoredVerification>, Option<StoredSmimeVerification>) {
+        self.run_verification(
+            message_id,
+            fetch,
+            gmail_size_gate,
+            VerificationRequest::Automatic,
+        )
+        .await
+    }
+
     /// Computes whichever verdicts are missing for one message (DKIM
     /// and/or S/MIME) and returns the ones computed by this call —
-    /// persisted when final, transient when not (`trustUnavailable`).
+    /// persisted when final, transient when not (`trustUnavailable`,
+    /// a non-Trusted automatic S/MIME result, DNS-unavailable DKIM).
     /// A stored verdict is never recomputed. One raw fetch serves both
     /// checks; the 5 MB Gmail gate applies to DKIM-only fetches, while
     /// a signed S/MIME message is fetched regardless (up to the
@@ -92,11 +160,12 @@ impl MailVerificationService {
     /// its `unsupportedEncrypted` verdict is persisted directly. When
     /// the raw bytes say the message is not S/MIME at all, nothing is
     /// stored and the S/MIME half reports `None`.
-    pub async fn ensure_verdicts(
+    async fn run_verification(
         &self,
         message_id: &str,
         fetch: &dyn MailFetch,
         gmail_size_gate: bool,
+        request: VerificationRequest,
     ) -> (Option<StoredVerification>, Option<StoredSmimeVerification>) {
         let guard = self.guard_for(message_id);
         let _permit = guard.lock().await;
@@ -109,6 +178,32 @@ impl MailVerificationService {
         let needs_smime_encrypted =
             payload_kind == Some(PayloadSmimeKind::Encrypted) && smime_stored.is_none();
 
+        // The Verify Sender Signatures setting gates only automatic
+        // DKIM lookups (and, below, S/MIME network use and
+        // persistence). Explicit checks ignore it. In `known` mode
+        // the sender must be someone the user knows before any fetch
+        // is spent on DKIM; alignment is judged from the raw bytes
+        // once fetched — fetching from the provider (Gmail API or
+        // the IMAP body cache) tells the sender nothing.
+        let explicit = request == VerificationRequest::Explicit;
+        let setting = if explicit {
+            SignatureVerification::All
+        } else {
+            self.signature_setting().await
+        };
+        let dkim_may_run = explicit
+            || match setting {
+                SignatureVerification::All => true,
+                SignatureVerification::Manual => false,
+                SignatureVerification::Known => {
+                    needs_dkim && self.sender_is_known(message_id).await
+                }
+            };
+        if needs_dkim && !dkim_may_run {
+            log::debug!("dkim verification skipped by the signature setting");
+        }
+        let aligned_only = !explicit && setting == SignatureVerification::Known && dkim_may_run;
+
         let over_gate = gmail_size_gate
             && payload_message
                 .as_ref()
@@ -116,7 +211,7 @@ impl MailVerificationService {
         if needs_dkim && over_gate && !needs_smime_signed {
             log::debug!("dkim verification skipped: message too large to fetch raw");
         }
-        let fetch_needed = needs_smime_signed || (needs_dkim && !over_gate);
+        let fetch_needed = needs_smime_signed || (needs_dkim && dkim_may_run && !over_gate);
         let raw = if fetch_needed {
             match fetch.raw_message(message_id).await {
                 Ok(raw) => Some(raw),
@@ -132,8 +227,12 @@ impl MailVerificationService {
         let mut fresh_dkim = None;
         let mut fresh_smime = None;
         if let Some(raw) = &raw {
-            if needs_dkim {
-                let outcome = verify_dkim(raw, SystemTime::now(), &*self.resolver).await;
+            if needs_dkim && dkim_may_run && (!aligned_only || has_aligned_signature(raw)) {
+                let outcome = if aligned_only {
+                    verify_dkim_aligned_only(raw, SystemTime::now(), &*self.resolver).await
+                } else {
+                    verify_dkim(raw, SystemTime::now(), &*self.resolver).await
+                };
                 let one_click_url = if outcome.unsubscribe_one_click_covered {
                     verified_one_click_url(raw, message_id)
                 } else {
@@ -147,11 +246,15 @@ impl MailVerificationService {
             }
             if needs_smime_signed {
                 // OS trust evaluation can block on network: blocking pool.
+                // Automatic checks evaluate offline (no fetch can tell
+                // the issuer the message was opened); explicit checks
+                // use the OS defaults.
                 let verifier = self.smime_trust.clone();
                 let raw_bytes = raw.clone();
                 let now = SystemTime::now();
+                let allow_network = explicit;
                 let report = tokio::task::spawn_blocking(move || {
-                    crate::smime::verify(&raw_bytes, verifier.as_ref(), now)
+                    crate::smime::verify(&raw_bytes, verifier.as_ref(), now, allow_network)
                 })
                 .await
                 .ok();
@@ -159,9 +262,19 @@ impl MailVerificationService {
                     if report.outcome != crate::smime::SmimeOutcome::NotSmime {
                         if let Some(kind) = smime_kind_name(report.kind) {
                             let row = to_stored_smime(&report, kind, Utc::now().to_rfc3339());
-                            let transient =
-                                report.outcome == crate::smime::SmimeOutcome::TrustUnavailable;
-                            if !transient && self.store_smime(message_id, &row).await.is_err() {
+                            // Automatic offline evaluation persists
+                            // only Trusted: any other outcome may
+                            // reflect a chain only a network fetch
+                            // could complete, so it stays transient
+                            // and an explicit check can still run.
+                            // Explicit checks persist everything
+                            // except trust-unavailable, as before.
+                            let persist = if explicit {
+                                report.outcome != crate::smime::SmimeOutcome::TrustUnavailable
+                            } else {
+                                report.outcome == crate::smime::SmimeOutcome::Trusted
+                            };
+                            if persist && self.store_smime(message_id, &row).await.is_err() {
                                 log::debug!("smime verdict computed but could not be stored");
                             }
                             // Harvest trusted signers' certificates for
@@ -201,6 +314,35 @@ impl MailVerificationService {
             .entry(message_id.to_string())
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
             .clone()
+    }
+
+    /// The Verify Sender Signatures setting, read fresh for each
+    /// automatic check so a change applies to the next message
+    /// opened. A read failure falls back to the restrictive default
+    /// rather than checking everyone.
+    async fn signature_setting(&self) -> SignatureVerification {
+        let database = self.database.clone();
+        match run_database_task(move || database.signature_verification()).await {
+            Ok(setting) => setting,
+            Err(_) => {
+                log::debug!("signature verification setting unreadable; using the default");
+                SignatureVerification::Known
+            }
+        }
+    }
+
+    /// Whether the message's sender is known (mail sent to them or
+    /// a saved contact). A read failure is not known.
+    async fn sender_is_known(&self, message_id: &str) -> bool {
+        let database = self.database.clone();
+        let message_id = message_id.to_string();
+        match run_database_task(move || database.sender_is_known(&message_id)).await {
+            Ok(known) => known,
+            Err(_) => {
+                log::debug!("sender familiarity unreadable; treating sender as not known");
+                false
+            }
+        }
     }
 
     async fn stored(&self, message_id: &str) -> Option<StoredVerification> {
@@ -551,13 +693,30 @@ fn to_stored_smime(
     }
 }
 
-/// Best-effort verification for the two triggers that need a verdict (the
-/// Trust section and one-click unsubscribe): resolves the message's
-/// account and provider, then runs the service. Any failure — unknown
-/// message, disconnected account, provider error — means "not checked"
-/// and yields `(None, None)`. Each half is the verdict computed by
-/// this call (persisted when final, transient when not).
+/// Best-effort automatic verification for the Trust section read:
+/// resolves the message's account and provider, then runs the
+/// service under the Verify Sender Signatures setting. Any failure
+/// — unknown message, disconnected account, provider error — means
+/// "not checked" and yields `(None, None)`. Each half is the verdict
+/// computed by this call (persisted when final, transient when not).
 pub(crate) async fn ensure_for_message(
+    state: &AppState,
+    message_id: &str,
+) -> (Option<StoredVerification>, Option<StoredSmimeVerification>) {
+    let Some((fetch, gmail_size_gate)) = fetch_for_message(state, message_id).await else {
+        return (None, None);
+    };
+    state
+        .mail_verification
+        .ensure_verdicts_automatic(message_id, fetch.as_ref(), gmail_size_gate)
+        .await
+}
+
+/// Best-effort explicit verification for the Trust section's check
+/// button and one-click unsubscribe: the full check, whatever the
+/// Verify Sender Signatures setting says. Same "not checked"
+/// failure contract as [`ensure_for_message`].
+pub(crate) async fn ensure_for_message_explicit(
     state: &AppState,
     message_id: &str,
 ) -> (Option<StoredVerification>, Option<StoredSmimeVerification>) {
@@ -702,10 +861,19 @@ mod tests {
     /// makes. Bodies are single lines ending in CRLF, whose simple
     /// canonical form is the body itself.
     fn sign_message(headers: &[(String, String)], body: &str, signed: &[&str]) -> Vec<u8> {
+        sign_message_at(headers, body, signed, DOMAIN)
+    }
+
+    fn sign_message_at(
+        headers: &[(String, String)],
+        body: &str,
+        signed: &[&str],
+        domain: &str,
+    ) -> Vec<u8> {
         assert!(body.ends_with("\r\n") && !body.ends_with("\r\n\r\n"));
         let bh = B64.encode(Sha256::digest(body.as_bytes()));
         let tags = format!(
-            "v=1; a=ed25519-sha256; c=simple/simple; d={DOMAIN}; s={SELECTOR}; h={}; bh={bh}; b=",
+            "v=1; a=ed25519-sha256; c=simple/simple; d={domain}; s={SELECTOR}; h={}; bh={bh}; b=",
             signed.join(":")
         );
         let mut data = Vec::new();
@@ -803,6 +971,61 @@ mod tests {
 
     fn service(database: Arc<Database>, resolver: MockResolver) -> MailVerificationService {
         MailVerificationService::new(database, Arc::new(resolver))
+    }
+
+    /// Saves the fixture sender (`news@launch.example`) as a contact,
+    /// which makes them a known sender for the automatic gate.
+    fn save_news_contact(database: &Database) {
+        database
+            .save_contact_profile(&crate::models::SaveContactRequest {
+                birthday: None,
+                keep_in_touch: None,
+                id: None,
+                display_name: Some("News".into()),
+                role: None,
+                company: None,
+                phone: None,
+                location: None,
+                bio: None,
+                notes: None,
+                links: Vec::new(),
+                photo_data: None,
+                favorite: false,
+                addresses: vec!["news@launch.example".into()],
+                time_zone: None,
+            })
+            .unwrap();
+    }
+
+    /// A trust verifier that records the network flag of every call,
+    /// so tests can prove automatic evaluation stayed offline and
+    /// explicit evaluation used the OS defaults.
+    struct RecordingTrustVerifier {
+        result: crate::smime::trust::TrustResult,
+        calls: Arc<Mutex<Vec<bool>>>,
+    }
+
+    impl crate::smime::SmimeTrustVerifier for RecordingTrustVerifier {
+        fn evaluate(
+            &self,
+            _leaf_der: &[u8],
+            _intermediates_der: &[Vec<u8>],
+            _now: SystemTime,
+            allow_network: bool,
+        ) -> crate::smime::trust::TrustResult {
+            self.calls.lock().unwrap().push(allow_network);
+            self.result
+        }
+    }
+
+    fn recording_service(
+        database: Arc<Database>,
+        resolver: MockResolver,
+        result: crate::smime::trust::TrustResult,
+        calls: Arc<Mutex<Vec<bool>>>,
+    ) -> MailVerificationService {
+        MailVerificationService::new(database, Arc::new(resolver))
+            .with_smime_trust_verifier(Arc::new(RecordingTrustVerifier { result, calls }))
     }
 
     #[tokio::test]
@@ -1392,5 +1615,233 @@ Content-Type: multipart/signed; protocol=\"application/pkcs7-signature\"; bounda
                 .is_empty(),
             "invalid signature must not harvest"
         );
+    }
+
+    #[tokio::test]
+    async fn automatic_manual_setting_looks_up_nothing_until_explicitly_asked() {
+        let database = database_with_message("a-manual", 0, None);
+        database
+            .set_signature_verification(SignatureVerification::Manual)
+            .unwrap();
+        let resolver = MockResolver::new();
+        script_answers(&resolver);
+        let fetch = FakeFetch::new(signed_message());
+        let service = service(database.clone(), resolver.clone());
+
+        let (dkim, smime) = service
+            .ensure_verdicts_automatic("a-manual", &fetch, false)
+            .await;
+        assert!(dkim.is_none() && smime.is_none(), "manual skips the check");
+        assert_eq!(resolver.call_count(), 0, "manual performs no DNS lookups");
+        assert_eq!(fetch.call_count(), 0, "manual does not even fetch raw mail");
+        assert!(database.stored_verification("a-manual").unwrap().is_none());
+        let trust = database.message_trust("a-manual").unwrap().expect("trust");
+        assert!(
+            trust.authentication.is_none(),
+            "skipped reads as not checked"
+        );
+
+        // The explicit check (the button, unsubscribe) runs in full.
+        let verdict = service
+            .ensure_verdicts("a-manual", &fetch, false)
+            .await
+            .0
+            .expect("explicit check verifies");
+        assert_eq!(verdict.dkim_summary, "aligned_pass");
+        assert!(resolver.call_count() > 0);
+        assert!(database.stored_verification("a-manual").unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn automatic_known_setting_skips_unknown_senders_by_default() {
+        // No setting stored: the default is `known`.
+        let database = database_with_message("a-unknown", 0, None);
+        let resolver = MockResolver::new();
+        script_answers(&resolver);
+        let fetch = FakeFetch::new(signed_message());
+        let service = service(database.clone(), resolver.clone());
+
+        let (dkim, _) = service
+            .ensure_verdicts_automatic("a-unknown", &fetch, false)
+            .await;
+        assert!(dkim.is_none(), "an unknown sender is not auto-checked");
+        assert_eq!(resolver.call_count(), 0, "no lookups for unknown senders");
+        assert_eq!(fetch.call_count(), 0);
+        assert!(database.stored_verification("a-unknown").unwrap().is_none());
+        let trust = database.message_trust("a-unknown").unwrap().expect("trust");
+        assert!(
+            trust.authentication.is_none(),
+            "skipped reads as not checked"
+        );
+    }
+
+    #[tokio::test]
+    async fn automatic_known_setting_checks_known_senders_aligned_signatures() {
+        let database = database_with_message("a-known", 0, None);
+        save_news_contact(&database);
+        let resolver = MockResolver::new();
+        script_answers(&resolver);
+        let fetch = FakeFetch::new(signed_message());
+        let service = service(database.clone(), resolver);
+
+        let verdict = service
+            .ensure_verdicts_automatic("a-known", &fetch, false)
+            .await
+            .0
+            .expect("known sender is auto-checked");
+        assert_eq!(verdict.dkim_summary, "aligned_pass");
+        assert_eq!(verdict.dmarc.as_deref(), Some("pass"));
+        assert!(database.stored_verification("a-known").unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn automatic_known_setting_never_queries_unaligned_signatures() {
+        // A spoofed known address signed by an unrelated domain: the
+        // alignment gate must stop every lookup.
+        let database = database_with_message("a-spoofed", 0, None);
+        save_news_contact(&database);
+        let resolver = MockResolver::new();
+        resolver.answer(
+            &DnsName::parse(&format!("{SELECTOR}._domainkey.other.example")).unwrap(),
+            key_answer(),
+        );
+        resolver.answer(
+            &DnsName::parse(&format!("_dmarc.{DOMAIN}")).unwrap(),
+            dmarc_answer(),
+        );
+        let raw = sign_message_at(
+            &base_headers(),
+            "Hello body.\r\n",
+            &["from", "to", "subject", "date"],
+            "other.example",
+        );
+        let fetch = FakeFetch::new(raw);
+        let service = service(database.clone(), resolver.clone());
+
+        let (dkim, _) = service
+            .ensure_verdicts_automatic("a-spoofed", &fetch, false)
+            .await;
+        assert!(dkim.is_none(), "unaligned-only mail is not auto-checked");
+        assert_eq!(
+            resolver.call_count(),
+            0,
+            "no DNS lookup was directed elsewhere"
+        );
+        assert!(database.stored_verification("a-spoofed").unwrap().is_none());
+
+        // Explicitly asked, the same message verifies as an
+        // unaligned (third-party) pass.
+        let verdict = service
+            .ensure_verdicts("a-spoofed", &fetch, false)
+            .await
+            .0
+            .expect("explicit check verifies");
+        assert_eq!(verdict.dkim_summary, "unaligned_pass");
+        assert!(database.stored_verification("a-spoofed").unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn automatic_all_setting_checks_unknown_senders() {
+        let database = database_with_message("a-all", 0, None);
+        database
+            .set_signature_verification(SignatureVerification::All)
+            .unwrap();
+        let resolver = MockResolver::new();
+        script_answers(&resolver);
+        let fetch = FakeFetch::new(signed_message());
+        let service = service(database.clone(), resolver);
+
+        let verdict = service
+            .ensure_verdicts_automatic("a-all", &fetch, false)
+            .await
+            .0
+            .expect("everyone is auto-checked");
+        assert_eq!(verdict.dkim_summary, "aligned_pass");
+        assert!(database.stored_verification("a-all").unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn automatic_smime_is_offline_and_only_trusted_persists() {
+        use crate::smime::trust::TrustResult;
+
+        // Automatic, manual setting: S/MIME still evaluates, but
+        // offline, and an untrusted result stays transient.
+        let database = database_with_wire_message("a-smime", DETACHED_RSA, 0);
+        database
+            .set_signature_verification(SignatureVerification::Manual)
+            .unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let service = recording_service(
+            database.clone(),
+            MockResolver::new(),
+            TrustResult::UntrustedIssuer,
+            calls.clone(),
+        );
+        let fetch = FakeFetch::new(DETACHED_RSA.to_vec());
+
+        let (dkim, smime) = service
+            .ensure_verdicts_automatic("a-smime", &fetch, false)
+            .await;
+        assert_eq!(smime.expect("transient verdict").status, "untrustedIssuer");
+        assert_eq!(
+            calls.lock().unwrap().as_slice(),
+            [false],
+            "automatic chain evaluation used no network"
+        );
+        assert!(
+            database
+                .stored_smime_verification("a-smime")
+                .unwrap()
+                .is_none(),
+            "a non-Trusted offline result is not persisted"
+        );
+        // DKIM also ran from the same fetch under manual? No: manual
+        // skips DKIM lookups, and this unsigned fixture stores none.
+        assert!(dkim.is_none());
+
+        // Automatic Trusted offline persists.
+        let database = database_with_wire_message("a-smime-ok", DETACHED_RSA, 0);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let service = recording_service(
+            database.clone(),
+            MockResolver::new(),
+            TrustResult::Trusted,
+            calls.clone(),
+        );
+        let fetch = FakeFetch::new(DETACHED_RSA.to_vec());
+        let (_, smime) = service
+            .ensure_verdicts_automatic("a-smime-ok", &fetch, false)
+            .await;
+        assert_eq!(smime.expect("computed").status, "trusted");
+        assert_eq!(calls.lock().unwrap().as_slice(), [false]);
+        assert!(database
+            .stored_smime_verification("a-smime-ok")
+            .unwrap()
+            .is_some());
+
+        // Explicit evaluation uses the OS defaults (network allowed)
+        // and persists the untrusted outcome.
+        let database = database_with_wire_message("a-smime-explicit", DETACHED_RSA, 0);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let service = recording_service(
+            database.clone(),
+            MockResolver::new(),
+            TrustResult::UntrustedIssuer,
+            calls.clone(),
+        );
+        let fetch = FakeFetch::new(DETACHED_RSA.to_vec());
+        let (_, smime) = service
+            .ensure_verdicts("a-smime-explicit", &fetch, false)
+            .await;
+        assert_eq!(smime.expect("computed").status, "untrustedIssuer");
+        assert_eq!(
+            calls.lock().unwrap().as_slice(),
+            [true],
+            "explicit chain evaluation may use the network"
+        );
+        assert!(database
+            .stored_smime_verification("a-smime-explicit")
+            .unwrap()
+            .is_some());
     }
 }
