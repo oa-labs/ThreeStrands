@@ -1563,13 +1563,15 @@ test("clicking an HTML email body selects its message and clicking the sender le
 
 test("Inbox zero landscape celebrates the final archive and respects reduced motion on Undo and retry", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.addInitScript(() => localStorage.setItem("threestrands.settings.showStarredInbox", "false"));
   await page.goto("/");
+  await page.getByRole("button", { name: "Hide Getting Started" }).click();
   for (const remaining of [3, 2, 1]) {
     await expect(threadOptions(page)).toHaveCount(remaining);
     await threadOptions(page).first().click();
     await page.keyboard.press("e");
   }
-  await expect(page.getByText("This session · 3 archived")).toBeVisible();
+  await expect(page.getByText("Today · 3 archived")).toBeVisible();
   await expect(page.locator(".inbox-landscape")).toBeVisible();
   await expect(page.locator(".inbox-plane")).toHaveCSS("animation-name", "inbox-flight");
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -1577,27 +1579,34 @@ test("Inbox zero landscape celebrates the final archive and respects reduced mot
   await expect(threadOptions(page)).toHaveCount(1);
   await threadOptions(page).first().click();
   await page.keyboard.press("e");
-  await expect(page.getByText("This session · 3 archived")).toBeVisible();
+  await expect(page.getByText("Today · 3 archived")).toBeVisible();
   await expect(page.locator(".inbox-plane")).toBeHidden();
   await page.getByRole("button", { name: "Undo" }).click();
   await threadOptions(page).first().click();
   await page.keyboard.press("h");
   await page.getByRole("dialog", { name: "Snooze Conversation" }).getByRole("button", { name: "Tomorrow", exact: true }).click();
-  await expect(page.getByText("This session · 2 archived · 1 snoozed")).toBeVisible();
+  await expect(page.getByText("Today · 2 archived · 1 snoozed")).toBeVisible();
   await page.keyboard.press("g");
   await page.keyboard.press("a");
   await expect(threadOptions(page).first()).toBeVisible();
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.keyboard.press("g");
   await page.keyboard.press("i");
-  await expect(page.getByText("This session · 2 archived · 1 snoozed")).toBeVisible();
+  await expect(page.getByText("Today · 2 archived · 1 snoozed")).toBeVisible();
   await expect(page.locator(".inbox-plane")).toBeHidden();
   for (const viewport of [{ width: 1917, height: 1050 }, { width: 1180, height: 900 }]) {
     await page.setViewportSize(viewport);
     await expect.poll(async () => page.locator(".inbox-zero").evaluate(pane => {
       const scene = pane.querySelector(".inbox-landscape")?.getBoundingClientRect();
       const bounds = pane.getBoundingClientRect();
-      return scene ? Math.max(...(["left", "right", "top", "bottom"] as const)
+      const header = document.querySelector(".thread-header");
+      if (!header || getComputedStyle(header).borderBottomWidth !== "0px") return Infinity;
+      return scene ? Math.max(
+        Math.abs(bounds.left - document.querySelector(".sidebar")!.getBoundingClientRect().right),
+        Math.abs(bounds.right - window.innerWidth),
+        Math.abs(bounds.top - header.getBoundingClientRect().bottom),
+        Math.abs(bounds.bottom - window.innerHeight),
+        ...(["left", "right", "top", "bottom"] as const)
         .map(edge => Math.abs(bounds[edge] - scene[edge]))) : Infinity;
     })).toBeLessThan(1);
     await expect(page.locator(".inbox-vista")).toHaveCSS("mask-image", "none");

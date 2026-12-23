@@ -902,7 +902,7 @@ export function MailWorkspace({
                 <path fill="currentColor" d="M19 29 24 34 15 39Z" />
               </svg>
               <p className="inbox-zero-title">Inbox zero</p>
-              {inboxRecap.summary ? <p className="inbox-recap">This session · {inboxRecap.summary}</p> : null}
+              {inboxRecap.summary ? <p className="inbox-recap">Today · {inboxRecap.summary}</p> : null}
               {inboxChecked ? <p className="inbox-zero-checked">{inboxChecked.text}</p> : null}
               {inboxChecked?.needsReconnect ? (
                 <button type="button" className="btn" onClick={() => onOpenSettings("accounts")}>Open Mail Accounts</button>

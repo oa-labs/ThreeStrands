@@ -68,3 +68,22 @@
 @keyframes inbox-rise {
   from { opacity: 0; transform: translateY(8%); }
 }
+
+/* Keep mailbox controls above the scene. Leave explicitly opened tools and
+   onboarding in their normal columns. */
+.app-shell:has(> .reader > .inbox-zero):not(:has(> .calendar-sidebar, .getting-started-panel)) {
+  grid-template-rows: auto minmax(0, 1fr);
+
+  & > .sidebar { grid-row: 1 / -1; }
+  & > .thread-column { grid-area: 1 / 2 / 2 / -1; border-right: 0; }
+  & > .thread-column > .thread-header { border-bottom: 0; }
+  & > .thread-column > .thread-header > .thread-header-title {
+    max-width: calc(var(--inbox-width, 400px) - 2 * var(--pane-inset));
+  }
+  & > .reader { grid-area: 2 / 2 / -1 / -1; }
+  & > .reader > .reader-header-empty,
+  & > .thread-column::after,
+  & > .thread-column > :is(.thread-list, .panel-resizer),
+  & > :is(.side-panel-edge, .side-panel-strip),
+  &:not(.side-drawer-open) > .mail-context-panel { display: none; }
+}
