@@ -39,7 +39,7 @@ The [keyboard shortcut reference](keyboard-shortcuts.html) lists everything else
 
 ## Snooze {#snooze}
 
-Press <kbd>h</kbd> or click **Snooze** to put a conversation aside. Choose **Later today**, **Tomorrow**, **Next week**, or a date and time in your computer's timezone. Late in the evening, **Later today** is omitted. Checked conversations can be snoozed together; the confirmation offers **Undo**.
+Press <kbd>h</kbd> or click **Snooze** to put a conversation aside. Choose **Later Today** (<kbd>l</kbd>), **Tomorrow** (<kbd>t</kbd>), **Next Week** (<kbd>w</kbd>), **Next Month** (<kbd>m</kbd>), or **Pick Date & Time** (<kbd>p</kbd>) in your computer's timezone. Late in the evening, **Later Today** is omitted. Checked conversations can be snoozed together; the confirmation offers **Undo**.
 
 Snoozing removes mail from Inbox in your other mail apps too: Gmail and label-based IMAP archive it (keeping it in All Mail), and other IMAP accounts move its inbox messages into the account's Archive folder. Mail remains available in All Mail or Archive and search. Read/unread status is preserved by default (see **Settings → Reading & Triage**).
 
