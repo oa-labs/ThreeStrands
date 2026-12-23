@@ -324,35 +324,70 @@ function LakeScene({ palette: p, lit }: SceneCtx) {
 
 function PrairieScene({ palette: p, lit }: SceneCtx) {
   return <g data-detail="prairie-barn">
-    <rect x="0" y="436" width={WIDTH} height="239" style={{ fill: p.far }} />
-    <path d="M0 675 V520 Q600 486 1200 524 V675 Z" style={{ fill: p.mid }} />
-    <g strokeWidth="4" opacity="0.5" style={{ stroke: p.near }}>
-      <path d="M600 500 L80 675 M600 500 L300 675 M600 500 L520 675 M600 500 L720 675 M600 500 L930 675 M600 500 L1140 675" fill="none" />
+    <path d="M0 478 Q240 436 520 452 Q820 468 1200 448 V675 H0 Z" style={{ fill: p.far }} />
+    <path d="M0 470 Q300 440 620 456" fill="none" strokeWidth="4" strokeLinecap="round" opacity="0.5" style={{ stroke: p.pale }} />
+    {[176, 232, 1012, 1068].map((x) => <Pine key={x} x={x} y={460} s={0.62} fill={p.near} />)}
+    <path d="M0 675 V534 Q360 492 720 520 Q980 540 1200 532 V675 Z" style={{ fill: p.mid }} />
+    <g fill="none" strokeWidth="4" strokeLinecap="round" opacity="0.45" style={{ stroke: p.near }}>
+      <path d="M0 556 Q360 516 720 542 Q980 560 1200 554" />
+      <path d="M0 586 Q360 548 720 572 Q980 588 1200 584" />
     </g>
-    <path d="M0 675 V620 Q600 584 1200 624 V675 Z" style={{ fill: p.near }} />
+    <g strokeWidth="3" strokeLinecap="round" opacity="0.5" style={{ stroke: p.pale }}>
+      <path d="M40 514 Q180 490 320 500 M880 490 Q1020 476 1160 488" fill="none" />
+      <path d="M120 550 l10 14 M210 554 l10 14 M300 558 l10 14 M980 552 l10 14 M1070 550 l10 14" fill="none" />
+    </g>
+    <path d="M0 675 V608 Q420 570 840 598 Q1040 612 1200 606 V675 Z" style={{ fill: p.near }} />
+    <g fill="none" strokeWidth="4" strokeLinecap="round" opacity="0.55" style={{ stroke: p.fore }}>
+      <path d="M0 632 Q420 596 840 622 Q1040 634 1200 630" />
+    </g>
+    <path d="M0 675 V650 Q600 630 1200 654 V675 Z" style={{ fill: p.fore }} />
+    <path d="M442 675 C476 612 424 578 386 550 C366 535 350 526 338 520 L362 508 C384 518 416 532 448 558 C498 600 542 638 574 675 Z" style={{ fill: p.pale }} />
+    <g fill="none" strokeWidth="3" strokeLinecap="round" opacity="0.45" style={{ stroke: p.fore }}>
+      <path d="M478 675 C502 620 462 586 424 560" />
+      <path d="M540 675 C556 626 512 592 472 566" />
+    </g>
     <g>
-      <path d="M186 520 V428 L226 396 L266 410 L306 388 L346 424 V520 Z" style={{ fill: p.accent }} />
-      <path d="M176 432 L226 386 L278 404 L318 380 L356 428 L340 434 L318 402 L272 424 L226 408 L192 442 Z" style={{ fill: p.fore }} />
-      <rect x="246" y="462" width="52" height="58" style={{ fill: p.fore }} />
-      <path d="M246 462 L298 520 M298 462 L246 520" strokeWidth="5" style={{ stroke: p.pale }} />
-      <rect x="260" y="418" width="24" height="24" style={{ fill: lit ? p.glow : p.pale }} />
-      <rect x="332" y="470" width="14" height="50" style={{ fill: p.fore }} />
-    </g>
-    <g style={{ stroke: p.fore }} strokeWidth="6" strokeLinecap="round">
-      <path d="M946 528 L976 392 M1014 528 L988 392 M960 478 L1002 478 M952 506 L1008 506" fill="none" />
+      <path d="M312 528 V438 L342 414 H408 L438 438 V528 Z" style={{ fill: p.accent }} />
+      <path d="M438 438 L474 426 V514 L438 528 Z" style={{ fill: mix(p.accent, "black", 66) }} />
+      <rect x="492" y="430" width="28" height="98" style={{ fill: p.pale }} />
+      <path d="M492 432 Q506 408 520 432 Z" style={{ fill: p.fore }} />
+      <path d="M492 458 H520 M492 484 H520 M492 508 H520" fill="none" strokeWidth="3" opacity="0.6" style={{ stroke: p.near }} />
+      <path d="M300 444 L340 402 L410 402 L452 444 L437 450 L409 417 L341 417 L313 450 Z" style={{ fill: p.fore }} />
+      <path d="M410 402 L472 390 L488 426 L452 444 L437 450 L409 417 Z" style={{ fill: mix(p.fore, "black", 72) }} />
+      <path d="M342 404 H408" fill="none" strokeWidth="5" strokeLinecap="round" style={{ stroke: p.pale }} />
+      <rect x="352" y="470" width="56" height="58" style={{ fill: p.fore }} />
+      <path d="M352 470 L408 528 M408 470 L352 528" fill="none" strokeWidth="5" style={{ stroke: p.pale }} />
+      <rect x="364" y="436" width="28" height="24" style={{ fill: lit ? p.glow : p.pale }} />
+      <path d="M378 436 V460 M364 448 H392" fill="none" strokeWidth="3" style={{ stroke: p.fore }} />
+      <rect x="326" y="478" width="16" height="20" style={{ fill: p.pale }} />
     </g>
     <g>
-      <circle cx="982" cy="368" r="34" fill="none" strokeWidth="5" style={{ stroke: p.fore }} />
-      <path d="M982 334 V402 M948 368 H1016 M958 344 L1006 392 M1006 344 L958 392" strokeWidth="4" style={{ stroke: p.fore }} />
-      <polygon points="1018,360 1062,346 1062,386 1018,376" style={{ fill: p.accent }} />
+      <g style={{ stroke: p.fore }} strokeWidth="6" strokeLinecap="round" fill="none">
+        <path d="M812 544 L838 396 M876 544 L850 396 M822 496 L866 496 M830 458 L858 458" />
+      </g>
+      <rect x="839" y="386" width="10" height="16" style={{ fill: p.fore }} />
+      <circle cx="844" cy="374" r="36" fill="none" strokeWidth="5" style={{ stroke: p.fore }} />
+      <path d="M844 338 V410 M808 374 H880 M819 349 L869 399 M869 349 L819 399" fill="none" strokeWidth="4" style={{ stroke: p.fore }} />
+      <circle cx="844" cy="374" r="7" style={{ fill: p.fore }} />
+      <path d="M878 373 H926" fill="none" strokeWidth="5" strokeLinecap="round" style={{ stroke: p.fore }} />
+      <polygon points="882,364 926,350 926,390 882,382" style={{ fill: p.accent }} />
     </g>
     <g>
-      <path d="M368 548 H880" strokeWidth="7" style={{ stroke: p.fore }} />
-      <path d="M368 570 H880" strokeWidth="7" style={{ stroke: p.fore }} />
-      {[400, 520, 640, 760, 856].map((x) => <rect key={x} x={x} y="532" width="11" height="54" style={{ fill: p.fore }} />)}
+      <ellipse cx="618" cy="548" rx="27" ry="14" style={{ fill: p.pale }} />
+      <path d="M596 542 Q618 532 640 542 M600 554 Q618 560 636 554" fill="none" strokeWidth="3" style={{ stroke: p.fore }} />
+      <ellipse cx="742" cy="528" rx="19" ry="10" style={{ fill: p.pale }} />
+      <path d="M728 524 Q742 517 756 524" fill="none" strokeWidth="3" style={{ stroke: p.fore }} />
+    </g>
+    <g fill="none" strokeWidth="6" strokeLinecap="round" style={{ stroke: p.fore }}>
+      <path d="M604 566 Q800 548 996 566" />
+      <path d="M604 588 Q800 572 996 588" />
+    </g>
+    {[640, 740, 840, 940].map((x) => <rect key={x} x={x} y={548 - Math.abs(x - 800) / 22} width="10" height="52" style={{ fill: p.fore }} />)}
+    <g strokeWidth="3" strokeLinecap="round" opacity="0.7" style={{ stroke: p.fore }}>
+      {[250, 700, 950].map((x) => <path key={x} d={`M${x} 614 q-3 -14 -10 -20 M${x + 8} 616 q0 -15 4 -22 M${x + 16} 614 q4 -13 10 -18`} fill="none" />)}
     </g>
     <g strokeWidth="4" strokeLinecap="round" style={{ stroke: p.pale }}>
-      {[120, 160, 205, 1080, 1120, 1160].map((x) => <path key={x} d={`M${x} 675 Q${x + 4} 640 ${x - 2} 618 M${x + 22} 675 Q${x + 26} 646 ${x + 20} 626`} fill="none" />)}
+      {[90, 140, 1080, 1130].map((x) => <path key={x} d={`M${x} 675 Q${x + 4} 642 ${x - 2} 620 M${x + 22} 675 Q${x + 26} 648 ${x + 20} 628`} fill="none" />)}
     </g>
     <Birds palette={p} points={[[560, 196, 1.1], [626, 172, 0.9]]} />
   </g>;
@@ -360,71 +395,120 @@ function PrairieScene({ palette: p, lit }: SceneCtx) {
 
 function CanyonScene({ palette: p, lit }: SceneCtx) {
   return <g data-detail="canyon-river">
-    <path d="M0 675 V330 L300 430 L420 675 Z" style={{ fill: p.far }} />
-    <path d="M1200 675 V330 L900 430 L780 675 Z" style={{ fill: p.far }} />
-    <path d="M0 675 V420 L260 500 L360 675 Z" style={{ fill: p.mid }} />
-    <path d="M1200 675 V420 L940 500 L840 675 Z" style={{ fill: p.mid }} />
-    <g fill="none" strokeWidth="5" strokeLinecap="round" opacity="0.4" style={{ stroke: p.pale }}>
-      <path d="M30 470 Q180 520 330 566" />
-      <path d="M60 530 Q210 580 360 626" />
-      <path d="M1170 470 Q1020 520 870 566" />
-      <path d="M1140 530 Q990 580 840 626" />
+    <path d="M0 675 V334 L348 430 L412 675 Z" style={{ fill: p.far }} />
+    <path d="M1200 675 V334 L852 430 L788 675 Z" style={{ fill: p.far }} />
+    <path d="M336 675 V514 Q600 482 864 514 V675 Z" style={{ fill: p.far }} />
+    <g fill="none" strokeWidth="4" strokeLinecap="round" opacity="0.4" style={{ stroke: p.pale }}>
+      <path d="M380 556 Q600 526 820 556" />
+      <path d="M420 600 Q600 574 780 600" />
     </g>
-    <path d="M560 478 Q600 560 660 604 Q700 636 740 675 L470 675 Q500 620 540 572 Q520 520 560 478 Z" style={{ fill: p.water }} />
-    <path d="M596 500 Q630 562 680 604 Q706 628 726 652" fill="none" strokeWidth="7" strokeLinecap="round" opacity="0.7" style={{ stroke: p.pale }} />
+    <path d="M0 675 V424 L284 492 L348 675 Z" style={{ fill: p.mid }} />
+    <path d="M1200 675 V424 L916 492 L852 675 Z" style={{ fill: p.mid }} />
+    <g fill="none" strokeWidth="5" strokeLinecap="round" opacity="0.5" style={{ stroke: p.pale }}>
+      <path d="M16 366 Q160 404 308 444" />
+      <path d="M1184 366 Q1040 404 892 444" />
+      <path d="M14 458 Q130 492 254 518" />
+      <path d="M1186 458 Q1070 492 946 518" />
+    </g>
+    <g fill="none" strokeWidth="4" strokeLinecap="round" opacity="0.5" style={{ stroke: p.near }}>
+      <path d="M24 486 Q150 526 300 566" />
+      <path d="M48 544 Q170 584 316 622" />
+      <path d="M1176 486 Q1050 526 900 566" />
+      <path d="M1152 544 Q1030 584 884 622" />
+    </g>
+    <g strokeWidth="4" strokeLinecap="round" opacity="0.35" style={{ stroke: p.pale }}>
+      {[90, 170, 250].map((x) => <path key={x} d={`M${x} ${440 + (x % 3) * 10} l-8 34`} fill="none" />)}
+      {[950, 1030, 1110].map((x) => <path key={x} d={`M${x} ${440 + (x % 3) * 10} l8 34`} fill="none" />)}
+    </g>
+    <path d="M578 524 C606 556 566 582 580 612 C590 634 606 652 622 675 L712 675 C692 648 672 630 664 606 C656 582 668 556 646 530 Z" style={{ fill: p.water }} />
+    <path d="M612 540 C632 568 600 594 616 622 C628 642 644 656 658 668" fill="none" strokeWidth="6" strokeLinecap="round" opacity="0.7" style={{ stroke: p.pale }} />
     <g fill="none" strokeWidth="4" strokeLinecap="round" opacity="0.75" style={{ stroke: p.snowFar }}>
-      <path d="M612 548 q18 -8 36 0" />
-      <path d="M660 596 q18 -8 36 0" />
-      <path d="M560 616 q18 -8 36 0" />
+      <path d="M600 566 q16 -8 32 0" />
+      <path d="M596 606 q16 -8 32 0" />
+      <path d="M620 644 q18 -9 36 0" />
+      <ellipse cx="640" cy="658" rx="86" ry="13" opacity="0.5" />
     </g>
-    <path d="M0 675 V560 L200 610 L300 675 Z" style={{ fill: p.near }} />
-    <path d="M1200 675 V560 L1000 610 L900 675 Z" style={{ fill: p.near }} />
+    <path d="M0 675 V540 L214 588 L266 675 Z" style={{ fill: p.near }} />
+    <path d="M1200 675 V540 L986 588 L934 675 Z" style={{ fill: p.near }} />
+    <path d="M0 675 V624 Q90 606 180 630 L214 675 Z" style={{ fill: p.fore }} />
+    <path d="M1200 675 V624 Q1110 606 1020 630 L986 675 Z" style={{ fill: p.fore }} />
+    <g fill="none" strokeWidth="4" strokeLinecap="round" opacity="0.5" style={{ stroke: p.pale }}>
+      <path d="M30 642 Q100 626 170 640" />
+      <path d="M1170 642 Q1100 626 1030 640" />
+    </g>
     <g>
-      <rect x="292" y="460" width="616" height="16" rx="6" style={{ fill: p.fore }} />
-      <rect x="330" y="476" width="26" height="88" style={{ fill: p.fore }} />
-      <rect x="576" y="476" width="26" height="98" style={{ fill: p.fore }} />
-      <rect x="822" y="476" width="26" height="88" style={{ fill: p.fore }} />
-      <path d="M356 492 Q466 430 576 492" fill="none" strokeWidth="12" style={{ stroke: p.fore }} />
-      <path d="M602 492 Q712 430 822 492" fill="none" strokeWidth="12" style={{ stroke: p.fore }} />
-      <path d="M380 460 Q466 402 552 460 M650 460 Q736 402 822 460" fill="none" strokeWidth="4" opacity="0.75" style={{ stroke: p.fore }} />
+      {[360, 460, 560, 660, 760, 840].map((x) => <rect key={x} x={x} y={450 - Math.abs(x - 600) / 24} width="8" height="26" style={{ fill: p.fore }} />)}
+      <rect x="427" y="450" width="6" height="10" style={{ fill: p.fore }} />
+      <rect x="586" y="446" width="6" height="10" style={{ fill: p.fore }} />
+      <rect x="745" y="450" width="6" height="10" style={{ fill: p.fore }} />
+      <path d="M296 466 Q600 434 904 466 L904 484 Q600 454 296 484 Z" style={{ fill: p.fore }} />
+      <path d="M322 454 Q600 420 878 454" fill="none" strokeWidth="6" strokeLinecap="round" style={{ stroke: p.fore }} />
+      <rect x="330" y="462" width="26" height="102" style={{ fill: p.fore }} />
+      <rect x="587" y="462" width="26" height="112" style={{ fill: p.fore }} />
+      <rect x="822" y="462" width="26" height="102" style={{ fill: p.fore }} />
+      <path d="M356 492 Q471 426 586 492" fill="none" strokeWidth="12" style={{ stroke: p.fore }} />
+      <path d="M614 492 Q729 426 844 492" fill="none" strokeWidth="12" style={{ stroke: p.fore }} />
+      <path d="M380 462 Q471 408 562 462 M638 462 Q729 408 820 462" fill="none" strokeWidth="4" opacity="0.75" style={{ stroke: p.fore }} />
       {lit ? <g style={{ fill: p.glow }}>
         <circle cx="430" cy="448" r="6" />
         <circle cx="589" cy="444" r="6" />
         <circle cx="748" cy="448" r="6" />
       </g> : null}
     </g>
-    <Pine x={150} y={448} s={1} fill={p.fore} />
-    <Pine x={220} y={472} s={0.8} fill={p.fore} />
-    <Pine x={1034} y={448} s={1.1} fill={p.fore} />
-    <Pine x={972} y={476} s={0.8} fill={p.fore} />
+    <Pine x={140} y={392} s={1} fill={p.fore} />
+    <Pine x={215} y={424} s={0.8} fill={p.fore} />
+    <Pine x={1060} y={392} s={1.05} fill={p.fore} />
+    <Pine x={985} y={424} s={0.8} fill={p.fore} />
     <Birds palette={p} points={[[600, 230, 1.2], [668, 206, 0.9], [536, 202, 0.8]]} />
   </g>;
 }
 
 function SnowVillageScene({ palette: p, lit }: SceneCtx) {
   const cabins = [
-    { x: 812, y: 500, w: 118 },
-    { x: 960, y: 526, w: 96 },
-    { x: 648, y: 532, w: 92 },
+    { x: 600, y: 496, w: 88 },
+    { x: 716, y: 480, w: 104 },
+    { x: 816, y: 528, w: 112 },
   ];
   return <g data-detail="snowy-village">
-    <path d="M0 512 Q320 430 640 478 T1200 500 V675 H0 Z" style={{ fill: p.snowFar }} />
-    <path d="M0 675 V576 Q380 516 760 560 T1200 590 V675 Z" style={{ fill: p.snowNear }} />
-    <path d="M0 675 V640 Q440 602 880 634 T1200 652 V675 Z" style={{ fill: p.snowFore }} />
+    <path d="M0 512 Q320 424 640 466 Q940 500 1200 492 V675 H0 Z" style={{ fill: p.snowFar }} />
+    <path d="M0 500 Q320 440 640 474" fill="none" strokeWidth="4" strokeLinecap="round" opacity="0.6" style={{ stroke: p.snowNear }} />
+    {[80, 150, 225, 300, 1020, 1090, 1150].map((x, i) => <Pine key={x} x={x} y={480 + (i % 2) * 10} s={0.55 + (i % 3) * 0.08} fill={p.fore} />)}
+    <path d="M0 675 V576 Q380 516 760 560 Q1000 584 1200 590 V675 Z" style={{ fill: p.snowNear }} />
+    <g strokeWidth="3" strokeLinecap="round" opacity="0.55" style={{ stroke: p.snowFore }}>
+      <path d="M60 586 Q240 552 420 566 M760 600 Q940 622 1140 612" fill="none" />
+    </g>
+    <path d="M0 675 V640 Q440 602 880 634 Q1060 646 1200 652 V675 Z" style={{ fill: p.snowFore }} />
+    <path d="M520 675 C580 636 660 622 732 604 C782 592 822 586 858 586" fill="none" strokeWidth="20" strokeLinecap="round" opacity="0.9" style={{ stroke: p.snowFar }} />
+    <g fill="none" strokeWidth="3" opacity="0.35" style={{ stroke: p.fore }}>
+      <ellipse cx="600" cy="640" rx="9" ry="4" transform="rotate(-18 600 640)" />
+      <ellipse cx="654" cy="622" rx="9" ry="4" transform="rotate(-14 654 622)" />
+      <ellipse cx="716" cy="608" rx="9" ry="4" transform="rotate(-12 716 608)" />
+    </g>
     {cabins.map(({ x, y, w }) => <g key={x}>
+      <ellipse cx={x + w / 2} cy={y + w * 0.58 + 4} rx={w * 0.56} ry="8" opacity="0.8" style={{ fill: p.snowNear }} />
       <rect x={x} y={y} width={w} height={w * 0.58} style={{ fill: p.fore }} />
-      <path d={`M${x - 12} ${y + 4} L${x + w / 2} ${y - 38} L${x + w + 12} ${y + 4} L${x + w - 14} ${y + 4} L${x + w / 2} ${y - 18} L${x + 14} ${y + 4} Z`} style={{ fill: p.snowFar }} />
-      <rect x={x + w - 34} y={y - 34} width="13" height="28" style={{ fill: p.fore }} />
-      <circle cx={x + w - 28} cy={y - 46} r="7" opacity="0.6" style={{ fill: p.snowFar }} />
-      <circle cx={x + w - 20} cy={y - 60} r="10" opacity="0.45" style={{ fill: p.snowFar }} />
-      <circle cx={x + w - 10} cy={y - 76} r="13" opacity="0.32" style={{ fill: p.snowFar }} />
+      <rect x={x + w - 14} y={y} width="14" height={w * 0.58} opacity="0.85" style={{ fill: mix(p.fore, "black", 78) }} />
+      <path d={`M${x + 30} ${y + 8} V${y + w * 0.58} M${x + w - 30} ${y + 8} V${y + w * 0.58}`} fill="none" strokeWidth="3" opacity="0.2" style={{ stroke: p.snowFar }} />
+      <path d={`M${x - 14} ${y + 6} L${x + w / 2} ${y - 44} L${x + w + 14} ${y + 6} L${x + w - 6} ${y + 6} Q${x + w / 2} ${y - 14} ${x + 6} ${y + 6} Z`} style={{ fill: p.snowFar }} />
+      <path d={`M${x - 14} ${y + 6} L${x + w / 2} ${y - 44} L${x + w + 14} ${y + 6}`} fill="none" strokeWidth="3" strokeLinecap="round" opacity="0.7" style={{ stroke: p.snowNear }} />
+      {[0.28, 0.5, 0.72].map((f) => <path key={f} d={`M${x + w * f} ${y + 4} l-3 11 l7 -2 Z`} opacity="0.9" style={{ fill: p.snowNear }} />)}
+      <rect x={x + w - 34} y={y - 36} width="13" height="30" style={{ fill: p.fore }} />
+      <circle cx={x + w - 28} cy={y - 48} r="7" opacity="0.6" style={{ fill: p.snowFar }} />
+      <circle cx={x + w - 20} cy={y - 62} r="10" opacity="0.45" style={{ fill: p.snowFar }} />
+      <circle cx={x + w - 10} cy={y - 78} r="13" opacity="0.32" style={{ fill: p.snowFar }} />
       <rect x={x + 16} y={y + 18} width="18" height="20" style={{ fill: lit ? p.glow : p.snowFar }} />
       <rect x={x + w - 36} y={y + 18} width="18" height="20" style={{ fill: lit ? p.glow : p.snowFar }} />
+      <path d={`M${x + 25} ${y + 18} V${y + 38} M${x + 16} ${y + 28} H${x + 34} M${x + w - 27} ${y + 18} V${y + 38} M${x + w - 36} ${y + 28} H${x + w - 18}`} fill="none" strokeWidth="3" style={{ stroke: p.fore }} />
       <rect x={x + w / 2 - 10} y={y + 26} width="20" height={w * 0.58 - 26} style={{ fill: p.snowFar }} />
+      <circle cx={x + w / 2 + 5} cy={y + w * 0.58 - 14} r="2.5" style={{ fill: p.fore }} />
     </g>)}
     <g style={{ stroke: p.fore }} strokeWidth="6" strokeLinecap="round" fill="none">
-      <path d="M250 590 V500 M250 540 L214 508 M250 526 L288 496 M252 512 L228 484 M252 510 L282 480" />
-      <path d="M430 606 V524 M430 562 L402 536 M430 550 L462 524" />
+      <path d="M250 590 V500 M250 540 L214 508 M250 526 L288 496 M252 512 L228 484 M252 510 L282 480 M250 552 L222 532 M250 548 L280 528" />
+      <path d="M430 606 V524 M430 562 L402 536 M430 550 L462 524 M430 574 L408 556 M430 570 L456 552" />
+    </g>
+    <g fill="none" strokeWidth="2.5" strokeLinecap="round" opacity="0.7" style={{ stroke: p.snowFar }}>
+      <path d="M254 536 L222 510 M254 522 L284 498 M255 508 L234 486" />
+      <path d="M433 558 L408 538 M433 546 L458 526" />
     </g>
     <g>
       <circle cx="150" cy="622" r="36" strokeWidth="3" style={{ fill: p.snowFar, stroke: p.fore }} />
@@ -433,13 +517,20 @@ function SnowVillageScene({ palette: p, lit }: SceneCtx) {
       <circle cx="145" cy="541" r="2.5" style={{ fill: p.fore }} />
       <circle cx="155" cy="541" r="2.5" style={{ fill: p.fore }} />
       <polygon points="150,546 168,550 150,553" style={{ fill: p.accent }} />
+      <circle cx="150" cy="574" r="3" style={{ fill: p.fore }} />
+      <circle cx="150" cy="590" r="3" style={{ fill: p.fore }} />
       <rect x="134" y="558" width="32" height="10" rx="5" style={{ fill: p.accent }} />
+      <path d="M164 562 L172 584 L162 586 L156 566 Z" style={{ fill: p.accent }} />
+      <path d="M128 574 L104 556 M172 574 L196 558" fill="none" strokeWidth="4" strokeLinecap="round" style={{ stroke: p.fore }} />
     </g>
     <g>
       <path d="M1020 560 Q1090 522 1160 548" fill="none" strokeWidth="4" opacity="0.6" style={{ stroke: p.fore }} />
+      <path d="M1044 578 L1008 586 M1044 578 L1080 584" fill="none" strokeWidth="4" strokeLinecap="round" style={{ stroke: p.fore }} />
       <circle cx="1058" cy="534" r="8" style={{ fill: p.fore }} />
-      <path d="M1058 542 L1044 570 M1058 546 L1076 560 M1044 570 L1032 578 M1044 570 L1058 578" strokeWidth="5" strokeLinecap="round" style={{ stroke: p.fore }} />
+      <path d="M1058 542 L1044 570 M1058 546 L1076 560 M1058 550 L1042 564 M1044 570 L1032 578 M1044 570 L1058 578" fill="none" strokeWidth="5" strokeLinecap="round" style={{ stroke: p.fore }} />
     </g>
+    <Pine x={64} y={644} s={1.5} fill={p.fore} />
+    <Pine x={1136} y={638} s={1.3} fill={p.fore} />
     <g className="inbox-landscape-snow" style={{ fill: p.snowDot }}>
       {Array.from({ length: 42 }, (_, i) => <circle key={`snow:${i}`} cx={hash01(i * 3 + 5) * WIDTH} cy={hash01(i * 3 + 6) * 430 + 20} r={1.8 + hash01(i * 3 + 7) * 2} opacity={0.35 + hash01(i + 40) * 0.55} />)}
     </g>
@@ -448,33 +539,85 @@ function SnowVillageScene({ palette: p, lit }: SceneCtx) {
 
 function VineyardScene({ palette: p, lit }: SceneCtx) {
   return <g data-detail="vineyard-hills">
-    <path d="M0 470 Q300 398 620 444 T1200 462 V675 H0 Z" style={{ fill: p.far }} />
-    <path d="M0 675 V522 Q360 456 720 504 T1200 532 V675 Z" style={{ fill: p.mid }} />
-    <g fill="none" strokeWidth="4" opacity="0.55" style={{ stroke: p.near }}>
-      <path d="M0 540 Q360 478 720 522 T1200 548" />
-      <path d="M0 574 Q360 514 720 556 T1200 582" />
-      <path d="M0 608 Q360 550 720 590 T1200 614" />
+    <path d="M0 468 Q300 404 620 440 Q920 472 1200 456 V675 H0 Z" style={{ fill: p.far }} />
+    <path d="M0 486 Q340 448 680 472 Q960 492 1200 484 V675 H0 Z" style={{ fill: mix(p.far, p.mid, 50) }} />
+    <Pine x={140} y={454} s={0.7} fill={p.near} />
+    <Pine x={205} y={460} s={0.55} fill={p.near} />
+    <Pine x={1075} y={466} s={0.65} fill={p.near} />
+    <path d="M0 675 V524 Q360 462 720 504 Q1000 532 1200 538 V675 Z" style={{ fill: p.mid }} />
+    <g fill="none" strokeWidth="5" strokeLinecap="round" opacity="0.65" style={{ stroke: p.near }}>
+      <path d="M0 548 Q360 492 720 530 Q1000 554 1200 560" />
+      <path d="M0 578 Q360 524 720 560 Q1000 582 1200 588" />
     </g>
-    <path d="M0 675 V610 Q420 560 840 600 T1200 626 V675 Z" style={{ fill: p.near }} />
-    <path d="M556 675 Q620 616 700 584 Q770 556 828 548 L842 564 Q770 588 706 622 Q648 652 612 675 Z" opacity="0.8" style={{ fill: p.pale }} />
+    <g style={{ fill: p.near }}>
+      <ellipse cx="180" cy="524" rx="16" ry="6" opacity="0.85" />
+      <ellipse cx="300" cy="516" rx="16" ry="6" opacity="0.85" />
+      <ellipse cx="420" cy="516" rx="16" ry="6" opacity="0.85" />
+      <ellipse cx="540" cy="522" rx="16" ry="6" opacity="0.85" />
+      <ellipse cx="180" cy="555" rx="15" ry="5" opacity="0.85" />
+      <ellipse cx="300" cy="546" rx="15" ry="5" opacity="0.85" />
+      <ellipse cx="420" cy="544" rx="15" ry="5" opacity="0.85" />
+      <ellipse cx="540" cy="551" rx="15" ry="5" opacity="0.85" />
+    </g>
+    <g strokeWidth="3" strokeLinecap="round" opacity="0.7" style={{ stroke: p.fore }}>
+      <path d="M180 524 V512 M300 516 V504 M420 516 V504 M540 522 V510 M240 518 V506 M480 519 V507 M240 550 V539 M480 548 V537" fill="none" />
+    </g>
+    <path d="M0 675 V618 Q420 574 840 606 Q1040 624 1200 622 V675 Z" style={{ fill: p.near }} />
+    <path d="M0 618 Q420 574 840 606 Q1040 624 1200 622" fill="none" strokeWidth="4" strokeLinecap="round" opacity="0.5" style={{ stroke: p.pale }} />
+    <g fill="none" strokeWidth="4" strokeLinecap="round" opacity="0.5" style={{ stroke: p.fore }}>
+      <path d="M60 644 Q420 610 840 632 Q1040 644 1200 642" />
+    </g>
+    <path d="M0 675 V652 Q600 632 1200 656 V675 Z" style={{ fill: p.fore }} />
+    <path d="M800 534 C720 576 640 624 596 675 L672 675 C710 632 772 586 828 548 Z" opacity="0.85" style={{ fill: p.pale }} />
+    <g fill="none" strokeWidth="3" strokeLinecap="round" opacity="0.35" style={{ stroke: p.fore }}>
+      <path d="M812 540 C740 580 668 626 628 675" />
+      <path d="M826 546 C762 588 700 630 664 675" />
+    </g>
     <g>
       <rect x="760" y="452" width="132" height="84" style={{ fill: p.snowNear }} />
+      <rect x="858" y="452" width="34" height="84" opacity="0.85" style={{ fill: mix(p.snowNear, "black", 84) }} />
+      <rect x="760" y="526" width="132" height="10" style={{ fill: p.fore }} />
       <path d="M748 456 L826 412 L904 456 L890 456 L826 426 L762 456 Z" style={{ fill: p.fore }} />
+      <path d="M802 425 L826 413 L850 425" fill="none" strokeWidth="4" strokeLinecap="round" style={{ stroke: p.pale }} />
+      <path d="M772 444 L790 434 M862 434 L880 444 M782 452 L798 443 M854 443 L870 452" fill="none" strokeWidth="3" opacity="0.35" style={{ stroke: p.pale }} />
       <rect x="812" y="490" width="26" height="46" style={{ fill: p.fore }} />
       <rect x="776" y="474" width="18" height="20" style={{ fill: lit ? p.glow : p.fore }} />
       <rect x="858" y="474" width="18" height="20" style={{ fill: lit ? p.glow : p.fore }} />
+      <path d="M785 474 V494 M776 484 H794 M867 474 V494 M858 484 H876" fill="none" strokeWidth="2.5" style={{ stroke: p.snowNear }} />
       <rect x="770" y="470" width="6" height="28" style={{ fill: p.accent }} />
       <rect x="876" y="470" width="6" height="28" style={{ fill: p.accent }} />
+      <rect x="806" y="534" width="38" height="8" style={{ fill: p.fore }} />
+      <rect x="800" y="542" width="50" height="8" style={{ fill: mix(p.fore, "black", 80) }} />
+      <ellipse cx="796" cy="532" rx="10" ry="6" style={{ fill: p.fore }} />
+      <ellipse cx="854" cy="532" rx="10" ry="6" style={{ fill: p.fore }} />
     </g>
     <g style={{ fill: p.fore }}>
-      <path d="M700 540 q22 -72 0 -128 q-23 56 0 128 Z" />
-      <path d="M706 536 q22 -72 0 -128 q-23 56 0 128 Z" transform="translate(34 4)" />
-      <path d="M940 548 q20 -66 0 -118 q-21 52 0 118 Z" />
-      <path d="M380 576 q18 -60 0 -108 q-19 48 0 108 Z" />
+      <path d="M700 542 C688 486 690 448 700 410 C710 448 712 486 700 542 Z" />
+      <path d="M740 546 C730 494 732 460 740 426 C748 460 750 494 740 546 Z" />
+      <path d="M940 550 C930 500 932 464 940 432 C948 464 950 500 940 550 Z" />
+      <path d="M380 578 C371 532 373 498 380 470 C387 498 389 532 380 578 Z" />
+      <rect x="697" y="540" width="6" height="12" />
+      <rect x="737" y="544" width="6" height="12" />
+      <rect x="937" y="548" width="6" height="12" />
+      <rect x="377" y="576" width="6" height="12" />
     </g>
-    <g opacity="0.5" style={{ fill: p.pale }}>
-      {[180, 300, 420].map((x) => <ellipse key={x} cx={x} cy="548" rx="18" ry="6" />)}
-      {[240, 360, 480].map((x) => <ellipse key={x} cx={x} cy="566" rx="15" ry="5" />)}
+    <g fill="none" strokeWidth="3" strokeLinecap="round" opacity="0.35" style={{ stroke: p.pale }}>
+      <path d="M694 520 C690 484 692 452 698 428" />
+      <path d="M734 524 C731 492 733 462 738 442" />
+      <path d="M934 528 C931 496 933 466 938 448" />
+      <path d="M375 556 C372 528 374 502 378 484" />
+    </g>
+    <g>
+      <rect x="116" y="556" width="10" height="46" style={{ fill: p.fore }} />
+      <ellipse cx="121" cy="532" rx="42" ry="34" style={{ fill: p.near }} />
+      <ellipse cx="94" cy="546" rx="26" ry="20" style={{ fill: p.near }} />
+      <ellipse cx="148" cy="546" rx="26" ry="20" style={{ fill: p.near }} />
+      <g opacity="0.5" style={{ fill: p.pale }}>
+        <circle cx="104" cy="522" r="3" />
+        <circle cx="132" cy="514" r="3" />
+        <circle cx="142" cy="538" r="3" />
+        <circle cx="112" cy="544" r="3" />
+      </g>
     </g>
     <Birds palette={p} points={[[330, 210, 1], [392, 188, 0.8]]} />
   </g>;
