@@ -717,15 +717,6 @@ input.sync-join-code[aria-invalid="true"] { height: var(--control-h); border-col
 .font-option small { color: var(--muted); font-family: var(--font-family); font-size: var(--text-meta); }
 .font-picker-status { padding: var(--space-2); }
 
-/* A short window draws the sidebar's views and actions closer together, so
-   the whole rail fits without making the page taller than the window. */
-@media (max-height: 720px) {
-  :root { --sidebar-item-size: var(--space-8); --sidebar-item-gap: var(--space-1); }
-  .sidebar { padding-block: var(--space-2); }
-  .sidebar-compose { margin-block-end: var(--space-2); }
-  .sidebar-secondary { margin-block-start: var(--space-1); }
-}
-
 @media (max-height: 700px) {
   .modal-backdrop { place-items: start center; padding-top: var(--space-4); }
   .settings-modal { height: calc(100vh - 32px); }

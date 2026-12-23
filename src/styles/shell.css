@@ -181,3 +181,12 @@
 }
 .nav-button:hover { background: var(--hover); }
 .nav-button.active { box-shadow: 0 0 0 2px var(--sidebar), 0 0 0 4px var(--accent); }
+
+/* A short window draws the sidebar's views and actions closer together, so
+   the whole rail fits without making the page taller than the window. */
+@media (max-height: 720px) {
+  :root { --sidebar-item-size: var(--space-8); --sidebar-item-gap: var(--space-1); }
+  .sidebar { padding-block: var(--space-2); }
+  .sidebar-compose { margin-block-end: var(--space-2); }
+  .sidebar-secondary { margin-block-start: var(--space-1); }
+}
