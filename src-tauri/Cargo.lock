@@ -6570,7 +6570,7 @@ dependencies = [
 
 [[package]]
 name = "threestrands"
-version = "0.218.0"
+version = "0.219.0"
 dependencies = [
  "aes 0.9.3",
  "argon2",
