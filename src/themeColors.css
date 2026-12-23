@@ -48,6 +48,22 @@
   --backdrop-night-star: #f4f6ff;
   --backdrop-ink: #f4f2fb;
   --backdrop-ink-soft: #d6d2ea;
+  /* Inbox landscape pigments. Each illustration mixes these with its local sky. */
+  --landscape-alpine: #527da2;
+  --landscape-coast: #517d83;
+  --landscape-sandstone: #db8654;
+  --landscape-spruce: #458577;
+  --landscape-lake: #4b8192;
+  --landscape-wheat: #d9a451;
+  --landscape-canyon: #b8654a;
+  --landscape-winter: #7195b7;
+  --landscape-vine: #90a451;
+  --landscape-gorge: #43847f;
+  --landscape-water: #409bad;
+  --landscape-terracotta: #c75239;
+  --landscape-haze: #ffe1b0;
+  --landscape-amber: #ffcb6b;
+  --landscape-afterglow: #ff9675;
   --logo-plate-light: #f0f0f4;
   --logo-plate-dark: #222228;
   --logo-plate-border: #0000001a;

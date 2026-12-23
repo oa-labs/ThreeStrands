@@ -1594,7 +1594,7 @@ test("Inbox zero landscape celebrates the final archive and respects reduced mot
   await page.keyboard.press("i");
   await expect(page.getByText("Today · 2 archived · 1 snoozed")).toBeVisible();
   await expect(page.locator(".inbox-plane")).toBeHidden();
-  for (const viewport of [{ width: 1917, height: 1050 }, { width: 1180, height: 900 }]) {
+  for (const viewport of [{ width: 1917, height: 1050 }, { width: 1180, height: 900 }, { width: 2560, height: 900 }]) {
     await page.setViewportSize(viewport);
     await expect.poll(async () => page.locator(".inbox-zero").evaluate(pane => {
       const scene = pane.querySelector(".inbox-landscape")?.getBoundingClientRect();
@@ -1610,5 +1610,6 @@ test("Inbox zero landscape celebrates the final archive and respects reduced mot
         .map(edge => Math.abs(bounds[edge] - scene[edge]))) : Infinity;
     })).toBeLessThan(1);
     await expect(page.locator(".inbox-vista")).toHaveCSS("mask-image", "none");
+    await expect(page.locator('.inbox-landscape [data-orb] circle:is([r="30"], [r="31"], [r="34"])')).toBeInViewport({ ratio: 0.99 });
   }
 });
