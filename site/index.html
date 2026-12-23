@@ -76,7 +76,7 @@
             <a class="button button-primary" href="https://github.com/oa-labs/ThreeStrands/releases/latest" rel="noopener" data-download>
               <ts-icon name="download"></ts-icon>Download on GitHub
             </a>
-            <a class="button button-ghost" href="#features">Explore Features<ts-icon name="arrow-right"></ts-icon></a>
+            <a class="button button-ghost" href="workflows.html">Explore Workflows<ts-icon name="arrow-right"></ts-icon></a>
           </div>
           <p class="fine-print"><a href="https://github.com/oa-labs/ThreeStrands" rel="noopener">Source available</a> · Gmail + IMAP · macOS · Windows + Linux experimental builds · Android companion for Notes &amp; Tasks · <a href="docs/getting-started.html#connect-gmail">See account setup options</a></p>
         </div>
@@ -226,12 +226,20 @@
         </article>
         <article>
           <div>
+            <p class="eyebrow">When Someone Offers Dates</p>
+            <h2 class="display-2">Which Day Works for You?</h2>
+            <p>Daniel offers three dates without a time. With optional AI, Availability checks each day against your calendars. Draft a reply with the days that work, or choose a time and add it to your calendar.</p>
+          </div>
+          <div class="window window-flat"><div class="window-body"><ts-shot scene="offered-dates" sizes="(min-width: 900px) 54vw, 92vw" alt="Availability checks the three days Daniel proposed for a one-on-one."></ts-shot></div></div>
+        </article>
+        <article>
+          <div>
             <p class="eyebrow">After the Meeting</p>
             <h2 class="display-2">Remember Who Promised What</h2>
             <p>Save decisions in the meeting note. Turn your part into a task and mark a colleague’s promise <strong>Waiting On</strong>. It appears in your Planning Inbox when it’s time to follow up. Draft a recap for the attendees and review it before sending.</p>
             <a href="docs/today.html">Plan the follow-up in Today</a>
           </div>
-          <div class="window window-flat"><div class="window-body"><ts-shot scene="follow-through" sizes="(min-width: 900px) 54vw, 92vw" alt="Review Follow-through with a pilot decision, a prototype promised by Daniel and a task to invite participants."></ts-shot></div></div>
+          <div class="window window-flat"><div class="window-body"><ts-shot scene="follow-through" sizes="(min-width: 900px) 54vw, 92vw" alt="A renewal decision, a billing contact promised by Marcus and a task to send the quote."></ts-shot></div></div>
         </article>
       </section>
 
@@ -304,7 +312,7 @@
                 <p class="step-count">10</p>
                 <h3>Invitations and Events</h3>
                 <p>Accept, decline or suggest a different time beside the email. Create an event from a suggestion after checking its details. When plans change, reschedule with guests’ availability beside yours. <a href="docs/calendar.html">Learn more about invitations and events</a></p>
-                <div class="tour-inline window window-flat"><div class="window-body"><ts-shot scene="calendar-create" sizes="92vw" alt="A new calendar event with an All day option, location, calendar, and invitee, awaiting Create event."></ts-shot></div></div>
+                <div class="tour-inline window window-flat"><div class="window-body"><ts-shot scene="calendar-create" sizes="92vw" alt="The Brightwater renewal call with Marcus invited, ready to create."></ts-shot></div></div>
               </li>
               <li class="tour-step" data-step="notes">
                 <p class="step-count">11</p>
@@ -325,7 +333,7 @@
                 <p class="step-count">13</p>
                 <h3>Meeting Preparation</h3>
                 <p>Press <kbd>p</kbd> to bring up attendee notes, earlier meetings, related mail and open promises. Pick the sources for an optional AI agenda. Notes marked Exclude from AI stay private. <a href="docs/calendar.html">Learn more about meeting preparation</a></p>
-                <div class="tour-inline window window-flat"><div class="window-body"><ts-shot scene="meeting-prep" sizes="92vw" alt="Preparation for a weekly one-on-one, with notes from earlier meetings in the series, related mail, and open commitments."></ts-shot></div></div>
+                <div class="tour-inline window window-flat"><div class="window-body"><ts-shot scene="meeting-prep" sizes="92vw" alt="Preparation for the Brightwater renewal call with Marcus’s contact notes beside the calendar."></ts-shot></div></div>
               </li>
               <li class="tour-step" data-step="notes-linked">
                 <p class="step-count">14</p>
@@ -344,7 +352,7 @@
               <li class="tour-step" data-step="files">
                 <p class="step-count">16</p>
                 <h3>Finding and Sharing Files</h3>
-                <p>Search attachments across mail and notes. On a received attachment, <strong>Copy Share Link</strong> uploads a copy to your S3-compatible storage. Anyone with the link can download it for three days by default. Stop sharing to remove the copy sooner. <a href="docs/notes.html">Learn about sharing links</a></p>
+                <p>Search attachments across mail and notes. On a received attachment, <strong>Copy Share Link</strong> uploads a copy to your S3-compatible storage. Anyone with the link can download it for three days by default. Stop sharing to remove the copy sooner. <a href="docs/notes.html#share-a-file-as-a-link">Learn about sharing links</a></p>
                 <div class="tour-inline window window-flat"><div class="window-body"><ts-shot scene="files" sizes="92vw" alt="The Files view with searchable mail attachments, a starred rollout image and its preview, and its source conversation in the context panel."></ts-shot></div></div>
               </li>
               <li class="tour-step" data-step="inbox-assistants">
@@ -532,7 +540,7 @@
               <summary>Review an Assistant’s Email</summary>
               <figure>
                 <div class="window window-flat"><div class="window-body"><ts-shot scene="approval" sizes="(min-width: 900px) 46vw, 92vw" alt="Claude Desktop requesting permission to send a renewal email to Marcus."></ts-shot></div></div>
-                <figcaption>Check the recipients and the exact draft before approving a send. <a href="docs/ai.html">Read the guide</a></figcaption>
+                <figcaption>Check the recipients and the exact draft before approving a send. <a href="docs/ai.html#connected-assistants">Read the guide</a></figcaption>
               </figure>
             </details>
             <details>
@@ -553,14 +561,21 @@
               <summary>Share a Public Copy</summary>
               <figure>
                 <div class="window window-flat"><div class="window-body"><ts-shot scene="published" sizes="(min-width: 900px) 46vw, 92vw" alt="A launch checklist in Notes alongside a rendering of its published contents."></ts-shot></div></div>
-                <figcaption>Publish to your own S3-compatible storage. Edits stay private until you update the public copy. <a href="docs/notes.html">Read the guide</a></figcaption>
+                <figcaption>Publish to your own S3-compatible storage. Edits stay private until you update the public copy. <a href="docs/notes.html#publish-a-note">Read the guide</a></figcaption>
               </figure>
             </details>
             <details>
               <summary>Separate Work and Personal Accounts</summary>
               <figure>
                 <div class="window window-flat"><div class="window-body"><ts-shot scene="profiles" sizes="(min-width: 900px) 46vw, 92vw" alt="App Profiles with two separate profiles open."></ts-shot></div></div>
-                <figcaption>Open profiles side by side with separate mail, calendars, local databases and AI settings. <a href="docs/settings-and-sync.html">Read the guide</a></figcaption>
+                <figcaption>Open profiles side by side with separate mail, calendars, local databases and AI settings. <a href="docs/getting-started.html#app-profiles">Read the guide</a></figcaption>
+              </figure>
+            </details>
+            <details>
+              <summary>Check a Signed Message</summary>
+              <figure>
+                <div class="window window-flat"><div class="window-body"><ts-shot scene="smime" sizes="(min-width: 900px) 46vw, 92vw" alt="S/MIME signature badge beside Theo’s name in a design review email."></ts-shot></div></div>
+                <figcaption>Open the S/MIME badge beside the sender to inspect the certificate or check a signature you haven’t verified yet. <a href="docs/triage.html">Read the guide</a></figcaption>
               </figure>
             </details>
           </div>
@@ -606,6 +621,17 @@
             <li><h3>Shared and Mobile Workflows</h3><p>ThreeStrands for Android brings offline Notes and Tasks today; mobile Mail and Calendar, iOS, and shared conversations or drafts remain next.</p></li>
           </ol>
           <p class="roadmap-shipped"><a href="changelog.html">See what has already shipped in the changelog<ts-icon name="arrow-right"></ts-icon></a></p>
+        </div>
+      </section>
+
+      <section class="paper" aria-labelledby="inbox-zero-title">
+        <div class="container">
+          <header class="section-head centered">
+            <p class="eyebrow">Inbox Zero</p>
+            <h2 id="inbox-zero-title" class="display-2">A Quiet Finish</h2>
+            <p class="section-lead">Clear the last conversation and a paper airplane flies across one of ten landscapes. See how much mail you handled today on this device.</p>
+          </header>
+          <div class="window window-flat"><div class="window-body"><ts-shot scene="inbox-zero" alt="An empty inbox with an illustrated landscape and today’s triage recap."></ts-shot></div></div>
         </div>
       </section>
 

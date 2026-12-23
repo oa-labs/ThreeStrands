@@ -64,7 +64,88 @@ async function configureDemoAi(page: Page, areas: string[]) {
   await expect(settings).toBeHidden();
 }
 
+async function prepareRenewal(page: Page) {
+  await page.keyboard.press("2");
+  const week = page.getByRole("region", { name: "Calendar week", exact: true });
+  await week.getByRole("button", { name: /^Brightwater renewal call/ }).first().click();
+  const context = page.getByRole("complementary", { name: "Meeting context", exact: true });
+  await context.getByRole("button", { name: "Prepare", exact: true }).click();
+  const preparation = page.getByRole("region", { name: "Preparation for Brightwater renewal call", exact: true });
+  await expect(preparation).toHaveAttribute("aria-busy", "false");
+  await expect(preparation).toContainText("interested in the analytics add-on");
+  return preparation;
+}
+
 const scenes: Scene[] = [
+  {
+    name: "offered-dates",
+    capture: async (page) => {
+      await configureDemoAi(page, ["Writing"]);
+      await page.evaluate(async () => {
+        const path = "/src/data/client.ts";
+        const { mailClient } = await import(/* @vite-ignore */ path) as typeof import("../../src/data/client");
+        const read = mailClient.getThread.bind(mailClient);
+        const find = mailClient.findTimes.bind(mailClient);
+        const dates = [1, 2, 3];
+        // Keep both the message and the simulated extraction in the same local week.
+        const days = dates.map((day) => {
+          const date = new Date();
+          date.setDate(date.getDate() + day);
+          return {
+            sourceText: date.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
+            localDate: date.toLocaleDateString("sv-SE"), localStart: null, durationMinutes: null, timeZone: null,
+          };
+        });
+        mailClient.getThread = async (...args) => {
+          const result = await read(...args);
+          const message = result.messages.at(-1);
+          if (message && args[0] === "move-1on1") {
+            message.bodyText = "Hi Maya, could we move our 1:1? I can do " + days.map(d => d.sourceText).join(", ") + ". Which day works for you?";
+            message.bodyHtml = "<p>" + message.bodyText + "</p>";
+          }
+          return result;
+        };
+        mailClient.findTimes = async (...args) => ({
+          ...await find(...args), proposedTimes: days, reason: "Daniel offered three dates.",
+        });
+      });
+      await openThread(page, /Can we move our 1:1/);
+      await page.getByRole("button", { name: "Find Times", exact: true }).click();
+      const times = page.getByRole("region", { name: "Proposed times" });
+      await expect(times.getByRole("checkbox")).toHaveCount(3);
+      await expect(times.getByRole("button", { name: "Check Again" })).toBeEnabled();
+    },
+  },
+  {
+    name: "smime",
+    capture: async (page) => {
+      await page.evaluate(async () => {
+        const path = "/src/data/client.ts";
+        const { mailClient } = await import(/* @vite-ignore */ path) as typeof import("../../src/data/client");
+        // Simulate the native verdict for this fictional signed message only.
+        mailClient.messageTrust = async () => ({
+          fromDomain: "harborlight.example", replyTo: null, authentication: null,
+          smime: {
+            kind: "detachedSigned", status: "trusted", digestAlgorithm: "SHA-256",
+            signatureAlgorithm: "RSASSA-PKCS1-v1_5", signingTime: new Date().toISOString(),
+            verifiedAt: new Date().toISOString(),
+            certificate: {
+              subject: "CN=Theo Alvarez", issuer: "CN=Harborlight Mail CA",
+              sanEmails: ["theo@harborlight.example"], notBefore: "2026-01-01T00:00:00Z",
+              notAfter: "2027-01-01T00:00:00Z", sha256Fingerprint: "ab".repeat(32),
+            },
+          },
+        });
+      });
+      await openThread(page, /Design crit: onboarding flow v3/);
+      await page.getByRole("button", { name: "S/MIME verified. View certificate" }).click();
+      const certificate = page.getByRole("dialog", { name: "Signing Certificate" });
+      await expect(certificate).toContainText("Harborlight Mail CA");
+      await certificate.getByRole("button", { name: "Close" }).click();
+      await expect(page.getByRole("button", { name: "S/MIME verified. View certificate" })).toBeVisible();
+    },
+  },
+
   {
     name: "approval",
     capture: async (page) => {
@@ -319,36 +400,22 @@ const scenes: Scene[] = [
   {
     name: "meeting-prep",
     capture: async (page) => {
-      await page.keyboard.press("2");
-      const week = page.getByRole("region", { name: "Calendar week", exact: true });
-      await week.getByRole("button", { name: /^1:1 Daniel \/ Maya/ }).click();
-      const context = page.getByRole("complementary", { name: "Meeting context", exact: true });
-      await context.getByRole("button", { name: "Prepare", exact: true }).click();
-      const preparation = page.getByRole("region", { name: "Preparation for 1:1 Daniel / Maya", exact: true });
-      await expect(preparation).toContainText("met with Daniel Kim");
-      await expect(preparation).toHaveAttribute("aria-busy", "false");
+      await prepareRenewal(page);
     },
   },
   {
     name: "follow-through",
     capture: async (page) => {
-      await page.keyboard.press("2");
-      const week = page.getByRole("region", { name: "Calendar week", exact: true });
-      await week.getByRole("button", { name: /^1:1 Daniel \/ Maya/ }).click();
-      const context = page.getByRole("complementary", { name: "Meeting context", exact: true });
-      await context.getByRole("button", { name: "Prepare", exact: true }).click();
-      const preparation = page.getByRole("region", { name: "Preparation for 1:1 Daniel / Maya", exact: true });
-      await expect(preparation).toContainText("met with Daniel Kim");
-      await expect(preparation).toHaveAttribute("aria-busy", "false");
+      const preparation = await prepareRenewal(page);
       await preparation.getByRole("button", { name: "Review Follow-through" }).click();
       const dialog = page.getByRole("dialog", { name: "Review Follow-through" });
       await dialog.getByRole("button", { name: "Add Decision" }).click();
-      await dialog.getByLabel("Item 1", { exact: true }).fill("Start the onboarding pilot with the design team.");
+      await dialog.getByLabel("Item 1", { exact: true }).fill("Renew the annual plan for 35 seats.");
       await dialog.getByRole("button", { name: "Add Action" }).click();
-      await dialog.getByLabel("Item 2", { exact: true }).fill("Daniel will send the revised prototype.");
+      await dialog.getByLabel("Item 2", { exact: true }).fill("Marcus will confirm the billing contact.");
       await dialog.getByLabel("Kind of Item 2").selectOption({ label: "Waiting On" });
       await dialog.getByRole("button", { name: "Add Action" }).click();
-      await dialog.getByLabel("Item 3", { exact: true }).fill("Invite five pilot participants.");
+      await dialog.getByLabel("Item 3", { exact: true }).fill("Send the updated quote to Marcus.");
       await expect(dialog.getByRole("button", { name: "Save Follow-through" })).toBeEnabled();
     },
   },
@@ -366,11 +433,11 @@ const scenes: Scene[] = [
       await page.keyboard.press("2");
       await page.getByRole("button", { name: "New Event…", exact: true }).click();
       const event = page.getByRole("dialog", { name: "New Event", exact: true });
-      await event.getByLabel("Title", { exact: true }).fill("Q4 launch rollout review");
-      await event.getByLabel("Invite People", { exact: true }).fill("priya@harborlight.example");
-      await event.getByLabel("Location", { exact: true }).fill("Harborlight · Studio 2");
+      await event.getByLabel("Title", { exact: true }).fill("Brightwater renewal call");
+      await event.getByLabel("Invite People", { exact: true }).fill("marcus@brightwater.example");
+      await event.getByLabel("Location", { exact: true }).fill("Video call");
       await expect(event.getByLabel("All Day", { exact: true })).toBeVisible();
-      await event.getByLabel("Description", { exact: true }).fill("Confirm North America first, then EU and APAC 48 hours later.");
+      await event.getByLabel("Description", { exact: true }).fill("Review annual pricing for 35 seats and discuss the analytics add-on.");
       await expect(event.getByRole("button", { name: "Create Event", exact: true })).toBeEnabled();
       await expect(event.getByRole("combobox", { name: "Calendar", exact: true })).not.toHaveValue("");
     },

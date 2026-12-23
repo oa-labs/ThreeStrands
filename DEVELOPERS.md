@@ -518,8 +518,10 @@ on them.
 
 ## Website
 
-The marketing site is a single static page in `site/`, built with Vite and no
-framework. It self-hosts its fonts and makes no third-party requests.
+The marketing site in `site/` builds static pages with Vite, including the
+homepage, Workflows and help guides. It self-hosts its fonts and makes no
+third-party requests. The screenshot converter checks scenes referenced by
+both marketing pages and the help guides.
 
 ```sh
 pnpm site:dev     # local preview at http://localhost:1423

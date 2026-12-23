@@ -128,6 +128,7 @@ ${sections.map(renderSection).join("\n")}
         <nav aria-label="Project">
           <a href="docs/index.html">Docs</a>
           <a href="workflows.html">Workflows</a>
+          <a href="./#roadmap">Roadmap</a>
           <a href="changelog.html" aria-current="page">Changelog</a>
           <a href="https://github.com/oa-labs/ThreeStrands" rel="noopener">GitHub</a>
           <a href="https://github.com/oa-labs/ThreeStrands/releases/latest" rel="noopener">Releases</a>

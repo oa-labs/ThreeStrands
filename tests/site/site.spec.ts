@@ -48,7 +48,7 @@ test.describe("links", () => {
     await expect(page.locator(".highlights")).toContainText("Waiting On");
     await expect(page.locator(".privacy-questions dt")).toHaveCount(4);
     const examples = page.locator(".showcase details");
-    await expect(examples).toHaveCount(5);
+    await expect(examples).toHaveCount(6);
     for (const example of await examples.all()) {
       await example.locator("summary").click();
       const image = example.locator("img");
@@ -223,6 +223,14 @@ test.describe("images", () => {
           .map((image) => image.currentSrc),
       );
       expect(oversized).toEqual([]);
+      await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Workflows" }).click();
+      await expect(page).toHaveURL(server.origin + mount + "workflows.html");
+      await expect(page.locator("footer").getByRole("link", { name: "Roadmap" })).toHaveAttribute("href", "./#roadmap");
+      await page.locator(".workflow-related a").first().click();
+      expect(new URL(page.url()).pathname.startsWith(mount + "docs/")).toBe(true);
+      await expect(page.locator("footer").getByRole("link", { name: "Roadmap" })).toHaveAttribute("href", "../#roadmap");
+      await page.waitForLoadState("networkidle");
+      await page.unrouteAll({ behavior: "wait" });
       expect(outsideMount).toEqual([]);
     });
   }
@@ -251,8 +259,8 @@ test.describe("images", () => {
     expect(images.filter((image) => image.rendered && !image.loaded)).toEqual([]);
     const described = images.filter((image) => !image.hidden && image.alt);
     // Hero, command palette, sandboxed reader, Trust, two AI scenes, and one inline image per tour step.
-    // Two scheduling highlights and five expandable examples.
-    expect(described).toHaveLength(6 + 2 + 5 + TOUR_SCENES.length);
+    // Three scheduling highlights, six expandable examples and Inbox zero.
+    expect(described).toHaveLength(6 + 3 + 6 + 1 + TOUR_SCENES.length);
   });
 
   test("each tour step has a matching sticky frame and an inline fallback", async ({ page }) => {

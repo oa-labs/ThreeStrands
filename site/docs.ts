@@ -266,6 +266,7 @@ ${doc.html}
         <nav aria-label="Project">
           <a href="index.html">Docs</a>
           <a href="../workflows.html">Workflows</a>
+          <a href="../#roadmap">Roadmap</a>
           <a href="../changelog.html">Changelog</a>
           <a href="https://github.com/oa-labs/ThreeStrands" rel="noopener">GitHub</a>
           <a href="https://github.com/oa-labs/ThreeStrands/releases/latest" rel="noopener">Releases</a>
