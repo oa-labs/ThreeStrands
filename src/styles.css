@@ -23,6 +23,7 @@
 @import "./styles/compose.css";
 @import "./styles/motion.css";
 @import "./styles/workspaces.css";
+@import "./styles/inboxZero.css";
 @import "./styles/files.css";
 @import "./styles/notes.css";
 @import "./styles/availability.css";

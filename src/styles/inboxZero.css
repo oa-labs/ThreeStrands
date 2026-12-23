@@ -1,0 +1,2 @@
+.inbox-zero-next > .context-status { margin-bottom: var(--space-2); padding-inline: var(--context-row-inset); }
+.inbox-zero-next .btn { margin-left: var(--context-row-inset); }
