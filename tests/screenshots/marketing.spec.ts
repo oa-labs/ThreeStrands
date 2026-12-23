@@ -173,8 +173,8 @@ const scenes: Scene[] = [
         const widget = document.createElement("section");
         widget.style.cssText = "width:350px;border-radius:26px;background:#faf9ff;color:#1d1a3d;padding:28px;font:19px/1.55 system-ui";
         widget.innerHTML = `<strong>Tasks <span style="float:right">＋</span></strong>
-          <p>○　Send Marcus pricing for 35 seats</p><p>○　Invite five pilot participants</p>
-          <p>○　Review the onboarding flow</p><small>Open ThreeStrands</small>`;
+          <p>○&emsp;Send Marcus pricing for 35 seats</p><p>○&emsp;Invite five pilot participants</p>
+          <p>○&emsp;Review the onboarding flow</p><small>Open ThreeStrands</small>`;
         grid.append(widget);
         document.body.append(grid);
       });

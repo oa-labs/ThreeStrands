@@ -219,8 +219,8 @@ export function renderDocPage(slug: DocSlug): string {
         </a>
         <nav class="nav-links" aria-label="Sections">
           <a href="../#features">Features</a>
+          <a href="../workflows.html">Workflows</a>
           <a href="../#privacy">Privacy</a>
-          <a href="../#roadmap">Roadmap</a>
           <a href="index.html" aria-current="page">Docs</a>
         </nav>
         <a class="button button-small button-glow" href="https://github.com/oa-labs/ThreeStrands/releases/latest" rel="noopener" data-download>
@@ -265,6 +265,7 @@ ${doc.html}
         <p class="footer-brand"><span class="brand-name">ThreeStrands</span> <span>v%APP_VERSION%</span></p>
         <nav aria-label="Project">
           <a href="index.html">Docs</a>
+          <a href="../workflows.html">Workflows</a>
           <a href="../changelog.html">Changelog</a>
           <a href="https://github.com/oa-labs/ThreeStrands" rel="noopener">GitHub</a>
           <a href="https://github.com/oa-labs/ThreeStrands/releases/latest" rel="noopener">Releases</a>

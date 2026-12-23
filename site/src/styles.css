@@ -1923,6 +1923,96 @@ button.keycap:active {
   }
 }
 
+/* Workflows ------------------------------------------------------------- */
+
+.workflow-body {
+  color: var(--ink-soft);
+  font-size: 1.02rem;
+  line-height: 1.7;
+  min-width: 0;
+}
+
+.workflow-story {
+  scroll-margin-top: 96px;
+}
+
+.workflow-story + .workflow-story {
+  margin-top: clamp(56px, 7vw, 88px);
+  padding-top: clamp(40px, 5vw, 64px);
+  border-top: 1px solid var(--paper-line);
+}
+
+.workflow-story h2 {
+  font-family: var(--font-display);
+  font-variation-settings: "opsz" 72, "SOFT" 100;
+  font-weight: 560;
+  font-size: clamp(1.5rem, 1.25rem + 1vw, 1.95rem);
+  line-height: 1.15;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+  margin: 10px 0 16px;
+}
+
+.workflow-story p + p {
+  margin-top: 14px;
+}
+
+.workflow-story strong {
+  color: var(--ink);
+  font-weight: 620;
+}
+
+.workflow-shots {
+  display: grid;
+  gap: 32px;
+  margin-top: 30px;
+}
+
+.workflow-shots figure {
+  margin: 0;
+  min-width: 0;
+}
+
+.workflow-shots figcaption {
+  margin-top: 14px;
+  font-size: 0.92rem;
+  line-height: 1.55;
+  color: var(--ink-soft);
+}
+
+.workflow-related {
+  margin-top: 28px;
+  padding-top: 20px;
+  border-top: 1px solid var(--paper-line);
+  font-size: 0.95rem;
+}
+
+.workflow-related p {
+  margin: 0 0 8px;
+}
+
+.workflow-related strong {
+  color: var(--ink);
+  font-weight: 620;
+}
+
+.workflow-related ul {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 22px;
+}
+
+.workflow-related a {
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.workflow-related a:hover {
+  text-decoration: underline;
+}
+
 /* Docs ------------------------------------------------------------------ */
 
 .nav-links a[aria-current="page"] {
