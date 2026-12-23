@@ -32,6 +32,8 @@ import type { Account, AvailabilityPreferences, Label, Message, ThreadDetail } f
 import { ErrorBoundary } from "./ErrorBoundary";
 import { FolderSwitcher } from "./FolderSwitcher";
 import { ICON_SIZE } from "./iconSizes";
+import { InboxVista, inboxScene } from "./InboxVista";
+import type { useInboxRecap } from "./useInboxRecap";
 import type { InboxCheckedState } from "./inboxZero";
 import { conversationLabelGroups, formatLabelName, openMailboxSystemLabelIds } from "./labels";
 import { MailSearch } from "./MailSearch";
@@ -150,6 +152,7 @@ type MailWorkspaceProps = {
   sendAndMarkDone?: () => void;
   aiDraftFeatureEnabled: boolean;
   aiDraftAvailable: boolean;
+  inboxRecap: ReturnType<typeof useInboxRecap>;
   inboxZero: boolean;
   inboxChecked: InboxCheckedState | null;
   selectedOutboxItem: OutboxItem | undefined;
@@ -230,6 +233,7 @@ export function MailWorkspace({
   sendAndMarkDone,
   aiDraftFeatureEnabled,
   aiDraftAvailable,
+  inboxRecap,
   inboxZero,
   inboxChecked,
   selectedOutboxItem,
@@ -245,6 +249,16 @@ export function MailWorkspace({
   const { accountSplitInboxes, mailboxTitle, returnStep, goToInboxTab, goToSplitTab, openFolder } = navigation;
   const { effectiveTheme: effectiveThemeValue, loadRemoteImages, fontScale, fontFamily, emailZoom, emailMinimumFontSize, emailTextColors } = preferences;
   // Snapshot before the pointer moves focus away from the selected message text.
+  // A new successful disposition can arrive after the optimistic list removal.
+  // Mounting an already empty account never replays an earlier flight.
+  const previousFlight = useRef(inboxRecap.flight);
+  const plane = useRef<SVGSVGElement>(null);
+  useEffect(() => {
+    if (previousFlight.current !== inboxRecap.flight && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      plane.current?.classList.add("flying");
+    }
+    previousFlight.current = inboxRecap.flight;
+  }, [inboxRecap.flight]);
   const captureSelectionRef = useRef<MessageQuote | null | undefined>(undefined);
   // While the next conversation loads, the header already shows the selected
   // list row (subject, labels, account, toolbar state), so it never unmounts
@@ -879,12 +893,21 @@ export function MailWorkspace({
           </div>
         ) : inboxZero ? (
           <div className="reader-empty inbox-zero">
-            <MailCheck size={ICON_SIZE.display} />
-            <p className="inbox-zero-title">Inbox zero</p>
-            {inboxChecked ? <p className="inbox-zero-checked">{inboxChecked.text}</p> : null}
-            {inboxChecked?.needsReconnect ? (
-              <button type="button" className="btn" onClick={() => onOpenSettings("accounts")}>Open Mail Accounts</button>
-            ) : null}
+            <InboxVista scene={inboxScene(accounts.map(account => account.email), activeAccountId)} />
+            <div className="inbox-zero-copy">
+              <MailCheck size={ICON_SIZE.display} aria-hidden="true" />
+              <svg className="inbox-plane" ref={plane} onAnimationEnd={event => event.currentTarget.classList.remove("flying")} viewBox="0 0 48 48" aria-hidden="true">
+                <path fill="currentColor" d="M2 21 46 4 34 44 21 30 15 39 14 26Z" />
+                <path fill="var(--reader)" opacity=".7" d="M14 26 46 4 19 29 15 39Z" />
+                <path fill="currentColor" d="M19 29 24 34 15 39Z" />
+              </svg>
+              <p className="inbox-zero-title">Inbox zero</p>
+              {inboxRecap.summary ? <p className="inbox-recap">This session · {inboxRecap.summary}</p> : null}
+              {inboxChecked ? <p className="inbox-zero-checked">{inboxChecked.text}</p> : null}
+              {inboxChecked?.needsReconnect ? (
+                <button type="button" className="btn" onClick={() => onOpenSettings("accounts")}>Open Mail Accounts</button>
+              ) : null}
+            </div>
           </div>
         ) : isThreadMailbox && !loading && visibleThreads.length === 0 ? (
           // Nothing to select, so the reader gives no instruction to select.

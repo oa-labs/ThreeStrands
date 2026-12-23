@@ -29,7 +29,8 @@ describe("interface motion", () => {
       if (declaration.value.includes("infinite")) return;
       const [duration] = durationMs(declaration.value);
       // A highlight pulse fades out slowly enough to be noticed; it still only animates opacity.
-      const limit = /-pulse\b/.test(declaration.value) ? 600 : 200;
+      // The decorative flight crosses the pane without delaying controls or content.
+      const limit = declaration.value.startsWith("inbox-flight ") ? 1800 : /-pulse\b/.test(declaration.value) ? 600 : 200;
       expect(duration, declaration.parent?.toString()).toBeLessThanOrEqual(limit);
       // `both`/`forwards` would pin the final keyframe (e.g. a transform)
       // onto the element after the entrance, changing stacking contexts.

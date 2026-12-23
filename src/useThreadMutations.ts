@@ -25,6 +25,7 @@ import { threadMatchesMessageFilters, type MessageFilterKind } from "./messageFi
 type ThreadMutationResult = CommandResult & { succeededIds: string[] };
 
 type Options = ReturnType<typeof useTriageSession> & Pick<ReturnType<typeof useMailboxThreads>, "loadThreadsRef" | "queryRef" | "setThreads" | "topUpThreads"> & {
+  recordInboxAction?: ReturnType<typeof import("./useInboxRecap").useInboxRecap>["record"];
   threads: Thread[];
   detail: ThreadDetail | null;
   visibleDetail: ThreadDetail | null;
@@ -60,7 +61,7 @@ type Options = ReturnType<typeof useTriageSession> & Pick<ReturnType<typeof useM
 
 /** Applies optimistic mail changes, rollback and undo within the originating view. */
 export function useThreadMutations({
-  threads, detail, visibleDetail, selectedId, setSelectedId, setDetail, setThreads, setCheckedIds,
+  recordInboxAction, threads, detail, visibleDetail, selectedId, setSelectedId, setDetail, setThreads, setCheckedIds,
   setSyncStatus, setNotice, mailbox, activeAccountId, activeSplitInboxId, includeArchived, activeMessageFilters,
   isThreadMailbox, autoReadDelaySeconds, markReadOnOpen = true, markReadOnArchive, markReadOnTrash = false, afterTriage = "older", triageSessionRef, recordTriageEvent, loadThreadsRef,
   queryRef, refreshMailboxUnreadCounts, refreshSavedSearchCounts, refreshUnreadCounts, adjustUnreadCounts, adjustMailboxUnreadCounts, topUpThreads,
@@ -289,6 +290,14 @@ export function useThreadMutations({
       return { succeededIds };
     }
 
+    const undoRecap = mailbox === "inbox" && removesFromView && !query
+      && (template.kind === "archive" || template.kind === "trash" || template.kind === "spam")
+      ? recordInboxAction?.(
+          succeededIds.flatMap(id => previous.get(id)?.accountId ?? []),
+          template.kind,
+          stillInView() && !activeMessageFilters?.size && threads.length > 0 && threads.every(row => succeededIds.includes(row.id)),
+        )
+      : undefined;
     const labelName = template.kind === "label" ? template.labelName : undefined;
     const unblocked = [...new Set(removedBlocks.map((rule) => rule.matchValue))];
     const definite = describeMutation(template, succeededIds.length, labelName)
@@ -340,6 +349,7 @@ export function useThreadMutations({
         } else {
           await mailClient.mutateThreads(undoMutations);
         }
+        undoRecap?.();
         const restore = snoozesBefore.filter((record) => succeededIds.includes(record.id));
         if (restore.length) await mailClient.restoreSnoozes(restore, [...previous.values()].filter((thread) => thread.archived).map((thread) => thread.id));
         if (triageEvents && !restoreEventsRecorded) {
@@ -363,7 +373,7 @@ export function useThreadMutations({
     selectedId, mailbox, activeSplitInboxId, includeArchived, activeMessageFilters, threads, detail, viewKey, setThreads, setDetail,
     triageSessionRef, setSelectedId, setCheckedIds, recordTriageEvent, loadThreadsRef, queryRef,
     setSyncStatus, setNotice, refreshMailboxUnreadCounts, refreshSavedSearchCounts, refreshUnreadCounts, adjustUnreadCounts,
-    adjustMailboxUnreadCounts, topUpThreads, markReadOnArchive, markReadOnTrash, afterTriage,
+    recordInboxAction, adjustMailboxUnreadCounts, topUpThreads, markReadOnArchive, markReadOnTrash, afterTriage,
   ]);
 
   const selected = threads.find((thread) => thread.id === selectedId);

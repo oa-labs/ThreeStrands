@@ -1,0 +1,28 @@
+import { useEffect, useState } from "react";
+import { InboxLandscape } from "./InboxLandscape";
+
+/** Resolve collisions in a predictable order, independent of sidebar reordering. */
+export function inboxScene(accounts: string[], active: string | null) {
+  const target = active ?? (accounts.length === 1 ? accounts[0] : null);
+  if (!target) return 0;
+  const taken = new Set<number>();
+  for (const email of [...accounts].sort()) {
+    let scene = 0;
+    for (const char of email) scene = (scene * 31 + char.charCodeAt(0)) % 10;
+    while (taken.size < 10 && taken.has(scene)) scene = (scene + 1) % 10;
+    if (email === target) return scene;
+    taken.add(scene);
+  }
+  return 0;
+}
+
+export function InboxVista({ scene }: { scene: number }) {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const interval = window.setInterval(() => setNow(new Date()), 60_000);
+    return () => window.clearInterval(interval);
+  }, []);
+  return <div className="inbox-vista" aria-hidden="true">
+    <InboxLandscape scene={scene} now={now} />
+  </div>;
+}

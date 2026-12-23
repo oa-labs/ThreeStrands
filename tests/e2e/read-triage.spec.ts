@@ -1560,3 +1560,36 @@ test("clicking an HTML email body selects its message and clicking the sender le
   await page.mouse.move(0, 0);
   await expect(senderButton).toHaveCSS("text-decoration-line", "none");
 });
+
+test("Inbox zero landscape celebrates the final archive and respects reduced motion on Undo and retry", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto("/");
+  for (const remaining of [3, 2, 1]) {
+    await expect(threadOptions(page)).toHaveCount(remaining);
+    await threadOptions(page).first().click();
+    await page.keyboard.press("e");
+  }
+  await expect(page.getByText("This session · 3 archived")).toBeVisible();
+  await expect(page.locator(".inbox-landscape")).toBeVisible();
+  await expect(page.locator(".inbox-plane")).toHaveCSS("animation-name", "inbox-flight");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(threadOptions(page)).toHaveCount(1);
+  await threadOptions(page).first().click();
+  await page.keyboard.press("e");
+  await expect(page.getByText("This session · 3 archived")).toBeVisible();
+  await expect(page.locator(".inbox-plane")).toBeHidden();
+  await page.getByRole("button", { name: "Undo" }).click();
+  await threadOptions(page).first().click();
+  await page.keyboard.press("h");
+  await page.getByRole("dialog", { name: "Snooze Conversation" }).getByRole("button", { name: "Tomorrow", exact: true }).click();
+  await expect(page.getByText("This session · 2 archived · 1 snoozed")).toBeVisible();
+  await page.keyboard.press("g");
+  await page.keyboard.press("a");
+  await expect(threadOptions(page).first()).toBeVisible();
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.keyboard.press("g");
+  await page.keyboard.press("i");
+  await expect(page.getByText("This session · 2 archived · 1 snoozed")).toBeVisible();
+  await expect(page.locator(".inbox-plane")).toBeHidden();
+});

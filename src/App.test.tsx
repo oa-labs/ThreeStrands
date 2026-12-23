@@ -2501,6 +2501,9 @@ describe("empty mail states", () => {
 
     const reader = screen.getByRole("region", { name: "Conversation" });
     expect(await within(reader).findByText("Inbox zero")).toBeInTheDocument();
+    expect(reader.querySelector(".inbox-landscape")).toBeInTheDocument();
+    expect(reader.querySelector(".inbox-plane")).not.toHaveClass("flying");
+    expect(reader.querySelector(".inbox-recap")).not.toBeInTheDocument();
     expect(await within(reader).findByText(/^Last checked /)).toBeInTheDocument();
     expect(within(reader).queryByText("Select a conversation")).not.toBeInTheDocument();
     const list = screen.getByRole("listbox", { name: "Inbox" });

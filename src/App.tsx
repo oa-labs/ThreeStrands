@@ -1,3 +1,4 @@
+import { useInboxRecap } from "./useInboxRecap";
 import { AppWorkspaceDialogs } from "./AppWorkspaceDialogs";
 import { AppOverlays } from "./AppOverlays";
 import { resolveInteractionScope } from "./interactionScope";
@@ -472,7 +473,8 @@ export function App() {
   }, [activeSavedSearch, restoreSavedSearch, setQuery, setInboxOnly, setActiveMessageFilters]);
   // Only a loaded, unfiltered, unsearched Main inbox with no threads is inbox zero;
   // a failed load or an empty split is not.
-  const inboxZero = mailbox === "inbox" && !loading && !mailboxError && threads.length === 0 && !query.trim() && activeMessageFilters.size === 0 && accounts.length > 0;
+  const inboxRecap = useInboxRecap(accounts, activeAccountId);
+  const inboxZero = mailbox === "inbox" && !mailboxThreads.hasMoreResults && !loading && !mailboxError && threads.length === 0 && !query.trim() && activeMessageFilters.size === 0 && accounts.length > 0;
   const inboxChecked = inboxZero
     ? inboxCheckedLabel(syncStatus, activeAccountId ? accounts.filter((account) => account.email === activeAccountId) : accounts)
     : null;
@@ -562,6 +564,7 @@ export function App() {
 
   const { triageSessionRef, recordTriageEvent } = useTriageSession({ visibleDetail, mailbox, includeArchived, messageStackRef });
   const mutateIds = useThreadMutations({
+    recordInboxAction: inboxRecap.record,
     threads, detail, visibleDetail, selectedId, setSelectedId, setDetail, setThreads,
     setCheckedIds, setSyncStatus, setNotice, mailbox, activeAccountId, activeSplitInboxId,
     includeArchived, activeMessageFilters, isThreadMailbox, autoReadDelaySeconds, markReadOnOpen, markReadOnArchive, markReadOnTrash, afterTriage, triageSessionRef, recordTriageEvent,
@@ -1343,6 +1346,7 @@ export function App() {
           aiDraftFeatureEnabled={aiDraftFeatureEnabled}
           aiDraftAvailable={aiDraftAvailable}
           inboxZero={inboxZero}
+          inboxRecap={inboxRecap}
           inboxChecked={inboxChecked}
           selectedOutboxItem={selectedOutboxItem}
           selectedOutboxMessage={selectedOutboxMessage}
@@ -1685,6 +1689,13 @@ export function App() {
           onClose: () => setSnoozeTargets(null),
           onSave: async (until) => {
             const result = await conversationSnooze.snooze(snoozeTargets, until);
+            if (mailbox === "inbox" && !query.trim()) {
+              const ids = new Set(snoozeTargets.map(thread => thread.id));
+              const undoRecap = inboxRecap.record(snoozeTargets.map(thread => thread.accountId), "snooze",
+                !activeMessageFilters.size && threads.length > 0 && threads.every(thread => ids.has(thread.id)));
+              const undo = result.undoAction;
+              result.undoAction = async () => { await undo?.(); undoRecap(); };
+            }
             rememberUndo({ id: "thread.snooze", title: "Snooze", keys: [], group: "Triage", enabled: () => true, run: async () => result, undo: undoResult }, result);
           },
         } : null}
