@@ -1214,8 +1214,7 @@ impl TrayWorker {
             None => {
                 let menu = self.build_menu(&model)?;
                 let mut builder = tauri::tray::TrayIconBuilder::with_id("meeting-recording")
-                    .icon(Self::image(kind))
-                    .icon_as_template(true)
+                    .icon_templated(Self::image(kind))
                     .tooltip("ThreeStrands")
                     .menu(&menu)
                     .show_menu_on_left_click(true)
@@ -1242,7 +1241,7 @@ impl TrayWorker {
                     icon.set_menu(Some(menu))?;
                 }
                 if self.kind != Some(kind) {
-                    icon.set_icon_with_as_template(Some(Self::image(kind)), true)?;
+                    icon.set_icon_templated(Some(Self::image(kind)))?;
                 }
                 if self.title != next_title {
                     let _ = icon.set_title(next_title.as_deref());
