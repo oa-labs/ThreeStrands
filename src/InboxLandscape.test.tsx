@@ -65,6 +65,7 @@ describe("InboxLandscape", () => {
       for (let scene = 0; scene < SCENE_DETAILS.length; scene++) {
         const { unmount } = render(<InboxLandscape scene={scene} now={at(hour)} />);
         const art = svg();
+        expect(art.querySelector("animate, animateTransform, animateMotion")).toBeNull();
         const pigments = new Set([...art.innerHTML.matchAll(/var\((--landscape-[a-z-]+)\)/g)].map(match => match[1]));
         for (const pigment of pigments) used.add(pigment);
         palettes.add([...pigments].sort().join());
@@ -151,6 +152,19 @@ describe("InboxLandscape", () => {
     expect(svg().querySelector("[data-rainbow]")).not.toBeNull();
     rerender(<InboxLandscape scene={9} now={at(22)} />);
     expect(svg().querySelector("[data-rainbow]")).toBeNull();
+  });
+
+  it("trades the vineyard balloon for evening lights and the forest flowers for fireflies", () => {
+    const { rerender } = render(<InboxLandscape scene={8} now={at(12)} />);
+    expect(svg().querySelector("[data-balloon]")).not.toBeNull();
+    for (const hour of [19, 23]) {
+      rerender(<InboxLandscape scene={8} now={at(hour)} />);
+      expect(svg().querySelector("[data-balloon]")).toBeNull();
+      rerender(<InboxLandscape scene={3} now={at(hour)} />);
+      expect(svg().querySelector("[data-fireflies]")).not.toBeNull();
+    }
+    rerender(<InboxLandscape scene={3} now={at(12)} />);
+    expect(svg().querySelector("[data-fireflies]")).toBeNull();
   });
 
   it("changes with the scene and the hour, and draws identical art for identical inputs", () => {

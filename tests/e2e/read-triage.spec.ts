@@ -1617,3 +1617,32 @@ test("Inbox zero landscape celebrates the final archive and respects reduced mot
     await expect(page.locator('.inbox-landscape [data-orb] circle[clip-path]')).toBeInViewport({ ratio: 0.99 });
   }
 });
+
+test("Inbox zero landscape keeps the windmill wheel round and in frame as the pane changes shape", async ({ page }) => {
+  await page.goto("/");
+  await expect(threadOptions(page).first()).toBeVisible();
+  await page.evaluate(async () => {
+    const resources = performance.getEntriesByType("resource");
+    const reactPath = resources.find(entry => new URL(entry.name).pathname.endsWith("/react.js"))!.name;
+    const domPath = resources.find(entry => new URL(entry.name).pathname.endsWith("/react-dom_client.js"))!.name;
+    const landscapePath = "/src/InboxLandscape.tsx";
+    const [{ default: React }, { default: ReactDOM }, { InboxLandscape }] = await Promise.all([
+      import(reactPath), import(domPath), import(landscapePath),
+    ]);
+    const fixture = document.createElement("div");
+    fixture.className = "inbox-vista";
+    fixture.id = "prairie";
+    document.body.append(fixture);
+    ReactDOM.createRoot(fixture).render(React.createElement(InboxLandscape, { scene: 5, now: new Date() }));
+  });
+  const wheel = page.locator("#prairie .landscape-upright circle").first();
+  for (const width of [600, 1200, 1500, 1920]) {
+    await page.setViewportSize({ width, height: 600 });
+    await expect(wheel).toBeInViewport({ ratio: 0.99 });
+    const difference = await wheel.evaluate(element => {
+      const bounds = element.getBoundingClientRect();
+      return Math.abs(bounds.width - bounds.height);
+    });
+    expect(difference).toBeLessThan(1);
+  }
+});

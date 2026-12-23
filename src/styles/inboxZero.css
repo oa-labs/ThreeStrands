@@ -16,18 +16,24 @@
   container-type: size;
 }
 .inbox-landscape { display: block; }
+/* Keep round details in proportion when the terrain is compressed. Anchor
+   the correction at the base so the windmill stays planted in the field. */
+.landscape-upright { transform-box: fill-box; transform-origin: center bottom; }
 @container (max-aspect-ratio: 5/4) {
   .inbox-landscape [data-orb] { transform: translateX(-10%); }
+  .landscape-upright { transform: scaleY(.75); }
   .inbox-landscape [data-detail] { transform-origin: center; transform: scaleX(.75); }
 }
 /* The centered SVG crop loses the top and bottom in panoramic windows.
    Bring the sky and the ground inward separately to keep the moon round. */
 @container (min-aspect-ratio: 12/5) {
   .inbox-landscape [data-detail] { transform-origin: center; transform: scaleY(.85); }
+  .landscape-upright { transform: scaleX(.85); }
   .inbox-landscape:not([data-phase="dusk"]) [data-orb] { transform: translateY(8%); }
 }
 @container (min-aspect-ratio: 3/1) {
-  .inbox-landscape [data-detail] { transform: scaleY(.6); }
+  .inbox-landscape [data-detail] { transform: translateY(-6%) scaleY(.75); }
+  .landscape-upright { transform: scaleX(.75); }
   .inbox-landscape:not([data-phase="dusk"]) [data-orb] { transform: translateY(15%); }
 }
 .inbox-zero:has([data-phase="night"], [data-phase="dusk"]) {
