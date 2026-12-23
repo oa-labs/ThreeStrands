@@ -15,6 +15,47 @@ function layoutTop(node: HTMLElement) {
   return top;
 }
 
+type ViewportAnchor = { node: HTMLElement; top: number };
+
+/** Picks a card whose top stays anchored when cards above it resize after the open pin is released. */
+function captureViewportAnchor(
+  stack: HTMLElement,
+  cards: Iterable<HTMLElement>,
+  activeNode: HTMLElement | null,
+): ViewportAnchor | null {
+  if (stack.clientHeight <= 0) return null;
+  const stackTop = stack.getBoundingClientRect().top;
+  const stackBottom = stackTop + stack.clientHeight;
+  const stackLayoutTop = layoutTop(stack);
+  let firstCard: HTMLElement | null = null;
+  let firstVisibleTop: { node: HTMLElement; rectTop: number } | null = null;
+  let spanningTop: { node: HTMLElement; rectTop: number } | null = null;
+  for (const card of cards) {
+    if (!firstCard) firstCard = card;
+    const rect = card.getBoundingClientRect();
+    if (rect.top >= stackTop - 1 && rect.top < stackBottom) {
+      if (!firstVisibleTop || rect.top < firstVisibleTop.rectTop) {
+        firstVisibleTop = { node: card, rectTop: rect.top };
+      }
+    } else if (rect.top < stackTop && rect.bottom > stackTop) {
+      if (!spanningTop || rect.top > spanningTop.rectTop) {
+        spanningTop = { node: card, rectTop: rect.top };
+      }
+    }
+  }
+  if (stack.scrollTop <= 1) {
+    return firstCard ? { node: firstCard, top: layoutTop(firstCard) - stackLayoutTop } : null;
+  }
+  if (activeNode?.isConnected) {
+    const activeRect = activeNode.getBoundingClientRect();
+    if (activeRect.top >= stackTop - 1 && activeRect.top < stackBottom) {
+      return { node: activeNode, top: layoutTop(activeNode) - stackLayoutTop };
+    }
+  }
+  const chosen = firstVisibleTop?.node ?? spanningTop?.node ?? null;
+  return chosen ? { node: chosen, top: layoutTop(chosen) - stackLayoutTop } : null;
+}
+
 /**
  * Owns state that belongs to the conversation reader rather than the mailbox
  * or application shell. Expansion is intentionally keyed by message id so
@@ -225,23 +266,81 @@ export function useReaderState({
     const pinned = target;
     pinningRef.current = true;
     let pinnedScrollTop = stack.scrollTop;
+    let lastScrollTop = stack.scrollTop;
+    let viewportAnchor: ViewportAnchor | null = null;
+    const stackCards = () => Array.from(stack.children).filter((child): child is HTMLElement => child instanceof HTMLElement);
+    const activeNode = () => messageRefs.current.get(activeMessageIdRef.current ?? "") ?? null;
     // Scroll only the stack: scrollIntoView would also nudge any scrollable
-    // ancestor, such as the window, every time the body grows.
+    // ancestor, such as the window, every time a card grows. Keep observing
+    // all cards after the open pin releases so earlier messages finishing
+    // above the viewport cannot drift the reader backwards in time.
     const observer = new ResizeObserver(() => {
-      stack.scrollTop = layoutTop(pinned) - layoutTop(stack) + offset(stack);
-      pinnedScrollTop = stack.scrollTop;
+      if (pinningRef.current) {
+        stack.scrollTop = layoutTop(pinned) - layoutTop(stack) + offset(stack);
+        pinnedScrollTop = stack.scrollTop;
+        lastScrollTop = stack.scrollTop;
+        return;
+      }
+      if (viewportAnchor?.node.isConnected) {
+        const nextTop = layoutTop(viewportAnchor.node) - layoutTop(stack);
+        const delta = nextTop - viewportAnchor.top;
+        if (delta !== 0) {
+          viewportAnchor.top = nextTop;
+          stack.scrollTop += delta;
+          lastScrollTop = stack.scrollTop;
+        }
+      }
     });
-    observer.observe(pinned);
-    const onScroll = () => { if (Math.abs(stack.scrollTop - pinnedScrollTop) > 1) release(); };
-    const release = () => {
+    const observed = new Set<Element>();
+    const observeCard = (node: Element) => {
+      if (observed.has(node)) return;
+      observed.add(node);
+      observer.observe(node);
+    };
+    observeCard(pinned);
+    for (const child of stack.children) observeCard(child);
+    const mutations = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => {
+      for (const child of stack.children) observeCard(child);
+    });
+    mutations?.observe(stack, { childList: true });
+    const releasePin = (source: "input" | "scroll") => {
+      if (!pinningRef.current) return;
       pinningRef.current = false;
-      observer.disconnect();
-      stack.removeEventListener("scroll", onScroll);
-      for (const type of RELEASE_EVENTS) window.removeEventListener(type, release, true);
+      for (const type of RELEASE_EVENTS) window.removeEventListener(type, onReleaseEvent, true);
+      lastScrollTop = stack.scrollTop;
+      viewportAnchor = source === "input" && pinned.isConnected
+        ? { node: pinned, top: layoutTop(pinned) - layoutTop(stack) }
+        : captureViewportAnchor(stack, stackCards(), activeNode());
+    };
+    const onReleaseEvent = () => releasePin("input");
+    const onScroll = () => {
+      const maxScrollTop = Math.max(0, stack.scrollHeight - stack.clientHeight);
+      if (pinningRef.current) {
+        if (stack.scrollHeight > 0 && pinnedScrollTop > maxScrollTop && Math.abs(stack.scrollTop - maxScrollTop) <= 1) {
+          pinnedScrollTop = stack.scrollTop;
+          lastScrollTop = stack.scrollTop;
+          return;
+        }
+        if (Math.abs(stack.scrollTop - pinnedScrollTop) > 1) releasePin("scroll");
+        return;
+      }
+      if (Math.abs(stack.scrollTop - lastScrollTop) <= 1) return;
+      if (stack.scrollHeight > 0 && lastScrollTop > maxScrollTop && Math.abs(stack.scrollTop - maxScrollTop) <= 1) {
+        lastScrollTop = stack.scrollTop;
+        return;
+      }
+      lastScrollTop = stack.scrollTop;
+      viewportAnchor = captureViewportAnchor(stack, stackCards(), activeNode());
     };
     stack.addEventListener("scroll", onScroll, { passive: true });
-    for (const type of RELEASE_EVENTS) window.addEventListener(type, release, { capture: true, passive: true });
-    return release;
+    for (const type of RELEASE_EVENTS) window.addEventListener(type, onReleaseEvent, { capture: true, passive: true });
+    return () => {
+      pinningRef.current = false;
+      observer.disconnect();
+      mutations?.disconnect();
+      stack.removeEventListener("scroll", onScroll);
+      for (const type of RELEASE_EVENTS) window.removeEventListener(type, onReleaseEvent, true);
+    };
   }, [composerOpen, detailThreadId, latestDisplayedMessageId, messageStackNode]);
 
   useLayoutEffect(() => {

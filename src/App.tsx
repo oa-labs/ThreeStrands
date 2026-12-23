@@ -392,25 +392,30 @@ export function App() {
     previousShowWelcomeRef.current = showWelcomeCanvas;
   }, [calendarOnly, openTodayView, rightWorkspace, showWelcomeCanvas]);
   useEffect(() => {
-    if (!visibleDetail || !reader.presentationReady || composingApart || rightWorkspace !== null) {
-      setBodyDemand(null);
+    if (!readerHeaders || !reader.presentationReady || composingApart || rightWorkspace !== null) {
+      setBodyDemand((current) => current === null ? current : null);
       return;
     }
-    const expanded = displayedMessages.filter((message) => message.bodyPending
+    const expanded = readerHeaders.messages.filter((message) => message.bodyPending
       && (messageExpansionOverrides.get(message.id) ?? (message.id === latestDisplayedMessageId || message.unread)));
     // Read the active expanded message first. Sender checks also need the
     // latest inbound body, even when the reader is focused on a sent reply.
     const active = expanded.find((message) => message.id === activeMessageId);
-    const inbound = scheduleShown ? null : latestInbound(visibleDetail, new Set(accounts.map(({ email }) => email.toLocaleLowerCase())));
+    const inbound = scheduleShown ? null : latestInbound(readerHeaders, new Set(accounts.map(({ email }) => email.toLocaleLowerCase())));
     const ids = [...new Set([
       ...(active ? [active.id] : []),
       ...expanded.reverse().map(({ id }) => id),
       ...(inbound?.bodyPending ? [inbound.id] : []),
     ])];
-    setBodyDemand({ threadId: visibleDetail.thread.id, ids });
+    const nextThreadId = readerHeaders.thread.id;
+    setBodyDemand((current) => current?.threadId === nextThreadId
+      && current.ids.length === ids.length
+      && current.ids.every((id, index) => id === ids[index])
+      ? current
+      : { threadId: nextThreadId, ids });
   }, [
-    accounts, activeMessageId, composingApart, displayedMessages, latestDisplayedMessageId,
-    messageExpansionOverrides, reader.presentationReady, rightWorkspace, scheduleShown, visibleDetail,
+    accounts, activeMessageId, composingApart, latestDisplayedMessageId,
+    messageExpansionOverrides, reader.presentationReady, readerHeaders, rightWorkspace, scheduleShown,
   ]);
   openTrayMeetingRef.current = (event?: ScheduleEvent) => {
     if (event) openCalendarView(new Date(event.start), event);

@@ -1669,3 +1669,181 @@ test("Inbox zero landscape keeps the windmill wheel round and in frame as the pa
     expect(difference).toBeLessThan(1);
   }
 });
+
+test("keeps the active newest message in view as earlier expanded messages load", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("complementary", { name: "Conversation context" })).toBeVisible();
+  await page.evaluate(async () => {
+    const resources = performance.getEntriesByType("resource");
+    const reactPath = resources.find((entry) => new URL(entry.name).pathname.endsWith("/react.js"))!.name;
+    const domPath = resources.find((entry) => new URL(entry.name).pathname.endsWith("/react-dom_client.js"))!.name;
+    const [
+      { default: React },
+      { default: ReactDOM },
+      { MessageCard },
+      { useReaderState },
+      { useReaderMessageBodies },
+      { mailClient },
+    ] = await Promise.all([
+      import(reactPath),
+      import(domPath),
+      import("/src/MessageCard.tsx"),
+      import("/src/useReaderState.ts"),
+      import("/src/useReaderMessageBodies.ts"),
+      import("/src/data/client.ts"),
+    ]);
+
+    const threadId = "long-scroll-thread";
+    const count = 20;
+    const messages = Array.from({ length: count }, (_, index) => ({
+      id: `m${index}`,
+      threadId,
+      sender: `Sender ${index} <sender${index}@example.com>`,
+      recipients: ["me@example.com"],
+      sentAt: new Date(Date.UTC(2026, 0, 1, index)).toISOString(),
+      bodyHtml: "",
+      bodyText: "",
+      bodyPending: true,
+      unread: true,
+      attachments: [],
+    }));
+    const headers = {
+      thread: {
+        id: threadId,
+        providerThreadId: threadId,
+        subject: "Long thread",
+        snippet: "",
+        participants: [],
+        lastMessageAt: messages[count - 1].sentAt,
+        lastReceivedAt: messages[count - 1].sentAt,
+        unread: true,
+        starred: false,
+        archived: false,
+        trashed: false,
+        labels: ["INBOX"],
+        accountId: "me@example.com",
+        summary: null,
+        summaryGeneratedAt: null,
+        summaryRevision: null,
+        hasAttachments: false,
+      },
+      messages,
+    };
+
+    const resolvers = new Map<string, (body: { bodyHtml: string; bodyText: string }) => void>();
+    mailClient.getReaderMessageBody = (_tid: string, messageId: string) =>
+      new Promise((resolve) => { resolvers.set(messageId, resolve); });
+
+    const orderedIds = messages.map((m) => m.id).reverse();
+    const resolveMessage = (id: string) => {
+      const resolve = resolvers.get(id);
+      if (!resolve) return false;
+      resolvers.delete(id);
+      resolve({
+        bodyHtml: `<div style="height:500px;padding:12px"><p>Loaded body for ${id}</p></div>`,
+        bodyText: `Loaded body for ${id}`,
+      });
+      return true;
+    };
+
+    (window as unknown as Record<string, unknown>).__longThreadTest = {
+      resolveMessage,
+      hasResolver: (id: string) => resolvers.has(id),
+    };
+
+    const noop = () => {};
+    function Fixture() {
+      const { detail, outcomes } = useReaderMessageBodies(headers, orderedIds);
+      const displayedMessages = React.useMemo(() => detail?.messages ?? [], [detail]);
+      const reader = useReaderState({
+        selectedThreadId: threadId,
+        detail: headers,
+        displayedMessages,
+        composerOpen: false,
+      });
+      return React.createElement(
+        "section",
+        { className: "reader", id: "long-thread-fixture", style: { position: "fixed", inset: "0", zIndex: "9999", height: "600px" } },
+        React.createElement(
+          "div",
+          { className: "message-stack", ref: reader.attachMessageStack, style: { flex: "1 1 auto" } },
+          displayedMessages.map((message: { id: string }, index: number) =>
+            React.createElement(MessageCard, {
+              key: message.id,
+              message,
+              bodyError: outcomes.get(message.id)?.error,
+              index,
+              isLatest: index === displayedMessages.length - 1,
+              isExpanded: true,
+              isActive: (reader.activeMessageId ?? reader.latestDisplayedMessageId) === message.id,
+              accounts: [],
+              queuedItem: undefined,
+              loadRemoteImages: false,
+              theme: "light",
+              fontScale: 1,
+              fontFamily: "system",
+              onActivate: (id: string) => {
+                reader.activeMessageIdRef.current = id;
+                reader.setActiveMessageId(id);
+              },
+              onToggle: noop,
+              onRegisterNode: (id: string, isLatest: boolean, node: HTMLElement | null) => {
+                if (isLatest) reader.latestMessageRef.current = node;
+                if (node) reader.messageRefs.current.set(id, node);
+                else reader.messageRefs.current.delete(id);
+              },
+              onImageClick: noop,
+              onNotice: noop,
+            }),
+          ),
+        ),
+      );
+    }
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    ReactDOM.createRoot(host).render(React.createElement(Fixture));
+  });
+
+  const latestCard = page.locator('#long-thread-fixture [data-message-id="m19"]');
+  const stack = page.locator("#long-thread-fixture .message-stack");
+  await expect(latestCard).toBeVisible();
+
+  const waitAndResolve = async (id: string) => {
+    await expect.poll(() => page.evaluate((mid) => (window as unknown as { __longThreadTest: { hasResolver(id: string): boolean } }).__longThreadTest.hasResolver(mid), id)).toBe(true);
+    await page.evaluate((mid) => (window as unknown as { __longThreadTest: { resolveMessage(id: string): boolean } }).__longThreadTest.resolveMessage(mid), id);
+  };
+
+  const latestOffsetFromStackTop = async () => page.evaluate(() => {
+    const scroller = document.querySelector("#long-thread-fixture .message-stack")!;
+    const card = document.querySelector('#long-thread-fixture [data-message-id="m19"]')!;
+    const padding = parseFloat(getComputedStyle(scroller).scrollPaddingTop) || 0;
+    return card.getBoundingClientRect().top - (scroller.getBoundingClientRect().top + padding);
+  });
+
+  // Resolve the newest active message first.
+  await waitAndResolve("m19");
+  await expect(latestCard.locator("iframe.message-body")).toHaveCount(1);
+  await expect.poll(latestOffsetFromStackTop).toBeLessThanOrEqual(4);
+  await expect.poll(latestOffsetFromStackTop).toBeGreaterThanOrEqual(-4);
+
+  // While still pinned, resolve earlier messages m18..m10 and confirm m19 stays at the top.
+  for (let index = 18; index >= 10; index -= 1) {
+    await waitAndResolve(`m${index}`);
+    await expect(page.locator(`#long-thread-fixture [data-message-id="m${index}"] iframe.message-body`)).toHaveCount(1);
+    await expect.poll(async () => Math.abs(await latestOffsetFromStackTop())).toBeLessThanOrEqual(4);
+  }
+
+  // Click the newest card header to simulate user interaction releasing the open pin.
+  await latestCard.locator(".message-expanded-header").click();
+  const offsetAfterClick = await latestOffsetFromStackTop();
+
+  // Resolve the remaining earlier messages m9..m0 and confirm m19 does not drift backwards.
+  for (let index = 9; index >= 0; index -= 1) {
+    await waitAndResolve(`m${index}`);
+    await expect(page.locator(`#long-thread-fixture [data-message-id="m${index}"] iframe.message-body`)).toHaveCount(1);
+    await expect.poll(async () => Math.abs((await latestOffsetFromStackTop()) - offsetAfterClick)).toBeLessThanOrEqual(4);
+  }
+
+  expect(await stack.evaluate((el) => el.scrollTop)).toBeGreaterThan(2000);
+});

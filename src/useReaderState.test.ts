@@ -358,27 +358,219 @@ describe("useReaderState", () => {
       }
     });
 
-    it.each(["wheel", "touchMove", "pointerDown", "keyDown"] as const)("stops once the reader moves through the conversation (%s)", (event) => {
+    it.each(["wheel", "touchMove", "pointerDown", "keyDown"] as const)("stops pinning once the reader moves through the conversation (%s)", (event) => {
       try {
         const reader = mountGrowingReader();
         fireEvent[event](window);
-        expect(reader.resize.disconnected).toBe(true);
+        expect(window).toBeDefined();
         reader.resize.notify();
         expect(reader.stack.scrollTop).toBe(0);
+        reader.unmount();
+        expect(reader.resize.disconnected).toBe(true);
       } finally {
         vi.unstubAllGlobals();
       }
     });
 
-    it("stops when the stack scrolls away from where it was pinned, as from inside the email", () => {
+    it("stops pinning when the stack scrolls away from where it was pinned, as from inside the email", () => {
       try {
         const reader = mountGrowingReader();
         fireEvent.scroll(reader.stack);
-        expect(reader.resize.disconnected).toBe(false);
-
         reader.stack.scrollTop = 240;
         fireEvent.scroll(reader.stack);
+        reader.resize.notify();
+        expect(reader.stack.scrollTop).toBe(240);
+        reader.unmount();
         expect(reader.resize.disconnected).toBe(true);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("keeps the latest message pinned when an earlier card above it grows", () => {
+      let notify = () => {};
+      let disconnected = false;
+      vi.stubGlobal("ResizeObserver", class {
+        constructor(callback: () => void) { notify = () => { if (!disconnected) callback(); }; }
+        observe() {}
+        disconnect() { disconnected = true; }
+      });
+      const scrollIntoView = vi.fn();
+      let earlierOffsetTop = 100;
+      let latestOffsetTop = 900;
+      function Reader() {
+        const reader = useReaderState({ selectedThreadId: "thread-1", detail, displayedMessages: detail.messages, composerOpen: false });
+        return createElement("div", { ref: reader.attachMessageStack, "data-testid": "stack" },
+          createElement("article", {
+            "data-testid": "earlier",
+            ref: (node: HTMLElement | null) => {
+              if (!node) return;
+              reader.messageRefs.current.set("older", node);
+              Object.defineProperty(node, "offsetTop", { configurable: true, get: () => earlierOffsetTop });
+            },
+          }),
+          createElement("article", {
+            "data-testid": "latest",
+            ref: (node: HTMLElement | null) => {
+              if (!node) return;
+              node.scrollIntoView = scrollIntoView;
+              reader.messageRefs.current.set("latest", node);
+              reader.latestMessageRef.current = node;
+              Object.defineProperty(node, "offsetTop", { configurable: true, get: () => latestOffsetTop });
+            },
+          }));
+      }
+      try {
+        const view = render(createElement(Reader));
+        const stack = view.getByTestId("stack");
+        stack.style.scrollPaddingTop = "24px";
+        notify();
+        expect(stack.scrollTop).toBe(876);
+
+        // An earlier card above `latest` finishes loading and grows by 400px.
+        earlierOffsetTop = 100;
+        latestOffsetTop = 1300;
+        notify();
+        expect(stack.scrollTop).toBe(1276);
+
+        view.unmount();
+        expect(disconnected).toBe(true);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("anchors the visible/active card when earlier cards grow after the open pin releases, without moving on below/self resize or at top", () => {
+      let notify = () => {};
+      vi.stubGlobal("ResizeObserver", class {
+        constructor(callback: () => void) { notify = callback; }
+        observe() {}
+        disconnect() {}
+      });
+      const rect = (top: number, height: number) => ({ top, bottom: top + height, height, left: 0, right: 0, width: 0, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+      let latestOffsetTop = 900;
+      let latestHeight = 300;
+      const earlierOffsetTop = 100;
+      function Reader() {
+        const reader = useReaderState({ selectedThreadId: "thread-1", detail, displayedMessages: detail.messages, composerOpen: false });
+        return createElement("div", { ref: reader.attachMessageStack, "data-testid": "stack" },
+          createElement("article", {
+            "data-testid": "earlier",
+            ref: (node: HTMLElement | null) => {
+              if (!node) return;
+              reader.messageRefs.current.set("older", node);
+              Object.defineProperty(node, "offsetTop", { configurable: true, get: () => earlierOffsetTop });
+              node.getBoundingClientRect = () => rect(earlierOffsetTop - (node.parentElement?.scrollTop ?? 0), 200);
+            },
+          }),
+          createElement("article", {
+            "data-testid": "latest",
+            ref: (node: HTMLElement | null) => {
+              if (!node) return;
+              node.scrollIntoView = vi.fn();
+              reader.messageRefs.current.set("latest", node);
+              reader.latestMessageRef.current = node;
+              Object.defineProperty(node, "offsetTop", { configurable: true, get: () => latestOffsetTop });
+              node.getBoundingClientRect = () => rect(latestOffsetTop - (node.parentElement?.scrollTop ?? 0), latestHeight);
+            },
+          }));
+      }
+      try {
+        const view = render(createElement(Reader));
+        const stack = view.getByTestId("stack");
+        Object.defineProperty(stack, "clientHeight", { configurable: true, value: 600 });
+        Object.defineProperty(stack, "scrollHeight", { configurable: true, value: 3000 });
+        stack.getBoundingClientRect = () => rect(0, 600);
+        stack.scrollTop = 900;
+
+        // User interacts, releasing the open pin onto `latest` (offsetTop = 900).
+        fireEvent.pointerDown(window);
+        // Resizing `latest` itself (or a card below it) does not move its offsetTop.
+        latestHeight = 800;
+        notify();
+        expect(stack.scrollTop).toBe(900);
+
+        // An earlier card above `latest` grows by 350px.
+        latestOffsetTop = 1250;
+        notify();
+        expect(stack.scrollTop).toBe(1250);
+
+        // When scrolled to the very top, resizing cards never pushes away from 0.
+        stack.scrollTop = 0;
+        fireEvent.scroll(stack);
+        latestOffsetTop = 1600;
+        notify();
+        expect(stack.scrollTop).toBe(0);
+
+        view.unmount();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("keeps pinning through brief browser scroll clamping and ignores self-scroll events in anchor mode", () => {
+      let notify = () => {};
+      vi.stubGlobal("ResizeObserver", class {
+        constructor(callback: () => void) { notify = callback; }
+        observe() {}
+        disconnect() {}
+      });
+      const rect = (top: number, height: number) => ({ top, bottom: top + height, height, left: 0, right: 0, width: 0, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+      let latestOffsetTop = 900;
+      let scrollHeight = 1600;
+      function Reader() {
+        const reader = useReaderState({ selectedThreadId: "thread-1", detail, displayedMessages: detail.messages, composerOpen: false });
+        return createElement("div", { ref: reader.attachMessageStack, "data-testid": "stack" },
+          createElement("article", {
+            ref: (node: HTMLElement | null) => {
+              if (!node) return;
+              reader.messageRefs.current.set("older", node);
+              Object.defineProperty(node, "offsetTop", { configurable: true, value: 100 });
+              node.getBoundingClientRect = () => rect(100 - (node.parentElement?.scrollTop ?? 0), 200);
+            },
+          }),
+          createElement("article", {
+            ref: (node: HTMLElement | null) => {
+              if (!node) return;
+              node.scrollIntoView = vi.fn();
+              reader.messageRefs.current.set("latest", node);
+              reader.latestMessageRef.current = node;
+              Object.defineProperty(node, "offsetTop", { configurable: true, get: () => latestOffsetTop });
+              node.getBoundingClientRect = () => rect(latestOffsetTop - (node.parentElement?.scrollTop ?? 0), 600);
+            },
+          }));
+      }
+      try {
+        const view = render(createElement(Reader));
+        const stack = view.getByTestId("stack");
+        Object.defineProperty(stack, "clientHeight", { configurable: true, value: 600 });
+        Object.defineProperty(stack, "scrollHeight", { configurable: true, get: () => scrollHeight });
+        stack.getBoundingClientRect = () => rect(0, 600);
+        stack.scrollTop = 900;
+        notify();
+        expect(stack.scrollTop).toBe(900);
+
+        // Brief shrink clamps scrollTop down to maxScrollTop (884); pin must stay active.
+        scrollHeight = 1484;
+        stack.scrollTop = 884;
+        fireEvent.scroll(stack);
+        scrollHeight = 2000;
+        latestOffsetTop = 1400;
+        notify();
+        expect(stack.scrollTop).toBe(1400);
+
+        // Release pin, then simulate brief -16px shrink followed by +500px growth
+        // whose async self-scroll event arrives AFTER layout already grew.
+        fireEvent.pointerDown(window);
+        latestOffsetTop = 1384;
+        notify();
+        expect(stack.scrollTop).toBe(1384);
+        latestOffsetTop = 1884;
+        fireEvent.scroll(stack);
+        notify();
+        expect(stack.scrollTop).toBe(1884);
+
+        view.unmount();
       } finally {
         vi.unstubAllGlobals();
       }
