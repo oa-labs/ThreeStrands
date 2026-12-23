@@ -3,6 +3,7 @@ import type { AuthStatus, GoogleOAuthClientSummary, ParsedGoogleOAuthFile } from
 import { errorMessage, logBackgroundFailure } from "./errors";
 import { GoogleSetupFileStatus } from "./GoogleSetupImport";
 import { openDocs } from "./helpDocs";
+import { useEscapeDismiss } from "./useEscapeDismiss";
 
 export const DEFAULT_OAUTH_CHOICE = "__default__";
 
@@ -10,8 +11,10 @@ export function GoogleOAuthClientPicker({
   clients,
   authStatus,
   mode,
+  heading,
   allowDefaultOption = false,
   defaultOptionLabel = "Built-in Google sign-in",
+  defaultConnectLabel = "Connect Calendar",
   initialClientId,
   submitLabel,
   busy = false,
@@ -25,8 +28,10 @@ export function GoogleOAuthClientPicker({
   clients: GoogleOAuthClientSummary[];
   authStatus: AuthStatus | null;
   mode: "mail" | "calendar";
+  heading?: string;
   allowDefaultOption?: boolean;
   defaultOptionLabel?: string;
+  defaultConnectLabel?: string;
   initialClientId?: string | null;
   submitLabel: string;
   busy?: boolean;
@@ -59,6 +64,8 @@ export function GoogleOAuthClientPicker({
   const [error, setError] = useState<string | null>(null);
   const nameInputRef = useRef<HTMLInputElement>(null);
   const orgCodeInputRef = useRef<HTMLInputElement>(null);
+  const joinCodeTriggerRef = useRef<HTMLButtonElement>(null);
+  const pendingRestoreJoinCodeFocus = useRef(false);
   const submitRef = useRef<HTMLButtonElement>(null);
   const nameId = useId();
   const orgCodeFieldId = useId();
@@ -82,8 +89,11 @@ export function GoogleOAuthClientPicker({
   useEffect(() => {
     if (pastingOrgCode) {
       orgCodeInputRef.current?.focus();
+    } else if (!staged && pendingRestoreJoinCodeFocus.current) {
+      pendingRestoreJoinCodeFocus.current = false;
+      joinCodeTriggerRef.current?.focus();
     }
-  }, [pastingOrgCode]);
+  }, [pastingOrgCode, staged]);
 
   const handlePickFile = async () => {
     setError(null);
@@ -170,7 +180,17 @@ export function GoogleOAuthClientPicker({
     }
   };
 
+  const cancelOrgCodeEntry = () => {
+    setError(null);
+    pendingRestoreJoinCodeFocus.current = true;
+    setPastingOrgCode(false);
+    setOrgCodeInput("");
+    setOrgCodeRevealed(false);
+  };
+
   const isDisabled = busy || pending !== null;
+  useEscapeDismiss(() => { void handleCancelStaged(); }, Boolean(staged) && !isDisabled);
+  useEscapeDismiss(cancelOrgCodeEntry, Boolean(pastingOrgCode && onStageOrgCode) && !isDisabled);
   const needsSetup = clients.length === 0 && !allowDefaultOption;
   const hasSelection =
     (selected === DEFAULT_OAUTH_CHOICE && allowDefaultOption) ||
@@ -179,6 +199,7 @@ export function GoogleOAuthClientPicker({
   if (staged) {
     return (
       <form className="oauth-client-picker oauth-client-stage" data-shortcut-scope="modal" onSubmit={handleSaveStaged}>
+        {heading ? <h4 className="oauth-client-picker-heading">{heading}</h4> : null}
         <p className="settings-hint">
           {staged.isLiveChannel
             ? "ThreeStrands will stay up to date with your organization’s Google sign-in settings."
@@ -231,6 +252,7 @@ export function GoogleOAuthClientPicker({
   if (pastingOrgCode && onStageOrgCode) {
     return (
       <form className="oauth-client-picker oauth-client-stage" data-shortcut-scope="modal" onSubmit={handleStageOrgCode}>
+        {heading ? <h4 className="oauth-client-picker-heading">{heading}</h4> : null}
         <div className="settings-field">
           <label htmlFor={orgCodeFieldId}>Organization Join Code</label>
           <div className="sync-join-code-row">
@@ -271,12 +293,7 @@ export function GoogleOAuthClientPicker({
             type="button"
             className="btn"
             disabled={isDisabled}
-            onClick={() => {
-              setError(null);
-              setPastingOrgCode(false);
-              setOrgCodeInput("");
-              setOrgCodeRevealed(false);
-            }}
+            onClick={cancelOrgCodeEntry}
           >
             Cancel
           </button>
@@ -287,30 +304,33 @@ export function GoogleOAuthClientPicker({
 
   return (
     <div className="oauth-client-picker" data-shortcut-scope="modal">
+      {heading ? <h4 className="oauth-client-picker-heading">{heading}</h4> : null}
       {pending === "file" ? <GoogleSetupFileStatus /> : null}
       {statusMessage ? <p className="settings-hint" role="status">{statusMessage}</p> : null}
       {needsSetup ? (
-        <p className="settings-hint">
-          {mode === "mail"
-            ? "Work Gmail uses a join code or setup file from your organization’s administrator to connect directly to Gmail. For a personal @gmail.com address, go back and choose Personal Gmail."
-            : authStatus?.bundledCalendar
-              ? "Only needed if your organization requires its own Google Calendar setup. Use a join code or setup file from your administrator for a Google Workspace account."
-              : authStatus !== null && !authStatus.bundledCalendar && !authStatus.envOverride
-                ? "Use a join code or Google setup file from your administrator to connect a Google Workspace calendar. Personal @gmail.com calendars require ThreeStrands’ default Google Calendar sign-in."
-                : "Use a join code or Google setup file from your administrator to connect Google Calendar."}{" "}
+        <>
+          <p className="settings-hint">
+            {mode === "mail"
+              ? "Work Gmail uses a join code or setup file from your organization’s administrator to connect directly to Gmail. For a personal @gmail.com address, go back and choose Personal Gmail."
+              : authStatus?.bundledCalendar
+                ? "Only needed if your organization requires its own Google Calendar setup. Use a join code or setup file from your administrator for a Google Workspace account."
+                : authStatus !== null && !authStatus.bundledCalendar && !authStatus.envOverride
+                  ? "Use a join code or Google setup file from your administrator to connect a Google Workspace calendar. Personal @gmail.com calendars require ThreeStrands’ default Google Calendar sign-in."
+                  : "Use a join code or Google setup file from your administrator to connect Google Calendar."}
+          </p>
           <button
             type="button"
-            className="btn-link"
+            className="btn-link oauth-client-help-link"
             onClick={() => void openDocs("getting-started").catch(logBackgroundFailure("Opening help"))}
           >
             Learn How Google Setup Works
           </button>
-        </p>
+        </>
       ) : (
         <>
           {mode === "calendar" && !allowDefaultOption && authStatus?.bundledCalendar ? (
             <p className="settings-hint">
-              Optional for Google Workspace accounts. Personal @gmail.com calendars use ThreeStrands’ default sign-in via Connect Calendar.
+              Optional for Google Workspace accounts. Personal @gmail.com calendars use ThreeStrands’ default sign-in via {defaultConnectLabel}.
             </p>
           ) : mode === "calendar" && !allowDefaultOption && authStatus !== null && !authStatus.bundledCalendar && !authStatus.envOverride ? (
             <p className="settings-hint">
@@ -377,6 +397,7 @@ export function GoogleOAuthClientPicker({
         ) : null}
         {onStageOrgCode ? (
           <button
+            ref={joinCodeTriggerRef}
             type="button"
             className={needsSetup ? "btn btn-primary" : "btn"}
             disabled={isDisabled}
