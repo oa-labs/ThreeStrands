@@ -10,7 +10,7 @@
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <meta property="og:type" content="website" />
-    <meta property="og:title" content="ThreeStrands — Email at the Speed of Your Keyboard" />
+    <meta property="og:title" content="ThreeStrands — From Inbox to Done." />
     <meta property="og:description" content="A source-available desktop email client for Gmail and IMAP with an Android companion for notes and tasks. Mail, your calendar, and your notes in one app, tied together by tasks, with everything kept on your own devices and no ThreeStrands account." />
     <meta property="og:url" content="%SITE_URL%" />
     <meta property="og:image" content="%OG_IMAGE%" />
@@ -67,12 +67,10 @@
 
         <div class="hero-copy container">
           <p class="badge"><span class="badge-dot" aria-hidden="true"></span>v%APP_VERSION% · Early Release</p>
-          <h1 id="hero-title" class="display">Email at the Speed of <em>Your Keyboard</em></h1>
+          <h1 id="hero-title" class="display">From Inbox to <em>Done.</em></h1>
           <p class="lead">
-            Mail, your calendar, and your notes in one desktop app, tied together by tasks. Turn a conversation
-            into a task that closes itself when the reply arrives, write meeting notes that link the event and
-            the people in it, and keep it all on your own computer, connected straight to Gmail or IMAP with
-            no ThreeStrands account.
+            Schedule a meeting from an email, turn your notes into tasks, and remember what you promised.
+            Keyboard-first mail, calendar, notes and tasks on your computer. Start with mail or just Google Calendar. No ThreeStrands account required.
           </p>
           <div class="cta-row">
             <a class="button button-primary" href="https://github.com/oa-labs/ThreeStrands/releases/latest" rel="noopener" data-download>
@@ -128,7 +126,7 @@
             <p class="eyebrow">Three Strands, One Workflow</p>
             <h2 id="strands-title" class="display-2">Mail, Schedule, and Notes — Tied Together by Tasks</h2>
             <p class="section-lead">
-              Most email clients stop at the message. ThreeStrands keeps your calendar and your notes right
+              ThreeStrands keeps your calendar and your notes right
               beside the conversation, and every follow-up runs through all three, so nothing slips between apps.
             </p>
           </header>
@@ -155,7 +153,7 @@
               <svg class="strand-glyph" viewBox="0 0 120 30" aria-hidden="true" focusable="false"><path d="M6 15 q18 -16 36 0 t36 0 t36 0" /></svg>
               <p class="strand-label">Tasks · What Ties Them Together</p>
               <h3>One Task List Running Through All Three</h3>
-              <p>Turn a conversation into an action, follow-up, or waiting-for that closes itself when the reply arrives. Write a task in a meeting note and check it off in <strong>Tasks</strong>. Drag a task onto your week to book the time for it, and roll each one up to a quarterly or yearly goal.</p>
+              <p>Link a task to a conversation. Choose Waiting for Reply and it closes when a new reply arrives. Write a task in a meeting note and check it off in <strong>Tasks</strong>. Drag a task onto your week to book the time for it, and roll each one up to a quarterly or yearly goal.</p>
             </article>
           </div>
         </div>
@@ -216,6 +214,27 @@
         </figure>
       </section>
 
+      <section class="highlights container" aria-label="Scheduling and follow-through">
+        <article>
+          <div>
+            <p class="eyebrow">Before the Meeting</p>
+            <h2 class="display-2">Spend Less Time Arranging Meetings</h2>
+            <p>“Can we talk next week?” Offer a few openings right in the conversation. ThreeStrands remembers times you’ve offered for seven days and suggests other openings first. These holds stay in ThreeStrands, off your calendar.</p>
+            <a href="docs/calendar.html">See how Find Times works</a>
+          </div>
+          <div class="window window-flat"><div class="window-body"><ts-shot scene="find-times" sizes="(min-width: 900px) 54vw, 92vw" alt="Flexible windows for the Brightwater renewal call selected beside the email."></ts-shot></div></div>
+        </article>
+        <article>
+          <div>
+            <p class="eyebrow">After the Meeting</p>
+            <h2 class="display-2">Remember Who Promised What</h2>
+            <p>Save decisions in the meeting note. Turn your part into a task and mark a colleague’s promise <strong>Waiting On</strong>. It appears in your Planning Inbox when it’s time to follow up. Draft a recap for the attendees and review it before sending.</p>
+            <a href="docs/today.html">Plan the follow-up in Today</a>
+          </div>
+          <div class="window window-flat"><div class="window-body"><ts-shot scene="follow-through" sizes="(min-width: 900px) 54vw, 92vw" alt="Review Follow-through with a pilot decision, a prototype promised by Daniel and a task to invite participants."></ts-shot></div></div>
+        </article>
+      </section>
+
       <!-- Tour ------------------------------------------------------------- -->
       <section class="tour paper" id="features" aria-labelledby="tour-title">
         <div class="container">
@@ -229,7 +248,7 @@
               <li class="tour-step" data-step="inbox">
                 <p class="step-count">01</p>
                 <h3>One Inbox for Every Account</h3>
-                <p>Read and triage Gmail and IMAP accounts in one merged view, or focus on one. Manage native Gmail labels or IMAP folders directly. Give accounts nicknames and colors so work and personal mail stay easy to recognize. Archive, star, mark spam (which blocks future mail from that sender), label, and process conversations in batches, with undo for every reversible action. Snooze a conversation until later with <kbd>h</kbd>, then reschedule it or return it early from Snoozed. Snoozed mail leaves Inbox in Gmail and IMAP too. It returns when ThreeStrands is running and connected, or when a new reply arrives.</p>
+                <p>Read Gmail and IMAP accounts together or focus on one. Archive in batches, snooze until later, and undo mistakes. Want work and personal mail in separate windows? App Profiles keep each calendar, local database and AI setup separate too. <a href="docs/mail-accounts.html">Compare mail account options</a></p>
                 <div class="tour-inline window window-flat"><div class="window-body"><ts-shot scene="inbox" sizes="92vw" alt="The merged inbox with conversations from a work and a personal account."></ts-shot></div></div>
               </li>
               <li class="tour-step" data-step="split-inbox">
@@ -247,15 +266,14 @@
               </li>
               <li class="tour-step" data-step="reply">
                 <p class="step-count">04</p>
-                <h3>Write with the Context You Need</h3>
-                <p>Write with rich text, inline images, attachments, reusable snippets, and formatted signatures with logos. Choose separate signature defaults for new messages and replies, or import your signature from Gmail. Keep recipient history, shared files, related tasks, meetings, and available times beside your draft. After you select someone, recipient suggestions prioritize people you often email together, using history kept on your computer without AI. Groups expand into individual recipients. Choose a verified Gmail alias in Sending Address; replies use the address the original message was sent to, and each sending address can have its own signature defaults. Sign outgoing mail with an S/MIME certificate — from your Keychain or certificate store, or imported on Linux — by default per sending address or with <strong>Sign</strong> on one message.</p>
-                <p>Local checks flag missing attachments, likely address typos, account mismatches, and group addresses exposed in To or Cc. Optional AI draft review offers specific feedback against the outcome you want with one-click per-edit apply and undo, while Draft Reply writes in your account’s Writing Profile. Start compose directly from a task or check-in with Write Email (Done by email). Drafts save to your Gmail or IMAP Drafts folder, so you can finish them on your phone, the web, or another computer. Send now includes a ten-second undo window, and a durable outbox survives restarts. Sent keeps your outgoing conversations together, including messages sent from other devices. Edit as New reuses a sent message and its attachments for new recipients.</p>
+                <h3>Writing a Reply</h3>
+                <p>Keep the conversation, shared files and available times beside your draft. Choose a sending address, drop in a snippet and add your signature. Local checks flag missing attachments and likely address mistakes. Send now includes a ten-second undo window. <a href="docs/compose.html">Learn more about writing a reply</a></p>
                 <div class="tour-inline window window-flat"><div class="window-body"><ts-shot scene="reply" sizes="92vw" alt="A reply with a formatted signature beneath the conversation it answers, with recipient context beside it."></ts-shot></div></div>
               </li>
               <li class="tour-step" data-step="tasks">
                 <p class="step-count">05</p>
-                <h3>Tasks Tied to Conversations</h3>
-                <p>Standalone tasks and conversation-linked actions, follow-ups, and waiting-fors with due dates and simple repeats, on a list or a board. Drag cards or press Option/Alt+↑/↓ to set manual board order synced across your devices, and move cards in one click with the status button. Open any task to edit it as you go, step through tasks with <kbd>j</kbd> and <kbd>k</kbd>, and press <kbd>o</kbd> to jump to its conversation. Linked Waiting for Reply tasks complete on their own when a new reply lands. Need time to do one? Drag it from Open tasks onto your calendar week to book 30 minutes.</p>
+                <h3>Conversation Tasks</h3>
+                <p>Press <kbd>o</kbd> on a linked task to return to its conversation. Only linked Waiting for Reply tasks close automatically when a reply arrives. Promised to send a proposal? Drag that task onto your calendar and check it off when you finish. <a href="docs/tasks-and-goals.html">Explore Tasks and Goals</a></p>
                 <div class="tour-inline window window-flat"><div class="window-body"><ts-shot scene="tasks" sizes="92vw" alt="The Tasks board with standalone actions and conversation-linked follow-ups and waiting-for items, each tagged with the goal it supports."></ts-shot></div></div>
               </li>
               <li class="tour-step" data-step="goals">
@@ -266,17 +284,15 @@
               </li>
               <li class="tour-step" data-step="today">
                 <p class="step-count">07</p>
-                <h3>Plan Your Day</h3>
-                <p>Press <kbd>0</kbd> for Today. The Planning Inbox gathers what could fill your day: open tasks (including the ones you wrote in notes), starred conversations, people due for a Keep in Touch check-in, Commitments (including You said you would promises in your sent mail), and the day’s Meetings. Type a task to add it, and drag anything onto the agenda to book time for it, today or later in the week.</p>
-                <p>The agenda opens on your working hours and dims finished and declined meetings; click or drag on it to create an event. Press <kbd>Tab</kbd> to swap it for that day’s note. Done Today lists the tasks you finished, the emails you sent, and the notes you wrote, with its own independent filters. Start the app on Today if you like, under an optional sky that turns to dusk and then stars as the evening goes on.</p>
-                <p>When the inbox is clear, Inbox zero shows when the account was last checked, so you can tell a clear inbox from a connection problem, and links straight to Today.</p>
+                <h3>Planning Your Day</h3>
+                <p>Press <kbd>0</kbd> to see tasks, starred mail and promises from sent messages beside your agenda. Review recap suggestions separately in <strong>From Meetings</strong>. Drag work into an open slot or press <kbd>Tab</kbd> to write in your daily note. <a href="docs/today.html">Explore Today</a></p>
                 <div class="tour-inline window window-flat"><div class="window-body"><ts-shot scene="today" sizes="92vw" alt="Today with the Planning Inbox of tasks, starred emails, and Keep in Touch reminders beside the day’s agenda on working hours."></ts-shot></div></div>
               </li>
               <li class="tour-step" data-step="find-times">
                 <p class="step-count">08</p>
-                <h3>Find a Time, Right in the Conversation</h3>
-                <p>Find Times offers free times beside the conversation. With optional AI, a request to meet next week finds times next week, and when someone offers a few times, each one is checked against your calendars. Offer flexible windows or specific times, then draft a reply or insert them into your message. Writing to coworkers? Include them, and their calendars are checked too. Working hours can leave a lunch gap, a Drive Time Buffer reserves travel time around events with a location, and separate profiles keep different hours for work and personal accounts. Match a profile to lunch, breakfast, dinner, or coffee invitations, and Find Times uses those hours instead. Each offered time is marked when it falls back-to-back with another meeting or leaves only a short break. Set a Break Between Meetings and a Daily Meeting Limit in Settings → Availability, and Find Times keeps the break free around other meetings and skips days that already have that many meetings.</p>
-                <div class="tour-inline window window-flat"><div class="window-body"><ts-shot scene="find-times" sizes="92vw" alt="Available meeting times beside a conversation, with selected times ready to put in a reply."></ts-shot></div></div>
+                <h3>Scheduling from Mail</h3>
+                <p>Offer flexible windows or specific times. Set a daily limit, protect lunch and leave a break between meetings. With optional AI, check proposed times against your calendars and draft a reply. <a href="docs/calendar.html">Explore Find Times</a></p>
+                <div class="tour-inline window window-flat"><div class="window-body"><ts-shot scene="find-times" sizes="92vw" alt="Flexible windows selected beside a request to meet next week."></ts-shot></div></div>
               </li>
               <li class="tour-step" data-step="calendar-week">
                 <p class="step-count">09</p>
@@ -286,9 +302,8 @@
               </li>
               <li class="tour-step" data-step="calendar-create">
                 <p class="step-count">10</p>
-                <h3>From Conversation to Calendar</h3>
-                <p>Create events with invitees from the week view or a reviewed meeting suggestion. Check the title, time, location, and calendar before creating, or mark the event All day. When a newsletter announces several events, Get Brief and conversation chat can offer each one at its stated date and time. Edit or delete events you manage, or Reschedule a meeting you organize with guests’ busy times beside yours and suggested times within your working hours. Invite People suggests your contacts and contact groups as you type, ranked by how often you email them, and Location suggests places from your other events.</p>
-                <p>Invitations arrive as a card beside the email: Accept, Maybe, or Decline with your current answer clearly marked, or suggest a different time and review the reply before it goes. Event details show who is going, not going, or hasn’t answered yet.</p>
+                <h3>Invitations and Events</h3>
+                <p>Accept, decline or suggest a different time beside the email. Create an event from a suggestion after checking its details. When plans change, reschedule with guests’ availability beside yours. <a href="docs/calendar.html">Learn more about invitations and events</a></p>
                 <div class="tour-inline window window-flat"><div class="window-body"><ts-shot scene="calendar-create" sizes="92vw" alt="A new calendar event with an All day option, location, calendar, and invitee, awaiting Create event."></ts-shot></div></div>
               </li>
               <li class="tour-step" data-step="notes">
@@ -308,9 +323,8 @@
               </li>
               <li class="tour-step" data-step="meeting-prep">
                 <p class="step-count">13</p>
-                <h3>From Prep to Follow-up</h3>
-                <p>Press <kbd>p</kbd>, or choose Prepare on a meeting in Calendar or Today, to see its notes, notes from earlier meetings in the series, related notes, mail likely about the meeting, open promises, shared files, and open commitments, each one click from its source. Preparation reads only what is on your computer and changes nothing. With optional AI, generate an on-demand Suggested Agenda from pre-selected local context while keeping notes marked Exclude from AI private.</p>
-                <p>Before or after a meeting, Review Follow-through writes the meeting’s decisions and actions into its note, as tasks, checklist items, or links to tasks you already have. Draft Follow-up then opens a message to the attendees that starts from them, and nothing is sent until you send it.</p>
+                <h3>Meeting Preparation</h3>
+                <p>Press <kbd>p</kbd> to bring up attendee notes, earlier meetings, related mail and open promises. Pick the sources for an optional AI agenda. Notes marked Exclude from AI stay private. <a href="docs/calendar.html">Learn more about meeting preparation</a></p>
                 <div class="tour-inline window window-flat"><div class="window-body"><ts-shot scene="meeting-prep" sizes="92vw" alt="Preparation for a weekly one-on-one, with notes from earlier meetings in the series, related mail, and open commitments."></ts-shot></div></div>
               </li>
               <li class="tour-step" data-step="notes-linked">
@@ -329,15 +343,14 @@
               </li>
               <li class="tour-step" data-step="files">
                 <p class="step-count">16</p>
-                <h3>Find the File Without Hunting Down the Email</h3>
-                <p>Bring attachments from your synced mail together in one Files view, including archived conversations, alongside the pictures and files in your notes. Search by filename, sender, or note title, filter by sender, file type, direction, account, and date, or include hidden calendar invitations when you need them. Star the files you return to, and jump straight to the source conversation when you need the context.</p>
-                <p>On macOS and Windows, preview a selected document or picture before opening it. Risky attachments show a warning and are never previewed. Mark Spam removes a message’s files from Files and blocks that sender, with Undo if needed. Press <kbd>6</kbd> to open Files. Stars stay on this computer and do not keep an offline copy.</p>
+                <h3>Finding and Sharing Files</h3>
+                <p>Search attachments across mail and notes. On a received attachment, <strong>Copy Share Link</strong> uploads a copy to your S3-compatible storage. Anyone with the link can download it for three days by default. Stop sharing to remove the copy sooner. <a href="docs/notes.html">Learn about sharing links</a></p>
                 <div class="tour-inline window window-flat"><div class="window-body"><ts-shot scene="files" sizes="92vw" alt="The Files view with searchable mail attachments, a starred rollout image and its preview, and its source conversation in the context panel."></ts-shot></div></div>
               </li>
               <li class="tour-step" data-step="inbox-assistants">
                 <p class="step-count">17</p>
-                <h3>Standing Inbox Assistants</h3>
-                <p>Open Agents with <kbd>7</kbd> to let six configurable assistants clear aging email: <strong>Stale Reads Summarizer</strong> condenses older newsletters and long unread messages so you can archive, create a task, or save to Notes; <strong>Expired &amp; Already-Handled Sweeper</strong> flags threads whose linked tasks or past events are already resolved; <strong>Aging Reply Drafter</strong> prepares review-before-send reply drafts for unanswered conversations; <strong>Sender Hygiene Advisor</strong> suggests unsubscribing, muting, or splitting off senders you keep ignoring; <strong>Stale Reads Digest</strong> rolls old unread newsletters into one list you can archive in a click; and <strong>Unanswered Sent Follow-Up</strong> stages a follow-up draft when sent mail with a question or offered meeting times goes unanswered. Run manually or on a daily or weekly schedule, pause everything with Pause All, and decide what happens before anything changes.</p>
+                <h3>Unanswered Sent Follow-Up</h3>
+                <p>Still waiting for a client to confirm a time? Enable this assistant to flag unanswered questions and meeting offers after three days by default. Review a draft, check for scheduling conflicts or add a waiting task. Press <kbd>7</kbd> to explore all six Inbox Assistants. <a href="docs/inbox-assistants.html">Explore Inbox Assistants</a></p>
                 <div class="tour-inline window window-flat"><div class="window-body"><ts-shot scene="inbox-assistants" sizes="92vw" alt="Inbox Assistants showing configurable assistants alongside pending summary and reply-draft suggestions waiting for review."></ts-shot></div></div>
               </li>
               <li class="tour-step" data-step="meeting-recording">
@@ -395,6 +408,13 @@
               The license prohibits providing others with a competing product built from this software, even for free.
             </p>
           </header>
+
+          <dl class="privacy-questions">
+            <div><dt>Where does my data live?</dt><dd>Read cached mail offline. For optional encrypted sync, choose a shared folder or your own S3-compatible storage.</dd></div>
+            <div><dt>Who can read my email?</dt><dd>Your mail provider still handles your mail. AI starts off. Choose a provider and review what you share in <a href="docs/ai.html">AI settings</a>.</dd></div>
+            <div><dt>Can I trust this message?</dt><dd>Check sender signatures and inspect warnings about lookalike addresses, misleading links and risky attachments before acting.</dd></div>
+            <div><dt>Who controls what gets sent?</dt><dd>You choose which accounts a connected assistant can access and review each outgoing message or invitation before approving it.</dd></div>
+          </dl>
 
           <div class="flow" role="img" aria-label="Diagram: ThreeStrands on your computer connects directly to Gmail or your IMAP/SMTP server. There are no ThreeStrands servers in between.">
             <div class="flow-node">
@@ -507,6 +527,43 @@
             <p class="eyebrow">Considered Throughout</p>
             <h2 id="details-title" class="display-2">The Details Add Up</h2>
           </header>
+          <div class="showcase">
+            <details>
+              <summary>Review an Assistant’s Email</summary>
+              <figure>
+                <div class="window window-flat"><div class="window-body"><ts-shot scene="approval" sizes="(min-width: 900px) 46vw, 92vw" alt="Claude Desktop requesting permission to send a renewal email to Marcus."></ts-shot></div></div>
+                <figcaption>Check the recipients and the exact draft before approving a send. <a href="docs/ai.html">Read the guide</a></figcaption>
+              </figure>
+            </details>
+            <details>
+              <summary>Follow Up on Sent Mail</summary>
+              <figure>
+                <div class="window window-flat"><div class="window-body"><ts-shot scene="unanswered" sizes="(min-width: 900px) 46vw, 92vw" alt="A pilot kickoff question with no reply and a follow-up draft ready to review."></ts-shot></div></div>
+                <figcaption>Pick up an unanswered conversation without searching Sent. <a href="docs/inbox-assistants.html">Read the guide</a></figcaption>
+              </figure>
+            </details>
+            <details>
+              <summary>Take Notes and Tasks with You</summary>
+              <figure>
+                <div class="window window-flat"><div class="window-body"><ts-shot scene="android" sizes="(min-width: 900px) 46vw, 92vw" alt="Android Notes and Tasks views beside an illustration of the home-screen task widget."></ts-shot></div></div>
+                <figcaption>Work offline on Android 9+ and sync over HTTPS S3. The home-screen widget shown here is an illustration. <a href="docs/android.html">Read the guide</a></figcaption>
+              </figure>
+            </details>
+            <details>
+              <summary>Share a Public Copy</summary>
+              <figure>
+                <div class="window window-flat"><div class="window-body"><ts-shot scene="published" sizes="(min-width: 900px) 46vw, 92vw" alt="A launch checklist in Notes alongside a rendering of its published contents."></ts-shot></div></div>
+                <figcaption>Publish to your own S3-compatible storage. Edits stay private until you update the public copy. <a href="docs/notes.html">Read the guide</a></figcaption>
+              </figure>
+            </details>
+            <details>
+              <summary>Separate Work and Personal Accounts</summary>
+              <figure>
+                <div class="window window-flat"><div class="window-body"><ts-shot scene="profiles" sizes="(min-width: 900px) 46vw, 92vw" alt="App Profiles with two separate profiles open."></ts-shot></div></div>
+                <figcaption>Open profiles side by side with separate mail, calendars, local databases and AI settings. <a href="docs/settings-and-sync.html">Read the guide</a></figcaption>
+              </figure>
+            </details>
+          </div>
           <ul class="detail-grid">
             <li id="send-later" class="detail-feature"><ts-icon name="clock"></ts-icon><h3>Send Later</h3><p>Pick a date, time, and timezone. Reschedule or return to draft before sending starts. With encrypted sync enabled, other computers can see the schedule and its last reported status.</p><p>Sends from the computer where you scheduled it. ThreeStrands must be running, and that computer must be awake, online, and authorized. Missed times wait for your review; another computer never takes over.</p></li>
             <li><ts-icon name="undo-2"></ts-icon><h3>Undo Send</h3><p>Send now gives you ten seconds to change your mind.</p></li>

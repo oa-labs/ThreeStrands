@@ -945,6 +945,79 @@ button.keycap:active {
   padding-top: 0;
 }
 
+/* The two moments on either side of a meeting. */
+.highlights article {
+  display: grid;
+  align-items: center;
+  gap: clamp(24px, 4vw, 56px);
+  padding-bottom: clamp(64px, 9vw, 120px);
+}
+
+.highlights .display-2 {
+  font-size: clamp(2rem, 3.5vw, 3rem);
+}
+
+.highlights p:not(.eyebrow),
+.privacy-questions dd,
+.showcase figcaption {
+  color: var(--ink-soft);
+  line-height: 1.65;
+  margin: 1rem 0;
+}
+
+.highlights a,
+.privacy-questions a,
+.showcase a,
+.tour-step a {
+  color: var(--accent);
+  text-underline-offset: 0.2em;
+}
+
+.privacy-questions,
+.showcase {
+  display: grid;
+  gap: 2rem 4vw;
+  margin-bottom: 4rem;
+}
+
+.privacy-questions dt,
+.showcase summary {
+  font-size: 1.2rem;
+  font-weight: 650;
+}
+
+.showcase details {
+  border-top: 1px solid var(--paper-line);
+  padding-block: 1rem;
+}
+
+.showcase summary {
+  cursor: pointer;
+}
+
+.showcase figure {
+  margin: 1rem 0 0;
+}
+
+@media (min-width: 900px) {
+  .highlights article {
+    grid-template-columns: 2fr 3fr;
+  }
+
+  .highlights article:nth-child(even) {
+    grid-template-columns: 3fr 2fr;
+  }
+
+  .highlights article:nth-child(even) .window {
+    grid-area: 1 / 1;
+  }
+
+  .privacy-questions,
+  .showcase {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 /* Keyboard -------------------------------------------------------------- */
 
 .keyboard-grid {

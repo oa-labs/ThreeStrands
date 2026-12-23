@@ -41,6 +41,22 @@ test.describe("links", () => {
     expect(unsafe).toEqual([]);
   });
 
+  test("distinguishes waiting for a reply from completing promised work", async ({ page }) => {
+    await page.goto("./");
+    await expect(page.locator('[data-step="tasks"]')).toContainText("Only linked Waiting for Reply tasks close automatically");
+    await expect(page.locator(".highlights")).toContainText("Waiting On");
+    await expect(page.locator(".privacy-questions dt")).toHaveCount(4);
+    const examples = page.locator(".showcase details");
+    await expect(examples).toHaveCount(5);
+    for (const example of await examples.all()) {
+      await example.locator("summary").click();
+      const image = example.locator("img");
+      await image.scrollIntoViewIfNeeded();
+      await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
+      await expect(example.getByRole("link")).toHaveAttribute("href", /^docs\//);
+    }
+  });
+
   test("shows the app version from package.json", async ({ page }) => {
     await page.goto("./");
     await expect(page.locator(".badge")).toContainText(`v${version}`);
@@ -448,7 +464,7 @@ test.describe("without JavaScript", () => {
 
   test("still presents the full page", async ({ page }) => {
     await page.goto("./");
-    await expect(page.getByRole("heading", { level: 1 })).toContainText("Email at the Speed of");
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("From Inbox to Done.");
     await expect(page.locator("a[data-download]").first()).toBeVisible();
     await expect(page.locator("[data-theme-switch]")).toBeHidden();
     const step = page.locator('.tour-step[data-step="tasks"]');
@@ -473,7 +489,7 @@ test.describe("legal pages", () => {
       await expect(page.locator(".brand-mark")).toHaveCSS("width", "32px");
       await expect(page.locator("footer").getByRole("link", { name: link })).toHaveAttribute("aria-current", "page");
       await page.getByRole("link", { name: "ThreeStrands home" }).click();
-      await expect(page.getByRole("heading", { level: 1 })).toContainText("Email at the Speed of");
+      await expect(page.getByRole("heading", { level: 1 })).toContainText("From Inbox to Done.");
     });
 
     test(`${file}: every contents entry jumps to a section on the page`, async ({ page }) => {
@@ -802,7 +818,7 @@ test.describe("docs", () => {
     await page.goto(`${server.origin}${mount}docs/compose.html`);
     await expect(page.locator(".brand-mark")).toHaveCSS("width", "32px");
     await page.getByRole("link", { name: "ThreeStrands home" }).click();
-    await expect(page.getByRole("heading", { level: 1 })).toContainText("Email at the Speed of");
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("From Inbox to Done.");
     await page.unrouteAll({ behavior: "ignoreErrors" });
   });
 
