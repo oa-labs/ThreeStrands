@@ -37,12 +37,13 @@
   background: var(--muted);
 }
 
-.account-rail, .sidebar-nav { display: flex; flex-direction: column; align-items: center; gap: var(--sidebar-item-gap); }
+.account-rail, .sidebar-nav, .sidebar-utilities { display: flex; flex-direction: column; align-items: center; gap: var(--sidebar-item-gap); }
 .account-rail { gap: var(--space-4); }
 /* Compose stands apart from navigation; Files and Agents form a quieter pair. */
 .sidebar-compose { display: flex; margin-block-end: var(--space-3); }
 .sidebar-secondary { display: flex; flex-direction: column; align-items: center; gap: var(--sidebar-item-gap); margin-block-start: var(--space-2); }
-.sidebar-nav-separator { width: 20px; height: 0; margin: var(--space-0-5) 0; border: 0; border-top: 1px solid var(--border); }
+.sidebar-accounts-separator, .sidebar-nav-separator { width: 20px; height: 0; margin: var(--space-0-5) 0; border: 0; border-top: 1px solid var(--border); }
+.sidebar-accounts-separator { margin: var(--space-1) 0; }
 .account-icon {
   position: relative;
   width: var(--sidebar-item-size);
@@ -164,10 +165,7 @@
 
 .sidebar-spacer {
   flex: 1;
-  align-self: stretch;
-  min-height: 8px;
-  margin-bottom: var(--space-2);
-  border-bottom: 1px solid var(--border);
+  min-height: 0;
 }
 .nav-button {
   width: var(--sidebar-item-size);
@@ -189,4 +187,5 @@
   .sidebar { padding-block: var(--space-2); }
   .sidebar-compose { margin-block-end: var(--space-2); }
   .sidebar-secondary { margin-block-start: var(--space-1); }
+  .sidebar-accounts-separator { margin: var(--space-0-5) 0; }
 }
