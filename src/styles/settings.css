@@ -163,6 +163,9 @@
 .calendar-connect-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .accounts-manager-header > .calendar-connect-actions { flex: 0 1 auto; }
 .oauth-client-picker { display: flex; flex-direction: column; gap: var(--space-2-5); padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--hover); }
+.oauth-client-picker p.settings-hint { margin: 0; }
+.oauth-client-picker-heading { margin: 0; font-size: var(--text-secondary); font-weight: var(--weight-semibold); color: var(--text); }
+.oauth-client-help-link { align-self: flex-start; font-size: var(--text-secondary); }
 .oauth-client-choices { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; border: 0; }
 .oauth-client-choices > .btn { align-self: flex-start; }
 .oauth-client-choices legend { padding: 0; margin-bottom: var(--space-1); color: var(--muted); font-size: var(--text-meta); font-weight: var(--weight-semibold); }
