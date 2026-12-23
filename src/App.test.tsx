@@ -1128,8 +1128,16 @@ describe("keyboard-first task and action workspaces", () => {
     await screen.findByRole("region", { name: "Inbox" });
 
     const navbar = screen.getByRole("navigation", { name: "Mailboxes" });
+    const accountRail = navbar.querySelector(".account-rail");
+    expect(accountRail).toBeInTheDocument();
+    const accountsSeparator = accountRail?.nextElementSibling;
+    expect(accountsSeparator).toHaveClass("sidebar-accounts-separator");
+    const navGroup = accountsSeparator?.nextElementSibling;
+    expect(navGroup).toHaveClass("sidebar-nav");
+
     const composeButton = within(navbar).getByRole("button", { name: "New Message (c)" });
     const composeGroup = composeButton.closest(".sidebar-compose");
+    expect(navGroup).toContainElement(composeButton);
     expect(composeGroup).toContainElement(composeButton);
     expect(composeGroup?.nextElementSibling).toContainElement(within(navbar).getByRole("button", { name: "Today (0)" }));
     const tasksButton = within(navbar).getByRole("button", { name: "Tasks (3)" });
@@ -1138,15 +1146,23 @@ describe("keyboard-first task and action workspaces", () => {
     const contactsButton = within(navbar).getByRole("button", { name: "Contacts (5)" });
     expect(notesButton.parentElement?.nextElementSibling).toContainElement(contactsButton);
 
-    const filesButton=within(navbar).getByRole("button", { name: "Files (6)" });
+    const filesButton = within(navbar).getByRole("button", { name: "Files (6)" });
     expect(contactsButton.parentElement?.nextElementSibling).toContainElement(filesButton);
-    const agentsButton=within(navbar).getByRole("button", { name: "Agents (7)" });
+    const agentsButton = within(navbar).getByRole("button", { name: "Agents (7)" });
     expect(filesButton.parentElement?.nextElementSibling).toContainElement(agentsButton);
     const secondaryGroup = filesButton.closest(".sidebar-secondary");
     expect(secondaryGroup).toContainElement(agentsButton);
-    const separator = secondaryGroup?.nextElementSibling;
+    expect(secondaryGroup?.parentElement).toBe(navGroup);
+    expect(secondaryGroup?.nextElementSibling).toBeNull();
+
+    const spacer = navGroup?.nextElementSibling;
+    expect(spacer).toHaveClass("sidebar-spacer");
+    const separator = spacer?.nextElementSibling;
     expect(separator).toHaveClass("sidebar-nav-separator");
-    expect(separator?.nextElementSibling).toContainElement(within(navbar).getByRole("button", { name: "Refresh Mail" }));
+    const utilities = separator?.nextElementSibling;
+    expect(utilities).toHaveClass("sidebar-utilities");
+    expect(utilities).toContainElement(within(navbar).getByRole("button", { name: "Refresh Mail" }));
+    expect(utilities).toContainElement(within(navbar).getByRole("button", { name: /^Settings \(/ }));
   });
 
   it("badges the navbar Contacts button with reminders that are due and opens on Keep in Touch from the palette", async () => {
@@ -2393,6 +2409,26 @@ describe("calendar-only shell", () => {
     expect(await screen.findByRole("region", { name: "Mail Accounts" })).toBeInTheDocument();
     expect(screen.queryByRole("dialog", { name: "New Message" })).not.toBeInTheDocument();
   }
+
+  it("anchors workspaces at the top of the rail without an account divider", async () => {
+    await renderCalendarOnly();
+    const navbar = screen.getByRole("navigation", { name: "Mailboxes" });
+    expect(navbar.querySelector(".account-rail")).toBeNull();
+    expect(navbar.querySelector(".sidebar-accounts-separator")).toBeNull();
+
+    const firstChild = navbar.firstElementChild;
+    expect(firstChild).toHaveClass("sidebar-nav");
+    expect(firstChild).toContainElement(within(navbar).getByRole("button", { name: "Today (0)" }));
+    expect(firstChild).toContainElement(within(navbar).getByRole("button", { name: "Agents (7)" }));
+
+    const spacer = firstChild?.nextElementSibling;
+    expect(spacer).toHaveClass("sidebar-spacer");
+    const separator = spacer?.nextElementSibling;
+    expect(separator).toHaveClass("sidebar-nav-separator");
+    const utilities = separator?.nextElementSibling;
+    expect(utilities).toHaveClass("sidebar-utilities");
+    expect(utilities).toContainElement(within(navbar).getByRole("button", { name: /^Settings \(/ }));
+  });
 
   it("hides compose and Refresh Mail and shows connect-mail empty states in the Mail view", async () => {
     await renderCalendarOnly();

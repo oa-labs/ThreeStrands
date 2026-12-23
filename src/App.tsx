@@ -1174,7 +1174,7 @@ export function App() {
           onReselect={() => navigateFromSidebar(context.openMailView)}
           onReorder={reorderNavbarAccounts}
         />
-        <div className="sidebar-spacer" />
+        {accounts.length > 0 ? <hr className="sidebar-accounts-separator" aria-hidden="true" /> : null}
         <div className="sidebar-nav">
           {!showSampleInbox && !calendarOnly ? (
           <div className="sidebar-compose">
@@ -1224,7 +1224,10 @@ export function App() {
             <HoverTooltip label="Files" shortcut="6"><button className={`nav-button ${rightWorkspace === "files" ? "active" : ""}`} aria-label="Files (6)" onClick={() => navigateFromSidebar(context.openFilesView)}><Files size={ICON_SIZE.lg} /></button></HoverTooltip>
             <HoverTooltip label="Agents" shortcut="7"><button className={`nav-button ${rightWorkspace === "agents" ? "active" : ""}`} aria-label={inboxAgents.pendingCount ? `Agents (7), ${inboxAgents.pendingCount} Pending` : "Agents (7)"} onClick={() => navigateFromSidebar(context.openAgentsView)}><Bot size={ICON_SIZE.lg} />{inboxAgents.pendingCount > 0 ? <span className="nav-button-badge" aria-hidden="true">{inboxAgents.pendingCount > 99 ? "99+" : inboxAgents.pendingCount}</span> : null}</button></HoverTooltip>
           </div>
-          <hr className="sidebar-nav-separator" aria-hidden="true" />
+        </div>
+        <div className="sidebar-spacer" />
+        <hr className="sidebar-nav-separator" aria-hidden="true" />
+        <div className="sidebar-utilities">
           {!showSampleInbox && !calendarOnly ? (
           <HoverTooltip title={checkingMail ? "Checking for mail…" : `Refresh mail (${formatShortcut("Mod+r")})`}><button className="nav-button" aria-label="Refresh Mail" aria-keyshortcuts="Meta+R Control+R" aria-busy={checkingMail} onClick={() => executeById("mail.refresh")}>
             <RefreshCw size={ICON_SIZE.lg} className={checkingMail ? "spin" : ""} />

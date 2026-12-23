@@ -1507,6 +1507,29 @@ test("the sidebar's views and actions fit a short window without lengthening the
   expect(sizes.page).toBeLessThanOrEqual(600);
 });
 
+test("the sidebar anchors workspaces near the top and utilities at the bottom", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  const sidebar = page.getByRole("navigation", { name: "Mailboxes" });
+  const nav = sidebar.locator(".sidebar-nav");
+  const spacer = sidebar.locator(".sidebar-spacer");
+  const utilities = sidebar.locator(".sidebar-utilities");
+  await expect(nav).toBeVisible();
+  await expect(utilities).toBeVisible();
+  const boxes = await Promise.all([
+    sidebar.boundingBox(),
+    nav.boundingBox(),
+    spacer.boundingBox(),
+    utilities.boundingBox(),
+  ]);
+  const [sidebarBox, navBox, spacerBox, utilitiesBox] = boxes;
+  expect(sidebarBox && navBox && spacerBox && utilitiesBox).toBeTruthy();
+  expect(navBox!.y + navBox!.height).toBeLessThanOrEqual(spacerBox!.y + 1);
+  expect(spacerBox!.height).toBeGreaterThan(40);
+  expect(spacerBox!.y + spacerBox!.height).toBeLessThanOrEqual(utilitiesBox!.y);
+  expect(sidebarBox!.y + sidebarBox!.height - (utilitiesBox!.y + utilitiesBox!.height)).toBeLessThanOrEqual(24);
+});
+
 test("clicking an HTML email body selects its message and clicking the sender leaves no persistent underline", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByTestId("message-body")).toBeVisible();
