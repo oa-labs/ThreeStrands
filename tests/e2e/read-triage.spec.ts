@@ -1592,4 +1592,14 @@ test("Inbox zero landscape celebrates the final archive and respects reduced mot
   await page.keyboard.press("i");
   await expect(page.getByText("This session · 2 archived · 1 snoozed")).toBeVisible();
   await expect(page.locator(".inbox-plane")).toBeHidden();
+  for (const viewport of [{ width: 1917, height: 1050 }, { width: 1180, height: 900 }]) {
+    await page.setViewportSize(viewport);
+    await expect.poll(async () => page.locator(".inbox-zero").evaluate(pane => {
+      const scene = pane.querySelector(".inbox-landscape")?.getBoundingClientRect();
+      const bounds = pane.getBoundingClientRect();
+      return scene ? Math.max(...(["left", "right", "top", "bottom"] as const)
+        .map(edge => Math.abs(bounds[edge] - scene[edge]))) : Infinity;
+    })).toBeLessThan(1);
+    await expect(page.locator(".inbox-vista")).toHaveCSS("mask-image", "none");
+  }
 });

@@ -4,20 +4,34 @@
 .reader-empty.inbox-zero {
   position: relative;
   overflow: hidden;
-  grid-template-rows: minmax(0, 1fr) min(48%, 56.25cqw);
+  isolation: isolate;
+  background: var(--backdrop-sky-top);
+  grid-template-rows: 50% 50%;
   grid-template-columns: 100%;
 }
 .inbox-vista {
-  grid-area: 2 / 1;
-  height: 100%;
-  aspect-ratio: 16 / 9;
-  max-width: 100%;
+  position: absolute;
+  inset: 0;
   pointer-events: none;
-  mask-image: linear-gradient(transparent, black 18%), linear-gradient(to right, transparent, black 12% 88%, transparent);
-  mask-composite: intersect;
+}
+.inbox-landscape { display: block; }
+.inbox-zero:has([data-phase="night"], [data-phase="dusk"]) {
+  --inbox-sky: var(--backdrop-night-top);
+  --inbox-ink: var(--backdrop-ink);
+  --inbox-secondary: var(--backdrop-ink-soft);
+  background: var(--inbox-sky);
+}
+/* Keep the center of the sky quiet behind the recap, leaving the horizon clear. */
+.inbox-vista::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse 48% 38% at 50% 25%, var(--inbox-sky, var(--backdrop-sky-top)) 10%, transparent);
 }
 .inbox-zero-copy {
   grid-area: 1 / 1;
+  z-index: var(--z-local-front);
+  color: var(--inbox-secondary, var(--text));
   align-self: center;
   max-width: 100%;
   max-height: 100%;
@@ -27,8 +41,9 @@
   overflow: auto;
   overflow-wrap: anywhere;
 }
-.inbox-zero-copy > svg { color: var(--accent); }
-.inbox-zero-copy .inbox-recap { color: var(--text); margin-bottom: var(--space-2); }
+.inbox-zero-copy > svg { color: var(--inbox-ink, var(--accent)); }
+.inbox-zero-copy p.inbox-zero-title { color: var(--inbox-ink, var(--text)); }
+.inbox-zero-copy .inbox-recap { color: var(--inbox-ink, var(--text)); margin-bottom: var(--space-2); }
 .inbox-plane { display: none; }
 @media (prefers-reduced-motion: no-preference) {
   .inbox-plane.flying {
