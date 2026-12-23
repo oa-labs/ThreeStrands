@@ -1603,3 +1603,40 @@ test("Inbox zero landscape celebrates the final archive and respects reduced mot
     await expect(page.locator(".inbox-vista")).toHaveCSS("mask-image", "none");
   }
 });
+
+test("Main and Starred show the selected email in a long conversation", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByTestId("message-body")).toBeVisible();
+  await page.evaluate(async () => {
+    const { mailClient } = await import("/src/data/client.ts");
+    const getThread = mailClient.getThread.bind(mailClient);
+    mailClient.getThread = async (id: string) => {
+      const detail = await getThread(id);
+      if (id !== "roadmap") return detail;
+      const messages = Array.from({ length: 16 }, (_, index) => ({
+        ...detail.messages[0], id: `letter-${index}`, bodyHtml: "<p>Project update</p>".repeat(40),
+      }));
+      return { ...detail, messages };
+    };
+    localStorage.setItem("threestrands.readerPresentation", JSON.stringify([{
+      threadId: "roadmap", latestMessageId: "letter-15", activeMessageId: "letter-13",
+      expanded: Array.from({ length: 16 }, (_, index) => [`letter-${index}`, true]),
+    }]));
+  });
+  const row = threadOptions(page).filter({ hasText: "Phase 1: read and triage" });
+  const selected = page.locator('.message-active[data-message-id="letter-13"]');
+  await row.click();
+  await expect(selected).toBeInViewport();
+  await threadOptions(page).filter({ hasText: "Welcome to ThreeStrands" }).click();
+  await expect(selected).toHaveCount(0);
+  // A previous scroll in an earlier email must not override the selection from Main.
+  await page.evaluate(() => {
+    localStorage.setItem("threestrands.readingPositions", JSON.stringify([{
+      threadId: "roadmap", latestMessageId: "letter-15",
+      anchor: { messageId: "letter-2", offset: 150 }, savedAt: Date.now(),
+    }]));
+  });
+  await page.getByRole("tab", { name: /^Starred/ }).click();
+  await row.click();
+  await expect(selected).toBeInViewport();
+});

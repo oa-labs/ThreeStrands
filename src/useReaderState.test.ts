@@ -461,14 +461,14 @@ describe("the message being read", () => {
 describe("returning to where the user stopped reading", () => {
   /** Mounts the reader for `thread-1`, whose messages sit at fixed offsets in the stack, with a controllable ResizeObserver. */
   function mountReader() {
-    const resize = { notify: () => {}, disconnected: false };
+    const resize = { notify: () => {}, disconnected: false, observed: new Set<Element>() };
     vi.stubGlobal("ResizeObserver", class {
       constructor(callback: () => void) {
         resize.disconnected = false;
         resize.notify = () => { if (!resize.disconnected) callback(); };
       }
-      observe() {}
-      disconnect() { resize.disconnected = true; }
+      observe(node: Element) { resize.observed.add(node); }
+      disconnect() { resize.disconnected = true; resize.observed.clear(); }
     });
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { callback(0); return 0; });
     const scrollIntoView = vi.fn();
@@ -621,6 +621,23 @@ describe("returning to where the user stopped reading", () => {
       reader.stack.scrollTop = 400;
       reader.resize.notify();
       expect(reader.stack.scrollTop).toBe(2100);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps restored focus when another expanded email has a saved offset and grows later", () => {
+    try {
+      saved({ messageId: "older", offset: 120 });
+      saveReaderPresentation({ threadId: "thread-1", latestMessageId: "latest", activeMessageId: "latest",
+        expanded: [["older", true], ["latest", true]] });
+      const reader = mountReader();
+      expect(reader.scrollIntoView).toHaveBeenCalledWith({ block: "start" });
+      const nodes = reader.current().messageRefs.current;
+      expect(reader.resize.observed.has(nodes.get("older")!)).toBe(true);
+      Object.defineProperty(nodes.get("latest")!, "offsetTop", { value: 3600 });
+      reader.resize.notify();
+      expect(reader.stack.scrollTop).toBe(3600);
     } finally {
       vi.unstubAllGlobals();
     }

@@ -201,7 +201,11 @@ export function useReaderState({
     const anchor = previous?.stack === stack ? null : readingPositionFor(readReadingPositions(), detailThreadId, latestDisplayedMessageId, Date.now());
     // A scroll anchor may be a collapsed row above the email being read.
     // Never expand that row over an explicit remembered collapse choice.
-    const resume = anchor && new Map(saved?.expanded).get(anchor.messageId) !== false ? anchor : null;
+    // A remembered selection takes precedence over a different scroll anchor.
+    const focused = saved?.latestMessageId === latestDisplayedMessageId
+      && saved.activeMessageId === activeMessageIdRef.current ? saved.activeMessageId : null;
+    const resume = anchor && (!focused || focused === anchor.messageId)
+      && new Map(saved?.expanded).get(anchor.messageId) !== false ? anchor : null;
     const resumeNode = resume ? messageRefs.current.get(resume.messageId) : undefined;
     let target: HTMLElement | null;
     // How far the stack's top sits past the target message's top.
@@ -232,6 +236,12 @@ export function useReaderState({
       pinnedScrollTop = stack.scrollTop;
     });
     observer.observe(pinned);
+    // Earlier bodies can finish loading later and move the target without resizing it.
+    for (const message of displayedMessagesRef.current) {
+      const node = messageRefs.current.get(message.id);
+      if (node === pinned) break;
+      if (node) observer.observe(node);
+    }
     const onScroll = () => { if (Math.abs(stack.scrollTop - pinnedScrollTop) > 1) release(); };
     const release = () => {
       pinningRef.current = false;
