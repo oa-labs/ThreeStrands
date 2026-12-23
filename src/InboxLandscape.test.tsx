@@ -56,6 +56,29 @@ describe("InboxLandscape", () => {
     expect(drawings.size).toBe(10);
   });
 
+  it("resolves each scene’s pigment and local paint references in every phase", () => {
+    const theme = readFileSync(resolve(process.cwd(), "src/themeColors.css"), "utf8");
+    const tokens = new Set([...theme.matchAll(/(--landscape-[a-z-]+):/g)].map(match => match[1]));
+    const used = new Set<string>();
+    for (const hour of [12, 19, 23]) {
+      const palettes = new Set<string>();
+      for (let scene = 0; scene < SCENE_DETAILS.length; scene++) {
+        const { unmount } = render(<InboxLandscape scene={scene} now={at(hour)} />);
+        const art = svg();
+        const pigments = new Set([...art.innerHTML.matchAll(/var\((--landscape-[a-z-]+)\)/g)].map(match => match[1]));
+        for (const pigment of pigments) used.add(pigment);
+        palettes.add([...pigments].sort().join());
+        const ids = new Set([...art.querySelectorAll("[id]")].map(node => node.id));
+        for (const [, ref] of art.innerHTML.matchAll(/url\(#([^)]+)\)/g)) {
+          expect(ids.has(ref)).toBe(true);
+        }
+        unmount();
+      }
+      expect(palettes.size).toBe(SCENE_DETAILS.length);
+    }
+    expect([...used].filter(name => !tokens.has(name))).toEqual([]);
+  });
+
   it("wraps out-of-range scenes onto the ten, truncating fractions", () => {
     const { rerender } = render(<InboxLandscape scene={10} now={at(12)} />);
     expect(detail()).toBe("alpine-peaks");

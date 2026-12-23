@@ -16,6 +16,10 @@
   container-type: size;
 }
 .inbox-landscape { display: block; }
+@container (max-aspect-ratio: 5/4) {
+  .inbox-landscape [data-orb] { transform: translateX(-10%); }
+  .inbox-landscape [data-detail] { transform-origin: center; transform: scaleX(.75); }
+}
 /* The centered SVG crop loses the top and bottom in panoramic windows.
    Bring the sky and the ground inward separately to keep the moon round. */
 @container (min-aspect-ratio: 12/5) {
