@@ -13,6 +13,7 @@ const { version } = JSON.parse(readFileSync(path.resolve("package.json"), "utf8"
 /** Walks the whole page so every lazy image and scroll-driven effect gets a chance to run. */
 async function scrollThrough(page: Page) {
   await page.evaluate(async () => {
+    for (const example of document.querySelectorAll<HTMLDetailsElement>(".showcase details")) example.open = true;
     const step = Math.max(200, Math.floor(window.innerHeight * 0.6));
     for (let y = 0; y < document.documentElement.scrollHeight; y += step) {
       window.scrollTo(0, y);
@@ -39,6 +40,22 @@ test.describe("links", () => {
       links.filter((link) => !(link.getAttribute("rel") ?? "").split(/\s+/).includes("noopener")).map((link) => link.outerHTML),
     );
     expect(unsafe).toEqual([]);
+  });
+
+  test("distinguishes waiting for a reply from completing promised work", async ({ page }) => {
+    await page.goto("./");
+    await expect(page.locator('[data-step="tasks"]')).toContainText("Only linked Waiting for Reply tasks close automatically");
+    await expect(page.locator(".highlights")).toContainText("Waiting On");
+    await expect(page.locator(".privacy-questions dt")).toHaveCount(4);
+    const examples = page.locator(".showcase details");
+    await expect(examples).toHaveCount(6);
+    for (const example of await examples.all()) {
+      await example.locator("summary").click();
+      const image = example.locator("img");
+      await image.scrollIntoViewIfNeeded();
+      await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
+      await expect(example.getByRole("link")).toHaveAttribute("href", /^docs\//);
+    }
   });
 
   test("shows the app version from package.json", async ({ page }) => {
@@ -206,6 +223,14 @@ test.describe("images", () => {
           .map((image) => image.currentSrc),
       );
       expect(oversized).toEqual([]);
+      await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Workflows" }).click();
+      await expect(page).toHaveURL(server.origin + mount + "workflows.html");
+      await expect(page.locator("footer").getByRole("link", { name: "Roadmap" })).toHaveAttribute("href", "./#roadmap");
+      await page.locator(".workflow-related a").first().click();
+      expect(new URL(page.url()).pathname.startsWith(mount + "docs/")).toBe(true);
+      await expect(page.locator("footer").getByRole("link", { name: "Roadmap" })).toHaveAttribute("href", "../#roadmap");
+      await page.waitForLoadState("networkidle");
+      await page.unrouteAll({ behavior: "wait" });
       expect(outsideMount).toEqual([]);
     });
   }
@@ -234,7 +259,8 @@ test.describe("images", () => {
     expect(images.filter((image) => image.rendered && !image.loaded)).toEqual([]);
     const described = images.filter((image) => !image.hidden && image.alt);
     // Hero, command palette, sandboxed reader, Trust, two AI scenes, and one inline image per tour step.
-    expect(described).toHaveLength(6 + TOUR_SCENES.length);
+    // Three scheduling highlights, six expandable examples and Inbox zero.
+    expect(described).toHaveLength(6 + 3 + 6 + 1 + TOUR_SCENES.length);
   });
 
   test("each tour step has a matching sticky frame and an inline fallback", async ({ page }) => {
@@ -424,7 +450,7 @@ test.describe("interactions", () => {
   }
 
   test("Space pages through a tall feature before moving to the next one", async ({ page }) => {
-    await page.setViewportSize({ width: 390, height: 620 });
+    await page.setViewportSize({ width: 390, height: 480 });
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.goto("./");
     const feature = page.locator('[data-step="reply"] .step-count');
@@ -435,7 +461,7 @@ test.describe("interactions", () => {
     await page.keyboard.press("Space");
     const after = await page.evaluate(() => window.scrollY);
     expect(after).toBeGreaterThan(start);
-    expect(after - start).toBeLessThan(620 - 88);
+    expect(after - start).toBeLessThan(480 - 88);
     expect((await next.boundingBox())!.y).toBeGreaterThan(88);
 
     await page.keyboard.press("Shift+Space");
@@ -448,7 +474,7 @@ test.describe("without JavaScript", () => {
 
   test("still presents the full page", async ({ page }) => {
     await page.goto("./");
-    await expect(page.getByRole("heading", { level: 1 })).toContainText("Email at the Speed of");
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("From Inbox to Done.");
     await expect(page.locator("a[data-download]").first()).toBeVisible();
     await expect(page.locator("[data-theme-switch]")).toBeHidden();
     const step = page.locator('.tour-step[data-step="tasks"]');
@@ -473,7 +499,7 @@ test.describe("legal pages", () => {
       await expect(page.locator(".brand-mark")).toHaveCSS("width", "32px");
       await expect(page.locator("footer").getByRole("link", { name: link })).toHaveAttribute("aria-current", "page");
       await page.getByRole("link", { name: "ThreeStrands home" }).click();
-      await expect(page.getByRole("heading", { level: 1 })).toContainText("Email at the Speed of");
+      await expect(page.getByRole("heading", { level: 1 })).toContainText("From Inbox to Done.");
     });
 
     test(`${file}: every contents entry jumps to a section on the page`, async ({ page }) => {
@@ -602,7 +628,7 @@ test.describe("legal pages", () => {
   });
 
   test("every page credits OpenArc, links to the license, and makes no open-source claim", async ({ page }) => {
-    for (const file of ["", ...LEGAL_PAGES.map((legal) => legal.file), "docs/index.html", "changelog.html"]) {
+    for (const file of ["", ...LEGAL_PAGES.map((legal) => legal.file), "workflows.html", "docs/index.html", "changelog.html"]) {
       await page.goto(`./${file}`);
       await expect(page.locator(".footer-note")).toContainText("Made with love by OpenArc. © 2026 OpenArc LLC. All rights reserved.");
       await expect(page.locator(".footer-note").getByRole("link", { name: "OpenArc", exact: true })).toHaveAttribute(
@@ -614,6 +640,127 @@ test.describe("legal pages", () => {
       const licenseClaims = file === "changelog.html" ? html.replaceAll("<strong>Open Source Email</strong>", "") : html;
       expect(licenseClaims).not.toMatch(/open[- ]source/i);
     }
+  });
+});
+
+const WORKFLOW_STORIES = [
+  { id: "from-email-to-meeting", title: "From Email to Meeting" },
+  { id: "from-meeting-to-follow-through", title: "From Meeting to Follow-Through" },
+  { id: "never-lose-a-commitment", title: "Never Lose a Commitment" },
+  { id: "start-your-day-with-a-plan", title: "Start Your Day with a Plan" },
+  { id: "keep-a-busy-inbox-under-control", title: "Keep a Busy Inbox Under Control" },
+];
+
+test.describe("workflows", () => {
+  test("the home nav links to Workflows instead of Roadmap, and the footer keeps Roadmap", async ({ page }) => {
+    await page.goto("./");
+    const nav = page.getByRole("navigation", { name: "Sections" });
+    await expect(nav.getByRole("link", { name: "Workflows" })).toHaveAttribute("href", "workflows.html");
+    await expect(nav.getByRole("link", { name: "Roadmap" })).toHaveCount(0);
+    await page.locator("footer").getByRole("link", { name: "Roadmap" }).click();
+    await expect(page).toHaveURL(/#roadmap$/);
+    await expect(page.locator("#roadmap-title")).toBeVisible();
+    await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Workflows" }).click();
+    await expect(page).toHaveURL(/workflows\.html$/);
+    await expect(page.getByRole("link", { name: "Workflows" }).first()).toHaveAttribute("aria-current", "page");
+  });
+
+  test("each contents entry jumps to a story with screenshots and related guides", async ({ page, request }) => {
+    await page.goto("./workflows.html");
+    const targets = await page.locator(".legal-toc a").evaluateAll((links) => links.map((link) => link.getAttribute("href")!));
+    expect(targets).toEqual(WORKFLOW_STORIES.map((story) => `#${story.id}`));
+    for (const story of WORKFLOW_STORIES) {
+      const section = page.locator(`#${story.id}`);
+      await expect(section.getByRole("heading", { level: 2 })).toHaveText(story.title);
+      const shots = section.locator(".workflow-shots picture");
+      const count = await shots.count();
+      expect(count, story.id).toBeGreaterThanOrEqual(2);
+      expect(count, story.id).toBeLessThanOrEqual(3);
+      for (let index = 0; index < count; index += 1) {
+        expect(await shots.nth(index).locator("img").getAttribute("alt"), story.id).toBeTruthy();
+      }
+      const related = await section.locator(".workflow-related a").evaluateAll((links) => links.map((link) => (link as HTMLAnchorElement).href));
+      expect(related.length, story.id).toBeGreaterThanOrEqual(2);
+      for (const href of related) {
+        const [file, fragment] = href.split("#");
+        const response = await request.get(file!);
+        expect(response.status(), href).toBe(200);
+        expect(await response.text(), href).toContain(`id="${decodeURIComponent(fragment!)}"`);
+      }
+    }
+    await scrollThrough(page);
+    await expect.poll(() => page.locator(".workflow-body img").evaluateAll((images) =>
+      images.filter((image) => image.getClientRects().length > 0 && (!image.complete || image.naturalWidth === 0)).length,
+    )).toBe(0);
+  });
+
+  test("the Brightwater renewal threads the email, meeting, and commitment stories", async ({ page }) => {
+    await page.goto("./workflows.html");
+    await expect(page.locator("#from-email-to-meeting")).toContainText("Marcus Webb");
+    await expect(page.locator("#from-email-to-meeting")).toContainText("Brightwater Co-op");
+    await expect(page.locator("#from-email-to-meeting")).toContainText("35 seats");
+    await expect(page.locator("#from-meeting-to-follow-through")).toContainText("Marcus");
+    await expect(page.locator("#from-meeting-to-follow-through")).toContainText("Brightwater");
+    await expect(page.locator("#never-lose-a-commitment")).toContainText("Marcus");
+    await expect(page.locator("#never-lose-a-commitment")).toContainText("pricing to you by Friday");
+  });
+
+  test("is published in the sitemap with no third-party requests and safe external links", async ({ page, request, baseURL }) => {
+    const sitemap = await (await request.get("./sitemap.xml")).text();
+    expect(sitemap).toContain("workflows.html");
+    const origin = new URL(baseURL!).origin;
+    const foreign: string[] = [];
+    page.on("request", (req) => {
+      const url = new URL(req.url());
+      if (url.protocol.startsWith("http") && url.origin !== origin) foreign.push(req.url());
+    });
+    await page.goto("./workflows.html");
+    await scrollThrough(page);
+    await page.waitForLoadState("networkidle");
+    expect(foreign).toEqual([]);
+    const unsafe = await page.locator('a[href^="http"]').evaluateAll((links) =>
+      links.filter((link) => !(link.getAttribute("rel") ?? "").split(/\s+/).includes("noopener")).map((link) => link.outerHTML),
+    );
+    expect(unsafe).toEqual([]);
+    await expect(page.locator(".brand-mark")).toHaveCSS("width", "32px");
+    await expect(page.locator("footer").getByRole("link", { name: "Workflows" })).toHaveAttribute("aria-current", "page");
+  });
+
+  for (const colorScheme of ["light", "dark"] as const) {
+    test(`has no serious or critical axe violations in ${colorScheme} mode`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+      await page.goto("./workflows.html");
+      await page.addScriptTag({ path: path.resolve("node_modules/axe-core/axe.min.js") });
+      const violations = await page.evaluate(async () => {
+        const axe = (window as unknown as { axe: { run: (context: Document) => Promise<{ violations: { id: string; impact: string; nodes: { target: string[] }[] }[] }> } }).axe;
+        const result = await axe.run(document);
+        return result.violations
+          .filter((violation) => violation.impact === "serious" || violation.impact === "critical")
+          .map((violation) => ({ id: violation.id, targets: violation.nodes.map((node) => node.target.join(" ")).slice(0, 5) }));
+      });
+      expect(violations).toEqual([]);
+    });
+  }
+
+  for (const width of [360, 390, 768, 1440]) {
+    test(`never scrolls horizontally at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto("./workflows.html");
+      await scrollThrough(page);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      expect(overflow).toBeLessThanOrEqual(0);
+    });
+  }
+
+  test("still presents every story without JavaScript", async ({ browser, baseURL }) => {
+    const context = await browser.newContext({ javaScriptEnabled: false });
+    const page = await context.newPage();
+    await page.goto(`${baseURL}workflows.html`);
+    for (const story of WORKFLOW_STORIES) {
+      await expect(page.locator(`#${story.id}`).getByRole("heading", { level: 2 })).toHaveText(story.title);
+    }
+    expect(await page.locator(".workflow-body picture").count()).toBeGreaterThanOrEqual(10);
+    await context.close();
   });
 });
 
@@ -693,7 +840,7 @@ test.describe("docs", () => {
 
 
 
-  for (const from of ["./", "./privacy.html", "./terms.html", "./changelog.html"]) {
+  for (const from of ["./", "./privacy.html", "./terms.html", "./workflows.html", "./changelog.html"]) {
     test(`${from} links to the docs from the nav and the footer`, async ({ page }) => {
       await page.goto(from);
       await page.getByRole("navigation", { name: "Sections" }).getByRole("link", { name: "Docs" }).click();
@@ -802,7 +949,7 @@ test.describe("docs", () => {
     await page.goto(`${server.origin}${mount}docs/compose.html`);
     await expect(page.locator(".brand-mark")).toHaveCSS("width", "32px");
     await page.getByRole("link", { name: "ThreeStrands home" }).click();
-    await expect(page.getByRole("heading", { level: 1 })).toContainText("Email at the Speed of");
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("From Inbox to Done.");
     await page.unrouteAll({ behavior: "ignoreErrors" });
   });
 

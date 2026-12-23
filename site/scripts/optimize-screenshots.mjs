@@ -18,7 +18,9 @@ export async function optimizeScreenshots({
   requiredScenes,
 } = {}) {
   if (!requiredScenes) {
-    const html = await readFile(path.join(root, "site/index.html"), "utf8");
+    const pages = ["index.html", "workflows.html", ...(await readdir(path.join(root, "site/docs")))
+      .filter((name) => name.endsWith(".md")).map((name) => "docs/" + name)];
+    const html = (await Promise.all(pages.map((page) => readFile(path.join(root, "site", page), "utf8")))).join("\n");
     requiredScenes = [...new Set([...html.matchAll(/<ts-shot\b[^>]*\bscene="([\w-]+)"/g)].map((match) => match[1]))];
   }
   const themes = ["light", "dark"];

@@ -99,7 +99,7 @@ Press <kbd>/</kbd> in Mail to search local messages and, when online, older mail
 
 An empty inbox shows **Inbox zero** and when that account was last checked, or whether it needs reconnecting or could not be checked. The side panel links to **Today** for your agenda, tasks, and Keep in Touch reminders. If filters hid every conversation, use **Clear Filters** to bring them back.
 
-<ts-shot scene="inbox-zero" alt="An empty inbox with last-check status and a side panel linking to Today."></ts-shot>
+<ts-shot scene="inbox-zero" alt="Inbox zero with a shortcut to Today."></ts-shot>
 
 ## Newsletter Controls {#newsletter-controls}
 

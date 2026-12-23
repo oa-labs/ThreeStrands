@@ -64,16 +64,218 @@ async function configureDemoAi(page: Page, areas: string[]) {
   await expect(settings).toBeHidden();
 }
 
+async function prepareRenewal(page: Page) {
+  await page.keyboard.press("2");
+  const week = page.getByRole("region", { name: "Calendar week", exact: true });
+  await week.getByRole("button", { name: /^Brightwater renewal call/ }).first().click();
+  const context = page.getByRole("complementary", { name: "Meeting context", exact: true });
+  await context.getByRole("button", { name: "Prepare", exact: true }).click();
+  const preparation = page.getByRole("region", { name: "Preparation for Brightwater renewal call", exact: true });
+  await expect(preparation).toHaveAttribute("aria-busy", "false");
+  await expect(preparation).toContainText("interested in the analytics add-on");
+  return preparation;
+}
+
 const scenes: Scene[] = [
+  {
+    name: "offered-dates",
+    capture: async (page) => {
+      await configureDemoAi(page, ["Writing"]);
+      await page.evaluate(async () => {
+        const path = "/src/data/client.ts";
+        const { mailClient } = await import(/* @vite-ignore */ path) as typeof import("../../src/data/client");
+        const read = mailClient.getThread.bind(mailClient);
+        const find = mailClient.findTimes.bind(mailClient);
+        const dates = [1, 2, 3];
+        // Keep both the message and the simulated extraction in the same local week.
+        const days = dates.map((day) => {
+          const date = new Date();
+          date.setDate(date.getDate() + day);
+          return {
+            sourceText: date.toLocaleDateString("en-US", { month: "short", day: "numeric" }),
+            localDate: date.toLocaleDateString("sv-SE"), localStart: null, durationMinutes: null, timeZone: null,
+          };
+        });
+        mailClient.getThread = async (...args) => {
+          const result = await read(...args);
+          const message = result.messages.at(-1);
+          if (message && args[0] === "move-1on1") {
+            message.bodyText = "Hi Maya, could we move our 1:1? I can do " + days.map(d => d.sourceText).join(", ") + ". Which day works for you?";
+            message.bodyHtml = "<p>" + message.bodyText + "</p>";
+          }
+          return result;
+        };
+        mailClient.findTimes = async (...args) => ({
+          ...await find(...args), proposedTimes: days, reason: "Daniel offered three dates.",
+        });
+      });
+      await openThread(page, /Can we move our 1:1/);
+      await page.getByRole("button", { name: "Find Times", exact: true }).click();
+      const times = page.getByRole("region", { name: "Proposed times" });
+      await expect(times.getByRole("checkbox")).toHaveCount(3);
+      await expect(times.getByRole("button", { name: "Check Again" })).toBeEnabled();
+    },
+  },
+  {
+    name: "smime",
+    capture: async (page) => {
+      await page.evaluate(async () => {
+        const path = "/src/data/client.ts";
+        const { mailClient } = await import(/* @vite-ignore */ path) as typeof import("../../src/data/client");
+        // Simulate the native verdict for this fictional signed message only.
+        mailClient.messageTrust = async () => ({
+          fromDomain: "harborlight.example", replyTo: null, authentication: null,
+          smime: {
+            kind: "detachedSigned", status: "trusted", digestAlgorithm: "SHA-256",
+            signatureAlgorithm: "RSASSA-PKCS1-v1_5", signingTime: new Date().toISOString(),
+            verifiedAt: new Date().toISOString(),
+            certificate: {
+              subject: "CN=Theo Alvarez", issuer: "CN=Harborlight Mail CA",
+              sanEmails: ["theo@harborlight.example"], notBefore: "2026-01-01T00:00:00Z",
+              notAfter: "2027-01-01T00:00:00Z", sha256Fingerprint: "ab".repeat(32),
+            },
+          },
+        });
+      });
+      await openThread(page, /Design crit: onboarding flow v3/);
+      await page.getByRole("button", { name: "S/MIME verified. View certificate" }).click();
+      const certificate = page.getByRole("dialog", { name: "Signing Certificate" });
+      await expect(certificate).toContainText("Harborlight Mail CA");
+      await certificate.getByRole("button", { name: "Close" }).click();
+      await expect(page.getByRole("button", { name: "S/MIME verified. View certificate" })).toBeVisible();
+    },
+  },
+
+  {
+    name: "approval",
+    capture: async (page) => {
+      await openThread(page, /Contract renewal — Brightwater Co-op/);
+      await page.evaluate(async () => {
+        const entry = "/tests/screenshots/approval.tsx";
+        (await import(/* @vite-ignore */ entry)).showApproval();
+      });
+      const dialog = page.getByRole("dialog", { name: "Send approval" });
+      await expect(dialog.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
+      await expect(dialog).toContainText("35 seats");
+    },
+  },
+  {
+    name: "published",
+    capture: async (page) => {
+      await page.keyboard.press("4");
+      const notes = page.getByRole("region", { name: "Notes", exact: true });
+      await notes.getByRole("list", { name: "Notes", exact: true }).getByRole("button", { name: /^Q4 launch/ }).click();
+      await expect(notes.getByRole("textbox", { name: "Title", exact: true })).toHaveValue("Q4 launch");
+      // Pair the editor with the actual publishing renderer, without uploading a note.
+      await page.evaluate(async () => {
+        const clientPath = "/src/data/client.ts";
+        const renderer = "/src/notePublishing.ts";
+        const { mailClient } = await import(/* @vite-ignore */ clientPath);
+        const { renderPublishedNoteBody } = await import(/* @vite-ignore */ renderer);
+        const note = await mailClient.getNote((await mailClient.findNoteByTitle("Q4 launch")).id);
+        const preview = document.createElement("aside");
+        preview.style.cssText = "position:fixed;right:22px;top:100px;z-index:9999;width:420px;padding:36px;border-radius:16px;background:#fff;color:#1d1a3d;box-shadow:0 15px 60px #18133140;font:17px/1.6 system-ui";
+        preview.innerHTML = "<small>PUBLIC COPY</small><h1>Q4 launch</h1>" + renderPublishedNoteBody(note.body);
+        document.body.append(preview);
+      });
+      await expect(page.locator("aside").filter({ hasText: "PUBLIC COPY" })).toContainText("Sign-off deck");
+    },
+  },
+  {
+    name: "profiles",
+    capture: async (page) => {
+      const settings = await openSettings(page, "Providers");
+      await page.evaluate(() => {
+        const profiles = ["Harborlight", "Personal"].map((name, i) => ({
+          id: name, name, path: "/Users/maya/Profiles/" + name, isActive: !i, isOpen: true,
+          isDefault: !i, isBuiltinDefault: false, createdAt: new Date().toISOString(), lastUsedAt: null,
+          mailAccounts: [i ? "maya.chen@example.com" : "maya@harborlight.example"], calendarAccounts: [],
+        }));
+        Object.assign(window, { __TAURI_INTERNALS__: {
+          invoke: async (command: string) => command === "profiles_snapshot" ? {
+            activeProfileId: profiles[0].id, activeProfileName: profiles[0].name, activeDataDir: profiles[0].path,
+            defaultProfileId: profiles[0].id, isCustomDir: true, profiles,
+          } : null,
+        } });
+      });
+      await settings.getByRole("button", { name: "App Profiles", exact: true }).click();
+      await expect(settings.getByText(/Open now/).first()).toBeVisible();
+    },
+  },
+  {
+    name: "unanswered",
+    capture: async (page) => {
+      await configureDemoAi(page, ["Reading", "Writing"]);
+      await page.keyboard.press("7");
+      const name = "Unanswered Sent Follow-Up";
+      const card = page.getByRole("article", { name, exact: true });
+      await card.getByRole("switch").click();
+      await card.getByRole("button", { name: `Run ${name} now` }).click();
+      await page.getByRole("option", { name: /Pilot kickoff/ }).click();
+      await expect(page.getByRole("button", { name: /Review Follow-Up/i })).toBeVisible();
+    },
+  },
+  {
+    name: "android",
+    capture: async (page) => {
+      // Render two instances of the mobile frontend with a fictional native bridge.
+      await page.route("**/mobile-preview", async (route) => {
+        const html = await (await page.request.get("/")).text();
+        const preamble = html.match(/<script type="module">[^]*?<\/script>/)?.[0] ?? "";
+        await route.fulfill({ contentType: "text/html", body: `<!doctype html>${preamble}
+          <div id="root"></div><script type="module" src="/apps/mobile/main.tsx"></script>` });
+      });
+      await page.addInitScript(() => {
+        const tasks = ["Send Marcus pricing for 35 seats", "Invite five pilot participants", "Review the onboarding flow", "Book a room for the design crit"];
+        const notes = [["Brightwater renewal", "Marcus is considering an annual plan for 35 seats."], ["Q4 launch", "Start in North America. EU and APAC follow two days later."], ["Design crit", "Test the invitation step with five new teams."], ["Team standup", "Review the pilot on Thursday."]];
+        Object.assign(window, { __TAURI_INTERNALS__: {
+          invoke: async (cmd: string) => {
+            if (cmd === "mobile_tasks") return { standalone: tasks.map((title, i) => ({
+              id: String(i), title, status: "open", source: "standalone", kind: "action",
+            })), fromNotes: [] };
+            if (cmd === "mobile_notes") return notes.map(([title, preview], i) => ({
+              id: String(i), title, preview, dailyDate: null, updatedAt: new Date().toISOString(),
+            }));
+            return null;
+          },
+        } });
+      });
+      await page.evaluate(() => {
+        const grid = document.createElement("div");
+        grid.style.cssText = "position:fixed;inset:0;z-index:99999;background:linear-gradient(125deg,#333183,#9f8bcb);display:flex;align-items:center;justify-content:center;gap:64px";
+        for (const title of ["Notes", "Tasks"]) {
+          const frame = document.createElement("iframe");
+          frame.title = title;
+          frame.src = "/mobile-preview";
+          frame.style.cssText = "width:390px;height:800px;border:8px solid #161330;border-radius:35px";
+          grid.append(frame);
+        }
+        // Illustrate the native widget next to the two live app views.
+        const widget = document.createElement("section");
+        widget.style.cssText = "width:350px;border-radius:26px;background:#faf9ff;color:#1d1a3d;padding:28px;font:19px/1.55 system-ui";
+        widget.innerHTML = `<strong>Tasks <span style="float:right">＋</span></strong>
+          <p>○&emsp;Send Marcus pricing for 35 seats</p><p>○&emsp;Invite five pilot participants</p>
+          <p>○&emsp;Review the onboarding flow</p><small>Open ThreeStrands</small>`;
+        grid.append(widget);
+        document.body.append(grid);
+      });
+      for (const title of ["Notes", "Tasks"]) {
+        const frame = page.frameLocator(`iframe[title="${title}"]`);
+        await frame.getByRole("navigation").getByRole("button", { name: title }).click();
+        await expect(frame.getByText(title === "Notes" ? "Brightwater renewal" : "Invite five pilot participants")).toBeVisible();
+      }
+    },
+  },
+
   {
     name: "newsletter",
     capture: async (page) => {
       await openThread(page, /The Weekend Reader — Issue 112/);
       const context = page.getByRole("complementary", { name: "Conversation context", exact: true });
-      await expect(context.getByRole("button", { name: "Unsubscribe", exact: true })).toBeVisible();
-      await expect(context.getByRole("button", { name: "Archive 2 in Inbox", exact: true })).toBeVisible();
-      await expect(context.getByRole("button", { name: "Mute…", exact: true })).toBeVisible();
-      await expect(context.getByRole("button", { name: "New Split…", exact: true })).toBeVisible();
+      await context.getByRole("button", { name: "Sender actions" }).click();
+      for (const name of ["Unsubscribe", "Archive 2 conversations in Inbox", "Mute…", "New Split…"]) {
+        await expect(page.getByRole("menuitem", { name, exact: true })).toBeVisible();
+      }
       await expect(context.getByText("The Weekend Reader — Issue 111", { exact: true })).toBeVisible();
     },
   },
@@ -115,7 +317,7 @@ const scenes: Scene[] = [
       await page.getByRole("button", { name: "Find Times", exact: true }).click();
       const availability = page.getByRole("region", { name: "Availability", exact: true });
       await expect(availability.getByText("The conversation asks to meet next week.", { exact: true })).toBeVisible();
-      await expect(availability.getByRole("button", { name: /^Draft Reply With \d+ Times?$/ })).toBeEnabled();
+      await expect(availability.getByRole("button", { name: /^Draft Reply With \d+ Windows?$/ })).toBeEnabled();
       await expect(availability.getByRole("group", { name: "Open times", exact: true }).getByRole("checkbox", { checked: true }).first()).toBeVisible();
     },
   },
@@ -198,14 +400,23 @@ const scenes: Scene[] = [
   {
     name: "meeting-prep",
     capture: async (page) => {
-      await page.keyboard.press("2");
-      const week = page.getByRole("region", { name: "Calendar week", exact: true });
-      await week.getByRole("button", { name: /^1:1 Daniel \/ Maya/ }).click();
-      const context = page.getByRole("complementary", { name: "Meeting context", exact: true });
-      await context.getByRole("button", { name: "Prepare", exact: true }).click();
-      const preparation = page.getByRole("region", { name: "Preparation for 1:1 Daniel / Maya", exact: true });
-      await expect(preparation).toContainText("met with Daniel Kim");
-      await expect(preparation).toHaveAttribute("aria-busy", "false");
+      await prepareRenewal(page);
+    },
+  },
+  {
+    name: "follow-through",
+    capture: async (page) => {
+      const preparation = await prepareRenewal(page);
+      await preparation.getByRole("button", { name: "Review Follow-through" }).click();
+      const dialog = page.getByRole("dialog", { name: "Review Follow-through" });
+      await dialog.getByRole("button", { name: "Add Decision" }).click();
+      await dialog.getByLabel("Item 1", { exact: true }).fill("Renew the annual plan for 35 seats.");
+      await dialog.getByRole("button", { name: "Add Action" }).click();
+      await dialog.getByLabel("Item 2", { exact: true }).fill("Marcus will confirm the billing contact.");
+      await dialog.getByLabel("Kind of Item 2").selectOption({ label: "Waiting On" });
+      await dialog.getByRole("button", { name: "Add Action" }).click();
+      await dialog.getByLabel("Item 3", { exact: true }).fill("Send the updated quote to Marcus.");
+      await expect(dialog.getByRole("button", { name: "Save Follow-through" })).toBeEnabled();
     },
   },
   {
@@ -222,11 +433,11 @@ const scenes: Scene[] = [
       await page.keyboard.press("2");
       await page.getByRole("button", { name: "New Event…", exact: true }).click();
       const event = page.getByRole("dialog", { name: "New Event", exact: true });
-      await event.getByLabel("Title", { exact: true }).fill("Q4 launch rollout review");
-      await event.getByLabel("Invite People", { exact: true }).fill("priya@harborlight.example");
-      await event.getByLabel("Location", { exact: true }).fill("Harborlight · Studio 2");
+      await event.getByLabel("Title", { exact: true }).fill("Brightwater renewal call");
+      await event.getByLabel("Invite People", { exact: true }).fill("marcus@brightwater.example");
+      await event.getByLabel("Location", { exact: true }).fill("Video call");
       await expect(event.getByLabel("All Day", { exact: true })).toBeVisible();
-      await event.getByLabel("Description", { exact: true }).fill("Confirm North America first, then EU and APAC 48 hours later.");
+      await event.getByLabel("Description", { exact: true }).fill("Review annual pricing for 35 seats and discuss the analytics add-on.");
       await expect(event.getByRole("button", { name: "Create Event", exact: true })).toBeEnabled();
       await expect(event.getByRole("combobox", { name: "Calendar", exact: true })).not.toHaveValue("");
     },
