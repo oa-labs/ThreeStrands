@@ -475,7 +475,7 @@ function SnowVillageScene({ palette: p, lit }: SceneCtx) {
   const cabins = [
     { x: 563, y: 473, w: 88 },
     { x: 695, y: 447, w: 104 },
-    { x: 816, y: 489, w: 112 },
+    { x: 814, y: 489, w: 112 },
   ];
   return <g data-detail="snowy-village">
     <path fill={p.far} d="M0 340L212 392 354 330 490 385 636 404 862 344 951 375 1100 323 1200 355V540H0Z" />
@@ -503,7 +503,7 @@ function SnowVillageScene({ palette: p, lit }: SceneCtx) {
       <path d={`M${x + 30} ${y + 8} V${y + w * 0.58} M${x + w - 30} ${y + 8} V${y + w * 0.58}`} fill="none" strokeWidth="3" opacity="0.2" style={{ stroke: p.snowFar }} />
       <path d={`M${x - 14} ${y + 6} L${x + w / 2} ${y - 44} L${x + w + 14} ${y + 6} L${x + w - 6} ${y + 6} Q${x + w / 2} ${y - 14} ${x + 6} ${y + 6} Z`} style={{ fill: p.snowFar }} />
       <path d={`M${x - 14} ${y + 6} L${x + w / 2} ${y - 44} L${x + w + 14} ${y + 6}`} fill="none" strokeWidth="3" strokeLinecap="round" opacity="0.7" style={{ stroke: p.snowNear }} />
-      {[0.28, 0.5, 0.72].map((f) => <path key={f} d={`M${x + w * f} ${y + 4} l-3 11 l7 -2 Z`} opacity="0.9" style={{ fill: p.snowNear }} />)}
+      {[0.28, 0.5, 0.72].map((f) => <path key={f} d={`M${x + w * f - 3} ${y - 5} h6 l-3 18 Z`} opacity="0.9" style={{ fill: p.snowNear }} />)}
       <rect x={x + w - 34} y={y - 36} width="13" height="30" style={{ fill: p.fore }} />
       <circle cx={x + w - 28} cy={y - 48} r="7" opacity="0.6" style={{ fill: p.snowFar }} />
       <circle cx={x + w - 20} cy={y - 62} r="10" opacity="0.45" style={{ fill: p.snowFar }} />
