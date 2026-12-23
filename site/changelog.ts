@@ -94,7 +94,7 @@ export function renderChangelogPage(source?: string): string {
         <nav class="nav-links" aria-label="Sections">
           <a href="./#features">Features</a>
           <a href="./#privacy">Privacy</a>
-          <a href="./#roadmap">Roadmap</a>
+          <a href="workflows.html">Workflows</a>
           <a href="docs/index.html">Docs</a>
         </nav>
         <a class="button button-small button-glow" href="https://github.com/oa-labs/ThreeStrands/releases/latest" rel="noopener" data-download>
@@ -127,6 +127,7 @@ ${sections.map(renderSection).join("\n")}
         <p class="footer-brand"><span class="brand-name">ThreeStrands</span> <span>v%APP_VERSION%</span></p>
         <nav aria-label="Project">
           <a href="docs/index.html">Docs</a>
+          <a href="workflows.html">Workflows</a>
           <a href="changelog.html" aria-current="page">Changelog</a>
           <a href="https://github.com/oa-labs/ThreeStrands" rel="noopener">GitHub</a>
           <a href="https://github.com/oa-labs/ThreeStrands/releases/latest" rel="noopener">Releases</a>
