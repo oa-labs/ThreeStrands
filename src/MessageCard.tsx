@@ -15,7 +15,7 @@ import { formatDisplayName, parseAddress, splitAddressList } from "./emailAddres
 import { errorMessage } from "./errors";
 import { isInlineImageAttachment, normalizeContentId, referencedImageContentIds } from "./inlineAttachments";
 import { decodeHtmlEntities, SafeMessage, type LinkReveal } from "./SafeMessage";
-import type { ThreadTextIndex } from "./quotedHistory";
+import type { PriorThreadText, ThreadTextIndex } from "./quotedHistory";
 import type { EmailTextColors } from "./emailRenderingPolicy";
 import type { FontFamily } from "./settings";
 import { formatMailTimestamp } from "./threadPresentation";
@@ -54,6 +54,8 @@ type MessageCardProps = {
   emailTextColors?: EmailTextColors;
   /** The conversation's text index; this card folds text repeated from messages before `index`. */
   threadText?: ThreadTextIndex;
+  /** Precomputed text from earlier messages, keeping memoized cards stable across body loads. */
+  priorThreadText?: PriorThreadText;
   onActivate: (messageId: string) => void;
   onToggle: (messageId: string, isExpanded: boolean) => void;
   onRespond?: (kind: MessageResponseKind, messageId: string) => void;
@@ -108,6 +110,7 @@ export const MessageCard = memo(function MessageCard({
   emailMinimumFontSize = 0,
   emailTextColors,
   threadText,
+  priorThreadText: priorThreadTextProp,
   onActivate,
   onToggle,
   onRespond,
@@ -129,7 +132,8 @@ export const MessageCard = memo(function MessageCard({
     (account) => account.email.toLocaleLowerCase() === parsedSender.email.toLocaleLowerCase(),
   );
   const senderName = senderAccount?.displayName?.trim() || parsedSender.name;
-  const priorThreadText = useMemo(() => threadText?.before(index), [threadText, index]);
+  const computedPriorThreadText = useMemo(() => (priorThreadTextProp ? undefined : threadText?.before(index)), [priorThreadTextProp, threadText, index]);
+  const priorThreadText = priorThreadTextProp ?? computedPriorThreadText;
   const trust = useTrustReport({
     message,
     subject: subject ?? "",

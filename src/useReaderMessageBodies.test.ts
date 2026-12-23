@@ -73,4 +73,39 @@ describe("useReaderMessageBodies", () => {
     await act(async () => { previous.resolve(body("Old body")); });
     expect(result.current.detail?.messages[0].bodyText).toBe("Current body");
   });
+
+  it("loads the first body alone, then up to four remaining bodies concurrently", async () => {
+    const ids = ["m0", "m1", "m2", "m3", "m4", "m5"];
+    const deferred = new Map(ids.map((id) => [id, deferredBody()]));
+    const getBody = vi.spyOn(mailClient, "getReaderMessageBody")
+      .mockImplementation((_threadId, messageId) => deferred.get(messageId)!.promise);
+    const detail = headers("thread", ids);
+    renderHook(() => useReaderMessageBodies(detail, ids));
+
+    expect(getBody.mock.calls).toEqual([["thread", "m0"]]);
+
+    await act(async () => { deferred.get("m0")!.resolve(body("Body 0")); });
+    await waitFor(() => expect(getBody.mock.calls.map(([, id]) => id)).toEqual(["m0", "m1", "m2", "m3", "m4"]));
+
+    await act(async () => { deferred.get("m1")!.resolve(body("Body 1")); });
+    await waitFor(() => expect(getBody.mock.calls.map(([, id]) => id)).toEqual(["m0", "m1", "m2", "m3", "m4", "m5"]));
+  });
+
+  it("preserves already-loaded message object identity as later bodies resolve", async () => {
+    const first = deferredBody();
+    const second = deferredBody();
+    vi.spyOn(mailClient, "getReaderMessageBody")
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    const detail = headers("thread", ["first", "second"]);
+    const { result } = renderHook(() => useReaderMessageBodies(detail, ["first", "second"]));
+
+    await act(async () => { first.resolve(body("First body")); });
+    const loadedFirst = result.current.detail!.messages[0];
+    expect(loadedFirst.bodyText).toBe("First body");
+
+    await act(async () => { second.resolve(body("Second body")); });
+    expect(result.current.detail!.messages[0]).toBe(loadedFirst);
+    expect(result.current.detail!.messages[1].bodyText).toBe("Second body");
+  });
 });

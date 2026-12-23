@@ -13,8 +13,29 @@
   position: absolute;
   inset: 0;
   pointer-events: none;
+  container-type: size;
 }
 .inbox-landscape { display: block; }
+/* Keep round details in proportion when the terrain is compressed. Anchor
+   the correction at the base so the windmill stays planted in the field. */
+.landscape-upright { transform-box: fill-box; transform-origin: center bottom; }
+@container (max-aspect-ratio: 5/4) {
+  .inbox-landscape [data-orb] { transform: translateX(-10%); }
+  .landscape-upright { transform: scaleY(.75); }
+  .inbox-landscape [data-detail] { transform-origin: center; transform: scaleX(.75); }
+}
+/* The centered SVG crop loses the top and bottom in panoramic windows.
+   Bring the sky and the ground inward separately to keep the moon round. */
+@container (min-aspect-ratio: 12/5) {
+  .inbox-landscape [data-detail] { transform-origin: center; transform: scaleY(.85); }
+  .landscape-upright { transform: scaleX(.85); }
+  .inbox-landscape:not([data-phase="dusk"]) [data-orb] { transform: translateY(8%); }
+}
+@container (min-aspect-ratio: 3/1) {
+  .inbox-landscape [data-detail] { transform: translateY(-6%) scaleY(.75); }
+  .landscape-upright { transform: scaleX(.75); }
+  .inbox-landscape:not([data-phase="dusk"]) [data-orb] { transform: translateY(15%); }
+}
 .inbox-zero:has([data-phase="night"], [data-phase="dusk"]) {
   --inbox-sky: var(--backdrop-night-top);
   --inbox-ink: var(--backdrop-ink);
@@ -67,4 +88,23 @@
 }
 @keyframes inbox-rise {
   from { opacity: 0; transform: translateY(8%); }
+}
+
+/* Keep mailbox controls above the scene. Leave explicitly opened tools and
+   onboarding in their normal columns. */
+.app-shell:has(> .reader > .inbox-zero):not(:has(> .calendar-sidebar, .getting-started-panel)) {
+  grid-template-rows: auto minmax(0, 1fr);
+
+  & > .sidebar { grid-row: 1 / -1; }
+  & > .thread-column { grid-area: 1 / 2 / 2 / -1; border-right: 0; }
+  & > .thread-column > .thread-header { border-bottom: 0; }
+  & > .thread-column > .thread-header > .thread-header-title {
+    max-width: calc(var(--inbox-width, 400px) - 2 * var(--pane-inset));
+  }
+  & > .reader { grid-area: 2 / 2 / -1 / -1; }
+  & > .reader > .reader-header-empty,
+  & > .thread-column::after,
+  & > .thread-column > :is(.thread-list, .panel-resizer),
+  & > :is(.side-panel-edge, .side-panel-strip),
+  &:not(.side-drawer-open) > .mail-context-panel { display: none; }
 }

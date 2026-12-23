@@ -43,6 +43,7 @@ import { snapshotMessageSelection } from "./messageSelection";
 import { PanelResizeHandle, useInboxWidth } from "./PanelResizeHandle";
 import { plural } from "./plural";
 import type { ThreadTextIndex } from "./quotedHistory";
+import { useStablePriorThreadTexts } from "./threadTextIndex";
 import type { SavedSearch } from "./savedSearches";
 import { SERVER_SEARCHING_COPY } from "./searchStatusCopy";
 import { loadSearchContacts } from "./searchContacts";
@@ -292,6 +293,7 @@ export function MailWorkspace({
     visibleDetail,
     new Set(accounts.map((account) => account.email.toLocaleLowerCase())),
   )), [accounts, visibleDetail]);
+  const priorThreadTexts = useStablePriorThreadTexts(displayedMessages, displayedThreadText);
   // Search suggestions draw on the account(s) being searched: the active one,
   // or every account in the merged view.
   const searchAccountIds = useMemo(
@@ -810,7 +812,7 @@ export function MailWorkspace({
                     emailZoom={emailZoom}
                     emailMinimumFontSize={emailMinimumFontSize}
                     emailTextColors={emailTextColors}
-                    threadText={displayedThreadText}
+                    priorThreadText={priorThreadTexts[index]}
                     onActivate={activateMessage}
                     onToggle={toggleMessage}
                     onRespond={respondToMessage}
@@ -902,7 +904,7 @@ export function MailWorkspace({
                 <path fill="currentColor" d="M19 29 24 34 15 39Z" />
               </svg>
               <p className="inbox-zero-title">Inbox zero</p>
-              {inboxRecap.summary ? <p className="inbox-recap">This session · {inboxRecap.summary}</p> : null}
+              {inboxRecap.summary ? <p className="inbox-recap">Today · {inboxRecap.summary}</p> : null}
               {inboxChecked ? <p className="inbox-zero-checked">{inboxChecked.text}</p> : null}
               {inboxChecked?.needsReconnect ? (
                 <button type="button" className="btn" onClick={() => onOpenSettings("accounts")}>Open Mail Accounts</button>

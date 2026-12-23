@@ -242,4 +242,67 @@ describe("Google sign-in setup picker", () => {
 
     expect(screen.getByText(/Personal @gmail.com calendars require ThreeStrands’ default Google Calendar sign-in/i)).toBeInTheDocument();
   });
+
+  it("renders a custom heading and default connect button label", () => {
+    const orgClient = {
+      clientId: "org.apps.googleusercontent.com",
+      displayName: "Acme Org",
+      projectId: "acme-cal",
+      createdAt: "2026-12-20T00:00:00Z",
+      secretAvailable: true,
+      mailAccounts: [],
+      calendarAccounts: [],
+    };
+    render(
+      <GoogleOAuthClientPicker
+        clients={[orgClient]}
+        authStatus={{
+          configured: true,
+          connected: false,
+          gmailConfigured: false,
+          calendarConfigured: true,
+          bundledCalendar: true,
+          envOverride: false,
+        }}
+        mode="calendar"
+        heading="Workspace Setup"
+        defaultConnectLabel="Connect Google Calendar"
+        submitLabel="Connect with Workspace Setup"
+        onPickFile={vi.fn(async () => null)}
+        onSaveStaged={vi.fn()}
+        onCancelStaged={vi.fn()}
+        onSubmit={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("heading", { name: "Workspace Setup" })).toBeInTheDocument();
+    expect(screen.getByText(/via Connect Google Calendar\./i)).toBeInTheDocument();
+  });
+
+  it("cancels join-code entry on Escape and restores focus to the trigger", () => {
+    render(
+      <GoogleOAuthClientPicker
+        clients={[]}
+        authStatus={null}
+        mode="calendar"
+        heading="Workspace Setup"
+        submitLabel="Connect Google Calendar"
+        onPickFile={vi.fn(async () => null)}
+        onStageOrgCode={vi.fn()}
+        onSaveStaged={vi.fn()}
+        onCancelStaged={vi.fn()}
+        onSubmit={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Use a Join Code…" }));
+    expect(screen.getByRole("heading", { name: "Workspace Setup" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Organization Join Code")).toHaveFocus();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByLabelText("Organization Join Code")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Use a Join Code…" })).toHaveFocus();
+  });
 });

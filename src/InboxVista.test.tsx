@@ -5,6 +5,7 @@ import { useInboxRecap } from "./useInboxRecap";
 
 afterEach(() => {
   cleanup();
+  localStorage.removeItem("threestrands.inboxRecap");
   vi.useRealTimers();
 });
 
@@ -26,7 +27,7 @@ it("changes the sky while the empty inbox remains open", () => {
   expect(container.querySelector("svg")).toHaveAttribute("data-phase", "night");
 });
 
-it("scopes session totals and reverses an earlier batch exactly once", () => {
+it("scopes daily totals and reverses an earlier batch exactly once", () => {
   const accounts = [{ email: "a" }, { email: "b" }];
   const { result, rerender } = renderHook(({ active }: { active: string | null }) => useInboxRecap(accounts, active), { initialProps: { active: null as string | null } });
   let undo: () => void;
@@ -42,4 +43,36 @@ it("scopes session totals and reverses an earlier batch exactly once", () => {
   expect(result.current.summary).toBe("");
   rerender({ active: "a" });
   expect(result.current.summary).toBe("1 moved to Trash");
+});
+
+it("restores today's counts without replaying the flight and isolates Undo across midnight", () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(2026, 0, 1, 23, 59, 59));
+  const useRecap = () => useInboxRecap([{ email: "a" }], "a");
+  const first = renderHook(useRecap);
+  act(() => { first.result.current.record(["a"], "spam", true); });
+  first.unmount();
+  const { result } = renderHook(useRecap);
+  expect(result.current.summary).toBe("1 marked as spam");
+  expect(result.current.flight).toBe(0);
+  let undo: () => void;
+  act(() => { undo = result.current.record(["a"], "archive", true); });
+  act(() => vi.advanceTimersByTime(1000));
+  expect(result.current.summary).toBe("");
+  act(() => {
+    result.current.record(["a"], "archive", true);
+    undo();
+  });
+  expect(result.current.summary).toBe("1 archived");
+});
+
+it("ignores stale or malformed stored counts", () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(2026, 0, 2, 9));
+  for (const [day, count] of [["2026-01-01", 2], ["2026-01-02", -1], ["2026-01-02", "2"]]) {
+    localStorage.setItem("threestrands.inboxRecap", JSON.stringify({ day, rows: [["a", count, 0, 0, 0]] }));
+    const { result, unmount } = renderHook(() => useInboxRecap([{ email: "a" }], null));
+    expect(result.current.summary).toBe("");
+    unmount();
+  }
 });

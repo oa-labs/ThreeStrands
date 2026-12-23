@@ -269,6 +269,21 @@ export type PriorThreadText = {
 /** Every earlier message's shingles, so position k sees only messages before k. */
 export type ThreadTextIndex = { before(position: number): PriorThreadText };
 
+export const EMPTY_PRIOR_THREAD_TEXT: PriorThreadText = {
+  has: () => false,
+  containsWords: () => false,
+};
+
+export type IndexedMessageText = {
+  normalized: string;
+  shingles: readonly string[];
+};
+
+const EMPTY_INDEXED_MESSAGE_TEXT: IndexedMessageText = {
+  normalized: "",
+  shingles: [],
+};
+
 const quoteWord = /[\p{L}\p{N}]+/gu;
 
 /** Normalized words of one line: quote markers, case and punctuation are ignored. */
@@ -280,29 +295,54 @@ function shingleAt(words: readonly string[], start: number): string {
   return words.slice(start, start + LIMITS.shingleWords).join(" ");
 }
 
-/** Indexes each message's text in thread order; texts are plain text, oldest first. */
-export function buildThreadTextIndex(texts: readonly string[]): ThreadTextIndex {
+/** Normalizes one plain-text message body into searchable text and shingles. */
+export function tokenizeMessageText(text: string): IndexedMessageText {
+  if (!text) return EMPTY_INDEXED_MESSAGE_TEXT;
+  const words = text.split(/\r?\n/).flatMap(lineWords);
+  if (words.length === 0) return EMPTY_INDEXED_MESSAGE_TEXT;
+  const shingles: string[] = [];
+  for (let start = 0; start + LIMITS.shingleWords <= words.length; start++) {
+    shingles.push(shingleAt(words, start));
+  }
+  return { normalized: ` ${words.join(" ")} `, shingles };
+}
+
+/** Builds a thread text index from pre-tokenized messages, oldest first. */
+export function buildThreadTextIndexFromEntries(entries: readonly IndexedMessageText[]): ThreadTextIndex {
   const firstSeen = new Map<string, number>();
-  const normalized = texts.map((text, position) => {
-    const words = text.split(/\r?\n/).flatMap(lineWords);
-    for (let start = 0; start + LIMITS.shingleWords <= words.length; start++) {
-      const shingle = shingleAt(words, start);
+  const normalized = entries.map((entry, position) => {
+    for (const shingle of entry.shingles) {
       if (!firstSeen.has(shingle)) firstSeen.set(shingle, position);
     }
-    return ` ${words.join(" ")} `;
+    return entry.normalized;
   });
-  const before = (position: number): PriorThreadText => ({
-    has: (shingle) => (firstSeen.get(shingle) ?? Infinity) < position,
-    containsWords: (words) => {
-      if ((firstSeen.get(shingleAt(words, 0)) ?? Infinity) >= position) return false;
-      const sequence = ` ${words.join(" ")} `;
-      for (let index = 0; index < position && index < normalized.length; index++) {
-        if (normalized[index].includes(sequence)) return true;
-      }
-      return false;
-    },
-  });
+  let firstNonEmpty = normalized.length;
+  for (let index = 0; index < normalized.length; index++) {
+    if (normalized[index]) {
+      firstNonEmpty = index;
+      break;
+    }
+  }
+  const before = (position: number): PriorThreadText => {
+    if (position <= 0 || firstNonEmpty >= position) return EMPTY_PRIOR_THREAD_TEXT;
+    return {
+      has: (shingle) => (firstSeen.get(shingle) ?? Infinity) < position,
+      containsWords: (words) => {
+        if ((firstSeen.get(shingleAt(words, 0)) ?? Infinity) >= position) return false;
+        const sequence = ` ${words.join(" ")} `;
+        for (let index = 0; index < position && index < normalized.length; index++) {
+          if (normalized[index].includes(sequence)) return true;
+        }
+        return false;
+      },
+    };
+  };
   return { before };
+}
+
+/** Indexes each message's text in thread order; texts are plain text, oldest first. */
+export function buildThreadTextIndex(texts: readonly string[]): ThreadTextIndex {
+  return buildThreadTextIndexFromEntries(texts.map(tokenizeMessageText));
 }
 
 type RepeatedLine = { kind: "neutral" | "seen" | "new"; matched: number };

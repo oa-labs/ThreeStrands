@@ -1,11 +1,12 @@
-import { ArrowLeft, ChevronRight, Mail, Moon, Settings, Sun } from "lucide-react";
-import { useState } from "react";
+import { ArrowLeft, CalendarDays, ChevronDown, ChevronRight, Mail, Moon, Settings, Sun } from "lucide-react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { AuthStatus } from "./domain";
 import { errorMessage } from "./errors";
 import { GoogleOAuthClientPicker } from "./GoogleOAuthClientPicker";
 import { ICON_SIZE } from "./iconSizes";
 import { ImapAccountSetup } from "./ImapAccountSetup";
 import type { GoogleOAuthClientsState } from "./settingsPanelTypes";
+import { useEscapeDismiss } from "./useEscapeDismiss";
 
 type ProviderChoice = "gmail-oauth" | "gmail-app-password" | "imap" | "google-calendar";
 
@@ -38,6 +39,13 @@ export function FirstRunWelcome({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [addingCalendarWithPicker, setAddingCalendarWithPicker] = useState(false);
+  const workspacePanelId = useId();
+  const calendarProviderButtonRef = useRef<HTMLButtonElement>(null);
+  const calendarSetupRef = useRef<HTMLDivElement>(null);
+  const connectCalendarRef = useRef<HTMLButtonElement>(null);
+  const workspaceToggleRef = useRef<HTMLButtonElement>(null);
+  const pendingRestoreProviderFocus = useRef(false);
+  const pendingRestoreWorkspaceToggleFocus = useRef(false);
 
   // The built-in calendar client is offered when authStatus says calendar is
   // configured, as in Settings → Calendar Accounts. Without imported-client
@@ -78,10 +86,44 @@ export function FirstRunWelcome({
   };
 
   const clearSetup = () => {
+    if (provider === "google-calendar") pendingRestoreProviderFocus.current = true;
     setProvider(null);
     setError(null);
     setAddingCalendarWithPicker(false);
   };
+
+  const leaveCalendarSetup = () => {
+    pendingRestoreProviderFocus.current = true;
+    clearSetup();
+  };
+
+  const closeWorkspacePicker = () => {
+    pendingRestoreWorkspaceToggleFocus.current = true;
+    setAddingCalendarWithPicker(false);
+  };
+
+  useEffect(() => {
+    if (provider === "google-calendar") {
+      if (connectCalendarRef.current) {
+        connectCalendarRef.current.focus();
+      } else {
+        calendarSetupRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+      }
+    } else if (provider === null && pendingRestoreProviderFocus.current) {
+      pendingRestoreProviderFocus.current = false;
+      calendarProviderButtonRef.current?.focus();
+    }
+  }, [provider]);
+
+  useEffect(() => {
+    if (!addingCalendarWithPicker && pendingRestoreWorkspaceToggleFocus.current) {
+      pendingRestoreWorkspaceToggleFocus.current = false;
+      workspaceToggleRef.current?.focus();
+    }
+  }, [addingCalendarWithPicker]);
+
+  useEscapeDismiss(leaveCalendarSetup, provider === "google-calendar" && !addingCalendarWithPicker && !busy);
+  useEscapeDismiss(closeWorkspacePicker, provider === "google-calendar" && addingCalendarWithPicker && !busy);
 
   return (
     <main className="first-run-welcome" data-shortcut-scope="modal">
@@ -133,7 +175,7 @@ export function FirstRunWelcome({
                 </div>
                 <ChevronRight size={ICON_SIZE.md} aria-hidden="true" />
               </button>
-              <button type="button" className="welcome-provider-button" onClick={() => setProvider("google-calendar")}>
+              <button ref={calendarProviderButtonRef} type="button" className="welcome-provider-button" onClick={() => setProvider("google-calendar")}>
                 <div>
                   <strong>Google Calendar</strong>
                   <span>Personal or work Google account · add mail later</span>
@@ -211,46 +253,89 @@ export function FirstRunWelcome({
                 />
               ) : null}
               {provider === "google-calendar" ? (
-                <div className="welcome-calendar-setup">
-                  <div className="oauth-client-picker-actions">
-                    {showBuiltInCalendarConnect ? (
-                      <button
-                        type="button"
-                        className="btn btn-primary"
-                        disabled={busy}
-                        onClick={() => void connectCalendar()}
-                      >
-                        {busy ? "Waiting for Google…" : "Connect Google Calendar"}
-                      </button>
-                    ) : null}
-                    {oauthClients ? (
-                      <button
-                        type="button"
-                        className={showBuiltInCalendarConnect ? "btn" : "btn btn-primary"}
-                        disabled={busy}
-                        aria-expanded={addingCalendarWithPicker}
-                        onClick={() => setAddingCalendarWithPicker((current) => !current)}
-                      >
-                        Use Workspace Setup…
-                      </button>
-                    ) : null}
+                <div className="welcome-calendar-setup" ref={calendarSetupRef}>
+                  <div className="welcome-calendar-header">
+                    <div className="welcome-calendar-heading">
+                      <CalendarDays size={ICON_SIZE.md} aria-hidden="true" />
+                      <h3>Google Calendar</h3>
+                    </div>
+                    <p className="settings-hint">
+                      Sign in with a personal or work Google account in your browser. You can add mail accounts later.
+                    </p>
                   </div>
-                  {addingCalendarWithPicker && oauthClients ? (
+                  {showBuiltInCalendarConnect ? (
+                    <>
+                      <div className="welcome-calendar-actions">
+                        <button
+                          ref={connectCalendarRef}
+                          type="button"
+                          className={addingCalendarWithPicker ? "btn" : "btn btn-primary"}
+                          disabled={busy}
+                          onClick={() => void connectCalendar()}
+                        >
+                          {busy ? "Waiting for Google…" : "Connect Google Calendar"}
+                        </button>
+                      </div>
+                      {oauthClients ? (
+                        <button
+                          ref={workspaceToggleRef}
+                          type="button"
+                          className="btn-link welcome-workspace-toggle"
+                          disabled={busy}
+                          aria-expanded={addingCalendarWithPicker}
+                          aria-controls={workspacePanelId}
+                          onClick={() => setAddingCalendarWithPicker((current) => !current)}
+                        >
+                          {addingCalendarWithPicker ? (
+                            <ChevronDown size={ICON_SIZE.sm} aria-hidden="true" />
+                          ) : (
+                            <ChevronRight size={ICON_SIZE.sm} aria-hidden="true" />
+                          )}
+                          Use Workspace Setup
+                        </button>
+                      ) : null}
+                      {addingCalendarWithPicker && oauthClients ? (
+                        <div id={workspacePanelId} className="welcome-workspace-panel">
+                          <GoogleOAuthClientPicker
+                            clients={oauthClients.clients}
+                            authStatus={authStatus}
+                            mode="calendar"
+                            heading="Workspace Setup"
+                            allowDefaultOption={hasDefaultClient && !connectCalendarWithDefault}
+                            defaultOptionLabel={defaultCalendarClientLabel}
+                            defaultConnectLabel="Connect Google Calendar"
+                            submitLabel={busy ? "Waiting for Google…" : "Connect with Workspace Setup"}
+                            busy={busy}
+                            onPickFile={oauthClients.pickFile}
+                            onStageOrgCode={oauthClients.stageOrgCode}
+                            onSaveStaged={oauthClients.saveStaged}
+                            onCancelStaged={oauthClients.cancelStaged}
+                            onCancel={closeWorkspacePicker}
+                            onSubmit={async ({ oauthClientId }) => {
+                              if (await connectCalendar(oauthClientId)) setAddingCalendarWithPicker(false);
+                            }}
+                          />
+                        </div>
+                      ) : null}
+                    </>
+                  ) : oauthClients ? (
                     <GoogleOAuthClientPicker
                       clients={oauthClients.clients}
                       authStatus={authStatus}
                       mode="calendar"
+                      heading="Workspace Setup"
                       allowDefaultOption={hasDefaultClient && !connectCalendarWithDefault}
                       defaultOptionLabel={defaultCalendarClientLabel}
+                      defaultConnectLabel="Connect Google Calendar"
                       submitLabel={busy ? "Waiting for Google…" : "Connect Google Calendar"}
                       busy={busy}
                       onPickFile={oauthClients.pickFile}
                       onStageOrgCode={oauthClients.stageOrgCode}
                       onSaveStaged={oauthClients.saveStaged}
                       onCancelStaged={oauthClients.cancelStaged}
-                      onCancel={() => setAddingCalendarWithPicker(false)}
+                      onCancel={leaveCalendarSetup}
                       onSubmit={async ({ oauthClientId }) => {
-                        if (await connectCalendar(oauthClientId)) setAddingCalendarWithPicker(false);
+                        await connectCalendar(oauthClientId);
                       }}
                     />
                   ) : null}

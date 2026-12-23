@@ -4,6 +4,33 @@ What's new in ThreeStrands, written for the people who use it. Each release's no
 
 ## Unreleased
 
+## 0.219.0 — 2026-12-23
+
+### New
+- In **Review Follow-through**, choose **Don't Review** to dismiss a recording without deleting it, or **Delete Recording** to remove the recording and its transcript.
+- When an email offers dates without times, such as "Jan. 9, 15, 16", **Availability** checks
+  each day and shows when you're free. Draft a reply naming the days that work, or pick one
+  and use **Choose a Time & Add to Calendar**.
+
+### Improved
+- Type exact times or choose from suggested times when editing **Available Hours**. Start and end times save together once they form a valid range.
+- The default option in **Account Defaults** now reads “Default,” or shows the profile’s name followed by “(Default)” if you renamed it.
+- **Inbox zero** fills the space below the Mail header with one of ten landscapes assigned by account. Look for a steam train crossing the canyon, ducklings on the lake, and fireflies in the forest after dark.
+- A paper airplane flies by as you clear the last conversation, and a recap counts conversations you archived, snoozed, moved to Trash, or marked as spam today on this device.
+- Dates offered for a breakfast, lunch, dinner, or coffee use the hours and default duration
+  of the profile you chose for it in **Settings → Meeting Types**.
+- Each offered time takes up less room, without a **From the email** line repeating the message
+  you're reading.
+- **Find Other Times** is now a button beside **Check Again** when an email offers times.
+- Offered times that can't be read now say whether the date or the time is unclear.
+- See an S/MIME badge beside the sender, including on messages from your other accounts. Open it to see verification details or check an unchecked signature.
+- ThreeStrands warns when your outgoing server looks like Proton Mail Bridge and blocks signed sends when it detects Bridge, which can invalidate signatures. You can turn off signing for one message without changing your default.
+
+### Fixed
+- After **Accept & Add to Calendar**, the drafted reply confirms the time you saved, even if
+  you changed it in the event.
+- AI meeting summaries no longer end with stray punctuation such as `},` left over from the AI provider's reply.
+
 ## 0.218.0 — 2026-12-22
 
 ### New

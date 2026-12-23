@@ -322,6 +322,28 @@ fn synced_messages_store_compressed_metadata_that_attachment_lookup_reads() {
 }
 
 #[test]
+fn attachment_message_reads_compressed_metadata_from_the_reader_pool() {
+    let path = crate::db::test_support::TempDbPath::new();
+    let database = crate::db::Database::open(&path.path).unwrap();
+    let mut synced = message("m-reader", "t-reader", "2026-01-01T00:00:00Z", "body");
+    synced.metadata_json =
+        r#"{"id":"m-reader","threadId":"t-reader","payload":{"mimeType":"text/plain"}}"#.into();
+    database
+        .upsert_thread("work@example.com", &[synced])
+        .unwrap();
+
+    // Verify lookup succeeds even while the single writer connection is held.
+    let _writer = database.connection().unwrap();
+    let (account, raw) = database.attachment_message("m-reader").unwrap();
+    assert_eq!(account, "work@example.com");
+    assert_eq!(raw.id, "m-reader");
+    assert!(matches!(
+        database.attachment_message("missing"),
+        Err(crate::db::DatabaseError::NotFound("Attachment source"))
+    ));
+}
+
+#[test]
 fn a_sent_message_is_found_on_this_device_only_for_its_own_account() {
     let database = database();
     database

@@ -150,6 +150,17 @@ function threadSeeds(): ThreadSeed[] {
       ],
     },
     {
+      id: "pilot-kickoff",
+      accountId: SHOWCASE_WORK_ACCOUNT,
+      subject: "Pilot kickoff",
+      labels: ["SENT"],
+      messages: [
+        message(me.work, [people.theo], 60 * 24 * 6, paragraphs(
+          "Could we meet on Thursday at 10 to go over the pilot invitations?",
+        )),
+      ],
+    },
+    {
       id: "design-crit",
       accountId: SHOWCASE_WORK_ACCOUNT,
       subject: "Design crit: onboarding flow v3",

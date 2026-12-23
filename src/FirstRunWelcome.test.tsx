@@ -125,13 +125,30 @@ describe("FirstRunWelcome", () => {
     renderWelcome({ authStatus: calendarAuthStatus, oauthClients, onAddCalendarAccount });
 
     fireEvent.click(screen.getByRole("button", { name: /Google Calendar/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Use Workspace Setup…" }));
+    expect(screen.getByRole("heading", { name: "Google Calendar" })).toBeInTheDocument();
+    expect(screen.getByText(/Sign in with a personal or work Google account/i)).toBeInTheDocument();
+    const primaryConnect = screen.getByRole("button", { name: "Connect Google Calendar" });
+    expect(primaryConnect).toHaveClass("btn-primary");
+    expect(primaryConnect).toHaveFocus();
 
+    const toggle = screen.getByRole("button", { name: "Use Workspace Setup" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const panelId = toggle.getAttribute("aria-controls");
+    expect(panelId).toBeTruthy();
+    expect(document.getElementById(panelId!)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Workspace Setup" })).toBeInTheDocument();
     expect(screen.getByRole("group", { name: "Choose a Google Sign-In Setup" })).toBeInTheDocument();
     expect(screen.getByText("Acme Org")).toBeInTheDocument();
-    // The picker's submit is the last "Connect Google Calendar" button.
-    const connectButtons = screen.getAllByRole("button", { name: "Connect Google Calendar" });
-    fireEvent.click(connectButtons.at(-1)!);
+    expect(screen.getByText(/via Connect Google Calendar/i)).toBeInTheDocument();
+
+    // Only one primary CTA while Workspace Setup is expanded.
+    expect(primaryConnect).not.toHaveClass("btn-primary");
+    const workspaceConnect = screen.getByRole("button", { name: "Connect with Workspace Setup" });
+    expect(workspaceConnect).toHaveClass("btn-primary");
+    fireEvent.click(workspaceConnect);
 
     await waitFor(() => expect(onAddCalendarAccount).toHaveBeenCalledWith(orgClient.clientId));
   });
@@ -149,7 +166,61 @@ describe("FirstRunWelcome", () => {
     expect(screen.getByRole("button", { name: "Connect Google Calendar" })).toBeInTheDocument();
   });
 
-  it("hides built-in Calendar connect and promotes Workspace setup when no default client is configured", () => {
+  it("demotes default Connect when empty Workspace Setup expands, and restores focus on Cancel and Escape", () => {
+    const oauthClients = {
+      clients: [],
+      refresh: vi.fn().mockResolvedValue([]),
+      pickFile: vi.fn().mockResolvedValue(null),
+      stageOrgCode: vi.fn(),
+      saveStaged: vi.fn(),
+      cancelStaged: vi.fn().mockResolvedValue(undefined),
+      rename: vi.fn(),
+      remove: vi.fn().mockResolvedValue(undefined),
+      exportOrgCode: vi.fn(),
+    };
+    const { container } = renderWelcome({ authStatus: calendarAuthStatus, oauthClients });
+
+    const providerButton = screen.getByRole("button", { name: /Google Calendar/ });
+    fireEvent.click(providerButton);
+
+    const connectButton = screen.getByRole("button", { name: "Connect Google Calendar" });
+    expect(connectButton).toHaveFocus();
+    expect(container.querySelectorAll(".btn-primary")).toHaveLength(1);
+
+    const toggle = screen.getByRole("button", { name: "Use Workspace Setup" });
+    fireEvent.click(toggle);
+
+    // Only "Use a Join Code…" is primary when empty Workspace Setup is expanded.
+    expect(connectButton).not.toHaveClass("btn-primary");
+    expect(screen.getByRole("button", { name: "Use a Join Code…" })).toHaveClass("btn-primary");
+    expect(container.querySelectorAll(".btn-primary")).toHaveLength(1);
+
+    // Cancel closes Workspace Setup and restores focus to the toggle.
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle).toHaveFocus();
+
+    // Layered Escape: join-code form -> Workspace Setup -> provider list.
+    fireEvent.click(toggle);
+    const joinCodeButton = screen.getByRole("button", { name: "Use a Join Code…" });
+    fireEvent.click(joinCodeButton);
+    expect(screen.getByLabelText("Organization Join Code")).toHaveFocus();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByLabelText("Organization Join Code")).not.toBeInTheDocument();
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "Use a Join Code…" })).toHaveFocus();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle).toHaveFocus();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.getByRole("group", { name: "Account Providers" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Google Calendar/ })).toHaveFocus();
+  });
+
+  it("opens Workspace Setup directly when no default calendar client is configured", () => {
     const oauthClients = {
       clients: [{
         clientId: "org.apps.googleusercontent.com",
@@ -182,7 +253,15 @@ describe("FirstRunWelcome", () => {
     });
 
     fireEvent.click(screen.getByRole("button", { name: /Google Calendar/ }));
-    expect(screen.queryByRole("button", { name: "Connect Google Calendar" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Use Workspace Setup…" })).toHaveClass("btn-primary");
+    expect(screen.queryByRole("button", { name: "Use Workspace Setup" })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Workspace Setup" })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Choose a Google Sign-In Setup" })).toBeInTheDocument();
+    const connectButton = screen.getByRole("button", { name: "Connect Google Calendar" });
+    expect(connectButton).toHaveClass("btn-primary");
+    expect(connectButton).toHaveFocus();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("group", { name: "Account Providers" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Google Calendar/ })).toHaveFocus();
   });
 });

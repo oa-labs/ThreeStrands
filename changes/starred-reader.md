@@ -1,2 +1,2 @@
 ### Fixed
-- Reopening a long conversation from **Starred** or **Main** keeps the selected email in view as earlier emails load.
+- Reopening a conversation from **Main** or **Starred** returns to the selected email even when you previously scrolled to another message.

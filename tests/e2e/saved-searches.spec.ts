@@ -21,7 +21,10 @@ test("saves the current search and restores its scope and Inbox Only after resta
   await expect(page.getByRole("listbox", { name: "Welcome mail" })).toBeVisible();
   await expect(input).toHaveValue("Welcome");
   await expect(page.getByRole("button", { name: "Search Only the Inbox" })).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByRole("tab", { name: "Welcome mail", exact: true })).toHaveText("Welcome mail · 1");
+  const welcomeTab = page.getByRole("tab", { name: "Welcome mail", exact: true });
+  // Active tabs omit the visible count (the list title carries it); screen readers still get aria-description.
+  await expect(welcomeTab).toHaveText("Welcome mail");
+  await expect(welcomeTab).toHaveAttribute("aria-description", "1 conversation");
   await expect(page.getByRole("listbox", { name: "Welcome mail" }).getByRole("option")).toHaveCount(1);
   await expect(page.getByRole("listbox", { name: "Welcome mail" }).getByRole("option")).toContainText("Welcome to ThreeStrands");
   await page.getByRole("button", { name: "Add Split Inbox" }).click();
@@ -93,7 +96,9 @@ test("adopts an existing All accounts search as a tab and edits it in Split Inbo
   await page.getByRole("button", { name: "Add Split Inbox" }).click();
   await settings.getByRole("button", { name: "Move Copy view up", exact: true }).click();
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("tab").filter({ hasText: /Copy view|Local mail/ })).toHaveText([/^Copy view · \d+$/, /^Local mail · \d+$/]);
+  // Local mail is still the active tab: its count is in aria-description, while inactive Copy view shows its count in text.
+  await expect(page.getByRole("tab").filter({ hasText: /Copy view|Local mail/ })).toHaveText([/^Copy view · \d+$/, "Local mail"]);
+  await expect(page.getByRole("tab", { name: "Local mail", exact: true })).toHaveAttribute("aria-description", /^\d+ conversations?$/);
   await page.getByRole("tab", { name: "Local mail", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "Search Mail" })).toHaveValue("local");
   await page.getByRole("tab", { name: /^Main/ }).click();
@@ -107,7 +112,8 @@ test("adopts an existing All accounts search as a tab and edits it in Split Inbo
   await expect(page.getByRole("textbox", { name: "Search Mail" })).toHaveValue("local");
   await page.reload();
   await expect(page.getByRole("tab", { name: "Local mail", exact: true })).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByRole("tab").filter({ hasText: /Copy view|Local mail/ })).toHaveText([/^Copy view · \d+$/, /^Local mail · \d+$/]);
+  await expect(page.getByRole("tab").filter({ hasText: /Copy view|Local mail/ })).toHaveText([/^Copy view · \d+$/, "Local mail"]);
+  await expect(page.getByRole("tab", { name: "Local mail", exact: true })).toHaveAttribute("aria-description", /^\d+ conversations?$/);
 });
 
 

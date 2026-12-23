@@ -945,6 +945,79 @@ button.keycap:active {
   padding-top: 0;
 }
 
+/* The two moments on either side of a meeting. */
+.highlights article {
+  display: grid;
+  align-items: center;
+  gap: clamp(24px, 4vw, 56px);
+  padding-bottom: clamp(64px, 9vw, 120px);
+}
+
+.highlights .display-2 {
+  font-size: clamp(2rem, 3.5vw, 3rem);
+}
+
+.highlights p:not(.eyebrow),
+.privacy-questions dd,
+.showcase figcaption {
+  color: var(--ink-soft);
+  line-height: 1.65;
+  margin: 1rem 0;
+}
+
+.highlights a,
+.privacy-questions a,
+.showcase a,
+.tour-step a {
+  color: var(--accent);
+  text-underline-offset: 0.2em;
+}
+
+.privacy-questions,
+.showcase {
+  display: grid;
+  gap: 2rem 4vw;
+  margin-bottom: 4rem;
+}
+
+.privacy-questions dt,
+.showcase summary {
+  font-size: 1.2rem;
+  font-weight: 650;
+}
+
+.showcase details {
+  border-top: 1px solid var(--paper-line);
+  padding-block: 1rem;
+}
+
+.showcase summary {
+  cursor: pointer;
+}
+
+.showcase figure {
+  margin: 1rem 0 0;
+}
+
+@media (min-width: 900px) {
+  .highlights article {
+    grid-template-columns: 2fr 3fr;
+  }
+
+  .highlights article:nth-child(even) {
+    grid-template-columns: 3fr 2fr;
+  }
+
+  .highlights article:nth-child(even) .window {
+    grid-area: 1 / 1;
+  }
+
+  .privacy-questions,
+  .showcase {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 /* Keyboard -------------------------------------------------------------- */
 
 .keyboard-grid {
@@ -1848,6 +1921,96 @@ button.keycap:active {
   .legal-list dd {
     padding-top: 4px;
   }
+}
+
+/* Workflows ------------------------------------------------------------- */
+
+.workflow-body {
+  color: var(--ink-soft);
+  font-size: 1.02rem;
+  line-height: 1.7;
+  min-width: 0;
+}
+
+.workflow-story {
+  scroll-margin-top: 96px;
+}
+
+.workflow-story + .workflow-story {
+  margin-top: clamp(56px, 7vw, 88px);
+  padding-top: clamp(40px, 5vw, 64px);
+  border-top: 1px solid var(--paper-line);
+}
+
+.workflow-story h2 {
+  font-family: var(--font-display);
+  font-variation-settings: "opsz" 72, "SOFT" 100;
+  font-weight: 560;
+  font-size: clamp(1.5rem, 1.25rem + 1vw, 1.95rem);
+  line-height: 1.15;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+  margin: 10px 0 16px;
+}
+
+.workflow-story p + p {
+  margin-top: 14px;
+}
+
+.workflow-story strong {
+  color: var(--ink);
+  font-weight: 620;
+}
+
+.workflow-shots {
+  display: grid;
+  gap: 32px;
+  margin-top: 30px;
+}
+
+.workflow-shots figure {
+  margin: 0;
+  min-width: 0;
+}
+
+.workflow-shots figcaption {
+  margin-top: 14px;
+  font-size: 0.92rem;
+  line-height: 1.55;
+  color: var(--ink-soft);
+}
+
+.workflow-related {
+  margin-top: 28px;
+  padding-top: 20px;
+  border-top: 1px solid var(--paper-line);
+  font-size: 0.95rem;
+}
+
+.workflow-related p {
+  margin: 0 0 8px;
+}
+
+.workflow-related strong {
+  color: var(--ink);
+  font-weight: 620;
+}
+
+.workflow-related ul {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 22px;
+}
+
+.workflow-related a {
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.workflow-related a:hover {
+  text-decoration: underline;
 }
 
 /* Docs ------------------------------------------------------------------ */

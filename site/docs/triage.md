@@ -39,7 +39,7 @@ The [keyboard shortcut reference](keyboard-shortcuts.html) lists everything else
 
 ## Snooze {#snooze}
 
-Press <kbd>h</kbd> or click **Snooze** to put a conversation aside. Choose **Later today**, **Tomorrow**, **Next week**, or a date and time in your computer's timezone. Late in the evening, **Later today** is omitted. Checked conversations can be snoozed together; the confirmation offers **Undo**.
+Press <kbd>h</kbd> or click **Snooze** to put a conversation aside. Choose **Later Today** (<kbd>l</kbd>), **Tomorrow** (<kbd>t</kbd>), **Next Week** (<kbd>w</kbd>), **Next Month** (<kbd>m</kbd>), or **Pick Date & Time** (<kbd>p</kbd>) in your computer's timezone. Late in the evening, **Later Today** is omitted. Checked conversations can be snoozed together; the confirmation offers **Undo**.
 
 Snoozing removes mail from Inbox in your other mail apps too: Gmail and label-based IMAP archive it (keeping it in All Mail), and other IMAP accounts move its inbox messages into the account's Archive folder. Mail remains available in All Mail or Archive and search. Read/unread status is preserved by default (see **Settings → Reading & Triage**).
 
@@ -99,7 +99,7 @@ Press <kbd>/</kbd> in Mail to search local messages and, when online, older mail
 
 An empty inbox shows **Inbox zero** and when that account was last checked, or whether it needs reconnecting or could not be checked. The side panel links to **Today** for your agenda, tasks, and Keep in Touch reminders. If filters hid every conversation, use **Clear Filters** to bring them back.
 
-<ts-shot scene="inbox-zero" alt="An empty inbox with last-check status and a side panel linking to Today."></ts-shot>
+<ts-shot scene="inbox-zero" alt="Inbox zero with a shortcut to Today."></ts-shot>
 
 ## Newsletter Controls {#newsletter-controls}
 

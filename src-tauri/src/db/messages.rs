@@ -10,32 +10,31 @@ use uuid::Uuid;
 
 impl Database {
     pub fn attachment_message(&self, message_id: &str) -> DbResult<(String, RawMessage)> {
-        self.with_connection(|connection| {
-            connection
-                .query_row(
-                    "SELECT t.account_id, mm.payload, mm.payload_z
-                     FROM messages m
-                     JOIN threads t ON t.id = m.thread_id
-                     JOIN message_metadata mm ON mm.id = m.id
-                     WHERE m.id = ?1",
-                    [message_id],
-                    |row| {
-                        let account_id: String = row.get(0)?;
-                        let payload = resolve_body(1, row.get(1)?, row.get(2)?)?;
-                        let message: RawMessage =
-                            serde_json::from_str(&payload).map_err(|error| {
-                                rusqlite::Error::FromSqlConversionFailure(
-                                    payload.len(),
-                                    rusqlite::types::Type::Text,
-                                    Box::new(error),
-                                )
-                            })?;
-                        Ok((account_id, message))
-                    },
-                )
-                .optional()?
-                .ok_or(DatabaseError::NotFound("Attachment source"))
-        })
+        let (account_id, legacy_payload, payload_z): (String, String, Option<Vec<u8>>) = self
+            .with_read_connection(|connection| {
+                connection
+                    .query_row(
+                        "SELECT t.account_id, mm.payload, mm.payload_z
+                         FROM messages m
+                         JOIN threads t ON t.id = m.thread_id
+                         JOIN message_metadata mm ON mm.id = m.id
+                         WHERE m.id = ?1",
+                        [message_id],
+                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                    )
+                    .optional()?
+                    .ok_or(DatabaseError::NotFound("Attachment source"))
+            })?;
+        // Return the reader connection before decompressing and parsing the payload.
+        let payload = resolve_body(1, legacy_payload, payload_z)?;
+        let message: RawMessage = serde_json::from_str(&payload).map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(
+                payload.len(),
+                rusqlite::types::Type::Text,
+                Box::new(error),
+            )
+        })?;
+        Ok((account_id, message))
     }
 
     /// Resolves the unsubscribe URL from locally cached message metadata and

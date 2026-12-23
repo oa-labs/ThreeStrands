@@ -1507,6 +1507,29 @@ test("the sidebar's views and actions fit a short window without lengthening the
   expect(sizes.page).toBeLessThanOrEqual(600);
 });
 
+test("the sidebar anchors workspaces near the top and utilities at the bottom", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  const sidebar = page.getByRole("navigation", { name: "Mailboxes" });
+  const nav = sidebar.locator(".sidebar-nav");
+  const spacer = sidebar.locator(".sidebar-spacer");
+  const utilities = sidebar.locator(".sidebar-utilities");
+  await expect(nav).toBeVisible();
+  await expect(utilities).toBeVisible();
+  const boxes = await Promise.all([
+    sidebar.boundingBox(),
+    nav.boundingBox(),
+    spacer.boundingBox(),
+    utilities.boundingBox(),
+  ]);
+  const [sidebarBox, navBox, spacerBox, utilitiesBox] = boxes;
+  expect(sidebarBox && navBox && spacerBox && utilitiesBox).toBeTruthy();
+  expect(navBox!.y + navBox!.height).toBeLessThanOrEqual(spacerBox!.y + 1);
+  expect(spacerBox!.height).toBeGreaterThan(40);
+  expect(spacerBox!.y + spacerBox!.height).toBeLessThanOrEqual(utilitiesBox!.y);
+  expect(sidebarBox!.y + sidebarBox!.height - (utilitiesBox!.y + utilitiesBox!.height)).toBeLessThanOrEqual(24);
+});
+
 test("clicking an HTML email body selects its message and clicking the sender leaves no persistent underline", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByTestId("message-body")).toBeVisible();
@@ -1563,13 +1586,19 @@ test("clicking an HTML email body selects its message and clicking the sender le
 
 test("Inbox zero landscape celebrates the final archive and respects reduced motion on Undo and retry", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.clock.setFixedTime(new Date("2026-11-18T03:43:00Z"));
+  await page.addInitScript(() => {
+    localStorage.setItem("threestrands.settings.showStarredInbox", "false");
+    localStorage.setItem("threestrands.today.backdrop", "all");
+  });
   await page.goto("/");
+  await page.getByRole("button", { name: "Hide Getting Started" }).click();
   for (const remaining of [3, 2, 1]) {
     await expect(threadOptions(page)).toHaveCount(remaining);
     await threadOptions(page).first().click();
     await page.keyboard.press("e");
   }
-  await expect(page.getByText("This session · 3 archived")).toBeVisible();
+  await expect(page.getByText("Today · 3 archived")).toBeVisible();
   await expect(page.locator(".inbox-landscape")).toBeVisible();
   await expect(page.locator(".inbox-plane")).toHaveCSS("animation-name", "inbox-flight");
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -1577,31 +1606,246 @@ test("Inbox zero landscape celebrates the final archive and respects reduced mot
   await expect(threadOptions(page)).toHaveCount(1);
   await threadOptions(page).first().click();
   await page.keyboard.press("e");
-  await expect(page.getByText("This session · 3 archived")).toBeVisible();
+  await expect(page.getByText("Today · 3 archived")).toBeVisible();
   await expect(page.locator(".inbox-plane")).toBeHidden();
   await page.getByRole("button", { name: "Undo" }).click();
   await threadOptions(page).first().click();
   await page.keyboard.press("h");
   await page.getByRole("dialog", { name: "Snooze Conversation" }).getByRole("button", { name: "Tomorrow", exact: true }).click();
-  await expect(page.getByText("This session · 2 archived · 1 snoozed")).toBeVisible();
+  await expect(page.getByText("Today · 2 archived · 1 snoozed")).toBeVisible();
   await page.keyboard.press("g");
   await page.keyboard.press("a");
   await expect(threadOptions(page).first()).toBeVisible();
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.keyboard.press("g");
   await page.keyboard.press("i");
-  await expect(page.getByText("This session · 2 archived · 1 snoozed")).toBeVisible();
+  await expect(page.getByText("Today · 2 archived · 1 snoozed")).toBeVisible();
   await expect(page.locator(".inbox-plane")).toBeHidden();
-  for (const viewport of [{ width: 1917, height: 1050 }, { width: 1180, height: 900 }]) {
+  for (const viewport of [{ width: 1917, height: 1050 }, { width: 1180, height: 900 }, { width: 2560, height: 900 }, { width: 1000, height: 1000 }]) {
     await page.setViewportSize(viewport);
     await expect.poll(async () => page.locator(".inbox-zero").evaluate(pane => {
       const scene = pane.querySelector(".inbox-landscape")?.getBoundingClientRect();
       const bounds = pane.getBoundingClientRect();
-      return scene ? Math.max(...(["left", "right", "top", "bottom"] as const)
+      const header = document.querySelector(".thread-header");
+      if (!header || getComputedStyle(header).borderBottomWidth !== "0px") return Infinity;
+      return scene ? Math.max(
+        Math.abs(bounds.left - document.querySelector(".sidebar")!.getBoundingClientRect().right),
+        Math.abs(bounds.right - window.innerWidth),
+        Math.abs(bounds.top - header.getBoundingClientRect().bottom),
+        Math.abs(bounds.bottom - window.innerHeight),
+        ...(["left", "right", "top", "bottom"] as const)
         .map(edge => Math.abs(bounds[edge] - scene[edge]))) : Infinity;
     })).toBeLessThan(1);
     await expect(page.locator(".inbox-vista")).toHaveCSS("mask-image", "none");
+    await expect(page.locator('.inbox-landscape [data-orb] circle[clip-path]')).toBeInViewport({ ratio: 0.99 });
   }
+});
+
+test("Inbox zero landscape keeps the windmill wheel round and in frame as the pane changes shape", async ({ page }) => {
+  await page.goto("/");
+  await expect(threadOptions(page).first()).toBeVisible();
+  await page.evaluate(async () => {
+    const resources = performance.getEntriesByType("resource");
+    const reactPath = resources.find(entry => new URL(entry.name).pathname.endsWith("/react.js"))!.name;
+    const domPath = resources.find(entry => new URL(entry.name).pathname.endsWith("/react-dom_client.js"))!.name;
+    const landscapePath = "/src/InboxLandscape.tsx";
+    const [{ default: React }, { default: ReactDOM }, { InboxLandscape }] = await Promise.all([
+      import(reactPath), import(domPath), import(landscapePath),
+    ]);
+    const fixture = document.createElement("div");
+    fixture.className = "inbox-vista";
+    fixture.id = "prairie";
+    document.body.append(fixture);
+    ReactDOM.createRoot(fixture).render(React.createElement(InboxLandscape, { scene: 5, now: new Date() }));
+  });
+  const wheel = page.locator("#prairie .landscape-upright circle").first();
+  for (const width of [600, 1200, 1500, 1920]) {
+    await page.setViewportSize({ width, height: 600 });
+    await expect(wheel).toBeInViewport({ ratio: 0.99 });
+    const difference = await wheel.evaluate(element => {
+      const bounds = element.getBoundingClientRect();
+      return Math.abs(bounds.width - bounds.height);
+    });
+    expect(difference).toBeLessThan(1);
+  }
+});
+
+test("keeps the active newest message in view as earlier expanded messages load", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("complementary", { name: "Conversation context" })).toBeVisible();
+  await page.evaluate(async () => {
+    const resources = performance.getEntriesByType("resource");
+    const reactPath = resources.find((entry) => new URL(entry.name).pathname.endsWith("/react.js"))!.name;
+    const domPath = resources.find((entry) => new URL(entry.name).pathname.endsWith("/react-dom_client.js"))!.name;
+    const [
+      { default: React },
+      { default: ReactDOM },
+      { MessageCard },
+      { useReaderState },
+      { useReaderMessageBodies },
+      { mailClient },
+    ] = await Promise.all([
+      import(reactPath),
+      import(domPath),
+      import("/src/MessageCard.tsx"),
+      import("/src/useReaderState.ts"),
+      import("/src/useReaderMessageBodies.ts"),
+      import("/src/data/client.ts"),
+    ]);
+
+    const threadId = "long-scroll-thread";
+    const count = 20;
+    const messages = Array.from({ length: count }, (_, index) => ({
+      id: `m${index}`,
+      threadId,
+      sender: `Sender ${index} <sender${index}@example.com>`,
+      recipients: ["me@example.com"],
+      sentAt: new Date(Date.UTC(2026, 0, 1, index)).toISOString(),
+      bodyHtml: "",
+      bodyText: "",
+      bodyPending: true,
+      unread: true,
+      attachments: [],
+    }));
+    const headers = {
+      thread: {
+        id: threadId,
+        providerThreadId: threadId,
+        subject: "Long thread",
+        snippet: "",
+        participants: [],
+        lastMessageAt: messages[count - 1].sentAt,
+        lastReceivedAt: messages[count - 1].sentAt,
+        unread: true,
+        starred: false,
+        archived: false,
+        trashed: false,
+        labels: ["INBOX"],
+        accountId: "me@example.com",
+        summary: null,
+        summaryGeneratedAt: null,
+        summaryRevision: null,
+        hasAttachments: false,
+      },
+      messages,
+    };
+
+    const resolvers = new Map<string, (body: { bodyHtml: string; bodyText: string }) => void>();
+    mailClient.getReaderMessageBody = (_tid: string, messageId: string) =>
+      new Promise((resolve) => { resolvers.set(messageId, resolve); });
+
+    const orderedIds = messages.map((m) => m.id).reverse();
+    const resolveMessage = (id: string) => {
+      const resolve = resolvers.get(id);
+      if (!resolve) return false;
+      resolvers.delete(id);
+      resolve({
+        bodyHtml: `<div style="height:500px;padding:12px"><p>Loaded body for ${id}</p></div>`,
+        bodyText: `Loaded body for ${id}`,
+      });
+      return true;
+    };
+
+    (window as unknown as Record<string, unknown>).__longThreadTest = {
+      resolveMessage,
+      hasResolver: (id: string) => resolvers.has(id),
+    };
+
+    const noop = () => {};
+    function Fixture() {
+      const { detail, outcomes } = useReaderMessageBodies(headers, orderedIds);
+      const displayedMessages = React.useMemo(() => detail?.messages ?? [], [detail]);
+      const reader = useReaderState({
+        selectedThreadId: threadId,
+        detail: headers,
+        displayedMessages,
+        composerOpen: false,
+      });
+      return React.createElement(
+        "section",
+        { className: "reader", id: "long-thread-fixture", style: { position: "fixed", inset: "0", zIndex: "9999", height: "600px" } },
+        React.createElement(
+          "div",
+          { className: "message-stack", ref: reader.attachMessageStack, style: { flex: "1 1 auto" } },
+          displayedMessages.map((message: { id: string }, index: number) =>
+            React.createElement(MessageCard, {
+              key: message.id,
+              message,
+              bodyError: outcomes.get(message.id)?.error,
+              index,
+              isLatest: index === displayedMessages.length - 1,
+              isExpanded: true,
+              isActive: (reader.activeMessageId ?? reader.latestDisplayedMessageId) === message.id,
+              accounts: [],
+              queuedItem: undefined,
+              loadRemoteImages: false,
+              theme: "light",
+              fontScale: 1,
+              fontFamily: "system",
+              onActivate: (id: string) => {
+                reader.activeMessageIdRef.current = id;
+                reader.setActiveMessageId(id);
+              },
+              onToggle: noop,
+              onRegisterNode: (id: string, isLatest: boolean, node: HTMLElement | null) => {
+                if (isLatest) reader.latestMessageRef.current = node;
+                if (node) reader.messageRefs.current.set(id, node);
+                else reader.messageRefs.current.delete(id);
+              },
+              onImageClick: noop,
+              onNotice: noop,
+            }),
+          ),
+        ),
+      );
+    }
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    ReactDOM.createRoot(host).render(React.createElement(Fixture));
+  });
+
+  const latestCard = page.locator('#long-thread-fixture [data-message-id="m19"]');
+  const stack = page.locator("#long-thread-fixture .message-stack");
+  await expect(latestCard).toBeVisible();
+
+  const waitAndResolve = async (id: string) => {
+    await expect.poll(() => page.evaluate((mid) => (window as unknown as { __longThreadTest: { hasResolver(id: string): boolean } }).__longThreadTest.hasResolver(mid), id)).toBe(true);
+    await page.evaluate((mid) => (window as unknown as { __longThreadTest: { resolveMessage(id: string): boolean } }).__longThreadTest.resolveMessage(mid), id);
+  };
+
+  const latestOffsetFromStackTop = async () => page.evaluate(() => {
+    const scroller = document.querySelector("#long-thread-fixture .message-stack")!;
+    const card = document.querySelector('#long-thread-fixture [data-message-id="m19"]')!;
+    const padding = parseFloat(getComputedStyle(scroller).scrollPaddingTop) || 0;
+    return card.getBoundingClientRect().top - (scroller.getBoundingClientRect().top + padding);
+  });
+
+  // Resolve the newest active message first.
+  await waitAndResolve("m19");
+  await expect(latestCard.locator("iframe.message-body")).toHaveCount(1);
+  await expect.poll(latestOffsetFromStackTop).toBeLessThanOrEqual(4);
+  await expect.poll(latestOffsetFromStackTop).toBeGreaterThanOrEqual(-4);
+
+  // While still pinned, resolve earlier messages m18..m10 and confirm m19 stays at the top.
+  for (let index = 18; index >= 10; index -= 1) {
+    await waitAndResolve(`m${index}`);
+    await expect(page.locator(`#long-thread-fixture [data-message-id="m${index}"] iframe.message-body`)).toHaveCount(1);
+    await expect.poll(async () => Math.abs(await latestOffsetFromStackTop())).toBeLessThanOrEqual(4);
+  }
+
+  // Click the newest card header to simulate user interaction releasing the open pin.
+  await latestCard.locator(".message-expanded-header").click();
+  const offsetAfterClick = await latestOffsetFromStackTop();
+
+  // Resolve the remaining earlier messages m9..m0 and confirm m19 does not drift backwards.
+  for (let index = 9; index >= 0; index -= 1) {
+    await waitAndResolve(`m${index}`);
+    await expect(page.locator(`#long-thread-fixture [data-message-id="m${index}"] iframe.message-body`)).toHaveCount(1);
+    await expect.poll(async () => Math.abs((await latestOffsetFromStackTop()) - offsetAfterClick)).toBeLessThanOrEqual(4);
+  }
+
+  expect(await stack.evaluate((el) => el.scrollTop)).toBeGreaterThan(2000);
 });
 
 test("Main and Starred show the selected email in a long conversation", async ({ page }) => {
@@ -1629,6 +1873,10 @@ test("Main and Starred show the selected email in a long conversation", async ({
   await expect(selected).toBeInViewport();
   await threadOptions(page).filter({ hasText: "Welcome to ThreeStrands" }).click();
   await expect(selected).toHaveCount(0);
+  // Keep Welcome selected across the tab switch so the row click opens the thread.
+  await page.keyboard.press("s");
+  const welcome = threadOptions(page).filter({ hasText: "Welcome to ThreeStrands" });
+  await expect(welcome.locator(".starred")).toBeVisible();
   // A previous scroll in an earlier email must not override the selection from Main.
   await page.evaluate(() => {
     localStorage.setItem("threestrands.readingPositions", JSON.stringify([{
@@ -1637,6 +1885,8 @@ test("Main and Starred show the selected email in a long conversation", async ({
     }]));
   });
   await page.getByRole("tab", { name: /^Starred/ }).click();
+  await expect(welcome).toHaveAttribute("aria-selected", "true");
+  await expect(row).toHaveAttribute("aria-selected", "false");
   await row.click();
   await expect(selected).toBeInViewport();
 });

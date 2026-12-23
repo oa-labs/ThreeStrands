@@ -392,25 +392,30 @@ export function App() {
     previousShowWelcomeRef.current = showWelcomeCanvas;
   }, [calendarOnly, openTodayView, rightWorkspace, showWelcomeCanvas]);
   useEffect(() => {
-    if (!visibleDetail || !reader.presentationReady || composingApart || rightWorkspace !== null) {
-      setBodyDemand(null);
+    if (!readerHeaders || !reader.presentationReady || composingApart || rightWorkspace !== null) {
+      setBodyDemand((current) => current === null ? current : null);
       return;
     }
-    const expanded = displayedMessages.filter((message) => message.bodyPending
+    const expanded = readerHeaders.messages.filter((message) => message.bodyPending
       && (messageExpansionOverrides.get(message.id) ?? (message.id === latestDisplayedMessageId || message.unread)));
     // Read the active expanded message first. Sender checks also need the
     // latest inbound body, even when the reader is focused on a sent reply.
     const active = expanded.find((message) => message.id === activeMessageId);
-    const inbound = scheduleShown ? null : latestInbound(visibleDetail, new Set(accounts.map(({ email }) => email.toLocaleLowerCase())));
+    const inbound = scheduleShown ? null : latestInbound(readerHeaders, new Set(accounts.map(({ email }) => email.toLocaleLowerCase())));
     const ids = [...new Set([
       ...(active ? [active.id] : []),
       ...expanded.reverse().map(({ id }) => id),
       ...(inbound?.bodyPending ? [inbound.id] : []),
     ])];
-    setBodyDemand({ threadId: visibleDetail.thread.id, ids });
+    const nextThreadId = readerHeaders.thread.id;
+    setBodyDemand((current) => current?.threadId === nextThreadId
+      && current.ids.length === ids.length
+      && current.ids.every((id, index) => id === ids[index])
+      ? current
+      : { threadId: nextThreadId, ids });
   }, [
-    accounts, activeMessageId, composingApart, displayedMessages, latestDisplayedMessageId,
-    messageExpansionOverrides, reader.presentationReady, rightWorkspace, scheduleShown, visibleDetail,
+    accounts, activeMessageId, composingApart, latestDisplayedMessageId,
+    messageExpansionOverrides, reader.presentationReady, readerHeaders, rightWorkspace, scheduleShown,
   ]);
   openTrayMeetingRef.current = (event?: ScheduleEvent) => {
     if (event) openCalendarView(new Date(event.start), event);
@@ -1174,7 +1179,7 @@ export function App() {
           onReselect={() => navigateFromSidebar(context.openMailView)}
           onReorder={reorderNavbarAccounts}
         />
-        <div className="sidebar-spacer" />
+        {accounts.length > 0 ? <hr className="sidebar-accounts-separator" aria-hidden="true" /> : null}
         <div className="sidebar-nav">
           {!showSampleInbox && !calendarOnly ? (
           <div className="sidebar-compose">
@@ -1224,7 +1229,10 @@ export function App() {
             <HoverTooltip label="Files" shortcut="6"><button className={`nav-button ${rightWorkspace === "files" ? "active" : ""}`} aria-label="Files (6)" onClick={() => navigateFromSidebar(context.openFilesView)}><Files size={ICON_SIZE.lg} /></button></HoverTooltip>
             <HoverTooltip label="Agents" shortcut="7"><button className={`nav-button ${rightWorkspace === "agents" ? "active" : ""}`} aria-label={inboxAgents.pendingCount ? `Agents (7), ${inboxAgents.pendingCount} Pending` : "Agents (7)"} onClick={() => navigateFromSidebar(context.openAgentsView)}><Bot size={ICON_SIZE.lg} />{inboxAgents.pendingCount > 0 ? <span className="nav-button-badge" aria-hidden="true">{inboxAgents.pendingCount > 99 ? "99+" : inboxAgents.pendingCount}</span> : null}</button></HoverTooltip>
           </div>
-          <hr className="sidebar-nav-separator" aria-hidden="true" />
+        </div>
+        <div className="sidebar-spacer" />
+        <hr className="sidebar-nav-separator" aria-hidden="true" />
+        <div className="sidebar-utilities">
           {!showSampleInbox && !calendarOnly ? (
           <HoverTooltip title={checkingMail ? "Checking for mail…" : `Refresh mail (${formatShortcut("Mod+r")})`}><button className="nav-button" aria-label="Refresh Mail" aria-keyshortcuts="Meta+R Control+R" aria-busy={checkingMail} onClick={() => executeById("mail.refresh")}>
             <RefreshCw size={ICON_SIZE.lg} className={checkingMail ? "spin" : ""} />

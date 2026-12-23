@@ -52,7 +52,7 @@ export default defineConfig({
     {
       name: "webkit-mail-shortcuts",
       testMatch: "read-triage.spec.ts",
-      grep: /cycles Split Inboxes after selecting conversation sidebar text|Inbox zero landscape|Main and Starred show the selected email/,
+      grep: /cycles Split Inboxes after selecting conversation sidebar text|Inbox zero landscape|keeps the active newest message in view as earlier expanded messages load|Main and Starred show the selected email/,
       use: { browserName: "webkit" },
     },
     {
