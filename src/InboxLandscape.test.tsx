@@ -1,0 +1,152 @@
+import { cleanup, render, screen } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { skyPhase } from "./backdropPreference";
+import { InboxLandscape } from "./InboxLandscape";
+
+afterEach(() => { cleanup(); });
+
+const at = (hours: number, minutes = 0) => new Date(2026, 10, 17, hours, minutes);
+const svg = () => document.querySelector("svg.inbox-landscape") as SVGSVGElement;
+const detail = () => svg().querySelector("[data-detail]")?.getAttribute("data-detail");
+
+const SCENE_DETAILS = [
+  "alpine-peaks",
+  "lighthouse",
+  "desert-mesa",
+  "pine-forest",
+  "lake-canoe",
+  "prairie-barn",
+  "canyon-river",
+  "snowy-village",
+  "vineyard-hills",
+  "waterfall",
+];
+
+describe("InboxLandscape", () => {
+  it("renders one decorative SVG that fills its parent and stays out of the accessibility tree", () => {
+    render(<InboxLandscape scene={0} now={at(12)} />);
+    const art = svg();
+    expect(art).not.toBeNull();
+    expect(art.getAttribute("width")).toBe("100%");
+    expect(art.getAttribute("height")).toBe("100%");
+    expect(art.getAttribute("aria-hidden")).toBe("true");
+    expect(art.getAttribute("focusable")).toBe("false");
+    expect(art.getAttribute("viewBox")).toBe("0 0 1200 675");
+    expect(art.getAttribute("preserveAspectRatio")).toBe("xMidYMid slice");
+    expect(document.querySelectorAll("svg.inbox-landscape")).toHaveLength(1);
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(art.querySelector("a, button, input, select, textarea, [tabindex]")).toBeNull();
+    expect(art.querySelector("animate, animateTransform, animateMotion")).toBeNull();
+  });
+
+  it("draws ten distinct scenes, one signature landmark each", () => {
+    const seen = new Set<string>();
+    const drawings = new Set<string>();
+    for (let scene = 0; scene < 10; scene += 1) {
+      const { unmount } = render(<InboxLandscape scene={scene} now={at(12)} />);
+      expect(svg().getAttribute("data-scene")).toBe(String(scene));
+      expect(detail(), `scene ${scene}`).toBe(SCENE_DETAILS[scene]);
+      seen.add(detail() ?? "");
+      drawings.add(svg().innerHTML);
+      unmount();
+    }
+    expect(seen.size).toBe(10);
+    expect(drawings.size).toBe(10);
+  });
+
+  it("wraps out-of-range scenes onto the ten, truncating fractions", () => {
+    const { rerender } = render(<InboxLandscape scene={10} now={at(12)} />);
+    expect(detail()).toBe("alpine-peaks");
+    expect(svg().getAttribute("data-scene")).toBe("0");
+    rerender(<InboxLandscape scene={-1} now={at(12)} />);
+    expect(detail()).toBe("waterfall");
+    rerender(<InboxLandscape scene={13} now={at(12)} />);
+    expect(detail()).toBe("pine-forest");
+    rerender(<InboxLandscape scene={2.9} now={at(12)} />);
+    expect(detail()).toBe("desert-mesa");
+    rerender(<InboxLandscape scene={Number.NaN} now={at(12)} />);
+    expect(detail()).toBe("alpine-peaks");
+  });
+
+  it("follows skyPhase across the whole clock", () => {
+    const { rerender } = render(<InboxLandscape scene={4} now={at(4, 59)} />);
+    const times: Array<[Date, string]> = [[at(4, 59), "night"], [at(5), "dusk"], [at(6), "day"], [at(12), "day"], [at(18), "dusk"], [at(20, 59), "dusk"], [at(21), "night"], [at(0), "night"]];
+    for (const [time, phase] of times) {
+      rerender(<InboxLandscape scene={4} now={time} />);
+      expect(svg().getAttribute("data-phase"), phase).toBe(phase);
+      expect(skyPhase(time)).toBe(phase);
+    }
+  });
+
+  it("draws the sun by day, a low moon at dusk, and a crescent at night, with stars only after dark", () => {
+    const { rerender } = render(<InboxLandscape scene={0} now={at(12)} />);
+    expect(svg().querySelector('[data-orb="sun"]')).not.toBeNull();
+    expect(svg().querySelector('[data-orb="moon"]')).toBeNull();
+    expect(svg().querySelectorAll(".inbox-landscape-star")).toHaveLength(0);
+
+    rerender(<InboxLandscape scene={0} now={at(19, 30)} />);
+    expect(svg().querySelector('[data-orb="moon"]')).not.toBeNull();
+    expect(svg().querySelector('[data-orb="sun"]')).toBeNull();
+    const duskStars = svg().querySelectorAll(".inbox-landscape-star").length;
+    expect(duskStars).toBeGreaterThanOrEqual(10);
+
+    rerender(<InboxLandscape scene={0} now={at(23)} />);
+    expect(svg().querySelector('[data-orb="moon"]')).not.toBeNull();
+    expect(svg().querySelectorAll(".inbox-landscape-star").length).toBeGreaterThan(duskStars);
+    // The crescent is cut by a clip unique to this render, never a dark disc.
+    const clipIds = [...svg().querySelectorAll("clipPath")].map((node) => node.id);
+    expect(clipIds).toHaveLength(1);
+    expect(clipIds[0]).not.toBe("");
+  });
+
+  it("raises the sun from morning to noon and keeps star places fixed within a phase", () => {
+    const { rerender } = render(<InboxLandscape scene={2} now={at(8)} />);
+    const sunCy = () => Number(svg().querySelector('[data-orb="sun"] circle[r="34"]')!.getAttribute("cy"));
+    const morning = sunCy();
+    rerender(<InboxLandscape scene={2} now={at(12)} />);
+    expect(sunCy()).toBeLessThan(morning);
+
+    rerender(<InboxLandscape scene={2} now={at(23)} />);
+    const places = () => [...svg().querySelectorAll(".inbox-landscape-star")].map((star) => `${star.getAttribute("cx")},${star.getAttribute("cy")}`);
+    const first = places();
+    rerender(<InboxLandscape scene={2} now={at(2)} />);
+    expect(places()).toEqual(first);
+    expect(first.length).toBeGreaterThan(0);
+  });
+
+  it("lights the lighthouse beam and cabin windows only after dark, and the waterfall rainbow only by day", () => {
+    const { rerender } = render(<InboxLandscape scene={1} now={at(12)} />);
+    expect(svg().querySelector("[data-beam]")).toBeNull();
+    rerender(<InboxLandscape scene={1} now={at(22)} />);
+    expect(svg().querySelector("[data-beam]")).not.toBeNull();
+    rerender(<InboxLandscape scene={1} now={at(19)} />);
+    expect(svg().querySelector("[data-beam]")).not.toBeNull();
+
+    rerender(<InboxLandscape scene={9} now={at(12)} />);
+    expect(svg().querySelector("[data-rainbow]")).not.toBeNull();
+    rerender(<InboxLandscape scene={9} now={at(22)} />);
+    expect(svg().querySelector("[data-rainbow]")).toBeNull();
+  });
+
+  it("changes with the scene and the hour, and draws identical art for identical inputs", () => {
+    const { rerender } = render(<InboxLandscape scene={3} now={at(12)} />);
+    const dayForest = svg().innerHTML;
+    rerender(<InboxLandscape scene={3} now={at(12)} />);
+    expect(svg().innerHTML).toBe(dayForest);
+    rerender(<InboxLandscape scene={4} now={at(12)} />);
+    expect(svg().innerHTML).not.toBe(dayForest);
+    rerender(<InboxLandscape scene={3} now={at(22)} />);
+    expect(svg().innerHTML).not.toBe(dayForest);
+  });
+
+  it("draws only from theme tokens, never a literal color", () => {
+    const source = readFileSync(resolve(process.cwd(), "src/InboxLandscape.tsx"), "utf8");
+    expect(source).not.toMatch(/#[0-9a-f]{3,8}\b|\brgba?\(|\bhsla?\(/i);
+    expect(source).toContain("skyPhase(now)");
+    expect(source).toContain('width="100%"');
+    expect(source).toContain('height="100%"');
+    expect(source).toContain('aria-hidden="true"');
+  });
+});
