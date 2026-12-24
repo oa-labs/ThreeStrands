@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useId, useState, type CSSProperties, type ReactNode } from "react";
 import { MesaRabbit } from "./MesaRabbit";
 import { skyPhase, sunHeight, type SkyPhase } from "./backdropPreference";
 
@@ -280,27 +280,67 @@ function LighthouseScene({ palette: p, lit }: SceneCtx) {
   </g>;
 }
 
+// The last bird's exit starts the next quiet interval. CSS delays pause with
+// the scene, so leaving the window never builds up a queue of encounters.
 function MesaFlock({ fill, seed }: { fill: string; seed: number }) {
-  const reverse = hash01(seed + 2) < 0.5;
-  const height = Math.round(hash01(seed + 1) * 34);
-  return <g className="mesa-flock" fill={fill} data-late={hash01(seed + 3) < 0.5 || undefined}
-    transform={`translate(${reverse ? WIDTH : 0} ${height}) scale(${reverse ? -1 : 1} 1)`}>
-    <g className="mesa-flight">
-      <g className="mesa-soar">
-        {["translate(0 0)", "translate(-42 -17) scale(.78)"].map(placement =>
-          <g key={placement} transform={placement}>
+  const [pass, setPass] = useState(0);
+  const route = seed + pass * 100;
+  const size = hash01(route);
+  const count = size < .18 ? 1 : size < .63 ? 2 : size < .84 ? 3 : size < .95 ? 4 : 5;
+  const wait = pass === 0 ? 2000 + hash01(route + 1) * 2600 : 20_000 + hash01(route + 1) * 25_000;
+  const reverse = hash01(route + 2) < .5;
+  const spacing = 440 + hash01(route + 3) * 180;
+  const straggler = count > 1 && hash01(route + 4) < .25 ? 1300 : 0;
+  const lastLag = (count - 1) * spacing + straggler;
+  // Budget the stagger inside the 12–22 second crossing, even with a straggler.
+  const duration = 12_000 + Math.floor(hash01(route + 5) * (10_000 - Math.ceil(lastLag)));
+  const height = Math.round(hash01(route + 6) * 30);
+
+  return <g key={pass} className="mesa-flock" fill={fill}
+    transform={`translate(${reverse ? WIDTH : 0} ${height}) scale(${reverse ? -1 : 1} 1)`}
+    style={{ "--duration-mesa-flight": `${duration}ms`, "--climb": `${140 + hash01(route + 7) * 55}px` } as CSSProperties}>
+    {Array.from({ length: count }, (_, i) => {
+      const last = i === count - 1;
+      const lag = last ? lastLag : i * spacing;
+      const rise = i === 0 ? 0 : Math.round(hash01(route + 10 + i) * 40 - 22);
+      const scale = i === 0 ? 1 : .7 + hash01(route + 20 + i) * .3;
+      const style = {
+        "--takeoff": `${Math.round(wait + lag)}ms`,
+        "--wing-lag": `${Math.round(hash01(route + 30 + i) * 1500)}ms`,
+      } as CSSProperties;
+      return <g key={i} className="mesa-flight" style={style}
+        onAnimationEnd={event => {
+          if (last && event.animationName === "mesa-cross") setPass(pass + 1);
+        }}>
+        <g className="mesa-soar">
+          <g transform={`translate(0 ${rise}) scale(${scale})`}>
             <path d="M-7 2L-1 -1Q2 -4 4 -1L7 0L2 1L-2 1L-7 4Z" />
             <g className="mesa-wings">
               <path d="M0 1Q-6 -4 -15 -6Q-6 -7 0 -2Q5 -8 15 -7Q6 -5 1 1Z" />
             </g>
-          </g>)}
-      </g>
-    </g>
+          </g>
+        </g>
+      </g>;
+    })}
+  </g>;
+}
+
+function MesaRabbitVisits({ fill, seed }: { fill: string; seed: number }) {
+  const [{ visit, elapsed }, setVisit] = useState({ visit: 0, elapsed: 0 });
+  const route = seed + 50 + visit * 100;
+  // Rabbit intervals are start-to-start, including the previous listening pause.
+  const wait = visit === 0 ? 20 + hash01(route) * 25 : 60 + hash01(route) * 60 - elapsed;
+  return <g className="mesa-visit" key={visit} style={{ "--rabbit-wait": `${Math.round(wait * 1000)}ms` } as CSSProperties}
+    onAnimationEnd={event => {
+      if (event.animationName === "mesa-rabbit-hop") setVisit({ visit: visit + 1, elapsed: event.elapsedTime });
+    }}>
+    <MesaRabbit fill={fill} fromRight={hash01(route + 1) < .5}
+      linger={hash01(route + 2) < .3} retreat={hash01(route + 3) > .75} />
   </g>;
 }
 
 function DesertScene({ palette: p, lit, now }: SceneCtx) {
-  // Pick a single visit's route and encounters. Minute ticks only change the sky.
+  // Keep the visit seed stable when the clock updates the sky.
   const [seed] = useState(() => now.getTime() % 86_400_000);
   return <g data-detail="desert-mesa">
     <MesaFlock fill={lit ? p.pale : mix(p.fore, "var(--text)", 48)} seed={seed} />
@@ -313,7 +353,7 @@ function DesertScene({ palette: p, lit, now }: SceneCtx) {
     <path fill={p.horizon} opacity=".76" d="M688 448C340 490 995 460 726 526Q522 575 554 675H358Q310 569 685 512C993 466 311 495 688 448Z" />
     <path fill={p.near} d="M0 494Q321 496 502 675H0ZM1200 485Q829 511 688 675H1200Z" />
     <path fill={p.fore} d="M0 548L124 524 338 576 495 675H0ZM1200 530L1045 560 985 594 837 620 780 675H1200Z" />
-    {hash01(seed) < 0.5 && <MesaRabbit fill={lit ? p.pale : p.fore} />}
+    <MesaRabbitVisits fill={lit ? p.pale : p.fore} seed={seed} />
     {[[283,546,1.25],[952,562,0.91],[1006,551,0.54],[406,488,0.35]].map(([x,y,s]) =>
       <g key={x} transform={`translate(${x} ${y}) scale(${s})`} stroke={p.fore} fill="none" strokeLinecap="round">
         <path d="M0 0V-118M0 -47Q-32 -45 -32 -66V-85M0 -72Q25 -71 25 -89V-99" strokeWidth="13" />

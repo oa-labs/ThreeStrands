@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -143,17 +143,17 @@ describe("InboxLandscape", () => {
 
   it("varies Mesa wildlife between visits and keeps it stable across clock updates", () => {
     const routes = new Set<string | null>();
-    const takeoffs = new Set<boolean>();
-    const encounters = new Set<boolean>();
+    const takeoffs = new Set<string>();
+    const encounters = new Set<string>();
     for (let i = 0; i < 8; i++) {
       const now = new Date(Date.UTC(2026, 10, 18, 12 + i));
       const { rerender, unmount } = render(<InboxLandscape scene={2} now={now} />);
       const flock = svg().querySelector(".mesa-flock")!;
-      const rabbit = svg().querySelector(".mesa-rabbit");
-      encounters.add(!!rabbit);
+      const rabbit = svg().querySelector(".mesa-rabbit")!;
       const route = flock.getAttribute("transform");
       routes.add(route);
-      takeoffs.add(flock.hasAttribute("data-late"));
+      takeoffs.add(flock.querySelector<SVGGElement>(".mesa-flight")!.style.getPropertyValue("--takeoff"));
+      encounters.add(svg().querySelector<SVGGElement>(".mesa-visit")!.style.getPropertyValue("--rabbit-wait"));
       rerender(<InboxLandscape scene={2} now={new Date(now.getTime() + 60_000)} />);
       expect(svg().querySelector(".mesa-flock")).toBe(flock);
       expect(flock.getAttribute("transform")).toBe(route);
@@ -161,8 +161,46 @@ describe("InboxLandscape", () => {
       unmount();
     }
     expect(routes.size).toBeGreaterThan(1);
-    expect(takeoffs.size).toBe(2);
-    expect(encounters.size).toBe(2);
+    expect(takeoffs.size).toBeGreaterThan(1);
+    expect(encounters.size).toBeGreaterThan(1);
+  });
+
+  it("waits for the last bird, then varies flock size, formation, pace and direction", () => {
+    render(<InboxLandscape scene={2} now={new Date("2026-11-18T17:00:00Z")} />);
+    // React uses the prefixed event in jsdom, which lacks AnimationEvent.
+    const end = "AnimationEvent" in window ? "animationend" : "webkitAnimationEnd";
+    const finish = (element: Element, animationName: string) =>
+      fireEvent(element, Object.assign(new Event(end, { bubbles: true }), { animationName }));
+    const sizes = new Map<number, number>();
+    const directions = new Set<boolean>();
+    const durations = new Set<number>();
+    const rabbit = svg().querySelector(".mesa-rabbit");
+    let trailing = false;
+    for (let pass = 0; pass < 80; pass++) {
+      const flock = svg().querySelector<SVGGElement>(".mesa-flock")!;
+      const birds = [...flock.querySelectorAll<SVGGElement>(".mesa-flight")];
+      sizes.set(birds.length, (sizes.get(birds.length) ?? 0) + 1);
+      directions.add(flock.getAttribute("transform")!.includes("scale(-1"));
+      const duration = parseFloat(flock.style.getPropertyValue("--duration-mesa-flight"));
+      durations.add(duration);
+      const delays = birds.map(bird => parseFloat(bird.style.getPropertyValue("--takeoff")));
+      expect(delays[0]).toBeGreaterThanOrEqual(pass ? 20_000 : 2000);
+      expect(delays[0]).toBeLessThanOrEqual(pass ? 45_000 : 5000);
+      expect(duration).toBeGreaterThanOrEqual(12_000);
+      expect(duration + delays.at(-1)! - delays[0]).toBeLessThanOrEqual(22_000);
+      trailing ||= birds.length > 1 && delays.at(-1)! - delays.at(-2)! > 1500;
+      finish(flock.querySelector(".mesa-wings")!, "mesa-flap");
+      if (birds.length > 1) finish(birds[0], "mesa-cross");
+      expect(flock.isConnected).toBe(true);
+      finish(birds.at(-1)!, "mesa-cross");
+      expect(flock.isConnected).toBe(false);
+    }
+    expect([...sizes.keys()].sort()).toEqual([1, 2, 3, 4, 5]);
+    expect(sizes.get(2)).toBe(Math.max(...sizes.values()));
+    expect(directions.size).toBe(2);
+    expect(durations.size).toBeGreaterThan(1);
+    expect(trailing).toBe(true);
+    expect(svg().querySelector(".mesa-rabbit")).toBe(rabbit);
   });
 
   it("lights the lighthouse beam and cabin windows only after dark, and the waterfall rainbow only by day", () => {

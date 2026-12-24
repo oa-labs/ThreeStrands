@@ -1704,7 +1704,7 @@ for (const hour of ["17", "23", "03"]) {
       .map(a => `${(a as CSSAnimation).animationName} ${a.playState}`).sort());
     const names = await mesa.evaluate(svg => svg.getAnimations({ subtree: true }).map(a => {
       const target = (a.effect as KeyframeEffect).target!;
-      return target.closest(".mesa-flock, .mesa-rabbit") ? (a as CSSAnimation).animationName : "background";
+      return target.closest(".mesa-flock, .mesa-visit") ? (a as CSSAnimation).animationName : "background";
     }).sort());
     expect(names).not.toContain("background");
     expect(names).toEqual(expect.arrayContaining(["mesa-cross", "mesa-soar", "mesa-flap"]));
@@ -1720,15 +1720,70 @@ for (const hour of ["17", "23", "03"]) {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await expect.poll(animations).toEqual([]);
     await expect(mesa.locator(".mesa-flock")).toBeHidden();
-    if (hour === "17") await expect(mesa.locator(".mesa-rabbit")).toHaveCSS("opacity", "0");
+    await expect(mesa.locator(".mesa-rabbit")).toHaveCSS("opacity", "0");
     await expect(mesa.locator(".landscape-birds")).toBeVisible();
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await expect.poll(animations).toEqual(names.map(name => `${name} running`));
-    // Seek beyond the encounters. An idle inbox should have no active animation.
-    await mesa.evaluate(svg => svg.getAnimations({ subtree: true }).forEach(a => { a.currentTime = 45_000; }));
-    await expect.poll(animations).toEqual([]);
+    // Delayed animations have no active frame during the quiet interval.
+    expect(await mesa.evaluate(svg => svg.getAnimations({ subtree: true })
+      .every(a => a.effect!.getComputedTiming().progress === null))).toBe(true);
   });
 }
+
+test("Inbox zero landscape keeps sending wildlife through the same open Mesa", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const mesa = await mountInboxVista(page, 2);
+  // Complete real CSS animations without waiting several minutes for their end events.
+  for (const selector of [".mesa-flock", ".mesa-visit"]) {
+    let previousDuration = 0;
+    const routes = new Set<string>();
+    const rabbitBehaviors = new Set<string>();
+    for (let pass = 0; pass < 8; pass++) {
+      const group = await mesa.locator(selector).elementHandle();
+      const timing = await group.evaluate(el => {
+        const animations = el.getAnimations({ subtree: true });
+        const main = animations.find(a => ["mesa-cross", "mesa-rabbit-hop"].includes((a as CSSAnimation).animationName))!;
+        const { delay, duration } = main.effect!.getTiming();
+        const animal = el.querySelector<SVGGElement>(".mesa-rabbit, .mesa-flight")!;
+        const toScene = el.closest<SVGGElement>("[data-detail]")!.getScreenCTM()!.inverse();
+        const positions = [.01, .3, .89].map(progress => {
+          for (const a of animations) a.currentTime = delay! + Number(duration) * progress;
+          const position = toScene.multiply(animal.getScreenCTM()!);
+          return { x: position.e, y: position.f };
+        });
+        const twitch = animations.some(a => (a as CSSAnimation).animationName === "mesa-rabbit-ears-linger");
+        for (const a of animations) a.finish();
+        return { delay: delay!, duration: Number(duration), positions, twitch };
+      });
+      const [start, middle, end] = timing.positions;
+      routes.add(start.x < middle.x ? "right" : "left");
+      if (selector === ".mesa-flock") {
+        expect(timing.delay).toBeGreaterThanOrEqual(pass ? 20_000 : 2000);
+        expect(timing.delay).toBeLessThanOrEqual(pass ? 45_000 : 5000);
+        expect(timing.duration).toBeGreaterThanOrEqual(12_000);
+        expect(timing.duration).toBeLessThanOrEqual(22_000);
+        expect((middle.x - start.x) * (end.x - middle.x)).toBeGreaterThan(0);
+      } else {
+        expect(timing.delay + previousDuration).toBeGreaterThanOrEqual(pass ? 60_000 : 20_000);
+        expect(timing.delay + previousDuration).toBeLessThanOrEqual(pass ? 120_000 : 45_000);
+        const right = start.x > 600;
+        const retreat = (middle.x - start.x) * (end.x - middle.x) < 0;
+        rabbitBehaviors.add(retreat ? "retreat" : "cross");
+        // Finish behind the cactus on a retreat or in the brush on a crossing.
+        const [x, y] = retreat ? (right ? [952, 562] : [283, 546]) : (right ? [785, 579] : [380, 565]);
+        expect(Math.abs(end.x - x)).toBeLessThan(25);
+        expect(Math.abs(end.y - y)).toBeLessThan(6);
+        if (timing.twitch) rabbitBehaviors.add("linger");
+        expect(timing.duration).toBe(timing.twitch ? 8000 : 5500);
+        previousDuration = timing.duration;
+      }
+      await expect.poll(() => group.evaluate(el => el.isConnected)).toBe(false);
+      await group.dispose();
+    }
+    expect(routes.size).toBe(2);
+    if (selector === ".mesa-visit") expect(rabbitBehaviors).toEqual(new Set(["retreat", "cross", "linger"]));
+  }
+});
 
 test("Inbox zero landscape birds cross the sky, dip below the recap and flap between glides", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
@@ -1763,7 +1818,9 @@ test("Inbox zero landscape jackrabbit hops, listens and disappears into the brus
   const rabbit = mesa.locator(".mesa-rabbit");
   await expect(rabbit).toHaveCSS("opacity", "0");
   const delay = await rabbit.evaluate(el => el.getAnimations({ subtree: true }).map(a => a.effect!.getTiming().delay));
-  expect(new Set(delay)).toEqual(new Set([34_000]));
+  expect(new Set(delay).size).toBe(1);
+  expect(delay[0]).toBeGreaterThanOrEqual(20_000);
+  expect(delay[0]).toBeLessThanOrEqual(45_000);
   const [jump, listening, still, landing, gone] = await rabbit.evaluate(el => {
     const encounter = el.getAnimations({ subtree: true });
     const ears = el.querySelector<SVGGElement>(".mesa-rabbit-ears")!;

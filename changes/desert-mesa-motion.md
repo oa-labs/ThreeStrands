@@ -1,2 +1,2 @@
 ### Improved
-- In the **Inbox zero** desert landscape, a pair of birds crosses the sky and an occasional jackrabbit bounds between the cacti and brush. The scene follows the time of day and stays still with Reduce Motion on.
+- While the **Inbox zero** desert landscape is open, birds cross the sky in changing groups and a jackrabbit occasionally ventures out from either side. Wildlife pauses when the window is inactive and stays still with Reduce Motion on.
