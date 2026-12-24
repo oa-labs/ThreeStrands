@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { skyPhase, sunHeight, type SkyPhase } from "./backdropPreference";
 
 /**
@@ -79,7 +79,7 @@ function hash01(n: number): number {
 /** A soft pool of light without a blur filter on the full-size illustration. */
 function Glow({ x, y, radius, color }: { x: number; y: number; radius: number; color: string }) {
   const id = useId();
-  return <g className="landscape-glow">
+  return <g>
     <defs>
       <radialGradient id={id}>
         <stop stopColor={color} stopOpacity=".55" />
@@ -105,7 +105,7 @@ function StarLayer({ palette, phase, seed }: { palette: Palette; phase: SkyPhase
 
 function CloudLayer({ palette, phase, seed }: { palette: Palette; phase: SkyPhase; seed: number }) {
   // Two high banks framing the text, then a thin shelf of haze at the horizon.
-  return <g className="landscape-clouds" opacity={phase === "day" ? 0.9 : phase === "dusk" ? 0.48 : 0.25} fill={palette.cloud}>
+  return <g opacity={phase === "day" ? 0.9 : phase === "dusk" ? 0.48 : 0.25} fill={palette.cloud}>
     {[0, 1, 2].map(i => {
       const x = [110, 1120, 240][i] + hash01(seed + i) * 64;
       const y = [87, 190, 248][i] + hash01(seed * 5 + i) * 45;
@@ -279,8 +279,30 @@ function LighthouseScene({ palette: p, lit }: SceneCtx) {
   </g>;
 }
 
-function DesertScene({ palette: p, lit }: SceneCtx) {
+function MesaFlock({ fill, seed }: { fill: string; seed: number }) {
+  const reverse = hash01(seed + 2) < 0.5;
+  const height = Math.round(hash01(seed + 1) * 34);
+  return <g className="mesa-flock" fill={fill} data-late={hash01(seed + 3) < 0.5 || undefined}
+    transform={`translate(${reverse ? WIDTH : 0} ${height}) scale(${reverse ? -1 : 1} 1)`}>
+    <g className="mesa-flight">
+      <g className="mesa-soar">
+        {["translate(0 0)", "translate(-42 -17) scale(.78)"].map(placement =>
+          <g key={placement} transform={placement}>
+            <path d="M-7 2L-1 -1Q2 -4 4 -1L7 0L2 1L-2 1L-7 4Z" />
+            <g className="mesa-wings">
+              <path d="M0 1Q-6 -4 -15 -6Q-6 -7 0 -2Q5 -8 15 -7Q6 -5 1 1Z" />
+            </g>
+          </g>)}
+      </g>
+    </g>
+  </g>;
+}
+
+function DesertScene({ palette: p, lit, now }: SceneCtx) {
+  // Pick a single visit's route and encounters. Minute ticks only change the sky.
+  const [seed] = useState(() => now.getTime() % 86_400_000);
   return <g data-detail="desert-mesa">
+    <MesaFlock fill={lit ? p.pale : mix(p.fore, "var(--text)", 48)} seed={seed} />
     <path fill={p.far} d="M0 395L109 372 165 413 420 437 561 397 582 359 698 354 711 390 781 414 896 390 1200 405V675H0Z" />
     <path fill={p.mid} d="M0 466L147 411 210 384 226 324 247 318 260 273 392 278 405 299 420 301 428 372 481 419 561 450 739 448 810 395 835 334 873 331 876 363 892 357 906 310 956 307 967 373 992 381 1022 416 1200 461V675H0Z" />
     <path fill={p.near} d="M0 466L210 384 226 324 247 318 260 273 331 276 319 315 343 325 328 378 307 389 297 416 199 445 335 458ZM288 319L273 380 273 332ZM349 391L374 309 377 365ZM711 467L810 395 835 334 854 332 845 406 883 398 906 310 929 309 930 341 914 371 908 428Z" />

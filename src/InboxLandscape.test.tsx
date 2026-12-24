@@ -48,6 +48,7 @@ describe("InboxLandscape", () => {
       const { unmount } = render(<InboxLandscape scene={scene} now={at(12)} />);
       expect(svg().getAttribute("data-scene")).toBe(String(scene));
       expect(detail(), `scene ${scene}`).toBe(SCENE_DETAILS[scene]);
+      if (scene !== 2) expect(svg().querySelector(".mesa-flock, .mesa-rabbit")).toBeNull();
       seen.add(detail() ?? "");
       drawings.add(svg().innerHTML);
       unmount();
@@ -138,6 +139,25 @@ describe("InboxLandscape", () => {
     rerender(<InboxLandscape scene={2} now={at(2)} />);
     expect(places()).toEqual(first);
     expect(first.length).toBeGreaterThan(0);
+  });
+
+  it("varies the Mesa flight between visits and keeps it stable across clock updates", () => {
+    const routes = new Set<string | null>();
+    const takeoffs = new Set<boolean>();
+    for (let i = 0; i < 8; i++) {
+      const now = new Date(Date.UTC(2026, 10, 18, 12 + i));
+      const { rerender, unmount } = render(<InboxLandscape scene={2} now={now} />);
+      const flock = svg().querySelector(".mesa-flock")!;
+      const route = flock.getAttribute("transform");
+      routes.add(route);
+      takeoffs.add(flock.hasAttribute("data-late"));
+      rerender(<InboxLandscape scene={2} now={new Date(now.getTime() + 60_000)} />);
+      expect(svg().querySelector(".mesa-flock")).toBe(flock);
+      expect(flock.getAttribute("transform")).toBe(route);
+      unmount();
+    }
+    expect(routes.size).toBeGreaterThan(1);
+    expect(takeoffs.size).toBe(2);
   });
 
   it("lights the lighthouse beam and cabin windows only after dark, and the waterfall rainbow only by day", () => {

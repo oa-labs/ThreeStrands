@@ -1696,16 +1696,18 @@ async function mountInboxVista(page: import("@playwright/test").Page, scene: num
   return page.locator("#vista-fixture .inbox-landscape");
 }
 
-for (const [hour, names] of [
-  ["17", ["mesa-drift", "mesa-glide", "mesa-sunlight"]],
-  ["23", ["mesa-drift", "mesa-glide"]],
-  ["03", ["mesa-drift", "mesa-twinkle", "mesa-twinkle"]],
-] as const) {
-  test(`Inbox zero landscape animates only Desert Mesa layers at ${hour}:00 UTC and pauses when hidden`, async ({ page }) => {
+for (const hour of ["17", "23", "03"]) {
+  test(`Inbox zero landscape limits Desert Mesa motion to wildlife at ${hour}:00 UTC and pauses when hidden`, async ({ page }) => {
     await page.emulateMedia({ reducedMotion: "no-preference" });
     const mesa = await mountInboxVista(page, 2, hour);
     const animations = () => mesa.evaluate(svg => svg.getAnimations({ subtree: true })
       .map(a => `${(a as CSSAnimation).animationName} ${a.playState}`).sort());
+    const names = await mesa.evaluate(svg => svg.getAnimations({ subtree: true }).map(a => {
+      const target = (a.effect as KeyframeEffect).target!;
+      return target.closest(".mesa-flock, .mesa-rabbit") ? (a as CSSAnimation).animationName : "background";
+    }).sort());
+    expect(names).not.toContain("background");
+    expect(names).toEqual(expect.arrayContaining(["mesa-cross", "mesa-soar", "mesa-flap"]));
     await expect.poll(animations).toEqual(names.map(name => `${name} running`));
     const setHidden = (hidden: boolean) => page.evaluate(hidden => {
       Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
@@ -1717,13 +1719,42 @@ for (const [hour, names] of [
     await expect.poll(animations).toEqual(names.map(name => `${name} running`));
     await page.emulateMedia({ reducedMotion: "reduce" });
     await expect.poll(animations).toEqual([]);
+    await expect(mesa.locator(".mesa-flock")).toBeHidden();
+    await expect(mesa.locator(".landscape-birds")).toBeVisible();
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await expect.poll(animations).toEqual(names.map(name => `${name} running`));
-    // Seek past the full sequence to ensure an idle inbox stops drawing frames.
-    await mesa.evaluate(svg => svg.getAnimations({ subtree: true }).forEach(a => { a.currentTime = 110_000; }));
+    // Seek beyond the encounters. An idle inbox should have no active animation.
+    await mesa.evaluate(svg => svg.getAnimations({ subtree: true }).forEach(a => { a.currentTime = 45_000; }));
     await expect.poll(animations).toEqual([]);
   });
 }
+
+test("Inbox zero landscape birds cross the sky, dip below the recap and flap between glides", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const mesa = await mountInboxVista(page, 2);
+  const [start, flap, glide, middle, end] = await mesa.locator(".mesa-flock").evaluate(flock => {
+    const flight = flock.getAnimations({ subtree: true });
+    const wings = flock.querySelector(".mesa-wings")!;
+    const pane = flock.closest("svg")!.getBoundingClientRect();
+    return [0, .14, .3, .5, .99].map(progress => {
+      for (const a of flight) {
+        a.pause();
+        const { duration, delay } = a.effect!.getTiming();
+        a.currentTime = delay! + Number(duration) * progress;
+      }
+      const bird = wings.getBoundingClientRect();
+      return { x: (bird.x - pane.x) / pane.width, y: (bird.y - pane.y) / pane.height,
+        lift: new DOMMatrix(getComputedStyle(wings).transform).d };
+    });
+  });
+  expect(Math.min(start.x, end.x)).toBeLessThan(0);
+  expect(Math.max(start.x, end.x)).toBeGreaterThan(1);
+  expect(flap.lift).toBeLessThan(0);
+  expect(glide.lift).toBeGreaterThan(0);
+  expect(middle.x).toBeCloseTo(.5, 1);
+  expect(middle.y).toBeGreaterThan(.38);
+  expect(middle.y).toBeLessThan(.55);
+});
 
 test("Inbox zero landscape keeps the windmill wheel round and in frame as the pane changes shape", async ({ page }) => {
   const prairie = await mountInboxVista(page, 5);

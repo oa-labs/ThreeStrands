@@ -65,7 +65,7 @@
 .inbox-zero-copy > svg { color: var(--inbox-ink, var(--accent)); }
 .inbox-zero-copy p.inbox-zero-title { color: var(--inbox-ink, var(--text)); }
 .inbox-zero-copy .inbox-recap { color: var(--inbox-ink, var(--text)); margin-bottom: var(--space-2); }
-.inbox-plane { display: none; }
+.inbox-plane, .mesa-flock { display: none; }
 @media (prefers-reduced-motion: no-preference) {
   .inbox-plane.flying {
     display: block;
@@ -79,31 +79,34 @@
   }
   .inbox-zero:has(.flying) .inbox-vista { animation: inbox-rise var(--duration-entrance) var(--ease-emphasized); }
 
-  /* Settle back into the original artwork within 105s. Small steps limit
-     redraws to 12 per second for birds and 4 for the much slower clouds. */
-  .inbox-landscape:where(:has([data-detail="desert-mesa"])) {
-    .landscape-clouds { animation: mesa-drift var(--duration-mesa-drift) steps(420); }
-    &:not([data-phase="night"]) .landscape-birds { animation: mesa-glide var(--duration-mesa-glide) steps(312) 4; }
-    [data-orb="sun"] .landscape-glow { animation: mesa-sunlight var(--duration-mesa-sunlight) steps(32) 12 alternate; }
-    &[data-phase="night"] .inbox-landscape-star:where(:nth-child(5), :nth-child(18)) {
-      animation: mesa-twinkle var(--duration-mesa-twinkle) steps(22) 9;
-      &:nth-child(18) { animation-delay: calc(var(--duration-mesa-twinkle) / 2); }
-    }
+  /* Keep the original static silhouettes when motion is reduced. */
+  [data-detail="desert-mesa"] .landscape-birds { display: none; }
+  .mesa-flock {
+    display: inline;
+    --takeoff: 2s;
+    &[data-late] { --takeoff: 4s; }
   }
-  .inbox-vista[data-paused] .inbox-landscape :is(g, circle) {
-    animation-play-state: paused;
+  .mesa-flight {
+    transform: translateX(-100px);
+    animation: mesa-cross var(--duration-mesa-flight) linear var(--takeoff);
   }
+  .mesa-soar { animation: mesa-soar var(--duration-mesa-flight) ease-in-out var(--takeoff); }
+  .mesa-wings { animation: mesa-flap var(--duration-mesa-flight) ease-in-out var(--takeoff); }
+  .mesa-soar > g + g .mesa-wings { animation-delay: calc(var(--takeoff) + 280ms); }
+  .inbox-vista[data-paused] .inbox-landscape g { animation-play-state: paused; }
 }
-@keyframes mesa-drift {
-  from { transform: translateX(-64px); }
+@keyframes mesa-cross { to { transform: translateX(1300px); } }
+/* Dip into the gap between the mesas below the recap, then climb out. */
+@keyframes mesa-soar {
+  0%, 100% { transform: translateY(204px); }
+  24% { transform: translateY(148px); }
+  50% { transform: translateY(292px); }
+  78% { transform: translateY(172px); }
 }
-@keyframes mesa-glide {
-  /* Counter-rotate so the pair stays level as it circles. */
-  from { transform: translateY(-22px) rotate(0deg) translateY(22px) rotate(0deg); }
-  to { transform: translateY(-22px) rotate(-360deg) translateY(22px) rotate(360deg); }
+@keyframes mesa-flap {
+  12%, 16%, 20%, 56%, 60%, 64%, 68%, 82%, 86% { transform: scaleY(1); }
+  14%, 18%, 58%, 62%, 66%, 84% { transform: scaleY(-.72); }
 }
-@keyframes mesa-sunlight { to { opacity: var(--opacity-dimmed); } }
-@keyframes mesa-twinkle { 25% { opacity: var(--opacity-starlight); } }
 @keyframes inbox-flight {
   0% { opacity: 0; transform: translate(-48cqw, 15vh) rotate(25deg) scale(.4); }
   25% { opacity: 1; }

@@ -28,8 +28,7 @@ describe("interface motion", () => {
     // These decorative layers never delay controls. Browser tests also check
     // that the entire Mesa sequence settles, including repeats and delays.
     const decorativeLimits = new Map([
-      ["inbox-flight", 1800], ["mesa-drift", 105_000], ["mesa-glide", 26_000],
-      ["mesa-sunlight", 8000], ["mesa-twinkle", 11_000],
+      ["inbox-flight", 1800], ["mesa-cross", 15_000], ["mesa-soar", 15_000], ["mesa-flap", 15_000],
     ]);
     css.walkDecls("animation", (declaration) => {
       if (declaration.value.includes("infinite")) return;
