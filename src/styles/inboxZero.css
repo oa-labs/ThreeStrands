@@ -101,6 +101,41 @@
   & > .thread-column > .thread-header > .thread-header-title {
     max-width: calc(var(--inbox-width, 400px) - 2 * var(--pane-inset));
   }
+  /* Continue the header gradient into the landscape, even when tabs wrap.
+     With Header Backdrop off, start directly at the landscape sky. */
+  --tabs-sky: var(--backdrop-sky-top);
+  --tabs-horizon: var(--backdrop-sky-bottom);
+  &:has(> .reader .inbox-landscape[data-phase="dusk"]) {
+    --tabs-sky: var(--backdrop-dusk-top);
+    --tabs-horizon: var(--backdrop-dusk-bottom);
+  }
+  &:has(> .reader .inbox-landscape[data-phase="night"]) {
+    --tabs-sky: var(--backdrop-night-top);
+    --tabs-horizon: var(--backdrop-night-bottom);
+  }
+  &:has(> .reader .inbox-landscape:not([data-phase="day"])) {
+    --tabs-ink: var(--backdrop-ink);
+    --tabs-secondary: var(--backdrop-ink-soft);
+  }
+  & > .thread-column > .mailbox-tabs {
+    border-bottom-color: transparent;
+    background: var(--tabs-sky);
+    background-origin: border-box;
+    & .mailbox-tab { color: var(--tabs-secondary, var(--muted)); }
+    & .mailbox-tab::before { color: currentColor; opacity: var(--opacity-dimmed); }
+    & .mailbox-tab.active, & .mailbox-tab:hover { color: var(--tabs-ink, var(--text)); }
+    & .mailbox-tab.active {
+      font-weight: var(--weight-semibold);
+      text-decoration: underline;
+      text-underline-offset: var(--space-1);
+    }
+    & .mailbox-tab:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
+    & .mailbox-tab:focus-visible { outline-color: currentColor; }
+  }
+  & > .thread-column > .thread-header:has(> .today-backdrop) + .mailbox-tabs {
+    background-image: linear-gradient(var(--tabs-horizon), var(--tabs-sky));
+  }
+
   & > .reader { grid-area: 2 / 2 / -1 / -1; }
   & > .reader > .reader-header-empty,
   & > .thread-column::after,

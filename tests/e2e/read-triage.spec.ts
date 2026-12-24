@@ -1584,6 +1584,37 @@ test("clicking an HTML email body selects its message and clicking the sender le
   await expect(senderButton).toHaveCSS("text-decoration-line", "none");
 });
 
+for (const [phase, hour] of [["day", "17"], ["dusk", "23"], ["night", "03"]] as const) {
+  test(`Inbox zero landscape blends Split Inboxes into the ${phase} sky until Undo`, async ({ page }) => {
+    await page.clock.setFixedTime(new Date(`2026-11-18T${hour}:43:00Z`));
+    await page.addInitScript(() => localStorage.setItem("threestrands.today.backdrop", "all"));
+    await page.goto("/");
+    await page.getByRole("button", { name: "Hide Getting Started" }).click();
+    const main = page.getByRole("tab", { name: "Main" });
+    const starred = page.getByRole("tab", { name: "Starred" });
+    const rail = page.locator(".mailbox-tabs");
+    await expect(main).toBeVisible();
+    const height = await rail.evaluate(el => el.clientHeight);
+    for (const remaining of [3, 2, 1]) {
+      await expect(threadOptions(page)).toHaveCount(remaining);
+      await threadOptions(page).first().click();
+      await page.keyboard.press("e");
+    }
+    await expect(page.locator(".inbox-landscape")).toHaveAttribute("data-phase", phase);
+    await expect(rail).toHaveCSS("background-image", /linear-gradient/);
+    await expect(rail).toHaveJSProperty("clientHeight", height);
+    await expect(main).toHaveCSS("text-decoration-line", "underline");
+    await expect(main).toHaveCSS("color", await page.locator(".inbox-zero-title").evaluate(el => getComputedStyle(el).color));
+    if (phase !== "day") await expect(starred).toHaveCSS("color", await page.locator(".inbox-zero-copy").evaluate(el => getComputedStyle(el).color));
+    await starred.hover();
+    await expect(starred).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await page.getByRole("button", { name: "Undo" }).click();
+    await expect(threadOptions(page)).toHaveCount(1);
+    await expect(rail).toHaveCSS("background-image", "none");
+    await expect(main).toHaveCSS("text-decoration-line", "none");
+  });
+}
+
 test("Inbox zero landscape celebrates the final archive and respects reduced motion on Undo and retry", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.clock.setFixedTime(new Date("2026-11-18T03:43:00Z"));
