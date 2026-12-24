@@ -18,11 +18,21 @@ export function inboxScene(accounts: string[], active: string | null) {
 
 export function InboxVista({ scene }: { scene: number }) {
   const [now, setNow] = useState(() => new Date());
+  const [paused, setPaused] = useState(() => document.hidden || !document.hasFocus());
   useEffect(() => {
+    const onVisibility = () => setPaused(document.hidden || !document.hasFocus());
+    window.addEventListener("blur", onVisibility);
+    window.addEventListener("focus", onVisibility);
+    document.addEventListener("visibilitychange", onVisibility);
     const interval = window.setInterval(() => setNow(new Date()), 60_000);
-    return () => window.clearInterval(interval);
+    return () => {
+      window.removeEventListener("blur", onVisibility);
+      window.removeEventListener("focus", onVisibility);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.clearInterval(interval);
+    };
   }, []);
-  return <div className="inbox-vista" aria-hidden="true">
+  return <div className="inbox-vista" data-paused={paused || undefined} aria-hidden="true">
     <InboxLandscape scene={scene} now={now} />
   </div>;
 }

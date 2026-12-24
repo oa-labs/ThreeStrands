@@ -6,7 +6,7 @@ import { skyPhase, sunHeight, type SkyPhase } from "./backdropPreference";
  * in code, recoloured by the time of day. The caller picks `scene` (0-9, wraps
  * around), owns placement and any crossfade, and keeps this art hidden from
  * assistive technology. Landscape pigments mix with the sky tokens to
- * suggest distant haze and cooler, deeper foreground shadows. The art never moves.
+ * suggest distant haze and cooler, deeper foreground shadows. Desert Mesa motion lives in inboxZero.css.
  */
 
 const WIDTH = 1200;
@@ -79,7 +79,7 @@ function hash01(n: number): number {
 /** A soft pool of light without a blur filter on the full-size illustration. */
 function Glow({ x, y, radius, color }: { x: number; y: number; radius: number; color: string }) {
   const id = useId();
-  return <g>
+  return <g className="landscape-glow">
     <defs>
       <radialGradient id={id}>
         <stop stopColor={color} stopOpacity=".55" />
@@ -105,7 +105,7 @@ function StarLayer({ palette, phase, seed }: { palette: Palette; phase: SkyPhase
 
 function CloudLayer({ palette, phase, seed }: { palette: Palette; phase: SkyPhase; seed: number }) {
   // Two high banks framing the text, then a thin shelf of haze at the horizon.
-  return <g opacity={phase === "day" ? 0.9 : phase === "dusk" ? 0.48 : 0.25} fill={palette.cloud}>
+  return <g className="landscape-clouds" opacity={phase === "day" ? 0.9 : phase === "dusk" ? 0.48 : 0.25} fill={palette.cloud}>
     {[0, 1, 2].map(i => {
       const x = [110, 1120, 240][i] + hash01(seed + i) * 64;
       const y = [87, 190, 248][i] + hash01(seed * 5 + i) * 45;
@@ -148,7 +148,7 @@ function Orb({ palette, phase, now }: { palette: Palette; phase: SkyPhase; now: 
 }
 
 function Birds({ palette, points }: { palette: Palette; points: ReadonlyArray<readonly [number, number, number]> }) {
-  return <g fill="none" strokeWidth="3" strokeLinecap="round" opacity="0.65" style={{ stroke: palette.fore }}>
+  return <g className="landscape-birds" fill="none" strokeWidth="3" strokeLinecap="round" opacity="0.65" style={{ stroke: palette.fore }}>
     {points.map(([x, y, s]) => <path key={`${x}:${y}`} transform={`translate(${x} ${y}) scale(${s})`} d="M-14 0 Q-6 -7 0 0 Q6 -7 14 0" />)}
   </g>;
 }

@@ -25,12 +25,18 @@ describe("interface motion", () => {
   });
 
   it("keeps one-shot entrances short and never leaves animated values applied", () => {
+    // These decorative layers never delay controls. Browser tests also check
+    // that the entire Mesa sequence settles, including repeats and delays.
+    const decorativeLimits = new Map([
+      ["inbox-flight", 1800], ["mesa-drift", 105_000], ["mesa-glide", 26_000],
+      ["mesa-sunlight", 8000], ["mesa-twinkle", 11_000],
+    ]);
     css.walkDecls("animation", (declaration) => {
       if (declaration.value.includes("infinite")) return;
       const [duration] = durationMs(declaration.value);
       // A highlight pulse fades out slowly enough to be noticed; it still only animates opacity.
-      // The decorative flight crosses the pane without delaying controls or content.
-      const limit = declaration.value.startsWith("inbox-flight ") ? 1800 : /-pulse\b/.test(declaration.value) ? 600 : 200;
+      const name = declaration.value.split(" ")[0];
+      const limit = decorativeLimits.get(name) ?? (/-pulse\b/.test(declaration.value) ? 600 : 200);
       expect(duration, declaration.parent?.toString()).toBeLessThanOrEqual(limit);
       // `both`/`forwards` would pin the final keyframe (e.g. a transform)
       // onto the element after the entrance, changing stacking contexts.

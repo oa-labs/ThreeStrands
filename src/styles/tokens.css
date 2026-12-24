@@ -117,6 +117,7 @@
   --opacity-disabled: .55;
   --opacity-dimmed: .65;   /* declined events, completed tasks */
   --opacity-dragging: .4;
+  --opacity-starlight: .35;
   /* Transition timing. Entrance animations are governed by motion.test.ts. */
   --duration-fast: 80ms;   /* press feedback */
   --duration-base: 120ms;  /* hover, focus, and state changes */
@@ -148,6 +149,10 @@
   --duration-pop: 200ms;   /* the newly selected account avatar */
   --duration-pulse: 500ms; /* highlight that fades out after the account in view changes */
   --duration-inbox-flight: 1.65s;
+  --duration-mesa-drift: 105s;
+  --duration-mesa-glide: 26s;
+  --duration-mesa-sunlight: 8s;
+  --duration-mesa-twinkle: 11s;
   --duration-recording-pulse: 1.6s; /* subtle live pulse for active recording dot */
   --all-accounts-mark: conic-gradient(#4285F4, #34A853, #EA4335, #FBBC05, #4285F4);
   --ease-emphasized: cubic-bezier(0.2, 0.8, 0.2, 1); /* surfaces that rise into place */

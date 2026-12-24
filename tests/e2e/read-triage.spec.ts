@@ -1672,24 +1672,63 @@ test("Inbox zero landscape celebrates the final archive and respects reduced mot
   }
 });
 
-test("Inbox zero landscape keeps the windmill wheel round and in frame as the pane changes shape", async ({ page }) => {
+async function mountInboxVista(page: import("@playwright/test").Page, scene: number, hour = "17") {
   await page.goto("/");
   await expect(threadOptions(page).first()).toBeVisible();
-  await page.evaluate(async () => {
+  // Playwright replaces the resource timing entries when it installs the clock.
+  const paths = await page.evaluate(() => {
     const resources = performance.getEntriesByType("resource");
     const reactPath = resources.find(entry => new URL(entry.name).pathname.endsWith("/react.js"))!.name;
     const domPath = resources.find(entry => new URL(entry.name).pathname.endsWith("/react-dom_client.js"))!.name;
-    const landscapePath = "/src/InboxLandscape.tsx";
-    const [{ default: React }, { default: ReactDOM }, { InboxLandscape }] = await Promise.all([
-      import(reactPath), import(domPath), import(landscapePath),
+    return { reactPath, domPath };
+  });
+  await page.clock.setFixedTime(new Date(`2026-11-18T${hour}:00:00Z`));
+  await page.evaluate(async ({ scene, reactPath, domPath }) => {
+    const vistaPath = "/src/InboxVista.tsx";
+    const [{ default: React }, { default: ReactDOM }, { InboxVista }] = await Promise.all([
+      import(reactPath), import(domPath), import(vistaPath),
     ]);
     const fixture = document.createElement("div");
-    fixture.className = "inbox-vista";
-    fixture.id = "prairie";
+    fixture.id = "vista-fixture";
     document.body.append(fixture);
-    ReactDOM.createRoot(fixture).render(React.createElement(InboxLandscape, { scene: 5, now: new Date() }));
+    ReactDOM.createRoot(fixture).render(React.createElement(InboxVista, { scene }));
+  }, { scene, ...paths });
+  return page.locator("#vista-fixture .inbox-landscape");
+}
+
+for (const [hour, names] of [
+  ["17", ["mesa-drift", "mesa-glide", "mesa-sunlight"]],
+  ["23", ["mesa-drift", "mesa-glide"]],
+  ["03", ["mesa-drift", "mesa-twinkle", "mesa-twinkle"]],
+] as const) {
+  test(`Inbox zero landscape animates only Desert Mesa layers at ${hour}:00 UTC and pauses when hidden`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    const mesa = await mountInboxVista(page, 2, hour);
+    const animations = () => mesa.evaluate(svg => svg.getAnimations({ subtree: true })
+      .map(a => `${(a as CSSAnimation).animationName} ${a.playState}`).sort());
+    await expect.poll(animations).toEqual(names.map(name => `${name} running`));
+    const setHidden = (hidden: boolean) => page.evaluate(hidden => {
+      Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+    await setHidden(true);
+    await expect.poll(animations).toEqual(names.map(name => `${name} paused`));
+    await setHidden(false);
+    await expect.poll(animations).toEqual(names.map(name => `${name} running`));
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect.poll(animations).toEqual([]);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await expect.poll(animations).toEqual(names.map(name => `${name} running`));
+    // Seek past the full sequence to ensure an idle inbox stops drawing frames.
+    await mesa.evaluate(svg => svg.getAnimations({ subtree: true }).forEach(a => { a.currentTime = 110_000; }));
+    await expect.poll(animations).toEqual([]);
   });
-  const wheel = page.locator("#prairie .landscape-upright circle").first();
+}
+
+test("Inbox zero landscape keeps the windmill wheel round and in frame as the pane changes shape", async ({ page }) => {
+  const prairie = await mountInboxVista(page, 5);
+  await expect.poll(() => prairie.evaluate(svg => svg.getAnimations({ subtree: true }).length)).toBe(0);
+  const wheel = prairie.locator(".landscape-upright circle").first();
   for (const width of [600, 1200, 1500, 1920]) {
     await page.setViewportSize({ width, height: 600 });
     await expect(wheel).toBeInViewport({ ratio: 0.99 });

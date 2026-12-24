@@ -27,6 +27,23 @@ it("changes the sky while the empty inbox remains open", () => {
   expect(container.querySelector("svg")).toHaveAttribute("data-phase", "night");
 });
 
+it("pauses the landscape while another window has focus", () => {
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  try {
+    const { container } = render(<InboxVista scene={2} />);
+    const vista = container.querySelector(".inbox-vista");
+    expect(vista).toHaveAttribute("data-paused");
+    focus.mockReturnValue(true);
+    act(() => { window.dispatchEvent(new Event("focus")); });
+    expect(vista).not.toHaveAttribute("data-paused");
+    focus.mockReturnValue(false);
+    act(() => { window.dispatchEvent(new Event("blur")); });
+    expect(vista).toHaveAttribute("data-paused");
+  } finally {
+    focus.mockRestore();
+  }
+});
+
 it("scopes daily totals and reverses an earlier batch exactly once", () => {
   const accounts = [{ email: "a" }, { email: "b" }];
   const { result, rerender } = renderHook(({ active }: { active: string | null }) => useInboxRecap(accounts, active), { initialProps: { active: null as string | null } });
