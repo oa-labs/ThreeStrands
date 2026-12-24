@@ -29,7 +29,9 @@ describe("interface motion", () => {
     // that the entire Mesa sequence settles, including repeats and delays.
     const decorativeLimits = new Map([
       ["inbox-flight", 1800], ["mesa-cross", 15_000], ["mesa-soar", 15_000], ["mesa-flap", 15_000],
-      ["mesa-rabbit-hop", 5500], ["mesa-rabbit-ears", 5500], ["mesa-rabbit-kick", 5500],
+      // Rabbit tracks run 5.5s by default and 8s when lingering.
+      ["mesa-rabbit-hop", 8000], ["mesa-rabbit-ears", 8000], ["mesa-rabbit-kick", 8000],
+      ["mesa-rabbit-turn", 8000], ["mesa-rabbit-ears-linger", 8000],
     ]);
     css.walkDecls("animation", (declaration) => {
       if (declaration.value.includes("infinite")) return;

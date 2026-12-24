@@ -67,6 +67,10 @@
 .inbox-zero-copy .inbox-recap { color: var(--inbox-ink, var(--text)); margin-bottom: var(--space-2); }
 .inbox-plane, .mesa-flock { display: none; }
 .mesa-rabbit { opacity: 0; }
+/* Mirror the left route (feet 277→384, 546→569) onto the right saguaro and
+   brush tuft: x maps to 1210-x and y drops 16px to the right saguaro's base
+   height, so the feet start beside its trunk and the head ends in the tuft. */
+.mesa-rabbit-from-right { transform: translate(1210px, 16px) scaleX(-1); }
 .mesa-rabbit-ears { transform-box: fill-box; transform-origin: 60% 100%; }
 .mesa-rabbit-kick { transform-box: fill-box; transform-origin: 30% 20%; }
 @media (prefers-reduced-motion: no-preference) {
@@ -96,9 +100,16 @@
   .mesa-soar { animation: mesa-soar var(--duration-mesa-flight) ease-in-out var(--takeoff); }
   .mesa-wings { animation: mesa-flap var(--duration-mesa-flight) ease-in-out var(--takeoff); }
   .mesa-soar > g + g .mesa-wings { animation-delay: calc(var(--takeoff) + 280ms); }
-  .mesa-rabbit { animation: mesa-rabbit-hop var(--duration-mesa-rabbit) linear var(--duration-mesa-rabbit-delay); }
-  .mesa-rabbit-ears { animation: mesa-rabbit-ears var(--duration-mesa-rabbit) ease-in-out var(--duration-mesa-rabbit-delay); }
-  .mesa-rabbit-kick { animation: mesa-rabbit-kick var(--duration-mesa-rabbit) ease-in-out var(--duration-mesa-rabbit-delay); }
+  .mesa-rabbit { animation: mesa-rabbit-hop var(--duration-mesa-rabbit) linear var(--rabbit-wait, 34s); }
+  .mesa-rabbit-ears { animation: mesa-rabbit-ears var(--duration-mesa-rabbit) ease-in-out var(--rabbit-wait, 34s); }
+  .mesa-rabbit-kick { animation: mesa-rabbit-kick var(--duration-mesa-rabbit) ease-in-out var(--rabbit-wait, 34s); }
+  .mesa-rabbit-retreat .mesa-rabbit-turn { animation: mesa-rabbit-turn var(--duration-mesa-rabbit) ease-in-out var(--rabbit-wait, 34s); }
+  /* Linger stretches every track together to 8s, keeping hop, ears, kick and
+     turn phase-aligned; the ears track adds a twitch inside the long pause. */
+  .mesa-rabbit-linger .mesa-rabbit { animation: mesa-rabbit-hop var(--duration-mesa-rabbit-linger) linear var(--rabbit-wait, 34s); }
+  .mesa-rabbit-linger .mesa-rabbit-ears { animation: mesa-rabbit-ears-linger var(--duration-mesa-rabbit-linger) ease-in-out var(--rabbit-wait, 34s); }
+  .mesa-rabbit-linger .mesa-rabbit-kick { animation: mesa-rabbit-kick var(--duration-mesa-rabbit-linger) ease-in-out var(--rabbit-wait, 34s); }
+  .mesa-rabbit-linger.mesa-rabbit-retreat .mesa-rabbit-turn { animation: mesa-rabbit-turn var(--duration-mesa-rabbit-linger) ease-in-out var(--rabbit-wait, 34s); }
   .inbox-vista[data-paused] .inbox-landscape g { animation-play-state: paused; }
 }
 @keyframes mesa-cross { to { transform: translateX(1300px); } }
@@ -143,6 +154,30 @@
 @keyframes mesa-rabbit-kick {
   0%, 11%, 55%, 66%, 73%, 86% { transform: rotate(0deg); }
   5%, 60%, 79% { transform: rotate(80deg); }
+}
+/* Longer listen: same ear poses as the base track, plus a quick twitch
+   (28%-40%) while the rabbit sits still in the pause. */
+@keyframes mesa-rabbit-ears-linger {
+  0%, 5%, 60%, 79% { transform: rotate(-48deg); }
+  85%, 100% { transform: rotate(-70deg); }
+  12%, 51%, 67%, 73% { transform: rotate(-20deg); }
+  23%, 45% { transform: rotate(3deg); }
+  28% { transform: rotate(-20deg); }
+  31% { transform: rotate(8deg); }
+  34% { transform: rotate(-22deg); }
+  37% { transform: rotate(6deg); }
+  40% { transform: rotate(-8deg); }
+}
+/* Turn at the listening spot (55%-57% squashes through the turn), then hop
+   back: translateX is world-plus-local x at each hop stop, so the feet
+   retrace 316→297→277 while the base hop track supplies the hopping arcs. */
+@keyframes mesa-rabbit-turn {
+  0%, 55% { transform: translateX(0px) scaleX(1); }
+  57% { transform: translateX(632px) scaleX(-1); }
+  65%, 73% { transform: translateX(645px) scaleX(-1); }
+  85% { transform: translateX(655px) scaleX(-1); }
+  89% { transform: translateX(657px) scaleX(-1); }
+  94%, 100% { transform: translateX(661px) scaleX(-1); }
 }
 @keyframes inbox-flight {
   0% { opacity: 0; transform: translate(-48cqw, 15vh) rotate(25deg) scale(.4); }
