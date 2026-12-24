@@ -168,3 +168,56 @@
   & > :is(.side-panel-edge, .side-panel-strip),
   &:not(.side-drawer-open) > .mail-context-panel { display: none; }
 }
+
+/* Mesa jackrabbit: a single finite crossing from behind the left saguaro at
+   (283, 546) to the brush tuft at (388, 564), just above the foreground
+   contour. The cacti and tuft drawn after it occlude both endpoints. It
+   stays hidden before the delay and after the run, and never appears when
+   reduced motion is requested; the data-paused rule above freezes it. */
+.mesa-rabbit { opacity: 0; transform: translate(283px, 546px); }
+.mesa-rabbit-ears { transform-box: fill-box; transform-origin: 60% 100%; }
+@media (prefers-reduced-motion: no-preference) {
+  .mesa-rabbit { animation: mesa-rabbit-hop var(--duration-mesa-rabbit) linear var(--duration-mesa-rabbit-delay) backwards; }
+  .mesa-rabbit-ears { animation: mesa-rabbit-ears var(--duration-mesa-rabbit) linear var(--duration-mesa-rabbit-delay) backwards; }
+}
+@keyframes mesa-rabbit-hop {
+  0% { opacity: 0; transform: translate(283px, 546px) rotate(0deg); }
+  2.5% { transform: translate(291px, 539px) rotate(-6deg); }
+  5% { opacity: 1; transform: translate(300px, 534px) rotate(-8deg); }
+  7.5% { transform: translate(308px, 542px) rotate(3deg); }
+  10% { transform: translate(316px, 552px) rotate(5deg); }
+  13% { transform: translate(316px, 553px) rotate(1deg); }
+  40% { transform: translate(316px, 552px) rotate(0deg); }
+  42.5% { transform: translate(324px, 546px) rotate(-7deg); }
+  45% { transform: translate(332px, 541px) rotate(-8deg); }
+  47.5% { transform: translate(340px, 549px) rotate(4deg); }
+  50% { transform: translate(348px, 557px) rotate(5deg); }
+  53% { transform: translate(348px, 558px) rotate(1deg); }
+  60% { transform: translate(348px, 557px) rotate(0deg); }
+  64% { transform: translate(356px, 551px) rotate(-8deg); }
+  68% { transform: translate(366px, 544px) rotate(-9deg); }
+  72% { transform: translate(377px, 554px) rotate(5deg); }
+  76% { transform: translate(388px, 564px) rotate(6deg); }
+  80% { transform: translate(389px, 567px) rotate(2deg); }
+  88% { opacity: 1; transform: translate(390px, 568px) rotate(0deg); }
+  94% { opacity: 0; transform: translate(390px, 568px) rotate(0deg); }
+  100% { opacity: 0; transform: translate(390px, 568px) rotate(0deg); }
+}
+@keyframes mesa-rabbit-ears {
+  0% { transform: rotate(-16deg); }
+  5% { transform: rotate(-18deg); }
+  10% { transform: rotate(-12deg); }
+  16% { transform: rotate(6deg); }
+  24% { transform: rotate(14deg); }
+  32% { transform: rotate(8deg); }
+  40% { transform: rotate(-14deg); }
+  45% { transform: rotate(-20deg); }
+  50% { transform: rotate(-10deg); }
+  55% { transform: rotate(10deg); }
+  60% { transform: rotate(12deg); }
+  64% { transform: rotate(-22deg); }
+  68% { transform: rotate(-24deg); }
+  76% { transform: rotate(-14deg); }
+  84% { transform: rotate(-18deg); }
+  100% { transform: rotate(-18deg); }
+}

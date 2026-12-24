@@ -30,6 +30,7 @@ describe("interface motion", () => {
     const decorativeLimits = new Map([
       ["inbox-flight", 1800], ["mesa-drift", 105_000], ["mesa-glide", 26_000],
       ["mesa-sunlight", 8000], ["mesa-twinkle", 11_000],
+      ["mesa-rabbit-hop", 10_000], ["mesa-rabbit-ears", 10_000],
     ]);
     css.walkDecls("animation", (declaration) => {
       if (declaration.value.includes("infinite")) return;

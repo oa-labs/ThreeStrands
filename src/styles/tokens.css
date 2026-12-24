@@ -153,6 +153,8 @@
   --duration-mesa-glide: 26s;
   --duration-mesa-sunlight: 8s;
   --duration-mesa-twinkle: 11s;
+  --duration-mesa-rabbit: 10s; /* one finite crossing, starting after the other Mesa motion settles */
+  --duration-mesa-rabbit-delay: 34s;
   --duration-recording-pulse: 1.6s; /* subtle live pulse for active recording dot */
   --all-accounts-mark: conic-gradient(#4285F4, #34A853, #EA4335, #FBBC05, #4285F4);
   --ease-emphasized: cubic-bezier(0.2, 0.8, 0.2, 1); /* surfaces that rise into place */
