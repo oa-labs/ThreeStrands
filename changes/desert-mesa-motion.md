@@ -1,2 +1,2 @@
 ### Improved
-- The **Inbox zero** desert landscape comes to life with drifting clouds, gliding birds, and soft changes in sunlight or twinkling stars at night. The scene settles after about two minutes and stays still with Reduce Motion on.
+- In the **Inbox zero** desert landscape, a pair of birds crosses the sky and an occasional jackrabbit bounds between the cacti and brush. The scene follows the time of day and stays still with Reduce Motion on.

@@ -149,6 +149,8 @@
   --duration-pulse: 500ms; /* highlight that fades out after the account in view changes */
   --duration-inbox-flight: 1.65s;
   --duration-mesa-flight: 15s;
+  --duration-mesa-rabbit: 5.5s;
+  --duration-mesa-rabbit-delay: 34s;
   --duration-recording-pulse: 1.6s; /* subtle live pulse for active recording dot */
   --all-accounts-mark: conic-gradient(#4285F4, #34A853, #EA4335, #FBBC05, #4285F4);
   --ease-emphasized: cubic-bezier(0.2, 0.8, 0.2, 1); /* surfaces that rise into place */

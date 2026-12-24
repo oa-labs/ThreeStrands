@@ -141,23 +141,28 @@ describe("InboxLandscape", () => {
     expect(first.length).toBeGreaterThan(0);
   });
 
-  it("varies the Mesa flight between visits and keeps it stable across clock updates", () => {
+  it("varies Mesa wildlife between visits and keeps it stable across clock updates", () => {
     const routes = new Set<string | null>();
     const takeoffs = new Set<boolean>();
+    const encounters = new Set<boolean>();
     for (let i = 0; i < 8; i++) {
       const now = new Date(Date.UTC(2026, 10, 18, 12 + i));
       const { rerender, unmount } = render(<InboxLandscape scene={2} now={now} />);
       const flock = svg().querySelector(".mesa-flock")!;
+      const rabbit = svg().querySelector(".mesa-rabbit");
+      encounters.add(!!rabbit);
       const route = flock.getAttribute("transform");
       routes.add(route);
       takeoffs.add(flock.hasAttribute("data-late"));
       rerender(<InboxLandscape scene={2} now={new Date(now.getTime() + 60_000)} />);
       expect(svg().querySelector(".mesa-flock")).toBe(flock);
       expect(flock.getAttribute("transform")).toBe(route);
+      expect(svg().querySelector(".mesa-rabbit")).toBe(rabbit);
       unmount();
     }
     expect(routes.size).toBeGreaterThan(1);
     expect(takeoffs.size).toBe(2);
+    expect(encounters.size).toBe(2);
   });
 
   it("lights the lighthouse beam and cabin windows only after dark, and the waterfall rainbow only by day", () => {

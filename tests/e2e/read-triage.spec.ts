@@ -1720,6 +1720,7 @@ for (const hour of ["17", "23", "03"]) {
     await page.emulateMedia({ reducedMotion: "reduce" });
     await expect.poll(animations).toEqual([]);
     await expect(mesa.locator(".mesa-flock")).toBeHidden();
+    if (hour === "17") await expect(mesa.locator(".mesa-rabbit")).toHaveCSS("opacity", "0");
     await expect(mesa.locator(".landscape-birds")).toBeVisible();
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await expect.poll(animations).toEqual(names.map(name => `${name} running`));
@@ -1754,6 +1755,39 @@ test("Inbox zero landscape birds cross the sky, dip below the recap and flap bet
   expect(middle.x).toBeCloseTo(.5, 1);
   expect(middle.y).toBeGreaterThan(.38);
   expect(middle.y).toBeLessThan(.55);
+});
+
+test("Inbox zero landscape jackrabbit hops, listens and disappears into the brush", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const mesa = await mountInboxVista(page, 2, "17");
+  const rabbit = mesa.locator(".mesa-rabbit");
+  await expect(rabbit).toHaveCSS("opacity", "0");
+  const delay = await rabbit.evaluate(el => el.getAnimations({ subtree: true }).map(a => a.effect!.getTiming().delay));
+  expect(new Set(delay)).toEqual(new Set([34_000]));
+  const [jump, listening, still, landing, gone] = await rabbit.evaluate(el => {
+    const encounter = el.getAnimations({ subtree: true });
+    const ears = el.querySelector<SVGGElement>(".mesa-rabbit-ears")!;
+    return [.05, .23, .45, .85, 1].map(progress => {
+      for (const a of encounter) {
+        a.pause();
+        const { duration, delay } = a.effect!.getTiming();
+        a.currentTime = delay! + Number(duration) * progress;
+      }
+      const bounds = el.getBoundingClientRect();
+      // Compare the ear angle relative to the body, which rises during a jump.
+      return { x: bounds.x, feet: bounds.bottom, earAngle: Math.abs(new DOMMatrix(getComputedStyle(ears).transform).b),
+        opacity: Number(getComputedStyle(el).opacity) };
+    });
+  });
+  expect(jump.feet).toBeLessThan(listening.feet);
+  expect(jump.x).toBeLessThan(listening.x);
+  expect(listening.earAngle).toBeLessThan(.15);
+  expect(jump.earAngle).toBeGreaterThan(.5);
+  expect(listening.opacity).toBe(1);
+  expect(still.x).toBeCloseTo(listening.x);
+  expect(landing.x).toBeGreaterThan(still.x);
+  expect(landing.earAngle).toBeGreaterThan(.9);
+  expect(gone.opacity).toBe(0);
 });
 
 test("Inbox zero landscape keeps the windmill wheel round and in frame as the pane changes shape", async ({ page }) => {

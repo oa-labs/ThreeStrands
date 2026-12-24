@@ -1,4 +1,5 @@
 import { useId, useState, type ReactNode } from "react";
+import { MesaRabbit } from "./MesaRabbit";
 import { skyPhase, sunHeight, type SkyPhase } from "./backdropPreference";
 
 /**
@@ -312,6 +313,7 @@ function DesertScene({ palette: p, lit, now }: SceneCtx) {
     <path fill={p.horizon} opacity=".76" d="M688 448C340 490 995 460 726 526Q522 575 554 675H358Q310 569 685 512C993 466 311 495 688 448Z" />
     <path fill={p.near} d="M0 494Q321 496 502 675H0ZM1200 485Q829 511 688 675H1200Z" />
     <path fill={p.fore} d="M0 548L124 524 338 576 495 675H0ZM1200 530L1045 560 985 594 837 620 780 675H1200Z" />
+    {hash01(seed) < 0.5 && <MesaRabbit fill={lit ? p.pale : p.fore} />}
     {[[283,546,1.25],[952,562,0.91],[1006,551,0.54],[406,488,0.35]].map(([x,y,s]) =>
       <g key={x} transform={`translate(${x} ${y}) scale(${s})`} stroke={p.fore} fill="none" strokeLinecap="round">
         <path d="M0 0V-118M0 -47Q-32 -45 -32 -66V-85M0 -72Q25 -71 25 -89V-99" strokeWidth="13" />

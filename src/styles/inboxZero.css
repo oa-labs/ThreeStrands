@@ -66,6 +66,9 @@
 .inbox-zero-copy p.inbox-zero-title { color: var(--inbox-ink, var(--text)); }
 .inbox-zero-copy .inbox-recap { color: var(--inbox-ink, var(--text)); margin-bottom: var(--space-2); }
 .inbox-plane, .mesa-flock { display: none; }
+.mesa-rabbit { opacity: 0; }
+.mesa-rabbit-ears { transform-box: fill-box; transform-origin: 60% 100%; }
+.mesa-rabbit-kick { transform-box: fill-box; transform-origin: 30% 20%; }
 @media (prefers-reduced-motion: no-preference) {
   .inbox-plane.flying {
     display: block;
@@ -93,6 +96,9 @@
   .mesa-soar { animation: mesa-soar var(--duration-mesa-flight) ease-in-out var(--takeoff); }
   .mesa-wings { animation: mesa-flap var(--duration-mesa-flight) ease-in-out var(--takeoff); }
   .mesa-soar > g + g .mesa-wings { animation-delay: calc(var(--takeoff) + 280ms); }
+  .mesa-rabbit { animation: mesa-rabbit-hop var(--duration-mesa-rabbit) linear var(--duration-mesa-rabbit-delay); }
+  .mesa-rabbit-ears { animation: mesa-rabbit-ears var(--duration-mesa-rabbit) ease-in-out var(--duration-mesa-rabbit-delay); }
+  .mesa-rabbit-kick { animation: mesa-rabbit-kick var(--duration-mesa-rabbit) ease-in-out var(--duration-mesa-rabbit-delay); }
   .inbox-vista[data-paused] .inbox-landscape g { animation-play-state: paused; }
 }
 @keyframes mesa-cross { to { transform: translateX(1300px); } }
@@ -106,6 +112,37 @@
 @keyframes mesa-flap {
   12%, 16%, 20%, 56%, 60%, 64%, 68%, 82%, 86% { transform: scaleY(1); }
   14%, 18%, 58%, 62%, 66%, 84% { transform: scaleY(-.72); }
+}
+/* Emerge behind the saguaro, listen on the slope, then dive into the brush. */
+@keyframes mesa-rabbit-hop {
+  0% { opacity: 0; transform: translate(277px, 546px); }
+  2.5% { transform: translate(286px, 537px) rotate(-10deg); }
+  5% { opacity: 1; transform: translate(296px, 534px) rotate(-5deg); }
+  7.5% { transform: translate(306px, 539px) rotate(3deg); }
+  10% { transform: translate(316px, 552px) rotate(5deg) scaleY(.9); }
+  14%, 55% { transform: translate(316px, 552px); }
+  57.5% { transform: translate(324px, 544px) rotate(-10deg); }
+  60% { transform: translate(332px, 541px) rotate(-5deg); }
+  62.5% { transform: translate(340px, 545px) rotate(3deg); }
+  65% { transform: translate(348px, 557px) rotate(5deg) scaleY(.9); }
+  69%, 73% { transform: translate(348px, 557px); }
+  76% { transform: translate(358px, 547px) rotate(-10deg); }
+  79% { transform: translate(368px, 544px) rotate(-5deg); }
+  82% { transform: translate(374px, 549px) rotate(3deg); }
+  85% { transform: translate(378px, 561px) rotate(9deg) scaleY(.85); }
+  89% { opacity: 1; transform: translate(380px, 565px) rotate(8deg) scaleY(.7); }
+  94%, 100% { opacity: 0; transform: translate(384px, 569px) rotate(8deg) scaleY(.65); }
+}
+@keyframes mesa-rabbit-ears {
+  0%, 5%, 60%, 79% { transform: rotate(-48deg); }
+  85%, 100% { transform: rotate(-70deg); }
+  12%, 51%, 67%, 73% { transform: rotate(-20deg); }
+  23%, 45% { transform: rotate(3deg); }
+  34% { transform: rotate(-8deg); }
+}
+@keyframes mesa-rabbit-kick {
+  0%, 11%, 55%, 66%, 73%, 86% { transform: rotate(0deg); }
+  5%, 60%, 79% { transform: rotate(80deg); }
 }
 @keyframes inbox-flight {
   0% { opacity: 0; transform: translate(-48cqw, 15vh) rotate(25deg) scale(.4); }
