@@ -1,6 +1,6 @@
 import { useId, useState, type CSSProperties } from "react";
 import { hash01 } from "../landscapeRandom";
-import { Glow, Grove, mix, PINE_PATH, type LandscapeScene, type SceneCtx } from "./shared";
+import { Fireflies, Glow, Grove, mix, PINE_PATH, type LandscapeScene, type SceneCtx } from "./shared";
 
 const FOREST_PINES: ReadonlyArray<readonly [number, number, number]> = [
   [-5, 537, 4.8], [94, 564, 3.5], [188, 546, 4.3], [283, 580, 2.7], [346, 583, 1.6],
@@ -163,18 +163,7 @@ function ForestScene({ palette: p, phase, lit, now }: SceneCtx) {
       <circle cx="52" cy="-52" r="1.5" fill={p.snowDot} />
     </g>
     {lit ? <g data-fireflies="">
-      {FOREST_FIREFLIES.map(([x, y], i) =>
-        <g key={x} transform={`translate(${x} ${y})`} fill={p.glow} opacity={0.58 + hash01(i) * 0.42}>
-          <g className="forest-firefly" style={{
-            "--firefly-duration": `${(5.4 + hash01(i + 11) * 4.2).toFixed(2)}s`,
-            animationDelay: `${-(hash01(i + 23) * 8).toFixed(2)}s`,
-            "--firefly-x": `${Math.round((hash01(i + 31) < .5 ? -1 : 1) * (8 + hash01(i + 41) * 8))}px`,
-            "--firefly-y": `${Math.round((hash01(i + 53) < .5 ? -1 : 1) * (6 + hash01(i + 61) * 7))}px`,
-          } as CSSProperties}>
-            <Glow x={0} y={0} radius={17} color={p.glow} />
-            <circle r={2 + hash01(i)} />
-          </g>
-        </g>)}
+      <Fireflies points={FOREST_FIREFLIES} color={p.glow} className="forest-firefly" />
       <ForestFireflyGathering key={phase} color={p.glow} seed={seed} night={phase === "night"} />
     </g> : <g fill={p.glow}>
       <path fill={p.fore} d="M396 556l-8 -25 15 23 3 -32 3 31 6 -15 -2 21ZM754 562l-14 -21 19 14 5 -26 1 27 11 -15 -7 21ZM675 524l-5 -14 8 12 2 -17 2 16 5 -8 -3 11Z" />

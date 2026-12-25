@@ -1,1 +1,34 @@
-/* Scene-specific motion rules for Vineyard Hills go here. */
+:root {
+  --duration-vine-breeze: 15s;
+  --duration-vine-light: 2s;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .vine-leaves { animation: vine-breeze var(--duration-vine-breeze) ease-in-out infinite; }
+  .vine-window { animation: vine-light var(--duration-vine-light) ease-in-out backwards; }
+  .vine-firefly { animation: forest-firefly-drift var(--firefly-duration) ease-in-out infinite; }
+  [data-detail="vineyard-hills"] .vista-soar {
+    animation: vine-takeoff var(--duration-vista-flight) linear var(--takeoff);
+  }
+}
+
+@keyframes vine-breeze {
+  0%, 32%, 100% { transform: skewX(0deg); }
+  9% { transform: skewX(-14deg); }
+  15% { transform: skewX(-4deg); }
+  21% { transform: skewX(-10deg); }
+  27% { transform: skewX(3deg); }
+}
+@keyframes vine-light {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+/* Offset the shared horizontal crossing to start above the middle trellis. */
+@keyframes vine-takeoff {
+  0% { transform: translate(610px, 495px); opacity: 0; }
+  6% { transform: translate(574px, 438px); opacity: 1; }
+  24% { transform: translate(464px, 308px); }
+  49% { transform: translate(311px, 220px); }
+  72% { transform: translate(171px, 236px); }
+  100% { transform: translate(0, var(--climb)); }
+}

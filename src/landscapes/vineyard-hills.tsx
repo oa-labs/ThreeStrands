@@ -1,6 +1,8 @@
-import { Birds, Glow, mix, Pine, type LandscapeScene, type SceneCtx } from "./shared";
+import { useState } from "react";
+import { Birds, Fireflies, SkyFlock, SkyMeteor, Glow, mix, Pine, type LandscapeScene, type SceneCtx } from "./shared";
 
-function VineyardScene({ palette: p, phase, lit }: SceneCtx) {
+function VineyardScene({ palette: p, phase, lit, now }: SceneCtx) {
+  const [seed] = useState(() => now.getTime() % 86_400_000);
   const pathTone = mix(p.horizon, p.mid, 50);
   return <g data-detail="vineyard-hills">
     {!lit && <g data-balloon="" transform="translate(304 278)">
@@ -13,6 +15,7 @@ function VineyardScene({ palette: p, phase, lit }: SceneCtx) {
         <path stroke={p.near} strokeWidth="2" d="M-9 35L-6 45M9 35L6 45M0 35V44" />
       </g>
     </g>}
+    {phase === "night" && <SkyMeteor fill={p.star} seed={seed} />}
     <path fill={p.far} opacity=".6" d="M0 383Q163 324 392 391T802 411Q1082 313 1200 356V490H0Z" />
     <path fill={p.mid} opacity=".5" d="M0 365Q181 379 412 432Q713 338 933 396L1200 441V490H0Z" />
     <path d="M0 468 Q300 404 620 440 Q920 472 1200 456 V675 H0 Z" style={{ fill: p.far }} />
@@ -25,14 +28,18 @@ function VineyardScene({ palette: p, phase, lit }: SceneCtx) {
       <path d="M0 548 Q360 492 720 530 Q1000 554 1200 560" />
       <path d="M0 578 Q360 524 720 560 Q1000 582 1200 588" />
     </g>
+    {phase !== "night" && <SkyFlock key={phase} dusk={lit} seed={seed}
+      fill={lit ? p.pale : mix(p.fore, "var(--text)", 48)} />}
     {/* Uninterrupted grapevine rows with trellis wire. */}
     {[0, 1].map(row => <g key={row} transform={`translate(${row * 12} ${row * 33})`}>
       <path d="M180 510 Q416 490 650 516" fill="none" stroke={p.fore} strokeWidth="1.2" opacity=".4" />
       {[201, 256, 311, 362, 413, 468, 523, 578, 633].map(x =>
         <g key={x} transform={`translate(${x} ${536 - x * .15 + x * x * .000185})`}>
           <path d="M0 -16V7" stroke={p.fore} strokeWidth="3" />
-          <path d="M-24 -7Q-26 -16 -15 -14Q-10 -23 0 -15Q10 -21 13 -14Q25 -16 23 -7L2 -3Z" fill={p.near} />
-          <path d="M-14 -8h7l-3 9ZM9 -8h7l-4 10Z" fill={p.fore} />
+          <g className="vine-leaves" style={{ animationDelay: `${-12 + x / 200 + row * .6}s` }}>
+            <path d="M-24 -7Q-26 -16 -15 -14Q-10 -23 0 -15Q10 -21 13 -14Q25 -16 23 -7L2 -3Z" fill={p.near} />
+            <path d="M-14 -8h7l-3 9ZM9 -8h7l-4 10Z" fill={p.fore} />
+          </g>
         </g>)}
     </g>)}
     <g fill="none" stroke={p.near} opacity=".62" strokeLinecap="round">
@@ -46,39 +53,39 @@ function VineyardScene({ palette: p, phase, lit }: SceneCtx) {
     </g>
     <path d="M0 675 V652 Q600 632 1200 656 V675 Z" style={{ fill: p.fore }} />
     {/* Warm gravel villa driveway. */}
-    <path d="M800 534 C720 576 640 624 596 675 L672 675 C710 632 772 586 828 548 Z" style={{ fill: pathTone }} />
+    <path d="M812 535 C730 575 645 618 596 675 L672 675 C725 610 795 582 838 535 Z" style={{ fill: pathTone }} />
     <g fill="none" strokeWidth="2.4" strokeLinecap="round" opacity="0.28" style={{ stroke: p.fore }}>
-      <path d="M812 540 C740 580 668 626 628 675" />
-      <path d="M826 546 C762 588 700 630 664 675" />
+      <path d="M819 537 C740 580 668 626 618 675" />
+      <path d="M833 537 C772 589 709 620 654 675" />
     </g>
     {/* Tuscan villa with paired shutters, arched entry, chimney, and warm glow. */}
     <g>
+      <ellipse cx="823" cy="536" rx="89" ry="7" fill={p.fore} opacity=".22" />
       <rect x="862" y="416" width="12" height="26" style={{ fill: p.snowNear }} />
       <rect x="859" y="413" width="18" height="4" style={{ fill: p.accent }} />
       <rect x="760" y="452" width="132" height="84" style={{ fill: p.snowNear }} />
       <rect x="858" y="452" width="34" height="84" opacity="0.85" style={{ fill: mix(p.snowNear, "black", 84) }} />
       <rect x="760" y="456" width="132" height="5" opacity="0.22" style={{ fill: p.fore }} />
-      <rect x="760" y="526" width="132" height="10" style={{ fill: p.fore }} />
       <path d="M748 456L826 412 904 456Z" style={{ fill: p.accent }} />
       <path d="M802 425 L826 413 L850 425" fill="none" strokeWidth="3.5" strokeLinecap="round" style={{ stroke: p.pale }} />
       <path d="M772 444 L790 434 M862 434 L880 444 M782 452 L798 443 M854 443 L870 452" fill="none" strokeWidth="2.8" opacity="0.35" style={{ stroke: p.pale }} />
       <path d="M812 536V499Q825 485 838 499V536Z" style={{ fill: p.fore }} />
-      <rect x="776" y="474" width="18" height="20" style={{ fill: lit ? p.glow : p.fore }} />
-      <rect x="858" y="474" width="18" height="20" style={{ fill: lit ? p.glow : p.fore }} />
-      {lit && <>
-        <Glow x={785} y={484} radius={26} color={p.glow} />
-        <Glow x={867} y={484} radius={26} color={p.glow} />
-      </>}
+      {[776, 858].map((x, i) => <g key={x}>
+        <rect x={x} y="474" width="18" height="20" fill={p.fore} />
+        {lit && <g className="vine-window" style={{ animationDelay: `${i * 2.4}s` }}>
+          <rect x={x} y="474" width="18" height="20" fill={p.glow} />
+          <Glow x={x + 9} y={484} radius={26} color={p.glow} />
+        </g>}
+      </g>)}
       <path d="M785 474 V494 M776 484 H794 M867 474 V494 M858 484 H876" fill="none" strokeWidth="2.2" style={{ stroke: p.snowNear }} />
       {/* Paired shutters flanking both sides of each window. */}
       <rect x="770" y="472" width="5" height="24" style={{ fill: p.accent }} />
       <rect x="795" y="472" width="5" height="24" style={{ fill: p.accent }} />
       <rect x="852" y="472" width="5" height="24" style={{ fill: p.accent }} />
       <rect x="877" y="472" width="5" height="24" style={{ fill: p.accent }} />
-      <rect x="806" y="534" width="38" height="8" style={{ fill: p.fore }} />
-      <rect x="800" y="542" width="50" height="8" style={{ fill: mix(p.fore, "black", 80) }} />
-      <ellipse cx="796" cy="532" rx="10" ry="6" style={{ fill: p.fore }} />
-      <ellipse cx="854" cy="532" rx="10" ry="6" style={{ fill: p.fore }} />
+      <path fill={p.near} d="M744 538Q743 525 755 527Q764 508 778 523Q786 519 791 529Q802 526 806 538Q775 543 744 538Z
+        M846 538Q848 524 862 528Q866 515 877 520Q894 504 899 525Q910 524 914 538Q879 544 846 538Z" />
+      <path fill={p.fore} opacity=".48" d="M751 539Q764 527 775 535Q789 530 801 539ZM853 539Q871 525 884 535Q899 528 908 539Z" />
     </g>
     {/* Tuscan cypress clusters framing the villa. */}
     <g style={{ fill: p.fore }}>
@@ -115,6 +122,8 @@ function VineyardScene({ palette: p, phase, lit }: SceneCtx) {
           <circle cx={cx} cy={cy} r="2.4" />
         </g>)}
     </g>}
+    {lit && <Fireflies className="vine-firefly" color={p.glow}
+      points={[[198, 489], [270, 534], [374, 463], [435, 509], [548, 480], [602, 525]]} />}
     {phase !== "night" && <Birds palette={p} points={[[188, 190, .8], [228, 176, .6]]} />}
   </g>;
 }
@@ -123,5 +132,9 @@ export const vineyardHills: LandscapeScene = {
   id: "vineyard-hills",
   label: "Vineyard Hills",
   pigment: "vine",
+  meteor: true,
+  flock: true,
+  twinkle: true,
+  sceneSelectors: [".vine-leaves", ".vine-firefly", ".vine-window"],
   Component: VineyardScene,
 };

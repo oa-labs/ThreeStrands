@@ -94,7 +94,7 @@ a longer pause in each cycle.
 | Prairie Barn | Animated | Windmill and grasses | Birds over fields | A distant weather front |
 | Canyon River | Static | Moving water highlights | Circling hawks | A raft rounding a bend |
 | Snowy Village | Animated | Snowfall and chimney smoke | Windows lighting up | A shooting star |
-| Vineyard Hills | Static | Vines stirring | A drifting hot-air balloon | Birds rising from the vineyard |
+| Vineyard Hills | Animated | A breeze through the vines | Balloons and birds lifting from the rows | A shooting star above the villa |
 | Waterfall | Static | Cascades and mist | Birds passing through the gorge | A rainbow briefly intensifying |
 
 ## Alpine Peaks
@@ -185,8 +185,14 @@ lit as anchors while the other three cycle after 5–10 seconds and then wait
 
 ## Vineyard Hills
 
-Select the ninth dot. Currently static. Ideas above list possible ambient
-movement, occasional activity and a rare discovery.
+Select the ninth dot. A daytime balloon drifts over the hills. A breeze
+travels along one trellis, then the next, leaving the posts and wire still.
+Small flocks rise from the rows in daylight and twilight.
+
+In twilight and at night, the villa windows light up one at a time and six
+fireflies drift among the vines. After dark, the birds give way to occasional
+shooting stars. Reduced motion keeps the original daytime balloon and birds
+in place and shows the evening lights fully lit.
 
 ## Waterfall
 

@@ -222,6 +222,25 @@ export function Ripples({ palette: p, y, depth, shimmer = false }: { palette: Pa
   </g>;
 }
 
+export function Fireflies({ points, color, className }: {
+  points: ReadonlyArray<readonly [number, number]>;
+  color: string;
+  className: string;
+}) {
+  return points.map(([x, y], i) =>
+    <g key={x} transform={`translate(${x} ${y})`} fill={color} opacity={0.58 + hash01(i) * 0.42}>
+      <g className={className} style={{
+        "--firefly-duration": `${(5.4 + hash01(i + 11) * 4.2).toFixed(2)}s`,
+        animationDelay: `${-(hash01(i + 23) * 8).toFixed(2)}s`,
+        "--firefly-x": `${Math.round((hash01(i + 31) < .5 ? -1 : 1) * (8 + hash01(i + 41) * 8))}px`,
+        "--firefly-y": `${Math.round((hash01(i + 53) < .5 ? -1 : 1) * (6 + hash01(i + 61) * 7))}px`,
+      } as CSSProperties}>
+        <Glow x={0} y={0} radius={17} color={color} />
+        <circle r={2 + hash01(i)} />
+      </g>
+    </g>);
+}
+
 // The last bird's exit starts the next quiet interval. CSS delays pause with
 // the scene, so leaving the window never builds up a queue of encounters.
 export function SkyFlock({ fill, seed, dusk, gulls = false }: { fill: string; seed: number; dusk: boolean; gulls?: boolean }) {
