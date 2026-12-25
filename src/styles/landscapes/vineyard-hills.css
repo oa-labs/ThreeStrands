@@ -1,1 +1,17 @@
-/* Scene-specific motion rules for Vineyard Hills go here. */
+:root {
+  --duration-vineyard-balloon: 20s;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .vineyard-balloon {
+    opacity: 0;
+    animation: vineyard-balloon-drift var(--duration-vineyard-balloon) linear var(--balloon-wait);
+  }
+}
+@keyframes vineyard-balloon-drift {
+  0% { transform: translate(0, 0); opacity: 0; }
+  5% { opacity: 1; }
+  50% { transform: translate(calc(var(--balloon-drift) * .5), calc(var(--balloon-rise) * .5 - 6px)); }
+  95% { opacity: 1; }
+  100% { transform: translate(var(--balloon-drift), var(--balloon-rise)); opacity: 0; }
+}

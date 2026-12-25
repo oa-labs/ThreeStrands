@@ -1,18 +1,48 @@
-import { Birds, Glow, mix, Pine, type LandscapeScene, type SceneCtx } from "./shared";
+import { useState, type CSSProperties } from "react";
+import { hash01 } from "../landscapeRandom";
+import { Birds, Glow, mix, Pine, type LandscapeScene, type Palette, type SceneCtx } from "./shared";
 
-function VineyardScene({ palette: p, phase, lit }: SceneCtx) {
-  const pathTone = mix(p.horizon, p.mid, 50);
-  return <g data-detail="vineyard-hills">
-    {!lit && <g data-balloon="" transform="translate(304 278)">
+// The first flight leaves from the still picture's placement with no wait, so
+// reduced motion (which never advances the pass) keeps that exact spot and
+// colours. Repeat flights stay in the left sky, clear of the centred recap:
+// they vary direction, altitude, envelope colour and the quiet between passes.
+function BalloonFlight({ palette: p, seed }: { palette: Palette; seed: number }) {
+  const [pass, setPass] = useState(0);
+  const route = seed + 130 + pass * 100;
+  const first = pass === 0;
+  const reverse = first || hash01(route) < .5;
+  const travel = Math.round(200 + hash01(route + 3) * 50);
+  const x = first ? 304 : Math.round(reverse ? 335 + hash01(route + 2) * 35 : 55 + hash01(route + 2) * 35);
+  const y = first ? 278 : Math.round(185 + hash01(route + 1) * 80);
+  const fills = [p.accent, p.glow, p.fore, mix(p.accent, p.glow, 45)];
+  const envelope = first ? fills[0] : fills[Math.min(fills.length - 1, Math.floor(hash01(route + 5) * fills.length))];
+  const style = {
+    "--balloon-wait": `${first ? 0 : Math.round(20_000 + hash01(route + 6) * 25_000)}ms`,
+    "--balloon-drift": `${reverse ? -travel : travel}px`,
+    "--balloon-rise": `${Math.round(hash01(route + 4) * 36 - 22)}px`,
+  } as CSSProperties;
+  return <g key={pass} data-balloon="" transform={`translate(${x} ${y})`}>
+    <g className="vineyard-balloon" style={style}
+      onAnimationEnd={event => {
+        if (event.animationName === "vineyard-balloon-drift") setPass(pass + 1);
+      }}>
       <g className="landscape-upright">
-        <path fill={p.accent} d="M-10 34C-19 18 -38 6 -38 -16C-38 -66 38 -66 38 -16C38 6 19 18 10 34Z" />
+        <path fill={envelope} d="M-10 34C-19 18 -38 6 -38 -16C-38 -66 38 -66 38 -16C38 6 19 18 10 34Z" />
         <path fill={p.glow} d="M-6 34C-11 11 -36 -27 0 -53C36 -27 11 11 6 34Z" />
         <path fill={p.pale} opacity=".45" d="M-2 34C-4 10 -12 -27 0 -53C12 -27 4 10 2 34Z" />
         <path fill={p.near} d="M-13 30H13L10 36H-10ZM-9 44H9L7 56H-7Z" />
         <path stroke={p.pale} strokeWidth="1.5" opacity=".55" d="M-8 48H8" />
         <path stroke={p.near} strokeWidth="2" d="M-9 35L-6 45M9 35L6 45M0 35V44" />
       </g>
-    </g>}
+    </g>
+  </g>;
+}
+
+function VineyardScene({ palette: p, phase, lit, now }: SceneCtx) {
+  const [seed] = useState(() => now.getTime() % 86_400_000);
+  const pathTone = mix(p.horizon, p.mid, 50);
+  return <g data-detail="vineyard-hills">
+    {!lit && <BalloonFlight palette={p} seed={seed} />}
     <path fill={p.far} opacity=".6" d="M0 383Q163 324 392 391T802 411Q1082 313 1200 356V490H0Z" />
     <path fill={p.mid} opacity=".5" d="M0 365Q181 379 412 432Q713 338 933 396L1200 441V490H0Z" />
     <path d="M0 468 Q300 404 620 440 Q920 472 1200 456 V675 H0 Z" style={{ fill: p.far }} />
@@ -123,5 +153,6 @@ export const vineyardHills: LandscapeScene = {
   id: "vineyard-hills",
   label: "Vineyard Hills",
   pigment: "vine",
+  sceneSelectors: [".vineyard-balloon"],
   Component: VineyardScene,
 };
