@@ -1833,15 +1833,32 @@ test("Inbox zero landscape gusts pass from one rooted plant to the next", async 
 test("Inbox zero landscape stars twinkle and occasional meteors fade as they cross the night sky", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   const mesa = await mountInboxVista(page, 2, "03");
-  const light = await mesa.locator(".mesa-twinkle").first().evaluate(star => {
+  const dots = mesa.locator('[data-star="dot"]');
+  await expect(dots).toHaveCount(20);
+  const shades = await dots.evaluateAll(nodes => nodes.map(node => getComputedStyle(node).fill));
+  expect(new Set(shades).size).toBeGreaterThan(3);
+  const glints = await mesa.locator(".mesa-twinkle").evaluateAll(stars => stars.map(star => {
     const pulse = star.getAnimations()[0];
-    const { duration } = pulse.effect!.getTiming();
-    return [0, .25, .5, .75].map(fraction => {
-      pulse.currentTime = fraction * Number(duration);
-      return Number(getComputedStyle(star).opacity);
-    });
-  });
-  expect(Math.max(...light) - Math.min(...light)).toBeGreaterThan(.35);
+    pulse.pause();
+    const { duration, delay } = pulse.effect!.getTiming();
+    const sample = (fraction: number) => {
+      pulse.currentTime = delay! + Number(duration) * fraction;
+      const { x, y, width, height } = star.getBoundingClientRect();
+      return { x: x + width / 2, y: y + height / 2, width, opacity: Number(getComputedStyle(star).opacity) };
+    };
+    return { kind: star.parentElement!.getAttribute("data-star"), delay,
+      // Sample a complete cycle after the initial negative offsets.
+      resting: sample(1.72), still: sample(1.95), bright: sample(2.13) };
+  }));
+  expect(glints).toHaveLength(16);
+  expect(new Set(glints.map(g => g.delay)).size).toBe(glints.length);
+  for (const { kind, resting, still, bright } of glints) {
+    expect(still).toEqual(resting);
+    expect(bright.opacity - resting.opacity).toBeGreaterThan(.35);
+    expect(bright.width / resting.width).toBeCloseTo(kind === "round" ? 1.15 : kind === "diamond" ? 1.24 : 1.3, 2);
+    expect(bright.x).toBeCloseTo(resting.x, 2);
+    expect(bright.y).toBeCloseTo(resting.y, 2);
+  }
   for (const width of [600, 1200, 1500, 1920]) {
     await page.setViewportSize({ width, height: 600 });
     const meteor = await mesa.locator(".mesa-meteor").elementHandle();

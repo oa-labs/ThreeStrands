@@ -135,11 +135,11 @@ describe("InboxLandscape", () => {
     expect(sunCy()).toBeLessThan(morning);
 
     rerender(<InboxLandscape scene={2} now={at(23)} />);
-    const places = () => [...svg().querySelectorAll(".inbox-landscape-star")].map((star) => `${star.getAttribute("cx")},${star.getAttribute("cy")}`);
+    const places = () => [...svg().querySelectorAll(".inbox-landscape-star")].map(star => star.getAttribute("transform"));
     const first = places();
     rerender(<InboxLandscape scene={2} now={at(2)} />);
     expect(places()).toEqual(first);
-    expect(first.length).toBeGreaterThan(0);
+    expect(new Set(first).size).toBe(36);
   });
 
   it("varies Mesa flights and gusts between visits and keeps them stable across clock updates", () => {

@@ -87,6 +87,35 @@ function Glow({ x, y, radius, color }: { x: number; y: number; radius: number; c
   </g>;
 }
 
+// Pick highlights from the fixed Mesa sky, clear of the moon and recap.
+// The first 14 positions are also visible at twilight.
+const mesaDiamond = "M0 -8C1 -2.5 2 -1 7 0C2 1 1 2.5 0 8C-1 2.5 -2 1 -7 0C-2 -1 -1 -2.5 0 -8Z";
+function mesaStar(i: number, x: number, y: number, r: number, color: string) {
+  const kind = [4, 17].includes(i) ? "sparkle" : [2, 12, 15, 26, 31].includes(i) ? "diamond"
+    : [3, 6, 11, 18, 20, 21, 24, 29, 33].includes(i) ? "round" : "dot";
+  const position = `translate(${x} ${y})`;
+  if (kind === "dot") {
+    return <circle key={i} className="inbox-landscape-star" data-star={kind} transform={position}
+      r={r * .65} fill={mix(color, "black", 48 + Math.round(hash01(i + 3) * 44))} />;
+  }
+  const size = kind === "sparkle" ? 1.35 : .72 + r * .14;
+  const style = {
+    animationDuration: `${12 + hash01(i) * 11}s`,
+    animationDelay: `-${hash01(i + 1) * 12}s`,
+    "--star-peak": kind === "round" ? 1.15 : kind === "diamond" ? 1.24 : 1.3,
+  } as CSSProperties;
+
+  return <g key={i} className="inbox-landscape-star" data-star={kind} transform={`${position} scale(${size})`}
+    fill={kind === "round" ? color : mix(color, "white", 35)}>
+    {/* A steady pinprick remains as the tapered rays fade back into the sky. */}
+    {kind !== "round" && <circle r="1.55" opacity=".8" />}
+    <g className="mesa-twinkle" style={style}>
+      {kind === "round" ? <circle r="2.35" /> : <path d={mesaDiamond} />}
+      {kind === "sparkle" && <path d={mesaDiamond} transform="rotate(45) scale(.74)" opacity=".8" />}
+    </g>
+  </g>;
+}
+
 function StarLayer({ palette, phase, seed, twinkle }: { palette: Palette; phase: SkyPhase; seed: number; twinkle: boolean }) {
   const count = phase === "night" ? 36 : 14;
   return <g>
@@ -94,12 +123,9 @@ function StarLayer({ palette, phase, seed, twinkle }: { palette: Palette; phase:
       const x = 30 + hash01(seed * 100 + i * 3) * (WIDTH - 60);
       const y = 24 + hash01(seed * 100 + i * 3 + 1) * 300;
       const r = 1 + hash01(seed * 100 + i * 3 + 2) * 1.5;
-      const shimmer = twinkle && i % 4 === 0;
-      return <circle key={`${seed}:${i}`} className={shimmer ? "inbox-landscape-star mesa-twinkle" : "inbox-landscape-star"}
-        cx={x} cy={y} r={r} opacity={0.4 + hash01(seed + i) * 0.6}
-        style={{ fill: palette.star, ...(shimmer && {
-          animationDuration: `${5 + hash01(i) * 6}s`, animationDelay: `-${hash01(i + 1) * 9}s`,
-        }) }} />;
+      if (twinkle) return mesaStar(i, x, y, r, palette.star);
+      return <circle key={`${seed}:${i}`} className="inbox-landscape-star" cx={x} cy={y} r={r}
+        opacity={0.4 + hash01(seed + i) * 0.6} style={{ fill: palette.star }} />;
     })}
   </g>;
 }

@@ -39,9 +39,24 @@ it("thins out Mesa flights at twilight and clears the sky for meteors at night",
   expect(container.querySelector(".mesa-twinkle")).toBeNull();
 });
 
+it("keeps the twilight highlights in place as the Mesa sky fills in", () => {
+  const { container, rerender } = render(mesa(19));
+  const stars = (kind: string) => [...container.querySelectorAll(`[data-star="${kind}"]`)];
+  const counts = () => ["dot", "round", "diamond", "sparkle"].map(kind => stars(kind).length);
+  expect(counts()).toEqual([8, 3, 2, 1]);
+  const early = stars("sparkle")[0];
+  rerender(mesa(22));
+  expect(stars("sparkle")[0]).toBe(early);
+  expect(counts()).toEqual([20, 9, 5, 2]);
+  for (const dot of stars("dot")) expect(dot.querySelector(".mesa-twinkle")).toBeNull();
+  for (const round of stars("round")) expect(round.querySelector(".mesa-twinkle circle")).toBeTruthy();
+  for (const diamond of stars("diamond")) expect(diamond.querySelectorAll("path")).toHaveLength(1);
+  for (const sparkle of stars("sparkle")) expect(sparkle.querySelectorAll("path")).toHaveLength(2);
+});
+
 it("keeps most stars steady and preserves a pending meteor across minute updates", () => {
   const { container, rerender } = render(mesa(22));
-  const stars = container.querySelectorAll<SVGCircleElement>(".mesa-twinkle");
+  const stars = container.querySelectorAll<SVGGElement>(".mesa-twinkle");
   expect(stars.length).toBeGreaterThan(1);
   expect(stars.length).toBeLessThan(container.querySelectorAll(".inbox-landscape-star").length / 2);
   expect(new Set([...stars].map(star => star.style.animationDuration)).size).toBe(stars.length);
