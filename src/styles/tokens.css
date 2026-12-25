@@ -155,7 +155,10 @@
   --duration-buoy: 4.8s;
   --duration-whale: 6s;
   --duration-mesa-gust: 3.6s;
-  --duration-mesa-streak: .85s;
+  --duration-vista-streak: .85s;
+  --duration-snow: 16s;
+  --duration-smoke: 7s;
+  --duration-village-lamp: 14s;
   --duration-recording-pulse: 1.6s; /* subtle live pulse for active recording dot */
   --all-accounts-mark: conic-gradient(#4285F4, #34A853, #EA4335, #FBBC05, #4285F4);
   --ease-emphasized: cubic-bezier(0.2, 0.8, 0.2, 1); /* surfaces that rise into place */

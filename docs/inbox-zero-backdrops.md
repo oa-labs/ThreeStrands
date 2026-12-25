@@ -99,10 +99,24 @@ shortens as it turns, and sweeps back into view on the opposite side.
 A rotation takes 14 seconds. At night the birds and whale give way to
 the beacon, moving water and the four kinds of stars.
 
+## Snowy Village
+
+Select the eighth dot. Four depth layers of snowflakes drift and sway at
+different speeds across daylight, twilight and night. Each cabin sends up
+its own rising, expanding chimney smoke on a separate rhythm.
+
+At twilight the first 14 stars appear and two cabin windows stay lit while
+the remaining four take turns warming up and going dark for 14 seconds,
+starting after 3–6 seconds and then waiting 8–18 seconds between turns. At
+night the sky fills in with all 36 stars (16 twinkling), three windows stay
+lit as anchors while the other three cycle after 5–10 seconds and then wait
+14–28 seconds, and a shooting star streaks across one side of the sky every
+1–3 minutes.
+
 ## Scenes and possibilities
 
-Lighthouse and Desert Mesa have animated treatments. The remaining rows
-are ideas for future work.
+Lighthouse, Desert Mesa and Snowy Village have animated treatments. The
+remaining rows are ideas for future work.
 
 | Scene | Ambient movement | Occasional activity | Rare discovery |
 | --- | --- | --- | --- |

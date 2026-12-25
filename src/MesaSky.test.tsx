@@ -13,10 +13,10 @@ function finish(element: Element, animationName: string) {
 it("thins out Mesa flights at twilight and clears the sky for meteors at night", () => {
   const { container, rerender } = render(mesa(17, 59));
   expect(container.querySelector(".vista-flock")).toBeTruthy();
-  expect(container.querySelector(".mesa-meteor, .vista-twinkle, .mesa-rabbit")).toBeNull();
+  expect(container.querySelector(".vista-meteor, .vista-twinkle, .mesa-rabbit")).toBeNull();
   rerender(mesa(18));
   expect(container.querySelector(".vista-twinkle")).toBeTruthy();
-  expect(container.querySelector(".mesa-meteor")).toBeNull();
+  expect(container.querySelector(".vista-meteor")).toBeNull();
   const sizes = new Set<number>();
   for (let pass = 0; pass < 20; pass++) {
     const birds = container.querySelectorAll<SVGGElement>(".vista-flight");
@@ -31,9 +31,9 @@ it("thins out Mesa flights at twilight and clears the sky for meteors at night",
   expect(sizes).toEqual(new Set([1, 2]));
   rerender(mesa(21));
   expect(container.querySelector(".vista-flock, .landscape-birds")).toBeNull();
-  expect(container.querySelector(".mesa-meteor")).toBeTruthy();
+  expect(container.querySelector(".vista-meteor")).toBeTruthy();
   rerender(mesa(5));
-  expect(container.querySelector(".mesa-meteor")).toBeNull();
+  expect(container.querySelector(".vista-meteor")).toBeNull();
   expect(container.querySelector(".vista-flock")).toBeTruthy();
   rerender(mesa(6));
   expect(container.querySelector(".vista-twinkle")).toBeNull();
@@ -63,15 +63,15 @@ it("keeps most stars steady and preserves a pending meteor across minute updates
   const routes = new Set<string | null>();
   const waits = new Set<number>();
   for (let i = 0; i < 12; i++) {
-    const meteor = container.querySelector<SVGGElement>(".mesa-meteor")!;
+    const meteor = container.querySelector<SVGGElement>(".vista-meteor")!;
     const delay = parseFloat(meteor.style.animationDelay);
     expect(delay).toBeGreaterThanOrEqual(60);
     expect(delay).toBeLessThan(180);
     waits.add(delay);
     routes.add(meteor.parentElement!.getAttribute("transform"));
     rerender(mesa(22, i + 1));
-    expect(container.querySelector(".mesa-meteor")).toBe(meteor);
-    finish(meteor, "mesa-streak");
+    expect(container.querySelector(".vista-meteor")).toBe(meteor);
+    finish(meteor, "vista-streak");
     expect(meteor.isConnected).toBe(false);
   }
   expect(waits.size).toBeGreaterThan(1);

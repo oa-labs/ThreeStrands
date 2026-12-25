@@ -30,7 +30,8 @@ describe("interface motion", () => {
     const decorativeLimits = new Map([
       ["inbox-flight", 1800], ["vista-cross", 22_000], ["vista-soar", 22_000], ["vista-flap", 22_000],
       ["whale-surface", 6000], ["whale-dive", 6000], ["whale-breath", 6000],
-      ["mesa-gust", 4000], ["mesa-streak", 1000],
+      ["mesa-gust", 4000], ["vista-streak", 1000],
+      ["village-lamp", 14_000],
     ]);
     css.walkDecls("animation", (declaration) => {
       if (declaration.value.includes("infinite")) return;

@@ -398,7 +398,7 @@ function SkyFlock({ fill, seed, dusk, gulls = false }: { fill: string; seed: num
   </g>;
 }
 
-function MesaMeteor({ fill, seed }: { fill: string; seed: number }) {
+function SkyMeteor({ fill, seed }: { fill: string; seed: number }) {
   const [pass, setPass] = useState(0);
   const route = seed + 50 + pass * 100;
   // Streak outwards on either side of the recap, with a tapered tail behind the head.
@@ -408,8 +408,10 @@ function MesaMeteor({ fill, seed }: { fill: string; seed: number }) {
   const y = 137 + hash01(route + 2) * 40;
   const angle = 18 + hash01(route + 3) * 17;
   return <g key={pass} fill={fill} transform={`translate(${x} ${y}) scale(${direction} 1) rotate(${angle})`}>
-    <g className="mesa-meteor" style={{ animationDelay: `${60 + hash01(route + 4) * 119}s` }}
-      onAnimationEnd={() => setPass(pass + 1)}>
+    <g className="vista-meteor" style={{ animationDelay: `${60 + hash01(route + 4) * 119}s` }}
+      onAnimationEnd={event => {
+        if (event.animationName === "vista-streak") setPass(pass + 1);
+      }}>
       <path d="M-78 0L0 -1.4V1.4Z" opacity=".65" />
       <circle r="2.3" />
     </g>
@@ -421,7 +423,7 @@ function DesertScene({ palette: p, phase, lit, now }: SceneCtx) {
   const [seed] = useState(() => now.getTime() % 86_400_000);
   return <g data-detail="desert-mesa">
     {phase === "night"
-      ? <MesaMeteor fill={p.star} seed={seed} />
+      ? <SkyMeteor fill={p.star} seed={seed} />
       : <SkyFlock key={phase} dusk={phase === "dusk"} fill={lit ? p.pale : mix(p.fore, "var(--text)", 48)} seed={seed} />}
     <path fill={p.far} d="M0 395L109 372 165 413 420 437 561 397 582 359 698 354 711 390 781 414 896 390 1200 405V675H0Z" />
     <path fill={p.mid} d="M0 466L147 411 210 384 226 324 247 318 260 273 392 278 405 299 420 301 428 372 481 419 561 450 739 448 810 395 835 334 873 331 876 363 892 357 906 310 956 307 967 373 992 381 1022 416 1200 461V675H0Z" />
@@ -703,13 +705,76 @@ function CanyonScene({ palette: p, lit }: SceneCtx) {
   </g>;
 }
 
-function SnowVillageScene({ palette: p, lit }: SceneCtx) {
-  const cabins = [
-    { x: 563, y: 473, w: 88 },
-    { x: 695, y: 447, w: 104 },
-    { x: 814, y: 489, w: 112 },
-  ];
+const VILLAGE_CABINS = [
+  { x: 563, y: 473, w: 88, smokeDuration: 6.6, smokeOffset: 1.2 },
+  { x: 695, y: 447, w: 104, smokeDuration: 7.9, smokeOffset: 4.1 },
+  { x: 814, y: 489, w: 112, smokeDuration: 7.2, smokeOffset: 2.7 },
+] as const;
+
+const VILLAGE_WINDOWS = VILLAGE_CABINS.flatMap((cabin, cabinIndex) => [0, 1].map(side => ({
+  id: cabinIndex * 2 + side,
+  x: cabin.x + (side === 0 ? 13 : cabin.w - 33),
+  y: cabin.y + 18,
+  glowRadius: cabin.w * 0.56,
+})));
+
+const VILLAGE_SNOW_LAYERS = [
+  { duration: 22, delay: -4, sway: 12, minR: 1.5, maxR: 2.2 },
+  { duration: 17.5, delay: -7.4, sway: -16, minR: 1.9, maxR: 2.7 },
+  { duration: 14, delay: -9.2, sway: 20, minR: 2.3, maxR: 3.2 },
+  { duration: 11.5, delay: -10.1, sway: -24, minR: 2.7, maxR: 3.7 },
+] as const;
+
+function VillageWindowLights({ palette: p, night, seed }: { palette: Palette; night: boolean; seed: number }) {
+  const anchors = new Set(night ? [1, 2, 4] : [1, 4]);
+  const candidates = night ? [0, 3, 5] : [0, 2, 3, 5];
+  const [event, setEvent] = useState(() => ({
+    pass: 0,
+    slot: Math.floor(hash01(seed + 80) * candidates.length),
+  }));
+  const route = seed + 80 + event.pass * 100;
+  const wait = night
+    ? (event.pass === 0 ? 5000 + hash01(route + 1) * 5000 : 14_000 + hash01(route + 1) * 14_000)
+    : (event.pass === 0 ? 3000 + hash01(route + 1) * 3000 : 8000 + hash01(route + 1) * 10_000);
+  const activeId = candidates[event.slot];
+
+  return <g>
+    {VILLAGE_WINDOWS.map(win => {
+      if (anchors.has(win.id)) {
+        return <g key={win.id} className="village-window-steady">
+          <Glow x={win.x + 9} y={win.y + 10} radius={win.glowRadius} color={p.glow} />
+          <rect x={win.x} y={win.y} width="18" height="20" style={{ fill: p.glow }} />
+        </g>;
+      }
+      if (win.id === activeId) {
+        return <g key={`${win.id}:${event.pass}`}
+          className="village-window-lit village-window-glow"
+          data-window={win.id}
+          style={{ "--lamp-wait": `${Math.round(wait)}ms` } as CSSProperties}
+          onAnimationEnd={e => {
+            if (e.animationName !== "village-lamp") return;
+            setEvent(({ pass, slot }) => {
+              const nextPass = pass + 1;
+              const step = 1 + Math.floor(hash01(seed + 80 + nextPass * 100) * (candidates.length - 1));
+              return { pass: nextPass, slot: (slot + step) % candidates.length };
+            });
+          }}>
+          <Glow x={win.x + 9} y={win.y + 10} radius={win.glowRadius} color={p.glow} />
+          <rect x={win.x} y={win.y} width="18" height="20" style={{ fill: p.glow }} />
+        </g>;
+      }
+      return <g key={win.id} className="village-window-lit" data-window={win.id}>
+        <Glow x={win.x + 9} y={win.y + 10} radius={win.glowRadius} color={p.glow} />
+        <rect x={win.x} y={win.y} width="18" height="20" style={{ fill: p.glow }} />
+      </g>;
+    })}
+  </g>;
+}
+
+function SnowVillageScene({ palette: p, phase, lit, now }: SceneCtx) {
+  const [seed] = useState(() => now.getTime() % 86_400_000);
   return <g data-detail="snowy-village">
+    {phase === "night" && <SkyMeteor fill={p.star} seed={seed} />}
     <path fill={p.far} d="M0 340L212 392 354 330 490 385 636 404 862 344 951 375 1100 323 1200 355V540H0Z" />
     <path fill={p.snowNear} d="M0 340L212 392 354 330 490 385 544 407 350 350 289 394 296 378 202 412Z M710 384L862 344 951 375 1100 323 1200 355 1093 340 964 397 853 365Z" />
     <Grove x={0} y={465} width={1200} height={76} fill={p.mid} />
@@ -733,7 +798,7 @@ function SnowVillageScene({ palette: p, lit }: SceneCtx) {
       <path fill="none" stroke={p.fore} strokeWidth="3" d="M0 17H61Q74 16 69 8M10 17V5M51 17V5M69 9Q89 -9 97 19" />
       <path fill={p.accent} d="M-3 0H61V7H-3Z" />
     </g>
-    {cabins.map(({ x, y, w }) => <g key={x}>
+    {VILLAGE_CABINS.map(({ x, y, w, smokeDuration, smokeOffset }) => <g key={x}>
       <ellipse cx={x + w / 2} cy={y + w * 0.58 + 4} rx={w * 0.56} ry="8" opacity="0.8" style={{ fill: p.snowNear }} />
       <rect x={x} y={y} width={w} height={w * 0.58} style={{ fill: p.fore }} />
       <rect x={x + w - 14} y={y} width="14" height={w * 0.58} opacity="0.85" style={{ fill: mix(p.fore, "black", 78) }} />
@@ -742,16 +807,32 @@ function SnowVillageScene({ palette: p, lit }: SceneCtx) {
       <path d={`M${x - 14} ${y + 6} L${x + w / 2} ${y - 44} L${x + w + 14} ${y + 6}`} fill="none" strokeWidth="3" strokeLinecap="round" opacity="0.7" style={{ stroke: p.snowNear }} />
       {[0.28, 0.5, 0.72].map((f) => <path key={f} d={`M${x + w * f - 3} ${y - 5} h6 l-3 18 Z`} opacity="0.9" style={{ fill: p.snowNear }} />)}
       <rect x={x + w - 34} y={y - 36} width="13" height="30" style={{ fill: p.fore }} />
-      <circle cx={x + w - 28} cy={y - 48} r="7" opacity="0.6" style={{ fill: p.snowFar }} />
-      <circle cx={x + w - 20} cy={y - 62} r="10" opacity="0.45" style={{ fill: p.snowFar }} />
-      <circle cx={x + w - 10} cy={y - 78} r="13" opacity="0.32" style={{ fill: p.snowFar }} />
-      {lit && <Glow x={x + w / 2} y={y + 27} radius={w * 0.76} color={p.glow} />}
-      <rect x={x + 13} y={y + 18} width="18" height="20" style={{ fill: lit ? p.glow : p.snowFar }} />
-      <rect x={x + w - 33} y={y + 18} width="18" height="20" style={{ fill: lit ? p.glow : p.snowFar }} />
-      <path d={`M${x + 22} ${y + 18}v20m-9 -10h18 M${x + w - 24} ${y + 18}v20m-9 -10h18`} fill="none" strokeWidth="3" style={{ stroke: p.fore }} />
+      <g className="village-smoke-static" style={{ fill: p.snowFar }}>
+        <circle cx={x + w - 28} cy={y - 48} r="7" opacity="0.6" />
+        <circle cx={x + w - 20} cy={y - 62} r="10" opacity="0.45" />
+        <circle cx={x + w - 10} cy={y - 78} r="13" opacity="0.32" />
+      </g>
+      <g className="village-smoke-plume" transform={`translate(${x + w - 28} ${y - 40})`} opacity=".58" style={{ fill: p.snowFar }}>
+        {[0, 1, 2].map(puff => (
+          <g key={puff} className="village-smoke" style={{
+            "--smoke-duration": `${smokeDuration}s`,
+            animationDelay: `${-(smokeOffset + (puff * smokeDuration) / 3)}s`,
+          } as CSSProperties}>
+            <circle r="6" />
+          </g>
+        ))}
+      </g>
+      <rect x={x + 13} y={y + 18} width="18" height="20" style={{ fill: lit ? mix(p.fore, p.snowFar, 72) : p.snowFar }} />
+      <rect x={x + w - 33} y={y + 18} width="18" height="20" style={{ fill: lit ? mix(p.fore, p.snowFar, 72) : p.snowFar }} />
       <rect x={x + w / 2 - 10} y={y + 26} width="20" height={w * 0.58 - 26} style={{ fill: p.snowFar }} />
       <circle cx={x + w / 2 + 5} cy={y + w * 0.58 - 14} r="2.5" style={{ fill: p.fore }} />
     </g>)}
+    {lit && <VillageWindowLights key={phase} palette={p} night={phase === "night"} seed={seed} />}
+    <g fill="none" strokeWidth="3" style={{ stroke: p.fore }}>
+      {VILLAGE_CABINS.map(({ x, y, w }) => (
+        <path key={x} d={`M${x + 22} ${y + 18}v20m-9 -10h18 M${x + w - 24} ${y + 18}v20m-9 -10h18`} />
+      ))}
+    </g>
     <g style={{ stroke: p.fore }} strokeWidth="6" strokeLinecap="round" fill="none">
       <path d="M250 590 V500 M250 540 L214 508 M250 526 L288 496 M252 512 L228 484 M252 510 L282 480 M250 552 L222 532 M250 548 L280 528" />
       <path d="M430 606 V524 M430 562 L402 536 M430 550 L462 524 M430 574 L408 556 M430 570 L456 552" />
@@ -786,7 +867,25 @@ function SnowVillageScene({ palette: p, lit }: SceneCtx) {
     <Pine x={64} y={613} s={1.5} fill={p.fore} />
     <Pine x={1136} y={612} s={1.3} fill={p.fore} />
     <g className="inbox-landscape-snow" style={{ fill: p.snowDot }}>
-      {Array.from({ length: 42 }, (_, i) => <circle key={`snow:${i}`} cx={hash01(i * 3 + 5) * WIDTH} cy={hash01(i * 3 + 6) * 430 + 20} r={1.8 + hash01(i * 3 + 7) * 2} opacity={0.35 + hash01(i + 40) * 0.55} />)}
+      {VILLAGE_SNOW_LAYERS.map((layer, layerIndex) => (
+        <g key={layerIndex} className="village-snow" style={{
+          "--snow-duration": `${layer.duration}s`,
+          "--snow-sway": `${layer.sway}px`,
+          animationDelay: `${layer.delay}s`,
+        } as CSSProperties}>
+          {Array.from({ length: 42 }, (_, i) => i)
+            .filter(i => i % VILLAGE_SNOW_LAYERS.length === layerIndex)
+            .map(i => (
+              <circle
+                key={`snow:${i}`}
+                cx={hash01(i * 3 + 5) * WIDTH}
+                cy={hash01(i * 3 + 6) * 430 + 20}
+                r={layer.minR + hash01(i * 3 + 7) * (layer.maxR - layer.minR)}
+                opacity={0.35 + hash01(i + 40) * 0.55}
+              />
+            ))}
+        </g>
+      ))}
     </g>
   </g>;
 }
@@ -1000,7 +1099,7 @@ export function InboxLandscape({ scene, now }: { scene: number; now: Date }) {
       </linearGradient>
     </defs>
     <rect width={WIDTH} height={HEIGHT} style={{ fill: `url(#${skyId})` }} />
-    {phase === "day" ? null : <StarLayer palette={palette} phase={phase} seed={index + 1} twinkle={Scene === DesertScene || Scene === LighthouseScene} />}
+    {phase === "day" ? null : <StarLayer palette={palette} phase={phase} seed={index + 1} twinkle={Scene === DesertScene || Scene === LighthouseScene || Scene === SnowVillageScene} />}
     <CloudLayer palette={palette} phase={phase} seed={index + 3} />
     <Orb palette={palette} phase={phase} now={now} />
     <Scene palette={palette} phase={phase} lit={phase !== "day"} now={now} />
