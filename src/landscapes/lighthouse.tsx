@@ -41,7 +41,7 @@ function LighthouseScene({ palette: p, lit, phase, now }: SceneCtx) {
         <stop offset="1" stopColor={p.glow} stopOpacity="0" />
       </linearGradient>
     </defs>
-    {phase !== "night" && <SkyFlock key={phase} gulls dusk={lit} fill={lit ? p.pale : p.fore} seed={seed} />}
+    {phase !== "night" && <SkyFlock key={phase} kind="gulls" dusk={lit} fill={lit ? p.pale : p.fore} seed={seed} />}
     <path fill={p.far} d="M617 424L708 407 774 413 874 390 916 391 1060 351 1200 365V427Z" />
     <path fill={p.mid} d="M883 431L989 399 1050 406 1169 380 1200 390V436Z" />
     <path fill={p.water} d="M0 421H1200V675H0Z" />

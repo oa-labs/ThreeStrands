@@ -86,7 +86,7 @@ a longer pause in each cycle.
 
 | Scene | Status | Ambient movement | Occasional activity | Rare discovery |
 | --- | --- | --- | --- | --- |
-| Alpine Peaks | Static | Snow drifting off summits | Soaring eagles | A distant avalanche |
+| Alpine Peaks | Animated | Windblown snow and lodge smoke | Soaring eagles | A shooting star |
 | Lighthouse | Animated | Wave crests and an evening beacon | Gulls riding the wind | A distant whale surfacing |
 | Desert Mesa | Animated | Brush bending and stars twinkling | Birds crossing the mesas | A shooting star |
 | Pine Forest | Animated | Swaying treetops | Falling leaves | Fireflies gathering at dusk |
@@ -99,8 +99,11 @@ a longer pause in each cycle.
 
 ## Alpine Peaks
 
-Select the first dot. Currently static. Ideas above list possible ambient
-movement, occasional activity and a rare discovery.
+Select the first dot. A gust lifts snow from the near summit, then the
+farther ridge. Smoke rises from the lodge in the same direction. One or two
+eagles bank over the valley by day and less often in twilight. At night
+the eagles give way to an occasional meteor. Reduced motion restores
+the original smoke plume and still daytime silhouettes.
 
 ## Lighthouse
 

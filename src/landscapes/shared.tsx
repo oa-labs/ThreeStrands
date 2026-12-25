@@ -243,11 +243,11 @@ export function Fireflies({ points, color, className }: {
 
 // The last bird's exit starts the next quiet interval. CSS delays pause with
 // the scene, so leaving the window never builds up a queue of encounters.
-export function SkyFlock({ fill, seed, dusk, gulls = false }: { fill: string; seed: number; dusk: boolean; gulls?: boolean }) {
+export function SkyFlock({ fill, seed, dusk, kind }: { fill: string; seed: number; dusk: boolean; kind?: "gulls" | "eagles" }) {
   const [pass, setPass] = useState(0);
   const route = seed + pass * 100;
   const size = hash01(route);
-  const count = dusk ? (size < .7 ? 1 : 2)
+  const count = dusk || kind === "eagles" ? (size < .7 ? 1 : 2)
     : size < .18 ? 1 : size < .63 ? 2 : size < .84 ? 3 : size < .95 ? 4 : 5;
   const gap = hash01(route + 1);
   const wait = pass === 0 ? 2000 + gap * 2600 : dusk ? 45_000 + gap * 45_000 : 20_000 + gap * 25_000;
@@ -279,7 +279,8 @@ export function SkyFlock({ fill, seed, dusk, gulls = false }: { fill: string; se
           <g transform={`translate(0 ${rise}) scale(${scale})`}>
             <path d="M-7 2L-1 -1Q2 -4 4 -1L7 0L2 1L-2 1L-7 4Z" />
             <g className="vista-wings">
-              <path d={gulls
+              <path d={kind === "eagles"
+                ? "M0 1L-13 -1L-22 -6L-16 -5L-21 -8L-14 -6Q-6 -7 0 -2Q6 -7 14 -6L21 -8L16 -5L22 -6L13 -1Z" : kind === "gulls"
                 ? "M0 1Q-9 -6 -20 -2Q-10 -10 0 -2Q10 -10 20 -2Q10 -6 0 1Z"
                 : "M0 1Q-6 -4 -15 -6Q-6 -7 0 -2Q5 -8 15 -7Q6 -5 1 1Z"} />
             </g>

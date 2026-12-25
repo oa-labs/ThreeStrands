@@ -1,1 +1,18 @@
-/* Scene-specific motion rules for Alpine Peaks go here. */
+:root { --duration-alpine-gust: 14s; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .alpine-snow { opacity: 0; animation: alpine-gust var(--duration-alpine-gust) ease-out infinite; }
+  .alpine-smoke { animation: village-smoke-rise var(--duration-smoke) ease-out infinite; }
+  [data-detail="alpine-peaks"] .vista-wings { animation-name: alpine-bank; }
+}
+@keyframes alpine-gust {
+  0%, 34%, 100% { opacity: 0; }
+  0% { transform: translate(-6px, 1px) scale(.45); }
+  8% { opacity: 1; }
+  34%, 100% { transform: translate(85px, -18px) scale(1.6); }
+}
+@keyframes alpine-bank {
+  0%, 45%, 100% { transform: rotate(0deg); }
+  24% { transform: rotate(-12deg) scaleY(.52); }
+  72% { transform: rotate(10deg) scaleY(.72); }
+}
