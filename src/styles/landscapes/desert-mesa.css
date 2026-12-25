@@ -1,0 +1,18 @@
+:root {
+  --duration-mesa-gust: 3.6s;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .mesa-brush {
+    transform-box: fill-box;
+    transform-origin: center bottom;
+    animation: mesa-gust var(--duration-mesa-gust) ease-in-out var(--gust-wait);
+  }
+}
+@keyframes mesa-gust {
+  18% { transform: skewX(var(--gust-lean)); }
+  33% { transform: skewX(calc(var(--gust-lean) * .35)); }
+  47% { transform: skewX(calc(var(--gust-lean) * .72)); }
+  70% { transform: skewX(calc(var(--gust-lean) * -.18)); }
+  85% { transform: skewX(calc(var(--gust-lean) * .08)); }
+}

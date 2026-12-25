@@ -1,0 +1,67 @@
+:root {
+  --duration-lake-glint: 8s;
+  --duration-lake-drift: 34s;
+  --duration-lake-stroke: 9s;
+  --duration-fish: 3s;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .lake-glint {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: lake-glint var(--duration-lake-glint) ease-in-out infinite;
+  }
+  .lake-canoe { animation: lake-drift var(--duration-lake-drift) ease-in-out infinite; }
+  .lake-paddle {
+    transform-origin: 716px 495px;
+    animation: lake-stroke var(--duration-lake-stroke) ease-in-out infinite;
+  }
+  .lake-wake { animation: lake-wake var(--duration-lake-stroke) ease-out infinite; }
+  .lake-fish { animation: fish-leap var(--duration-fish) linear var(--fish-wait); }
+  .lake-spray { animation: fish-spray var(--duration-fish) ease-out var(--fish-wait); }
+  .lake-splash { animation: fish-ring var(--duration-fish) ease-out var(--fish-wait); }
+}
+@keyframes lake-glint {
+  0%, 100% { opacity: var(--opacity-starlight); transform: translateY(2px) scaleX(.45); }
+  46% { opacity: 1; transform: translateY(-2px) scaleX(1.15); }
+}
+@keyframes lake-drift {
+  0%, 100% { transform: translate(-18px, 1px); }
+  24% { transform: translate(5px, -2px); }
+  48% { transform: translate(23px, 1px); }
+  73% { transform: translate(8px, -1px); }
+}
+/* Pivot at the hands, draw the blade back, then lift it clear of the ring. */
+@keyframes lake-stroke {
+  0%, 38%, 100% { transform: rotate(0deg) scaleY(1); }
+  8% { transform: rotate(-12deg) scaleY(1); }
+  22% { transform: rotate(26deg) scaleY(1); }
+  29% { transform: rotate(15deg) scaleY(.76); }
+}
+@keyframes lake-wake {
+  0%, 19% { opacity: 0; transform: scale(.18); }
+  25% { opacity: 1; }
+  49%, 100% { opacity: 0; transform: scale(1.6); }
+}
+/* A short arc above the surface followed by two seconds of spreading rings. */
+@keyframes fish-leap {
+  0% { opacity: 0; transform: translate(-32px, 0) rotate(-62deg); }
+  3% { opacity: 1; transform: translate(-26px, -10px) rotate(-56deg); }
+  8% { transform: translate(-16px, -23px) rotate(-43deg); }
+  12% { transform: translate(-8px, -28px) rotate(-25deg); }
+  16% { transform: translate(0, -30px) rotate(0deg); }
+  20% { transform: translate(8px, -28px) rotate(25deg); }
+  24% { transform: translate(16px, -23px) rotate(43deg); }
+  29% { opacity: 1; transform: translate(26px, -10px) rotate(56deg); }
+  32%, 100% { opacity: 0; transform: translate(32px, 0) rotate(62deg); }
+}
+@keyframes fish-spray {
+  0%, 30% { opacity: 0; transform: scale(.3); }
+  37% { opacity: 1; transform: translateY(-6px) scale(1); }
+  48%, 100% { opacity: 0; transform: translateY(4px) scale(2, .6); }
+}
+@keyframes fish-ring {
+  0%, 30% { opacity: 0; transform: scale(.2); }
+  36% { opacity: 1; }
+  100% { opacity: 0; transform: scale(1.6); }
+}

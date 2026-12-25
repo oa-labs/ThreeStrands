@@ -24,6 +24,16 @@
 @import "./styles/motion.css";
 @import "./styles/workspaces.css";
 @import "./styles/inboxZero.css";
+@import "./styles/landscapes/alpine-peaks.css";
+@import "./styles/landscapes/lighthouse.css";
+@import "./styles/landscapes/desert-mesa.css";
+@import "./styles/landscapes/pine-forest.css";
+@import "./styles/landscapes/lake-canoe.css";
+@import "./styles/landscapes/prairie-barn.css";
+@import "./styles/landscapes/canyon-river.css";
+@import "./styles/landscapes/snowy-village.css";
+@import "./styles/landscapes/vineyard-hills.css";
+@import "./styles/landscapes/waterfall.css";
 @import "./styles/files.css";
 @import "./styles/notes.css";
 @import "./styles/availability.css";

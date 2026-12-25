@@ -1,0 +1,30 @@
+:root {
+  --duration-snow: 16s;
+  --duration-smoke: 7s;
+  --duration-village-lamp: 14s;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .village-snow { animation: village-snowfall var(--snow-duration, var(--duration-snow)) linear infinite; }
+  .village-smoke { animation: village-smoke-rise var(--smoke-duration, var(--duration-smoke)) ease-out infinite; }
+  .village-window-lit { opacity: 0; }
+  .village-window-glow { animation: village-lamp var(--duration-village-lamp) ease-in-out var(--lamp-wait); }
+}
+@keyframes village-snowfall {
+  0% { transform: translate(0, -110px); opacity: 0; }
+  12% { opacity: 1; }
+  33% { transform: translate(var(--snow-sway), 6px); }
+  67% { transform: translate(calc(var(--snow-sway) * -.55), 125px); }
+  86% { opacity: 1; }
+  100% { transform: translate(calc(var(--snow-sway) * .5), 240px); opacity: 0; }
+}
+@keyframes village-smoke-rise {
+  0% { transform: translate(0, 0) scale(.75); opacity: 0; }
+  16% { transform: translate(3px, -10px) scale(1.05); opacity: 1; }
+  55% { transform: translate(15px, -35px) scale(1.65); opacity: var(--opacity-disabled); }
+  100% { transform: translate(30px, -68px) scale(2.35); opacity: 0; }
+}
+@keyframes village-lamp {
+  0%, 100% { opacity: 0; }
+  8%, 90% { opacity: 1; }
+}

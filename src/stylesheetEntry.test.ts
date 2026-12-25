@@ -13,13 +13,16 @@ describe("stylesheet entry", () => {
 
   it("imports every partial in src/styles exactly once", () => {
     const imported = entry.split("\n").flatMap((line) => line.match(importLine)?.[1] ?? []).filter((path) => path.startsWith("styles/"));
-    const partials = readdirSync("src/styles").filter((name) => name.endsWith(".css")).map((name) => `styles/${name}`);
+    const partials = readdirSync("src/styles", { recursive: true, encoding: "utf8" })
+      .filter((name) => name.endsWith(".css"))
+      .map((name) => `styles/${name.replace(/\\/g, "/")}`);
     expect([...imported].sort()).toEqual([...partials].sort());
     expect(new Set(imported).size).toBe(imported.length);
   });
 
   it("keeps imports out of the partials, where CSS would ignore them after the first rule", () => {
-    const nested = readdirSync("src/styles").filter((name) => /^@import\b/m.test(readFileSync(`src/styles/${name}`, "utf8")));
+    const nested = readdirSync("src/styles", { recursive: true, encoding: "utf8" })
+      .filter((name) => name.endsWith(".css") && /^@import\b/m.test(readFileSync(`src/styles/${name}`, "utf8")));
     expect(nested).toEqual([]);
   });
 });
