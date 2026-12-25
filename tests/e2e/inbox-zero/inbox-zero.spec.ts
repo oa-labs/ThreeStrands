@@ -101,7 +101,7 @@ test("Inbox zero landscape picker cycles backdrops without replaying the celebra
   }
   const dots = picker.getByRole("radio");
   const scene = page.locator(".inbox-landscape");
-  await expect(dots).toHaveCount(10);
+  await expect(dots).toHaveCount(8);
   const notice = page.locator(".toast").filter({ has: page.getByRole("button", { name: "Undo" }) });
   await expect(notice).toBeVisible();
   expect((await notice.boundingBox())!.y + (await notice.boundingBox())!.height).toBeLessThan((await picker.boundingBox())!.y);
@@ -110,11 +110,11 @@ test("Inbox zero landscape picker cycles backdrops without replaying the celebra
   await picker.getByRole("radio", { name: "Lighthouse" }).click();
   await expect(scene.locator('[data-detail="lighthouse"]')).toBeVisible();
   await dots.nth(1).focus();
-  for (let i = 2; i <= 11; i++) {
+  for (let i = 2; i <= 9; i++) {
     await page.keyboard.press("ArrowRight");
-    await expect(dots.nth(i % 10)).toBeFocused();
-    await expect(dots.nth(i % 10)).toBeChecked();
-    await expect(scene).toHaveAttribute("data-scene", String(i % 10));
+    await expect(dots.nth(i % 8)).toBeFocused();
+    await expect(dots.nth(i % 8)).toBeChecked();
+    await expect(scene).toHaveAttribute("data-scene", String([0, 1, 2, 3, 4, 5, 7, 8][i % 8]));
   }
   await page.keyboard.press("ArrowLeft");
   await expect(dots.first()).toBeChecked();

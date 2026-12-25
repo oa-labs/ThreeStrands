@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { INBOX_BACKDROP_SCENE_LABELS, InboxLandscape } from "./InboxLandscape";
 
-/** Resolve collisions in a predictable order, independent of sidebar reordering. */
+/** Return a picker position, resolving collisions independently of sidebar order. */
 export function inboxScene(accounts: string[], active: string | null) {
   const target = active ?? (accounts.length === 1 ? accounts[0] : null);
   if (!target) return 0;

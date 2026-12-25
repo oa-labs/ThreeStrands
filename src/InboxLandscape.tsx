@@ -14,8 +14,8 @@ import { waterfall } from "./landscapes/waterfall";
 
 /**
  * Decorative inbox landscapes: ten original, account-sized local scenes drawn
- * in code, recoloured by the time of day. The picker and device-local choices
- * share this order. Append new scenes.
+ * in code, recoloured by the time of day. Device-local choices store these indices.
+ * Append new scenes without renumbering existing choices.
  */
 export const INBOX_LANDSCAPE_SCENES: readonly LandscapeScene[] = [
   alpinePeaks,
@@ -30,7 +30,11 @@ export const INBOX_LANDSCAPE_SCENES: readonly LandscapeScene[] = [
   waterfall,
 ];
 
-export const INBOX_BACKDROP_SCENE_LABELS = INBOX_LANDSCAPE_SCENES.map(entry => entry.label);
+export const INBOX_BACKDROP_OPTIONS = INBOX_LANDSCAPE_SCENES.flatMap((entry, scene) =>
+  entry === canyonRiver || entry === waterfall ? [] : [{ label: entry.label, scene }],
+);
+
+export const INBOX_BACKDROP_SCENE_LABELS = INBOX_BACKDROP_OPTIONS.map(option => option.label);
 
 /**
  * One decorative landscape for an inbox, chosen by account-sized `scene`

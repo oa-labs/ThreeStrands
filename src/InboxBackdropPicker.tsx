@@ -1,5 +1,5 @@
 import { useRef, useState, type KeyboardEvent } from "react";
-import { INBOX_BACKDROP_SCENE_LABELS as scenes } from "./InboxLandscape";
+import { INBOX_BACKDROP_OPTIONS as scenes } from "./InboxLandscape";
 import { inboxScene, InboxVista } from "./InboxVista";
 import { readLocalStorage, writeLocalStorage } from "./useLocalStorageState";
 
@@ -11,8 +11,8 @@ function readChoices() {
     const choices = new Map<string, number>();
     const data: unknown = raw && JSON.parse(raw);
     if (data && typeof data === "object" && !Array.isArray(data)) {
-      for (const [scope, index] of Object.entries(data)) {
-        if (Number.isInteger(index) && index >= 0 && index < scenes.length) choices.set(scope, index);
+      for (const [scope, id] of Object.entries(data)) {
+        if (scenes.some(option => option.scene === id)) choices.set(scope, id);
       }
     }
     return choices;
@@ -25,10 +25,10 @@ export function InboxBackdropPicker({ accounts, active }: { accounts: string[]; 
   const buttons = useRef<Array<HTMLButtonElement | null>>([]);
   // With just one account both views represent the same inbox.
   const scope = active ?? (accounts.length === 1 ? accounts[0] : "all");
-  const scene = choices.get(scope) ?? inboxScene(accounts, active);
+  const scene = choices.get(scope) ?? scenes[inboxScene(accounts, active)].scene;
 
   function select(index: number) {
-    const next = new Map(choices).set(scope, index);
+    const next = new Map(choices).set(scope, scenes[index].scene);
     writeLocalStorage(INBOX_BACKDROP_BY_ACCOUNT_KEY, JSON.stringify(Object.fromEntries(next)));
     setChoices(next);
     buttons.current[index]?.focus();
@@ -47,17 +47,17 @@ export function InboxBackdropPicker({ accounts, active }: { accounts: string[]; 
   return <>
     <InboxVista scene={scene} />
     <div className="inbox-backdrop-picker" role="radiogroup" aria-label="Inbox zero backdrop">
-      {scenes.map((label, index) => (
+      {scenes.map(({ label, scene: id }, index) => (
         <button
           key={label}
           className="inbox-backdrop-dot"
           ref={button => { buttons.current[index] = button; }}
           type="button"
           role="radio"
-          aria-checked={index === scene}
+          aria-checked={id === scene}
           aria-label={label}
           title={label}
-          tabIndex={index === scene ? 0 : -1}
+          tabIndex={id === scene ? 0 : -1}
           onClick={() => select(index)}
           onKeyDown={event => onKeyDown(event, index)}
         />

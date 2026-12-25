@@ -9,13 +9,13 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("resolves account collisions through ten scenes independently of sidebar order", () => {
-  const ids = Array.from({ length: 10 }, (_, i) => `box${i * 10}@example.org`);
+it("resolves account collisions through eight scenes independently of sidebar order", () => {
+  const ids = Array.from({ length: 8 }, (_, i) => `box${i * 8}@example.org`);
   const scenes = ids.map(id => inboxScene(ids, id));
-  expect(new Set(scenes).size).toBe(10);
+  expect(new Set(scenes).size).toBe(8);
   expect(ids.map(id => inboxScene([...ids].reverse(), id))).toEqual(scenes);
   expect(inboxScene([ids[3]], null)).toBe(inboxScene([ids[3]], ids[3]));
-  expect(inboxScene([...ids, "z"], "z")).toBeLessThan(10);
+  expect(inboxScene([...ids, "z"], "z")).toBeLessThan(8);
 });
 
 it("changes the sky while the empty inbox remains open", () => {

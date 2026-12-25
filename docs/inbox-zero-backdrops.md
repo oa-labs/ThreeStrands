@@ -13,8 +13,8 @@ colors to suggest haze and depth. Keep the middle of the sky quiet for the
 Inbox Zero message and daily recap. Fill the pane edge to edge. Check where
 the centered crop falls in both narrow and panoramic windows.
 
-Each account starts with an automatically assigned view. The ten dots at
-lower right select scenes in the order below. Tab to the selected dot, then
+Each account starts with an automatically assigned view. The eight dots at
+lower right select the animated scenes in the order below. Tab to the selected dot, then
 use the arrow keys to cycle. Choices stay on this device. A combined inbox
 has its own choice when several accounts are connected. With one account,
 both ways of viewing it share the same choice.
@@ -169,12 +169,12 @@ the far horizon with slanted rain curtains and brief sheet lightning.
 
 ## Canyon River
 
-Select the seventh dot. Currently static. Ideas above list possible ambient
+Currently excluded from the picker. Ideas above list possible ambient
 movement, occasional activity and a rare discovery.
 
 ## Snowy Village
 
-Select the eighth dot. Four depth layers of snowflakes drift and sway at
+Select the seventh dot. Four depth layers of snowflakes drift and sway at
 different speeds across daylight, twilight and night. Each cabin sends up
 its own rising, expanding chimney smoke on a separate rhythm.
 
@@ -188,7 +188,7 @@ lit as anchors while the other three cycle after 5–10 seconds and then wait
 
 ## Vineyard Hills
 
-Select the ninth dot. A daytime balloon drifts over the hills. A breeze
+Select the eighth dot. A daytime balloon drifts over the hills. A breeze
 travels along one trellis, then the next, leaving the posts and wire still.
 Small flocks rise from the rows in daylight and twilight.
 
@@ -199,7 +199,7 @@ in place and shows the evening lights fully lit.
 
 ## Waterfall
 
-Select the tenth dot. Currently static. Ideas above list possible ambient
+Currently excluded from the picker. Ideas above list possible ambient
 movement, occasional activity and a rare discovery.
 
 ## Implementation and review
