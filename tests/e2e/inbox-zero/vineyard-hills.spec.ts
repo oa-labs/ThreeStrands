@@ -30,3 +30,26 @@ for (const [hour, phase] of [["17", "day"], ["23", "dusk"], ["03", "night"]]) {
     else await expect(vineyard.locator(".vine-window").last()).toHaveCSS("opacity", "1");
   });
 }
+
+test("Inbox zero landscape keeps the balloon in a square pane through a flight", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 900 });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const vineyard = await mountInboxVista(page, 8);
+  const flight = vineyard.locator(".vineyard-balloon");
+  const positions = await flight.evaluate(g => {
+    const animation = g.getAnimations()[0];
+    animation.pause();
+    const pane = g.closest("svg")!.getBoundingClientRect();
+    return [0.1, 0.5, 0.9].map(progress => {
+      animation.currentTime = progress * Number(animation.effect!.getTiming().duration);
+      const rect = g.getBoundingClientRect();
+      return (rect.left - pane.left) / pane.width;
+    });
+  });
+  expect(Math.min(...positions)).toBeGreaterThan(0);
+  expect(positions[0] - positions[2]).toBeGreaterThan(.05);
+  await flight.evaluate(g => g.getAnimations()[0].finish());
+  await expect.poll(() => flight.evaluate(g => g.getAnimations()[0]?.effect?.getTiming().delay ?? 0)).toBeGreaterThan(0);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(vineyard.locator("[data-balloon]")).toHaveCSS("transform", "matrix(1, 0, 0, 1, 304, 278)");
+});

@@ -1,15 +1,38 @@
 :root {
+  --duration-vineyard-balloon: 20s;
   --duration-vine-breeze: 15s;
   --duration-vine-light: 2s;
 }
 
+/* Keep the still composition when motion is disabled during a later pass. */
+[data-balloon] { transform: translate(304px, 278px); }
+
 @media (prefers-reduced-motion: no-preference) {
+  [data-balloon] {
+    transform: translate(calc(var(--balloon-left, 0px) + var(--balloon-x) * var(--balloon-range, 1)), var(--balloon-y));
+  }
+  .vineyard-balloon {
+    --flight-distance: calc(var(--balloon-drift) * var(--balloon-range, 1));
+    opacity: 0;
+    animation: vineyard-balloon-drift var(--duration-vineyard-balloon) linear var(--balloon-wait);
+  }
   .vine-leaves { animation: vine-breeze var(--duration-vine-breeze) ease-in-out infinite; }
   .vine-window { animation: vine-light var(--duration-vine-light) ease-in-out backwards; }
   .vine-firefly { animation: forest-firefly-drift var(--firefly-duration) ease-in-out infinite; }
   [data-detail="vineyard-hills"] .vista-soar {
     animation: vine-takeoff var(--duration-vista-flight) linear var(--takeoff);
   }
+}
+
+/* The centered crop trims the left edge in narrower reading panes. */
+@container (max-aspect-ratio: 8/5) {
+  [data-balloon] { --balloon-left: 190px; --balloon-range: .68; }
+}
+@container (max-aspect-ratio: 6/5) {
+  [data-balloon] { --balloon-left: 311px; --balloon-range: .36; }
+}
+@container (max-aspect-ratio: 4/5) {
+  [data-balloon] { --balloon-left: 407px; --balloon-range: .23; }
 }
 
 @keyframes vine-breeze {
@@ -31,4 +54,12 @@
   49% { transform: translate(311px, 220px); }
   72% { transform: translate(171px, 236px); }
   100% { transform: translate(0, var(--climb)); }
+}
+
+@keyframes vineyard-balloon-drift {
+  0% { transform: translate(0, 0); opacity: 0; }
+  5% { opacity: 1; }
+  50% { transform: translate(calc(var(--flight-distance) * .5), calc(var(--balloon-rise) * .5 - 6px)); }
+  95% { opacity: 1; }
+  100% { transform: translate(var(--flight-distance), var(--balloon-rise)); opacity: 0; }
 }
