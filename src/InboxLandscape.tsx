@@ -1,5 +1,6 @@
 import { useId, useState, type CSSProperties, type ReactNode } from "react";
 import { hash01 } from "./landscapeRandom";
+import { LakeFish } from "./LakeFish";
 import { MesaBrush } from "./MesaBrush";
 import { skyPhase, sunHeight, type SkyPhase } from "./backdropPreference";
 
@@ -205,15 +206,17 @@ function Grove({ x, y, width, height, fill }: { x: number; y: number; width: num
 }
 
 /** Receding glitter on the water, with a broken path of light under the orb. */
-function Ripples({ palette: p, y, depth }: { palette: Palette; y: number; depth: number }) {
+function Ripples({ palette: p, y, depth, shimmer = false }: { palette: Palette; y: number; depth: number; shimmer?: boolean }) {
   return <g fill="none" strokeLinecap="round">
     {Array.from({ length: 36 }, (_, i) => {
       const t = (i + 1) / 36;
       const light = i % 3 === 0;
       const x = light ? 958 - 45 * t + (hash01(i) - 0.5) * 120 * t : hash01(i) * WIDTH;
       const w = (10 + hash01(i + 12) * 90) * (0.35 + t);
-      return <path key={i} d={`M${x} ${y + t * depth} h${w}`} stroke={light ? p.orb : p.snowDot}
+      const ripple = <path key={i} d={`M${x} ${y + t * depth} h${w}`} stroke={light ? p.orb : p.snowDot}
         strokeWidth={1 + t * 2} opacity={light ? 0.7 - t * 0.45 : 0.25} />;
+      if (!shimmer || (!light && i % 4 !== 1)) return ripple;
+      return <g key={i} className="lake-glint" style={{ animationDelay: `-${hash01(i + 20) * 8}s` }}>{ripple}</g>;
     })}
   </g>;
 }
@@ -423,7 +426,7 @@ function SkyFlock({ fill, seed, dusk, gulls = false }: { fill: string; seed: num
   </g>;
 }
 
-function SkyMeteor({ fill, seed }: { fill: string; seed: number }) {
+function SkyMeteor({ fill, seed, reflect = false }: { fill: string; seed: number; reflect?: boolean }) {
   const [pass, setPass] = useState(0);
   const route = seed + 50 + pass * 100;
   // Streak outwards on either side of the recap, with a tapered tail behind the head.
@@ -432,14 +435,18 @@ function SkyMeteor({ fill, seed }: { fill: string; seed: number }) {
   // Keep the bright part of the trail in view even in a panoramic crop.
   const y = 137 + hash01(route + 2) * 40;
   const angle = 18 + hash01(route + 3) * 17;
-  return <g key={pass} fill={fill} transform={`translate(${x} ${y}) scale(${direction} 1) rotate(${angle})`}>
+  const streak = (reflection: boolean) => <g fill={fill} transform={`translate(${x} ${y}) scale(${direction} 1) rotate(${angle})`}>
     <g className="vista-meteor" style={{ animationDelay: `${60 + hash01(route + 4) * 119}s` }}
-      onAnimationEnd={event => {
+      onAnimationEnd={reflection ? undefined : event => {
         if (event.animationName === "vista-streak") setPass(pass + 1);
       }}>
-      <path d="M-78 0L0 -1.4V1.4Z" opacity=".65" />
+      <path d={reflection ? "M-68 0L-41 -1V1ZM-32 0L0 -1.6V1.6Z" : "M-78 0L0 -1.4V1.4Z"} opacity=".65" />
       <circle r="2.3" />
     </g>
+  </g>;
+  return <g key={pass}>
+    {streak(false)}
+    {reflect && <g transform="translate(0 684) scale(1 -.64)" opacity=".5">{streak(true)}</g>}
   </g>;
 }
 
@@ -677,10 +684,12 @@ function ForestScene({ palette: p, phase, lit, now }: SceneCtx) {
   </g>;
 }
 
-function LakeScene({ palette: p, phase, lit }: SceneCtx) {
+function LakeScene({ palette: p, phase, lit, now }: SceneCtx) {
+  const [seed] = useState(() => now.getTime() % 86_400_000);
   const ridge = "M0 402L134 316 210 351 282 330 439 384 583 319 615 324 708 287 834 344 889 336 1068 391 1200 348V417H0Z";
   const snowCap = "M552 333L583 319 615 324 708 287 784 322 706 303 679 323 668 316 620 341 586 328Z";
   return <g data-detail="lake-canoe">
+    {phase !== "night" && <SkyFlock key={phase} dusk={lit} fill={lit ? p.pale : mix(p.fore, "var(--text)", 48)} seed={seed} />}
     <path fill={p.far} d={ridge} />
     <path fill={p.snowNear} d={snowCap} />
     <path fill={p.water} d="M0 417H1200V675H0Z" />
@@ -692,7 +701,10 @@ function LakeScene({ palette: p, phase, lit }: SceneCtx) {
     <path fill={p.mid} d="M0 402L327 403 523 422H0ZM745 418L866 396 1200 384V423Z" />
     <path fill={p.near} d="M0 378Q184 390 372 437L461 445H0ZM996 439L1200 389V442Z" />
     <path fill={p.mid} opacity=".42" d="M0 445H448Q310 462 190 472Q95 479 0 488ZM992 442H1200V468Q1095 462 992 442Z" />
-    <Ripples palette={p} y={418} depth={223} />
+    <Ripples palette={p} y={418} depth={223} shimmer />
+    {phase === "night"
+      ? <SkyMeteor fill={p.star} seed={seed} reflect />
+      : <LakeFish seed={seed + 60} fill={p.fore} glint={p.snowDot} />}
     {/* Dock reflections and subtle water rings around the pilings. */}
     <path fill={p.near} opacity=".35" d="M172 552h12v18h-12ZM324 543h10v16h-10ZM0 520L355 517 338 527 0 532Z" />
     <path fill={p.fore} d="M0 498L355 509V518L0 520ZM172 499V552H184V499ZM324 497V543H334V497Z" />
@@ -708,21 +720,26 @@ function LakeScene({ palette: p, phase, lit }: SceneCtx) {
       <path stroke={p.glow} strokeWidth="2" strokeLinecap="round" opacity=".45" d="M320 554h18M323 561h12M326 568h6" />
     </>}
     <path stroke={p.snowFar} strokeWidth="1.8" strokeLinecap="round" opacity=".62" d="M156 553h44M164 558h28M306 544h44M314 549h28" />
-    <path fill={p.near} opacity=".4" d="M578 544Q680 554 786 538Q716 554 598 552Z" />
-    <g fill={p.fore}>
-      <path d="M579 505Q671 535 789 498L768 529Q696 551 613 536Z" />
-      <path d="M649 521Q648 491 663 483L677 485 691 524Z" />
-      <circle cx="669" cy="473" r="10.5" />
-      <path fill={lit ? p.far : p.glow} d="M653 470Q661 466 663 459H676L679 467 690 469Q672 472 653 470Z" />
-      <path fill={p.accent} d="M654 496Q658 482 672 485L668 515 652 513Z" />
-      <path d="M671 491L693 488L707 485M672 500L695 504L717 501" stroke={p.fore} strokeWidth="6.5" strokeLinecap="round" strokeLinejoin="round" fill="none" />
-      <path d="M587 511Q680 538 780 506L771 519Q689 545 606 528Z" fill={p.accent} />
-      <path d="M703 478L742 544" stroke={p.fore} strokeWidth="3.8" strokeLinecap="round" />
-      <path d="M729 526Q737 520 747 545H737Q731 536 729 526Z" />
+    <g className="lake-canoe">
+      <path fill={p.near} opacity=".4" d="M578 544Q680 554 786 538Q716 554 598 552Z" />
+      <g fill={p.fore}>
+        <path d="M579 505Q671 535 789 498L768 529Q696 551 613 536Z" />
+        <path d="M649 521Q648 491 663 483L677 485 691 524Z" />
+        <circle cx="669" cy="473" r="10.5" />
+        <path fill={lit ? p.far : p.glow} d="M653 470Q661 466 663 459H676L679 467 690 469Q672 472 653 470Z" />
+        <path fill={p.accent} d="M654 496Q658 482 672 485L668 515 652 513Z" />
+        <path d="M671 491L693 488L707 485M672 500L695 504L717 501" stroke={p.fore} strokeWidth="6.5" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+        <path d="M587 511Q680 538 780 506L771 519Q689 545 606 528Z" fill={p.accent} />
+        <g className="lake-paddle">
+          <path d="M703 478L742 544" stroke={p.fore} strokeWidth="3.8" strokeLinecap="round" />
+          <path d="M729 526Q737 520 747 545H737Q731 536 729 526Z" />
+        </g>
+      </g>
+      <path fill={p.snowFar} opacity=".72" d="M524 544Q600 541 672 545Q598 547 524 544ZM712 553Q772 549 826 553Q772 556 712 553ZM628 564Q690 562 742 565Q688 567 628 564Z" />
+      <g transform="translate(718 551)">
+        <g className="lake-wake"><ellipse rx="26" ry="3.5" stroke={p.snowDot} fill="none" /></g>
+      </g>
     </g>
-    {/* Canoe wake and subtle splash ripple where the paddle dips in. */}
-    <ellipse cx="742" cy="547" rx="14" ry="2.6" fill="none" stroke={p.snowFar} strokeWidth="1.6" opacity=".75" />
-    <path fill={p.snowFar} opacity=".72" d="M524 544Q600 541 672 545Q598 547 524 544ZM712 553Q772 549 826 553Q772 556 712 553ZM628 564Q690 562 742 565Q688 567 628 564Z" />
     {/* Mother duck and three ducklings. */}
     <path fill={p.fore} d="M412 559Q432 547 450 556Q457 557 461 545Q464 536 472 540Q475 544 472 548Q469 564 446 565Q422 566 412 559Z" />
     <path fill={lit ? p.far : p.glow} d="M473 541l12 3.5 -12 2Z" />
@@ -1465,6 +1482,8 @@ export function InboxLandscape({ scene, now }: { scene: number; now: Date }) {
   const phase = skyPhase(now);
   const index = Number.isFinite(scene) ? ((Math.trunc(scene) % SCENES.length) + SCENES.length) % SCENES.length : 0;
   const [pigment, Scene] = SCENES[index];
+  const twinkle = Scene === DesertScene || Scene === LighthouseScene || Scene === SnowVillageScene
+    || Scene === ForestScene || Scene === LakeScene || Scene === PrairieScene;
   const palette = paletteForPhase(phase, pigment);
   const skyId = useId();
   return <svg
@@ -1486,7 +1505,7 @@ export function InboxLandscape({ scene, now }: { scene: number; now: Date }) {
       </linearGradient>
     </defs>
     <rect width={WIDTH} height={HEIGHT} style={{ fill: `url(#${skyId})` }} />
-    {phase === "day" ? null : <StarLayer palette={palette} phase={phase} seed={index + 1} twinkle={Scene === DesertScene || Scene === LighthouseScene || Scene === SnowVillageScene || Scene === ForestScene || Scene === PrairieScene} />}
+    {phase === "day" ? null : <StarLayer palette={palette} phase={phase} seed={index + 1} twinkle={twinkle} />}
     <CloudLayer palette={palette} phase={phase} seed={index + 3} />
     <Orb palette={palette} phase={phase} now={now} />
     <Scene palette={palette} phase={phase} lit={phase !== "day"} now={now} />

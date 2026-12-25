@@ -127,6 +127,18 @@ gathering draws seven fireflies over the clearing after 25–45 seconds, then
 every 75–140 seconds. At night the leaves stop and the sky fills in with
 all 36 stars (16 twinkling), while gatherings return every 100–180 seconds.
 
+## Lake & Canoe
+
+Select the fifth dot. Reflected light stretches and fades across the water.
+The canoe and its shadow drift together while the paddler draws the blade
+back every nine seconds, leaving a small spreading ring.
+
+During the day and at dusk, birds cross above the ridge. A small fish leaps
+on either side of the canoe after 20–40 seconds. The splash settles into two
+rings, then the lake waits 65–135 seconds for the next jump. At night the
+birds and fish give way to twinkling stars. Every 1–3 minutes a shooting
+star crosses the sky with a faint, broken reflection on the lake.
+
 ## Prairie Barn
 
 Select the sixth dot. The windmill wheel turns steadily at 11 seconds per
@@ -143,7 +155,7 @@ the far horizon with slanted rain curtains and brief sheet lightning.
 
 ## Scenes and possibilities
 
-Lighthouse, Desert Mesa, Pine Forest, Prairie Barn and Snowy Village have
+Lighthouse, Desert Mesa, Pine Forest, Lake & Canoe, Prairie Barn and Snowy Village have
 animated treatments. The remaining rows are ideas for future work.
 
 | Scene | Ambient movement | Occasional activity | Rare discovery |
@@ -152,7 +164,7 @@ animated treatments. The remaining rows are ideas for future work.
 | Lighthouse | Wave crests and an evening beacon | Gulls riding the wind | A distant whale surfacing |
 | Desert Mesa | Brush bending and stars twinkling | Birds crossing the mesas | A shooting star |
 | Pine Forest | Swaying treetops | Falling leaves | Fireflies gathering at dusk |
-| Lake & Canoe | Ripples and reflected light | A drifting canoe | A jumping fish |
+| Lake & Canoe | Ripples and reflected light | Paddle strokes and passing flocks | A jumping fish or a reflected shooting star |
 | Prairie Barn | Windmill and grasses | Birds over fields | A distant weather front |
 | Canyon River | Moving water highlights | Circling hawks | A raft rounding a bend |
 | Snowy Village | Snowfall and chimney smoke | Windows lighting up | A shooting star |
