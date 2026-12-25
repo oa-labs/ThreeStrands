@@ -82,6 +82,26 @@ a longer pause in each cycle.
 - Changing a star's shape and size as it brightens gives it a recognizable
   twinkle. A rare meteor gives the viewer a reason to look again.
 
+## Scenes and possibilities
+
+| Scene | Status | Ambient movement | Occasional activity | Rare discovery |
+| --- | --- | --- | --- | --- |
+| Alpine Peaks | Static | Snow drifting off summits | Soaring eagles | A distant avalanche |
+| Lighthouse | Animated | Wave crests and an evening beacon | Gulls riding the wind | A distant whale surfacing |
+| Desert Mesa | Animated | Brush bending and stars twinkling | Birds crossing the mesas | A shooting star |
+| Pine Forest | Animated | Swaying treetops | Falling leaves | Fireflies gathering at dusk |
+| Lake & Canoe | Animated | Ripples and reflected light | Paddle strokes and passing flocks | A jumping fish or a reflected shooting star |
+| Prairie Barn | Animated | Windmill and grasses | Birds over fields | A distant weather front |
+| Canyon River | Static | Moving water highlights | Circling hawks | A raft rounding a bend |
+| Snowy Village | Animated | Snowfall and chimney smoke | Windows lighting up | A shooting star |
+| Vineyard Hills | Static | Vines stirring | A drifting hot-air balloon | Birds rising from the vineyard |
+| Waterfall | Static | Cascades and mist | Birds passing through the gorge | A rainbow briefly intensifying |
+
+## Alpine Peaks
+
+Select the first dot. Currently static. Ideas above list possible ambient
+movement, occasional activity and a rare discovery.
+
 ## Lighthouse
 
 Select the second dot. Three staggered rows of small crests travel toward
@@ -99,19 +119,10 @@ shortens as it turns, and sweeps back into view on the opposite side.
 A rotation takes 14 seconds. At night the birds and whale give way to
 the beacon, moving water and the four kinds of stars.
 
-## Snowy Village
+## Desert Mesa
 
-Select the eighth dot. Four depth layers of snowflakes drift and sway at
-different speeds across daylight, twilight and night. Each cabin sends up
-its own rising, expanding chimney smoke on a separate rhythm.
-
-At twilight the first 14 stars appear and two cabin windows stay lit while
-the remaining four take turns warming up and going dark for 14 seconds,
-starting after 3–6 seconds and then waiting 8–18 seconds between turns. At
-night the sky fills in with all 36 stars (16 twinkling), three windows stay
-lit as anchors while the other three cycle after 5–10 seconds and then wait
-14–28 seconds, and a shooting star streaks across one side of the sky every
-1–3 minutes.
+Select the third dot. Reference implementation; see
+[Desert Mesa as a reference](#desert-mesa-as-a-reference) above.
 
 ## Pine Forest
 
@@ -153,44 +164,60 @@ stars at twilight, 36 at night with 16 twinkling). Every 110–210 seconds
 (after an initial 35–65 second wait), a distant weather front drifts along
 the far horizon with slanted rain curtains and brief sheet lightning.
 
-## Scenes and possibilities
+## Canyon River
 
-Lighthouse, Desert Mesa, Pine Forest, Lake & Canoe, Prairie Barn and Snowy Village have
-animated treatments. The remaining rows are ideas for future work.
+Select the seventh dot. Currently static. Ideas above list possible ambient
+movement, occasional activity and a rare discovery.
 
-| Scene | Ambient movement | Occasional activity | Rare discovery |
-| --- | --- | --- | --- |
-| Alpine Peaks | Snow drifting off summits | Soaring eagles | A distant avalanche |
-| Lighthouse | Wave crests and an evening beacon | Gulls riding the wind | A distant whale surfacing |
-| Desert Mesa | Brush bending and stars twinkling | Birds crossing the mesas | A shooting star |
-| Pine Forest | Swaying treetops | Falling leaves | Fireflies gathering at dusk |
-| Lake & Canoe | Ripples and reflected light | Paddle strokes and passing flocks | A jumping fish or a reflected shooting star |
-| Prairie Barn | Windmill and grasses | Birds over fields | A distant weather front |
-| Canyon River | Moving water highlights | Circling hawks | A raft rounding a bend |
-| Snowy Village | Snowfall and chimney smoke | Windows lighting up | A shooting star |
-| Vineyard Hills | Vines stirring | A drifting hot-air balloon | Birds rising from the vineyard |
-| Waterfall | Cascades and mist | Birds passing through the gorge | A rainbow briefly intensifying |
+## Snowy Village
+
+Select the eighth dot. Four depth layers of snowflakes drift and sway at
+different speeds across daylight, twilight and night. Each cabin sends up
+its own rising, expanding chimney smoke on a separate rhythm.
+
+At twilight the first 14 stars appear and two cabin windows stay lit while
+the remaining four take turns warming up and going dark for 14 seconds,
+starting after 3–6 seconds and then waiting 8–18 seconds between turns. At
+night the sky fills in with all 36 stars (16 twinkling), three windows stay
+lit as anchors while the other three cycle after 5–10 seconds and then wait
+14–28 seconds, and a shooting star streaks across one side of the sky every
+1–3 minutes.
+
+## Vineyard Hills
+
+Select the ninth dot. Currently static. Ideas above list possible ambient
+movement, occasional activity and a rare discovery.
+
+## Waterfall
+
+Select the tenth dot. Currently static. Ideas above list possible ambient
+movement, occasional activity and a rare discovery.
 
 ## Implementation and review
 
-- Draw original SVG in [InboxLandscape.tsx](../src/InboxLandscape.tsx).
-  The scene list also supplies the names for the
-  [picker](../src/InboxBackdropPicker.tsx). Preserve its order because
-  saved choices refer to scene indexes.
-  Reuse the scene palette, sky phases, stars and flight paths where they fit.
+- Draw original SVG in per-scene modules under `src/landscapes/<scene>.tsx`
+  and share sky, horizon, star, ripple, flock and meteor primitives from
+  [shared.tsx](../src/landscapes/shared.tsx). Register each scene descriptor
+  in [InboxLandscape.tsx](../src/InboxLandscape.tsx); its list supplies the
+  names for the [picker](../src/InboxBackdropPicker.tsx). Preserve its order
+  because saved choices refer to scene indexes.
   Keep scene-specific details local. Use a separate component when a
   recurring event needs its own state.
 - [InboxVista.tsx](../src/InboxVista.tsx) owns the clock and pause state.
   Keep the visit seed stable across minute updates. Use the existing
   [deterministic variation helper](../src/landscapeRandom.ts) and a pass
   counter to choose the next encounter on animation end.
-- Animate transforms and opacity in [inboxZero.css](../src/styles/inboxZero.css).
+- Keep shared base rules in [inboxZero.css](../src/styles/inboxZero.css) and
+  put scene-specific transforms, opacity, tokens and `@keyframes` in
+  `src/styles/landscapes/<scene>.css`. Use `.vista-motion-only` and
+  `.vista-static-only` for elements that only appear with or without motion.
   Let CSS handle delays. Avoid per-frame JavaScript, polling, animation
   libraries and video assets. Pause motion and delays while hidden or
   unfocused. Reduce Motion should leave a finished static picture.
 - Test at the scene level across daylight, twilight and night. Check that
   activity recurs, the clock preserves pending events and the other scenes
   stay unchanged. Verify actual movement, cropping, focus, reduced motion,
-  recap and Undo in the Inbox Zero Playwright cases in Chromium and WebKit.
+  recap and Undo in `tests/e2e/inbox-zero/<scene>.spec.ts` using the
+  `chromium` and `webkit-inbox-zero` Playwright projects.
 - During hands-on review, watch both a short visit and a longer one. Would
   you enjoy discovering this while quietly looking out a window?

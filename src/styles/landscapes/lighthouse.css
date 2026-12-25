@@ -5,6 +5,8 @@
   --duration-whale: 6s;
 }
 
+.coast-whale { opacity: 0; }
+
 @media (prefers-reduced-motion: no-preference) {
   [data-detail="lighthouse"] [data-beam] { animation: beacon-sweep var(--duration-beacon) ease-in-out infinite; }
   .coast-wave { animation: coast-swell var(--duration-wave) ease-in-out infinite; }

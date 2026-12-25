@@ -5,6 +5,8 @@
   --duration-fish: 3s;
 }
 
+.lake-fish, .lake-spray, .lake-splash, .lake-wake { opacity: 0; }
+
 @media (prefers-reduced-motion: no-preference) {
   .lake-glint {
     transform-box: fill-box;

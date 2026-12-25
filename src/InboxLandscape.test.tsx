@@ -1,9 +1,9 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { skyPhase } from "./backdropPreference";
-import { InboxLandscape } from "./InboxLandscape";
+import { INBOX_LANDSCAPE_SCENES, InboxLandscape } from "./InboxLandscape";
 
 afterEach(() => { cleanup(); });
 
@@ -42,14 +42,20 @@ describe("InboxLandscape", () => {
   });
 
   it("draws ten distinct scenes, one signature landmark each", () => {
+    expect(INBOX_LANDSCAPE_SCENES.map(entry => entry.id)).toEqual(SCENE_DETAILS);
     const seen = new Set<string>();
     const drawings = new Set<string>();
-    for (let scene = 0; scene < 10; scene += 1) {
+    for (let scene = 0; scene < INBOX_LANDSCAPE_SCENES.length; scene += 1) {
+      const entry = INBOX_LANDSCAPE_SCENES[scene];
       const { unmount } = render(<InboxLandscape scene={scene} now={at(12)} />);
       expect(svg().getAttribute("data-scene")).toBe(String(scene));
       expect(detail(), `scene ${scene}`).toBe(SCENE_DETAILS[scene]);
-      if (scene !== 2) expect(svg().querySelector(".mesa-brush")).toBeNull();
-      if (![1, 2, 4, 5].includes(scene)) expect(svg().querySelector(".vista-flock")).toBeNull();
+      if (!entry.flock) expect(svg().querySelector(".vista-flock")).toBeNull();
+      for (const other of INBOX_LANDSCAPE_SCENES) {
+        if (other.id !== entry.id && other.sceneSelectors?.length) {
+          expect(svg().querySelector(other.sceneSelectors.join(", "))).toBeNull();
+        }
+      }
       seen.add(detail() ?? "");
       drawings.add(svg().innerHTML);
       unmount();
@@ -64,16 +70,17 @@ describe("InboxLandscape", () => {
     const used = new Set<string>();
     for (const hour of [12, 19, 23]) {
       const palettes = new Set<string>();
-      for (let scene = 0; scene < SCENE_DETAILS.length; scene++) {
+      for (let scene = 0; scene < INBOX_LANDSCAPE_SCENES.length; scene++) {
+        const entry = INBOX_LANDSCAPE_SCENES[scene];
         const { unmount } = render(<InboxLandscape scene={scene} now={at(hour)} />);
         const art = svg();
-        if (![2, 4, 7].includes(scene)) expect(art.querySelector(".vista-meteor")).toBeNull();
-        if (scene !== 1) expect(art.querySelector("[data-beam], .coast-whale, .coast-wave, .coast-buoy")).toBeNull();
-        if (![1, 2, 3, 4, 5, 7].includes(scene)) expect(art.querySelector(".vista-twinkle")).toBeNull();
-        if (scene !== 4) expect(art.querySelector(".lake-canoe, .lake-glint, .lake-fish")).toBeNull();
-        if (scene !== 3) expect(art.querySelector(".forest-pine, .forest-leaves, .forest-firefly, .forest-gathering")).toBeNull();
-        if (scene !== 5) expect(art.querySelector(".prairie-wheel, .prairie-grass, .prairie-front")).toBeNull();
-        if (scene !== 7) expect(art.querySelector(".village-snow, .village-smoke, .village-window-lit, .village-window-steady")).toBeNull();
+        if (!entry.meteor) expect(art.querySelector(".vista-meteor")).toBeNull();
+        if (!entry.twinkle) expect(art.querySelector(".vista-twinkle")).toBeNull();
+        for (const other of INBOX_LANDSCAPE_SCENES) {
+          if (other.id !== entry.id && other.sceneSelectors?.length) {
+            expect(art.querySelector(other.sceneSelectors.join(", "))).toBeNull();
+          }
+        }
         expect(art.querySelector("animate, animateTransform, animateMotion")).toBeNull();
         const pigments = new Set([...art.innerHTML.matchAll(/var\((--landscape-[a-z-]+)\)/g)].map(match => match[1]));
         for (const pigment of pigments) used.add(pigment);
@@ -315,11 +322,18 @@ describe("InboxLandscape", () => {
   });
 
   it("draws only from theme tokens, never a literal color", () => {
-    const source = readFileSync(resolve(process.cwd(), "src/InboxLandscape.tsx"), "utf8");
-    expect(source).not.toMatch(/#[0-9a-f]{3,8}\b|\brgba?\(|\bhsla?\(/i);
-    expect(source).toContain("skyPhase(now)");
-    expect(source).toContain('width="100%"');
-    expect(source).toContain('height="100%"');
-    expect(source).toContain('aria-hidden="true"');
+    const landscapeFiles = readdirSync(resolve(process.cwd(), "src/landscapes"))
+      .filter(name => name.endsWith(".tsx"))
+      .map(name => `src/landscapes/${name}`);
+    const files = ["src/InboxLandscape.tsx", "src/MesaBrush.tsx", "src/LakeFish.tsx", ...landscapeFiles];
+    for (const file of files) {
+      const source = readFileSync(resolve(process.cwd(), file), "utf8");
+      expect(source, file).not.toMatch(/#[0-9a-f]{3,8}\b|\brgba?\(|\bhsla?\(/i);
+    }
+    const entry = readFileSync(resolve(process.cwd(), "src/InboxLandscape.tsx"), "utf8");
+    expect(entry).toContain("skyPhase(now)");
+    expect(entry).toContain('width="100%"');
+    expect(entry).toContain('height="100%"');
+    expect(entry).toContain('aria-hidden="true"');
   });
 });

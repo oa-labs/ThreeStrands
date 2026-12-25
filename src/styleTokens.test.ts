@@ -20,7 +20,7 @@ describe("custom properties", () => {
     css.walkDecls(/^--/, (declaration) => { defined.add(declaration.prop); });
     // Layout widths, calendar colors, and similar per-element values are set from component inline styles.
     const dir = resolve(process.cwd(), "src");
-    const components = readdirSync(dir)
+    const components = readdirSync(dir, { recursive: true, encoding: "utf8" })
       .filter((name) => /\.tsx?$/.test(name) && !name.includes(".test."))
       .map((name) => readFileSync(resolve(dir, name), "utf8"))
       .join("\n");

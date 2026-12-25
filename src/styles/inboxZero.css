@@ -65,8 +65,8 @@
 .inbox-zero-copy > svg { color: var(--inbox-ink, var(--accent)); }
 .inbox-zero-copy p.inbox-zero-title { color: var(--inbox-ink, var(--text)); }
 .inbox-zero-copy .inbox-recap { color: var(--inbox-ink, var(--text)); margin-bottom: var(--space-2); }
-.inbox-plane, .vista-flock, .village-smoke-plume, .forest-leaves, .forest-gathering, .prairie-front-group { display: none; }
-.lake-fish, .lake-spray, .lake-splash, .lake-wake, .vista-meteor, .coast-whale { opacity: 0; }
+.inbox-plane, .vista-flock, .vista-motion-only { display: none; }
+.vista-meteor { opacity: 0; }
 .inbox-backdrop-picker {
   position: absolute;
   inset-inline-end: var(--space-3);
@@ -127,7 +127,9 @@
   .inbox-zero:has(.flying) .inbox-vista { animation: inbox-rise var(--duration-entrance) var(--ease-emphasized); }
 
   /* Keep the original static silhouettes when motion is reduced. */
-  :is([data-detail="desert-mesa"], [data-detail="lighthouse"], [data-detail="lake-canoe"], [data-detail="prairie-barn"]) .landscape-birds { display: none; }
+  [data-detail]:has(.vista-flock) .landscape-birds { display: none; }
+  .vista-motion-only { display: inline; }
+  .vista-static-only { display: none; }
   .vista-flock { display: inline; }
   .vista-flight {
     transform: translateX(-40px);
@@ -144,10 +146,6 @@
     animation-iteration-count: infinite;
   }
   .vista-meteor { animation: vista-streak var(--duration-vista-streak) linear; }
-  .village-smoke-static { display: none; }
-  .village-smoke-plume { display: inline; }
-  .forest-leaves, .forest-gathering { display: inline; }
-  .prairie-front-group { display: inline; }
   .inbox-vista[data-paused] .inbox-landscape g { animation-play-state: paused; }
 }
 @keyframes vista-cross { to { transform: translateX(1240px); } }
