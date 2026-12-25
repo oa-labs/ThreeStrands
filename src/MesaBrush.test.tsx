@@ -73,7 +73,7 @@ it("advances only on the last brush's mesa-gust ending", () => {
   const [first, last] = brushes(container).sort((a, b) => waitMs(a) - waitMs(b));
   finish(first, "mesa-gust");
   expect(first.isConnected).toBe(true);
-  finish(last, "mesa-flap");
+  finish(last, "vista-flap");
   expect(last.isConnected).toBe(true);
   finish(last, "mesa-gust");
   expect(last.isConnected).toBe(false);

@@ -1696,6 +1696,137 @@ async function mountInboxVista(page: import("@playwright/test").Page, scene: num
   return page.locator("#vista-fixture .inbox-landscape");
 }
 
+test("Inbox zero landscape picker cycles backdrops without replaying the celebration", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Hide Getting Started" }).click();
+  const picker = page.getByRole("radiogroup", { name: "Inbox zero backdrop" });
+  await expect(picker).toHaveCount(0);
+  for (const remaining of [3, 2, 1]) {
+    await expect(threadOptions(page)).toHaveCount(remaining);
+    await threadOptions(page).first().click();
+    await page.keyboard.press("e");
+  }
+  const dots = picker.getByRole("radio");
+  const scene = page.locator(".inbox-landscape");
+  await expect(dots).toHaveCount(10);
+  const notice = page.locator(".toast").filter({ has: page.getByRole("button", { name: "Undo" }) });
+  await expect(notice).toBeVisible();
+  expect((await notice.boundingBox())!.y + (await notice.boundingBox())!.height).toBeLessThan((await picker.boundingBox())!.y);
+  await expect(picker.getByRole("radio", { checked: true })).toHaveCount(1);
+  await expect(page.locator(".inbox-plane")).toBeHidden();
+  await picker.getByRole("radio", { name: "Lighthouse" }).click();
+  await expect(scene.locator('[data-detail="lighthouse"]')).toBeVisible();
+  await dots.nth(1).focus();
+  for (let i = 2; i <= 11; i++) {
+    await page.keyboard.press("ArrowRight");
+    await expect(dots.nth(i % 10)).toBeFocused();
+    await expect(dots.nth(i % 10)).toBeChecked();
+    await expect(scene).toHaveAttribute("data-scene", String(i % 10));
+  }
+  await page.keyboard.press("ArrowLeft");
+  await expect(dots.first()).toBeChecked();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByText("Today · 3 archived")).toBeVisible();
+  await expect(page.locator(".inbox-plane")).toBeHidden();
+  await page.keyboard.press("g");
+  await page.keyboard.press("a");
+  await expect(threadOptions(page).first()).toBeVisible();
+  await expect(picker).toHaveCount(0);
+  await page.keyboard.press("g");
+  await page.keyboard.press("i");
+  await expect(scene).toHaveAttribute("data-scene", "1");
+  await expect(dots.nth(1)).toBeChecked();
+  await page.setViewportSize({ width: 1000, height: 900 });
+  await expect(dots.first()).toBeInViewport({ ratio: 1 });
+  await expect(dots.last()).toBeInViewport({ ratio: 1 });
+});
+
+test("Inbox zero landscape Lighthouse sweeps from the lamp, pauses and keeps a still night with Reduce Motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const coast = await mountInboxVista(page, 1, "03");
+  const beam = coast.locator("[data-beam]");
+  await expect(beam).toBeVisible();
+  const animations = () => coast.evaluate(el => el.getAnimations({ subtree: true }).map(a => a.playState));
+  await expect.poll(animations).toHaveLength(21); // 16 stars, three wave groups, buoy and beam.
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect.poll(async () => new Set(await animations())).toEqual(new Set(["paused"]));
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect.poll(async () => new Set(await animations())).toEqual(new Set(["running"]));
+  const [right, near, left] = await beam.evaluate(el => {
+    const sweep = el.getAnimations()[0];
+    sweep.pause();
+    const inverse = el.closest<SVGGElement>("[data-detail]")!.getScreenCTM()!.inverse();
+    return [0, .25, .5].map(progress => {
+      sweep.currentTime = Number(sweep.effect!.getTiming().duration) * progress;
+      const matrix = inverse.multiply((el as SVGGElement).getScreenCTM()!);
+      return { x: matrix.e, y: matrix.f, reach: matrix.a, opacity: Number(getComputedStyle(el).opacity) };
+    });
+  });
+  for (const position of [right, near, left]) {
+    expect(position.x).toBeCloseTo(306, 1);
+    expect(position.y).toBeCloseTo(272, 1);
+  }
+  expect(right.reach).toBeGreaterThan(.9);
+  expect(left.reach).toBeLessThan(-.9);
+  expect(near.opacity).toBeLessThan(.05);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect.poll(animations).toEqual([]);
+  await expect(beam).toBeVisible();
+  await expect(coast.locator(".landscape-birds, .coast-whale")).toHaveCount(0);
+});
+
+test("Inbox zero landscape Lighthouse rolls waves toward shore and lets the whale dive and return", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const coast = await mountInboxVista(page, 1);
+  await expect(coast.locator(".vista-flock")).toBeVisible();
+  const waves = await coast.locator(".coast-wave").evaluateAll(elements => elements.map(el => {
+    const wave = el.getAnimations()[0];
+    const { duration, delay } = wave.effect!.getTiming();
+    const positions = [1.1, 1.6].map(fraction => {
+      wave.currentTime = delay! + Number(duration) * fraction;
+      return new DOMMatrix(getComputedStyle(el).transform).e;
+    });
+    return { delay, positions };
+  }));
+  expect(new Set(waves.map(wave => wave.delay)).size).toBe(3);
+  for (const { positions } of waves) expect(positions[0] - positions[1]).toBeGreaterThan(20);
+  const whale = coast.locator(".coast-whale");
+  const visit = await whale.elementHandle();
+  const [start, surface, dive] = await visit.evaluate(el => {
+    const animations = el.getAnimations({ subtree: true });
+    const back = el.querySelector(".coast-back")!;
+    const plume = el.querySelector(".coast-spout")!;
+    const samples = [0, .36, .95].map(fraction => {
+      for (const a of animations) {
+        const { duration, delay } = a.effect!.getTiming();
+        a.currentTime = delay! + Number(duration) * fraction;
+      }
+      return { depth: new DOMMatrix(getComputedStyle(back).transform).f, mist: Number(getComputedStyle(plume).opacity) };
+    });
+    for (const a of animations) a.finish();
+    return samples;
+  });
+  expect(start.depth).toBeGreaterThan(12);
+  expect(surface.depth).toBeLessThan(2);
+  expect(surface.mist).toBeGreaterThan(.95);
+  expect(dive.depth).toBeGreaterThan(12);
+  expect(dive.mist).toBeLessThan(.05);
+  await expect.poll(() => visit.evaluate(el => el.isConnected)).toBe(false);
+  await visit.dispose();
+  expect(await whale.evaluate(el => el.getAnimations()[0].effect!.getTiming().delay)).toBeGreaterThanOrEqual(105_000);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(whale).toHaveCSS("opacity", "0");
+  await expect(coast.locator(".landscape-birds")).toBeVisible();
+  await expect.poll(() => coast.evaluate(el => el.getAnimations({ subtree: true }).length)).toBe(0);
+});
+
 for (const [hour, phase] of [["17", "day"], ["23", "dusk"], ["03", "night"]]) {
   test(`Inbox zero landscape limits Desert Mesa motion at ${phase} and pauses when hidden`, async ({ page }) => {
     await page.emulateMedia({ reducedMotion: "no-preference" });
@@ -1705,8 +1836,8 @@ for (const [hour, phase] of [["17", "day"], ["23", "dusk"], ["03", "night"]]) {
       .map(a => `${(a as CSSAnimation).animationName} ${a.playState}`).sort());
     const names = await mesa.evaluate(svg => svg.getAnimations({ subtree: true }).map(a => (a as CSSAnimation).animationName).sort());
     const expected = ["mesa-gust"];
-    if (phase !== "night") expected.push("mesa-cross", "mesa-soar", "mesa-flap");
-    if (phase !== "day") expected.push("mesa-twinkle");
+    if (phase !== "night") expected.push("vista-cross", "vista-soar", "vista-flap");
+    if (phase !== "day") expected.push("vista-twinkle");
     if (phase === "night") expected.push("mesa-streak");
     expect(new Set(names)).toEqual(new Set(expected));
     await expect.poll(animations).toEqual(names.map(name => `${name} running`));
@@ -1720,7 +1851,7 @@ for (const [hour, phase] of [["17", "day"], ["23", "dusk"], ["03", "night"]]) {
     await expect.poll(animations).toEqual(names.map(name => `${name} running`));
     await page.emulateMedia({ reducedMotion: "reduce" });
     await expect.poll(animations).toEqual([]);
-    await expect(mesa.locator(".mesa-flock")).toBeHidden();
+    await expect(mesa.locator(".vista-flock")).toBeHidden();
     if (phase === "night") {
       await expect(mesa.locator(".mesa-meteor")).toHaveCSS("opacity", "0");
       await expect(mesa.locator(".landscape-birds")).toHaveCount(0);
@@ -1731,7 +1862,7 @@ for (const [hour, phase] of [["17", "day"], ["23", "dusk"], ["03", "night"]]) {
     await expect.poll(animations).toEqual(names.map(name => `${name} running`));
     // Delayed animations have no active frame during the quiet interval.
     expect(await mesa.evaluate(svg => svg.getAnimations({ subtree: true })
-      .every(a => (a as CSSAnimation).animationName === "mesa-twinkle" || a.effect!.getComputedTiming().progress === null))).toBe(true);
+      .every(a => (a as CSSAnimation).animationName === "vista-twinkle" || a.effect!.getComputedTiming().progress === null))).toBe(true);
   });
 }
 
@@ -1740,10 +1871,10 @@ test("Inbox zero landscape keeps sending birds through the same open Mesa", asyn
   const mesa = await mountInboxVista(page, 2);
   const routes = new Set<string>();
   for (let pass = 0; pass < 8; pass++) {
-    const group = await mesa.locator(".mesa-flock").elementHandle();
+    const group = await mesa.locator(".vista-flock").elementHandle();
     const timing = await group.evaluate(el => {
       const animations = el.getAnimations({ subtree: true });
-      const bird = el.querySelector<SVGGElement>(".mesa-flight")!;
+      const bird = el.querySelector<SVGGElement>(".vista-flight")!;
       const { delay, duration } = bird.getAnimations()[0].effect!.getTiming();
       const positions = [.01, .3, .89].map(progress => {
         for (const a of animations) a.currentTime = delay! + Number(duration) * progress;
@@ -1768,9 +1899,9 @@ test("Inbox zero landscape keeps sending birds through the same open Mesa", asyn
 test("Inbox zero landscape birds cross the sky, dip below the recap and flap between glides", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   const mesa = await mountInboxVista(page, 2);
-  const [start, flap, glide, middle, end] = await mesa.locator(".mesa-flock").evaluate(flock => {
+  const [start, flap, glide, middle, end] = await mesa.locator(".vista-flock").evaluate(flock => {
     const flight = flock.getAnimations({ subtree: true });
-    const wings = flock.querySelector(".mesa-wings")!;
+    const wings = flock.querySelector(".vista-wings")!;
     const pane = flock.closest("svg")!.getBoundingClientRect();
     return [0, .14, .3, .5, .99].map(progress => {
       for (const a of flight) {
@@ -1837,7 +1968,7 @@ test("Inbox zero landscape stars twinkle and occasional meteors fade as they cro
   await expect(dots).toHaveCount(20);
   const shades = await dots.evaluateAll(nodes => nodes.map(node => getComputedStyle(node).fill));
   expect(new Set(shades).size).toBeGreaterThan(3);
-  const glints = await mesa.locator(".mesa-twinkle").evaluateAll(stars => stars.map(star => {
+  const glints = await mesa.locator(".vista-twinkle").evaluateAll(stars => stars.map(star => {
     const pulse = star.getAnimations()[0];
     pulse.pause();
     const { duration, delay } = pulse.effect!.getTiming();

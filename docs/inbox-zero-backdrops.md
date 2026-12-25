@@ -1,0 +1,142 @@
+# Inbox Zero backdrops
+
+## A little window into another world
+
+Clearing an inbox should feel rewarding. Imagine looking out a window at a
+place that carries on quietly after you look away. The landscape makes the
+first impression. A small movement catches your eye. If you linger, you might
+see something unexpected.
+
+Build a complete, still illustration first. Layer distant silhouettes, middle
+ground and a more detailed foreground. Use the shared sky and landscape
+colors to suggest haze and depth. Keep the middle of the sky quiet for the
+Inbox Zero message and daily recap. Fill the pane edge to edge. Check where
+the centered crop falls in both narrow and panoramic windows.
+
+Each account starts with an automatically assigned view. The ten dots at
+lower right select scenes in the order below. Tab to the selected dot, then
+use the arrow keys to cycle. Choices stay on this device. A combined inbox
+has its own choice when several accounts are connected. With one account,
+both ways of viewing it share the same choice.
+
+## How much should move?
+
+Choose a few details that make the place recognizable. Leave room for
+stillness. A viewer should be able to notice the movement during a short
+visit without feeling that the landscape demands attention.
+
+| Layer | Purpose | Examples |
+| --- | --- | --- |
+| Ambient movement | Suggest the conditions at this moment | A breeze reaching one plant before the next, glints on water, chimney smoke |
+| Occasional activity | Give the eye something to follow | A few distant birds, a drifting leaf, fireflies among trees |
+| Rare discovery | Reward someone who lingers | A shooting star, a whale surfacing, a rainbow catching the light |
+
+Vary direction, timing, speed, grouping and route where they make physical
+sense. Give a beacon a steady rhythm and birds an irregular one. Avoid
+synchronized movement and obvious resets. Leave quiet stretches between
+encounters, and keep them coming for as long as the view stays open.
+
+## Local light and time
+
+The sky follows the device clock. Dawn currently shares the dusk palette and
+behavior. Adjust activity as well as color when the light changes.
+
+| Local time | Phase | Character |
+| --- | --- | --- |
+| 05:00–06:00 | Dawn | Low light, early activity |
+| 06:00–18:00 | Day | Sun climbs toward noon, more wildlife |
+| 18:00–21:00 | Dusk | Warm horizon, fewer birds, first stars and lights |
+| 21:00–05:00 | Night | Cooler colors, fuller star field, illuminated landmarks |
+
+## Desert Mesa as a reference
+
+In daylight, one to five birds cross in either direction. The first group
+arrives after about 2–5 seconds. Each crossing takes 12–22 seconds, followed
+by 20–45 seconds of quiet. Vary wingbeats, glides, height and spacing. An
+occasional bird trails behind. A gust reaches the small plants in sequence
+after 30–90 seconds of stillness. The saguaros and stone stay put.
+
+At twilight, solo birds and pairs cross with 45–90 seconds between groups.
+The first 14 stars appear. At night there are no bird crossings, the wind
+rests for 90–180 seconds between gusts, and a shooting star streaks across
+one side of the sky every 1–3 minutes.
+
+| Night sky | Count | Motion |
+| --- | ---: | --- |
+| Distant dots | 20 | Fixed, in shades of silver-gray |
+| Round stars | 9 | Brighten and grow 15% |
+| Four-point diamonds | 5 | Curved, tapering rays grow 24% |
+| Eight-point sparkles | 2 | Longer rays grow 30% |
+
+The 16 animated stars have independent timing. Each brightens as it grows,
+then recedes around the same fixed center. Two unevenly spaced glints leave
+a longer pause in each cycle.
+
+### Lessons from the prototype
+
+- Slow cloud drift and changes in sunlight were hard to perceive. Spend the
+  motion budget where the eye can see it.
+- A large foreground jackrabbit drew attention to the limits of a simple
+  silhouette. Distant birds leave more to the imagination.
+- Staggering neighboring plants makes a breeze travel across the landscape.
+- Changing a star's shape and size as it brightens gives it a recognizable
+  twinkle. A rare meteor gives the viewer a reason to look again.
+
+## Lighthouse
+
+Select the second dot. Three staggered rows of small crests travel toward
+shore, and the channel buoy rocks on a different rhythm. Gulls use the same
+flight paths and timing as the Mesa birds, with longer, arched wings.
+
+In daylight and twilight, look for a whale beyond the buoy. Its back rolls
+through a fixed waterline, a small spout rises, and the dorsal fin slips
+under. The first visit starts after 35–65 seconds. Each lasts six seconds,
+followed by 105–210 seconds of quiet. The whale can surface on either side
+of the marker and travel in either direction.
+
+At twilight the lantern comes on. The beam stays anchored to the lamp,
+shortens as it turns, and sweeps back into view on the opposite side.
+A rotation takes 14 seconds. At night the birds and whale give way to
+the beacon, moving water and the four kinds of stars.
+
+## Scenes and possibilities
+
+Lighthouse and Desert Mesa have animated treatments. The remaining rows
+are ideas for future work.
+
+| Scene | Ambient movement | Occasional activity | Rare discovery |
+| --- | --- | --- | --- |
+| Alpine Peaks | Snow drifting off summits | Soaring eagles | A distant avalanche |
+| Lighthouse | Wave crests and an evening beacon | Gulls riding the wind | A distant whale surfacing |
+| Desert Mesa | Brush bending and stars twinkling | Birds crossing the mesas | A shooting star |
+| Pine Forest | Swaying treetops | Falling leaves | Fireflies gathering at dusk |
+| Lake & Canoe | Ripples and reflected light | A drifting canoe | A jumping fish |
+| Prairie Barn | Windmill and grasses | Birds over fields | A distant weather front |
+| Canyon River | Moving water highlights | Circling hawks | A raft rounding a bend |
+| Snowy Village | Snowfall and chimney smoke | Windows lighting up | A shooting star |
+| Vineyard Hills | Vines stirring | A drifting hot-air balloon | Birds rising from the vineyard |
+| Waterfall | Cascades and mist | Birds passing through the gorge | A rainbow briefly intensifying |
+
+## Implementation and review
+
+- Draw original SVG in [InboxLandscape.tsx](../src/InboxLandscape.tsx).
+  The scene list also supplies the names for the
+  [picker](../src/InboxBackdropPicker.tsx). Preserve its order because
+  saved choices refer to scene indexes.
+  Reuse the scene palette, sky phases, stars and flight paths where they fit.
+  Keep scene-specific details local. Use a separate component when a
+  recurring event needs its own state.
+- [InboxVista.tsx](../src/InboxVista.tsx) owns the clock and pause state.
+  Keep the visit seed stable across minute updates. Use the existing
+  [deterministic variation helper](../src/landscapeRandom.ts) and a pass
+  counter to choose the next encounter on animation end.
+- Animate transforms and opacity in [inboxZero.css](../src/styles/inboxZero.css).
+  Let CSS handle delays. Avoid per-frame JavaScript, polling, animation
+  libraries and video assets. Pause motion and delays while hidden or
+  unfocused. Reduce Motion should leave a finished static picture.
+- Test at the scene level across daylight, twilight and night. Check that
+  activity recurs, the clock preserves pending events and the other scenes
+  stay unchanged. Verify actual movement, cropping, focus, reduced motion,
+  recap and Undo in the Inbox Zero Playwright cases in Chromium and WebKit.
+- During hands-on review, watch both a short visit and a longer one. Would
+  you enjoy discovering this while quietly looking out a window?

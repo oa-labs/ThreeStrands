@@ -28,7 +28,8 @@ describe("interface motion", () => {
     // These decorative layers never delay controls. Browser tests also check
     // that each encounter ends and the next one waits before moving.
     const decorativeLimits = new Map([
-      ["inbox-flight", 1800], ["mesa-cross", 22_000], ["mesa-soar", 22_000], ["mesa-flap", 22_000],
+      ["inbox-flight", 1800], ["vista-cross", 22_000], ["vista-soar", 22_000], ["vista-flap", 22_000],
+      ["whale-surface", 6000], ["whale-dive", 6000], ["whale-breath", 6000],
       ["mesa-gust", 4000], ["mesa-streak", 1000],
     ]);
     css.walkDecls("animation", (declaration) => {

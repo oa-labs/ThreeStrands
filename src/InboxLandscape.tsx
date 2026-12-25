@@ -8,7 +8,7 @@ import { skyPhase, sunHeight, type SkyPhase } from "./backdropPreference";
  * in code, recoloured by the time of day. The caller picks `scene` (0-9, wraps
  * around), owns placement and any crossfade, and keeps this art hidden from
  * assistive technology. Landscape pigments mix with the sky tokens to
- * suggest distant haze and cooler, deeper foreground shadows. Desert Mesa motion lives in inboxZero.css.
+ * suggest distant haze and cooler, deeper foreground shadows. Landscape motion lives in inboxZero.css.
  */
 
 const WIDTH = 1200;
@@ -87,10 +87,10 @@ function Glow({ x, y, radius, color }: { x: number; y: number; radius: number; c
   </g>;
 }
 
-// Pick highlights from the fixed Mesa sky, clear of the moon and recap.
+// Pick highlights from the fixed sky, clear of the moon and recap.
 // The first 14 positions are also visible at twilight.
-const mesaDiamond = "M0 -8C1 -2.5 2 -1 7 0C2 1 1 2.5 0 8C-1 2.5 -2 1 -7 0C-2 -1 -1 -2.5 0 -8Z";
-function mesaStar(i: number, x: number, y: number, r: number, color: string) {
+const starDiamond = "M0 -8C1 -2.5 2 -1 7 0C2 1 1 2.5 0 8C-1 2.5 -2 1 -7 0C-2 -1 -1 -2.5 0 -8Z";
+function twinklingStar(i: number, x: number, y: number, r: number, color: string) {
   const kind = [4, 17].includes(i) ? "sparkle" : [2, 12, 15, 26, 31].includes(i) ? "diamond"
     : [3, 6, 11, 18, 20, 21, 24, 29, 33].includes(i) ? "round" : "dot";
   const position = `translate(${x} ${y})`;
@@ -109,9 +109,9 @@ function mesaStar(i: number, x: number, y: number, r: number, color: string) {
     fill={kind === "round" ? color : mix(color, "white", 35)}>
     {/* A steady pinprick remains as the tapered rays fade back into the sky. */}
     {kind !== "round" && <circle r="1.55" opacity=".8" />}
-    <g className="mesa-twinkle" style={style}>
-      {kind === "round" ? <circle r="2.35" /> : <path d={mesaDiamond} />}
-      {kind === "sparkle" && <path d={mesaDiamond} transform="rotate(45) scale(.74)" opacity=".8" />}
+    <g className="vista-twinkle" style={style}>
+      {kind === "round" ? <circle r="2.35" /> : <path d={starDiamond} />}
+      {kind === "sparkle" && <path d={starDiamond} transform="rotate(45) scale(.74)" opacity=".8" />}
     </g>
   </g>;
 }
@@ -123,7 +123,7 @@ function StarLayer({ palette, phase, seed, twinkle }: { palette: Palette; phase:
       const x = 30 + hash01(seed * 100 + i * 3) * (WIDTH - 60);
       const y = 24 + hash01(seed * 100 + i * 3 + 1) * 300;
       const r = 1 + hash01(seed * 100 + i * 3 + 2) * 1.5;
-      if (twinkle) return mesaStar(i, x, y, r, palette.star);
+      if (twinkle) return twinklingStar(i, x, y, r, palette.star);
       return <circle key={`${seed}:${i}`} className="inbox-landscape-star" cx={x} cy={y} r={r}
         opacity={0.4 + hash01(seed + i) * 0.6} style={{ fill: palette.star }} />;
     })}
@@ -255,7 +255,37 @@ function AlpineScene({ palette: p, lit }: SceneCtx) {
   </g>;
 }
 
-function LighthouseScene({ palette: p, lit }: SceneCtx) {
+// Keep the waterline fixed as the back and dorsal fin roll through it.
+function SurfacingWhale({ palette: p, seed }: { palette: Palette; seed: number }) {
+  const waterline = useId();
+  const [pass, setPass] = useState(0);
+  const route = seed + 70 + pass * 100;
+  const delay = pass ? 105 + hash01(route) * 105 : 35 + hash01(route) * 30;
+  const x = (hash01(route + 1) < .5 ? 494 : 661) + hash01(route + 2) * 10;
+  return <g key={pass} transform={`translate(${x} 449) scale(${hash01(route + 3) < .5 ? -1 : 1} 1)`}
+    style={{ "--whale-wait": `${delay}s` } as CSSProperties}>
+    <defs>
+      <clipPath id={waterline}><rect x="-62" y="-38" width="124" height="38" /></clipPath>
+    </defs>
+    <g className="coast-whale" onAnimationEnd={event => {
+      if (event.animationName === "whale-surface") setPass(pass + 1);
+    }}>
+      <g clipPath={`url(#${waterline})`}>
+        <g className="coast-back">
+          <path fill={p.fore} d="M-40 6Q-29 2 -22 -3Q-22 -8 -27 -12Q-20 -13 -14 -7C-3 -13 26 -10 36 0L42 8Z" />
+        </g>
+      </g>
+      <g className="coast-spout" fill={p.snowDot}>
+        <path d="M0 0Q1 -10 -8 -14Q-3 -16 0 -10Q2 -19 8 -18Q2 -12 2 0Z" />
+        <circle cx="-6" cy="-18" r="1.2" /><circle cx="10" cy="-14" r="1" />
+      </g>
+      <path fill={p.pale} d="M-50 1Q-23 -1 7 1L-23 3ZM14 1L48 0L30 2Z" />
+    </g>
+  </g>;
+}
+
+function LighthouseScene({ palette: p, lit, phase, now }: SceneCtx) {
+  const [seed] = useState(() => now.getTime() % 86_400_000);
   const beam = useId();
   return <g data-detail="lighthouse">
     <defs>
@@ -264,17 +294,28 @@ function LighthouseScene({ palette: p, lit }: SceneCtx) {
         <stop offset="1" stopColor={p.glow} stopOpacity="0" />
       </linearGradient>
     </defs>
+    {phase !== "night" && <SkyFlock key={phase} gulls dusk={lit} fill={lit ? p.pale : p.fore} seed={seed} />}
     <path fill={p.far} d="M617 424L708 407 774 413 874 390 916 391 1060 351 1200 365V427Z" />
     <path fill={p.mid} d="M883 431L989 399 1050 406 1169 380 1200 390V436Z" />
     <path fill={p.water} d="M0 421H1200V675H0Z" />
     <path fill={p.near} opacity=".35" d="M0 519Q340 560 604 546T1200 506V675H0Z" />
     <Ripples palette={p} y={425} depth={199} />
+    <g fill={p.snowFar} opacity=".72">
+      <g className="coast-wave"><path d="M500 493q43 -8 78 -1l-38 -1ZM884 470q35 -7 60 0l-24 -2Z" /></g>
+      <g className="coast-wave"><path d="M594 563q34 -11 98 -2l-47 -2ZM933 518q59 -12 105 0l-64 -4Z" /></g>
+      <g className="coast-wave"><path d="M433 601q58 -15 139 -4l-70 -1ZM754 584q69 -13 125 -1l-63 -4Z" /></g>
+    </g>
+    {phase !== "night" && <SurfacingWhale palette={p} seed={seed} />}
     <path fill={p.snowNear} d="M0 512L422 505Q522 532 433 529T390 542Q439 550 296 563Q216 573 285 576L0 602Z" />
     <path fill={p.snowDot} d="M429 511Q498 506 515 523Q486 510 429 521ZM266 580Q383 561 413 567L284 585Z" />
     <path fill={p.near} d="M0 367L165 415 315 411 417 436 474 522 347 514 382 534 252 557 0 597Z" />
     <path fill={p.mid} d="M0 367L165 415 315 411 417 436 346 445 324 488 297 441 218 464 191 506 179 452 0 443Z" />
     <path fill={p.fore} d="M0 476L90 457 124 492 216 520 246 575 0 617ZM480 543L508 520 553 544Z" />
-    {lit && <path data-beam="true" d="M324 267L860 280V413L324 277Z" fill={`url(#${beam})`} />}
+    {lit && <g transform="translate(306 272)">
+      <g data-beam="true">
+        <path d="M0 -5L655 6V150L0 5Z" fill={`url(#${beam})`} />
+      </g>
+    </g>}
     <path fill={p.snowDot} d="M276 423L290 293H322L337 423Z" />
     <path fill={p.accent} d="M285 336H327L330 361H282ZM279 389H333L336 412H277Z" />
     <path fill={p.fore} opacity=".3" d="M276 423L290 293H304L299 423Z" />
@@ -293,22 +334,24 @@ function LighthouseScene({ palette: p, lit }: SceneCtx) {
     <path fill={p.pale} d="M610 534L752 523 864 527 795 531Z M733 545L817 538 787 546Z" />
     {/* Channel marker, with a broken reflection beside the shoal. */}
     <g transform="translate(592 479) rotate(6)">
-      <path fill={p.accent} d="M-12 0L-7 -22H7L12 0Z" />
-      <path fill={p.snowFar} d="M-9 -15H9L10 -10H-10Z" />
-      <path stroke={p.fore} strokeWidth="3" d="M0 -21V-33" />
-      {lit && <Glow x={0} y={-33} radius={18} color={p.glow} />}
-      <circle cy="-33" r="4" fill={lit ? p.glow : p.accent} />
+      <g className="coast-buoy">
+        <path fill={p.accent} d="M-12 0L-7 -22H7L12 0Z" />
+        <path fill={p.snowFar} d="M-9 -15H9L10 -10H-10Z" />
+        <path stroke={p.fore} strokeWidth="3" d="M0 -21V-33" />
+        {lit && <Glow x={0} y={-33} radius={18} color={p.glow} />}
+        <circle cy="-33" r="4" fill={lit ? p.glow : p.accent} />
+      </g>
     </g>
     <path stroke={p.snowFar} strokeWidth="2" d="M564 480h52m-39 11h31" opacity=".7" />
     <path fill={lit ? p.glow : p.accent} opacity=".6" d="M579 484h24l-8 5h-12ZM588 494h12v3h-12Z" />
     <path fill={p.fore} d="M0 548L154 532 292 609 364 615 445 675H0ZM1200 547L1111 566 1065 618 931 642 887 675H1200Z" />
-    <Birds palette={p} points={[[165, 231, 1.1], [217, 204, 0.9], [156, 189, 0.6]]} />
+    {phase !== "night" && <Birds palette={p} points={[[165, 231, 1.1], [217, 204, 0.9], [156, 189, 0.6]]} />}
   </g>;
 }
 
 // The last bird's exit starts the next quiet interval. CSS delays pause with
 // the scene, so leaving the window never builds up a queue of encounters.
-function MesaFlock({ fill, seed, dusk }: { fill: string; seed: number; dusk: boolean }) {
+function SkyFlock({ fill, seed, dusk, gulls = false }: { fill: string; seed: number; dusk: boolean; gulls?: boolean }) {
   const [pass, setPass] = useState(0);
   const route = seed + pass * 100;
   const size = hash01(route);
@@ -324,9 +367,9 @@ function MesaFlock({ fill, seed, dusk }: { fill: string; seed: number; dusk: boo
   const duration = 12_000 + Math.floor(hash01(route + 5) * (10_000 - Math.ceil(lastLag)));
   const height = Math.round(hash01(route + 6) * 30);
 
-  return <g key={pass} className="mesa-flock" fill={fill}
+  return <g key={pass} className="vista-flock" fill={fill}
     transform={`translate(${reverse ? WIDTH : 0} ${height}) scale(${reverse ? -1 : 1} 1)`}
-    style={{ "--duration-mesa-flight": `${duration}ms`, "--climb": `${140 + hash01(route + 7) * 55}px` } as CSSProperties}>
+    style={{ "--duration-vista-flight": `${duration}ms`, "--climb": `${140 + hash01(route + 7) * 55}px` } as CSSProperties}>
     {Array.from({ length: count }, (_, i) => {
       const last = i === count - 1;
       const lag = last ? lastLag : i * spacing;
@@ -336,15 +379,17 @@ function MesaFlock({ fill, seed, dusk }: { fill: string; seed: number; dusk: boo
         "--takeoff": `${Math.round(wait + lag)}ms`,
         "--wing-lag": `${Math.round(hash01(route + 30 + i) * 1500)}ms`,
       } as CSSProperties;
-      return <g key={i} className="mesa-flight" style={style}
+      return <g key={i} className="vista-flight" style={style}
         onAnimationEnd={event => {
-          if (last && event.animationName === "mesa-cross") setPass(pass + 1);
+          if (last && event.animationName === "vista-cross") setPass(pass + 1);
         }}>
-        <g className="mesa-soar">
+        <g className="vista-soar">
           <g transform={`translate(0 ${rise}) scale(${scale})`}>
             <path d="M-7 2L-1 -1Q2 -4 4 -1L7 0L2 1L-2 1L-7 4Z" />
-            <g className="mesa-wings">
-              <path d="M0 1Q-6 -4 -15 -6Q-6 -7 0 -2Q5 -8 15 -7Q6 -5 1 1Z" />
+            <g className="vista-wings">
+              <path d={gulls
+                ? "M0 1Q-9 -6 -20 -2Q-10 -10 0 -2Q10 -10 20 -2Q10 -6 0 1Z"
+                : "M0 1Q-6 -4 -15 -6Q-6 -7 0 -2Q5 -8 15 -7Q6 -5 1 1Z"} />
             </g>
           </g>
         </g>
@@ -377,7 +422,7 @@ function DesertScene({ palette: p, phase, lit, now }: SceneCtx) {
   return <g data-detail="desert-mesa">
     {phase === "night"
       ? <MesaMeteor fill={p.star} seed={seed} />
-      : <MesaFlock key={phase} dusk={phase === "dusk"} fill={lit ? p.pale : mix(p.fore, "var(--text)", 48)} seed={seed} />}
+      : <SkyFlock key={phase} dusk={phase === "dusk"} fill={lit ? p.pale : mix(p.fore, "var(--text)", 48)} seed={seed} />}
     <path fill={p.far} d="M0 395L109 372 165 413 420 437 561 397 582 359 698 354 711 390 781 414 896 390 1200 405V675H0Z" />
     <path fill={p.mid} d="M0 466L147 411 210 384 226 324 247 318 260 273 392 278 405 299 420 301 428 372 481 419 561 450 739 448 810 395 835 334 873 331 876 363 892 357 906 310 956 307 967 373 992 381 1022 416 1200 461V675H0Z" />
     <path fill={p.near} d="M0 466L210 384 226 324 247 318 260 273 331 276 319 315 343 325 328 378 307 389 297 416 199 445 335 458ZM288 319L273 380 273 332ZM349 391L374 309 377 365ZM711 467L810 395 835 334 854 332 845 406 883 398 906 310 929 309 930 341 914 371 908 428Z" />
@@ -906,18 +951,20 @@ function WaterfallScene({ palette: p, phase }: SceneCtx) {
   </g>;
 }
 
-const SCENES: ReadonlyArray<[string, (ctx: SceneCtx) => ReactNode]> = [
-  ["alpine", AlpineScene],
-  ["coast", LighthouseScene],
-  ["sandstone", DesertScene],
-  ["spruce", ForestScene],
-  ["lake", LakeScene],
-  ["wheat", PrairieScene],
-  ["canyon", CanyonScene],
-  ["winter", SnowVillageScene],
-  ["vine", VineyardScene],
-  ["gorge", WaterfallScene],
+// The picker and device-local choices share this order. Append new scenes.
+const SCENES: ReadonlyArray<[string, (ctx: SceneCtx) => ReactNode, string]> = [
+  ["alpine", AlpineScene, "Alpine Peaks"],
+  ["coast", LighthouseScene, "Lighthouse"],
+  ["sandstone", DesertScene, "Desert Mesa"],
+  ["spruce", ForestScene, "Pine Forest"],
+  ["lake", LakeScene, "Lake & Canoe"],
+  ["wheat", PrairieScene, "Prairie Barn"],
+  ["canyon", CanyonScene, "Canyon River"],
+  ["winter", SnowVillageScene, "Snowy Village"],
+  ["vine", VineyardScene, "Vineyard Hills"],
+  ["gorge", WaterfallScene, "Waterfall"],
 ];
+export const INBOX_BACKDROP_SCENE_LABELS = SCENES.map(([, , label]) => label);
 
 /**
  * One decorative landscape for an inbox, chosen by account-sized `scene`
@@ -930,7 +977,7 @@ const SCENES: ReadonlyArray<[string, (ctx: SceneCtx) => ReactNode]> = [
  */
 export function InboxLandscape({ scene, now }: { scene: number; now: Date }) {
   const phase = skyPhase(now);
-  const index = Number.isFinite(scene) ? ((Math.trunc(scene) % 10) + 10) % 10 : 0;
+  const index = Number.isFinite(scene) ? ((Math.trunc(scene) % SCENES.length) + SCENES.length) % SCENES.length : 0;
   const [pigment, Scene] = SCENES[index];
   const palette = paletteForPhase(phase, pigment);
   const skyId = useId();
@@ -953,7 +1000,7 @@ export function InboxLandscape({ scene, now }: { scene: number; now: Date }) {
       </linearGradient>
     </defs>
     <rect width={WIDTH} height={HEIGHT} style={{ fill: `url(#${skyId})` }} />
-    {phase === "day" ? null : <StarLayer palette={palette} phase={phase} seed={index + 1} twinkle={Scene === DesertScene} />}
+    {phase === "day" ? null : <StarLayer palette={palette} phase={phase} seed={index + 1} twinkle={Scene === DesertScene || Scene === LighthouseScene} />}
     <CloudLayer palette={palette} phase={phase} seed={index + 3} />
     <Orb palette={palette} phase={phase} now={now} />
     <Scene palette={palette} phase={phase} lit={phase !== "day"} now={now} />

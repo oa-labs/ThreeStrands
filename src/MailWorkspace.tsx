@@ -32,8 +32,7 @@ import type { Account, AvailabilityPreferences, Label, Message, ThreadDetail } f
 import { ErrorBoundary } from "./ErrorBoundary";
 import { FolderSwitcher } from "./FolderSwitcher";
 import { ICON_SIZE } from "./iconSizes";
-import { InboxBackdropPicker, useInboxBackdropScene } from "./InboxBackdropPicker";
-import { InboxVista } from "./InboxVista";
+import { InboxBackdropPicker } from "./InboxBackdropPicker";
 import type { useInboxRecap } from "./useInboxRecap";
 import type { InboxCheckedState } from "./inboxZero";
 import { conversationLabelGroups, formatLabelName, openMailboxSystemLabelIds } from "./labels";
@@ -311,8 +310,6 @@ export function MailWorkspace({
     [searchAccountIds],
   );
   const sky = useWorkspaceBackdrop("mail");
-  const accountEmails = accounts.map((account) => account.email);
-  const { scene: inboxBackdropScene, selectScene: selectInboxBackdrop } = useInboxBackdropScene(accountEmails, activeAccountId);
   const hasReaderHeader = Boolean(
     (headerThread && (!correspondence.activeDraft || composerBelongsToVisibleThread)) ||
     (!correspondence.activeDraft && !headerThread && mailbox === "outbox" && outboxSelection.selectedEntry),
@@ -898,7 +895,7 @@ export function MailWorkspace({
           </div>
         ) : inboxZero ? (
           <div className="reader-empty inbox-zero">
-            <InboxVista scene={inboxBackdropScene} />
+            <InboxBackdropPicker accounts={accounts.map(account => account.email)} active={activeAccountId} />
             <div className="inbox-zero-copy">
               <MailCheck size={ICON_SIZE.display} aria-hidden="true" />
               <svg className="inbox-plane" ref={plane} onAnimationEnd={event => event.currentTarget.classList.remove("flying")} viewBox="0 0 48 48" aria-hidden="true">
@@ -913,7 +910,6 @@ export function MailWorkspace({
                 <button type="button" className="btn" onClick={() => onOpenSettings("accounts")}>Open Mail Accounts</button>
               ) : null}
             </div>
-            <InboxBackdropPicker scene={inboxBackdropScene} onSelect={selectInboxBackdrop} />
           </div>
         ) : isThreadMailbox && !loading && visibleThreads.length === 0 ? (
           // Nothing to select, so the reader gives no instruction to select.

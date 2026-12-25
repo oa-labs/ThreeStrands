@@ -1,11 +1,10 @@
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { inboxScene, InboxVista } from "./InboxVista";
+import { INBOX_BACKDROP_SCENE_LABELS } from "./InboxLandscape";
+import { inboxScene } from "./InboxVista";
 import {
   INBOX_BACKDROP_BY_ACCOUNT_KEY,
-  INBOX_BACKDROP_SCENE_LABELS,
   InboxBackdropPicker,
-  useInboxBackdropScene,
 } from "./InboxBackdropPicker";
 
 afterEach(() => {
@@ -15,17 +14,6 @@ afterEach(() => {
 
 const FIRST = "first@example.com";
 const SECOND = "second@example.com";
-
-/** The picker and vista wired the way MailWorkspace wires them. */
-function Harness({ accounts, active }: { accounts: string[]; active: string | null }) {
-  const { scene, selectScene } = useInboxBackdropScene(accounts, active);
-  return (
-    <>
-      <InboxVista scene={scene} />
-      <InboxBackdropPicker scene={scene} onSelect={selectScene} />
-    </>
-  );
-}
 
 function checkedLabel() {
   const checked = document.querySelector('[role="radio"][aria-checked="true"]');
@@ -45,7 +33,7 @@ function otherThan(...excluded: number[]) {
 }
 
 it("renders ten labelled radios in scene order with one tab stop outside the vista", () => {
-  const { container } = render(<Harness accounts={[FIRST]} active={FIRST} />);
+  const { container } = render(<InboxBackdropPicker accounts={[FIRST]} active={FIRST} />);
   const group = container.querySelector(".inbox-backdrop-picker");
   expect(group).toHaveAttribute("role", "radiogroup");
   expect(group).toHaveAccessibleName("Inbox zero backdrop");
@@ -62,7 +50,7 @@ it("renders ten labelled radios in scene order with one tab stop outside the vis
 });
 
 it("uses the automatic scene when nothing is stored", () => {
-  const { container } = render(<Harness accounts={[FIRST, SECOND]} active={SECOND} />);
+  const { container } = render(<InboxBackdropPicker accounts={[FIRST, SECOND]} active={SECOND} />);
   expect(container.querySelector("svg")).toHaveAttribute("data-scene", String(inboxScene([FIRST, SECOND], SECOND)));
   expect(checkedLabel()).toBe(automaticLabel([FIRST, SECOND], SECOND));
 });
@@ -71,14 +59,14 @@ it("switches the backdrop on click and persists it across a remount", () => {
   const accounts = [FIRST];
   const automatic = inboxScene(accounts, FIRST);
   const target = otherThan(automatic);
-  const first = render(<Harness accounts={accounts} active={FIRST} />);
+  const first = render(<InboxBackdropPicker accounts={accounts} active={FIRST} />);
   fireEvent.click(first.container.querySelectorAll('[role="radio"]')[target]);
   expect(checkedLabel()).toBe(INBOX_BACKDROP_SCENE_LABELS[target]);
   expect(first.container.querySelector("svg")).toHaveAttribute("data-scene", String(target));
   expect(JSON.parse(localStorage.getItem(INBOX_BACKDROP_BY_ACCOUNT_KEY)!)).toEqual({ [FIRST]: target });
   first.unmount();
 
-  const second = render(<Harness accounts={accounts} active={FIRST} />);
+  const second = render(<InboxBackdropPicker accounts={accounts} active={FIRST} />);
   expect(checkedLabel()).toBe(INBOX_BACKDROP_SCENE_LABELS[target]);
   expect(second.container.querySelector("svg")).toHaveAttribute("data-scene", String(target));
 });
@@ -89,10 +77,10 @@ it("keeps each account's choice separate and never leaks across account changes"
   const automaticSecond = inboxScene(accounts, SECOND);
   const firstChoice = otherThan(automaticFirst, automaticSecond);
   const secondChoice = otherThan(automaticFirst, automaticSecond, firstChoice);
-  const { container, rerender } = render(<Harness accounts={accounts} active={FIRST} />);
+  const { container, rerender } = render(<InboxBackdropPicker accounts={accounts} active={FIRST} />);
   fireEvent.click(container.querySelectorAll('[role="radio"]')[firstChoice]);
 
-  rerender(<Harness accounts={accounts} active={SECOND} />);
+  rerender(<InboxBackdropPicker accounts={accounts} active={SECOND} />);
   expect(checkedLabel()).toBe(INBOX_BACKDROP_SCENE_LABELS[automaticSecond]);
   fireEvent.click(container.querySelectorAll('[role="radio"]')[secondChoice]);
   expect(JSON.parse(localStorage.getItem(INBOX_BACKDROP_BY_ACCOUNT_KEY)!)).toEqual({
@@ -100,7 +88,7 @@ it("keeps each account's choice separate and never leaks across account changes"
     [SECOND]: secondChoice,
   });
 
-  rerender(<Harness accounts={accounts} active={FIRST} />);
+  rerender(<InboxBackdropPicker accounts={accounts} active={FIRST} />);
   expect(checkedLabel()).toBe(INBOX_BACKDROP_SCENE_LABELS[firstChoice]);
   expect(sceneDetail(container)).toBe(["alpine-peaks", "lighthouse", "desert-mesa", "pine-forest", "lake-canoe", "prairie-barn", "canyon-river", "snowy-village", "vineyard-hills", "waterfall"][firstChoice]);
 });
@@ -109,14 +97,14 @@ it("keeps the combined All Accounts choice independent of each account", () => {
   const accounts = [FIRST, SECOND];
   const automaticFirst = inboxScene(accounts, FIRST);
   const combinedChoice = otherThan(0, automaticFirst);
-  const { container, rerender } = render(<Harness accounts={accounts} active={null} />);
+  const { container, rerender } = render(<InboxBackdropPicker accounts={accounts} active={null} />);
   expect(checkedLabel()).toBe(INBOX_BACKDROP_SCENE_LABELS[0]);
   fireEvent.click(container.querySelectorAll('[role="radio"]')[combinedChoice]);
 
-  rerender(<Harness accounts={accounts} active={FIRST} />);
+  rerender(<InboxBackdropPicker accounts={accounts} active={FIRST} />);
   expect(checkedLabel()).toBe(INBOX_BACKDROP_SCENE_LABELS[automaticFirst]);
 
-  rerender(<Harness accounts={accounts} active={null} />);
+  rerender(<InboxBackdropPicker accounts={accounts} active={null} />);
   expect(checkedLabel()).toBe(INBOX_BACKDROP_SCENE_LABELS[combinedChoice]);
 });
 
@@ -124,10 +112,10 @@ it("shares the sole account's choice between its own view and All Accounts", () 
   const accounts = [FIRST];
   const automatic = inboxScene(accounts, FIRST);
   const choice = otherThan(automatic);
-  const { container, rerender } = render(<Harness accounts={accounts} active={null} />);
+  const { container, rerender } = render(<InboxBackdropPicker accounts={accounts} active={null} />);
   fireEvent.click(container.querySelectorAll('[role="radio"]')[choice]);
 
-  rerender(<Harness accounts={accounts} active={FIRST} />);
+  rerender(<InboxBackdropPicker accounts={accounts} active={FIRST} />);
   expect(checkedLabel()).toBe(INBOX_BACKDROP_SCENE_LABELS[choice]);
   expect(JSON.parse(localStorage.getItem(INBOX_BACKDROP_BY_ACCOUNT_KEY)!)).toEqual({ [FIRST]: choice });
 });
@@ -149,19 +137,19 @@ it("falls back to the automatic scene for unset or invalid stored choices", () =
   ];
   for (const raw of invalid) {
     localStorage.setItem(INBOX_BACKDROP_BY_ACCOUNT_KEY, raw);
-    const { unmount } = render(<Harness accounts={accounts} active={FIRST} />);
+    const { unmount } = render(<InboxBackdropPicker accounts={accounts} active={FIRST} />);
     expect(checkedLabel(), raw).toBe(INBOX_BACKDROP_SCENE_LABELS[inboxScene(accounts, FIRST)]);
     unmount();
   }
   // An invalid entry for another account does not discard a valid choice.
   localStorage.setItem(INBOX_BACKDROP_BY_ACCOUNT_KEY, JSON.stringify({ [FIRST]: 3, [SECOND]: 99 }));
-  render(<Harness accounts={accounts} active={FIRST} />);
+  render(<InboxBackdropPicker accounts={accounts} active={FIRST} />);
   expect(checkedLabel()).toBe(INBOX_BACKDROP_SCENE_LABELS[3]);
 });
 
 it("moves selection and focus with arrow keys, wrapping at both ends", () => {
   const accounts = [FIRST];
-  const { container } = render(<Harness accounts={accounts} active={FIRST} />);
+  const { container } = render(<InboxBackdropPicker accounts={accounts} active={FIRST} />);
   const radios = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
   const checkedIndex = () => radios.findIndex((radio) => radio.getAttribute("aria-checked") === "true");
 
@@ -172,6 +160,8 @@ it("moves selection and focus with arrow keys, wrapping at both ends", () => {
   expect(radios[checkedIndex()].tabIndex).toBe(0);
 
   fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+  expect(checkedIndex()).toBe((inboxScene(accounts, FIRST) + 2) % 10);
+  expect(radios[checkedIndex()].tabIndex).toBe(0);
   expect(document.activeElement).toBe(radios[checkedIndex()]);
   const afterDown = checkedIndex();
 
@@ -193,7 +183,7 @@ it("moves selection and focus with arrow keys, wrapping at both ends", () => {
 });
 
 it("keeps handled arrow keys from reaching mail shortcuts and ignores modified arrows", () => {
-  const { container } = render(<Harness accounts={[FIRST]} active={FIRST} />);
+  const { container } = render(<InboxBackdropPicker accounts={[FIRST]} active={FIRST} />);
   const radios = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
   const onWindowKeyDown = vi.fn();
   window.addEventListener("keydown", onWindowKeyDown);

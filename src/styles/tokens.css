@@ -149,7 +149,11 @@
   --duration-pop: 200ms;   /* the newly selected account avatar */
   --duration-pulse: 500ms; /* highlight that fades out after the account in view changes */
   --duration-inbox-flight: 1.65s;
-  --duration-mesa-flight: 15s;
+  --duration-vista-flight: 15s;
+  --duration-beacon: 14s;
+  --duration-wave: 6.5s;
+  --duration-buoy: 4.8s;
+  --duration-whale: 6s;
   --duration-mesa-gust: 3.6s;
   --duration-mesa-streak: .85s;
   --duration-recording-pulse: 1.6s; /* subtle live pulse for active recording dot */

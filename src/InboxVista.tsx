@@ -1,15 +1,16 @@
 import { useEffect, useState } from "react";
-import { InboxLandscape } from "./InboxLandscape";
+import { INBOX_BACKDROP_SCENE_LABELS, InboxLandscape } from "./InboxLandscape";
 
 /** Resolve collisions in a predictable order, independent of sidebar reordering. */
 export function inboxScene(accounts: string[], active: string | null) {
   const target = active ?? (accounts.length === 1 ? accounts[0] : null);
   if (!target) return 0;
+  const count = INBOX_BACKDROP_SCENE_LABELS.length;
   const taken = new Set<number>();
   for (const email of [...accounts].sort()) {
     let scene = 0;
-    for (const char of email) scene = (scene * 31 + char.charCodeAt(0)) % 10;
-    while (taken.size < 10 && taken.has(scene)) scene = (scene + 1) % 10;
+    for (const char of email) scene = (scene * 31 + char.charCodeAt(0)) % count;
+    while (taken.size < count && taken.has(scene)) scene = (scene + 1) % count;
     if (email === target) return scene;
     taken.add(scene);
   }

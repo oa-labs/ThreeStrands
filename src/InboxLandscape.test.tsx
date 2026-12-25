@@ -48,7 +48,8 @@ describe("InboxLandscape", () => {
       const { unmount } = render(<InboxLandscape scene={scene} now={at(12)} />);
       expect(svg().getAttribute("data-scene")).toBe(String(scene));
       expect(detail(), `scene ${scene}`).toBe(SCENE_DETAILS[scene]);
-      if (scene !== 2) expect(svg().querySelector(".mesa-flock, .mesa-brush")).toBeNull();
+      if (scene !== 2) expect(svg().querySelector(".mesa-brush")).toBeNull();
+      if (scene !== 1 && scene !== 2) expect(svg().querySelector(".vista-flock")).toBeNull();
       seen.add(detail() ?? "");
       drawings.add(svg().innerHTML);
       unmount();
@@ -66,7 +67,9 @@ describe("InboxLandscape", () => {
       for (let scene = 0; scene < SCENE_DETAILS.length; scene++) {
         const { unmount } = render(<InboxLandscape scene={scene} now={at(hour)} />);
         const art = svg();
-        if (scene !== 2) expect(art.querySelector(".mesa-twinkle, .mesa-meteor")).toBeNull();
+        if (scene !== 2) expect(art.querySelector(".mesa-meteor")).toBeNull();
+        if (scene !== 1) expect(art.querySelector("[data-beam], .coast-whale, .coast-wave, .coast-buoy")).toBeNull();
+        if (scene !== 1 && scene !== 2) expect(art.querySelector(".vista-twinkle")).toBeNull();
         expect(art.querySelector("animate, animateTransform, animateMotion")).toBeNull();
         const pigments = new Set([...art.innerHTML.matchAll(/var\((--landscape-[a-z-]+)\)/g)].map(match => match[1]));
         for (const pigment of pigments) used.add(pigment);
@@ -149,14 +152,14 @@ describe("InboxLandscape", () => {
     for (let i = 0; i < 8; i++) {
       const now = at(9 + i);
       const { rerender, unmount } = render(<InboxLandscape scene={2} now={now} />);
-      const flock = svg().querySelector(".mesa-flock")!;
+      const flock = svg().querySelector(".vista-flock")!;
       const brush = svg().querySelector<SVGGElement>(".mesa-brush")!;
       const route = flock.getAttribute("transform");
       routes.add(route);
-      takeoffs.add(flock.querySelector<SVGGElement>(".mesa-flight")!.style.getPropertyValue("--takeoff"));
+      takeoffs.add(flock.querySelector<SVGGElement>(".vista-flight")!.style.getPropertyValue("--takeoff"));
       gusts.add(brush.style.getPropertyValue("--gust-wait"));
       rerender(<InboxLandscape scene={2} now={new Date(now.getTime() + 60_000)} />);
-      expect(svg().querySelector(".mesa-flock")).toBe(flock);
+      expect(svg().querySelector(".vista-flock")).toBe(flock);
       expect(flock.getAttribute("transform")).toBe(route);
       expect(svg().querySelector(".mesa-brush")).toBe(brush);
       unmount();
@@ -178,11 +181,11 @@ describe("InboxLandscape", () => {
     const brush = svg().querySelector(".mesa-brush");
     let trailing = false;
     for (let pass = 0; pass < 80; pass++) {
-      const flock = svg().querySelector<SVGGElement>(".mesa-flock")!;
-      const birds = [...flock.querySelectorAll<SVGGElement>(".mesa-flight")];
+      const flock = svg().querySelector<SVGGElement>(".vista-flock")!;
+      const birds = [...flock.querySelectorAll<SVGGElement>(".vista-flight")];
       sizes.set(birds.length, (sizes.get(birds.length) ?? 0) + 1);
       directions.add(flock.getAttribute("transform")!.includes("scale(-1"));
-      const duration = parseFloat(flock.style.getPropertyValue("--duration-mesa-flight"));
+      const duration = parseFloat(flock.style.getPropertyValue("--duration-vista-flight"));
       durations.add(duration);
       const delays = birds.map(bird => parseFloat(bird.style.getPropertyValue("--takeoff")));
       expect(delays[0]).toBeGreaterThanOrEqual(pass ? 20_000 : 2000);
@@ -190,10 +193,10 @@ describe("InboxLandscape", () => {
       expect(duration).toBeGreaterThanOrEqual(12_000);
       expect(duration + delays.at(-1)! - delays[0]).toBeLessThanOrEqual(22_000);
       trailing ||= birds.length > 1 && delays.at(-1)! - delays.at(-2)! > 1500;
-      finish(flock.querySelector(".mesa-wings")!, "mesa-flap");
-      if (birds.length > 1) finish(birds[0], "mesa-cross");
+      finish(flock.querySelector(".vista-wings")!, "vista-flap");
+      if (birds.length > 1) finish(birds[0], "vista-cross");
       expect(flock.isConnected).toBe(true);
-      finish(birds.at(-1)!, "mesa-cross");
+      finish(birds.at(-1)!, "vista-cross");
       expect(flock.isConnected).toBe(false);
     }
     expect([...sizes.keys()].sort()).toEqual([1, 2, 3, 4, 5]);
@@ -202,6 +205,46 @@ describe("InboxLandscape", () => {
     expect(durations.size).toBeGreaterThan(1);
     expect(trailing).toBe(true);
     expect(svg().querySelector(".mesa-brush")).toBe(brush);
+  });
+
+  it("keeps the whale on its own clock and trades gulls and whales for the night watch", () => {
+    const coast = (hour: number, minute = 0) => <InboxLandscape scene={1} now={at(hour, minute)} />;
+    const { rerender } = render(coast(12));
+    const end = "AnimationEvent" in window ? "animationend" : "webkitAnimationEnd";
+    const finish = (target: Element, animationName: string) =>
+      fireEvent(target, Object.assign(new Event(end, { bubbles: true }), { animationName }));
+    const flock = svg().querySelector(".vista-flock")!;
+    const routes = new Set<string | null>();
+    const delays = new Set<number>();
+    for (let pass = 0; pass < 12; pass++) {
+      const whale = svg().querySelector(".coast-whale")!;
+      const route = whale.parentElement!;
+      const wait = parseFloat(route.style.getPropertyValue("--whale-wait"));
+      expect(wait).toBeGreaterThanOrEqual(pass ? 105 : 35);
+      expect(wait).toBeLessThanOrEqual(pass ? 210 : 65);
+      routes.add(route.getAttribute("transform"));
+      delays.add(wait);
+      rerender(coast(12, pass + 1));
+      finish(whale.querySelector(".coast-spout")!, "whale-breath");
+      expect(svg().querySelector(".coast-whale")).toBe(whale);
+      finish(whale, "whale-surface");
+      expect(whale.isConnected).toBe(false);
+      expect(svg().querySelector(".vista-flock")).toBe(flock);
+    }
+    expect(routes.size).toBeGreaterThan(1);
+    expect(delays.size).toBeGreaterThan(1);
+    rerender(coast(19));
+    expect(svg().querySelectorAll(".vista-flight").length).toBeGreaterThan(0);
+    expect(svg().querySelectorAll(".vista-flight").length).toBeLessThanOrEqual(2);
+    expect(svg().querySelector(".vista-twinkle")).toBeTruthy();
+    expect(svg().querySelector(".coast-whale")).toBeTruthy();
+    rerender(coast(22));
+    expect(svg().querySelector(".coast-whale, .vista-flock, .landscape-birds")).toBeNull();
+    expect(svg().querySelectorAll(".coast-wave")).toHaveLength(3);
+    expect(svg().querySelectorAll(".vista-twinkle")).toHaveLength(16);
+    rerender(coast(6));
+    expect(svg().querySelector(".vista-flock")).toBeTruthy();
+    expect(svg().querySelector(".vista-twinkle, [data-beam]")).toBeNull();
   });
 
   it("lights the lighthouse beam and cabin windows only after dark, and the waterfall rainbow only by day", () => {

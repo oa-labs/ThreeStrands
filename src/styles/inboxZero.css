@@ -65,8 +65,54 @@
 .inbox-zero-copy > svg { color: var(--inbox-ink, var(--accent)); }
 .inbox-zero-copy p.inbox-zero-title { color: var(--inbox-ink, var(--text)); }
 .inbox-zero-copy .inbox-recap { color: var(--inbox-ink, var(--text)); margin-bottom: var(--space-2); }
-.inbox-plane, .mesa-flock { display: none; }
-.mesa-meteor { opacity: 0; }
+.inbox-plane, .vista-flock { display: none; }
+.mesa-meteor, .coast-whale { opacity: 0; }
+.inbox-backdrop-picker {
+  position: absolute;
+  inset-inline-end: var(--space-3);
+  bottom: var(--space-3);
+  z-index: var(--z-local-front);
+  display: flex;
+  max-width: calc(100% - 2 * var(--space-3));
+  padding-inline: var(--space-1);
+  border-radius: var(--radius-pill);
+  color: var(--backdrop-ink);
+  background: color-mix(in srgb, var(--backdrop-night-top) 32%, transparent);
+}
+/* Keep the final archive's Undo notice clear of the picker. */
+.app-shell:has(.inbox-backdrop-picker) ~ .toast[role="status"] {
+  bottom: calc(var(--space-6) + var(--control-h-xs));
+}
+.inbox-backdrop-picker:is(:hover, :focus-within) {
+  background: color-mix(in srgb, var(--backdrop-night-top) 65%, transparent);
+}
+.inbox-backdrop-dot {
+  display: grid;
+  place-items: center;
+  width: var(--control-h-xs);
+  height: var(--control-h-xs);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-circle);
+  background: transparent;
+}
+.inbox-backdrop-dot::before {
+  content: "";
+  width: var(--dot-size);
+  height: var(--dot-size);
+  border: 1px solid currentColor;
+  border-radius: var(--radius-circle);
+  box-shadow: var(--shadow-control);
+  opacity: var(--opacity-dimmed);
+}
+.inbox-backdrop-dot[aria-checked="true"]::before {
+  background: currentColor;
+  opacity: 1;
+  transform: scale(1.25);
+}
+.inbox-backdrop-dot:is(:hover, :focus-visible)::before { opacity: 1; }
+.inbox-backdrop-dot:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+
 @media (prefers-reduced-motion: no-preference) {
   .inbox-plane.flying {
     display: block;
@@ -81,39 +127,78 @@
   .inbox-zero:has(.flying) .inbox-vista { animation: inbox-rise var(--duration-entrance) var(--ease-emphasized); }
 
   /* Keep the original static silhouettes when motion is reduced. */
-  [data-detail="desert-mesa"] .landscape-birds { display: none; }
-  .mesa-flock { display: inline; }
-  .mesa-flight {
+  :is([data-detail="desert-mesa"], [data-detail="lighthouse"]) .landscape-birds { display: none; }
+  .vista-flock { display: inline; }
+  .vista-flight {
     transform: translateX(-40px);
-    animation: mesa-cross var(--duration-mesa-flight) linear var(--takeoff);
+    animation: vista-cross var(--duration-vista-flight) linear var(--takeoff);
   }
-  .mesa-soar { animation: mesa-soar var(--duration-mesa-flight) ease-in-out var(--takeoff); }
-  .mesa-wings {
-    animation: mesa-flap calc(var(--duration-mesa-flight) - var(--wing-lag)) ease-in-out calc(var(--takeoff) + var(--wing-lag));
+  .vista-soar { animation: vista-soar var(--duration-vista-flight) ease-in-out var(--takeoff); }
+  .vista-wings {
+    animation: vista-flap calc(var(--duration-vista-flight) - var(--wing-lag)) ease-in-out calc(var(--takeoff) + var(--wing-lag));
   }
-  .mesa-flight:nth-child(even) .mesa-wings { animation-direction: reverse; }
+  .vista-flight:nth-child(even) .vista-wings { animation-direction: reverse; }
   .mesa-brush {
     transform-box: fill-box;
     transform-origin: center bottom;
     animation: mesa-gust var(--duration-mesa-gust) ease-in-out var(--gust-wait);
   }
-  .mesa-twinkle {
-    animation-name: mesa-twinkle;
+  .vista-twinkle {
+    animation-name: vista-twinkle;
     animation-timing-function: ease-in-out;
     animation-iteration-count: infinite;
   }
   .mesa-meteor { animation: mesa-streak var(--duration-mesa-streak) linear; }
+  [data-detail="lighthouse"] [data-beam] { animation: beacon-sweep var(--duration-beacon) ease-in-out infinite; }
+  .coast-wave { animation: coast-swell var(--duration-wave) ease-in-out infinite; }
+  .coast-wave:nth-child(2) { animation-delay: calc(-.67 * var(--duration-wave)); }
+  .coast-wave:nth-child(3) { animation-delay: calc(-.32 * var(--duration-wave)); }
+  .coast-buoy { animation: buoy-rock var(--duration-buoy) ease-in-out infinite; }
+  .coast-whale { animation: whale-surface var(--duration-whale) linear var(--whale-wait); }
+  .coast-back { animation: whale-dive var(--duration-whale) ease-in-out var(--whale-wait); }
+  .coast-spout { animation: whale-breath var(--duration-whale) ease-out var(--whale-wait); }
   .inbox-vista[data-paused] .inbox-landscape g { animation-play-state: paused; }
 }
-@keyframes mesa-cross { to { transform: translateX(1240px); } }
+/* The beam shortens as it turns towards us, then fades on the far side. */
+@keyframes beacon-sweep {
+  0%, 100% { transform: scaleX(1) skewY(0deg); opacity: 1; }
+  25% { transform: scaleX(.01) skewY(12deg); opacity: 0; }
+  50% { transform: scaleX(-1) skewY(0deg); opacity: 1; }
+  75% { transform: scaleX(-.01) skewY(-4deg); opacity: 0; }
+}
+@keyframes coast-swell {
+  0% { transform: translate(35px, -4px); opacity: 0; }
+  38% { opacity: 1; }
+  85%, 100% { transform: translate(-36px, 7px); opacity: 0; }
+}
+@keyframes buoy-rock {
+  0%, 100% { transform: translateY(2px) rotate(-5deg); }
+  50% { transform: translateY(-3px) rotate(5deg); }
+}
+@keyframes whale-surface {
+  0%, 100% { opacity: 0; }
+  15%, 77% { opacity: 1; }
+}
+@keyframes whale-dive {
+  0% { transform: translate(-16px, 15px) rotate(-9deg); }
+  32% { transform: translate(-6px, 1px) rotate(-5deg); }
+  58% { transform: translate(4px, 0) rotate(5deg); }
+  91%, 100% { transform: translate(18px, 19px) rotate(14deg); }
+}
+@keyframes whale-breath {
+  0%, 25% { transform: translate(9px, -6px) scale(.2); opacity: 0; }
+  36% { transform: translate(11px, -8px) scale(1); opacity: 1; }
+  62%, 100% { transform: translate(6px, -14px) scale(1.4); opacity: 0; }
+}
+@keyframes vista-cross { to { transform: translateX(1240px); } }
 /* Dip into the gap between the mesas below the recap, then climb out. */
-@keyframes mesa-soar {
+@keyframes vista-soar {
   0%, 100% { transform: translateY(204px); }
   24% { transform: translateY(var(--climb)); }
   50% { transform: translateY(292px); }
   78% { transform: translateY(172px); }
 }
-@keyframes mesa-flap {
+@keyframes vista-flap {
   12%, 16%, 20%, 56%, 60%, 64%, 68%, 82%, 86% { transform: scaleY(1); }
   14%, 18%, 58%, 62%, 66%, 84% { transform: scaleY(-.72); }
 }
@@ -124,7 +209,7 @@
   70% { transform: skewX(calc(var(--gust-lean) * -.18)); }
   85% { transform: skewX(calc(var(--gust-lean) * .08)); }
 }
-@keyframes mesa-twinkle {
+@keyframes vista-twinkle {
   /* Two unevenly spaced glints, with still intervals between them. */
   0%, 27%, 43%, 64%, 100% { opacity: var(--opacity-starlight); transform: scale(1); }
   13%, 52% { opacity: 1; transform: scale(var(--star-peak)); }
