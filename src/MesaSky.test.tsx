@@ -1,0 +1,64 @@
+import { cleanup, fireEvent, render } from "@testing-library/react";
+import { afterEach, expect, it } from "vitest";
+import { InboxLandscape } from "./InboxLandscape";
+
+afterEach(cleanup);
+
+const mesa = (hour: number, minute = 0) => <InboxLandscape scene={2} now={new Date(2026, 10, 18, hour, minute)} />;
+function finish(element: Element, animationName: string) {
+  const end = "AnimationEvent" in window ? "animationend" : "webkitAnimationEnd";
+  fireEvent(element, Object.assign(new Event(end, { bubbles: true }), { animationName }));
+}
+
+it("thins out Mesa flights at twilight and clears the sky for meteors at night", () => {
+  const { container, rerender } = render(mesa(17, 59));
+  expect(container.querySelector(".mesa-flock")).toBeTruthy();
+  expect(container.querySelector(".mesa-meteor, .mesa-twinkle, .mesa-rabbit")).toBeNull();
+  rerender(mesa(18));
+  expect(container.querySelector(".mesa-twinkle")).toBeTruthy();
+  expect(container.querySelector(".mesa-meteor")).toBeNull();
+  const sizes = new Set<number>();
+  for (let pass = 0; pass < 20; pass++) {
+    const birds = container.querySelectorAll<SVGGElement>(".mesa-flight");
+    sizes.add(birds.length);
+    if (pass) {
+      const gap = parseFloat(birds[0].style.getPropertyValue("--takeoff"));
+      expect(gap).toBeGreaterThanOrEqual(45_000);
+      expect(gap).toBeLessThanOrEqual(90_000);
+    }
+    finish(birds[birds.length - 1], "mesa-cross");
+  }
+  expect(sizes).toEqual(new Set([1, 2]));
+  rerender(mesa(21));
+  expect(container.querySelector(".mesa-flock, .landscape-birds")).toBeNull();
+  expect(container.querySelector(".mesa-meteor")).toBeTruthy();
+  rerender(mesa(5));
+  expect(container.querySelector(".mesa-meteor")).toBeNull();
+  expect(container.querySelector(".mesa-flock")).toBeTruthy();
+  rerender(mesa(6));
+  expect(container.querySelector(".mesa-twinkle")).toBeNull();
+});
+
+it("keeps most stars steady and preserves a pending meteor across minute updates", () => {
+  const { container, rerender } = render(mesa(22));
+  const stars = container.querySelectorAll<SVGCircleElement>(".mesa-twinkle");
+  expect(stars.length).toBeGreaterThan(1);
+  expect(stars.length).toBeLessThan(container.querySelectorAll(".inbox-landscape-star").length / 2);
+  expect(new Set([...stars].map(star => star.style.animationDuration)).size).toBe(stars.length);
+  const routes = new Set<string | null>();
+  const waits = new Set<number>();
+  for (let i = 0; i < 12; i++) {
+    const meteor = container.querySelector<SVGGElement>(".mesa-meteor")!;
+    const delay = parseFloat(meteor.style.animationDelay);
+    expect(delay).toBeGreaterThanOrEqual(60);
+    expect(delay).toBeLessThan(180);
+    waits.add(delay);
+    routes.add(meteor.parentElement!.getAttribute("transform"));
+    rerender(mesa(22, i + 1));
+    expect(container.querySelector(".mesa-meteor")).toBe(meteor);
+    finish(meteor, "mesa-streak");
+    expect(meteor.isConnected).toBe(false);
+  }
+  expect(waits.size).toBeGreaterThan(1);
+  expect(routes.size).toBeGreaterThan(1);
+});

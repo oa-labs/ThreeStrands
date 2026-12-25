@@ -114,6 +114,7 @@
   --shadow-drawer: -12px 0 36px var(--shadow); /* a panel sliding over from the right */
   --focus-ring: 0 0 0 2px var(--focus-glow);
   /* State opacity. */
+  --opacity-starlight: .28;
   --opacity-disabled: .55;
   --opacity-dimmed: .65;   /* declined events, completed tasks */
   --opacity-dragging: .4;
@@ -149,9 +150,8 @@
   --duration-pulse: 500ms; /* highlight that fades out after the account in view changes */
   --duration-inbox-flight: 1.65s;
   --duration-mesa-flight: 15s;
-  --duration-mesa-rabbit: 5.5s;
-  --duration-mesa-rabbit-linger: 8s;
-  --rabbit-wait: 34s; /* inherited scheduler delay for the next rabbit encounter */
+  --duration-mesa-gust: 3.6s;
+  --duration-mesa-streak: .85s;
   --duration-recording-pulse: 1.6s; /* subtle live pulse for active recording dot */
   --all-accounts-mark: conic-gradient(#4285F4, #34A853, #EA4335, #FBBC05, #4285F4);
   --ease-emphasized: cubic-bezier(0.2, 0.8, 0.2, 1); /* surfaces that rise into place */

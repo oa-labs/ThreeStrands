@@ -48,7 +48,7 @@ describe("InboxLandscape", () => {
       const { unmount } = render(<InboxLandscape scene={scene} now={at(12)} />);
       expect(svg().getAttribute("data-scene")).toBe(String(scene));
       expect(detail(), `scene ${scene}`).toBe(SCENE_DETAILS[scene]);
-      if (scene !== 2) expect(svg().querySelector(".mesa-flock, .mesa-rabbit")).toBeNull();
+      if (scene !== 2) expect(svg().querySelector(".mesa-flock, .mesa-brush")).toBeNull();
       seen.add(detail() ?? "");
       drawings.add(svg().innerHTML);
       unmount();
@@ -66,6 +66,7 @@ describe("InboxLandscape", () => {
       for (let scene = 0; scene < SCENE_DETAILS.length; scene++) {
         const { unmount } = render(<InboxLandscape scene={scene} now={at(hour)} />);
         const art = svg();
+        if (scene !== 2) expect(art.querySelector(".mesa-twinkle, .mesa-meteor")).toBeNull();
         expect(art.querySelector("animate, animateTransform, animateMotion")).toBeNull();
         const pigments = new Set([...art.innerHTML.matchAll(/var\((--landscape-[a-z-]+)\)/g)].map(match => match[1]));
         for (const pigment of pigments) used.add(pigment);
@@ -141,28 +142,28 @@ describe("InboxLandscape", () => {
     expect(first.length).toBeGreaterThan(0);
   });
 
-  it("varies Mesa wildlife between visits and keeps it stable across clock updates", () => {
+  it("varies Mesa flights and gusts between visits and keeps them stable across clock updates", () => {
     const routes = new Set<string | null>();
     const takeoffs = new Set<string>();
-    const encounters = new Set<string>();
+    const gusts = new Set<string>();
     for (let i = 0; i < 8; i++) {
-      const now = new Date(Date.UTC(2026, 10, 18, 12 + i));
+      const now = at(9 + i);
       const { rerender, unmount } = render(<InboxLandscape scene={2} now={now} />);
       const flock = svg().querySelector(".mesa-flock")!;
-      const rabbit = svg().querySelector(".mesa-rabbit")!;
+      const brush = svg().querySelector<SVGGElement>(".mesa-brush")!;
       const route = flock.getAttribute("transform");
       routes.add(route);
       takeoffs.add(flock.querySelector<SVGGElement>(".mesa-flight")!.style.getPropertyValue("--takeoff"));
-      encounters.add(svg().querySelector<SVGGElement>(".mesa-visit")!.style.getPropertyValue("--rabbit-wait"));
+      gusts.add(brush.style.getPropertyValue("--gust-wait"));
       rerender(<InboxLandscape scene={2} now={new Date(now.getTime() + 60_000)} />);
       expect(svg().querySelector(".mesa-flock")).toBe(flock);
       expect(flock.getAttribute("transform")).toBe(route);
-      expect(svg().querySelector(".mesa-rabbit")).toBe(rabbit);
+      expect(svg().querySelector(".mesa-brush")).toBe(brush);
       unmount();
     }
     expect(routes.size).toBeGreaterThan(1);
     expect(takeoffs.size).toBeGreaterThan(1);
-    expect(encounters.size).toBeGreaterThan(1);
+    expect(gusts.size).toBeGreaterThan(1);
   });
 
   it("waits for the last bird, then varies flock size, formation, pace and direction", () => {
@@ -174,7 +175,7 @@ describe("InboxLandscape", () => {
     const sizes = new Map<number, number>();
     const directions = new Set<boolean>();
     const durations = new Set<number>();
-    const rabbit = svg().querySelector(".mesa-rabbit");
+    const brush = svg().querySelector(".mesa-brush");
     let trailing = false;
     for (let pass = 0; pass < 80; pass++) {
       const flock = svg().querySelector<SVGGElement>(".mesa-flock")!;
@@ -200,7 +201,7 @@ describe("InboxLandscape", () => {
     expect(directions.size).toBe(2);
     expect(durations.size).toBeGreaterThan(1);
     expect(trailing).toBe(true);
-    expect(svg().querySelector(".mesa-rabbit")).toBe(rabbit);
+    expect(svg().querySelector(".mesa-brush")).toBe(brush);
   });
 
   it("lights the lighthouse beam and cabin windows only after dark, and the waterfall rainbow only by day", () => {

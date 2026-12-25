@@ -8,8 +8,6 @@ const PLANTS = [
   "M367 564l-26 -38 29 24 -4 -47 14 45 23 -32 -13 40 36 -13 -26 23Z",
   "M783 578l-25 -23 26 11 3 -29 7 29 18 -17 -10 26Z",
 ];
-const COMPOUND = "M367 564l-26 -38 29 24 -4 -47 14 45 23 -32 -13 40 36 -13 -26 23ZM783 578l-25 -23 26 11 3 -29 7 29 18 -17 -10 26Z";
-
 // React uses the prefixed event in jsdom, which lacks AnimationEvent.
 const end = "AnimationEvent" in window ? "animationend" : "webkitAnimationEnd";
 const finish = (element: Element, animationName: string) =>
@@ -22,7 +20,6 @@ const waitMs = (brush: SVGGElement) => parseFloat(brush.style.getPropertyValue("
 const leanDeg = (brush: SVGGElement) => parseFloat(brush.style.getPropertyValue("--gust-lean"));
 
 it("draws the two DesertScene spiky plants exactly, one path per brush", () => {
-  expect(PLANTS.join("")).toBe(COMPOUND);
   const { container } = render(<svg viewBox="0 0 1200 675"><MesaBrush fill="rgb(1, 2, 3)" seed={7} night={false} /></svg>);
   const plants = brushes(container);
   expect(plants).toHaveLength(2);
@@ -39,7 +36,8 @@ it("schedules staggered gusts in range, leaning one random way per gust", () => 
   for (let gust = 0; gust < 40; gust++) {
     const plants = brushes(container);
     expect(plants).toHaveLength(2);
-    const waits = plants.map(waitMs);
+    const ordered = [...plants].sort((a, b) => waitMs(a) - waitMs(b));
+    const waits = ordered.map(waitMs);
     expect(waits[0]).toBeGreaterThanOrEqual(30_000);
     expect(waits[0]).toBeLessThanOrEqual(90_000);
     expect(waits[1] - waits[0]).toBeGreaterThanOrEqual(500);
@@ -49,8 +47,9 @@ it("schedules staggered gusts in range, leaning one random way per gust", () => 
     expect(Math.abs(leans[0])).toBeGreaterThanOrEqual(12);
     expect(Math.abs(leans[0])).toBeLessThanOrEqual(16);
     signs.add(Math.sign(leans[0]));
-    finish(plants[1], "mesa-gust");
-    expect(plants[1].isConnected).toBe(false);
+    expect(ordered[0]).toBe(plants[leans[0] < 0 ? 0 : 1]);
+    finish(ordered[1], "mesa-gust");
+    expect(ordered[1].isConnected).toBe(false);
   }
   expect(signs).toEqual(new Set([-1, 1]));
 });
@@ -59,18 +58,19 @@ it("paces night gusts at 90-180s", () => {
   const { container } = render(<svg viewBox="0 0 1200 675"><MesaBrush fill="red" seed={7} night /></svg>);
   for (let gust = 0; gust < 10; gust++) {
     const plants = brushes(container);
-    const waits = plants.map(waitMs);
+    const ordered = [...plants].sort((a, b) => waitMs(a) - waitMs(b));
+    const waits = ordered.map(waitMs);
     expect(waits[0]).toBeGreaterThanOrEqual(90_000);
     expect(waits[0]).toBeLessThanOrEqual(180_000);
     expect(waits[1] - waits[0]).toBeGreaterThanOrEqual(500);
     expect(waits[1] - waits[0]).toBeLessThanOrEqual(900);
-    finish(plants[1], "mesa-gust");
+    finish(ordered[1], "mesa-gust");
   }
 });
 
 it("advances only on the last brush's mesa-gust ending", () => {
   const { container } = render(<svg viewBox="0 0 1200 675"><MesaBrush fill="red" seed={7} night={false} /></svg>);
-  const [first, last] = brushes(container);
+  const [first, last] = brushes(container).sort((a, b) => waitMs(a) - waitMs(b));
   finish(first, "mesa-gust");
   expect(first.isConnected).toBe(true);
   finish(last, "mesa-flap");

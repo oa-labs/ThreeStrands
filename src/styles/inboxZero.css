@@ -66,9 +66,7 @@
 .inbox-zero-copy p.inbox-zero-title { color: var(--inbox-ink, var(--text)); }
 .inbox-zero-copy .inbox-recap { color: var(--inbox-ink, var(--text)); margin-bottom: var(--space-2); }
 .inbox-plane, .mesa-flock { display: none; }
-.mesa-rabbit { opacity: 0; }
-.mesa-rabbit-ears { transform-box: fill-box; transform-origin: 60% 100%; }
-.mesa-rabbit-kick { transform-box: fill-box; transform-origin: 30% 20%; }
+.mesa-meteor { opacity: 0; }
 @media (prefers-reduced-motion: no-preference) {
   .inbox-plane.flying {
     display: block;
@@ -94,13 +92,18 @@
     animation: mesa-flap calc(var(--duration-mesa-flight) - var(--wing-lag)) ease-in-out calc(var(--takeoff) + var(--wing-lag));
   }
   .mesa-flight:nth-child(even) .mesa-wings { animation-direction: reverse; }
-  .mesa-rabbit { animation: mesa-rabbit-hop var(--duration-mesa-rabbit) linear var(--rabbit-wait); }
-  .mesa-rabbit-ears { animation: mesa-rabbit-ears var(--duration-mesa-rabbit) ease-in-out var(--rabbit-wait); }
-  .mesa-rabbit-kick { animation: mesa-rabbit-kick var(--duration-mesa-rabbit) ease-in-out var(--rabbit-wait); }
-  .mesa-rabbit-retreat .mesa-rabbit-turn { animation: mesa-rabbit-turn var(--duration-mesa-rabbit) ease-in-out var(--rabbit-wait); }
-  .mesa-rabbit-linger { --duration-mesa-rabbit: var(--duration-mesa-rabbit-linger); }
-  .mesa-rabbit-linger .mesa-rabbit-ears { animation-name: mesa-rabbit-ears-linger; }
-  .inbox-vista[data-paused] .inbox-landscape g { animation-play-state: paused; }
+  .mesa-brush {
+    transform-box: fill-box;
+    transform-origin: center bottom;
+    animation: mesa-gust var(--duration-mesa-gust) ease-in-out var(--gust-wait);
+  }
+  .mesa-twinkle {
+    animation-name: mesa-twinkle;
+    animation-timing-function: ease-in-out;
+    animation-iteration-count: infinite;
+  }
+  .mesa-meteor { animation: mesa-streak var(--duration-mesa-streak) linear; }
+  .inbox-vista[data-paused] .inbox-landscape :is(g, .mesa-twinkle) { animation-play-state: paused; }
 }
 @keyframes mesa-cross { to { transform: translateX(1240px); } }
 /* Dip into the gap between the mesas below the recap, then climb out. */
@@ -114,58 +117,22 @@
   12%, 16%, 20%, 56%, 60%, 64%, 68%, 82%, 86% { transform: scaleY(1); }
   14%, 18%, 58%, 62%, 66%, 84% { transform: scaleY(-.72); }
 }
-/* Emerge behind the saguaro, listen on the slope, then dive into the brush. */
-@keyframes mesa-rabbit-hop {
-  0% { opacity: 0; transform: translate(277px, 546px); }
-  2.5% { transform: translate(286px, 537px) rotate(-10deg); }
-  5% { opacity: 1; transform: translate(296px, 534px) rotate(-5deg); }
-  7.5% { transform: translate(306px, 539px) rotate(3deg); }
-  10% { transform: translate(316px, 552px) rotate(5deg) scaleY(.9); }
-  14%, 55% { transform: translate(316px, 552px); }
-  57.5% { transform: translate(324px, 544px) rotate(-10deg); }
-  60% { transform: translate(332px, 541px) rotate(-5deg); }
-  62.5% { transform: translate(340px, 545px) rotate(3deg); }
-  65% { transform: translate(348px, 557px) rotate(5deg) scaleY(.9); }
-  69%, 73% { transform: translate(348px, 557px); }
-  76% { transform: translate(358px, 547px) rotate(-10deg); }
-  79% { transform: translate(368px, 544px) rotate(-5deg); }
-  82% { transform: translate(374px, 549px) rotate(3deg); }
-  85% { transform: translate(378px, 561px) rotate(9deg) scaleY(.85); }
-  89% { opacity: 1; transform: translate(380px, 565px) rotate(8deg) scaleY(.7); }
-  94%, 100% { opacity: 0; transform: translate(384px, 569px) rotate(8deg) scaleY(.65); }
+@keyframes mesa-gust {
+  18% { transform: skewX(var(--gust-lean)); }
+  33% { transform: skewX(calc(var(--gust-lean) * .35)); }
+  47% { transform: skewX(calc(var(--gust-lean) * .72)); }
+  70% { transform: skewX(calc(var(--gust-lean) * -.18)); }
+  85% { transform: skewX(calc(var(--gust-lean) * .08)); }
 }
-@keyframes mesa-rabbit-ears {
-  0%, 5%, 60%, 79% { transform: rotate(-48deg); }
-  85%, 100% { transform: rotate(-70deg); }
-  12%, 51%, 67%, 73% { transform: rotate(-20deg); }
-  23%, 45% { transform: rotate(3deg); }
-  34% { transform: rotate(-8deg); }
+@keyframes mesa-twinkle {
+  0%, 100% { opacity: var(--opacity-starlight); }
+  45% { opacity: 1; }
 }
-@keyframes mesa-rabbit-kick {
-  0%, 11%, 55%, 66%, 73%, 86% { transform: rotate(0deg); }
-  5%, 60%, 79% { transform: rotate(80deg); }
-}
-/* Longer listen: same ear poses as the base track, plus a quick twitch
-   (28%-40%) while the rabbit sits still in the pause. */
-@keyframes mesa-rabbit-ears-linger {
-  0%, 5%, 60%, 79% { transform: rotate(-48deg); }
-  85%, 100% { transform: rotate(-70deg); }
-  12%, 51%, 67%, 73% { transform: rotate(-20deg); }
-  23%, 45% { transform: rotate(3deg); }
-  28% { transform: rotate(-20deg); }
-  31% { transform: rotate(8deg); }
-  34% { transform: rotate(-22deg); }
-  37% { transform: rotate(6deg); }
-  40% { transform: rotate(-8deg); }
-}
-/* Turn in place, then retrace the slope toward the cactus. */
-@keyframes mesa-rabbit-turn {
-  0%, 54.99% { transform: none; }
-  55% { transform: translate(632px, 0) scaleX(-1); }
-  65%, 73% { transform: translate(655px, -9px) scaleX(-1); }
-  85% { transform: translate(674px, -15px) scaleX(-1); }
-  89% { transform: translate(672px, -19px) scaleX(-1); }
-  94%, 100% { transform: translate(670px, -23px) scaleX(-1); }
+@keyframes mesa-streak {
+  0% { opacity: 0; transform: translateX(0) scaleX(.1); }
+  25% { opacity: 1; }
+  55% { opacity: 1; transform: translateX(98px) scaleX(1); }
+  100% { opacity: 0; transform: translateX(180px) scaleX(.35); }
 }
 @keyframes inbox-flight {
   0% { opacity: 0; transform: translate(-48cqw, 15vh) rotate(25deg) scale(.4); }

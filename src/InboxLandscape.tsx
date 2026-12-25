@@ -1,5 +1,6 @@
 import { useId, useState, type CSSProperties, type ReactNode } from "react";
-import { MesaRabbit } from "./MesaRabbit";
+import { hash01 } from "./landscapeRandom";
+import { MesaBrush } from "./MesaBrush";
 import { skyPhase, sunHeight, type SkyPhase } from "./backdropPreference";
 
 /**
@@ -71,12 +72,6 @@ function paletteForPhase(phase: SkyPhase, pigment: string): Palette {
   };
 }
 
-/** Deterministic 0-1 hash so a scene draws the same sky on every render. */
-function hash01(n: number): number {
-  const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
-  return x - Math.floor(x);
-}
-
 /** A soft pool of light without a blur filter on the full-size illustration. */
 function Glow({ x, y, radius, color }: { x: number; y: number; radius: number; color: string }) {
   const id = useId();
@@ -92,14 +87,19 @@ function Glow({ x, y, radius, color }: { x: number; y: number; radius: number; c
   </g>;
 }
 
-function StarLayer({ palette, phase, seed }: { palette: Palette; phase: SkyPhase; seed: number }) {
+function StarLayer({ palette, phase, seed, twinkle }: { palette: Palette; phase: SkyPhase; seed: number; twinkle: boolean }) {
   const count = phase === "night" ? 36 : 14;
   return <g>
     {Array.from({ length: count }, (_, i) => {
       const x = 30 + hash01(seed * 100 + i * 3) * (WIDTH - 60);
       const y = 24 + hash01(seed * 100 + i * 3 + 1) * 300;
       const r = 1 + hash01(seed * 100 + i * 3 + 2) * 1.5;
-      return <circle key={`${seed}:${i}`} className="inbox-landscape-star" cx={x} cy={y} r={r} opacity={0.4 + hash01(seed + i) * 0.6} style={{ fill: palette.star }} />;
+      const shimmer = twinkle && i % 4 === 0;
+      return <circle key={`${seed}:${i}`} className={shimmer ? "inbox-landscape-star mesa-twinkle" : "inbox-landscape-star"}
+        cx={x} cy={y} r={r} opacity={0.4 + hash01(seed + i) * 0.6}
+        style={{ fill: palette.star, ...(shimmer && {
+          animationDuration: `${5 + hash01(i) * 6}s`, animationDelay: `-${hash01(i + 1) * 9}s`,
+        }) }} />;
     })}
   </g>;
 }
@@ -282,12 +282,14 @@ function LighthouseScene({ palette: p, lit }: SceneCtx) {
 
 // The last bird's exit starts the next quiet interval. CSS delays pause with
 // the scene, so leaving the window never builds up a queue of encounters.
-function MesaFlock({ fill, seed }: { fill: string; seed: number }) {
+function MesaFlock({ fill, seed, dusk }: { fill: string; seed: number; dusk: boolean }) {
   const [pass, setPass] = useState(0);
   const route = seed + pass * 100;
   const size = hash01(route);
-  const count = size < .18 ? 1 : size < .63 ? 2 : size < .84 ? 3 : size < .95 ? 4 : 5;
-  const wait = pass === 0 ? 2000 + hash01(route + 1) * 2600 : 20_000 + hash01(route + 1) * 25_000;
+  const count = dusk ? (size < .7 ? 1 : 2)
+    : size < .18 ? 1 : size < .63 ? 2 : size < .84 ? 3 : size < .95 ? 4 : 5;
+  const gap = hash01(route + 1);
+  const wait = pass === 0 ? 2000 + gap * 2600 : dusk ? 45_000 + gap * 45_000 : 20_000 + gap * 25_000;
   const reverse = hash01(route + 2) < .5;
   const spacing = 440 + hash01(route + 3) * 180;
   const straggler = count > 1 && hash01(route + 4) < .25 ? 1300 : 0;
@@ -325,25 +327,31 @@ function MesaFlock({ fill, seed }: { fill: string; seed: number }) {
   </g>;
 }
 
-function MesaRabbitVisits({ fill, seed }: { fill: string; seed: number }) {
-  const [{ visit, elapsed }, setVisit] = useState({ visit: 0, elapsed: 0 });
-  const route = seed + 50 + visit * 100;
-  // Rabbit intervals are start-to-start, including the previous listening pause.
-  const wait = visit === 0 ? 20 + hash01(route) * 25 : 60 + hash01(route) * 60 - elapsed;
-  return <g className="mesa-visit" key={visit} style={{ "--rabbit-wait": `${Math.round(wait * 1000)}ms` } as CSSProperties}
-    onAnimationEnd={event => {
-      if (event.animationName === "mesa-rabbit-hop") setVisit({ visit: visit + 1, elapsed: event.elapsedTime });
-    }}>
-    <MesaRabbit fill={fill} fromRight={hash01(route + 1) < .5}
-      linger={hash01(route + 2) < .3} retreat={hash01(route + 3) > .75} />
+function MesaMeteor({ fill, seed }: { fill: string; seed: number }) {
+  const [pass, setPass] = useState(0);
+  const route = seed + 50 + pass * 100;
+  // Streak outwards on either side of the recap, with a tapered tail behind the head.
+  const direction = hash01(route) < .5 ? -1 : 1;
+  const x = WIDTH / 2 + direction * (135 + hash01(route + 1) * 65);
+  // Keep the bright part of the trail in view even in a panoramic crop.
+  const y = 137 + hash01(route + 2) * 40;
+  const angle = 18 + hash01(route + 3) * 17;
+  return <g key={pass} fill={fill} transform={`translate(${x} ${y}) scale(${direction} 1) rotate(${angle})`}>
+    <g className="mesa-meteor" style={{ animationDelay: `${60 + hash01(route + 4) * 119}s` }}
+      onAnimationEnd={() => setPass(pass + 1)}>
+      <path d="M-78 0L0 -1.4V1.4Z" opacity=".65" />
+      <circle r="2.3" />
+    </g>
   </g>;
 }
 
-function DesertScene({ palette: p, lit, now }: SceneCtx) {
+function DesertScene({ palette: p, phase, lit, now }: SceneCtx) {
   // Keep the visit seed stable when the clock updates the sky.
   const [seed] = useState(() => now.getTime() % 86_400_000);
   return <g data-detail="desert-mesa">
-    <MesaFlock fill={lit ? p.pale : mix(p.fore, "var(--text)", 48)} seed={seed} />
+    {phase === "night"
+      ? <MesaMeteor fill={p.star} seed={seed} />
+      : <MesaFlock key={phase} dusk={phase === "dusk"} fill={lit ? p.pale : mix(p.fore, "var(--text)", 48)} seed={seed} />}
     <path fill={p.far} d="M0 395L109 372 165 413 420 437 561 397 582 359 698 354 711 390 781 414 896 390 1200 405V675H0Z" />
     <path fill={p.mid} d="M0 466L147 411 210 384 226 324 247 318 260 273 392 278 405 299 420 301 428 372 481 419 561 450 739 448 810 395 835 334 873 331 876 363 892 357 906 310 956 307 967 373 992 381 1022 416 1200 461V675H0Z" />
     <path fill={p.near} d="M0 466L210 384 226 324 247 318 260 273 331 276 319 315 343 325 328 378 307 389 297 416 199 445 335 458ZM288 319L273 380 273 332ZM349 391L374 309 377 365ZM711 467L810 395 835 334 854 332 845 406 883 398 906 310 929 309 930 341 914 371 908 428Z" />
@@ -353,7 +361,6 @@ function DesertScene({ palette: p, lit, now }: SceneCtx) {
     <path fill={p.horizon} opacity=".76" d="M688 448C340 490 995 460 726 526Q522 575 554 675H358Q310 569 685 512C993 466 311 495 688 448Z" />
     <path fill={p.near} d="M0 494Q321 496 502 675H0ZM1200 485Q829 511 688 675H1200Z" />
     <path fill={p.fore} d="M0 548L124 524 338 576 495 675H0ZM1200 530L1045 560 985 594 837 620 780 675H1200Z" />
-    <MesaRabbitVisits fill={lit ? p.pale : p.fore} seed={seed} />
     {[[283,546,1.25],[952,562,0.91],[1006,551,0.54],[406,488,0.35]].map(([x,y,s]) =>
       <g key={x} transform={`translate(${x} ${y}) scale(${s})`} stroke={p.fore} fill="none" strokeLinecap="round">
         <path d="M0 0V-118M0 -47Q-32 -45 -32 -66V-85M0 -72Q25 -71 25 -89V-99" strokeWidth="13" />
@@ -367,9 +374,9 @@ function DesertScene({ palette: p, lit, now }: SceneCtx) {
         <path d="M0 4Q-9 2 -11 -8L-4 -5 0 -14 4 -5 11 -8Q8 3 0 4" fill={lit ? p.snowDot : p.accent} />
         <circle cy="-2" r="3" fill={p.glow} />
       </g>)}
-    <path fill={p.fore} d="M367 564l-26 -38 29 24 -4 -47 14 45 23 -32 -13 40 36 -13 -26 23ZM783 578l-25 -23 26 11 3 -29 7 29 18 -17 -10 26Z" />
+    <MesaBrush fill={p.fore} seed={seed} night={phase === "night"} />
     <path fill={p.fore} opacity=".68" d="M345 566L431 560 404 570 352 574ZM742 580L812 572 800 583Z" />
-    <Birds palette={p} points={[[335, 204, 0.75], [302, 185, 0.5]]} />
+    {phase !== "night" && <Birds palette={p} points={[[335, 204, 0.75], [302, 185, 0.5]]} />}
   </g>;
 }
 
@@ -920,7 +927,7 @@ export function InboxLandscape({ scene, now }: { scene: number; now: Date }) {
       </linearGradient>
     </defs>
     <rect width={WIDTH} height={HEIGHT} style={{ fill: `url(#${skyId})` }} />
-    {phase === "day" ? null : <StarLayer palette={palette} phase={phase} seed={index + 1} />}
+    {phase === "day" ? null : <StarLayer palette={palette} phase={phase} seed={index + 1} twinkle={Scene === DesertScene} />}
     <CloudLayer palette={palette} phase={phase} seed={index + 3} />
     <Orb palette={palette} phase={phase} now={now} />
     <Scene palette={palette} phase={phase} lit={phase !== "day"} now={now} />
