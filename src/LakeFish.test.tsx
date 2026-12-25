@@ -125,7 +125,7 @@ describe("LakeFish", () => {
     finish(container.querySelector(".lake-fish")!, "fish-ring");
     expect(outer(container)).toBe(first);
 
-    // The ring animation runs on an ellipse and bubbles up to .lake-splash.
+    // A ring event can also bubble from a child ellipse.
     finish(splash.querySelector("ellipse")!, "fish-ring");
     expect(first.isConnected).toBe(false);
     const second = outer(container);

@@ -1,9 +1,8 @@
 import { useState, type CSSProperties } from "react";
 import { hash01 } from "./landscapeRandom";
 
-// A fish arcs out of the lake (CSS supplied by the scene integration, using
-// --fish-wait and a 3s leap) and lands at +32, where the splash rings spread.
-// The splash's fish-ring ending schedules the next visit; no timers here.
+// Mirror the leap and landing together. Only the last spreading ring
+// starts the wait for another visit, so delays pause with the scene.
 export function LakeFish({ seed, fill, glint }: { seed: number; fill: string; glint: string }) {
   const [pass, setPass] = useState(0);
   const route = seed + pass * 100;
@@ -18,13 +17,13 @@ export function LakeFish({ seed, fill, glint }: { seed: number; fill: string; gl
       <path fill={fill} d="M12 0C7 -2.5 3.5 -3.4 1.5 -3.3L-1 -6.2 -5.5 -3.4C-6.5 -2.2 -7.5 -1.8 -9 -1.4L-12 -5.5 -9 0 -12 5.5 -9 1.4C-6 3.2 -1 4.4 3 3.6 6.5 3 10 1.6 12 0Z" />
     </g>
     <g transform="translate(32 0)">
-      <g className="lake-splash" fill="none" stroke={glint} onAnimationEnd={event => {
+      <g className="lake-splash" onAnimationEnd={event => {
         if (event.animationName === "fish-ring") setPass(p => p + 1);
       }}>
         <ellipse cx="0" cy="0" rx="27" ry="4" stroke={glint} fill="none" />
         <ellipse cx="0" cy="0" rx="18" ry="2.7" stroke={glint} fill="none" strokeWidth="0.7" />
       </g>
-      <g className="lake-spray" fill={glint}>
+      <g className="lake-spray">
         <circle cx="-4" cy="-5" r="1.1" fill={glint} />
         <circle cx="1" cy="-8" r="1.3" fill={glint} />
         <circle cx="5" cy="-4" r="0.9" fill={glint} />

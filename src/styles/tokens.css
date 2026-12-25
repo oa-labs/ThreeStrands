@@ -150,6 +150,10 @@
   --duration-pulse: 500ms; /* highlight that fades out after the account in view changes */
   --duration-inbox-flight: 1.65s;
   --duration-vista-flight: 15s;
+  --duration-lake-glint: 8s;
+  --duration-lake-drift: 34s;
+  --duration-lake-stroke: 9s;
+  --duration-fish: 3s;
   --duration-beacon: 14s;
   --duration-wave: 6.5s;
   --duration-buoy: 4.8s;

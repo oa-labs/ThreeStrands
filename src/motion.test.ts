@@ -29,6 +29,7 @@ describe("interface motion", () => {
     // that each encounter ends and the next one waits before moving.
     const decorativeLimits = new Map([
       ["inbox-flight", 1800], ["vista-cross", 22_000], ["vista-soar", 22_000], ["vista-flap", 22_000],
+      ["fish-leap", 3000], ["fish-spray", 3000], ["fish-ring", 3000],
       ["whale-surface", 6000], ["whale-dive", 6000], ["whale-breath", 6000],
       ["mesa-gust", 4000], ["vista-streak", 1000],
       ["village-lamp", 14_000],

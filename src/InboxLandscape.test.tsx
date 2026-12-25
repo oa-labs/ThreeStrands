@@ -49,7 +49,7 @@ describe("InboxLandscape", () => {
       expect(svg().getAttribute("data-scene")).toBe(String(scene));
       expect(detail(), `scene ${scene}`).toBe(SCENE_DETAILS[scene]);
       if (scene !== 2) expect(svg().querySelector(".mesa-brush")).toBeNull();
-      if (scene !== 1 && scene !== 2) expect(svg().querySelector(".vista-flock")).toBeNull();
+      if (![1, 2, 4].includes(scene)) expect(svg().querySelector(".vista-flock")).toBeNull();
       seen.add(detail() ?? "");
       drawings.add(svg().innerHTML);
       unmount();
@@ -67,9 +67,10 @@ describe("InboxLandscape", () => {
       for (let scene = 0; scene < SCENE_DETAILS.length; scene++) {
         const { unmount } = render(<InboxLandscape scene={scene} now={at(hour)} />);
         const art = svg();
-        if (scene !== 2 && scene !== 7) expect(art.querySelector(".vista-meteor")).toBeNull();
+        if (![2, 4, 7].includes(scene)) expect(art.querySelector(".vista-meteor")).toBeNull();
         if (scene !== 1) expect(art.querySelector("[data-beam], .coast-whale, .coast-wave, .coast-buoy")).toBeNull();
-        if (scene !== 1 && scene !== 2 && scene !== 3 && scene !== 7) expect(art.querySelector(".vista-twinkle")).toBeNull();
+        if (![1, 2, 3, 4, 7].includes(scene)) expect(art.querySelector(".vista-twinkle")).toBeNull();
+        if (scene !== 4) expect(art.querySelector(".lake-canoe, .lake-glint, .lake-fish")).toBeNull();
         if (scene !== 3) expect(art.querySelector(".forest-pine, .forest-leaves, .forest-firefly, .forest-gathering")).toBeNull();
         if (scene !== 7) expect(art.querySelector(".village-snow, .village-smoke, .village-window-lit, .village-window-steady")).toBeNull();
         expect(art.querySelector("animate, animateTransform, animateMotion")).toBeNull();
@@ -85,6 +86,30 @@ describe("InboxLandscape", () => {
       expect(palettes.size).toBe(SCENE_DETAILS.length);
     }
     expect([...used].filter(name => !tokens.has(name))).toEqual([]);
+  });
+
+  it("preserves the canoe and pending fish across clock updates and quiets the lake at night", () => {
+    const { rerender } = render(<InboxLandscape scene={4} now={at(12)} />);
+    const canoe = svg().querySelector(".lake-canoe")!;
+    const fish = svg().querySelector(".lake-fish")!.parentElement!;
+    const route = fish.getAttribute("transform");
+    const wait = fish.style.getPropertyValue("--fish-wait");
+    expect(canoe.querySelector(".lake-paddle")).toBeTruthy();
+    expect(svg().querySelector(".vista-flock")).toBeTruthy();
+    expect(svg().querySelector(".vista-twinkle, .vista-meteor")).toBeNull();
+    for (const time of [at(12, 1), at(19)]) {
+      rerender(<InboxLandscape scene={4} now={time} />);
+      expect(svg().querySelector(".lake-fish")!.parentElement).toBe(fish);
+      expect(fish.getAttribute("transform")).toBe(route);
+      expect(fish.style.getPropertyValue("--fish-wait")).toBe(wait);
+    }
+    expect(svg().querySelector(".vista-flock")).toBeTruthy();
+    expect(svg().querySelector(".vista-twinkle")).toBeTruthy();
+    expect(svg().querySelector(".vista-meteor")).toBeNull();
+    rerender(<InboxLandscape scene={4} now={at(23)} />);
+    expect(svg().querySelector(".lake-canoe")).toBe(canoe);
+    expect(svg().querySelector(".lake-fish, .vista-flock, .landscape-birds")).toBeNull();
+    expect(svg().querySelectorAll(".vista-meteor")).toHaveLength(2);
   });
 
   it("wraps out-of-range scenes onto the ten, truncating fractions", () => {
