@@ -113,10 +113,24 @@ lit as anchors while the other three cycle after 5–10 seconds and then wait
 14–28 seconds, and a shooting star streaks across one side of the sky every
 1–3 minutes.
 
+## Pine Forest
+
+Select the fourth dot. Breezes ripple across the ten foreground pines from
+either edge, waiting 14–28 seconds between gusts in daylight and twilight
+and 24–48 seconds at night. In daylight and twilight, one to three leaves
+flutter down from the treeline every 14–32 seconds (26–50 seconds at
+twilight) on staggered paths.
+
+At twilight the first 14 stars appear (6 twinkling) and nine fireflies
+drift and brighten on independent cycles while leaves still fall. A rare
+gathering draws seven fireflies over the clearing after 25–45 seconds, then
+every 75–140 seconds. At night the leaves stop and the sky fills in with
+all 36 stars (16 twinkling), while gatherings return every 100–180 seconds.
+
 ## Scenes and possibilities
 
-Lighthouse, Desert Mesa and Snowy Village have animated treatments. The
-remaining rows are ideas for future work.
+Lighthouse, Desert Mesa, Pine Forest and Snowy Village have animated
+treatments. The remaining rows are ideas for future work.
 
 | Scene | Ambient movement | Occasional activity | Rare discovery |
 | --- | --- | --- | --- |

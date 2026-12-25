@@ -32,6 +32,7 @@ describe("interface motion", () => {
       ["whale-surface", 6000], ["whale-dive", 6000], ["whale-breath", 6000],
       ["mesa-gust", 4000], ["vista-streak", 1000],
       ["village-lamp", 14_000],
+      ["forest-sway", 5000], ["forest-leaf-fall", 12_000], ["forest-leaf-flutter", 12_000], ["forest-gather", 12_000],
     ]);
     css.walkDecls("animation", (declaration) => {
       if (declaration.value.includes("infinite")) return;

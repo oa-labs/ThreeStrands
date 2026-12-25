@@ -159,6 +159,10 @@
   --duration-snow: 16s;
   --duration-smoke: 7s;
   --duration-village-lamp: 14s;
+  --duration-forest-sway: 4.8s;
+  --duration-forest-leaf: 9s;
+  --duration-forest-firefly: 7s;
+  --duration-forest-gather: 11s;
   --duration-recording-pulse: 1.6s; /* subtle live pulse for active recording dot */
   --all-accounts-mark: conic-gradient(#4285F4, #34A853, #EA4335, #FBBC05, #4285F4);
   --ease-emphasized: cubic-bezier(0.2, 0.8, 0.2, 1); /* surfaces that rise into place */
