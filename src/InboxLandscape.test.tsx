@@ -49,7 +49,7 @@ describe("InboxLandscape", () => {
       expect(svg().getAttribute("data-scene")).toBe(String(scene));
       expect(detail(), `scene ${scene}`).toBe(SCENE_DETAILS[scene]);
       if (scene !== 2) expect(svg().querySelector(".mesa-brush")).toBeNull();
-      if (scene !== 1 && scene !== 2) expect(svg().querySelector(".vista-flock")).toBeNull();
+      if (scene !== 1 && scene !== 2 && scene !== 5) expect(svg().querySelector(".vista-flock")).toBeNull();
       seen.add(detail() ?? "");
       drawings.add(svg().innerHTML);
       unmount();
@@ -69,8 +69,9 @@ describe("InboxLandscape", () => {
         const art = svg();
         if (scene !== 2 && scene !== 7) expect(art.querySelector(".vista-meteor")).toBeNull();
         if (scene !== 1) expect(art.querySelector("[data-beam], .coast-whale, .coast-wave, .coast-buoy")).toBeNull();
-        if (scene !== 1 && scene !== 2 && scene !== 3 && scene !== 7) expect(art.querySelector(".vista-twinkle")).toBeNull();
+        if (scene !== 1 && scene !== 2 && scene !== 3 && scene !== 5 && scene !== 7) expect(art.querySelector(".vista-twinkle")).toBeNull();
         if (scene !== 3) expect(art.querySelector(".forest-pine, .forest-leaves, .forest-firefly, .forest-gathering")).toBeNull();
+        if (scene !== 5) expect(art.querySelector(".prairie-wheel, .prairie-grass, .prairie-front")).toBeNull();
         if (scene !== 7) expect(art.querySelector(".village-snow, .village-smoke, .village-window-lit, .village-window-steady")).toBeNull();
         expect(art.querySelector("animate, animateTransform, animateMotion")).toBeNull();
         const pigments = new Set([...art.innerHTML.matchAll(/var\((--landscape-[a-z-]+)\)/g)].map(match => match[1]));

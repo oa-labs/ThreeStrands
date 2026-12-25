@@ -65,7 +65,7 @@
 .inbox-zero-copy > svg { color: var(--inbox-ink, var(--accent)); }
 .inbox-zero-copy p.inbox-zero-title { color: var(--inbox-ink, var(--text)); }
 .inbox-zero-copy .inbox-recap { color: var(--inbox-ink, var(--text)); margin-bottom: var(--space-2); }
-.inbox-plane, .vista-flock, .village-smoke-plume, .forest-leaves, .forest-gathering { display: none; }
+.inbox-plane, .vista-flock, .village-smoke-plume, .forest-leaves, .forest-gathering, .prairie-front-group { display: none; }
 .vista-meteor, .coast-whale { opacity: 0; }
 .inbox-backdrop-picker {
   position: absolute;
@@ -127,7 +127,7 @@
   .inbox-zero:has(.flying) .inbox-vista { animation: inbox-rise var(--duration-entrance) var(--ease-emphasized); }
 
   /* Keep the original static silhouettes when motion is reduced. */
-  :is([data-detail="desert-mesa"], [data-detail="lighthouse"]) .landscape-birds { display: none; }
+  :is([data-detail="desert-mesa"], [data-detail="lighthouse"], [data-detail="prairie-barn"]) .landscape-birds { display: none; }
   .vista-flock { display: inline; }
   .vista-flight {
     transform: translateX(-40px);
@@ -170,6 +170,21 @@
   .forest-gather-fly {
     opacity: 0;
     animation: forest-gather var(--duration-forest-gather) ease-in-out var(--gather-wait);
+  }
+  .prairie-wheel { animation: prairie-spin var(--windmill-duration, var(--duration-windmill)) linear infinite; }
+  .prairie-grass { animation: prairie-gust var(--duration-prairie-gust) ease-in-out var(--grass-wait); }
+  .prairie-front-group { display: inline; }
+  .prairie-front {
+    opacity: 0;
+    animation: prairie-front-pass var(--duration-prairie-front) linear var(--front-wait);
+  }
+  .prairie-rain {
+    opacity: 0;
+    animation: prairie-rain-drift var(--duration-prairie-front) linear var(--front-wait);
+  }
+  .prairie-lightning {
+    opacity: 0;
+    animation: prairie-lightning-flash var(--duration-prairie-front) linear var(--front-wait);
   }
   [data-detail="lighthouse"] [data-beam] { animation: beacon-sweep var(--duration-beacon) ease-in-out infinite; }
   .coast-wave { animation: coast-swell var(--duration-wave) ease-in-out infinite; }
@@ -292,6 +307,34 @@
   46% { transform: translate(calc(var(--gather-to-x) * .6), calc(var(--gather-to-y) - 10px)) scale(.95); opacity: var(--opacity-dimmed); }
   68% { transform: translate(calc(var(--gather-to-x) * 1.1), calc(var(--gather-to-y) - 4px)) scale(1.2); opacity: 1; }
   100% { transform: translate(var(--gather-exit-x), var(--gather-exit-y)) scale(.6); opacity: 0; }
+}
+@keyframes prairie-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes prairie-gust {
+  0%, 100% { transform: skewX(0deg); }
+  20% { transform: skewX(var(--grass-lean)); }
+  38% { transform: skewX(calc(var(--grass-lean) * .38)); }
+  54% { transform: skewX(calc(var(--grass-lean) * .74)); }
+  74% { transform: skewX(calc(var(--grass-lean) * -.22)); }
+  88% { transform: skewX(calc(var(--grass-lean) * .08)); }
+}
+@keyframes prairie-front-pass {
+  0% { transform: translateX(calc(var(--front-drift) * -.5)); opacity: 0; }
+  18% { opacity: 1; }
+  82% { opacity: 1; }
+  100% { transform: translateX(calc(var(--front-drift) * .5)); opacity: 0; }
+}
+@keyframes prairie-rain-drift {
+  0% { transform: translate(0, -10px); opacity: 0; }
+  20% { opacity: var(--opacity-dimmed); }
+  80% { opacity: var(--opacity-dimmed); }
+  100% { transform: translate(var(--rain-slant), 14px); opacity: 0; }
+}
+@keyframes prairie-lightning-flash {
+  0%, 34%, 39%, 42%, 61%, 66%, 100% { opacity: 0; }
+  36%, 40.5%, 63% { opacity: 1; }
 }
 @keyframes inbox-flight {
   0% { opacity: 0; transform: translate(-48cqw, 15vh) rotate(25deg) scale(.4); }

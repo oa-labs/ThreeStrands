@@ -127,10 +127,24 @@ gathering draws seven fireflies over the clearing after 25–45 seconds, then
 every 75–140 seconds. At night the leaves stop and the sky fills in with
 all 36 stars (16 twinkling), while gatherings return every 100–180 seconds.
 
+## Prairie Barn
+
+Select the sixth dot. The windmill wheel turns steadily at 11 seconds per
+rotation in daylight and twilight, easing to 16 seconds at night. Breezes
+ripple across the mid-field grasses and foreground wheat from either edge,
+waiting 16–34 seconds between gusts in daylight and twilight and 28–56
+seconds at night.
+
+Birds cross above the fields in daylight and twilight using the same paths
+and timing as Desert Mesa, and give way to twinkling stars at night (14
+stars at twilight, 36 at night with 16 twinkling). Every 110–210 seconds
+(after an initial 35–65 second wait), a distant weather front drifts along
+the far horizon with slanted rain curtains and brief sheet lightning.
+
 ## Scenes and possibilities
 
-Lighthouse, Desert Mesa, Pine Forest and Snowy Village have animated
-treatments. The remaining rows are ideas for future work.
+Lighthouse, Desert Mesa, Pine Forest, Prairie Barn and Snowy Village have
+animated treatments. The remaining rows are ideas for future work.
 
 | Scene | Ambient movement | Occasional activity | Rare discovery |
 | --- | --- | --- | --- |

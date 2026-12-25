@@ -744,11 +744,104 @@ function LakeScene({ palette: p, phase, lit }: SceneCtx) {
   </g>;
 }
 
-function PrairieScene({ palette: p, phase, lit }: SceneCtx) {
+const PRAIRIE_TUFTS = [250, 700, 950] as const;
+
+const PRAIRIE_WHEAT: ReadonlyArray<readonly [number, number, number, number]> = [
+  [46, 616, -12, 1], [68, 604, 8, 1], [94, 622, -16, 1], [126, 610, 10, 1], [154, 628, -9, 1],
+  [1046, 626, 10, -1], [1074, 608, -11, -1], [1104, 622, 14, -1], [1132, 606, -8, -1], [1156, 618, 12, -1],
+];
+
+function PrairieGrass({ palette: p, seed, night }: { palette: Palette; seed: number; night: boolean }) {
+  const [gust, setGust] = useState(0);
+  const route = seed + 60 + gust * 100;
+  const lead = gust === 0
+    ? 2000 + hash01(route) * 2500
+    : night ? 28_000 + hash01(route) * 28_000 : 16_000 + hash01(route) * 18_000;
+  const waveSpan = 1300 + hash01(route + 1) * 700;
+  // Negative skew bends tips right (wind travels left-to-right).
+  const dir = hash01(route + 2) < .5 ? -1 : 1;
+  const baseLean = dir * (6 + hash01(route + 3) * 4);
+  const lastX = dir < 0 ? PRAIRIE_WHEAT[PRAIRIE_WHEAT.length - 1][0] : PRAIRIE_WHEAT[0][0];
+  const timing = (x: number, i: number) => {
+    const progress = dir < 0 ? (x - 46) / (1156 - 46) : (1156 - x) / (1156 - 46);
+    const wait = Math.round(lead + progress * waveSpan);
+    const lean = baseLean * (0.85 + hash01(route + 10 + i) * 0.35);
+    return { "--grass-wait": `${wait}ms`, "--grass-lean": `${lean.toFixed(2)}deg` } as CSSProperties;
+  };
+  return <>
+    <g strokeWidth="2.8" strokeLinecap="round" opacity="0.65" style={{ stroke: p.fore }}>
+      {PRAIRIE_TUFTS.map((x, i) => (
+        <g key={x} transform={`translate(${x + 8} 615)`}>
+          <g key={`${night}:${gust}`} className="prairie-grass" style={timing(x, i)}>
+            <path d="M-8 -1 q-3 -14 -10 -20 M0 1 q0 -15 4 -22 M8 -1 q4 -13 10 -18" fill="none" />
+          </g>
+        </g>
+      ))}
+    </g>
+    {/* Foreground wheat stalks framing the bottom corners. */}
+    <g fill="none" strokeLinecap="round">
+      {PRAIRIE_WHEAT.map(([x, topY, stalkLean, side], i) => {
+        const dy = topY - 675;
+        const headX = stalkLean + (stalkLean < 0 ? -7 : 7);
+        return <g key={x} transform={`translate(${x} 675)`}>
+          <g key={`${night}:${gust}`} className="prairie-grass" style={timing(x, PRAIRIE_TUFTS.length + i)}
+            onAnimationEnd={x === lastX ? e => {
+              if (e.animationName === "prairie-gust") setGust(g => g + 1);
+            } : undefined}>
+            <path d={`M0 0 Q${stalkLean * 0.25} ${dy + 30} ${stalkLean} ${dy}`} stroke={p.fore} strokeWidth="2.2" />
+            <path d={`M${stalkLean * 0.15} ${dy + 42} Q${side * 14} ${dy + 26} ${side * 20} ${dy + 18}`} stroke={p.fore} strokeWidth="1.6" opacity=".75" />
+            <path d={`M${stalkLean} ${dy + 2} Q${(stalkLean + headX) / 2} ${dy - 7} ${headX} ${dy - 12} Q${(stalkLean + headX) / 2} ${dy + 1} ${stalkLean} ${dy + 2}Z`}
+              fill={p.mid} stroke={p.mid} strokeWidth="1.5" opacity=".88" />
+          </g>
+        </g>;
+      })}
+    </g>
+  </>;
+}
+
+function PrairieWeatherFront({ palette: p, seed }: { palette: Palette; seed: number }) {
+  const [pass, setPass] = useState(0);
+  const route = seed + 90 + pass * 100;
+  const wait = pass === 0 ? 35_000 + hash01(route) * 30_000 : 110_000 + hash01(route) * 100_000;
+  const rightSide = hash01(route + 1) < .5;
+  const x = rightSide ? 870 + Math.round(hash01(route + 2) * 80) : 230 + Math.round(hash01(route + 2) * 80);
+  const y = 316 + Math.round(hash01(route + 3) * 20);
+  const driftDir = hash01(route + 4) < .5 ? -1 : 1;
+  const drift = driftDir * (75 + Math.round(hash01(route + 5) * 30));
+  const rainSlant = driftDir * 14;
+  return <g key={pass} className="prairie-front-group" transform={`translate(${x} ${y})`}>
+    <g className="prairie-front"
+      style={{
+        "--front-wait": `${Math.round(wait)}ms`,
+        "--front-drift": `${drift}px`,
+        "--rain-slant": `${rainSlant}px`,
+      } as CSSProperties}
+      onAnimationEnd={e => {
+        if (e.animationName === "prairie-front-pass") setPass(n => n + 1);
+      }}>
+      <g className="prairie-rain" fill="none" stroke={p.pale} strokeWidth="1.6" strokeLinecap="round">
+        {[-66, -44, -22, 0, 22, 44, 66].map((rx, i) => (
+          <path key={rx} d={`M${rx} ${8 + (i % 2) * 8} l${rainSlant} ${104 - (i % 2) * 8}`} />
+        ))}
+      </g>
+      <g className="prairie-lightning">
+        <Glow x={0} y={2} radius={54} color={p.glow} />
+        <path d="M-4 6L4 24L-1 26L7 48" fill="none" stroke={p.orb} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+      </g>
+      <path fill={p.cloud} opacity=".45" d="M-96 8Q-86 -20 -52 -24C-34 -46 18 -48 42 -24Q78 -22 96 8Z" />
+      <path fill={p.near} opacity=".78" d="M-108 10Q-84 -6 -48 -8Q-10 -22 36 -8Q78 -6 108 10Q0 16 -108 10Z" />
+    </g>
+  </g>;
+}
+
+function PrairieScene({ palette: p, phase, lit, now }: SceneCtx) {
+  const [seed] = useState(() => now.getTime() % 86_400_000);
   const road = mix(p.horizon, p.mid, 52);
   const siloLight = mix(p.pale, p.far, 45);
   const siloShade = mix(p.far, p.near, 55);
   return <g data-detail="prairie-barn">
+    <PrairieWeatherFront palette={p} seed={seed} />
+    {phase !== "night" && <SkyFlock key={phase} dusk={phase === "dusk"} fill={lit ? p.pale : mix(p.fore, "var(--text)", 48)} seed={seed} />}
     <path fill={p.far} opacity=".56" d="M0 392Q280 412 417 435T889 414Q1004 393 1200 385V480H0Z" />
     <path fill={p.mid} opacity=".55" d="M0 441Q241 390 507 454Q827 449 1200 414V482H0Z" />
     <path d="M0 478 Q240 436 520 452 Q820 468 1200 448 V675 H0 Z" style={{ fill: p.far }} />
@@ -806,8 +899,12 @@ function PrairieScene({ palette: p, phase, lit }: SceneCtx) {
       </g>
       <rect x="839" y="386" width="10" height="16" style={{ fill: p.fore }} />
       <circle cx="844" cy="374" r="36" fill="none" strokeWidth="5" style={{ stroke: p.fore }} />
-      {Array.from({ length: 12 }, (_, i) => <path key={i} transform={`rotate(${i * 30} 844 374)`}
-        d="M843 373L836 341 845 340 846 372Z" fill={p.fore} />)}
+      <g transform="translate(844 374)">
+        <g className="prairie-wheel" style={{ "--windmill-duration": phase === "night" ? "16s" : "11s" } as CSSProperties}>
+          {Array.from({ length: 12 }, (_, i) => <path key={i} transform={`rotate(${i * 30})`}
+            d="M-1 -1L-8 -33 1 -34 2 -2Z" fill={p.fore} />)}
+        </g>
+      </g>
       <circle cx="844" cy="374" r="7" style={{ fill: p.fore }} />
       <path d="M878 373 H924" fill="none" strokeWidth="5" strokeLinecap="round" style={{ stroke: p.fore }} />
       <polygon points="882,364 926,350 926,390 882,382" style={{ fill: p.accent }} />
@@ -827,25 +924,7 @@ function PrairieScene({ palette: p, phase, lit }: SceneCtx) {
     {/* Songbird perched on the right fence post. */}
     <path fill={p.fore} d="M944 544l-3 -7Q935 534 934 527Q933 520 940 520Q946 520 949 526L954 524L950 529Q955 533 963 534L950 538L947 544Z" />
     {[640, 740, 840, 940].map((x) => <rect key={x} x={x} y={548 - Math.abs(x - 800) / 22} width="10" height="52" style={{ fill: p.fore }} />)}
-    <g strokeWidth="2.8" strokeLinecap="round" opacity="0.65" style={{ stroke: p.fore }}>
-      {[250, 700, 950].map((x) => <path key={x} d={`M${x} 614 q-3 -14 -10 -20 M${x + 8} 616 q0 -15 4 -22 M${x + 16} 614 q4 -13 10 -18`} fill="none" />)}
-    </g>
-    {/* Foreground wheat stalks framing the bottom corners. */}
-    <g fill="none" strokeLinecap="round">
-      {[
-        [46, 616, -12, 1], [68, 604, 8, 1], [94, 622, -16, 1], [126, 610, 10, 1], [154, 628, -9, 1],
-        [1046, 626, 10, -1], [1074, 608, -11, -1], [1104, 622, 14, -1], [1132, 606, -8, -1], [1156, 618, 12, -1],
-      ].map(([x, topY, lean, side]) => {
-        const tipX = x + lean;
-        const headX = tipX + (lean < 0 ? -7 : 7);
-        return <g key={x}>
-          <path d={`M${x} 675 Q${x + lean * 0.25} ${topY + 30} ${tipX} ${topY}`} stroke={p.fore} strokeWidth="2.2" />
-          <path d={`M${x + lean * 0.15} ${topY + 42} Q${x + side * 14} ${topY + 26} ${x + side * 20} ${topY + 18}`} stroke={p.fore} strokeWidth="1.6" opacity=".75" />
-          <path d={`M${tipX} ${topY + 2} Q${(tipX + headX) / 2} ${topY - 7} ${headX} ${topY - 12} Q${(tipX + headX) / 2} ${topY + 1} ${tipX} ${topY + 2}Z`}
-            fill={p.mid} stroke={p.mid} strokeWidth="1.5" opacity=".88" />
-        </g>;
-      })}
-    </g>
+    <PrairieGrass palette={p} seed={seed} night={phase === "night"} />
     {phase !== "night" && <Birds palette={p} points={[[240, 203, 0.8], [287, 184, 0.65]]} />}
   </g>;
 }
@@ -1407,7 +1486,7 @@ export function InboxLandscape({ scene, now }: { scene: number; now: Date }) {
       </linearGradient>
     </defs>
     <rect width={WIDTH} height={HEIGHT} style={{ fill: `url(#${skyId})` }} />
-    {phase === "day" ? null : <StarLayer palette={palette} phase={phase} seed={index + 1} twinkle={Scene === DesertScene || Scene === LighthouseScene || Scene === SnowVillageScene || Scene === ForestScene} />}
+    {phase === "day" ? null : <StarLayer palette={palette} phase={phase} seed={index + 1} twinkle={Scene === DesertScene || Scene === LighthouseScene || Scene === SnowVillageScene || Scene === ForestScene || Scene === PrairieScene} />}
     <CloudLayer palette={palette} phase={phase} seed={index + 3} />
     <Orb palette={palette} phase={phase} now={now} />
     <Scene palette={palette} phase={phase} lit={phase !== "day"} now={now} />

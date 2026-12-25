@@ -33,6 +33,7 @@ describe("interface motion", () => {
       ["mesa-gust", 4000], ["vista-streak", 1000],
       ["village-lamp", 14_000],
       ["forest-sway", 5000], ["forest-leaf-fall", 12_000], ["forest-leaf-flutter", 12_000], ["forest-gather", 12_000],
+      ["prairie-gust", 4500], ["prairie-front-pass", 18_000], ["prairie-rain-drift", 18_000], ["prairie-lightning-flash", 18_000],
     ]);
     css.walkDecls("animation", (declaration) => {
       if (declaration.value.includes("infinite")) return;
