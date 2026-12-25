@@ -81,6 +81,7 @@ describe("InboxLandscape", () => {
         for (const [, ref] of art.innerHTML.matchAll(/url\(#([^)]+)\)/g)) {
           expect(ids.has(ref)).toBe(true);
         }
+        if (hour === 23) expect(art.querySelector(".landscape-birds"), `scene ${scene} night birds`).toBeNull();
         unmount();
       }
       expect(palettes.size).toBe(SCENE_DETAILS.length);

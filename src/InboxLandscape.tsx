@@ -138,7 +138,9 @@ function CloudLayer({ palette, phase, seed }: { palette: Palette; phase: SkyPhas
       const x = [110, 1120, 240][i] + hash01(seed + i) * 64;
       const y = [87, 190, 248][i] + hash01(seed * 5 + i) * 45;
       const s = 0.76 + hash01(seed * 7 + i) * 0.45;
-      return <g key={i} transform={`translate(${x} ${y}) scale(${i === 1 ? -s : s} ${i === 2 ? 0.42 : s})`}>
+      return <g key={i} transform={`translate(${x} ${y}) scale(${i === 1 ? -s : s} ${i === 2 ? 0.42 : s})`}
+        fill={i === 2 && phase === "day" ? mix(palette.cloud, palette.horizon, 40) : undefined}
+        opacity={i === 2 ? 0.68 : undefined}>
         <path d="M-185 0 Q-176 -7 -136 -9 Q-122 -28 -89 -24 C-76 -55 -15 -66 3 -28 Q34 -35 53 -15 C90 -16 94 -7 115 -6 L174 0 Q72 5 -185 0Z" />
         <path opacity=".52" d="M-90 10h126l-92 4ZM63 15l74 -1 -32 3Z" />
       </g>;
@@ -219,10 +221,10 @@ function Ripples({ palette: p, y, depth, shimmer = false }: { palette: Palette; 
   </g>;
 }
 
-function AlpineScene({ palette: p, lit }: SceneCtx) {
+function AlpineScene({ palette: p, phase, lit }: SceneCtx) {
   return <g data-detail="alpine-peaks">
     <path fill={p.far} d="M0 351L106 297 147 345 204 332 388 450 558 356 592 370 693 310 725 324 797 284 921 391 999 362 1098 301 1200 354V675H0Z" />
-    <path fill={p.snowNear} d="M652 336L693 310 725 324 797 284 862 340 808 320 822 344 783 309 737 348 695 325Z" />
+    <path fill={p.snowNear} d="M58 322L106 297 140 337 114 318 98 331 85 316ZM652 336L693 310 725 324 797 284 862 340 808 320 822 344 783 309 737 348 695 325ZM1042 336L1098 301 1154 331 1110 318 1094 334 1076 320Z" />
     <path fill={p.mid} d="M0 480L163 395 248 312 292 321 366 237 409 286 438 299 506 374 553 390 678 498V675H0Z" />
     <path fill={p.near} d="M0 480L163 395 248 312 214 395 286 342 330 325 366 237 378 315 349 371 362 394 265 502Z" />
     <path fill={p.snowDot} d="M209 350L248 312 292 321 366 237 409 286 438 299 506 374 435 328 448 358 385 302 401 349 367 323 331 353 318 347 263 385 300 336 251 327Z" />
@@ -232,30 +234,41 @@ function AlpineScene({ palette: p, lit }: SceneCtx) {
     <path fill={p.near} d="M0 395Q84 406 213 455T525 490L625 514Q915 425 1200 425V675H0Z" />
     <path fill={p.water} d="M390 489H780L625 508 967 533 303 589 415 536 560 509Z" />
     <path fill={p.pale} opacity=".7" d="M426 491H713L535 496ZM470 531L720 524 637 533Z" />
+    {lit && <path fill={p.glow} opacity=".34" d="M556 544h54l-20 4h-26ZM576 554h34l-14 3h-16Z" />}
     <path fill={p.mid} d="M0 488Q215 505 526 578Q757 495 1200 466V675H0Z" />
-    <path fill={p.far} d="M814 531C807 554 687 551 756 567S641 593 529 675H410C514 590 777 584 716 571S775 544 803 531Z" />
-    <path fill={p.fore} d="M0 538Q215 515 631 642Q950 562 1200 507V675H0Z" />
+    <path fill={p.far} d="M814 531C806 552 695 552 752 570C798 584 624 606 544 675H426C528 594 756 586 710 572C672 560 776 544 803 531Z" />
+    <path fill={p.fore} d="M0 536Q220 524 452 624Q494 644 482 675H0ZM1200 498Q935 552 622 634Q574 648 564 675H1200Z" />
     <Pine x={695} y={514} s={1.05} fill={p.fore} />
     <Pine x={726} y={507} s={0.72} fill={p.fore} />
+    {/* Cabin ground shadow and cozy mountain lodge. */}
+    <path fill={p.fore} opacity=".36" d="M744 531H915L896 544 720 541Z" />
     <path fill={p.fore} d="M757 531V477L805 436 856 481V531Z" />
     <path fill={p.near} d="M850 480H913V531H850Z" />
     <path fill={p.accent} d="M805 436H880L925 482H850Z" />
-    <path fill="none" stroke={p.snowFar} strokeWidth="6" d="M744 486L805 434 853 482H925" />
+    <path fill="none" stroke={p.snowFar} strokeWidth="6" strokeLinecap="round" strokeLinejoin="round" d="M746 485L805 434 853 482H924" />
     <path fill={lit ? p.glow : p.snowDot} d="M770 489h14v20h-14Z M875 489h18v19h-18Z M800 464h10v11h-10Z" />
     <path fill={p.mid} d="M803 489h22v42h-22Z" />
+    <circle cx="820" cy="511" r="1.8" fill={p.fore} />
     <path fill={p.fore} d="M858 451V416H876V451ZM854 416V410H880V416Z" />
-    <path fill={p.snowDot} opacity=".55" d="M866 410C842 374 919 389 892 339C941 388 870 379 866 410Z" />
-    {lit && <Glow x={884} y={498} radius={32} color={p.glow} />}
+    <path fill={p.snowFar} d="M853 410Q867 405 881 410Z" />
+    <path fill={p.snowDot} opacity=".5" d="M867 407C857 390 886 382 880 364C874 348 896 340 891 326C908 342 886 356 892 373C897 389 872 396 867 407Z" />
+    {lit && <>
+      <Glow x={884} y={498} radius={32} color={p.glow} />
+      <Glow x={777} y={499} radius={24} color={p.glow} />
+      <Glow x={805} y={469} radius={16} color={p.glow} />
+    </>}
     <path stroke={p.fore} strokeWidth="2" d="M777 489v20m-7 -10h14M884 489v19m-9 -9h18" />
-    {/* A pair of skis leaning against the cabin. */}
-    <path d="M745 532l12 -38q1 -4 5 -5M753 532l12 -38q1 -4 5 -5" strokeWidth="4" strokeLinecap="round" stroke={p.accent} fill="none" />
-    <path fill={p.fore} opacity=".42" d="M757 531H913L756 555 645 549Z" />
-    <path d="M0 550L173 572 349 601 419 641 0 675ZM931 596L1020 552 1141 524 1200 528V675H930Z" fill={p.fore} />
+    {/* A pair of skis and poles leaning against the cabin. */}
+    <path d="M745 532l12 -38q1 -4 5 -5M753 532l12 -38q1 -4 5 -5" strokeWidth="3.5" strokeLinecap="round" stroke={p.accent} fill="none" />
+    <path d="M740 532l10 -33" strokeWidth="1.5" strokeLinecap="round" stroke={p.snowNear} fill="none" />
+    {/* Snow-dusted boulders along the path. */}
+    <path fill={p.fore} d="M645 604Q655 591 672 595Q681 598 684 607Z M395 588Q407 576 424 582Q432 586 435 594Z" />
+    <path fill={p.snowNear} opacity=".7" d="M649 598Q660 590 674 596Q662 595 649 598Z M399 583Q410 576 424 582Q412 581 399 583Z" />
     <Pine x={164} y={559} s={2.8} fill={p.fore} />
     <Pine x={247} y={573} s={1.8} fill={p.fore} />
-    <Pine x={998} y={553} s={2.4} fill={p.fore} />
-    <Pine x={1084} y={521} s={3.4} fill={p.fore} />
-    <Birds palette={p} points={[[202, 206, 0.9], [247, 190, 0.7], [172, 183, 0.5]]} />
+    <Pine x={998} y={562} s={2.4} fill={p.fore} />
+    <Pine x={1084} y={534} s={3.4} fill={p.fore} />
+    {phase !== "night" && <Birds palette={p} points={[[202, 206, 0.9], [247, 190, 0.7], [172, 183, 0.5]]} />}
   </g>;
 }
 
@@ -315,6 +328,8 @@ function LighthouseScene({ palette: p, lit, phase, now }: SceneCtx) {
     <path fill={p.near} d="M0 367L165 415 315 411 417 436 474 522 347 514 382 534 252 557 0 597Z" />
     <path fill={p.mid} d="M0 367L165 415 315 411 417 436 346 445 324 488 297 441 218 464 191 506 179 452 0 443Z" />
     <path fill={p.fore} d="M0 476L90 457 124 492 216 520 246 575 0 617ZM480 543L508 520 553 544Z" />
+    <path fill={p.snowDot} opacity=".78" d="M472 544Q512 539 559 545Q516 547 472 544Z" />
+    <path fill={p.near} opacity=".35" d="M482 546L552 546 534 553 494 552Z" />
     {lit && <g transform="translate(306 272)">
       <g data-beam="true">
         <path d="M0 -5L655 6V150L0 5Z" fill={`url(#${beam})`} />
@@ -323,17 +338,26 @@ function LighthouseScene({ palette: p, lit, phase, now }: SceneCtx) {
     <path fill={p.snowDot} d="M276 423L290 293H322L337 423Z" />
     <path fill={p.accent} d="M285 336H327L330 361H282ZM279 389H333L336 412H277Z" />
     <path fill={p.fore} opacity=".3" d="M276 423L290 293H304L299 423Z" />
-    <path fill={p.fore} d="M275 285H337V293H275Z M285 285V259H327V285Z M277 259L306 240 335 259Z M304 241V222H308V241Z M299 392Q306 382 313 392V423H299Z M303 314h6v11h-6Z" />
+    <path fill={p.fore} d="M275 285H337V293H275Z M285 285V259H327V285Z M277 259L306 240 335 259Z M304 241L306 221 308 241Z M299 392Q306 382 313 392V423H299Z M303 314h6v11h-6Z" />
+    <circle cx="306" cy="238" r="2.8" fill={p.fore} />
     <path fill={lit ? p.glow : p.snowDot} d="M291 264h8v17h-8Z M302 264h11v17h-11Z M316 264h7v17h-7Z" />
-    <path fill="none" stroke={p.fore} strokeWidth="2" d="M276 288V274H336V288M282 274V288M330 274V288" />
+    <path fill="none" stroke={p.fore} strokeWidth="2" d="M276 286V280H336V286M286 280V286M296 280V286M306 280V286M316 280V286M326 280V286" />
     {lit && <Glow x={308} y={273} radius={44} color={p.glow} />}
+    <path fill={p.fore} d="M242 372V355H251V372Z" />
     <path fill={p.pale} d="M192 423V384H263V423Z" />
     <path fill={p.accent} d="M179 386L199 366H251L274 386Z" />
     <path fill={lit ? p.glow : p.fore} d="M204 395h11v13h-11Z M237 395h11v13h-11Z" />
+    {lit && <>
+      <Glow x={209.5} y={401.5} radius={18} color={p.glow} />
+      <Glow x={242.5} y={401.5} radius={18} color={p.glow} />
+    </>}
+    <path stroke={p.pale} strokeWidth="1.2" opacity=".7" d="M209.5 395v13m-5.5 -6.5h11M242.5 395v13m-5.5 -6.5h11" />
     <path fill={p.fore} d="M222 423V403H232V423Z" />
-    <path stroke={p.near} fill="none" strokeWidth="3" d="M350 430V409M378 434V415M406 438V421M350 413L407 425" />
+    <path stroke={p.near} fill="none" strokeWidth="2.6" d="M350 430V409M378 434V415M406 438V421M350 413L407 425M350 422L407 433" />
+    <path fill={p.snowDot} opacity=".22" d="M742 529L779 565 782 529ZM792 529L825 552 792 548Z" />
     <path fill={p.fore} d="M721 510Q777 517 845 504L823 525H742Z M784 513V423H787V513Z" />
     <path fill={p.snowDot} d="M779 429L738 503 779 499ZM792 452Q819 463 832 496L792 500Z" />
+    <path stroke={p.fore} strokeWidth="2" d="M737 503L784 499" />
     <path fill={p.accent} d="M787 424l-24 6 24 5Z" />
     <path fill={p.pale} d="M610 534L752 523 864 527 795 531Z M733 545L817 538 787 546Z" />
     {/* Channel marker, with a broken reflection beside the shoal. */}
@@ -434,29 +458,43 @@ function DesertScene({ palette: p, phase, lit, now }: SceneCtx) {
       ? <SkyMeteor fill={p.star} seed={seed} />
       : <SkyFlock key={phase} dusk={phase === "dusk"} fill={lit ? p.pale : mix(p.fore, "var(--text)", 48)} seed={seed} />}
     <path fill={p.far} d="M0 395L109 372 165 413 420 437 561 397 582 359 698 354 711 390 781 414 896 390 1200 405V675H0Z" />
+    <path fill={p.mid} opacity=".45" d="M561 397L582 359 632 357 624 394 598 416Z" />
+    <path fill={p.snowNear} opacity=".28" d="M580 367L582 359 698 354 700 362Z" />
     <path fill={p.mid} d="M0 466L147 411 210 384 226 324 247 318 260 273 392 278 405 299 420 301 428 372 481 419 561 450 739 448 810 395 835 334 873 331 876 363 892 357 906 310 956 307 967 373 992 381 1022 416 1200 461V675H0Z" />
     <path fill={p.near} d="M0 466L210 384 226 324 247 318 260 273 331 276 319 315 343 325 328 378 307 389 297 416 199 445 335 458ZM288 319L273 380 273 332ZM349 391L374 309 377 365ZM711 467L810 395 835 334 854 332 845 406 883 398 906 310 929 309 930 341 914 371 908 428Z" />
     <path fill={p.snowNear} opacity=".35" d="M252 302L260 273 392 278 397 286 275 283ZM349 325L421 318 422 326ZM903 323L906 310 956 307 958 318ZM144 430L273 406 235 418Z" />
     <path fill={p.accent} d="M0 402Q269 484 622 459T1200 423V675H0Z" />
     <path fill={p.mid} d="M0 520Q272 436 637 491T1200 472V675H0Z" />
-    <path fill={p.horizon} opacity=".76" d="M688 448C340 490 995 460 726 526Q522 575 554 675H358Q310 569 685 512C993 466 311 495 688 448Z" />
+    <path fill={p.horizon} opacity=".78" d="M674 449C555 466 566 476 692 488C812 500 818 518 712 544Q524 590 554 675H358Q322 574 662 522C788 503 770 494 662 484C542 473 546 463 674 449Z" />
     <path fill={p.near} d="M0 494Q321 496 502 675H0ZM1200 485Q829 511 688 675H1200Z" />
     <path fill={p.fore} d="M0 548L124 524 338 576 495 675H0ZM1200 530L1045 560 985 594 837 620 780 675H1200Z" />
+    {/* Low desert boulders along the foreground rim. */}
+    <path fill={p.fore} d="M126 527Q146 507 174 514Q192 518 200 536Z M1044 562Q1062 542 1094 548Q1108 552 1116 566Z" />
+    <path fill={p.near} opacity=".45" d="M142 515Q160 510 178 516L164 524Z M1060 550Q1078 544 1096 550L1082 558Z" />
     {[[283,546,1.25],[952,562,0.91],[1006,551,0.54],[406,488,0.35]].map(([x,y,s]) =>
-      <g key={x} transform={`translate(${x} ${y}) scale(${s})`} stroke={p.fore} fill="none" strokeLinecap="round">
-        <path d="M0 0V-118M0 -47Q-32 -45 -32 -66V-85M0 -72Q25 -71 25 -89V-99" strokeWidth="13" />
-        <path d="M-48 4L11 -1" strokeWidth="5" />
-        <path d="M3 -114V-78M28 -97V-88" stroke={p.mid} strokeWidth="2" />
+      <g key={x} transform={`translate(${x} ${y}) scale(${s})`}>
+        <ellipse cx="-14" cy="3" rx="28" ry="4.5" fill={p.near} opacity=".55" />
+        <g stroke={p.fore} fill="none" strokeLinecap="round">
+          <path d="M0 0V-118M0 -47Q-32 -45 -32 -66V-85M0 -72Q25 -71 25 -89V-99" strokeWidth="13" />
+          <path d="M3 -114V-78M28 -97V-88" stroke={p.mid} strokeWidth="2" />
+        </g>
       </g>)}
-    {/* Creosote shadows and tiny blossoms on the two nearest saguaros. */}
-    <path fill={p.near} opacity=".65" d="M142 477l108 -14 -24 7ZM738 452l92 -19 26 3ZM847 511l83 -8 -45 9Z" />
-    {[[283, 392], [243, 432], [314, 415], [952, 450], [923, 481]].map(([x, y]) =>
-      <g key={x} transform={`translate(${x} ${y})`}>
-        <path d="M0 4Q-9 2 -11 -8L-4 -5 0 -14 4 -5 11 -8Q8 3 0 4" fill={lit ? p.snowDot : p.accent} />
-        <circle cy="-2" r="3" fill={p.glow} />
+    {/* Distant creosote tufts and delicate blossoms on the two nearest saguaros. */}
+    <g fill={p.near} opacity=".62">
+      <ellipse cx="192" cy="472" rx="18" ry="3.5" />
+      <path d="M184 472q4 -10 10 -12q2 6 8 12Z" />
+      <ellipse cx="810" cy="456" rx="16" ry="3" />
+      <path d="M803 456q4 -9 9 -10q2 5 7 10Z" />
+      <ellipse cx="888" cy="510" rx="20" ry="3.5" />
+      <path d="M879 510q4 -10 11 -11q3 5 8 11Z" />
+    </g>
+    {[[283, 396, 0.62], [243, 437, 0.56], [314, 419, 0.56], [952, 453, 0.5], [923, 483, 0.45]].map(([x, y, s]) =>
+      <g key={x} transform={`translate(${x} ${y}) scale(${s})`}>
+        <path d="M-9 2Q-11 -6 -4 -5Q0 -12 4 -5Q11 -6 9 2Q4 5 -9 2Z" fill={lit ? p.snowDot : p.pale} />
+        <circle cy="-2" r="3.4" fill={p.glow} />
       </g>)}
     <MesaBrush fill={p.fore} seed={seed} night={phase === "night"} />
-    <path fill={p.fore} opacity=".68" d="M345 566L431 560 404 570 352 574ZM742 580L812 572 800 583Z" />
+    <path fill={p.fore} opacity=".45" d="M348 566Q386 560 426 566Q386 574 348 566ZM748 580Q778 574 808 580Q778 586 748 580Z" />
     {phase !== "night" && <Birds palette={p} points={[[335, 204, 0.75], [302, 185, 0.5]]} />}
   </g>;
 }
@@ -601,20 +639,25 @@ function ForestScene({ palette: p, phase, lit, now }: SceneCtx) {
     <path fill={p.near} d="M0 447H537L633 465 686 448H1200V675H0Z" />
     <path fill={p.far} d="M0 523Q437 409 1200 507V675H0Z" />
     <path fill={p.water} d="M423 470C870 473 1036 505 739 528S573 634 765 675H331Q209 537 689 517T423 470Z" />
-    <path fill={p.skyBottom} opacity=".58" d="M562 480L750 484 659 488ZM773 506L847 501 832 506ZM447 553L616 541 529 552Z" />
+    <path fill={p.skyBottom} opacity=".58" d="M562 480L750 484 659 488ZM773 506L847 501 832 506ZM447 553L616 541 529 552ZM468 606L558 602 518 609ZM515 642L596 638 564 645Z" />
     <path fill={p.mid} d="M0 471Q398 465 639 503L428 515 199 578H0Z" />
     <path fill={p.near} d="M0 490Q422 505 511 675H0ZM1200 451Q888 486 647 675H1200Z" />
+    {/* Mossy stones along the stream edge. */}
+    <path fill={p.fore} d="M420 577Q430 568 444 573Q449 577 446 581H418ZM646 609Q659 598 676 605Q682 610 678 614H643Z" />
+    <path fill={p.mid} opacity=".55" d="M424 574Q432 569 441 573Z M651 605Q661 600 672 605Z" />
     <path fill={p.fore} d="M0 527Q242 553 367 601L487 675H0ZM1200 513L946 558 842 598 717 675H1200Z" />
+    {/* Forest undergrowth ferns softening the foreground treeline. */}
+    <path fill={p.fore} d="M138 548q-14 -16 -32 -12q14 6 20 15ZM154 550q10 -18 28 -16q-12 8 -18 18ZM1032 544q-12 -18 -30 -16q14 8 20 18ZM1048 542q14 -16 32 -12q-14 6 -20 15Z" />
     <ForestPines fill={p.fore} seed={seed} night={phase === "night"} />
     {phase !== "night" && <ForestLeaves key={phase} dusk={phase === "dusk"} fill={lit ? p.pale : mix(p.accent, p.fore, 55)} seed={seed} />}
     <path fill={p.near} d="M372 519l-11 -12 14 5 4 -20 3 19 10 -7 -6 13ZM700 543l-15 -17 14 7 2 -12 4 10 12 -7 -8 17Z" />
     <g transform="translate(551 456)" fill={p.fore}>
-      <path d="M-53 -2Q-57 -23 -36 -21Q-12 -17 10 -19Q23 -17 28 -36L38 -57 49 -53 43 -20Q43 -6 28 4L26 47H20L16 7Q-4 11 -24 4L-42 25 -47 47H-53L-49 17Z" />
-      <path d="M-43 -3L-25 15 -22 46H-16L-17 16 -24 -5ZM11 -2L34 23 41 47H47L41 18 31 -5ZM-50 -9L-66 -22Q-64 -5 -50 -3ZM35 -49L29 -68 44 -58 57 -58 71 -46 66 -41 44 -44Z" />
-      <path stroke={p.fore} strokeWidth="3" strokeLinecap="round" fill="none" d="M46 -56Q22 -67 18 -91M26 -72L11 -80M36 -62L33 -83M51 -57Q65 -74 60 -90M59 -72L72 -82M55 -65L49 -80" />
-      <path opacity=".4" d="M-100 48L47 45 23 51Z" />
-      <path fill={p.snowNear} opacity=".55" d="M-51 -12Q-44 -20 -34 -17L-46 -4Z M40 -15Q30 -23 43 -42Z" />
-      <circle cx="52" cy="-52" r="1.6" fill={p.snowDot} />
+      <ellipse cx="-4" cy="48" rx="56" ry="4" opacity=".32" />
+      <path d="M-51 -2Q-55 -22 -35 -21Q-11 -17 10 -19Q23 -17 29 -36L39 -56 49 -52 43 -20Q42 -5 28 4L26 47H20L16 7Q-4 11 -24 4L-41 25 -46 47H-52L-48 17Z" />
+      <path d="M-42 -3L-25 15 -22 47H-16L-17 16 -24 -5ZM11 -2L33 23 40 47H46L40 18 31 -5ZM-50 -10Q-60 -8 -57 1Q-51 0 -48 -5ZM38 -52L33 -67 45 -57 57 -57 69 -47 65 -42 46 -45Z" />
+      <path stroke={p.fore} strokeWidth="2.6" strokeLinecap="round" fill="none" d="M46 -56Q26 -67 22 -88M29 -72L16 -79M38 -63L35 -82M51 -57Q64 -72 60 -88M59 -71L70 -80M55 -64L50 -78" />
+      <path fill={p.snowNear} opacity=".55" d="M-49 -12Q-42 -20 -33 -17L-45 -5Z M40 -16Q31 -24 43 -42Z" />
+      <circle cx="52" cy="-52" r="1.5" fill={p.snowDot} />
     </g>
     {lit ? <g data-fireflies="">
       {FOREST_FIREFLIES.map(([x, y], i) =>
@@ -631,9 +674,12 @@ function ForestScene({ palette: p, phase, lit, now }: SceneCtx) {
         </g>)}
       <ForestFireflyGathering key={phase} color={p.glow} seed={seed} night={phase === "night"} />
     </g> : <g fill={p.glow}>
-      <path fill={p.fore} d="M396 556l-8 -25 15 23 3 -32 3 31 6 -15 -2 21ZM754 562l-14 -21 19 14 5 -26 1 27 11 -15 -7 21Z" />
-      <circle cx="388" cy="531" r="4" /><circle cx="406" cy="522" r="5" /><circle cx="415" cy="538" r="3" />
-      <circle cx="740" cy="541" r="4" /><circle cx="764" cy="529" r="5" /><circle cx="776" cy="541" r="3" />
+      <path fill={p.fore} d="M396 556l-8 -25 15 23 3 -32 3 31 6 -15 -2 21ZM754 562l-14 -21 19 14 5 -26 1 27 11 -15 -7 21ZM675 524l-5 -14 8 12 2 -17 2 16 5 -8 -3 11Z" />
+      {[[388, 531, 4], [406, 522, 4.6], [415, 538, 3], [740, 541, 4], [764, 529, 4.6], [776, 541, 3], [670, 510, 2.6], [680, 507, 3]].map(([cx, cy, r]) =>
+        <g key={`${cx}:${cy}`}>
+          <circle cx={cx} cy={cy} r={r} />
+          <circle cx={cx} cy={cy} r={r * 0.38} fill={p.accent} />
+        </g>)}
     </g>}
   </g>;
 }
@@ -641,106 +687,136 @@ function ForestScene({ palette: p, phase, lit, now }: SceneCtx) {
 function LakeScene({ palette: p, phase, lit, now }: SceneCtx) {
   const [seed] = useState(() => now.getTime() % 86_400_000);
   const ridge = "M0 402L134 316 210 351 282 330 439 384 583 319 615 324 708 287 834 344 889 336 1068 391 1200 348V417H0Z";
+  const snowCap = "M552 333L583 319 615 324 708 287 784 322 706 303 679 323 668 316 620 341 586 328Z";
   return <g data-detail="lake-canoe">
     {phase !== "night" && <SkyFlock key={phase} dusk={lit} fill={lit ? p.pale : mix(p.fore, "var(--text)", 48)} seed={seed} />}
     <path fill={p.far} d={ridge} />
-    <path fill={p.snowNear} d="M552 333L583 319 615 324 708 287 784 322 706 303 679 323 668 316 620 341 586 328Z" />
+    <path fill={p.snowNear} d={snowCap} />
     <path fill={p.water} d="M0 417H1200V675H0Z" />
-    <path fill={p.far} d={ridge} transform="translate(0 834) scale(1 -1)" opacity=".58" />
-    <path fill={p.near} opacity=".3" d="M0 529Q462 495 1200 551V675H0Z" />
+    <path fill={p.far} d={ridge} transform="translate(0 834) scale(1 -1)" opacity=".5" />
+    <path fill={p.snowNear} d={snowCap} transform="translate(0 834) scale(1 -1)" opacity=".22" />
+    <path fill={p.near} opacity=".28" d="M0 529Q462 495 1200 551V675H0Z" />
     <Grove x={-15} y={409} width={375} height={70} fill={p.mid} />
     <Grove x={812} y={408} width={396} height={57} fill={p.mid} />
     <path fill={p.mid} d="M0 402L327 403 523 422H0ZM745 418L866 396 1200 384V423Z" />
     <path fill={p.near} d="M0 378Q184 390 372 437L461 445H0ZM996 439L1200 389V442Z" />
-    <path fill={p.mid} opacity=".6" d="M0 445H449L352 455 382 460 0 508ZM982 442H1200V477Z" />
+    <path fill={p.mid} opacity=".42" d="M0 445H448Q310 462 190 472Q95 479 0 488ZM992 442H1200V468Q1095 462 992 442Z" />
     <Ripples palette={p} y={418} depth={223} shimmer />
     {phase === "night"
       ? <SkyMeteor fill={p.star} seed={seed} reflect />
       : <LakeFish seed={seed + 60} fill={p.fore} glint={p.snowDot} />}
-    <path fill={p.fore} d="M0 494L355 506V517L0 520ZM172 497V552H184V497ZM324 495V543H334V495Z" />
-    <path fill={p.pale} d="M0 489L357 504V508H0Z" />
-    <path stroke={p.fore} strokeWidth="6" d="M177 483v28M326 486v25" />
-    <path stroke={p.near} strokeWidth="2" fill="none" d="M177 488Q246 511 326 491" />
-    <path stroke={p.snowFar} strokeWidth="2" opacity=".6" d="M149 553h51M301 544h48M313 549h22" />
-    <path fill={p.near} opacity=".55" d="M0 567L333 543 270 557 294 561 0 600Z" />
+    {/* Dock reflections and subtle water rings around the pilings. */}
+    <path fill={p.near} opacity=".35" d="M172 552h12v18h-12ZM324 543h10v16h-10ZM0 520L355 517 338 527 0 532Z" />
+    <path fill={p.fore} d="M0 498L355 509V518L0 520ZM172 499V552H184V499ZM324 497V543H334V497Z" />
+    <path fill={p.pale} d="M0 492L355 505V509L0 498Z" />
+    <path stroke={p.near} strokeWidth="1.2" opacity=".45" d="M68 495v5M122 497v5M228 501v5M280 503v5" />
+    <path stroke={p.fore} strokeWidth="6" strokeLinecap="round" d="M178 484v27M329 486v25" />
+    <path stroke={p.near} strokeWidth="2" fill="none" d="M178 489Q250 510 329 491" />
+    {/* Warm lantern on the dock piling after dark. */}
+    <path fill={p.fore} d="M325 483h8l-1 -5h-6Z M326 478h6v-3h-6Z" />
+    {lit && <>
+      <Glow x={329} y={480} radius={26} color={p.glow} />
+      <circle cx="329" cy="480" r="3" fill={p.glow} />
+      <path stroke={p.glow} strokeWidth="2" strokeLinecap="round" opacity=".45" d="M320 554h18M323 561h12M326 568h6" />
+    </>}
+    <path stroke={p.snowFar} strokeWidth="1.8" strokeLinecap="round" opacity=".62" d="M156 553h44M164 558h28M306 544h44M314 549h28" />
     <g className="lake-canoe">
-      <path fill={p.near} opacity=".55" d="M558 550L797 536 716 555 749 561 597 555Z" />
+      <path fill={p.near} opacity=".4" d="M578 544Q680 554 786 538Q716 554 598 552Z" />
       <g fill={p.fore}>
         <path d="M579 505Q671 535 789 498L768 529Q696 551 613 536Z" />
-        <path d="M649 521Q648 491 663 483L677 485 693 525Z" />
-        <circle cx="669" cy="473" r="11" />
-        <path fill={lit ? p.far : p.glow} d="M654 471Q661 467 663 460H676L679 468 691 470Z" />
-        <path fill={p.accent} d="M654 496Q658 481 672 485L668 515 652 513Z" />
-        <path d="M671 496L690 506 712 488" stroke={p.fore} strokeWidth="8" strokeLinecap="round" fill="none" />
-        <path d="M678 487L702 497 716 495 720 501 701 505 674 495Z" />
+        <path d="M649 521Q648 491 663 483L677 485 691 524Z" />
+        <circle cx="669" cy="473" r="10.5" />
+        <path fill={lit ? p.far : p.glow} d="M653 470Q661 466 663 459H676L679 467 690 469Q672 472 653 470Z" />
+        <path fill={p.accent} d="M654 496Q658 482 672 485L668 515 652 513Z" />
+        <path d="M671 491L693 488L707 485M672 500L695 504L717 501" stroke={p.fore} strokeWidth="6.5" strokeLinecap="round" strokeLinejoin="round" fill="none" />
         <path d="M587 511Q680 538 780 506L771 519Q689 545 606 528Z" fill={p.accent} />
         <g className="lake-paddle">
-          <path d="M704 477L749 551" stroke={p.fore} strokeWidth="4" strokeLinecap="round" />
-          <path d="M731 529Q737 517 755 553L744 558Z" />
+          <path d="M703 478L742 544" stroke={p.fore} strokeWidth="3.8" strokeLinecap="round" />
+          <path d="M729 526Q737 520 747 545H737Q731 536 729 526Z" />
         </g>
       </g>
-      <path fill={p.snowFar} opacity=".8" d="M515 547L675 540 593 548ZM700 555L837 550 780 557ZM630 570L755 566 701 571Z" />
-      <g transform="translate(720 556)">
+      <path fill={p.snowFar} opacity=".72" d="M524 544Q600 541 672 545Q598 547 524 544ZM712 553Q772 549 826 553Q772 556 712 553ZM628 564Q690 562 742 565Q688 567 628 564Z" />
+      <g transform="translate(718 551)">
         <g className="lake-wake"><ellipse rx="26" ry="3.5" stroke={p.snowDot} fill="none" /></g>
       </g>
     </g>
-    <path fill={p.fore} d="M410 559Q434 545 451 556Q458 558 462 545Q464 535 472 539L486 544 473 546Q470 565 447 566Q420 567 410 559Z" />
-    <path fill={lit ? p.far : p.glow} d="M473 539l15 5 -15 2Z" />
-    <path fill={p.pale} d="M369 570L448 566 457 570Z" />
-    {[300, 343, 380].map((x,i) => <g key={x} transform={`translate(${x} ${572 + (i % 2) * 7})`}>
-      <path d="M-15 -6Q-5 -10 4 -6A6 6 0 1 1 10 -7Q8 1 -3 0Q-12 0 -15 -6Z" fill={p.fore} />
-      <path fill={lit ? p.far : p.glow} d="M13 -12l7 3 -7 1Z" />
-      <path fill={p.snowFar} d="M-26 3L5 1 12 3Z" />
+    {/* Mother duck and three ducklings. */}
+    <path fill={p.fore} d="M412 559Q432 547 450 556Q457 557 461 545Q464 536 472 540Q475 544 472 548Q469 564 446 565Q422 566 412 559Z" />
+    <path fill={lit ? p.far : p.glow} d="M473 541l12 3.5 -12 2Z" />
+    <path fill={p.pale} opacity=".68" d="M380 568Q420 565 462 568Q422 570 380 568Z" />
+    {[300, 343, 380].map((x, i) => <g key={x} transform={`translate(${x} ${572 + (i % 2) * 5})`}>
+      <path d="M-13 -4Q-4 -9 4 -5Q7 -12 12 -9Q15 -7 12 -3Q8 1 -2 1Q-11 1 -13 -4Z" fill={p.fore} />
+      <path fill={lit ? p.far : p.glow} d="M13 -9l6 2 -6 1.5Z" />
+      <path fill={p.snowFar} opacity=".65" d="M-21 3Q-5 1 11 3Q-5 4 -21 3Z" />
     </g>)}
     <path fill={p.fore} d="M0 549Q196 572 426 675H0ZM1200 535Q1089 546 846 675H1200Z" />
-    {[90,138,188,953,989,1061,1120].map((x,i) => <path key={x} fill={p.fore}
-      transform={`translate(${x} ${640 - hash01(i)*40})`} d="M0 18Q-9 -73 -46 -92Q-26 -89 -5 -47V-99Q-13 -133 -1 -137Q7 -133 -1 -98L-1 -21Q12 -86 37 -88Q12 -46 10 18Z" />)}
+    {[[84, 622, 0.94, -4, 1], [134, 640, 1.06, 3, -1], [186, 616, 0.86, 5, 1], [952, 626, 0.9, -5, 1], [992, 646, 1.08, 2, -1], [1058, 618, 0.96, -3, 1], [1118, 636, 1.04, 4, -1]].map(([x, y, s, rot, flip]) =>
+      <path key={x} fill={p.fore}
+        transform={`translate(${x} ${y}) rotate(${rot}) scale(${flip * s} ${s})`}
+        d="M0 24Q-9 -70 -44 -90Q-24 -86 -5 -46V-98Q-11 -131 -1 -135Q7 -131 -1 -97L-1 -20Q12 -82 35 -85Q12 -45 9 24Z" />)}
+    {/* Slender marsh reeds between the cattails. */}
+    <path fill="none" stroke={p.fore} strokeWidth="2.8" strokeLinecap="round"
+      d="M52 630Q44 576 34 548M160 642Q166 592 178 564M224 656Q238 614 252 590M922 652Q912 608 898 584M1026 638Q1032 586 1044 558M1156 626Q1164 574 1176 544" />
     {phase !== "night" && <Birds palette={p} points={[[303, 220, 0.8], [264, 208, 0.65], [218, 229, 0.5]]} />}
   </g>;
 }
 
-function PrairieScene({ palette: p, lit }: SceneCtx) {
+function PrairieScene({ palette: p, phase, lit }: SceneCtx) {
+  const road = mix(p.horizon, p.mid, 52);
+  const siloLight = mix(p.pale, p.far, 45);
+  const siloShade = mix(p.far, p.near, 55);
   return <g data-detail="prairie-barn">
     <path fill={p.far} opacity=".56" d="M0 392Q280 412 417 435T889 414Q1004 393 1200 385V480H0Z" />
     <path fill={p.mid} opacity=".55" d="M0 441Q241 390 507 454Q827 449 1200 414V482H0Z" />
     <path d="M0 478 Q240 436 520 452 Q820 468 1200 448 V675 H0 Z" style={{ fill: p.far }} />
-    <path d="M0 470 Q300 440 620 456" fill="none" strokeWidth="4" strokeLinecap="round" opacity="0.5" style={{ stroke: p.pale }} />
-    {[176, 232, 1012, 1068].map((x) => <Pine key={x} x={x} y={460} s={0.62} fill={p.near} />)}
+    <path d="M0 470 Q300 440 620 456" fill="none" strokeWidth="3.5" strokeLinecap="round" opacity="0.45" style={{ stroke: p.pale }} />
+    {[[164, 462, 0.54], [218, 458, 0.72], [258, 464, 0.48], [1004, 460, 0.58], [1062, 456, 0.74]].map(([x, y, s]) =>
+      <Pine key={x} x={x} y={y} s={s} fill={p.near} />)}
     <path d="M0 675 V534 Q360 492 720 520 Q980 540 1200 532 V675 Z" style={{ fill: p.mid }} />
-    <g fill="none" strokeWidth="4" strokeLinecap="round" opacity="0.45" style={{ stroke: p.near }}>
+    <g fill="none" strokeWidth="3.5" strokeLinecap="round" opacity="0.4" style={{ stroke: p.near }}>
       <path d="M0 556 Q360 516 720 542 Q980 560 1200 554" />
       <path d="M0 586 Q360 548 720 572 Q980 588 1200 584" />
     </g>
-    <g strokeWidth="3" strokeLinecap="round" opacity="0.5" style={{ stroke: p.pale }}>
-      <path d="M40 514 Q180 490 320 500 M880 490 Q1020 476 1160 488" fill="none" />
-      <path d="M120 550 l10 14 M210 554 l10 14 M300 558 l10 14 M980 552 l10 14 M1070 550 l10 14" fill="none" />
-    </g>
+    <path d="M40 514 Q180 490 320 500 M880 490 Q1020 476 1160 488" fill="none" strokeWidth="2.5" strokeLinecap="round" opacity="0.4" style={{ stroke: p.pale }} />
     <path d="M0 675 V608 Q420 570 840 598 Q1040 612 1200 606 V675 Z" style={{ fill: p.near }} />
-    <g fill="none" strokeWidth="4" strokeLinecap="round" opacity="0.55" style={{ stroke: p.fore }}>
-      <path d="M0 632 Q420 596 840 622 Q1040 634 1200 630" />
-    </g>
+    <path d="M0 632 Q420 596 840 622 Q1040 634 1200 630" fill="none" strokeWidth="3.5" strokeLinecap="round" opacity="0.5" style={{ stroke: p.fore }} />
     <path d="M0 675 V650 Q600 630 1200 654 V675 Z" style={{ fill: p.fore }} />
-    <path d="M442 675C486 598 408 555 361 526H396Q579 583 574 675Z" style={{ fill: p.pale }} />
-    <g fill="none" strokeWidth="3" strokeLinecap="round" opacity="0.45" style={{ stroke: p.fore }}>
+    <path d="M442 675C486 598 408 555 361 526H396Q579 583 574 675Z" style={{ fill: road }} />
+    <g fill="none" strokeWidth="2.5" strokeLinecap="round" opacity="0.32" style={{ stroke: p.fore }}>
       <path d="M478 675Q488 596 406 550" />
       <path d="M540 675Q537 598 437 554" />
     </g>
+    {/* Ground shadows for barn, silo, and windmill. */}
+    <path fill={p.near} opacity=".5" d="M312 528L478 522 508 524 494 532 276 534ZM812 544H876L794 552 758 552Z" />
     <g>
-      <path d="M312 528 V438 L342 414 H408 L438 438 V528 Z" style={{ fill: p.accent }} />
-      <path d="M438 438 L474 426 V514 L438 528 Z" style={{ fill: mix(p.accent, "black", 66) }} />
-      <rect x="492" y="430" width="28" height="98" style={{ fill: p.pale }} />
-      <path d="M492 432 Q506 408 520 432 Z" style={{ fill: p.fore }} />
-      <path d="M492 458 H520 M492 484 H520 M492 508 H520" fill="none" strokeWidth="3" opacity="0.6" style={{ stroke: p.near }} />
-      <path d="M300 444 L340 402 L410 402 L452 444 L437 450 L409 417 L341 417 L313 450 Z" style={{ fill: p.fore }} />
-      <path d="M410 402 L472 390 L488 426 L452 444 L437 450 L409 417 Z" style={{ fill: mix(p.fore, "black", 72) }} />
-      <path d="M342 404 H408" fill="none" strokeWidth="5" strokeLinecap="round" style={{ stroke: p.pale }} />
+      {/* Silo nestled beside the barn. */}
+      <rect x="478" y="432" width="28" height="92" style={{ fill: siloLight }} />
+      <rect x="495" y="432" width="11" height="92" opacity="0.7" style={{ fill: siloShade }} />
+      <path d="M478 432 A14 14 0 0 1 506 432 Z" style={{ fill: p.fore }} />
+      <path d="M492 418 V411" stroke={p.fore} strokeWidth="2.2" strokeLinecap="round" />
+      <path d="M478 456 H506 M478 480 H506 M478 504 H506" fill="none" strokeWidth="2" opacity="0.45" style={{ stroke: p.near }} />
+      {/* Classic gambrel red barn with consistent receding roof perspective. */}
+      <path d="M312 528 V440 L342 414 H408 L438 440 V528 Z" style={{ fill: p.accent }} />
+      <path d="M438 440 L478 446 V522 L438 528 Z" style={{ fill: mix(p.accent, "black", 68) }} />
+      {/* Roof cupola and weathervane. */}
+      <rect x="366" y="391" width="18" height="14" style={{ fill: p.accent }} />
+      <path d="M362 392 L375 383 L388 392 Z" style={{ fill: p.fore }} />
+      <path d="M375 383 V374 M369 377 H381" stroke={p.fore} strokeWidth="1.8" strokeLinecap="round" />
+      {/* Gambrel front fascia and receding right roof slope. */}
+      <path d="M300 446 L338 404 L412 404 L450 446 L437 451 L409 418 L341 418 L313 451 Z" style={{ fill: p.fore }} />
+      <path d="M412 404 L462 412 L486 450 L450 446 Z" style={{ fill: mix(p.fore, "black", 72) }} />
+      <path d="M342 405 H408" fill="none" strokeWidth="3.5" strokeLinecap="round" style={{ stroke: p.pale }} />
+      {/* Main X-braced barn doors and windows. */}
       <rect x="352" y="470" width="56" height="58" style={{ fill: p.fore }} />
-      <path d="M352 470 L408 528 M408 470 L352 528" fill="none" strokeWidth="5" style={{ stroke: p.pale }} />
+      <path d="M352 470 L408 528 M408 470 L352 528" fill="none" strokeWidth="4.5" style={{ stroke: p.pale }} />
       <rect x="364" y="436" width="28" height="24" style={{ fill: lit ? p.glow : p.pale }} />
-      <path d="M378 436 V460 M364 448 H392" fill="none" strokeWidth="3" style={{ stroke: p.fore }} />
-      <rect x="326" y="478" width="16" height="20" style={{ fill: p.pale }} />
+      <rect x="326" y="478" width="16" height="20" style={{ fill: lit ? p.glow : p.pale }} />
+      {lit && <>
+        <Glow x={378} y={448} radius={26} color={p.glow} />
+        <Glow x={334} y={488} radius={18} color={p.glow} />
+      </>}
+      <path d="M378 436 V460 M364 448 H392 M334 478 V498 M326 488 H342" fill="none" strokeWidth="2.5" style={{ stroke: p.fore }} />
     </g>
-    <path fill={p.near} opacity=".55" d="M312 528L474 514 387 533 250 536ZM812 544H876L784 553 750 553Z" />
     <g className="landscape-upright">
       <g style={{ stroke: p.fore }} strokeWidth="6" strokeLinecap="round" fill="none">
         <path d="M812 544 L838 396 M876 544 L850 396 M822 496 L866 496 M830 458 L858 458" />
@@ -750,7 +826,7 @@ function PrairieScene({ palette: p, lit }: SceneCtx) {
       {Array.from({ length: 12 }, (_, i) => <path key={i} transform={`rotate(${i * 30} 844 374)`}
         d="M843 373L836 341 845 340 846 372Z" fill={p.fore} />)}
       <circle cx="844" cy="374" r="7" style={{ fill: p.fore }} />
-      <path d="M878 373 H926" fill="none" strokeWidth="5" strokeLinecap="round" style={{ stroke: p.fore }} />
+      <path d="M878 373 H924" fill="none" strokeWidth="5" strokeLinecap="round" style={{ stroke: p.fore }} />
       <polygon points="882,364 926,350 926,390 882,382" style={{ fill: p.accent }} />
     </g>
     {[[553, 540, 1], [702, 514, 0.72]].map(([x, y, s]) =>
@@ -759,100 +835,124 @@ function PrairieScene({ palette: p, lit }: SceneCtx) {
         <path d="M-16 -19H11C36 -19 36 19 11 19H-16C-41 19 -41 -19 -16 -19Z" fill={p.near} />
         <circle cx="10" r="19" fill={lit ? p.far : p.glow} />
         <path d="M-5 -12H-28M-9 -5H-32M-9 4H-31M-7 12H-28" stroke={p.mid} strokeWidth="2" />
-        <path d="M12 1a4 4 0 1 0 -5 4A8 8 0 1 0 18 -6A13 13 0 1 0 6 13" fill="none" stroke={p.near} strokeWidth="2" />
+        <path d="M12 1a4 4 0 1 0 -5 4A8 8 0 1 0 18 -6A13 13 0 1 0 6 13" fill="none" stroke={p.near} strokeWidth="1.8" opacity=".75" />
       </g>)}
-    <g fill="none" strokeWidth="6" strokeLinecap="round" style={{ stroke: p.fore }}>
-      <path d="M604 566 Q800 548 996 566" />
-      <path d="M604 588 Q800 572 996 588" />
+    <g fill="none" strokeWidth="5.5" strokeLinecap="round" style={{ stroke: p.fore }}>
+      <path d="M622 566 Q792 549 964 566" />
+      <path d="M622 588 Q792 573 964 588" />
     </g>
-    <path fill={p.fore} d="M939 545l-8 -12 -10 -4 9 -2Q931 513 943 522L949 531 965 535 950 536 957 541 942 538 944 546Z" />
+    {/* Songbird perched on the right fence post. */}
+    <path fill={p.fore} d="M944 544l-3 -7Q935 534 934 527Q933 520 940 520Q946 520 949 526L954 524L950 529Q955 533 963 534L950 538L947 544Z" />
     {[640, 740, 840, 940].map((x) => <rect key={x} x={x} y={548 - Math.abs(x - 800) / 22} width="10" height="52" style={{ fill: p.fore }} />)}
-    <g strokeWidth="3" strokeLinecap="round" opacity="0.7" style={{ stroke: p.fore }}>
+    <g strokeWidth="2.8" strokeLinecap="round" opacity="0.65" style={{ stroke: p.fore }}>
       {[250, 700, 950].map((x) => <path key={x} d={`M${x} 614 q-3 -14 -10 -20 M${x + 8} 616 q0 -15 4 -22 M${x + 16} 614 q4 -13 10 -18`} fill="none" />)}
     </g>
-    <g strokeWidth="4" strokeLinecap="round" style={{ stroke: p.pale }}>
-      {[90, 140, 1080, 1130].map((x) => <path key={x} d={`M${x} 675 Q${x + 4} 642 ${x - 2} 620 M${x + 22} 675 Q${x + 26} 648 ${x + 20} 628`} fill="none" />)}
+    {/* Foreground wheat stalks framing the bottom corners. */}
+    <g fill="none" strokeLinecap="round">
+      {[
+        [46, 616, -12, 1], [68, 604, 8, 1], [94, 622, -16, 1], [126, 610, 10, 1], [154, 628, -9, 1],
+        [1046, 626, 10, -1], [1074, 608, -11, -1], [1104, 622, 14, -1], [1132, 606, -8, -1], [1156, 618, 12, -1],
+      ].map(([x, topY, lean, side]) => {
+        const tipX = x + lean;
+        const headX = tipX + (lean < 0 ? -7 : 7);
+        return <g key={x}>
+          <path d={`M${x} 675 Q${x + lean * 0.25} ${topY + 30} ${tipX} ${topY}`} stroke={p.fore} strokeWidth="2.2" />
+          <path d={`M${x + lean * 0.15} ${topY + 42} Q${x + side * 14} ${topY + 26} ${x + side * 20} ${topY + 18}`} stroke={p.fore} strokeWidth="1.6" opacity=".75" />
+          <path d={`M${tipX} ${topY + 2} Q${(tipX + headX) / 2} ${topY - 7} ${headX} ${topY - 12} Q${(tipX + headX) / 2} ${topY + 1} ${tipX} ${topY + 2}Z`}
+            fill={p.mid} stroke={p.mid} strokeWidth="1.5" opacity=".88" />
+        </g>;
+      })}
     </g>
-    <Birds palette={p} points={[[240, 203, 0.8], [287, 184, 0.65]]} />
+    {phase !== "night" && <Birds palette={p} points={[[240, 203, 0.8], [287, 184, 0.65]]} />}
   </g>;
 }
 
-function CanyonScene({ palette: p, lit }: SceneCtx) {
+function CanyonScene({ palette: p, phase, lit }: SceneCtx) {
+  const headlight = useId();
   return <g data-detail="canyon-river">
+    <defs>
+      <linearGradient id={headlight}>
+        <stop stopColor={p.glow} stopOpacity=".65" />
+        <stop offset="1" stopColor={p.glow} stopOpacity="0" />
+      </linearGradient>
+    </defs>
     <path fill={p.far} opacity=".63" d="M0 297L168 320 247 316 259 361 421 390 489 427 630 442 789 368 916 341 939 301 1048 286 1200 324V576H0Z" />
     <path fill={p.mid} opacity=".43" d="M0 343L344 387 357 416 543 447 555 470 724 419 842 394 880 351 1200 340V550H0Z" />
-    <path d="M0 675V316L173 364 244 370 254 398 348 430 412 675Z" style={{ fill: p.far }} />
-    <path d="M1200 675V345L1040 374 1011 405 852 430 788 675Z" style={{ fill: p.far }} />
-    <path d="M336 675 V514 Q600 482 864 514 V675 Z" style={{ fill: p.far }} />
-    <g fill="none" strokeWidth="4" strokeLinecap="round" opacity="0.4" style={{ stroke: p.pale }}>
-      <path d="M380 556 Q600 526 820 556" />
-      <path d="M420 600 Q600 574 780 600" />
+    {/* Asymmetric stratified canyon walls. */}
+    <path d="M0 675V312L152 356 232 362 248 394 342 426 408 675Z" style={{ fill: p.far }} />
+    <path d="M1200 675V336L1066 364 1020 398 872 426 792 675Z" style={{ fill: p.far }} />
+    <path d="M336 675 V514 Q600 486 864 514 V675 Z" style={{ fill: p.far }} />
+    <g fill="none" strokeWidth="3.5" strokeLinecap="round" opacity="0.34" style={{ stroke: p.pale }}>
+      <path d="M388 556 Q600 532 812 556" />
+      <path d="M430 600 Q600 578 770 600" />
     </g>
-    <path d="M0 675 V424 L284 492 L348 675 Z" style={{ fill: p.mid }} />
-    <path d="M1200 675 V424 L916 492 L852 675 Z" style={{ fill: p.mid }} />
-    <g fill="none" strokeWidth="5" strokeLinecap="round" opacity="0.5" style={{ stroke: p.pale }}>
-      <path d="M16 366 Q160 404 308 444" />
-      <path d="M1184 366 Q1040 404 892 444" />
-      <path d="M14 458 Q130 492 254 518" />
-      <path d="M1186 458 Q1070 492 946 518" />
+    <path d="M0 675 V418 L148 456 276 488 346 675 Z" style={{ fill: p.mid }} />
+    <path d="M1200 675 V408 L1034 452 924 486 854 675 Z" style={{ fill: p.mid }} />
+    {/* Sandstone strata ledges. */}
+    <path fill={p.pale} opacity=".34" d="M0 364L142 398 296 442 292 448 136 406 0 374ZM1200 378L1044 412 898 446 904 452 1052 420 1200 388ZM0 456L136 488 262 518 258 525 128 496 0 466ZM1200 444L1068 478 938 512 942 519 1076 486 1200 454Z" />
+    <g fill="none" strokeWidth="3.5" strokeLinecap="round" opacity="0.42" style={{ stroke: p.near }}>
+      <path d="M18 488 Q148 524 294 562" />
+      <path d="M44 544 Q166 580 310 618" />
+      <path d="M1182 478 Q1054 516 906 556" />
+      <path d="M1156 536 Q1034 574 888 612" />
     </g>
-    <g fill="none" strokeWidth="4" strokeLinecap="round" opacity="0.5" style={{ stroke: p.near }}>
-      <path d="M24 486 Q150 526 300 566" />
-      <path d="M48 544 Q170 584 316 622" />
-      <path d="M1176 486 Q1050 526 900 566" />
-      <path d="M1152 544 Q1030 584 884 622" />
-    </g>
-    <g strokeWidth="4" strokeLinecap="round" opacity="0.35" style={{ stroke: p.pale }}>
-      {[90, 170, 250].map((x) => <path key={x} d={`M${x} ${440 + (x % 3) * 10} l-8 34`} fill="none" />)}
-      {[950, 1030, 1110].map((x) => <path key={x} d={`M${x} ${440 + (x % 3) * 10} l8 34`} fill="none" />)}
-    </g>
-    <path d="M529 474C753 482 485 491 631 518S464 574 588 675H752C483 563 838 559 660 512S756 483 529 474Z" style={{ fill: p.water }} />
-    <path fill={p.pale} d="M638 523L693 531 680 533ZM603 573L657 565 652 569ZM572 611L616 614 605 618Z" />
-    <path d="M0 675V506L215 538 359 545 381 573 490 598 508 675Z" style={{ fill: p.near }} />
-    <path d="M1200 675V510L956 521 884 551 803 546 765 607 697 625 742 675Z" style={{ fill: p.near }} />
-    <path d="M0 675 V624 Q90 606 180 630 L214 675 Z" style={{ fill: p.fore }} />
-    <path d="M1200 675 V624 Q1110 606 1020 630 L986 675 Z" style={{ fill: p.fore }} />
-    <g fill="none" strokeWidth="4" strokeLinecap="round" opacity="0.5" style={{ stroke: p.pale }}>
-      <path d="M30 642 Q100 626 170 640" />
-      <path d="M1170 642 Q1100 626 1030 640" />
-    </g>
-    {/* A small steam train follows the crown of the viaduct. */}
-    <g fill={p.fore} transform="translate(0 -8)">
-      <path d="M476 443V406H564V438H577V394H617V409H669Q684 409 684 429L701 445H476Z" />
-      {[491, 550, 595, 626, 657].map(x => <circle key={x} cx={x} cy="445" r="8" />)}
+    {/* Winding canyon river with riffle highlights. */}
+    <path d="M558 476C650 486 550 502 624 522C692 540 478 582 586 675H752C504 576 806 554 664 514C590 494 670 484 558 476Z" style={{ fill: p.water }} />
+    <path fill={p.pale} opacity=".78" d="M636 525L688 532 674 535ZM604 574L658 567 650 571ZM574 613L624 615 612 619ZM622 648L672 645 660 650Z" />
+    <path d="M0 675V504L212 536 356 544 382 574 488 598 510 675Z" style={{ fill: p.near }} />
+    <path d="M1200 675V512L962 522 886 550 806 546 766 606 696 626 742 675Z" style={{ fill: p.near }} />
+    {/* Angular red-rock foreground canyon rim ledges. */}
+    <path d="M0 675V598L76 614 134 606 208 634 256 675Z" style={{ fill: p.fore }} />
+    <path d="M1200 675V606L1104 618 1032 632 978 656 952 675Z" style={{ fill: p.fore }} />
+    <path fill={p.near} opacity=".45" d="M16 616L76 614 134 606 168 622 108 622ZM1184 618L1104 618 1032 632 1072 638 1142 628Z" />
+    {/* Rocky mid-river shoal and whitewater foam grounding the center pier. */}
+    <path fill={p.near} d="M558 542L578 525 622 525 642 542 626 548 574 548Z" />
+    <path fill={p.snowDot} opacity=".72" d="M552 544Q600 549 648 544Q600 553 552 544Z" />
+    {/* Steam train resting cleanly on the viaduct deck. */}
+    <g fill={p.fore} transform="translate(0 -6)">
+      {lit && <path d="M684 416L776 404V436L684 424Z" fill={`url(#${headlight})`} />}
+      <path d="M476 443V406H564V438H577V394H617V409H669Q684 409 684 429L702 445H476Z" />
+      {/* Coupler between coach and locomotive, plus front cowcatcher ribs. */}
+      <rect x="563" y="432" width="15" height="5" />
+      {[491, 550, 595, 626, 657].map(x => <circle key={x} cx={x} cy="445" r="7.5" />)}
       <path fill={p.accent} d="M470 402H569V408H470ZM571 390H623V396H571ZM478 428H562V435H478ZM578 426H679V435H578Z" />
       <path d="M641 410V397L636 387H660L655 397V410Z" />
       <path fill={lit ? p.glow : p.snowNear} d="M484 412h13v11h-13ZM504 412h13v11h-13ZM524 412h13v11h-13ZM544 412h13v11h-13ZM586 400h20v17h-20Z" />
-      <path fill={p.snowDot} opacity=".62" d="M648 383Q647 369 620 368T574 356Q542 362 508 343C543 355 557 330 600 350Q647 350 648 383Z" />
+      <path fill={mix(p.snowDot, p.far, 68)} opacity=".78" d="M648 383Q647 369 620 368T574 356Q542 362 508 343C543 355 557 330 600 350Q647 350 648 383Z" />
       {lit && <Glow x={681} y={420} radius={24} color={p.glow} />}
-      <circle cx="681" cy="420" r="4" fill={p.glow} />
+      <circle cx="681" cy="420" r="3.8" fill={p.glow} />
     </g>
+    {/* Symmetric stone-and-timber viaduct bridge. */}
     <g>
-      {[321, 360, 460, 560, 660, 760, 840, 875].map((x) => <rect key={x} x={x} y={436 + ((x - 600) / 70) ** 2} width="8" height="26" style={{ fill: p.fore }} />)}
-      <rect x="427" y="450" width="6" height="10" style={{ fill: p.fore }} />
-      <rect x="586" y="446" width="6" height="10" style={{ fill: p.fore }} />
-      <rect x="745" y="450" width="6" height="10" style={{ fill: p.fore }} />
-      <path d="M296 466 Q600 434 904 466 L904 484 Q600 454 296 484 Z" style={{ fill: p.fore }} />
-      <path d="M322 454 Q600 420 878 454" fill="none" strokeWidth="6" strokeLinecap="round" style={{ stroke: p.fore }} />
-      <rect x="330" y="462" width="26" height="102" style={{ fill: p.fore }} />
-      <rect x="587" y="462" width="26" height="70" style={{ fill: p.fore }} />
-      <rect x="822" y="462" width="26" height="102" style={{ fill: p.fore }} />
-      <path fill={p.near} d="M560 540L580 523 620 523 640 541Z" />
-      <path d="M356 492 Q471 426 586 492" fill="none" strokeWidth="12" style={{ stroke: p.fore }} />
-      <path d="M614 492 Q729 426 844 492" fill="none" strokeWidth="12" style={{ stroke: p.fore }} />
-      <path d="M349 481V552M606 478V521M841 486V551" fill="none" strokeWidth="4" opacity=".55" stroke={p.mid} />
-      {lit ? <g style={{ fill: p.glow }}>
-        <circle cx="430" cy="448" r="6" />
-        <circle cx="589" cy="444" r="6" />
-        <circle cx="748" cy="448" r="6" />
-      </g> : null}
+      {[332, 376, 434, 496, 556, 644, 704, 766, 824, 868].map((x) =>
+        <rect key={x} x={x} y={445 + ((x - 600) / 96) ** 2} width="7" height="18" style={{ fill: p.fore }} />)}
+      <rect x="415" y="444" width="6" height="14" style={{ fill: p.fore }} />
+      <rect x="779" y="444" width="6" height="14" style={{ fill: p.fore }} />
+      <path d="M296 462 Q600 440 904 462 L904 480 Q600 458 296 480 Z" style={{ fill: p.fore }} />
+      <path d="M322 453 Q600 434 878 453" fill="none" strokeWidth="5" strokeLinecap="round" style={{ stroke: p.fore }} />
+      <rect x="340" y="462" width="26" height="102" style={{ fill: p.fore }} />
+      <rect x="587" y="458" width="26" height="72" style={{ fill: p.fore }} />
+      <rect x="834" y="462" width="26" height="102" style={{ fill: p.fore }} />
+      <path d="M366 492 Q476.5 432 587 492" fill="none" strokeWidth="12" style={{ stroke: p.fore }} />
+      <path d="M613 492 Q723.5 432 834 492" fill="none" strokeWidth="12" style={{ stroke: p.fore }} />
+      <path d="M359 480V552M606 476V522M853 480V552" fill="none" strokeWidth="4" opacity=".52" stroke={p.mid} />
+      {lit && <>
+        <Glow x={418} y={442} radius={22} color={p.glow} />
+        <Glow x={782} y={442} radius={22} color={p.glow} />
+        <g style={{ fill: p.glow }}>
+          <circle cx="418" cy="442" r="4.8" />
+          <circle cx="782" cy="442" r="4.8" />
+        </g>
+      </>}
     </g>
-    <path fill={p.near} d="M292 566l34 -14h36l25 19ZM797 567l15 -15h43l37 19Z" />
-    <Pine x={140} y={392} s={1} fill={p.fore} />
-    <Pine x={215} y={424} s={0.8} fill={p.fore} />
-    <Pine x={1060} y={392} s={1.05} fill={p.fore} />
-    <Pine x={985} y={424} s={0.8} fill={p.fore} />
-    <Birds palette={p} points={[[280, 224, 1], [324, 206, 0.8], [213, 207, 0.6]]} />
+    <path fill={p.near} d="M302 566l34 -14h36l25 19ZM808 567l15 -15h43l37 19Z" />
+    {/* Varied canyon rim pines and a small rim boulder. */}
+    <Pine x={126} y={386} s={1.12} fill={p.fore} />
+    <Pine x={208} y={422} s={0.76} fill={p.fore} />
+    <Pine x={1082} y={394} s={0.96} fill={p.fore} />
+    <Pine x={998} y={428} s={0.72} fill={p.fore} />
+    <path fill={p.fore} d="M254 432q8 -9 20 -6q7 2 9 8Z" />
+    {phase !== "night" && <Birds palette={p} points={[[280, 224, 1], [324, 206, 0.8], [213, 207, 0.6]]} />}
   </g>;
 }
 
@@ -939,14 +1039,15 @@ function SnowVillageScene({ palette: p, phase, lit, now }: SceneCtx) {
     </g>
     <path d="M0 675 V640 Q440 602 880 634 Q1060 646 1200 652 V675 Z" style={{ fill: p.snowFore }} />
     <path d="M520 675 C580 636 660 622 732 604 C782 592 822 567 868 551" fill="none" strokeWidth="20" strokeLinecap="round" opacity="0.9" style={{ stroke: p.snowFar }} />
-    <g fill="none" strokeWidth="3" opacity="0.35" style={{ stroke: p.fore }}>
-      <ellipse cx="600" cy="640" rx="9" ry="4" transform="rotate(-18 600 640)" />
-      <ellipse cx="654" cy="622" rx="9" ry="4" transform="rotate(-14 654 622)" />
-      <ellipse cx="716" cy="608" rx="9" ry="4" transform="rotate(-12 716 608)" />
+    {/* Soft alternating bootprints along the snow path. */}
+    <g fill={p.snowFore} opacity="0.48">
+      {[[588, 646, -24], [612, 636, -20], [642, 628, -16], [668, 619, -15], [698, 613, -14], [724, 604, -14], [756, 597, -18]].map(([cx, cy, rot]) =>
+        <ellipse key={`${cx}:${cy}`} cx={cx} cy={cy} rx="5.2" ry="2.4" transform={`rotate(${rot} ${cx} ${cy})`} />)}
     </g>
-    <path d="M475 567Q437 573 409 593M482 570Q433 582 419 597" stroke={p.snowFore} strokeWidth="3" fill="none" />
+    <path d="M475 567Q437 573 409 593M482 570Q433 582 419 597" stroke={p.snowFore} strokeWidth="2.5" opacity=".7" fill="none" />
     <g transform="translate(476 552) rotate(-6)">
-      <path fill="none" stroke={p.fore} strokeWidth="3" d="M0 17H61Q74 16 69 8M10 17V5M51 17V5M69 9Q89 -9 97 19" />
+      <path fill="none" stroke={p.fore} strokeWidth="3" strokeLinecap="round" d="M0 17H61Q74 16 69 8M10 17V5M51 17V5" />
+      <path fill="none" stroke={p.fore} strokeWidth="1.8" strokeLinecap="round" d="M69 9Q82 5 94 17" />
       <path fill={p.accent} d="M-3 0H61V7H-3Z" />
     </g>
     {VILLAGE_CABINS.map(({ x, y, w, smokeDuration, smokeOffset }) => <g key={x}>
@@ -955,8 +1056,9 @@ function SnowVillageScene({ palette: p, phase, lit, now }: SceneCtx) {
       <rect x={x + w - 14} y={y} width="14" height={w * 0.58} opacity="0.85" style={{ fill: mix(p.fore, "black", 78) }} />
       <path d={`M${x + 30} ${y + 8} V${y + w * 0.58} M${x + w - 30} ${y + 8} V${y + w * 0.58}`} fill="none" strokeWidth="3" opacity="0.2" style={{ stroke: p.snowFar }} />
       <path d={`M${x - 14} ${y + 6} L${x + w / 2} ${y - 44} L${x + w + 14} ${y + 6} L${x + w - 6} ${y + 6} Q${x + w / 2} ${y - 14} ${x + 6} ${y + 6} Z`} style={{ fill: p.snowFar }} />
-      <path d={`M${x - 14} ${y + 6} L${x + w / 2} ${y - 44} L${x + w + 14} ${y + 6}`} fill="none" strokeWidth="3" strokeLinecap="round" opacity="0.7" style={{ stroke: p.snowNear }} />
-      {[0.28, 0.5, 0.72].map((f) => <path key={f} d={`M${x + w * f - 3} ${y - 5} h6 l-3 18 Z`} opacity="0.9" style={{ fill: p.snowNear }} />)}
+      <path d={`M${x - 14} ${y + 6} L${x + w / 2} ${y - 44} L${x + w + 14} ${y + 6}`} fill="none" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" opacity="0.7" style={{ stroke: p.snowNear }} />
+      {[[0.18, 8], [0.32, 11], [0.5, 7], [0.68, 10], [0.82, 7]].map(([f, len]) =>
+        <path key={f} d={`M${x + w * f - 2} ${y - 2} h4 l-2 ${len} Z`} opacity="0.85" style={{ fill: p.snowNear }} />)}
       <rect x={x + w - 34} y={y - 36} width="13" height="30" style={{ fill: p.fore }} />
       <g className="village-smoke-static" style={{ fill: p.snowFar }}>
         <circle cx={x + w - 28} cy={y - 48} r="7" opacity="0.6" />
@@ -975,8 +1077,9 @@ function SnowVillageScene({ palette: p, phase, lit, now }: SceneCtx) {
       </g>
       <rect x={x + 13} y={y + 18} width="18" height="20" style={{ fill: lit ? mix(p.fore, p.snowFar, 72) : p.snowFar }} />
       <rect x={x + w - 33} y={y + 18} width="18" height="20" style={{ fill: lit ? mix(p.fore, p.snowFar, 72) : p.snowFar }} />
-      <rect x={x + w / 2 - 10} y={y + 26} width="20" height={w * 0.58 - 26} style={{ fill: p.snowFar }} />
-      <circle cx={x + w / 2 + 5} cy={y + w * 0.58 - 14} r="2.5" style={{ fill: p.fore }} />
+      <rect x={x + w / 2 - 10} y={y + 26} width="20" height={w * 0.58 - 26} style={{ fill: mix(p.accent, p.fore, 42) }} />
+      <rect x={x + w / 2 - 12} y={y + w * 0.58 - 3} width="24" height="3" rx="1.5" style={{ fill: p.snowFar }} />
+      <circle cx={x + w / 2 + 5} cy={y + w * 0.58 - 14} r="2.2" style={{ fill: p.glow }} />
     </g>)}
     {lit && <VillageWindowLights key={phase} palette={p} night={phase === "night"} seed={seed} />}
     <g fill="none" strokeWidth="3" style={{ stroke: p.fore }}>
@@ -984,36 +1087,56 @@ function SnowVillageScene({ palette: p, phase, lit, now }: SceneCtx) {
         <path key={x} d={`M${x + 22} ${y + 18}v20m-9 -10h18 M${x + w - 24} ${y + 18}v20m-9 -10h18`} />
       ))}
     </g>
-    <g style={{ stroke: p.fore }} strokeWidth="6" strokeLinecap="round" fill="none">
-      <path d="M250 590 V500 M250 540 L214 508 M250 526 L288 496 M252 512 L228 484 M252 510 L282 480 M250 552 L222 532 M250 548 L280 528" />
-      <path d="M430 606 V524 M430 562 L402 536 M430 550 L462 524 M430 574 L408 556 M430 570 L456 552" />
-    </g>
-    <g fill="none" strokeWidth="2.5" strokeLinecap="round" opacity="0.7" style={{ stroke: p.snowFar }}>
-      <path d="M254 536 L222 510 M254 522 L284 498 M255 508 L234 486" />
-      <path d="M433 558 L408 538 M433 546 L458 526" />
+    {/* Tapered winter deciduous trees with snow-dusted boughs. */}
+    <g>
+      <ellipse cx="250" cy="591" rx="22" ry="4" fill={p.snowFore} opacity=".6" />
+      <path fill={p.fore} d="M246 590Q248 552 248 518L222 498 225 495 248 510 249 484 252 484 253 508 278 492 281 496 253 516Q253 552 255 590Z" />
+      <path fill="none" stroke={p.fore} strokeWidth="3.2" strokeLinecap="round"
+        d="M249 544Q232 532 216 516M233 531Q226 518 220 508M251 536Q270 524 286 508M268 525Q275 512 282 503M250 506Q238 492 232 480M251 504Q263 490 272 478" />
+      <path fill="none" stroke={p.snowFar} strokeWidth="2.4" strokeLinecap="round" opacity=".82"
+        d="M220 515Q234 528 247 540M254 532Q270 520 284 506M225 494L246 507M255 505L278 491" />
+      <ellipse cx="430" cy="607" rx="18" ry="3.5" fill={p.snowFore} opacity=".6" />
+      <path fill={p.fore} d="M427 606Q428 574 429 546L408 530 411 527 429 539 430 518 432 518 433 538 452 524 455 527 433 544Q433 574 434 606Z" />
+      <path fill="none" stroke={p.fore} strokeWidth="2.8" strokeLinecap="round"
+        d="M430 568Q416 558 403 546M431 560Q446 550 458 538M430 536Q421 524 416 516M432 534Q442 522 448 514" />
+      <path fill="none" stroke={p.snowFar} strokeWidth="2" strokeLinecap="round" opacity=".82"
+        d="M406 544Q418 554 428 564M433 557Q445 548 456 537" />
     </g>
     <ellipse cx="178" cy="578" rx="43" ry="5" fill={p.snowFore} />
     <g transform="translate(76 131) scale(.68)">
       <g className="landscape-upright">
-        <circle cx="150" cy="622" r="36" strokeWidth="3" style={{ fill: p.snowFar, stroke: p.fore }} />
-        <circle cx="150" cy="578" r="26" strokeWidth="3" style={{ fill: p.snowFar, stroke: p.fore }} />
-        <circle cx="150" cy="544" r="17" strokeWidth="3" style={{ fill: p.snowFar, stroke: p.fore }} />
-        <circle cx="145" cy="541" r="2.5" style={{ fill: p.fore }} />
-        <circle cx="155" cy="541" r="2.5" style={{ fill: p.fore }} />
+        {/* Softly shaded snowman with knit cap and twig arms. */}
+        <circle cx="150" cy="622" r="36" strokeWidth="1.6" style={{ fill: p.snowFar, stroke: p.snowFore }} />
+        <path d="M122 606A34 34 0 0 0 176 644A36 36 0 0 1 122 606Z" fill={p.snowNear} opacity=".75" />
+        <circle cx="150" cy="578" r="26" strokeWidth="1.6" style={{ fill: p.snowFar, stroke: p.snowFore }} />
+        <path d="M130 566A24 24 0 0 0 168 594A26 26 0 0 1 130 566Z" fill={p.snowNear} opacity=".75" />
+        <circle cx="150" cy="544" r="17" strokeWidth="1.6" style={{ fill: p.snowFar, stroke: p.snowFore }} />
+        {/* Cozy hat with ribbon band. */}
+        <path fill={p.fore} d="M131 530H169V534H131ZM137 530L139 509H161L163 530Z" />
+        <rect x="138" y="523" width="24" height="5" style={{ fill: p.accent }} />
+        <circle cx="145" cy="541" r="2.4" style={{ fill: p.fore }} />
+        <circle cx="155" cy="541" r="2.4" style={{ fill: p.fore }} />
         <polygon points="150,546 168,550 150,553" style={{ fill: p.accent }} />
-        <circle cx="150" cy="574" r="3" style={{ fill: p.fore }} />
-        <circle cx="150" cy="590" r="3" style={{ fill: p.fore }} />
+        <circle cx="150" cy="574" r="2.8" style={{ fill: p.fore }} />
+        <circle cx="150" cy="590" r="2.8" style={{ fill: p.fore }} />
         <rect x="134" y="558" width="32" height="10" rx="5" style={{ fill: p.accent }} />
         <path d="M164 562 L172 584 L162 586 L156 566 Z" style={{ fill: p.accent }} />
-        <path d="M128 574 L104 556 M172 574 L196 558" fill="none" strokeWidth="4" strokeLinecap="round" style={{ stroke: p.fore }} />
+        <path d="M126 574 L104 556 M112 562 L106 549 M174 574 L196 558 M188 564 L195 552" fill="none" strokeWidth="3.2" strokeLinecap="round" style={{ stroke: p.fore }} />
       </g>
     </g>
+    {/* Skier gliding down twin soft snow tracks. */}
     <g transform="translate(-67 -22)">
-      <path d="M994 591Q1060 588 1160 552" fill="none" strokeWidth="4" opacity="0.6" style={{ stroke: p.fore }} />
-      <path d="M1008 582L1076 575Q1081 574 1083 569M1012 588L1074 583Q1082 581 1085 576" fill="none" strokeWidth="4" strokeLinecap="round" style={{ stroke: p.fore }} />
-      <path fill={p.accent} d="M1058 543L1022 549 1030 541 1010 539 1058 537Z" />
-      <circle cx="1058" cy="534" r="8" style={{ fill: p.fore }} />
-      <path d="M1058 542 L1044 570 M1058 546 L1076 560 M1058 550 L1042 564 M1044 570 L1032 578 M1044 570 L1058 578" fill="none" strokeWidth="5" strokeLinecap="round" style={{ stroke: p.fore }} />
+      <path d="M998 590Q1062 586 1158 552M1006 595Q1068 591 1164 557" fill="none" strokeWidth="2.4" opacity="0.52" style={{ stroke: p.snowFore }} />
+      <path d="M1008 582L1076 575Q1082 574 1084 568M1012 588L1075 583Q1083 581 1086 575" fill="none" strokeWidth="3.6" strokeLinecap="round" style={{ stroke: p.fore }} />
+      <path fill={p.accent} d="M1054 544L1022 550 1030 542 1012 541 1054 538Z" />
+      {/* Ski poles angled behind. */}
+      <path d="M1066 556L1028 572M1054 554L1022 570" fill="none" strokeWidth="1.6" strokeLinecap="round" style={{ stroke: p.fore }} />
+      {/* Filled winter skier silhouette with beanie. */}
+      <circle cx="1059" cy="534" r="7.5" style={{ fill: p.fore }} />
+      <path fill={p.accent} d="M1052 531Q1059 523 1067 531Z" />
+      <circle cx="1058" cy="524.5" r="2.6" strokeWidth="1" style={{ fill: p.snowFar, stroke: p.snowFore }} />
+      <path fill={p.fore} d="M1053 541L1064 544L1055 566L1042 563Z" />
+      <path d="M1060 546L1071 556L1064 558M1048 564L1035 578M1053 564L1058 579" fill="none" strokeWidth="5.2" strokeLinecap="round" strokeLinejoin="round" style={{ stroke: p.fore }} />
     </g>
     <Pine x={64} y={613} s={1.5} fill={p.fore} />
     <Pine x={1136} y={612} s={1.3} fill={p.fore} />
@@ -1041,159 +1164,210 @@ function SnowVillageScene({ palette: p, phase, lit, now }: SceneCtx) {
   </g>;
 }
 
-function VineyardScene({ palette: p, lit }: SceneCtx) {
+function VineyardScene({ palette: p, phase, lit }: SceneCtx) {
+  const pathTone = mix(p.horizon, p.mid, 50);
   return <g data-detail="vineyard-hills">
     {!lit && <g data-balloon="" transform="translate(304 278)">
       <g className="landscape-upright">
         <path fill={p.accent} d="M-10 34C-19 18 -38 6 -38 -16C-38 -66 38 -66 38 -16C38 6 19 18 10 34Z" />
         <path fill={p.glow} d="M-6 34C-11 11 -36 -27 0 -53C36 -27 11 11 6 34Z" />
+        <path fill={p.pale} opacity=".45" d="M-2 34C-4 10 -12 -27 0 -53C12 -27 4 10 2 34Z" />
         <path fill={p.near} d="M-13 30H13L10 36H-10ZM-9 44H9L7 56H-7Z" />
-        <path stroke={p.near} strokeWidth="2" d="M-9 35L-6 45M9 35L6 45" />
+        <path stroke={p.pale} strokeWidth="1.5" opacity=".55" d="M-8 48H8" />
+        <path stroke={p.near} strokeWidth="2" d="M-9 35L-6 45M9 35L6 45M0 35V44" />
       </g>
     </g>}
     <path fill={p.far} opacity=".6" d="M0 383Q163 324 392 391T802 411Q1082 313 1200 356V490H0Z" />
     <path fill={p.mid} opacity=".5" d="M0 365Q181 379 412 432Q713 338 933 396L1200 441V490H0Z" />
     <path d="M0 468 Q300 404 620 440 Q920 472 1200 456 V675 H0 Z" style={{ fill: p.far }} />
     <path d="M0 486 Q340 448 680 472 Q960 492 1200 484 V675 H0 Z" style={{ fill: mix(p.far, p.mid, 50) }} />
-    <Pine x={140} y={454} s={0.7} fill={p.near} />
-    <Pine x={205} y={460} s={0.55} fill={p.near} />
-    <Pine x={1075} y={466} s={0.65} fill={p.near} />
+    <Pine x={140} y={454} s={0.72} fill={p.near} />
+    <Pine x={205} y={460} s={0.52} fill={p.near} />
+    <Pine x={1075} y={466} s={0.68} fill={p.near} />
     <path d="M0 675 V524 Q360 462 720 504 Q1000 532 1200 538 V675 Z" style={{ fill: p.mid }} />
-    <g fill="none" strokeWidth="5" strokeLinecap="round" opacity="0.65" style={{ stroke: p.near }}>
+    <g fill="none" strokeWidth="4.5" strokeLinecap="round" opacity="0.58" style={{ stroke: p.near }}>
       <path d="M0 548 Q360 492 720 530 Q1000 554 1200 560" />
       <path d="M0 578 Q360 524 720 560 Q1000 582 1200 588" />
     </g>
+    {/* Uninterrupted grapevine rows with trellis wire. */}
     {[0, 1].map(row => <g key={row} transform={`translate(${row * 12} ${row * 33})`}>
-      {[201, 256, 311, 413, 468, 523, 578, 633].map(x =>
+      <path d="M180 510 Q416 490 650 516" fill="none" stroke={p.fore} strokeWidth="1.2" opacity=".4" />
+      {[201, 256, 311, 362, 413, 468, 523, 578, 633].map(x =>
         <g key={x} transform={`translate(${x} ${536 - x * .15 + x * x * .000185})`}>
           <path d="M0 -16V7" stroke={p.fore} strokeWidth="3" />
           <path d="M-24 -7Q-26 -16 -15 -14Q-10 -23 0 -15Q10 -21 13 -14Q25 -16 23 -7L2 -3Z" fill={p.near} />
           <path d="M-14 -8h7l-3 9ZM9 -8h7l-4 10Z" fill={p.fore} />
         </g>)}
     </g>)}
-    <g fill="none" stroke={p.near} opacity=".7" strokeLinecap="round">
-      {[0, 1, 2, 3, 4, 5].map(i => <path key={i} strokeWidth={9+i}
-        d={`M${716 + i * 34} 675Q${830 + 62*i} 586 ${1024 + 51*i} 535`} />)}
+    <g fill="none" stroke={p.near} opacity=".62" strokeLinecap="round">
+      {[0, 1, 2, 3, 4, 5].map(i => <path key={i} strokeWidth={8 + i}
+        d={`M${716 + i * 34} 675Q${830 + 62 * i} 586 ${1024 + 51 * i} 535`} />)}
     </g>
     <path d="M0 675 V618 Q420 574 840 606 Q1040 624 1200 622 V675 Z" style={{ fill: p.near }} />
-    <path d="M0 618 Q420 574 840 606 Q1040 624 1200 622" fill="none" strokeWidth="4" strokeLinecap="round" opacity="0.5" style={{ stroke: p.pale }} />
-    <g fill="none" strokeWidth="4" strokeLinecap="round" opacity="0.5" style={{ stroke: p.fore }}>
+    <path d="M0 618 Q420 574 840 606 Q1040 624 1200 622" fill="none" strokeWidth="3.5" strokeLinecap="round" opacity="0.42" style={{ stroke: p.pale }} />
+    <g fill="none" strokeWidth="4" strokeLinecap="round" opacity="0.48" style={{ stroke: p.fore }}>
       <path d="M60 644 Q420 610 840 632 Q1040 644 1200 642" />
     </g>
     <path d="M0 675 V652 Q600 632 1200 656 V675 Z" style={{ fill: p.fore }} />
-    <path d="M800 534 C720 576 640 624 596 675 L672 675 C710 632 772 586 828 548 Z" opacity="0.85" style={{ fill: p.pale }} />
-    <g fill="none" strokeWidth="3" strokeLinecap="round" opacity="0.35" style={{ stroke: p.fore }}>
+    {/* Warm gravel villa driveway. */}
+    <path d="M800 534 C720 576 640 624 596 675 L672 675 C710 632 772 586 828 548 Z" style={{ fill: pathTone }} />
+    <g fill="none" strokeWidth="2.4" strokeLinecap="round" opacity="0.28" style={{ stroke: p.fore }}>
       <path d="M812 540 C740 580 668 626 628 675" />
       <path d="M826 546 C762 588 700 630 664 675" />
     </g>
+    {/* Tuscan villa with paired shutters, arched entry, chimney, and warm glow. */}
     <g>
+      <rect x="862" y="416" width="12" height="26" style={{ fill: p.snowNear }} />
+      <rect x="859" y="413" width="18" height="4" style={{ fill: p.accent }} />
       <rect x="760" y="452" width="132" height="84" style={{ fill: p.snowNear }} />
       <rect x="858" y="452" width="34" height="84" opacity="0.85" style={{ fill: mix(p.snowNear, "black", 84) }} />
+      <rect x="760" y="456" width="132" height="5" opacity="0.22" style={{ fill: p.fore }} />
       <rect x="760" y="526" width="132" height="10" style={{ fill: p.fore }} />
       <path d="M748 456L826 412 904 456Z" style={{ fill: p.accent }} />
-      <path d="M802 425 L826 413 L850 425" fill="none" strokeWidth="4" strokeLinecap="round" style={{ stroke: p.pale }} />
-      <path d="M772 444 L790 434 M862 434 L880 444 M782 452 L798 443 M854 443 L870 452" fill="none" strokeWidth="3" opacity="0.35" style={{ stroke: p.pale }} />
-      <rect x="812" y="490" width="26" height="46" style={{ fill: p.fore }} />
+      <path d="M802 425 L826 413 L850 425" fill="none" strokeWidth="3.5" strokeLinecap="round" style={{ stroke: p.pale }} />
+      <path d="M772 444 L790 434 M862 434 L880 444 M782 452 L798 443 M854 443 L870 452" fill="none" strokeWidth="2.8" opacity="0.35" style={{ stroke: p.pale }} />
+      <path d="M812 536V499Q825 485 838 499V536Z" style={{ fill: p.fore }} />
       <rect x="776" y="474" width="18" height="20" style={{ fill: lit ? p.glow : p.fore }} />
       <rect x="858" y="474" width="18" height="20" style={{ fill: lit ? p.glow : p.fore }} />
-      <path d="M785 474 V494 M776 484 H794 M867 474 V494 M858 484 H876" fill="none" strokeWidth="2.5" style={{ stroke: p.snowNear }} />
-      <rect x="770" y="470" width="6" height="28" style={{ fill: p.accent }} />
-      <rect x="876" y="470" width="6" height="28" style={{ fill: p.accent }} />
+      {lit && <>
+        <Glow x={785} y={484} radius={26} color={p.glow} />
+        <Glow x={867} y={484} radius={26} color={p.glow} />
+      </>}
+      <path d="M785 474 V494 M776 484 H794 M867 474 V494 M858 484 H876" fill="none" strokeWidth="2.2" style={{ stroke: p.snowNear }} />
+      {/* Paired shutters flanking both sides of each window. */}
+      <rect x="770" y="472" width="5" height="24" style={{ fill: p.accent }} />
+      <rect x="795" y="472" width="5" height="24" style={{ fill: p.accent }} />
+      <rect x="852" y="472" width="5" height="24" style={{ fill: p.accent }} />
+      <rect x="877" y="472" width="5" height="24" style={{ fill: p.accent }} />
       <rect x="806" y="534" width="38" height="8" style={{ fill: p.fore }} />
       <rect x="800" y="542" width="50" height="8" style={{ fill: mix(p.fore, "black", 80) }} />
       <ellipse cx="796" cy="532" rx="10" ry="6" style={{ fill: p.fore }} />
       <ellipse cx="854" cy="532" rx="10" ry="6" style={{ fill: p.fore }} />
     </g>
+    {/* Tuscan cypress clusters framing the villa. */}
     <g style={{ fill: p.fore }}>
-      <path d="M700 542 C688 486 690 448 700 410 C710 448 712 486 700 542 Z" />
-      <path d="M740 546 C730 494 732 460 740 426 C748 460 750 494 740 546 Z" />
-      <path d="M940 550 C930 500 932 464 940 432 C948 464 950 500 940 550 Z" />
-      <path d="M380 578 C371 532 373 498 380 470 C387 498 389 532 380 578 Z" />
-      <rect x="697" y="540" width="6" height="12" />
-      <rect x="737" y="544" width="6" height="12" />
-      <rect x="937" y="548" width="6" height="12" />
-      <rect x="377" y="576" width="6" height="12" />
+      {[[698, 542, 132, 13], [738, 546, 118, 11.5], [938, 548, 114, 11.5], [970, 554, 92, 10]].map(([cx, baseY, h, hw]) =>
+        <g key={cx}>
+          <path d={`M${cx} ${baseY} C${cx - hw} ${baseY - h * 0.36} ${cx - hw * 0.85} ${baseY - h * 0.7} ${cx} ${baseY - h} C${cx + hw * 0.85} ${baseY - h * 0.7} ${cx + hw} ${baseY - h * 0.36} ${cx} ${baseY} Z`} />
+          <rect x={cx - 3} y={baseY - 2} width="6" height="12" />
+        </g>)}
     </g>
-    <g fill="none" strokeWidth="3" strokeLinecap="round" opacity="0.35" style={{ stroke: p.pale }}>
-      <path d="M694 520 C690 484 692 452 698 428" />
-      <path d="M734 524 C731 492 733 462 738 442" />
-      <path d="M934 528 C931 496 933 466 938 448" />
-      <path d="M375 556 C372 528 374 502 378 484" />
+    <g fill="none" strokeWidth="2.5" strokeLinecap="round" opacity="0.32" style={{ stroke: p.pale }}>
+      <path d="M692 520 C688 484 690 452 696 428" />
+      <path d="M733 524 C730 492 732 462 736 442" />
+      <path d="M933 526 C930 496 932 466 936 448" />
+      <path d="M966 536 C963 512 965 488 968 474" />
     </g>
+    {/* Gnarled Mediterranean olive tree on the left. */}
     <g>
-      <rect x="116" y="556" width="10" height="46" style={{ fill: p.fore }} />
-      <ellipse cx="121" cy="532" rx="42" ry="34" style={{ fill: p.near }} />
-      <ellipse cx="94" cy="546" rx="26" ry="20" style={{ fill: p.near }} />
-      <ellipse cx="148" cy="546" rx="26" ry="20" style={{ fill: p.near }} />
-      <g opacity="0.5" style={{ fill: p.pale }}>
-        <circle cx="104" cy="522" r="3" />
-        <circle cx="132" cy="514" r="3" />
-        <circle cx="142" cy="538" r="3" />
-        <circle cx="112" cy="544" r="3" />
+      <path fill={p.fore} d="M115 604Q117 578 115 554L104 540 109 538 119 549 128 536 133 539 124 555Q125 580 127 604Z" />
+      <path fill={p.near} d="M72 544Q66 520 88 512Q94 494 122 496Q148 494 156 514Q178 520 170 546Q164 564 142 560Q122 568 98 560Q76 562 72 544Z" />
+      <path fill={p.mid} opacity=".4" d="M88 518Q108 502 136 508Q120 518 96 526Z M128 532Q148 520 162 532Q146 540 128 538Z" />
+      <g opacity="0.52" style={{ fill: p.pale }}>
+        <circle cx="102" cy="522" r="2.6" />
+        <circle cx="132" cy="513" r="2.8" />
+        <circle cx="144" cy="538" r="2.5" />
+        <circle cx="112" cy="544" r="2.5" />
       </g>
     </g>
+    {/* Festive warm string lights between the villa and flanking cypresses after dark. */}
     {lit && <g fill={p.glow}>
-      <path fill="none" stroke={p.fore} strokeWidth="2" d="M740 495Q770 520 810 495" />
-      {[750,765,780,795].map(x => <circle key={x} cx={x} cy={510 - (x-773)**2 / 100} r="3" />)}
+      <path fill="none" stroke={p.fore} strokeWidth="1.6" d="M738 480Q750 492 762 464M892 464Q915 492 938 482" />
+      {[[744, 483], [752, 483], [759, 474], [902, 476], [914, 484], [927, 484]].map(([cx, cy]) =>
+        <g key={`${cx}:${cy}`}>
+          <Glow x={cx} y={cy} radius={10} color={p.glow} />
+          <circle cx={cx} cy={cy} r="2.4" />
+        </g>)}
     </g>}
-    <Birds palette={p} points={[[188, 190, .8], [228, 176, .6]]} />
+    {phase !== "night" && <Birds palette={p} points={[[188, 190, .8], [228, 176, .6]]} />}
   </g>;
 }
 
 function WaterfallScene({ palette: p, phase }: SceneCtx) {
   const mist = useId();
   const chute = useId();
+  const rainbowRed = useId();
+  const rainbowGold = useId();
+  const rainbowGreen = useId();
+  const rainbowBlue = useId();
   return <g data-detail="waterfall">
     <defs>
       <radialGradient id={mist}>
-        <stop stopColor={p.snowDot} stopOpacity=".87" />
+        <stop stopColor={p.snowDot} stopOpacity=".86" />
         <stop offset="1" stopColor={p.snowDot} stopOpacity="0" />
       </radialGradient>
       <linearGradient id={chute} x2="0" y2="1">
         <stop stopColor={p.snowDot} />
-        <stop offset=".55" stopColor={p.water} />
+        <stop offset=".52" stopColor={p.water} />
         <stop offset="1" stopColor={p.snowFar} />
       </linearGradient>
+      {[
+        [rainbowRed, p.accent],
+        [rainbowGold, p.glow],
+        [rainbowGreen, p.mid],
+        [rainbowBlue, p.water],
+      ].map(([id, color]) =>
+        <linearGradient key={id} id={id} x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stopColor={color} stopOpacity="0" />
+          <stop offset=".22" stopColor={color} stopOpacity="1" />
+          <stop offset=".78" stopColor={color} stopOpacity="1" />
+          <stop offset="1" stopColor={color} stopOpacity="0" />
+        </linearGradient>)}
     </defs>
     <path fill={p.far} d="M0 278Q115 220 357 323T720 330Q1060 284 1200 300V675H0Z" />
     <Grove x={187} y={362} width={812} height={64} fill={p.mid} />
     <path fill={p.mid} d="M260 355L500 353 740 355 890 350V376H260Z" />
     <path fill={p.near} d="M0 316L340 356 442 336 518 357 740 357 827 312 1200 332V675H0Z" />
-    <path fill={p.fore} d="M346 388L498 357 564 370 761 358 864 397 769 549 417 549Z" />
-    <path fill={p.mid} d="M0 274L235 312 306 351 429 362 467 411 352 427 491 441 497 464 368 494 374 555H0ZM1200 316L884 305 830 339 733 352 709 405 824 397 753 449 727 530 1200 563Z" />
-    <path fill={p.near} d="M0 366L302 402 467 411 352 427 452 438 335 454 416 501 222 564 0 544ZM1200 333L868 348 813 371 851 403 749 451 772 513 945 558 1200 570Z" />
-    <path fill={p.water} d="M0 519Q602 489 1200 519V675H0Z" />
-    <path fill={p.mid} opacity=".5" d="M0 532L427 536 213 560 550 630 1010 559 851 538 1200 516V675H0Z" />
-    <path fill={`url(#${chute})`} d="M476 353Q540 360 657 352L727 356Q687 379 684 435T708 526H480Q519 436 517 393Q518 368 476 353Z" />
-    <path fill={p.snowDot} opacity=".78" d="M477 353Q539 368 515 465Q551 372 520 363L568 365Q581 388 560 514L604 514Q581 470 603 365H644Q628 422 655 501Q643 371 679 360L717 356Q605 348 477 353Z" />
-    <path fill={p.fore} d="M527 514Q562 484 551 409L558 431 552 477 565 494 561 514ZM621 510L632 479 636 442 645 496 665 510Z" />
-    <path stroke={p.snowFar} strokeWidth="3" fill="none" d="M544 377Q549 409 530 478M576 375L572 422M613 398L613 483M670 378Q654 433 684 490M699 374L685 414" />
+    <path fill={p.fore} d="M356 382L494 356 566 368 748 356 854 394 768 546 416 546Z" />
+    {/* Layered stratified gorge cliffs framing the falls. */}
+    <path fill={p.mid} d="M0 274L235 312 316 350 456 360 478 396 426 422 472 454 416 492 372 548H0ZM1200 316L884 305 828 338 726 354 714 396 764 422 722 458 742 526 1200 560Z" />
+    <path fill={p.near} d="M0 366L288 398 448 412 396 442 436 468 366 504 224 562 0 544ZM1200 333L872 348 810 374 824 408 756 448 776 512 946 556 1200 568Z" />
+    <path fill={p.water} d="M0 519Q602 496 1200 519V675H0Z" />
+    <path fill={p.mid} opacity=".45" d="M0 534Q260 544 432 562Q586 588 762 562Q980 540 1200 520V675H0Z" />
+    {/* Natural vertical cascade pouring over the mossy lip and fanning gently into the pool. */}
+    <path fill={`url(#${chute})`} d="M498 354Q598 351 696 355Q706 426 718 526H474Q488 426 498 354Z" />
+    <path fill={p.snowDot} opacity=".78" d="M498 354Q524 366 512 486Q538 380 532 356H572Q582 406 566 516H606Q590 452 606 356H646Q634 426 654 506Q648 378 672 356L696 355Q602 348 498 354Z" />
+    {/* Mossy rocks along the crest and wet boulders splitting the lower falls. */}
+    <path fill={p.fore} d="M484 357Q496 344 514 354L508 362H486ZM612 356Q624 346 640 356L635 361H614ZM684 358Q698 345 712 356L706 364H686Z" />
+    <path fill={p.snowDot} opacity=".9" d="M608 358Q626 355 644 358Q626 365 608 358ZM496 359Q506 356 518 360L508 364Z M678 360Q688 356 700 360L690 364Z" />
+    <path fill={p.fore} d="M524 516Q534 484 550 472Q564 482 566 516Z M624 514Q634 480 652 470Q666 484 668 514Z" />
+    <path fill={p.snowDot} opacity=".82" d="M532 478Q548 468 560 480Q548 476 532 478ZM632 476Q648 466 662 478Q648 474 632 476Z" />
+    <path stroke={p.snowFar} strokeWidth="2.8" strokeLinecap="round" fill="none" d="M526 376Q522 426 516 488M572 372L568 432M614 388L614 486M668 376Q674 434 684 494M692 374L700 442" />
     <Ripples palette={p} y={523} depth={130} />
-    <ellipse cx="594" cy="511" rx="248" ry="95" fill={`url(#${mist})`} />
+    <ellipse cx="596" cy="512" rx="242" ry="92" fill={`url(#${mist})`} />
     <g fill={p.snowDot}>
       {Array.from({ length: 32 }, (_, i) => {
         const t = hash01(i);
-        return <circle key={i} cx={456 + i * 9} cy={503 - 49*t} r={1 + hash01(i+55)*3} opacity={.9 - .55*t} />;
+        return <circle key={i} cx={456 + i * 9} cy={503 - 49 * t} r={1 + hash01(i + 55) * 2.8} opacity={.88 - .52 * t} />;
       })}
     </g>
-    <path fill={p.snowDot} opacity=".82" d="M395 531Q498 520 486 483Q508 501 532 492Q560 511 575 488Q617 506 652 483Q684 512 711 493Q705 515 792 525L640 536Z M482 549L705 539 603 551ZM557 570L650 561 697 566Z" />
-    {phase === "day" && <g data-rainbow="true" fill="none" strokeWidth="6" opacity=".38">
-      <path d="M369 516A143 121 0 0 1 655 516" stroke={p.accent} />
-      <path d="M375 516A137 115 0 0 1 649 516" stroke={p.glow} />
-      <path d="M381 516A131 109 0 0 1 643 516" stroke={p.mid} />
+    <path fill={p.snowDot} opacity=".84" d="M402 531Q498 520 486 486Q508 502 532 492Q560 510 575 488Q617 506 652 486Q684 510 711 493Q705 516 788 526L640 536Z M482 549L705 539 603 551ZM557 570L650 561 697 566Z" />
+    {phase === "day" && <g data-rainbow="true" fill="none" strokeWidth="5.5" opacity=".42">
+      <path d="M369 516A143 121 0 0 1 655 516" stroke={`url(#${rainbowRed})`} />
+      <path d="M375 516A137 115 0 0 1 649 516" stroke={`url(#${rainbowGold})`} />
+      <path d="M381 516A131 109 0 0 1 643 516" stroke={`url(#${rainbowGreen})`} />
+      <path d="M387 516A125 103 0 0 1 637 516" stroke={`url(#${rainbowBlue})`} />
     </g>}
-    {/* One salmon above the plunge pool, with its splash trailing behind. */}
+    {/* One salmon above the plunge pool, with droplets and splash ring trailing behind. */}
     <g transform="translate(745 527) rotate(22)">
       <path fill={p.fore} d="M-34 3Q-20 -15 -3 -13L9 -20 8 -12Q23 -10 33 2L46 -2 40 8 42 18 30 6Q11 -2 -3 3Q-21 11 -34 3Z" />
       <path fill={p.accent} d="M-29 4Q4 -12 28 2Q9 -4 -13 6Z" />
       <circle cx="-23" cy="-1" r="2" fill={p.snowDot} />
     </g>
-    <path stroke={p.snowDot} fill="none" strokeLinecap="round" strokeWidth="3" d="M763 555q19 -5 31 1M782 548l13 -10m-9 15 17 -3M639 588h74m-32 8h59" />
+    <ellipse cx="776" cy="558" rx="18" ry="3.5" fill="none" stroke={p.snowDot} strokeWidth="2" opacity=".78" />
+    <path stroke={p.snowDot} fill="none" strokeLinecap="round" strokeWidth="2.4" d="M778 552l11 -11m-6 14 14 -4M639 588h74m-32 8h59" />
+    <g fill={p.snowDot} opacity=".85">
+      <circle cx="793" cy="536" r="1.8" /><circle cx="786" cy="542" r="1.4" /><circle cx="801" cy="547" r="1.5" />
+    </g>
     <Pine x={273} y={364} s={1.9} fill={p.near} />
     <Pine x={332} y={367} s={1.15} fill={p.near} />
     <Pine x={853} y={377} s={1.68} fill={p.near} />
-    <path fill={p.fore} d="M0 278L176 339 243 440 358 470 363 513 317 538 439 570 190 588 565 675H0ZM1200 270L1093 360 1041 367 996 459 866 470 805 539 964 568 821 603 666 675H1200Z" />
-    <path fill={p.near} d="M0 357L243 440 358 470 204 469ZM805 539L866 470 996 459 948 486 878 493ZM918 580L1120 549 993 580Z" />
+    {/* Natural rounded gorge banks and riverside boulders framing the plunge pool. */}
+    <path fill={p.fore} d="M0 278L176 339 246 436Q312 456 352 478Q386 498 370 526Q338 548 286 558Q356 574 378 602Q448 626 536 675H0ZM1200 270L1093 360 1041 367 992 456Q916 466 866 484Q816 508 824 538Q862 556 908 566Q846 588 806 618Q756 644 696 675H1200Z" />
+    <path fill={p.near} d="M0 357L246 436 352 478 210 472ZM824 538Q864 494 992 456L948 486 876 502ZM886 584Q982 560 1118 550L994 584Z" />
+    {/* Smooth riverside boulders and wet highlights at the pool edge. */}
+    <path fill={p.fore} d="M276 560Q296 544 328 548Q346 552 354 566H272ZM848 556Q868 540 898 546Q914 552 920 564H842Z" />
+    <path fill={p.snowFar} opacity=".45" d="M294 561Q332 558 358 564Q328 565 294 561ZM814 554Q848 551 878 558Q846 559 814 554Z" />
     <Pine x={127} y={421} s={3.5} fill={p.fore} />
     <Pine x={209} y={465} s={2.6} fill={p.fore} />
     <Pine x={1023} y={468} s={2.2} fill={p.fore} />
