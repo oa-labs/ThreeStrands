@@ -248,19 +248,36 @@ impl Database {
             check_task_attachment_size(file.bytes.len())?;
         }
         self.with_transaction(|tx| {
+            let already_completed = if completed {
+                match (&request.thread_id, &request.source_message_id) {
+                    (Some(thread_id), Some(message_id)) => tx
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM tasks WHERE account_id=?1 AND thread_id=?2 AND source_message_id=?3 AND status='completed')",
+                            params![request.account_id, thread_id, message_id],
+                            |row| row.get(0),
+                        )?,
+                    _ => false,
+                }
+            } else {
+                false
+            };
             let task = create_task_in_tx(tx, request, completed)?;
-            for file in files {
-                let id = encode_id(&random_id());
-                insert_task_attachment(
-                    tx,
-                    &id,
-                    &task.id,
-                    &file.name,
-                    &file.declared_type,
-                    &file.bytes,
-                    file.source_message_id.as_deref(),
-                    file.source_attachment_id.as_deref(),
-                )?;
+            // A retry for an already-completed email task returns it unchanged
+            // instead of duplicating attachments onto it.
+            if !already_completed {
+                for file in files {
+                    let id = encode_id(&random_id());
+                    insert_task_attachment(
+                        tx,
+                        &id,
+                        &task.id,
+                        &file.name,
+                        &file.declared_type,
+                        &file.bytes,
+                        file.source_message_id.as_deref(),
+                        file.source_attachment_id.as_deref(),
+                    )?;
+                }
             }
             Ok(task)
         })

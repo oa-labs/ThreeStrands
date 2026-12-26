@@ -621,3 +621,41 @@ fn the_same_task_file_sealed_on_two_devices_settles_without_asking() {
         + count(&b, "SELECT COUNT(*) FROM task_attachment_objects");
     assert_eq!(kept, 2, "only the winning device keeps its objects");
 }
+
+#[test]
+fn repeating_a_completed_task_with_attachments_does_not_duplicate_files() {
+    let db = database();
+    let conn = db.test_connection().unwrap();
+    conn.execute(
+        "INSERT INTO threads(
+            id, provider_thread_id, subject, snippet, participants_json,
+            last_message_at, unread, starred, archived, labels_json,
+            trashed, account_id, summary, summary_generated_at,
+            has_attachments, last_received_at
+         ) VALUES ('account@example.com:t1', 't1', 'Minutes', 'Please review', '[]',
+                   '2026-09-19T10:00:00Z', 0, 0, 0, '[]', 0, 'account@example.com',
+                   NULL, NULL, 1, '2026-09-19T10:00:00Z')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO messages(id, thread_id, sender, recipients_json, body_text, body_html, sent_at)
+         VALUES ('m1', 'account@example.com:t1', 'a@example.com', '[]', 'See attached', '', '2026-09-19T10:00:00Z')",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    let req = CreateTaskRequest {
+        thread_id: Some("account@example.com:t1".into()),
+        source_message_id: Some("m1".into()),
+        subject_snapshot: Some("Minutes".into()),
+        ..request("Done minutes")
+    };
+    let files = [file("minutes.png", "", PNG)];
+    let first = db.create_task_with_attachments(&req, true, &files).unwrap();
+    let second = db.create_task_with_attachments(&req, true, &files).unwrap();
+    assert_eq!(first.id, second.id);
+    assert_eq!(first.status, "completed");
+    assert_eq!(db.list_task_attachments(Some(&first.id)).unwrap().len(), 1);
+}

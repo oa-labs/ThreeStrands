@@ -129,7 +129,6 @@ export function createDemoTasks(sources: TasksSources): Pick<MailClient,
       const taskId = existing?.id ?? `demo-task-${crypto.randomUUID()}`;
       const copies = refs.map((reference) => copiedMailAttachment(taskId, request.threadId!, reference));
       if (existing) {
-        if (copies.length > 0) sources.setTaskAttachments([...sources.taskAttachments(), ...copies]);
         return structuredClone(existing);
       }
       const now = new Date().toISOString();
@@ -161,7 +160,7 @@ export function createDemoTasks(sources: TasksSources): Pick<MailClient,
     },
     async listTaskAttachments(taskId) {
       return structuredClone(sources.taskAttachments()
-        .filter((attachment) => !taskId || attachment.taskId === taskId)
+        .filter((attachment) => taskId == null || attachment.taskId === taskId)
         .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id)));
     },
     async attachMessageFileToTask(taskId, messageId, attachmentId) {

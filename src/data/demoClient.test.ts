@@ -829,3 +829,28 @@ describe("demoClient contact group styles", () => {
     expect((await client.listContactGroups()).map((group) => group.name)).not.toContain("Odd");
   });
 });
+
+describe("demoClient task attachment edge cases", () => {
+  it("treats empty string taskId as a literal filter instead of all tasks", async () => {
+    const client = createDemoClient(defaultDemoDataset());
+    const task = await client.createTask({
+      accountId: DEMO_ACCOUNT_ID, threadId: null, subjectSnapshot: null, title: "File", kind: "action",
+    });
+    await client.addTaskAttachment(task.id, new File(["hi"], "hi.txt", { type: "text/plain" }));
+    expect(await client.listTaskAttachments()).toHaveLength(1);
+    expect(await client.listTaskAttachments("")).toEqual([]);
+  });
+
+  it("does not duplicate attachments when retrying an already-completed email task", async () => {
+    const client = createDemoClient(defaultDemoDataset());
+    const req = {
+      accountId: DEMO_ACCOUNT_ID, threadId: "welcome", sourceMessageId: "welcome-message",
+      subjectSnapshot: "Welcome", title: "Reviewed", kind: "action" as const,
+      attachments: [{ messageId: "welcome-message", attachmentId: "demo-guide" }],
+    };
+    const first = await client.createTask(req, { completed: true });
+    const second = await client.createTask(req, { completed: true });
+    expect(second.id).toBe(first.id);
+    expect(await client.listTaskAttachments(first.id)).toHaveLength(1);
+  });
+});

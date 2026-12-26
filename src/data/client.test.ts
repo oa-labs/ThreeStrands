@@ -441,3 +441,52 @@ describe("native inbox-assistants contract", () => {
     ]);
   });
 });
+
+describe("native task attachment requests", () => {
+  beforeEach(() => {
+    vi.mocked(invoke).mockReset();
+    vi.mocked(invoke).mockResolvedValue({});
+  });
+
+  it("splits mail attachment refs out of create_task's request body", async () => {
+    const attachments = [{ messageId: "m1", attachmentId: "a1" }];
+    await client.createTask({
+      accountId: "you@example.com", threadId: "t1", sourceMessageId: "m1", subjectSnapshot: "Board",
+      title: "Review minutes", kind: "action", attachments,
+    });
+    expect(invoke).toHaveBeenLastCalledWith("create_task", {
+      request: {
+        accountId: "you@example.com", threadId: "t1", sourceMessageId: "m1", subjectSnapshot: "Board",
+        title: "Review minutes", kind: "action",
+      },
+      attachments,
+    });
+
+    await client.createTask({
+      accountId: "you@example.com", threadId: null, subjectSnapshot: null,
+      title: "Standalone", kind: "action", attachments: [],
+    });
+    expect(invoke).toHaveBeenLastCalledWith("create_task", {
+      request: {
+        accountId: "you@example.com", threadId: null, subjectSnapshot: null,
+        title: "Standalone", kind: "action",
+      },
+    });
+  });
+
+  it("sends raw bytes and percent-encoded headers for task_attachment_add", async () => {
+    const file = new File([new Uint8Array([1, 2, 3])], "Draft — Q4.pdf", { type: "application/pdf" });
+    await client.addTaskAttachment("task/1", file);
+    expect(invoke).toHaveBeenLastCalledWith(
+      "task_attachment_add",
+      new Uint8Array([1, 2, 3]),
+      {
+        headers: {
+          "x-task-id": encodeURIComponent("task/1"),
+          "x-file-name": encodeURIComponent("Draft — Q4.pdf"),
+          "x-file-type": encodeURIComponent("application/pdf"),
+        },
+      },
+    );
+  });
+});
