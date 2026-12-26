@@ -953,6 +953,22 @@ impl Database {
         })
     }
 
+    /// Like [`Self::list_recent_notes`], but notes marked Exclude from AI
+    /// never appear, so they cannot skew an AI-visible page.
+    pub fn list_recent_notes_for_ai(&self, limit: usize) -> DbResult<Vec<NoteSummary>> {
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare(
+                "SELECT n.id, n.title, n.daily_date, substr(n.body, 1, 1000), n.updated_at, v.visited_at, n.trashed_at, n.starred
+                 FROM notes n LEFT JOIN note_visits v ON v.note_id=n.id
+                 WHERE n.trashed=0 AND n.exclude_from_ai = 0
+                 ORDER BY n.updated_at DESC, n.id
+                 LIMIT ?1",
+            )?;
+            let rows = statement.query_map([limit.min(MAX_LIST_ROWS) as i64], summary_from_row)?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
     /// Starred notes outside Trash, most recently changed first, independently of the recent-list limit.
     pub fn list_starred_notes(&self, limit: usize) -> DbResult<Vec<NoteSummary>> {
         self.with_connection(|connection| {
@@ -960,6 +976,21 @@ impl Database {
                 "SELECT n.id, n.title, n.daily_date, substr(n.body, 1, 1000), n.updated_at, v.visited_at, n.trashed_at, n.starred
                  FROM notes n LEFT JOIN note_visits v ON v.note_id=n.id
                  WHERE n.trashed=0 AND n.starred=1
+                 ORDER BY n.updated_at DESC, n.id LIMIT ?1",
+            )?;
+            let rows = statement.query_map([limit.min(MAX_LIST_ROWS) as i64], summary_from_row)?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
+    /// Like [`Self::list_starred_notes`], but notes marked Exclude from AI
+    /// never appear.
+    pub fn list_starred_notes_for_ai(&self, limit: usize) -> DbResult<Vec<NoteSummary>> {
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare(
+                "SELECT n.id, n.title, n.daily_date, substr(n.body, 1, 1000), n.updated_at, v.visited_at, n.trashed_at, n.starred
+                 FROM notes n LEFT JOIN note_visits v ON v.note_id=n.id
+                 WHERE n.trashed=0 AND n.starred=1 AND n.exclude_from_ai = 0
                  ORDER BY n.updated_at DESC, n.id LIMIT ?1",
             )?;
             let rows = statement.query_map([limit.min(MAX_LIST_ROWS) as i64], summary_from_row)?;
@@ -1099,6 +1130,29 @@ impl Database {
             let mut statement = connection.prepare(
                 "SELECT daily_date FROM notes
                  WHERE id BETWEEN ?1 AND ?2 AND daily_date IS NOT NULL AND trashed=0
+                   AND trim(body, ' ' || char(9, 10, 13)) <> ''
+                 ORDER BY id
+                 LIMIT ?3",
+            )?;
+            let rows = statement.query_map(
+                params![daily_note_id(from), daily_note_id(to), MAX_LIST_ROWS as i64],
+                |row| row.get::<_, String>(0),
+            )?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
+    /// Like [`Self::list_daily_note_dates`], but a day whose note is marked
+    /// Exclude from AI never appears.
+    pub fn list_daily_note_dates_for_ai(&self, from: &str, to: &str) -> DbResult<Vec<String>> {
+        if !is_daily_date(from) || !is_daily_date(to) {
+            return Err(DatabaseError::invalid("That isn't a valid date"));
+        }
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare(
+                "SELECT daily_date FROM notes
+                 WHERE id BETWEEN ?1 AND ?2 AND daily_date IS NOT NULL AND trashed=0
+                   AND exclude_from_ai = 0
                    AND trim(body, ' ' || char(9, 10, 13)) <> ''
                  ORDER BY id
                  LIMIT ?3",
