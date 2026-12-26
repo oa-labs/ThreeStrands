@@ -1,12 +1,15 @@
 //! Tauri commands for Settings → Connected Assistants.
 //! Device-local security grants; never exported or replicated.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 
-use crate::db::mcp::{McpActivityRow, McpClient, McpSettings};
+use crate::db::mcp::{
+    CreatedMcpToken, McpAccessLevel, McpActivityRow, McpClient, McpSettings, McpTokenSummary,
+};
 use crate::mcp::approval::{ApprovalDecision, ApprovalKind, ApprovalRequest};
 use crate::mcp::bundle;
 use crate::mcp::host::{BaseContext, McpHostSlot};
@@ -104,6 +107,58 @@ pub(crate) async fn mcp_disconnect_client(
         return Err(crate::AppError::from("client name is empty"));
     }
     Ok(slot.disconnect_client(&name).await)
+}
+
+/// Every capability token, newest first, with metadata only. The
+/// summary never carries the stored digest or a raw secret.
+#[tauri::command]
+pub(crate) async fn mcp_list_tokens(state: State<'_, AppState>) -> AppResult<Vec<McpTokenSummary>> {
+    let database = state.database.clone();
+    run_database_task(move || database.list_mcp_tokens()).await
+}
+
+/// Creates a capability token and returns its raw secret once. Tokens
+/// are capped below `read_organize_send`: the database layer refuses
+/// that level, so an unattended token can never gain send approval.
+#[tauri::command]
+pub(crate) async fn mcp_create_token(
+    label: String,
+    access_level: McpAccessLevel,
+    visible_accounts: Option<Vec<String>>,
+    state: State<'_, AppState>,
+) -> AppResult<CreatedMcpToken> {
+    let database = state.database.clone();
+    run_database_task(move || {
+        create_mcp_token_in_database(&database, &label, access_level, visible_accounts)
+    })
+    .await
+}
+
+fn create_mcp_token_in_database(
+    database: &crate::db::Database,
+    label: &str,
+    access_level: McpAccessLevel,
+    visible_accounts: Option<Vec<String>>,
+) -> Result<CreatedMcpToken, crate::db::DatabaseError> {
+    let visible = visible_accounts.map(|accounts| accounts.into_iter().collect::<BTreeSet<_>>());
+    database.create_mcp_token(label, access_level, visible.as_ref())
+}
+
+/// Revokes one token by id and, when a live token was revoked, drops
+/// its live sessions immediately so the secret stops working at once.
+#[tauri::command]
+pub(crate) async fn mcp_revoke_token(
+    id: String,
+    state: State<'_, AppState>,
+    slot: State<'_, Arc<McpHostSlot>>,
+) -> AppResult<bool> {
+    let database = state.database.clone();
+    let token_id = id.clone();
+    let revoked = run_database_task(move || database.revoke_mcp_token(&token_id)).await?;
+    if revoked {
+        slot.disconnect_token(&id).await;
+    }
+    Ok(revoked)
 }
 
 /// Forgets `name`: the row goes, so the next connection asks again.
@@ -410,5 +465,100 @@ mod tests {
         assert_eq!(json["executablePath"], "/bin/threestrands");
         assert_eq!(json["isWindows"], false);
         assert_eq!(json["claudeDesktopInstalled"], true);
+    }
+
+    fn sample_summary() -> McpTokenSummary {
+        McpTokenSummary {
+            id: "token-id-1".to_string(),
+            label: "Headless laptop".to_string(),
+            access_level: McpAccessLevel::ReadOnly,
+            visible_accounts: Some(BTreeSet::from(["me@example.com".to_string()])),
+            created_at: "2026-12-26T10:00:00Z".to_string(),
+            last_used_at: None,
+            revoked_at: None,
+        }
+    }
+
+    #[test]
+    fn token_summary_serializes_metadata_only() {
+        let json = serde_json::to_value(sample_summary()).unwrap();
+        let object = json.as_object().unwrap();
+        let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "accessLevel",
+                "createdAt",
+                "id",
+                "label",
+                "lastUsedAt",
+                "revokedAt",
+                "visibleAccounts",
+            ]
+        );
+        assert_eq!(json["accessLevel"], "read_only");
+        assert_eq!(
+            json["visibleAccounts"],
+            serde_json::json!(["me@example.com"])
+        );
+        assert_eq!(json["lastUsedAt"], serde_json::Value::Null);
+        assert_eq!(json["revokedAt"], serde_json::Value::Null);
+        let rendered = json.to_string();
+        assert!(!rendered.contains("tokenHash"));
+        assert!(!rendered.contains("rawToken"));
+        assert!(!rendered.contains("ts_tok_"));
+    }
+
+    #[test]
+    fn created_token_carries_the_raw_secret_once_and_summary_omits_it() {
+        let database = test_database();
+        let created = create_mcp_token_in_database(
+            &database,
+            "Headless laptop",
+            McpAccessLevel::ReadOrganize,
+            Some(vec!["me@example.com".to_string()]),
+        )
+        .unwrap();
+        assert!(
+            created
+                .raw_token
+                .starts_with(crate::mcp::policy::TOKEN_PREFIX),
+            "raw token uses the ts_tok_ prefix"
+        );
+        let created_json = serde_json::to_value(&created).unwrap();
+        assert!(created_json["rawToken"]
+            .as_str()
+            .unwrap()
+            .starts_with(crate::mcp::policy::TOKEN_PREFIX));
+        // The summary inside the same payload carries no secret or hash.
+        let summary_json = created_json["token"].clone();
+        let rendered = summary_json.to_string();
+        assert!(!rendered.contains("tokenHash"));
+        assert!(!rendered.contains(&created.raw_token));
+        assert_eq!(summary_json["accessLevel"], "read_organize");
+
+        // Listing returns the same metadata-only summary.
+        let listed = database.list_mcp_tokens().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, created.token.id);
+        assert!(!serde_json::to_value(&listed[0])
+            .unwrap()
+            .to_string()
+            .contains(&created.raw_token));
+    }
+
+    #[test]
+    fn creating_a_token_refuses_read_organize_send() {
+        let database = test_database();
+        let refused = create_mcp_token_in_database(
+            &database,
+            "sender",
+            McpAccessLevel::ReadOrganizeSend,
+            None,
+        );
+        assert!(refused.is_err());
+        // Nothing was stored for the refused grant.
+        assert!(database.list_mcp_tokens().unwrap().is_empty());
     }
 }

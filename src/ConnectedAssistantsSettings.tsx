@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Copy, Check } from "lucide-react";
 import { errorMessage } from "./errors";
 import { ICON_SIZE } from "./iconSizes";
+import { InlineConfirm } from "./InlineConfirm";
 import type { Account, CalendarAccount } from "./domain";
 import { taskOwnerAccounts } from "./taskAccounts";
 import {
@@ -11,19 +12,25 @@ import {
   mcpDisconnectClient,
   mcpForgetClient,
   mcpGetSettings,
+  mcpCreateToken,
   mcpListActivity,
   mcpListClients,
+  mcpListTokens,
+  mcpRevokeToken,
   mcpSaveSettings,
   mcpSetEnabled,
   mcpSetupInfo,
   mcpTestConnection,
   visibleAccountsForSave,
+  type CreatedMcpToken,
   type McpActivityRow,
   type McpClaudeDesktopInstall,
   type McpClient,
   type McpSettings,
   type McpSetupInfo,
   type McpTestConnection,
+  type McpTokenAccessLevel,
+  type McpTokenSummary,
 } from "./mcpSettings";
 
 function formatTimestamp(iso: string): string {
@@ -41,6 +48,12 @@ function quoteForShell(value: string): string {
   if (!/\s/.test(value)) return value;
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
+
+/** Token grants stop below send approval: these are the only levels a token may ever carry. */
+const TOKEN_ACCESS_LEVEL_OPTIONS = ACCESS_LEVELS.filter(
+  (level): level is (typeof ACCESS_LEVELS)[number] & { value: McpTokenAccessLevel } =>
+    level.value !== "read_organize_send",
+);
 
 function setupSnippets(executablePath: string) {
   const exe = quoteForShell(executablePath);
@@ -116,6 +129,14 @@ export function ConnectedAssistantsSettings({
   const [busy, setBusy] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [accountChecked, setAccountChecked] = useState<Set<string>>(new Set());
+  const [tokens, setTokens] = useState<McpTokenSummary[]>([]);
+  const [tokenLabel, setTokenLabel] = useState("");
+  const [tokenAccessLevel, setTokenAccessLevel] =
+    useState<McpTokenAccessLevel>("read_only");
+  // The raw secret lives only in this state until dismissed; it is
+  // never written to localStorage or client storage.
+  const [createdToken, setCreatedToken] = useState<CreatedMcpToken | null>(null);
+  const [confirmingRevokeId, setConfirmingRevokeId] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -155,6 +176,12 @@ export function ConnectedAssistantsSettings({
       setSetupInfo(info);
     } catch {
       // Setup info is best-effort; the pane still works without it.
+    }
+    try {
+      setTokens(await mcpListTokens());
+    } catch {
+      // Tokens are best-effort too; a failed load must not blank the
+      // settings, clients, and activity already shown above.
     }
   }, [accounts, calendarAccounts]);
 
@@ -267,6 +294,44 @@ export function ConnectedAssistantsSettings({
     }
   };
 
+  const createToken = async () => {
+    const label = tokenLabel.trim();
+    if (!label) {
+      setActionError("Give the token a label first.");
+      return;
+    }
+    setActionError(null);
+    setBusy("create-token");
+    try {
+      const created = await mcpCreateToken(label, tokenAccessLevel, null);
+      // One-time reveal only: component state, never persisted.
+      setCreatedToken(created);
+      setTokenLabel("");
+      await refresh();
+    } catch (reason) {
+      setActionError(errorMessage(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const revokeToken = async (id: string) => {
+    setActionError(null);
+    setBusy(`revoke-${id}`);
+    setConfirmingRevokeId(null);
+    try {
+      await mcpRevokeToken(id);
+      setCreatedToken((current) =>
+        current?.token.id === id ? null : current,
+      );
+      await refresh();
+    } catch (reason) {
+      setActionError(errorMessage(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const testConnection = async () => {
     setActionError(null);
     setBusy("test");
@@ -318,6 +383,9 @@ export function ConnectedAssistantsSettings({
   const enabled = settings?.enabled ?? false;
   const accessLevel = settings?.accessLevel ?? "read_organize";
   const snippets = setupInfo ? setupSnippets(setupInfo.executablePath) : [];
+  const createdTokenSnippet = createdToken
+    ? `THREESTRANDS_MCP_TOKEN=${createdToken.rawToken} ${quoteForShell(setupInfo?.executablePath ?? "threestrands")} mcp`
+    : null;
   const taskOwners = taskOwnerAccounts(
     accounts,
     calendarAccounts.filter((a) => a.status === "connected"),
@@ -462,6 +530,154 @@ export function ConnectedAssistantsSettings({
       <span className="settings-hint" id="mcp-toggles-hint">
         Notes marked Exclude from AI are never returned, whatever this toggle says.
       </span>
+
+      <h3>Access Tokens</h3>
+      <p className="settings-hint" id="mcp-tokens-hint">
+        A token lets a headless assistant connect without asking each time. Tokens are capped at Read Only or Read and Organize — they can never send mail — and the secret is shown only once, here. Revoking a token stops it immediately, including any live session using it.
+      </p>
+      {createdToken && createdTokenSnippet ? (
+        <div className="settings-item" role="status">
+          <p>
+            <strong>Copy this token now.</strong> It will not be shown again.
+          </p>
+          <p className="settings-hint">
+            <code>{createdToken.rawToken}</code>
+          </p>
+          <p className="settings-hint">Or copy the env snippet for the <code>mcp</code> bridge:</p>
+          <p className="settings-hint">
+            <code>{createdTokenSnippet}</code>
+          </p>
+          <div className="settings-row">
+            <button
+              type="button"
+              className="btn"
+              aria-label="Copy token env snippet"
+              onClick={() => void copyText("created-token", createdTokenSnippet)}
+            >
+              {copiedId === "created-token" ? (
+                <><Check size={ICON_SIZE.sm} aria-hidden="true" /> Copied</>
+              ) : (
+                <><Copy size={ICON_SIZE.sm} aria-hidden="true" /> Copy</>
+              )}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setCreatedToken(null)}
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      ) : null}
+      <form
+        className="sync-connector-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void createToken();
+        }}
+      >
+        <label className="settings-field">
+          <span id="mcp-token-label-text">Token Label</span>
+          <input
+            type="text"
+            value={tokenLabel}
+            aria-labelledby="mcp-token-label-text"
+            aria-describedby="mcp-tokens-hint"
+            placeholder="Headless laptop"
+            disabled={busy !== null}
+            onChange={(event) => setTokenLabel(event.target.value)}
+          />
+        </label>
+        <label className="settings-field">
+          <span id="mcp-token-access-text">Access Level</span>
+          <select
+            value={tokenAccessLevel}
+            aria-labelledby="mcp-token-access-text"
+            aria-describedby="mcp-tokens-hint"
+            disabled={busy !== null}
+            onChange={(event) =>
+              setTokenAccessLevel(event.target.value as McpTokenAccessLevel)
+            }
+          >
+            {TOKEN_ACCESS_LEVEL_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button
+          type="submit"
+          className="btn btn-primary"
+          disabled={busy !== null || tokenLabel.trim() === ""}
+          aria-describedby="mcp-tokens-hint"
+        >
+          {busy === "create-token" ? "Creating…" : "Create Token"}
+        </button>
+      </form>
+      {tokens.length === 0 ? (
+        <p className="settings-hint">No access tokens yet.</p>
+      ) : (
+        <div aria-describedby="mcp-tokens-hint">
+          {tokens.map((token) => {
+            const status = token.revokedAt ? "Revoked" : "Active";
+            return (
+              <div key={token.id} className="settings-item">
+                <div className="settings-item-control">
+                  <span>
+                    <strong>{token.label}</strong>{" "}
+                    <span className="settings-hint">
+                      {accessLevelLabel(token.accessLevel)}
+                    </span>
+                  </span>
+                  {token.revokedAt === null && confirmingRevokeId !== token.id ? (
+                    <button
+                      type="button"
+                      className="btn"
+                      aria-label={`Revoke ${token.label}`}
+                      aria-describedby="mcp-tokens-hint"
+                      disabled={busy !== null}
+                      onClick={() => setConfirmingRevokeId(token.id)}
+                    >
+                      Revoke
+                    </button>
+                  ) : null}
+                </div>
+                <span className="settings-hint">
+                  {status} · Created {formatTimestamp(token.createdAt)}
+                  {token.lastUsedAt
+                    ? ` · Last used ${formatTimestamp(token.lastUsedAt)}`
+                    : " · Not used yet"}
+                  {token.revokedAt
+                    ? ` · Revoked ${formatTimestamp(token.revokedAt)}`
+                    : ""}
+                </span>
+                {confirmingRevokeId === token.id ? (
+                  <InlineConfirm
+                    ariaLabel={`Revoke ${token.label} confirmation`}
+                    title={<>Revoke {token.label}?</>}
+                    cancelLabel="Cancel"
+                    onCancel={() => setConfirmingRevokeId(null)}
+                    disabled={busy === `revoke-${token.id}`}
+                    focusCancel
+                    actions={[
+                      {
+                        label: "Revoke Token",
+                        className: "btn-danger",
+                        onClick: () => void revokeToken(token.id),
+                      },
+                    ]}
+                  >
+                    It stops working immediately, including any live session using
+                    it.
+                  </InlineConfirm>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       <h3>Connected Clients</h3>
       <p className="settings-hint" id="mcp-clients-hint">

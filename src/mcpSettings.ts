@@ -56,6 +56,26 @@ export type McpTestConnection = {
   lastSeenClient: McpClient | null;
 };
 
+/** Access a device-local capability token may grant. Tokens are capped below send: `read_organize_send` can never be granted unattended. */
+export type McpTokenAccessLevel = "read_only" | "read_organize";
+
+/** One capability token as Settings shows it: metadata only, never a secret or digest. */
+export type McpTokenSummary = {
+  id: string;
+  label: string;
+  accessLevel: McpTokenAccessLevel;
+  visibleAccounts: string[] | null;
+  createdAt: string;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+};
+
+/** A freshly created token. `rawToken` is shown once and must never be persisted. */
+export type CreatedMcpToken = {
+  token: McpTokenSummary;
+  rawToken: string;
+};
+
 function isSettingsShape(value: unknown): value is {
   enabled: boolean;
   accessLevel: string;
@@ -194,6 +214,28 @@ export async function mcpTestConnection(): Promise<McpTestConnection> {
     };
   }
   return { enabled: false, activeSessions: 0, lastSeenClient: null };
+}
+
+export async function mcpListTokens(): Promise<McpTokenSummary[]> {
+  const value = await invoke<McpTokenSummary[]>("mcp_list_tokens");
+  return Array.isArray(value) ? value : [];
+}
+
+export async function mcpCreateToken(
+  label: string,
+  accessLevel: McpTokenAccessLevel,
+  visibleAccounts: string[] | null,
+): Promise<CreatedMcpToken> {
+  return invoke<CreatedMcpToken>("mcp_create_token", {
+    label,
+    accessLevel,
+    visibleAccounts,
+  });
+}
+
+export async function mcpRevokeToken(id: string): Promise<boolean> {
+  const value = await invoke<boolean>("mcp_revoke_token", { id });
+  return value === true;
 }
 
 /** Computes what to persist for account visibility over the full task-owner list (mail plus connected calendar accounts). Checking every owner stores `null` ("all visible"); `None` clears the stored selection. */

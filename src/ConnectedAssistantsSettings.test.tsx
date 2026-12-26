@@ -45,8 +45,20 @@ const baseSettings = {
   contactsEnabled: true,
 };
 
+type TokenSummaryLike = {
+  id: string;
+  label: string;
+  accessLevel: "read_only" | "read_organize";
+  visibleAccounts: string[] | null;
+  createdAt: string;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+};
+
 function installMocks(overrides: {
   settings?: typeof baseSettings;
+  tokens?: TokenSummaryLike[];
+  createdToken?: { token: TokenSummaryLike; rawToken: string };
   clients?: Array<{ name: string; decision: "allowed" | "denied" | null; firstSeenAt: string; lastSeenAt: string }>;
   activity?: Array<{
     at: string;
@@ -65,6 +77,9 @@ function installMocks(overrides: {
   const settings = overrides.settings ?? baseSettings;
   const clients = overrides.clients ?? [];
   const activity = overrides.activity ?? [];
+  const tokens = [...(overrides.tokens ?? [])];
+  const createdToken = overrides.createdToken ?? null;
+  const revokedTokenIds = new Set<string>();
   const setupInfo = overrides.setupInfo ?? {
     executablePath: "/Applications/ThreeStrands.app/Contents/MacOS/ThreeStrands",
     socketPath: "/Users/test/Library/Application Support/app.threestrands.mail/mcp.sock",
@@ -101,6 +116,22 @@ function installMocks(overrides: {
         return undefined;
       case "mcp_add_to_claude_desktop":
         return { installed: setupInfo.claudeDesktopInstalled, opened: setupInfo.claudeDesktopInstalled };
+      case "mcp_list_tokens":
+        return tokens.map((token) =>
+          revokedTokenIds.has(token.id)
+            ? { ...token, revokedAt: "2026-12-26T12:00:00Z" }
+            : token,
+        );
+      case "mcp_create_token":
+        if (createdToken && !tokens.some((t) => t.id === createdToken.token.id)) {
+          tokens.push(createdToken.token);
+        }
+        return createdToken;
+      case "mcp_revoke_token": {
+        const id = (args as { id: string }).id;
+        revokedTokenIds.add(id);
+        return true;
+      }
       default:
         return undefined;
     }
@@ -109,9 +140,15 @@ function installMocks(overrides: {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  window.localStorage.clear();
+  const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(window, "clipboard", {
     configurable: true,
-    value: { writeText: vi.fn().mockResolvedValue(undefined) },
+    value: { writeText },
+  });
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
   });
 });
 
@@ -407,5 +444,184 @@ describe("connected assistants settings", () => {
     expect(within(dialog).queryByRole("button", { name: "Add to Claude Desktop" })).toBeNull();
     // The copyable configuration is still there as the fallback.
     expect(within(dialog).getByRole("button", { name: "Copy Claude Desktop Config" })).toBeInTheDocument();
+  });
+
+  it("creating a token shows the one-time secret and env snippet, dismissing hides it, and nothing is persisted", async () => {
+    const rawToken = "ts_tok_test-secret-value";
+    installMocks({
+      settings: { ...baseSettings, enabled: true },
+      createdToken: {
+        token: {
+          id: "tok-1",
+          label: "Headless laptop",
+          accessLevel: "read_organize",
+          visibleAccounts: null,
+          createdAt: "2026-12-26T10:00:00Z",
+          lastUsedAt: null,
+          revokedAt: null,
+        },
+        rawToken,
+      },
+    });
+    render(<SettingsHarness initialSection="connectedAssistants" />);
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    const labelInput = await within(dialog).findByLabelText("Token Label");
+    fireEvent.change(labelInput, { target: { value: "Headless laptop" } });
+    const levelSelect = within(dialog).getByRole("combobox", { name: "Access Level" });
+    fireEvent.change(levelSelect, { target: { value: "read_organize" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create Token" }));
+
+    expect(await within(dialog).findByText(rawToken)).toBeInTheDocument();
+    expect(dialog).toHaveTextContent(/It will not be shown again/);
+    expect(dialog).toHaveTextContent(
+      `THREESTRANDS_MCP_TOKEN=${rawToken} /Applications/ThreeStrands.app/Contents/MacOS/ThreeStrands mcp`,
+    );
+    expect(invoke).toHaveBeenCalledWith("mcp_create_token", {
+      label: "Headless laptop",
+      accessLevel: "read_organize",
+      visibleAccounts: null,
+    });
+
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Copy token env snippet" }),
+    );
+    await waitFor(() => {
+      expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+        expect.stringContaining(`THREESTRANDS_MCP_TOKEN=${rawToken}`),
+      );
+    });
+
+    // The raw secret must never reach persistent client storage.
+    const storedValues: string[] = [];
+    for (let index = 0; index < window.localStorage.length; index += 1) {
+      const key = window.localStorage.key(index);
+      if (key !== null) storedValues.push(window.localStorage.getItem(key) ?? "");
+    }
+    expect(storedValues.join("\n")).not.toContain(rawToken);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => {
+      expect(within(dialog).queryByText(rawToken)).toBeNull();
+    });
+    expect(dialog).not.toHaveTextContent(rawToken);
+
+    // Creating again and revoking that same token also clears the reveal banner.
+    fireEvent.change(labelInput, { target: { value: "Headless laptop" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create Token" }));
+    expect(await within(dialog).findByText(rawToken)).toBeInTheDocument();
+    fireEvent.click(
+      await within(dialog).findByRole("button", { name: "Revoke Headless laptop" }),
+    );
+    const confirm = await within(dialog).findByRole("group", {
+      name: "Revoke Headless laptop confirmation",
+    });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Revoke Token" }));
+    await waitFor(() => {
+      expect(within(dialog).queryByText(rawToken)).toBeNull();
+    });
+    expect(invoke).toHaveBeenCalledWith("mcp_revoke_token", { id: "tok-1" });
+  });
+
+  it("lists active and revoked tokens with labels, levels, and status, without any secret", async () => {
+    installMocks({
+      settings: { ...baseSettings, enabled: true },
+      tokens: [
+        {
+          id: "tok-1",
+          label: "Headless laptop",
+          accessLevel: "read_only",
+          visibleAccounts: null,
+          createdAt: "2026-12-26T10:00:00Z",
+          lastUsedAt: "2026-12-26T11:00:00Z",
+          revokedAt: null,
+        },
+        {
+          id: "tok-2",
+          label: "Old laptop",
+          accessLevel: "read_organize",
+          visibleAccounts: ["me@example.com"],
+          createdAt: "2026-12-10T10:00:00Z",
+          lastUsedAt: null,
+          revokedAt: "2026-12-20T10:00:00Z",
+        },
+      ],
+    });
+    render(<SettingsHarness initialSection="connectedAssistants" />);
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    const firstRow = (await within(dialog).findByText("Headless laptop")).closest(
+      ".settings-item",
+    ) as HTMLElement;
+    expect(within(firstRow).getByText("Read Only")).toBeInTheDocument();
+    const secondRow = within(dialog).getByText("Old laptop").closest(
+      ".settings-item",
+    ) as HTMLElement;
+    expect(within(secondRow).getByText("Read and Organize")).toBeInTheDocument();
+    expect(dialog).toHaveTextContent(/Active · Created/);
+    expect(dialog).toHaveTextContent(/Revoked · Created/);
+    expect(dialog).not.toHaveTextContent("ts_tok_");
+    expect(
+      within(dialog).getByRole("button", { name: "Revoke Headless laptop" }),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole("button", { name: "Revoke Old laptop" }),
+    ).toBeNull();
+  });
+
+  it("revoking an active token uses InlineConfirm, calls the command, and refreshes the list", async () => {
+    installMocks({
+      settings: { ...baseSettings, enabled: true },
+      tokens: [
+        {
+          id: "tok-1",
+          label: "Headless laptop",
+          accessLevel: "read_organize",
+          visibleAccounts: null,
+          createdAt: "2026-12-26T10:00:00Z",
+          lastUsedAt: null,
+          revokedAt: null,
+        },
+      ],
+    });
+    render(<SettingsHarness initialSection="connectedAssistants" />);
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    const revokeButton = await within(dialog).findByRole("button", {
+      name: "Revoke Headless laptop",
+    });
+    fireEvent.click(revokeButton);
+
+    const confirm = await within(dialog).findByRole("group", {
+      name: "Revoke Headless laptop confirmation",
+    });
+    expect(confirm).toHaveTextContent(/Revoke Headless laptop\?/);
+    expect(
+      vi.mocked(invoke).mock.calls.some(([command]) => command === "mcp_revoke_token"),
+    ).toBe(false);
+
+    fireEvent.click(within(confirm).getByRole("button", { name: "Revoke Token" }));
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("mcp_revoke_token", { id: "tok-1" });
+    });
+    expect(await within(dialog).findByText(/Revoked · Created/)).toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole("button", { name: "Revoke Headless laptop" }),
+    ).toBeNull();
+  });
+
+  it("attaches the token help text to the label input and access level selector", async () => {
+    installMocks({ settings: { ...baseSettings, enabled: true } });
+    render(<SettingsHarness initialSection="connectedAssistants" />);
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    const labelInput = await within(dialog).findByLabelText("Token Label");
+    expect(labelInput).toHaveAccessibleDescription();
+    expect(labelInput).toHaveAccessibleDescription(/shown only once/);
+    expect(labelInput).toHaveAccessibleDescription(/can never send mail/);
+    const levelSelect = within(dialog).getByRole("combobox", { name: "Access Level" });
+    expect(levelSelect).toHaveAccessibleDescription(/shown only once/);
+    expect(levelSelect).toHaveAccessibleDescription(/Revoking a token stops it immediately/);
+    // The selector offers only the two token levels, never send.
+    const options = Array.from(levelSelect.querySelectorAll("option")).map(
+      (option) => option.textContent,
+    );
+    expect(options).toEqual(["Read Only", "Read and Organize"]);
   });
 });
