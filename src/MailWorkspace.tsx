@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import {
   AlarmClock,
   Archive,
@@ -251,15 +251,15 @@ export function MailWorkspace({
   const { effectiveTheme: effectiveThemeValue, loadRemoteImages, fontScale, fontFamily, emailZoom, emailMinimumFontSize, emailTextColors } = preferences;
   // Snapshot before the pointer moves focus away from the selected message text.
   // A new successful disposition can arrive after the optimistic list removal.
-  // Mounting an already empty account never replays an earlier flight.
-  const previousFlight = useRef(inboxRecap.flight);
-  const plane = useRef<SVGSVGElement>(null);
-  useEffect(() => {
-    if (previousFlight.current !== inboxRecap.flight && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
-      plane.current?.classList.add("flying");
+  // Mounting an already empty account never replays an earlier arrival.
+  const previousArrival = useRef(inboxRecap.arrival);
+  const inboxZeroPane = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (previousArrival.current !== inboxRecap.arrival && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      inboxZeroPane.current?.classList.add("entering");
     }
-    previousFlight.current = inboxRecap.flight;
-  }, [inboxRecap.flight]);
+    previousArrival.current = inboxRecap.arrival;
+  }, [inboxRecap.arrival]);
   const captureSelectionRef = useRef<MessageQuote | null | undefined>(undefined);
   // While the next conversation loads, the header already shows the selected
   // list row (subject, labels, account, toolbar state), so it never unmounts
@@ -894,15 +894,16 @@ export function MailWorkspace({
             {showLoadingText ? <p>Loading conversation…</p> : null}
           </div>
         ) : inboxZero ? (
-          <div className="reader-empty inbox-zero">
+          <div
+            className="reader-empty inbox-zero"
+            ref={inboxZeroPane}
+            onAnimationEnd={(event) => {
+              if (event.animationName === "inbox-vista-enter") event.currentTarget.classList.remove("entering");
+            }}
+          >
             <InboxBackdropPicker accounts={accounts.map(account => account.email)} active={activeAccountId} />
             <div className="inbox-zero-copy">
               <MailCheck size={ICON_SIZE.display} aria-hidden="true" />
-              <svg className="inbox-plane" ref={plane} onAnimationEnd={event => event.currentTarget.classList.remove("flying")} viewBox="0 0 48 48" aria-hidden="true">
-                <path fill="currentColor" d="M2 21 46 4 34 44 21 30 15 39 14 26Z" />
-                <path fill="var(--reader)" opacity=".7" d="M14 26 46 4 19 29 15 39Z" />
-                <path fill="currentColor" d="M19 29 24 34 15 39Z" />
-              </svg>
               <p className="inbox-zero-title">Inbox zero</p>
               {inboxRecap.summary ? <p className="inbox-recap">Today · {inboxRecap.summary}</p> : null}
               {inboxChecked ? <p className="inbox-zero-checked">{inboxChecked.text}</p> : null}

@@ -26,6 +26,7 @@ type ThreadMutationResult = CommandResult & { succeededIds: string[] };
 
 type Options = ReturnType<typeof useTriageSession> & Pick<ReturnType<typeof useMailboxThreads>, "loadThreadsRef" | "queryRef" | "setThreads" | "topUpThreads"> & {
   recordInboxAction?: ReturnType<typeof import("./useInboxRecap").useInboxRecap>["record"];
+  onInboxZeroArrival?: () => void;
   threads: Thread[];
   detail: ThreadDetail | null;
   visibleDetail: ThreadDetail | null;
@@ -61,7 +62,7 @@ type Options = ReturnType<typeof useTriageSession> & Pick<ReturnType<typeof useM
 
 /** Applies optimistic mail changes, rollback and undo within the originating view. */
 export function useThreadMutations({
-  recordInboxAction, threads, detail, visibleDetail, selectedId, setSelectedId, setDetail, setThreads, setCheckedIds,
+  recordInboxAction, onInboxZeroArrival, threads, detail, visibleDetail, selectedId, setSelectedId, setDetail, setThreads, setCheckedIds,
   setSyncStatus, setNotice, mailbox, activeAccountId, activeSplitInboxId, includeArchived, activeMessageFilters,
   isThreadMailbox, autoReadDelaySeconds, markReadOnOpen = true, markReadOnArchive, markReadOnTrash = false, afterTriage = "older", triageSessionRef, recordTriageEvent, loadThreadsRef,
   queryRef, refreshMailboxUnreadCounts, refreshSavedSearchCounts, refreshUnreadCounts, adjustUnreadCounts, adjustMailboxUnreadCounts, topUpThreads,
@@ -164,6 +165,11 @@ export function useThreadMutations({
       adjustUnreadCounts(unreadEffect.accounts);
       adjustMailboxUnreadCounts(tabDelta);
     }
+
+    const clearsInboxOptimistically = mailbox === "inbox" && removesFromView && !query
+      && (template.kind === "archive" || template.kind === "trash" || template.kind === "spam")
+      && !activeMessageFilters?.size && threads.length > 0 && threads.every((row) => targetIds.includes(row.id));
+    if (clearsInboxOptimistically) onInboxZeroArrival?.();
 
     setThreads((current) => {
       const mapped = current.map((thread) =>
@@ -295,7 +301,7 @@ export function useThreadMutations({
       ? recordInboxAction?.(
           succeededIds.flatMap(id => previous.get(id)?.accountId ?? []),
           template.kind,
-          stillInView() && !activeMessageFilters?.size && threads.length > 0 && threads.every(row => succeededIds.includes(row.id)),
+          !clearsInboxOptimistically && stillInView() && !activeMessageFilters?.size && threads.length > 0 && threads.every(row => succeededIds.includes(row.id)),
         )
       : undefined;
     const labelName = template.kind === "label" ? template.labelName : undefined;
@@ -373,7 +379,7 @@ export function useThreadMutations({
     selectedId, mailbox, activeSplitInboxId, includeArchived, activeMessageFilters, threads, detail, viewKey, setThreads, setDetail,
     triageSessionRef, setSelectedId, setCheckedIds, recordTriageEvent, loadThreadsRef, queryRef,
     setSyncStatus, setNotice, refreshMailboxUnreadCounts, refreshSavedSearchCounts, refreshUnreadCounts, adjustUnreadCounts,
-    recordInboxAction, adjustMailboxUnreadCounts, topUpThreads, markReadOnArchive, markReadOnTrash, afterTriage,
+    recordInboxAction, onInboxZeroArrival, adjustMailboxUnreadCounts, topUpThreads, markReadOnArchive, markReadOnTrash, afterTriage,
   ]);
 
   const selected = threads.find((thread) => thread.id === selectedId);

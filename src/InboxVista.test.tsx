@@ -53,16 +53,19 @@ it("scopes daily totals and reverses an earlier batch exactly once", () => {
     result.current.record(["a"], "trash", true);
   });
   expect(result.current.summary).toBe("2 archived · 1 moved to Trash");
-  expect(result.current.flight).toBe(1);
+  expect(result.current.arrival).toBe(1);
   rerender({ active: "b" });
   expect(result.current.summary).toBe("1 archived");
   act(() => { undo(); undo(); });
   expect(result.current.summary).toBe("");
   rerender({ active: "a" });
   expect(result.current.summary).toBe("1 moved to Trash");
+  act(() => { result.current.arrive(); });
+  expect(result.current.arrival).toBe(2);
+  expect(result.current.summary).toBe("1 moved to Trash");
 });
 
-it("restores today's counts without replaying the flight and isolates Undo across midnight", () => {
+it("restores today's counts without replaying the arrival and isolates Undo across midnight", () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date(2026, 0, 1, 23, 59, 59));
   const useRecap = () => useInboxRecap([{ email: "a" }], "a");
@@ -71,7 +74,7 @@ it("restores today's counts without replaying the flight and isolates Undo acros
   first.unmount();
   const { result } = renderHook(useRecap);
   expect(result.current.summary).toBe("1 marked as spam");
-  expect(result.current.flight).toBe(0);
+  expect(result.current.arrival).toBe(0);
   let undo: () => void;
   act(() => { undo = result.current.record(["a"], "archive", true); });
   act(() => vi.advanceTimersByTime(1000));

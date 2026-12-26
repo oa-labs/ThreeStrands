@@ -570,6 +570,7 @@ export function App() {
   const { triageSessionRef, recordTriageEvent } = useTriageSession({ visibleDetail, mailbox, includeArchived, messageStackRef });
   const mutateIds = useThreadMutations({
     recordInboxAction: inboxRecap.record,
+    onInboxZeroArrival: inboxRecap.arrive,
     threads, detail, visibleDetail, selectedId, setSelectedId, setDetail, setThreads,
     setCheckedIds, setSyncStatus, setNotice, mailbox, activeAccountId, activeSplitInboxId,
     includeArchived, activeMessageFilters, isThreadMailbox, autoReadDelaySeconds, markReadOnOpen, markReadOnArchive, markReadOnTrash, afterTriage, triageSessionRef, recordTriageEvent,

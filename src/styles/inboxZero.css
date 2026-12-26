@@ -5,7 +5,6 @@
   position: relative;
   overflow: hidden;
   isolation: isolate;
-  background: var(--backdrop-sky-top);
   grid-template-rows: 50% 50%;
   grid-template-columns: 100%;
 }
@@ -14,6 +13,7 @@
   inset: 0;
   pointer-events: none;
   container-type: size;
+  background: var(--inbox-sky, var(--backdrop-sky-top));
 }
 .inbox-landscape { display: block; }
 /* Keep round details in proportion when the terrain is compressed. Anchor
@@ -40,7 +40,6 @@
   --inbox-sky: var(--backdrop-night-top);
   --inbox-ink: var(--backdrop-ink);
   --inbox-secondary: var(--backdrop-ink-soft);
-  background: var(--inbox-sky);
 }
 /* Keep the center of the sky quiet behind the recap, leaving the horizon clear. */
 .inbox-vista::after {
@@ -65,7 +64,7 @@
 .inbox-zero-copy > svg { color: var(--inbox-ink, var(--accent)); }
 .inbox-zero-copy p.inbox-zero-title { color: var(--inbox-ink, var(--text)); }
 .inbox-zero-copy .inbox-recap { color: var(--inbox-ink, var(--text)); margin-bottom: var(--space-2); }
-.inbox-plane, .vista-flock, .vista-motion-only { display: none; }
+.vista-flock, .vista-motion-only { display: none; }
 .vista-meteor { opacity: 0; }
 .inbox-backdrop-picker {
   position: absolute;
@@ -114,17 +113,15 @@
 .inbox-backdrop-dot:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 
 @media (prefers-reduced-motion: no-preference) {
-  .inbox-plane.flying {
-    display: block;
-    opacity: 0;
-    position: absolute;
-    pointer-events: none;
-    width: 3rem;
-    left: 50%;
-    top: 40%;
-    animation: inbox-flight var(--duration-inbox-flight) ease-in-out;
+  .inbox-zero.entering .inbox-vista {
+    animation: inbox-vista-enter var(--duration-inbox-enter) var(--ease-emphasized);
   }
-  .inbox-zero:has(.flying) .inbox-vista { animation: inbox-rise var(--duration-entrance) var(--ease-emphasized); }
+  .inbox-zero.entering .inbox-zero-copy {
+    animation: inbox-copy-enter var(--duration-inbox-copy) var(--ease-emphasized) var(--duration-base) backwards;
+  }
+  .inbox-zero.entering .inbox-backdrop-picker {
+    animation: inbox-picker-enter var(--duration-inbox-picker) ease-out var(--duration-slow) backwards;
+  }
 
   /* Keep the original static silhouettes when motion is reduced. */
   [data-detail]:has(.vista-flock) .landscape-birds { display: none; }
@@ -171,15 +168,14 @@
   55% { opacity: 1; transform: translateX(98px) scaleX(1); }
   100% { opacity: 0; transform: translateX(180px) scaleX(.35); }
 }
-@keyframes inbox-flight {
-  0% { opacity: 0; transform: translate(-48cqw, 15vh) rotate(25deg) scale(.4); }
-  25% { opacity: 1; }
-  52% { transform: translate(-3cqw, -17vh) rotate(52deg); }
-  78% { opacity: 1; transform: translate(18cqw, -12vh) rotate(20deg) scale(.75); }
-  100% { opacity: 0; transform: translate(37cqw, -35vh) scale(.25); }
+@keyframes inbox-vista-enter {
+  from { opacity: 0; transform: translateY(2%) scale(1.04); }
 }
-@keyframes inbox-rise {
-  from { opacity: 0; transform: translateY(8%); }
+@keyframes inbox-copy-enter {
+  from { opacity: 0; transform: translateY(10px); }
+}
+@keyframes inbox-picker-enter {
+  from { opacity: 0; }
 }
 
 /* Keep mailbox controls above the scene. Leave explicitly opened tools and

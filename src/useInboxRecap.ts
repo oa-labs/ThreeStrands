@@ -26,7 +26,7 @@ function loadToday() {
   return { day, totals };
 }
 
-/** Only today's account totals survive a restart. The celebration stays transient. */
+/** Only today's account totals survive a restart. The arrival transition stays transient. */
 export function useInboxRecap(accounts: { email: string }[], active: string | null) {
   const [{ day, totals }, setRecap] = useState(loadToday);
   useEffect(() => {
@@ -53,7 +53,8 @@ export function useInboxRecap(accounts: { email: string }[], active: string | nu
       else removeStorageItem(key);
     } catch { /* Keep the in-memory recap when storage is blocked. */ }
   }, [day, totals]);
-  const [flight, setFlight] = useState(0);
+  const [arrival, setArrival] = useState(0);
+  const arrive = useCallback(() => setArrival((value) => value + 1), []);
   const record = useCallback((ids: string[], action: Action, final: boolean) => {
     const actionDay = localDay(new Date());
     function adjust(delta: number) {
@@ -69,7 +70,7 @@ export function useInboxRecap(accounts: { email: string }[], active: string | nu
       });
     }
     adjust(1);
-    if (final) setFlight(value => value + 1);
+    if (final) setArrival((value) => value + 1);
     let undone = false;
     return () => {
       if (!undone) adjust(-1);
@@ -92,5 +93,5 @@ export function useInboxRecap(accounts: { email: string }[], active: string | nu
     counts.snooze && `${counts.snooze} snoozed`,
     counts.spam && `${counts.spam} marked as spam`,
   ].filter(Boolean).join(" · ");
-  return { summary, flight, record };
+  return { summary, arrival, arrive, record };
 }

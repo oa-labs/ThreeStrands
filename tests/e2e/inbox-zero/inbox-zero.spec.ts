@@ -32,7 +32,7 @@ for (const [phase, hour] of [["day", "17"], ["dusk", "23"], ["night", "03"]] as 
   });
 }
 
-test("Inbox zero landscape celebrates the final archive and respects reduced motion on Undo and retry", async ({ page }) => {
+test("Inbox zero landscape transitions in on the final archive and respects reduced motion on Undo and retry", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.clock.setFixedTime(new Date("2026-11-18T03:43:00Z"));
   await page.addInitScript(() => {
@@ -48,14 +48,20 @@ test("Inbox zero landscape celebrates the final archive and respects reduced mot
   }
   await expect(page.getByText("Today · 3 archived")).toBeVisible();
   await expect(page.locator(".inbox-landscape")).toBeVisible();
-  await expect(page.locator(".inbox-plane")).toHaveCSS("animation-name", "inbox-flight");
+  await expect(page.locator(".inbox-plane")).toHaveCount(0);
+  await expect(page.locator(".inbox-vista")).toHaveCSS("animation-name", "inbox-vista-enter");
+  await expect(page.locator(".inbox-zero-copy")).toHaveCSS("animation-name", "inbox-copy-enter");
+  await expect(page.locator(".inbox-backdrop-picker")).toHaveCSS("animation-name", "inbox-picker-enter");
+  await expect(page.locator(".inbox-zero")).not.toHaveClass(/\bentering\b/);
+  await expect(page.locator(".inbox-vista")).toHaveCSS("animation-name", "none");
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.getByRole("button", { name: "Undo" }).click();
   await expect(threadOptions(page)).toHaveCount(1);
   await threadOptions(page).first().click();
   await page.keyboard.press("e");
   await expect(page.getByText("Today · 3 archived")).toBeVisible();
-  await expect(page.locator(".inbox-plane")).toBeHidden();
+  await expect(page.locator(".inbox-zero")).not.toHaveClass(/\bentering\b/);
+  await expect(page.locator(".inbox-vista")).toHaveCSS("animation-name", "none");
   await page.getByRole("button", { name: "Undo" }).click();
   await threadOptions(page).first().click();
   await page.keyboard.press("h");
@@ -68,7 +74,8 @@ test("Inbox zero landscape celebrates the final archive and respects reduced mot
   await page.keyboard.press("g");
   await page.keyboard.press("i");
   await expect(page.getByText("Today · 2 archived · 1 snoozed")).toBeVisible();
-  await expect(page.locator(".inbox-plane")).toBeHidden();
+  await expect(page.locator(".inbox-zero")).not.toHaveClass(/\bentering\b/);
+  await expect(page.locator(".inbox-vista")).toHaveCSS("animation-name", "none");
   for (const viewport of [{ width: 1917, height: 1050 }, { width: 1180, height: 900 }, { width: 2560, height: 900 }, { width: 1000, height: 1000 }]) {
     await page.setViewportSize(viewport);
     await expect.poll(async () => page.locator(".inbox-zero").evaluate(pane => {
@@ -88,7 +95,7 @@ test("Inbox zero landscape celebrates the final archive and respects reduced mot
     await expect(page.locator('.inbox-landscape [data-orb] circle[clip-path]')).toBeInViewport({ ratio: 0.99 });
   }
 });
-test("Inbox zero landscape picker cycles backdrops without replaying the celebration", async ({ page }) => {
+test("Inbox zero landscape picker cycles backdrops without replaying the arrival transition", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.goto("/");
   await page.getByRole("button", { name: "Hide Getting Started" }).click();
@@ -106,7 +113,8 @@ test("Inbox zero landscape picker cycles backdrops without replaying the celebra
   await expect(notice).toBeVisible();
   expect((await notice.boundingBox())!.y + (await notice.boundingBox())!.height).toBeLessThan((await picker.boundingBox())!.y);
   await expect(picker.getByRole("radio", { checked: true })).toHaveCount(1);
-  await expect(page.locator(".inbox-plane")).toBeHidden();
+  await expect(page.locator(".inbox-zero")).not.toHaveClass(/\bentering\b/);
+  await expect(page.locator(".inbox-vista")).toHaveCSS("animation-name", "none");
   await picker.getByRole("radio", { name: "Lighthouse" }).click();
   await expect(scene.locator('[data-detail="lighthouse"]')).toBeVisible();
   await dots.nth(1).focus();
@@ -120,7 +128,8 @@ test("Inbox zero landscape picker cycles backdrops without replaying the celebra
   await expect(dots.first()).toBeChecked();
   await page.keyboard.press("ArrowRight");
   await expect(page.getByText("Today · 3 archived")).toBeVisible();
-  await expect(page.locator(".inbox-plane")).toBeHidden();
+  await expect(page.locator(".inbox-zero")).not.toHaveClass(/\bentering\b/);
+  await expect(page.locator(".inbox-vista")).toHaveCSS("animation-name", "none");
   await page.keyboard.press("g");
   await page.keyboard.press("a");
   await expect(threadOptions(page).first()).toBeVisible();
