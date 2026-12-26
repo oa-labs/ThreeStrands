@@ -1,12 +1,13 @@
-import { Plus } from "lucide-react";
-import { useEffect, useState } from "react";
-import type { Thread, ThreadTask } from "./domain";
+import { Paperclip, Plus } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { TaskAttachment, Thread, ThreadTask } from "./domain";
 import { mailClient } from "./data/client";
 import { HoverTooltip } from "./AppChrome";
 import { errorMessage } from "./errors";
 import { ContextRow, ContextSection } from "./ContextSections";
 import { formatDue, isActiveTaskStatus, isCompletedToday, isDue, isOverdue } from "./taskViews";
 import { ICON_SIZE } from "./iconSizes";
+import { subscribeTaskAttachmentsChanged } from "./taskAttachments";
 
 /**
  * Open tasks linked to the conversation, followed by open tasks from other
@@ -28,6 +29,27 @@ export function ThreadTasks({ thread, contactId = null, refreshKey, onAddTask, o
   const [tasks, setTasks] = useState<ThreadTask[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
+  const [attachmentCounts, setAttachmentCounts] = useState<ReadonlyMap<string, number>>(() => new Map());
+
+  const attachmentLoadSeq = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const loadAttachmentCounts = useCallback(() => {
+    const seq = ++attachmentLoadSeq.current;
+    void mailClient.listTaskAttachments()
+      .then((attachments: TaskAttachment[]) => {
+        if (!mountedRef.current || seq !== attachmentLoadSeq.current) return;
+        const counts = new Map<string, number>();
+        for (const attachment of attachments) counts.set(attachment.taskId, (counts.get(attachment.taskId) ?? 0) + 1);
+        setAttachmentCounts(counts);
+      })
+      .catch(() => undefined);
+  }, []);
+  useEffect(() => { loadAttachmentCounts(); }, [loadAttachmentCounts, refreshKey]);
+  useEffect(() => subscribeTaskAttachmentsChanged(loadAttachmentCounts), [loadAttachmentCounts]);
 
   const threadId = thread?.id ?? null;
   const accountId = thread?.accountId ?? null;
@@ -78,6 +100,9 @@ export function ThreadTasks({ thread, contactId = null, refreshKey, onAddTask, o
       rows={tasks.map((task) => {
         const due = formatDue(task);
         const done = !isActiveTaskStatus(task.status);
+        const attachmentCount = attachmentCounts.get(task.id) ?? 0;
+        const attachmentLabel = `${attachmentCount} ${attachmentCount === 1 ? "attachment" : "attachments"}`;
+        const followUpButton = task.kind === "follow_up" && isDue(task) ? <button type="button" className="btn btn-sm task-follow-up-button" onClick={() => onDraftFollowUp(task)}>Draft Follow-Up</button> : null;
         return <ContextRow
           as="article"
           key={task.id}
@@ -98,7 +123,10 @@ export function ThreadTasks({ thread, contactId = null, refreshKey, onAddTask, o
           dateClassName={due && isOverdue(task) ? "task-due-overdue" : undefined}
           detail={task.threadId !== thread?.id && task.subjectSnapshot ? task.subjectSnapshot : undefined}
           onActivate={() => onEditTask(task)}
-          trailing={task.kind === "follow_up" && isDue(task) ? <button type="button" className="btn btn-sm task-follow-up-button" onClick={() => onDraftFollowUp(task)}>Draft Follow-Up</button> : undefined}
+          trailing={attachmentCount > 0 || followUpButton ? <>
+            {attachmentCount > 0 ? <span className="context-task-attachments" title={attachmentLabel}><Paperclip size={ICON_SIZE.xs} aria-hidden="true" /><span className="sr-only">{attachmentLabel}</span></span> : null}
+            {followUpButton}
+          </> : undefined}
         />;
       }).concat(error ? [<p className="form-error" role="alert" key="error">{error}</p>] : [])}
     /> : null}

@@ -3,9 +3,14 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Modal } from "./AppChrome";
 import { convertDueInputValue, dateTimeInputValue, isValidTimeZone, listSupportedTimeZones } from "./calendarTime";
 import { isEditableTarget } from "./commands";
-import type { Goal, TaskDueKind, TaskKind, TaskStatus, ThreadTask, UpdateTaskRequest } from "./domain";
+import type { Goal, TaskAttachment, TaskDueKind, TaskKind, TaskStatus, ThreadTask, UpdateTaskRequest } from "./domain";
 import { errorMessage } from "./errors";
 import { formatPeriod, GOAL_HORIZON_LABELS, GOAL_HORIZONS, goalOptionsForTask } from "./goals";
+import { AttachmentIcon } from "./AttachmentIcon";
+import { InlineConfirm } from "./InlineConfirm";
+import { mailClient } from "./data/client";
+import { MAX_TASK_ATTACHMENT_BYTES, subscribeTaskAttachmentsChanged, TASK_ATTACHMENTS_CHANGED } from "./taskAttachments";
+import { formatAttachmentSize } from "./threadPresentation";
 
 /** The longest repeat interval the task store accepts. */
 export const MAX_REPEAT_INTERVAL_DAYS = 365;
@@ -87,6 +92,87 @@ export function taskDetailChanges(task: ThreadTask, drafts: TaskDetailDrafts): {
   return { request, errors };
 }
 
+/** One pinned task file: its name opens it, with Save and confirmed Remove beside it. A file still arriving shows "Syncing…" and disables Open and Save; Remove stays available. */
+export function TaskAttachmentRow({ attachment, stacked = false, onChanged, onError }: {
+  attachment: TaskAttachment;
+  stacked?: boolean;
+  onChanged(): void;
+  onError(message: string | null): void;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const removeRef = useRef<HTMLButtonElement>(null);
+  const open = () => {
+    onError(null);
+    void mailClient.openTaskAttachment(attachment.id).catch((reason) => onError(errorMessage(reason)));
+  };
+  const save = () => {
+    onError(null);
+    void mailClient.saveTaskAttachment(attachment.id).catch((reason) => onError(errorMessage(reason)));
+  };
+  const confirmRemove = () => {
+    setBusy(true);
+    onError(null);
+    void mailClient.removeTaskAttachment(attachment.id)
+      .then(() => { setConfirming(false); onChanged(); })
+      .catch((reason) => { setBusy(false); onError(errorMessage(reason)); });
+  };
+  return <li className="task-attachment-row">
+    <AttachmentIcon filename={attachment.name} mimeType={attachment.mimeType} size="sm" />
+    <button type="button" className="btn-link task-attachment-open" disabled={!attachment.available} onClick={open}>{attachment.name}</button>
+    <span className="task-attachment-size">{formatAttachmentSize(attachment.size)}</span>
+    {!attachment.available ? <span className="task-attachment-syncing">Syncing…</span> : null}
+    <button type="button" className="btn btn-sm" disabled={!attachment.available || busy} aria-label={`Save ${attachment.name} as…`} onClick={save}>Save</button>
+    <button ref={removeRef} type="button" className="btn btn-sm" disabled={busy || confirming} aria-label={`Remove ${attachment.name}`} onClick={() => setConfirming(true)}>Remove</button>
+    {confirming ? (
+      <div className="task-attachment-confirm">
+        <InlineConfirm
+          ariaLabel={`Remove ${attachment.name}`}
+          cancelLabel="Cancel"
+          focusCancel
+          stacked={stacked}
+          disabled={busy}
+          onCancel={() => { setConfirming(false); requestAnimationFrame(() => removeRef.current?.focus()); }}
+          actions={[{ label: busy ? "Removing…" : "Remove", className: "btn-danger-strong", onClick: confirmRemove }]}
+        >
+          Remove {attachment.name} from this task across your synced devices?
+        </InlineConfirm>
+      </div>
+    ) : null}
+  </li>;
+}
+
+/** "Attach File…" backed by a hidden file input; onChanged runs once the file is stored. */
+export function AttachTaskFileButton({ taskId, onChanged, onError }: {
+  taskId: string;
+  onChanged(): void;
+  onError(message: string | null): void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  return <>
+    <button type="button" className="btn btn-sm task-attach-file-button" onClick={() => inputRef.current?.click()}>Attach File…</button>
+    <input
+      ref={inputRef}
+      type="file"
+      hidden
+      aria-label="Attach File…"
+      onChange={(event) => {
+        const file = event.target.files?.[0];
+        event.target.value = "";
+        if (!file) return;
+        if (file.size > MAX_TASK_ATTACHMENT_BYTES) {
+          onError("This file is larger than 20 MB, the most a task can hold.");
+          return;
+        }
+        onError(null);
+        void mailClient.addTaskAttachment(taskId, file)
+          .then(() => { onError(null); onChanged(); })
+          .catch((reason) => onError(errorMessage(reason)));
+      }}
+    />
+  </>;
+}
+
 const STATUS_OPTIONS: { value: TaskStatus; label: string }[] = [
   { value: "open", label: "To Do" },
   { value: "in_progress", label: "In Progress" },
@@ -128,6 +214,9 @@ export function TaskDetailDialog({
   const [drafts, setDrafts] = useState(() => draftStore?.get(task.id) ?? taskDetailDrafts(task));
   const [errors, setErrors] = useState<string[]>([]);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [attachments, setAttachments] = useState<TaskAttachment[]>([]);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const attachmentsHeadingId = useId();
   const draftsRef = useRef(drafts);
   draftsRef.current = drafts;
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -148,7 +237,27 @@ export function TaskDetailDialog({
     setDrafts(draftStore?.get(task.id) ?? taskDetailDrafts(task));
     setErrors([]);
     setSaveError(null);
+    setAttachments([]);
+    setAttachmentError(null);
   }
+
+  const attachmentLoadSeq = useRef(0);
+  useEffect(() => {
+    let active = true;
+    const load = () => {
+      const seq = ++attachmentLoadSeq.current;
+      void mailClient.listTaskAttachments(task.id)
+        .then((loaded) => { if (active && seq === attachmentLoadSeq.current) setAttachments(loaded); })
+        .catch((reason) => { if (active && seq === attachmentLoadSeq.current) setAttachmentError(errorMessage(reason)); });
+    };
+    load();
+    const unsubscribe = subscribeTaskAttachmentsChanged(load);
+    return () => { active = false; unsubscribe(); };
+  }, [task.id]);
+
+  const attachmentsChanged = () => {
+    window.dispatchEvent(new Event(TASK_ATTACHMENTS_CHANGED));
+  };
 
   const observedTask = useRef(task);
   useEffect(() => {
@@ -301,6 +410,14 @@ export function TaskDetailDialog({
           <span>Description</span>
           <textarea value={drafts.notes} onChange={(event) => change("notes", event.target.value)} onBlur={() => commit()} rows={5} maxLength={8000} placeholder="Add a description" />
         </label>
+        <section className="task-attachments" aria-labelledby={attachmentsHeadingId}>
+          <h3 id={attachmentsHeadingId} className="eyebrow">Attachments</h3>
+          {attachments.length ? <ul className="task-attachment-list">
+            {attachments.map((attachment) => <TaskAttachmentRow key={attachment.id} attachment={attachment} stacked={embedded} onChanged={attachmentsChanged} onError={setAttachmentError} />)}
+          </ul> : null}
+          <AttachTaskFileButton taskId={task.id} onChanged={attachmentsChanged} onError={setAttachmentError} />
+          {attachmentError ? <p className="form-error" role="alert">{attachmentError}</p> : null}
+        </section>
         {messages.map((message) => <p key={message} className="form-error" role="alert">{message}</p>)}
         <DoneByEmail task={task} onOpen={(threadId) => { close(); onOpenThread(threadId); }} />
         <p id={saveNoteId} className="task-detail-save-note">Changes save automatically</p>

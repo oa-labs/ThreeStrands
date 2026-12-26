@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TaskSidebar, type TaskWorkspaceHandle } from "./TaskSidebar";
 import { mailClient } from "./data/client";
 import { expectPrimaryActionLast, expectSharedButtons } from "./test/sharedButtons";
-import type { Goal, ThreadTask } from "./domain";
+import type { Goal, TaskAttachment, ThreadTask, WorkspaceFile } from "./domain";
 import { formatPeriod, periodFor, shiftPeriod } from "./goals";
 import { runWorkspaceCommand, workspaceCommandAvailable } from "./workspaceCommands";
 
@@ -2163,5 +2163,42 @@ describe("TaskSidebar board status menu", () => {
     expect(dialog.getAllByRole("region", { name: "Conversations" })).toHaveLength(1);
     expect(dialog.getAllByText("Budget")).toHaveLength(1);
     expect(dialog.getByRole("textbox", { name: "Title" })).toHaveAccessibleDescription("Changes save automatically");
+  });
+
+  it("shows a paperclip count on cards whose tasks have pinned files", async () => {
+    const pinned = (id: string, taskId: string): TaskAttachment => ({
+      id, taskId, name: `${id}.pdf`, mimeType: "application/pdf", size: 10, image: false, available: true, createdAt: "2026-10-01T10:00:00Z",
+    });
+    vi.spyOn(mailClient, "listTasks").mockResolvedValue([workspaceTask("with-files", { title: "With files" }), workspaceTask("plain", { title: "Plain" })]);
+    vi.spyOn(mailClient, "listTaskAttachments").mockResolvedValue([pinned("a", "with-files"), pinned("b", "with-files")]);
+    render(<TaskSidebar accountId="you@example.com" onOpenThread={vi.fn()} />);
+
+    const card = (await screen.findByText("With files", { selector: "strong" })).closest("article")!;
+    await waitFor(() => expect(within(card).getByText("2 attachments")).toBeInTheDocument());
+    expect(card.querySelector(".task-card-attachments svg")).not.toBeNull();
+    const plain = screen.getByText("Plain", { selector: "strong" }).closest("article")!;
+    expect(plain.querySelector(".task-card-attachments")).toBeNull();
+  });
+
+  it("leaves mail files already pinned to the selected task out of its related Files", async () => {
+    const pinned: TaskAttachment = {
+      id: "pin-1", taskId: "t", name: "pinned.pdf", mimeType: "application/pdf", size: 10, image: false, available: true,
+      createdAt: "2026-10-01T10:00:00Z", sourceMessageId: "m1", sourceAttachmentId: "part:0.1",
+    };
+    const file = (messageId: string, filename: string): WorkspaceFile => ({
+      accountId: "you@example.com", messageId, threadId: "thread-1", subject: "Budget", sentAt: "2026-10-01T10:00:00Z",
+      sender: "sam@example.com", direction: "received", attachment: { id: "part:0.1", filename, mimeType: "application/pdf", size: 10 }, starred: false, availability: "unknown",
+    });
+    vi.spyOn(mailClient, "listTasks").mockResolvedValue([workspaceTask("t", { title: "Reply to Sam", threadId: "thread-1", subjectSnapshot: "Budget" })]);
+    vi.spyOn(mailClient, "listTaskAttachments").mockResolvedValue([pinned]);
+    vi.spyOn(mailClient, "contextCandidates").mockResolvedValue([]);
+    vi.spyOn(mailClient, "listFiles").mockResolvedValue({ files: [file("m1", "pinned.pdf"), file("m2", "other.pdf")], total: 2 });
+    render(<TaskSidebar accountId="you@example.com" onOpenThread={vi.fn()} />);
+
+    const dialog = await openTask("Reply to Sam");
+    const files = await dialog.findByRole("region", { name: "Files" });
+    await waitFor(() => expect(within(files).getAllByRole("button", { name: /other\.pdf/ }).length).toBeGreaterThan(0));
+    await waitFor(() => expect(within(files).queryByRole("button", { name: /pinned\.pdf/ })).not.toBeInTheDocument());
+    expect(files.querySelector(".context-count")).toHaveTextContent("1");
   });
 });

@@ -116,6 +116,17 @@ describe("automatic workspace context", () => {
     await act(async()=>resolveSecond([{threadId:"orion",accountId:"work@example.com",subject:"Orion forecast",sentAt:"2026-10-01T10:00:00Z",participants:["alice@example.com"]}]));
     expect(await screen.findByRole("button",{name:/Orion forecast/})).toBeInTheDocument();
   });
+  it("leaves files already pinned to the task out of Files",async()=>{
+    vi.spyOn(mailClient,"contextCandidates").mockResolvedValue([{threadId:"atlas",accountId:"work@example.com",subject:"Atlas forecast",sentAt:"2026-10-01T10:00:00Z",participants:["alice@example.com"]}]);
+    const file=(messageId:string,filename:string):WorkspaceFile=>({accountId:"work@example.com",messageId,threadId:"atlas",subject:"Atlas forecast",sentAt:"2026-10-01T10:00:00Z",sender:"alice@example.com",direction:"received",attachment:{id:"part:0.1",filename,mimeType:"application/pdf",size:10},starred:false,availability:"unknown"});
+    vi.spyOn(mailClient,"listFiles").mockResolvedValue({files:[file("m1","pinned.pdf"),file("m2","other.pdf")],total:2});
+    render(<WorkspaceRelatedContext accountIds={["work@example.com"]} onOpenThread={vi.fn()} target={task("Prepare Atlas forecast")} pinnedAttachments={[{sourceMessageId:"m1",sourceAttachmentId:"part:0.1"}]} />);
+    const sectionEl=await screen.findByRole("region",{name:/Files/});
+    const section=within(sectionEl);
+    expect(section.queryByRole("button",{name:/pinned\.pdf/})).not.toBeInTheDocument();
+    expect(section.getAllByRole("button",{name:/other\.pdf/}).length).toBeGreaterThan(0);
+    expect(sectionEl.querySelector(".context-count")).toHaveTextContent("1");
+  });
   it("keeps rows and shows the error when a same-target reload fails",async()=>{
     const candidates=vi.spyOn(mailClient,"contextCandidates").mockResolvedValue([{threadId:"atlas",accountId:"work@example.com",subject:"Atlas forecast",sentAt:"2026-10-01T10:00:00Z",participants:["alice@example.com"]}]);
     const file:WorkspaceFile={accountId:"work@example.com",messageId:"m1",threadId:"atlas",subject:"Atlas forecast",sentAt:"2026-10-01T10:00:00Z",sender:"alice@example.com",direction:"received",attachment:{id:"part:0.1",filename:"atlas.pdf",mimeType:"application/pdf",size:10},starred:false,availability:"unknown"};
