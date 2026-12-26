@@ -102,6 +102,7 @@ import { useCalendarAccounts } from "./useCalendarAccounts";
 import { taskOwnerAccounts } from "./taskAccounts";
 import { useGoogleOAuthClients } from "./useGoogleOAuthClients";
 import { useAiAvailability } from "./useAiAvailability";
+import { hydrateAiModelPrices, refreshAiCatalogPricesIfStale } from "./aiSettings";
 import { useAppCommandContext } from "./useAppCommandContext";
 import { useAppPreferences } from "./useAppPreferences";
 import { useCommandExecution, useCommandUndo } from "./useCommandExecution";
@@ -181,6 +182,9 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>(readSettingsSection);
   useEffect(() => saveSettingsSection(settingsSection), [settingsSection]);
+  useEffect(() => {
+    void hydrateAiModelPrices().then(() => refreshAiCatalogPricesIfStale()).catch(() => {});
+  }, []);
   const openSettingsAt = useCallback((section?: SettingsSection) => {
     if (section) setSettingsSection(section);
     setSettingsOpen(true);

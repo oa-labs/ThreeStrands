@@ -1,5 +1,9 @@
+import { act, renderHook } from "@testing-library/react";
 import { testAiConnection } from "./aiRequests";
 import { afterEach, describe, expect, it, vi } from "vitest";
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+import { invoke } from "@tauri-apps/api/core";
+import { installTauriInternals } from "./test/tauriInternals";
 import {
   clearAiApiKey,
   DEFAULT_AI_FEATURES,
@@ -14,6 +18,8 @@ import {
   readAiPrices,
   resolveAiPrice,
   saveAiCatalogPrices,
+  saveAiCustomEndpointId,
+  saveAiCustomEndpoints,
   saveAiPrice,
   isAiApiKeyConfigured,
   listAiModels,
@@ -21,6 +27,16 @@ import {
   readAiProvider,
   readAiRequestConfig,
   AI_MODEL_TIERS,
+  AI_CATALOG_REFRESH_TTL_SECONDS,
+  aiPriceKey,
+  hydrateAiModelPrices,
+  readAiCatalogRefreshedAt,
+  readAiModelsForProvider,
+  readAiUserPrice,
+  refreshAiCatalogPricesIfStale,
+  saveAiModelsForProvider,
+  subscribeAiPrices,
+  useAiPrices,
   saveAiEndpoint,
   saveAiFastModel,
   saveAiFeatures,
@@ -28,6 +44,7 @@ import {
   saveAiProvider,
   setAiApiKey,
 } from "./aiSettings";
+import { readExportablePreferences } from "./userPreferences";
 
 describe("AI provider preferences", () => {
   afterEach(() => {
@@ -48,8 +65,9 @@ describe("AI provider preferences", () => {
   });
 
   it("offers provider-specific model suggestions", () => {
-    expect(AI_MODEL_SUGGESTIONS.openai).toContain("gpt-4o-mini");
-    expect(AI_MODEL_SUGGESTIONS.anthropic.length).toBeGreaterThan(0);
+    expect(AI_MODEL_SUGGESTIONS.openai).toEqual(["gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini", "o4-mini"]);
+    expect(AI_MODEL_SUGGESTIONS.anthropic).toEqual(["claude-sonnet-5", "claude-sonnet-4-6", "claude-haiku-4-5"]);
+    expect(AI_MODEL_SUGGESTIONS.openrouter).toEqual(["openai/gpt-4o", "anthropic/claude-sonnet-4.6", "google/gemini-2.5-flash"]);
     expect(AI_MODEL_SUGGESTIONS.custom).toEqual([]);
   });
 
@@ -109,6 +127,11 @@ describe("AI provider preferences", () => {
     }
     expect(canListAiModels("none", true)).toBe(false);
     expect(canListAiModels("custom", true)).toBe(false);
+    // A custom endpoint lists best-effort with a URL and no key.
+    expect(canListAiModels("custom", true, true)).toBe(true);
+    expect(canListAiModels("custom", false, true)).toBe(true);
+    expect(canListAiModels("custom", null, true)).toBe(true);
+    expect(canListAiModels("custom", true, false)).toBe(false);
   });
 
   it("sends reading and copying work to the fast model and reasoning work to the main model", () => {
@@ -254,7 +277,7 @@ describe("AI API key storage (non-Tauri fallback)", () => {
   });
 
   describe("catalog prices", () => {
-    const model = (id: string, price?: { inputPerMillion: number; outputPerMillion: number } | null) => ({ id, label: null, price });
+    const model = (id: string, price?: { inputPerMillion: number; outputPerMillion: number; cacheReadPerMillion?: number; cacheWritePerMillion?: number } | null) => ({ id, label: null, price });
 
     it("resolves the user's price over the catalog's, and falls back when it is cleared", () => {
       saveAiCatalogPrices("straitly", [model("a", { inputPerMillion: 3, outputPerMillion: 15 })]);
@@ -289,6 +312,224 @@ describe("AI API key storage (non-Tauri fallback)", () => {
       expect(readAiCatalogPrices()).toEqual({});
       saveAiCatalogPrices("straitly", [model("ok", { inputPerMillion: 1, outputPerMillion: 2 })]);
       expect(readAiPrices()).toEqual({});
+    });
+
+    it("keeps valid cache rates and drops prices with invalid cache rates", () => {
+      saveAiCatalogPrices("anthropic", [
+        model("claude", { inputPerMillion: 3, outputPerMillion: 15, cacheReadPerMillion: 0.3, cacheWritePerMillion: 3.75 }),
+        model("bad-cache", { inputPerMillion: 1, outputPerMillion: 2, cacheReadPerMillion: -1 }),
+      ]);
+      expect(catalogAiPrice("anthropic", "claude")).toEqual({ inputPerMillion: 3, outputPerMillion: 15, cacheReadPerMillion: 0.3, cacheWritePerMillion: 3.75 });
+      expect(catalogAiPrice("anthropic", "bad-cache")).toBeUndefined();
+    });
+
+    it("scopes custom prices by endpoint id with the legacy bare fallback in native order", () => {
+      expect(aiPriceKey("custom", "m", "ep1")).toBe("custom:ep1:m");
+      expect(aiPriceKey("custom", "m")).toBe("custom:m");
+      expect(aiPriceKey("custom", "m", "  ")).toBe("custom:m");
+      expect(aiPriceKey("openai", "m", "ep1")).toBe("openai:m");
+      saveAiCatalogPrices("custom", [model("m", { inputPerMillion: 9, outputPerMillion: 9 })], "ep1");
+      saveAiCatalogPrices("custom", [model("m", { inputPerMillion: 8, outputPerMillion: 8 })]);
+      // The user's legacy bare entry beats the endpoint-scoped catalog entry.
+      saveAiPrice("custom", "m", { inputPerMillion: 7, outputPerMillion: 7 });
+      expect(readAiUserPrice("custom", "m", "ep1")).toEqual({ inputPerMillion: 7, outputPerMillion: 7 });
+      expect(resolveAiPrice("custom", "m", "ep1")).toEqual({ inputPerMillion: 7, outputPerMillion: 7 });
+      expect(catalogAiPrice("custom", "m", "ep1")).toEqual({ inputPerMillion: 9, outputPerMillion: 9 });
+      // The endpoint-scoped user entry beats the legacy one.
+      saveAiPrice("custom", "m", { inputPerMillion: 6, outputPerMillion: 6 }, "ep1");
+      expect(resolveAiPrice("custom", "m", "ep1")).toEqual({ inputPerMillion: 6, outputPerMillion: 6 });
+      expect(resolveAiPrice("custom", "m")).toEqual({ inputPerMillion: 7, outputPerMillion: 7 });
+      // Clearing both user entries falls back to the scoped catalog entry.
+      saveAiPrice("custom", "m", null, "ep1");
+      saveAiPrice("custom", "m", null);
+      expect(resolveAiPrice("custom", "m", "ep1")).toEqual({ inputPerMillion: 9, outputPerMillion: 9 });
+    });
+
+    it("keeps named-endpoint keys when replacing bare custom prices and stores colon model ids", () => {
+      saveAiCatalogPrices("custom", [model("model", { inputPerMillion: 1, outputPerMillion: 2 })], "ep1");
+      saveAiCatalogPrices("custom", [model("bare", { inputPerMillion: 3, outputPerMillion: 4 })]);
+      saveAiCatalogPrices("custom", [model("llama3:8b", { inputPerMillion: 0.5, outputPerMillion: 1.5 })]);
+      expect(readAiCatalogPrices()).toEqual({
+        "custom:ep1:model": { inputPerMillion: 1, outputPerMillion: 2 },
+        "custom:llama3:8b": { inputPerMillion: 0.5, outputPerMillion: 1.5 },
+      });
+      expect(readAiCatalogRefreshedAt()["custom:ep1"]).toBeTypeOf("number");
+      expect(readAiCatalogRefreshedAt().custom).toBeTypeOf("number");
+    });
+
+    it("stamps the refreshed slot time when one is given", () => {
+      saveAiCatalogPrices("openrouter", [model("m", { inputPerMillion: 1, outputPerMillion: 2 })], null, 123);
+      expect(readAiCatalogRefreshedAt()).toEqual({ openrouter: 123 });
+    });
+
+    it("notifies subscribers and keeps the hook snapshot referentially stable", () => {
+      const listener = vi.fn();
+      const unsubscribe = subscribeAiPrices(listener);
+      const { result, rerender } = renderHook(() => useAiPrices());
+      const first = result.current;
+      rerender();
+      expect(result.current).toBe(first);
+      act(() => { saveAiPrice("openai", "gpt", { inputPerMillion: 1, outputPerMillion: 2 }); });
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(result.current).not.toBe(first);
+      expect(result.current.effectivePrices["openai:gpt"]).toEqual({ inputPerMillion: 1, outputPerMillion: 2 });
+      const second = result.current;
+      rerender();
+      expect(result.current).toBe(second);
+      unsubscribe();
+      act(() => { saveAiPrice("openai", "gpt", null); });
+      expect(listener).toHaveBeenCalledTimes(1);
+    });
+
+    it("remembers the last models per provider on this device only", () => {
+      expect(readAiModelsForProvider("openai")).toEqual({ model: "", fastModel: "" });
+      saveAiModelsForProvider("openai", "gpt-4o", "gpt-4o-mini");
+      saveAiModelsForProvider("custom", "local", "local-fast", "ep1");
+      expect(readAiModelsForProvider("openai")).toEqual({ model: "gpt-4o", fastModel: "gpt-4o-mini" });
+      expect(readAiModelsForProvider("custom", "ep1")).toEqual({ model: "local", fastModel: "local-fast" });
+      expect(readAiModelsForProvider("custom")).toEqual({ model: "", fastModel: "" });
+      expect(readExportablePreferences().aiModel).not.toBe("gpt-4o");
+    });
+
+    it("hydrates and refreshes as no-ops outside Tauri", async () => {
+      expect(AI_CATALOG_REFRESH_TTL_SECONDS).toBe(86_400);
+      await expect(hydrateAiModelPrices()).resolves.toBeUndefined();
+      await expect(refreshAiCatalogPricesIfStale()).resolves.toBeUndefined();
+      await expect(refreshAiCatalogPricesIfStale({ force: true })).resolves.toBeUndefined();
+    });
+  });
+
+  describe("native price sync and catalog refresh (Tauri)", () => {
+    afterEach(() => {
+      vi.mocked(invoke).mockReset();
+      delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+      localStorage.clear();
+    });
+
+    it("hydrates authoritative snapshots from sync_ai_model_prices and ignores malformed responses", async () => {
+      installTauriInternals();
+      saveAiPrice("openai", "gpt-4o", { inputPerMillion: 2, outputPerMillion: 8 });
+      const invokeMock = vi.mocked(invoke);
+      invokeMock.mockResolvedValueOnce({
+        userPrices: { "openai:gpt-4o": { inputPerMillion: 5, outputPerMillion: 15 } },
+        catalogPrices: { "openrouter:m": { inputPerMillion: 1, outputPerMillion: 2 } },
+        catalogRefreshedAt: { openrouter: 999 },
+      });
+
+      await hydrateAiModelPrices();
+      expect(invokeMock).toHaveBeenCalledWith("sync_ai_model_prices", {
+        userPrices: { "openai:gpt-4o": { inputPerMillion: 2, outputPerMillion: 8 } },
+        catalogPrices: {},
+      });
+      expect(readAiPrices()).toEqual({ "openai:gpt-4o": { inputPerMillion: 5, outputPerMillion: 15 } });
+      expect(readAiCatalogPrices()).toEqual({ "openrouter:m": { inputPerMillion: 1, outputPerMillion: 2 } });
+      expect(readAiCatalogRefreshedAt()).toEqual({ openrouter: 999 });
+
+      invokeMock.mockResolvedValueOnce("not-a-snapshot");
+      await hydrateAiModelPrices();
+      expect(readAiPrices()).toEqual({ "openai:gpt-4o": { inputPerMillion: 5, outputPerMillion: 15 } });
+    });
+
+    it("serializes native price writes and ignores stale snapshots after a newer local edit", async () => {
+      installTauriInternals();
+      const order: string[] = [];
+      let resolveFirst!: (snapshot: unknown) => void;
+      vi.mocked(invoke).mockImplementation((command, args) => {
+        const model = (args as { model?: string } | undefined)?.model ?? command;
+        order.push(`start:${model}`);
+        if (model === "first") {
+          return new Promise((resolve) => { resolveFirst = resolve; });
+        }
+        return Promise.resolve({
+          userPrices: { "openai:second": { inputPerMillion: 3, outputPerMillion: 6 } },
+          catalogPrices: {},
+          catalogRefreshedAt: {},
+        });
+      });
+
+      saveAiPrice("openai", "first", { inputPerMillion: 1, outputPerMillion: 2 });
+      saveAiPrice("openai", "second", { inputPerMillion: 3, outputPerMillion: 6 });
+
+      await Promise.resolve();
+      expect(order).toEqual(["start:first"]);
+
+      resolveFirst({
+        userPrices: { "openai:first": { inputPerMillion: 1, outputPerMillion: 2 } },
+        catalogPrices: {},
+        catalogRefreshedAt: {},
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(order).toEqual(["start:first", "start:second"]);
+      expect(readAiPrices()).toEqual({ "openai:second": { inputPerMillion: 3, outputPerMillion: 6 } });
+    });
+
+    it("refreshes only the active provider with dedup, TTL checks, and error swallowing", async () => {
+      installTauriInternals();
+      const calls: { command: string; args: unknown }[] = [];
+      let failOpenRouter = false;
+      vi.mocked(invoke).mockImplementation(async (command, args) => {
+        calls.push({ command, args });
+        if (command === "ai_list_models") {
+          const provider = (args as { provider: string }).provider;
+          if (provider === "openrouter" && failOpenRouter) throw new Error("offline");
+          if (provider === "custom") return [{ id: "gw/m", label: null, price: { inputPerMillion: 0.5, outputPerMillion: 1.5 } }];
+          return [{ id: "or/new", label: null, price: { inputPerMillion: 2, outputPerMillion: 4 } }];
+        }
+        return {
+          userPrices: readAiPrices(),
+          catalogPrices: readAiCatalogPrices(),
+          catalogRefreshedAt: readAiCatalogRefreshedAt(),
+        };
+      });
+
+      // Inactive/non-public providers never make network calls, even with force.
+      for (const provider of ["none", "openai", "anthropic", "fireworks"] as const) {
+        saveAiProvider(provider);
+        await refreshAiCatalogPricesIfStale({ force: true });
+      }
+      expect(calls.filter((c) => c.command === "ai_list_models")).toEqual([]);
+
+      // Fresh OpenRouter slot is skipped; concurrent stale calls deduplicate; force refreshes.
+      saveAiProvider("openrouter");
+      const now = Math.floor(Date.now() / 1000);
+      saveAiCatalogPrices("openrouter", [{ id: "or/m", label: null, price: { inputPerMillion: 1, outputPerMillion: 2 } }], null, now);
+      await refreshAiCatalogPricesIfStale();
+      expect(calls.filter((c) => c.command === "ai_list_models")).toEqual([]);
+
+      saveAiCatalogPrices("openrouter", [{ id: "or/m", label: null, price: { inputPerMillion: 1, outputPerMillion: 2 } }], null, now - AI_CATALOG_REFRESH_TTL_SECONDS - 1);
+      await Promise.all([refreshAiCatalogPricesIfStale(), refreshAiCatalogPricesIfStale()]);
+      expect(calls.filter((c) => c.command === "ai_list_models").map((c) => c.args)).toEqual([
+        { provider: "openrouter", endpoint: null, customEndpointId: null },
+      ]);
+      expect(catalogAiPrice("openrouter", "or/new")).toEqual({ inputPerMillion: 2, outputPerMillion: 4 });
+
+      failOpenRouter = true;
+      await expect(refreshAiCatalogPricesIfStale({ force: true })).resolves.toBeUndefined();
+
+      // Active custom endpoint fetches with its endpoint URL and scoped id.
+      calls.length = 0;
+      saveAiProvider("custom");
+      saveAiCustomEndpoints([{ id: "gw", name: "Gateway", endpoint: "https://gw.example/v1" }]);
+      saveAiCustomEndpointId("gw");
+      await refreshAiCatalogPricesIfStale();
+      expect(calls.filter((c) => c.command === "ai_list_models").map((c) => c.args)).toEqual([
+        { provider: "custom", endpoint: "https://gw.example/v1", customEndpointId: "gw" },
+      ]);
+      expect(catalogAiPrice("custom", "gw/m", "gw")).toEqual({ inputPerMillion: 0.5, outputPerMillion: 1.5 });
+    });
+
+    it("defaults customEndpointId from the active endpoint when listAiModels('custom') omits both args", async () => {
+      installTauriInternals();
+      saveAiCustomEndpoints([{ id: "local", name: "Local", endpoint: "http://localhost:11434/v1" }]);
+      saveAiCustomEndpointId("local");
+      vi.mocked(invoke).mockResolvedValueOnce([]);
+      await listAiModels("custom");
+      expect(invoke).toHaveBeenCalledWith("ai_list_models", {
+        provider: "custom",
+        endpoint: "http://localhost:11434/v1",
+        customEndpointId: "local",
+      });
     });
   });
 });

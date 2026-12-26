@@ -30,8 +30,8 @@ export function readCurrentAiRunConfig(): AiRunConfig | null {
   if (provider === "custom" && !endpoint) return null;
   const customEndpointId = provider === "custom" ? readAiCustomEndpointId() : null;
   const fastModel = readAiFastModel().trim() || null;
-  const modelPrice = resolveAiPrice(provider, model) ?? null;
-  const fastModelPrice = fastModel ? (resolveAiPrice(provider, fastModel) ?? null) : null;
+  const modelPrice = resolveAiPrice(provider, model, customEndpointId) ?? null;
+  const fastModelPrice = fastModel ? (resolveAiPrice(provider, fastModel, customEndpointId) ?? null) : null;
   return {
     provider,
     model,

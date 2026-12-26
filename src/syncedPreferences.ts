@@ -1,6 +1,7 @@
 import { isTauri } from "./runtime";
 import { invoke } from "@tauri-apps/api/core";
 import { applyExportablePreferences, readExportablePreferences, type ExportablePreferences } from "./userPreferences";
+import { refreshAiCatalogPricesIfStale } from "./aiSettings";
 import {
   isDefaultMeetingSummaryInstructions,
   readStoredMeetingSummaryInstructions,
@@ -106,5 +107,6 @@ export async function pullSyncedPreferences(): Promise<boolean> {
     ? instructions ?? localInstructions
     : localInstructions;
   applyExportablePreferences(merged, { explicitMeetingSummaryDefault: true });
+  void refreshAiCatalogPricesIfStale().catch(() => {});
   return true;
 }

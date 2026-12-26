@@ -70,6 +70,8 @@ export type UpdateInboxAgentConfig = {
 export type AiRunModelPrice = {
   inputPerMillion: number;
   outputPerMillion: number;
+  cacheReadPerMillion?: number;
+  cacheWritePerMillion?: number;
 };
 
 export type AiRunConfig = {

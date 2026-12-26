@@ -39,6 +39,7 @@ describe("native AI request controls", () => {
         control: {
           requestId: expect.any(String),
           price: { inputPerMillion: 2, outputPerMillion: 8 },
+          customEndpointId: "example",
         },
       },
     });
@@ -46,7 +47,10 @@ describe("native AI request controls", () => {
   it("sends the catalog price when the user entered none, and the user's price over it", async () => {
     vi.mocked(invoke).mockResolvedValue(undefined);
     saveAiCatalogPrices("straitly", [{ id: "m", label: null, price: { inputPerMillion: 3, outputPerMillion: 15 } }]);
-    const priceOf = () => (vi.mocked(invoke).mock.calls.at(-1)![1] as { config: { control: { price: unknown } } }).config.control.price;
+    const priceOf = () => {
+      const match = vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "ai_generate_reply").at(-1);
+      return (match![1] as { config: { control: { price: unknown } } }).config.control.price;
+    };
     await invokeAi("ai_generate_reply", { provider: "straitly", model: "m" });
     expect(priceOf()).toEqual({ inputPerMillion: 3, outputPerMillion: 15 });
     saveAiPrice("straitly", "m", { inputPerMillion: 1, outputPerMillion: 2 });
@@ -67,11 +71,19 @@ describe("native AI request controls", () => {
         endpoint: "https://example.com",
         customEndpointId: "default-endpoint",
         reasoning: "off",
-        control: { requestId: expect.any(String), price: null },
+        control: { requestId: expect.any(String), price: null, customEndpointId: "default-endpoint" },
       },
     });
     await invokeAi("ai_summarize_thread", { threadId: "t1", provider: "custom", model: "m", endpoint: null, reasoning: "off", customEndpointId: "explicit" });
-    expect(vi.mocked(invoke).mock.calls.at(-1)![1]).toMatchObject({ config: { customEndpointId: "explicit" } });
+    const lastSummarize = () => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "ai_summarize_thread").at(-1)![1];
+    expect(lastSummarize()).toMatchObject({ config: { customEndpointId: "explicit", control: { customEndpointId: "explicit" } } });
+    // Scoped custom endpoint price wins over legacy bare custom price on control.price.
+    saveAiPrice("custom", "m", { inputPerMillion: 1, outputPerMillion: 2 });
+    saveAiPrice("custom", "m", { inputPerMillion: 5, outputPerMillion: 10 }, "explicit");
+    await invokeAi("ai_summarize_thread", { threadId: "t1", provider: "custom", model: "m", endpoint: null, reasoning: "off", customEndpointId: "explicit" });
+    expect(lastSummarize()).toMatchObject({
+      config: { customEndpointId: "explicit", control: { customEndpointId: "explicit", price: { inputPerMillion: 5, outputPerMillion: 10 } } },
+    });
   });
   it("keeps the flat payload for legacy commands", async () => {
     vi.mocked(invoke).mockResolvedValue(undefined);
@@ -84,7 +96,7 @@ describe("native AI request controls", () => {
       endpoint: null,
       reasoning: "off",
       customEndpointId: "default-endpoint",
-      control: { requestId: expect.any(String), price: null },
+      control: { requestId: expect.any(String), price: null, customEndpointId: "default-endpoint" },
     });
   });
   it.each([
