@@ -69,10 +69,9 @@ pub(crate) enum AppendDailyNoteError {
 }
 
 /// Appends `text` to the daily note for `date`, honoring optimistic
-/// concurrency: `expected_updated_at` must match the note's current
-/// `updated_at` (`None` when the day has no note). A daily note that is
-/// trashed or marked Exclude from AI answers as not found and nothing is
-/// written. On success replicated sync is kicked.
+/// concurrency atomically inside one database transaction. A daily note
+/// that is trashed or marked Exclude from AI answers as not found and
+/// nothing is written. On success replicated sync is kicked.
 pub(crate) async fn append_daily_note(
     db: Arc<Database>,
     replicated: Option<ReplicatedSync>,
@@ -81,32 +80,16 @@ pub(crate) async fn append_daily_note(
     expected_updated_at: Option<String>,
 ) -> Result<Note, AppendDailyNoteError> {
     let database = db.clone();
-    let lookup_date = date.clone();
-    let current = crate::run_database_task(move || database.get_daily_note(&lookup_date))
-        .await
-        .map_err(|error| AppendDailyNoteError::Message(error.to_string()))?;
-    if let Some(note) = &current {
-        if note.exclude_from_ai || note.trashed {
-            return Err(AppendDailyNoteError::NotFound);
-        }
-    }
-    let current_updated_at = current.as_ref().map(|note| note.updated_at.clone());
-    if current_updated_at != expected_updated_at {
-        return Err(AppendDailyNoteError::Stale);
-    }
-    let existing_body = current
-        .as_ref()
-        .map(|note| note.body.clone())
-        .unwrap_or_default();
-    let joined = joined_daily_body(&existing_body, &text).map_err(AppendDailyNoteError::Message)?;
-    let database = db.clone();
-    let save_date = date.clone();
-    let expected = expected_updated_at.clone();
     let save = crate::run_database_task(move || {
-        database.save_daily_note_edit(&save_date, &joined, expected.as_deref())
+        database.append_daily_note_for_ai(&date, &text, expected_updated_at.as_deref())
     })
     .await
-    .map_err(|error| AppendDailyNoteError::Message(error.to_string()))?;
+    .map_err(|error| match error {
+        crate::AppError::Database(crate::db::DatabaseError::NotFound(_)) => {
+            AppendDailyNoteError::NotFound
+        }
+        other => AppendDailyNoteError::Message(other.to_string()),
+    })?;
     if !save.saved {
         return Err(AppendDailyNoteError::Stale);
     }

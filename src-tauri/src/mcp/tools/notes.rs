@@ -356,23 +356,22 @@ async fn list_notes(context: &ToolContext, arguments: Option<JsonObject>) -> sup
             Some(count),
         );
     }
-    // Fetch one past the page end (up to the database list cap) so
-    // `hasMore` is exact; exclusion happens in SQL, never in memory.
-    let fetch = offset.saturating_add(limit).saturating_add(1).min(500);
+    // Fetch one past the page directly in SQL so `hasMore` is exact even
+    // past the 500-row cap; exclusion happens in SQL, never in memory.
+    let fetch = limit.saturating_add(1);
     let database = context.database.clone();
     let summaries = if filter == "starred" {
-        crate::run_database_task(move || database.list_starred_notes_for_ai(fetch)).await
+        crate::run_database_task(move || database.list_starred_notes_for_ai(fetch, offset)).await
     } else {
-        crate::run_database_task(move || database.list_recent_notes_for_ai(fetch)).await
+        crate::run_database_task(move || database.list_recent_notes_for_ai(fetch, offset)).await
     };
     let summaries = match summaries {
         Ok(summaries) => summaries,
         Err(error) => return db_fail(error),
     };
-    let has_more = summaries.len() > offset.saturating_add(limit);
+    let has_more = summaries.len() > limit;
     let notes: Vec<NoteListItem> = summaries
         .into_iter()
-        .skip(offset)
         .take(limit)
         .map(|summary| NoteListItem {
             id: summary.id,
@@ -515,31 +514,24 @@ async fn update_note(context: &ToolContext, arguments: Option<JsonObject>) -> su
         }
     }
     let database = context.database.clone();
-    let lookup = input.note_id.clone();
-    let current = match crate::run_database_task(move || database.get_note(&lookup)).await {
-        Ok(current) => current,
-        Err(error) => return db_fail(error),
-    };
-    let Some(current) = current else {
-        return refused("note not found");
-    };
-    if current.trashed || current.exclude_from_ai {
-        return refused("note not found");
-    }
-    if current.daily_date.is_some() {
-        return refused("this is a daily note; use append_daily_note to append to it");
-    }
-    let next_title = input.title.clone().unwrap_or_else(|| current.title.clone());
-    let next_body = input.body.clone().unwrap_or_else(|| current.body.clone());
-    let database = context.database.clone();
     let note_id = input.note_id.clone();
+    let next_title = input.title.clone();
+    let next_body = input.body.clone();
     let expected = input.expected_updated_at.clone();
     let save = match crate::run_database_task(move || {
-        database.save_note(&note_id, &next_title, &next_body, &expected)
+        database.save_note_for_ai(
+            &note_id,
+            next_title.as_deref(),
+            next_body.as_deref(),
+            &expected,
+        )
     })
     .await
     {
         Ok(save) => save,
+        Err(crate::AppError::Database(crate::db::DatabaseError::NotFound(_))) => {
+            return refused("note not found");
+        }
         Err(error) => return db_fail(error),
     };
     if !save.saved {
@@ -673,21 +665,6 @@ async fn add_to_note(context: &ToolContext, arguments: Option<JsonObject>) -> su
     if !belongs {
         return refused("message not found in this thread");
     }
-    // An excluded/trashed target refuses before anything is written; a
-    // daily-note id with no note yet is left for the database to create.
-    if let Some(target) = &input.target_note_id {
-        let database = context.database.clone();
-        let lookup = target.clone();
-        let existing = match crate::run_database_task(move || database.get_note(&lookup)).await {
-            Ok(existing) => existing,
-            Err(error) => return db_fail(error),
-        };
-        if let Some(note) = &existing {
-            if note.exclude_from_ai || note.trashed {
-                return refused("note not found");
-            }
-        }
-    }
     let draft = input
         .draft_body
         .as_ref()
@@ -713,8 +690,13 @@ async fn add_to_note(context: &ToolContext, arguments: Option<JsonObject>) -> su
     };
     let database = context.database.clone();
     let addition =
-        match crate::run_database_task(move || database.add_to_note(&request, Vec::new())).await {
+        match crate::run_database_task(move || database.add_to_note_for_ai(&request, Vec::new()))
+            .await
+        {
             Ok(addition) => addition,
+            Err(crate::AppError::Database(crate::db::DatabaseError::NotFound(_))) => {
+                return refused("note not found");
+            }
             Err(error) => return db_fail(error),
         };
     if addition.added {
@@ -1412,5 +1394,201 @@ mod tests {
         assert_ok(&added);
         assert_eq!(structured(&added)["added"], true);
         drain(&mut receiver);
+    }
+
+    #[tokio::test]
+    async fn add_to_note_refusals_do_not_distinguish_missing_trashed_or_excluded() {
+        let db = new_db();
+        let thread = seed_thread(&db, VISIBLE, "t1", "m1");
+        let excluded = db.create_note("Excluded", "secret").unwrap();
+        db.set_note_exclude_from_ai(&excluded.id, true).unwrap();
+        let trashed = db.create_note("Trashed", "gone").unwrap();
+        db.trash_note(&trashed.id).unwrap();
+        let context = test_context(db, test_settings(McpAccessLevel::ReadOrganize, true), None);
+
+        let missing = call(
+            &context,
+            "add_to_note",
+            serde_json::json!({
+                "targetNoteId": "does-not-exist",
+                "threadId": thread, "messageId": "m1",
+                "quote": "q", "dateLabel": "Mar 4"
+            }),
+        )
+        .await;
+        let missing_with_expected = call(
+            &context,
+            "add_to_note",
+            serde_json::json!({
+                "targetNoteId": "does-not-exist",
+                "expectedUpdatedAt": "2026-01-01T00:00:00Z",
+                "threadId": thread, "messageId": "m1",
+                "quote": "q", "dateLabel": "Mar 4"
+            }),
+        )
+        .await;
+        let exc = call(
+            &context,
+            "add_to_note",
+            serde_json::json!({
+                "targetNoteId": excluded.id,
+                "expectedUpdatedAt": excluded.updated_at,
+                "threadId": thread, "messageId": "m1",
+                "quote": "q", "dateLabel": "Mar 4"
+            }),
+        )
+        .await;
+        let tr = call(
+            &context,
+            "add_to_note",
+            serde_json::json!({
+                "targetNoteId": trashed.id,
+                "expectedUpdatedAt": trashed.updated_at,
+                "threadId": thread, "messageId": "m1",
+                "quote": "q", "dateLabel": "Mar 4"
+            }),
+        )
+        .await;
+        assert_refused(&missing);
+        assert_refused(&missing_with_expected);
+        assert_refused(&exc);
+        assert_refused(&tr);
+        assert_eq!(error_text(&missing), "note not found");
+        assert_eq!(error_text(&missing_with_expected), "note not found");
+        assert_eq!(error_text(&exc), "note not found");
+        assert_eq!(error_text(&tr), "note not found");
+    }
+
+    #[tokio::test]
+    async fn list_notes_paginates_past_five_hundred_rows() {
+        let db = new_db();
+        for i in 0..505 {
+            db.create_note(&format!("Note {i:03}"), "body").unwrap();
+        }
+        let context = test_context(db, test_settings(McpAccessLevel::ReadOnly, true), None);
+
+        let page = call(
+            &context,
+            "list_notes",
+            serde_json::json!({ "filter": "recent", "limit": 100, "offset": 450 }),
+        )
+        .await;
+        assert_ok(&page);
+        let out = structured(&page);
+        assert_eq!(out["notes"].as_array().unwrap().len(), 55, "{out}");
+        assert_eq!(out["hasMore"], false, "{out}");
+
+        let boundary = call(
+            &context,
+            "list_notes",
+            serde_json::json!({ "filter": "recent", "limit": 100, "offset": 400 }),
+        )
+        .await;
+        assert_ok(&boundary);
+        let out = structured(&boundary);
+        assert_eq!(out["notes"].as_array().unwrap().len(), 100, "{out}");
+        assert_eq!(out["hasMore"], true, "{out}");
+    }
+
+    #[tokio::test]
+    async fn daily_dates_bounds_whitespace_and_truncation_edge_cases() {
+        let db = new_db();
+        let big = "x".repeat(policy::MESSAGE_BODY_CHARS + 50);
+        db.save_daily_note("2026-04-01", &big).unwrap();
+        let context = test_context(
+            db.clone(),
+            test_settings(McpAccessLevel::ReadOrganize, true),
+            None,
+        );
+
+        // daily_dates range refusals
+        for args in [
+            serde_json::json!({ "filter": "daily_dates" }),
+            serde_json::json!({ "filter": "daily_dates", "from": "bad", "to": "2026-04-02" }),
+            serde_json::json!({ "filter": "daily_dates", "from": "2026-04-05", "to": "2026-04-01" }),
+            serde_json::json!({ "filter": "daily_dates", "from": "2025-01-01", "to": "2026-01-03" }),
+        ] {
+            assert_refused(&call(&context, "list_notes", args).await);
+        }
+
+        // get_daily_note truncates at MESSAGE_BODY_CHARS
+        let daily = call(
+            &context,
+            "get_daily_note",
+            serde_json::json!({ "date": "2026-04-01" }),
+        )
+        .await;
+        assert_ok(&daily);
+        let out = structured(&daily);
+        assert_eq!(out["exists"], true);
+        assert_eq!(out["note"]["truncated"], true);
+        assert_eq!(
+            out["note"]["body"].as_str().unwrap().chars().count(),
+            policy::MESSAGE_BODY_CHARS
+        );
+
+        // whitespace-only append refused
+        assert_refused(
+            &call(
+                &context,
+                "append_daily_note",
+                serde_json::json!({ "date": "2026-04-02", "text": "   \n\t  " }),
+            )
+            .await,
+        );
+
+        // joined body exceeding MAX_NOTE_BODY_BYTES refused even when text alone fits
+        let near_max = "a".repeat(policy::MAX_NOTE_BODY_BYTES - 1);
+        assert!(crate::services::notes::joined_daily_body(&near_max, "bb").is_err());
+        let fits_exact = "a".repeat(policy::MAX_NOTE_BODY_BYTES - 3);
+        assert!(crate::services::notes::joined_daily_body(&fits_exact, "b").is_ok());
+
+        // create_note/update_note title and body bounds
+        let over_title = "t".repeat(policy::MAX_NOTE_TITLE_CHARS + 1);
+        let over_body = "b".repeat(policy::MAX_NOTE_BODY_BYTES + 1);
+        assert_refused(
+            &call(
+                &context,
+                "create_note",
+                serde_json::json!({ "title": over_title, "body": "" }),
+            )
+            .await,
+        );
+        assert_refused(
+            &call(
+                &context,
+                "create_note",
+                serde_json::json!({ "title": "ok", "body": over_body }),
+            )
+            .await,
+        );
+    }
+
+    #[test]
+    fn db_for_ai_writes_refuse_excluded_notes_atomically() {
+        let db = new_db();
+        let note = db.create_note("Private", "keep me").unwrap();
+        let rev = note.updated_at.clone();
+        db.set_note_exclude_from_ai(&note.id, true).unwrap();
+        assert!(matches!(
+            db.save_note_for_ai(&note.id, Some("Hacked"), None, &rev),
+            Err(crate::db::DatabaseError::NotFound("Note"))
+        ));
+        assert_eq!(db.get_note(&note.id).unwrap().unwrap().title, "Private");
+
+        let daily = db
+            .save_daily_note("2026-04-04", "secret day")
+            .unwrap()
+            .unwrap();
+        let daily_rev = daily.updated_at.clone();
+        db.set_note_exclude_from_ai(&daily.id, true).unwrap();
+        assert!(matches!(
+            db.append_daily_note_for_ai("2026-04-04", "append", Some(&daily_rev)),
+            Err(crate::db::DatabaseError::NotFound("Note"))
+        ));
+        assert_eq!(
+            db.get_daily_note("2026-04-04").unwrap().unwrap().body,
+            "secret day"
+        );
     }
 }
