@@ -21,6 +21,8 @@ mod clock;
 #[cfg(desktop)]
 mod commands;
 mod contact_interchange;
+#[cfg(desktop)]
+pub(crate) mod core_runtime;
 mod correspondence;
 mod credentials;
 mod daily_plan;
@@ -114,12 +116,18 @@ use std::time::Duration;
 use auth::{AccountAuth, AuthConfig};
 use db::Database;
 pub(crate) use error::{AppError, AppResult};
-use models::{MailProviderKind, SyncStatus};
+use models::SyncStatus;
 use sync::SyncService;
-use tauri::{async_runtime::JoinHandle, Emitter, Manager, State};
+use tauri::{async_runtime::JoinHandle, Manager, State};
 
 use tokio_util::sync::CancellationToken;
 use url::Url;
+
+#[cfg(desktop)]
+#[allow(unused_imports)]
+pub(crate) use core_runtime::{
+    catalogued_mail_provider, force_full_resync, stagger_startup, startup_account_credentials,
+};
 
 /// Records a background operation's failure instead of silently discarding
 /// it. Used where there is no caller to hand the error back to (spawned
@@ -262,8 +270,12 @@ struct AppState {
     _recording_sleep_observer: recording::sleep::SleepObserver,
     #[cfg(desktop)]
     active_profile: profiles::ActiveProfile,
+    /// The Tauri-free core runtime this state mirrors. Owning it here
+    /// keeps the profile lock and background tasks alive for the
+    /// app's life; the fields above are its handles, cloned so command
+    /// code keeps its existing shape.
     #[cfg(desktop)]
-    _profile_lock: profiles::ProfileLock,
+    _core: Arc<core_runtime::CoreRuntime>,
 }
 
 /// SQLite and the mutex guarding its connection are synchronous. Run database
@@ -289,11 +301,11 @@ fn database_result<T>(result: db::DbResult<T>) -> AppResult<T> {
 #[path = "tests/database_task_tests.rs"]
 mod database_task_tests;
 
-#[cfg(test)]
+#[cfg(all(test, desktop))]
 #[path = "tests/account_startup_tests.rs"]
 mod account_startup_tests;
 
-#[cfg(test)]
+#[cfg(all(test, desktop))]
 #[path = "tests/background_failure_tests.rs"]
 mod background_failure_tests;
 
@@ -530,9 +542,9 @@ fn spawn_synced_account_after(
 /// Payload of the `mail-sync-activity` event.
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-struct MailSyncActivityEvent<'a> {
-    account_id: &'a str,
-    active: bool,
+pub(crate) struct MailSyncActivityEvent<'a> {
+    pub(crate) account_id: &'a str,
+    pub(crate) active: bool,
 }
 
 /// Resolves the primary account's sync engine for the background refresh
@@ -594,37 +606,42 @@ fn spawn_foreground_sync(handle: &tauri::AppHandle) {
 
 /// Stops the polling loop of every connected account that a synchronized
 /// deletion from another device removed from the local catalog.
+pub(crate) async fn reconcile_accounts(database: Arc<Database>, accounts: AccountRegistry) {
+    let catalog = database
+        .list_accounts()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|account| account.email)
+        .collect::<HashSet<_>>();
+    let removed = {
+        let mut accounts = accounts.lock().await;
+        let emails = accounts
+            .keys()
+            .filter(|email| *email != auth::LEGACY_KEY && !catalog.contains(*email))
+            .cloned()
+            .collect::<Vec<_>>();
+        emails
+            .into_iter()
+            .filter_map(|email| accounts.remove(&email))
+            .collect::<Vec<_>>()
+    };
+    // The deletion already purged local data, so also stop runs started
+    // outside the polling loop before they write any more of it back.
+    for account in removed {
+        account.poll_task.abort();
+        account.sync.retire().await;
+    }
+}
+
+/// Desktop wrapper resolving [`reconcile_accounts`]' inputs from managed
+/// state, for the window-focus foreground sync.
 fn reconcile_account_registry(handle: &tauri::AppHandle) {
     let handle = handle.clone();
     tauri::async_runtime::spawn(async move {
         let Some(state) = handle.try_state::<AppState>() else {
             return;
         };
-        let catalog = state
-            .database
-            .list_accounts()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|account| account.email)
-            .collect::<HashSet<_>>();
-        let removed = {
-            let mut accounts = state.accounts.lock().await;
-            let emails = accounts
-                .keys()
-                .filter(|email| *email != auth::LEGACY_KEY && !catalog.contains(*email))
-                .cloned()
-                .collect::<Vec<_>>();
-            emails
-                .into_iter()
-                .filter_map(|email| accounts.remove(&email))
-                .collect::<Vec<_>>()
-        };
-        // The deletion already purged local data, so also stop runs started
-        // outside the polling loop before they write any more of it back.
-        for account in removed {
-            account.poll_task.abort();
-            account.sync.retire().await;
-        }
+        reconcile_accounts(state.database.clone(), state.accounts.clone()).await;
     });
 }
 
@@ -777,118 +794,33 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         &std::env::current_dir().unwrap_or_default(),
     );
     let active_profile = app.state::<profiles::ActiveProfile>().inner().clone();
-    let profile_lock = profiles::ProfileLock::acquire(&active_profile.data_dir)
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::WouldBlock, error))?;
-    let data_dir = active_profile.data_dir.clone();
-    std::fs::create_dir_all(&data_dir)?;
-    restrict_data_dir_to_owner(&data_dir);
-    ai::diagnostics::initialize(data_dir.join("ai-diagnostics.json"));
-    if let Err(error) = ai::requests::RUNTIME.initialize(data_dir.join("ai-requests.json")) {
-        log::error!(target: "ai_provider", "{error}");
-    }
-    let (opened_database, recovery) = db::open_with_recovery(&data_dir.join("threestrands.sqlite"));
-    let database = Arc::new(opened_database);
-    app_startup::register_ai_usage_recorder(database.clone());
-    let recovery = match recovery {
-        db::RecoveryOutcome::Clean => None,
-        other => Some(other),
-    };
-    if recovery.is_some() {
-        force_full_resync(&database);
-    }
-    let auth_config = AuthConfig::load(&database);
-    // Managed before any account's sync service is built, since each one
-    // reports to it.
-    let activity_handle = app.handle().clone();
-    app.manage(sync::SyncActivity::with_listener(
-        move |account_id, active| {
-            use tauri::Emitter;
-            let _ = activity_handle.emit(
-                "mail-sync-activity",
-                MailSyncActivityEvent { account_id, active },
-            );
-        },
-    ));
     let events: Arc<dyn runtime_events::AppEventSink> =
         Arc::new(runtime_events::TauriEventSink::new(app.handle().clone()));
-    spawn_badge_loop(database.clone(), app.handle().clone());
-    system_contacts::spawn(database.clone(), events.clone());
-    spawn_snooze_loop(database.clone(), app.handle().clone());
-    storage_maintenance::spawn(
-        database.clone(),
-        app.state::<sync::SyncActivity>().inner().clone(),
-    );
-    let root = data_dir.join("attachments");
-    std::fs::create_dir_all(&root)?;
-    restrict_data_dir_to_owner(&root);
-    let attachment_reader = attachment_reader::ReaderCache::new(root.join("reader"))?;
-    let file_previews = file_preview::PreviewRoot::new(root.join("previews"))?;
-    // Built before `manage` so the registry is never observed empty by a
-    // command racing startup.
-    let registry = startup_account_registry(
-        &database,
-        &auth_config,
-        active_profile.is_default_storage,
-        app.handle(),
-    );
-    let accounts: AccountRegistry = Arc::new(tokio::sync::Mutex::new(registry));
-    let correspondence = correspondence::Correspondence {
-        sending_identity: Arc::new(scheduled_send::keychain_identity),
-        database: database.clone(),
-        accounts: accounts.clone(),
-        root,
-        gate: Arc::new(tokio::sync::RwLock::new(())),
-        edits: Arc::new(tokio::sync::Mutex::new(())),
-        scheduling: Arc::new(tokio::sync::Mutex::new(())),
-        draft_pushes: Arc::new(tokio::sync::Mutex::new(())),
-        draft_events: {
-            let handle = app.handle().clone();
-            Arc::new(move |event: draft_push::DraftEvent| {
-                use tauri::Emitter;
-                let _ = match event {
-                    draft_push::DraftEvent::Status(status) => {
-                        handle.emit("draft-server-status", status)
-                    }
-                    draft_push::DraftEvent::ListChanged => handle.emit("drafts-changed", ()),
-                };
-            })
+    let core = core_runtime::CoreRuntime::start(
+        active_profile,
+        events.clone(),
+        core_runtime::CoreRuntimeOptions {
+            mode: core_runtime::RuntimeMode::Desktop,
+            auto_start_mcp: false,
+            initial_foreground: false,
         },
-        draft_pull_requested: Arc::default(),
-    };
-    // Outgoing attachment files outlive their drafts when an account is
-    // removed by another device, or the app quits mid-cleanup. Nothing is
-    // attaching files yet, so clearing unreferenced ones here is safe.
-    if let Err(error) = correspondence.cleanup() {
-        log::warn!(target: "correspondence", "could not remove unused attachment files: {error}");
-    }
-    tauri::async_runtime::spawn(correspondence.clone().run_draft_pushes());
-    let worker = correspondence.clone();
-    tauri::async_runtime::spawn(async move {
-        if worker.is_connected().await {
-            log_failure(
-                "refreshing account identity",
-                worker.refresh_identity_if_unknown().await,
-            );
-        }
-        worker.run().await;
-    });
-    let replicated_sync = replicated_sync::ReplicatedSync::new(database.clone());
-    let reconcile_handle = app.handle().clone();
-    replicated_sync.clone().spawn(events.clone(), move || {
-        reconcile_account_registry(&reconcile_handle)
-    });
-    let agent_runner = agents::Runner::new(database.clone());
-    agent_runner.start();
+    )?;
+    core.initialize_global_ai();
+    let data_dir = core.profile.data_dir.clone();
+    spawn_badge_loop(core.database.clone(), app.handle().clone());
+    system_contacts::spawn(core.database.clone(), events.clone());
+    let attachment_root = data_dir.join("attachments");
+    let attachment_reader = attachment_reader::ReaderCache::new(attachment_root.join("reader"))?;
+    let file_previews = file_preview::PreviewRoot::new(attachment_root.join("previews"))?;
     let recording = start_recording_runtime(
-        &active_profile.base_data_dir,
+        &core.profile.base_data_dir,
         &data_dir,
-        &database,
+        &core.database,
         app.handle(),
     )?;
-    org_channels::spawn_org_channel_loop(database.clone(), auth_config.clone(), events.clone());
     let _recording_sleep_observer = recording::sleep::install(recording.clone());
-    let tray_auth = auth_config.clone();
-    let tray_database = database.clone();
+    let tray_auth = core.auth_config.clone();
+    let tray_database = core.database.clone();
     let tray_recording = recording.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
@@ -905,39 +837,37 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             tokio::time::sleep(recording::policy::TRAY_CALENDAR_REFRESH_INTERVAL).await;
         }
     });
-    app_startup::setup_mcp_host(
-        app,
-        &data_dir,
-        &database,
-        &auth_config,
-        &correspondence,
-        &recording,
-        &replicated_sync,
-    );
-    let storage_snapshot =
-        log_failure("loading client storage", database.load_client_storage()).unwrap_or_default();
+    core.spawn_mcp_host(Some(recording.clone()));
+    app.manage(core.sync_activity.clone());
+    app.manage(core.mcp_slot.clone());
+    let storage_snapshot = log_failure(
+        "loading client storage",
+        core.database.load_client_storage(),
+    )
+    .unwrap_or_default();
     let storage_bootstrap = commands::client_storage::bootstrap_script(
         &storage_snapshot,
-        active_profile.is_default_storage,
+        core.profile.is_default_storage,
     )?;
-    let window_title = active_profile.window_title();
+    let window_title = core.profile.window_title();
     let mail_verification =
-        mail_verification::MailVerificationService::production(database.clone());
+        mail_verification::MailVerificationService::production(core.database.clone());
+    let core = Arc::new(core);
     app.manage(AppState {
-        agent_runner,
-        database,
+        agent_runner: core.agent_runner.clone(),
+        database: core.database.clone(),
         mail_verification,
-        replicated_sync,
-        auth_config,
-        accounts,
-        correspondence,
+        replicated_sync: core.replicated_sync.clone(),
+        auth_config: core.auth_config.clone(),
+        accounts: core.accounts.clone(),
+        correspondence: core.correspondence.clone(),
         authorize_slot: AuthorizeSlot::default(),
         exiting: std::sync::atomic::AtomicBool::new(false),
         image_cache: image_proxy::ImageCache::new().map_err(std::io::Error::other)?,
         attachment_reader,
         file_previews,
         attachment_text: attachment_text::ExtractCache::default(),
-        recovery,
+        recovery: core.recovery.clone(),
         staged_import: transfer::StagedImport::default(),
         staged_oauth_client: commands::oauth_clients::StagedGoogleOAuthClient::default(),
         notes_export_folder: notes_export::ChosenFolder::default(),
@@ -945,8 +875,8 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         notes_import: notes_import::PendingImport::default(),
         recording,
         _recording_sleep_observer,
-        active_profile,
-        _profile_lock: profile_lock,
+        active_profile: core.profile.clone(),
+        _core: core,
     });
     // Create the main window after AppState and all subsystems are managed so
     // early webview IPC calls never race startup, with preferences hydrated
@@ -1027,24 +957,6 @@ fn start_recording_runtime(
     Ok(runtime)
 }
 
-/// A restored-from-backup database's cursors reflect whatever history state
-/// that snapshot was taken at, which may since have diverged from Gmail; a
-/// fresh database has no cursor at all. Either way, force each known
-/// account's next sync to be a full reconciliation rather than trusting a
-/// possibly-stale incremental cursor.
-fn force_full_resync(database: &Database) {
-    let Some(accounts) = log_failure("listing accounts after recovery", database.list_accounts())
-    else {
-        return;
-    };
-    for account in &accounts {
-        log_failure(
-            "clearing sync cursor after recovery",
-            database.clear_cursor(&account.email),
-        );
-    }
-}
-
 /// Keeps the dock/taskbar badge in step with the Inbox unread count.
 #[cfg(desktop)]
 fn spawn_badge_loop(database: Arc<Database>, handle: tauri::AppHandle) {
@@ -1062,158 +974,9 @@ fn spawn_badge_loop(database: Arc<Database>, handle: tauri::AppHandle) {
     });
 }
 
-/// Runs without a mounted frontend and catches up automatically after sleep.
-fn spawn_snooze_loop(database: Arc<Database>, handle: tauri::AppHandle) {
-    tauri::async_runtime::spawn(async move {
-        loop {
-            if let Some(state) = handle.try_state::<AppState>() {
-                for service in sync_services(&state, None).await {
-                    let account = service.account_id();
-                    let refresh_database = database.clone();
-                    let refresh_account = account.clone();
-                    let refresh = run_database_task(move || {
-                        refresh_database.snooze_refresh_ids(&refresh_account, chrono::Utc::now())
-                    })
-                    .await;
-                    match refresh {
-                        Ok(ids) if !ids.is_empty() => {
-                            log_failure("conversation snooze", service.sync().await);
-                            let _ = handle.emit(
-                                "unread-counts-changed",
-                                sync::MailChanged::waking_snooze(&account),
-                            );
-                        }
-                        Err(error) => log::warn!("snooze refresh: {error}"),
-                        _ => {}
-                    }
-                }
-            }
-            tokio::time::sleep(sync::MIN_POLL_INTERVAL).await;
-        }
-    });
-}
-
-/// Brings up the profile's catalogued accounts and the built-in default
-/// profile's legacy Gmail placeholder when its catalog is empty.
-fn startup_account_registry(
-    database: &Arc<Database>,
-    auth_config: &AuthConfig,
-    allow_legacy_gmail: bool,
-    handle: &tauri::AppHandle,
-) -> HashMap<String, ConnectedAccount> {
-    let mut registry = HashMap::new();
-    let primary = database.primary_account_id();
-    let schedule = stagger_startup(
-        startup_account_credentials(database, auth_config, allow_legacy_gmail),
-        &primary,
-        STARTUP_ACCOUNT_STAGGER,
-    );
-    for (key, auth, start_delay) in schedule {
-        registry.insert(
-            key,
-            spawn_synced_account_after(database.clone(), auth, true, start_delay, handle.clone()),
-        );
-    }
-    registry
-}
-
-/// Gap between one account's startup sync and the next, so a launch with
-/// several accounts doesn't open every mail connection at once.
-const STARTUP_ACCOUNT_STAGGER: Duration = Duration::from_millis(1_500);
-
-/// Orders startup accounts with the primary first and no delay, then spaces
-/// every other account `stagger` after the one before it, in catalog order.
-fn stagger_startup<T>(
-    accounts: Vec<(String, T)>,
-    primary: &str,
-    stagger: Duration,
-) -> Vec<(String, T, Duration)> {
-    let (first, rest): (Vec<_>, Vec<_>) = accounts.into_iter().partition(|(key, _)| key == primary);
-    first
-        .into_iter()
-        .chain(rest)
-        .enumerate()
-        .map(|(position, (key, value))| {
-            let position = u32::try_from(position).unwrap_or(u32::MAX);
-            (key, value, stagger.saturating_mul(position))
-        })
-        .collect()
-}
-
-#[cfg(test)]
+#[cfg(all(test, desktop))]
 #[path = "tests/startup_stagger_tests.rs"]
 mod startup_stagger_tests;
-
-/// The credential each catalogued account starts with, keyed by account
-/// id. The built-in default can also discover a pre-catalog Gmail login
-/// under the legacy key. Only configured providers enter the runtime registry.
-fn startup_account_credentials(
-    database: &Database,
-    auth_config: &AuthConfig,
-    allow_legacy_gmail: bool,
-) -> Vec<(String, AccountAuth)> {
-    let catalog =
-        log_failure("listing accounts at startup", database.list_accounts()).unwrap_or_default();
-    if catalog.is_empty() && allow_legacy_gmail {
-        return auth_config
-            .mail_account(MailProviderKind::Gmail, auth::LEGACY_KEY)
-            .map(|auth| vec![(auth::LEGACY_KEY.to_string(), auth)])
-            .unwrap_or_default();
-    }
-    catalog
-        .into_iter()
-        // An account only available from another device has no credential
-        // here; it enters the registry when the user sets it up.
-        .filter(|account| account.on_this_device)
-        .filter_map(|account| {
-            let provider = MailProviderKind::parse(&account.provider).or_else(|| {
-                log::warn!(
-                    "skipping {}: unsupported mail provider {:?}",
-                    account.email,
-                    account.provider
-                );
-                None
-            })?;
-            // A recognized kind can be imported before its MailProvider
-            // exists. Only implemented providers may enter the registry.
-            // Keep this match exhaustive so each new kind needs a decision.
-            match provider {
-                MailProviderKind::Gmail => {}
-                // Phase 2 Slice 5a: IMAP accounts now have a real provider, so
-                // they enter the runtime registry and sync their INBOX like
-                // Gmail. An account with no saved settings or password is
-                // caught when its provider is built (it reports needs-reauth),
-                // not here — so a half-set-up account still does not block
-                // others.
-                MailProviderKind::Imap => {}
-            }
-            let auth = log_failure(
-                "starting a catalogued account",
-                auth_config.mail_account_with_client(
-                    provider,
-                    &account.email,
-                    account.oauth_client_id.as_deref(),
-                ),
-            )?;
-            Some((account.email, auth))
-        })
-        .collect()
-}
-
-/// The provider a catalogued account was connected through. An address no
-/// longer in the catalog (e.g. a retried removal) is treated as Gmail, the
-/// only provider that existed before the column did.
-fn catalogued_mail_provider(database: &Database, email: &str) -> Result<MailProviderKind, String> {
-    match database.get_account(email)? {
-        None => Ok(MailProviderKind::Gmail),
-        Some(account) => MailProviderKind::parse(&account.provider).ok_or_else(|| {
-            format!(
-                "{email} uses an unsupported mail provider: {}",
-                account.provider
-            )
-        }),
-    }
-}
 
 /// Brings the main window forward for something opened from outside the app
 /// (a mail link or calendar file).

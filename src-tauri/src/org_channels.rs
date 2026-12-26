@@ -652,7 +652,7 @@ pub(crate) fn spawn_org_channel_loop(
     database: std::sync::Arc<Database>,
     auth_config: AuthConfig,
     events: std::sync::Arc<dyn crate::runtime_events::AppEventSink>,
-) {
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         tokio::time::sleep(POLL_LOOP_INITIAL_DELAY).await;
         let secrets = KeychainOrgSecretStore;
@@ -689,7 +689,7 @@ pub(crate) fn spawn_org_channel_loop(
             }
             tokio::time::sleep(POLL_LOOP_TICK).await;
         }
-    });
+    })
 }
 
 #[cfg(test)]

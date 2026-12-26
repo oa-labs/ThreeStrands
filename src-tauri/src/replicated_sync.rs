@@ -2288,7 +2288,11 @@ impl ReplicatedSync {
     /// otherwise `sync_once` returns immediately, so this is cheap to
     /// spawn unconditionally at startup. `on_synced` runs after every
     /// successful cycle, so the app can react to entities a pull removed.
-    pub fn spawn<F>(self, events: Arc<dyn crate::runtime_events::AppEventSink>, on_synced: F)
+    pub fn spawn<F>(
+        self,
+        events: Arc<dyn crate::runtime_events::AppEventSink>,
+        on_synced: F,
+    ) -> tokio::task::JoinHandle<()>
     where
         F: Fn() + Send + Sync + 'static,
     {
@@ -2317,7 +2321,7 @@ impl ReplicatedSync {
                 }
                 events.emit_json("replicated-sync-status", serde_json::Value::Null);
             }
-        });
+        })
     }
 }
 
