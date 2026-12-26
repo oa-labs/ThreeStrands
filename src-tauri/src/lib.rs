@@ -761,6 +761,11 @@ pub fn run() {
 /// registers `AppState` before the first command can run.
 #[cfg(desktop)]
 fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    // Tauri invokes `setup` on the event-loop thread without entering its
+    // Tokio runtime; enter it here so every `tokio::spawn` during startup
+    // attaches to Tauri's runtime instead of panicking.
+    let runtime_handle = tauri::async_runtime::handle();
+    let _runtime_guard = runtime_handle.inner().enter();
     // The link or file that launched this copy; the webview drains both
     // queues once it loads.
     #[cfg(any(target_os = "windows", target_os = "linux"))]

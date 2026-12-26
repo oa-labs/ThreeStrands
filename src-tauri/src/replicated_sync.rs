@@ -1777,6 +1777,7 @@ pub struct S3ConnectionTest {
 pub struct ReplicatedSync {
     database: Arc<Database>,
     gate: Arc<tokio::sync::Mutex<()>>,
+    runtime: Arc<std::sync::OnceLock<tokio::runtime::Handle>>,
 }
 
 impl ReplicatedSync {
@@ -1784,7 +1785,20 @@ impl ReplicatedSync {
         Self {
             database,
             gate: Arc::new(tokio::sync::Mutex::new(())),
+            runtime: Arc::new(std::sync::OnceLock::new()),
         }
+    }
+
+    /// Runtime handle captured when `spawn` started, so synchronous
+    /// callers (blocking Tauri commands and `spawn_blocking` tasks) can
+    /// still schedule an immediate sync kick without an ambient runtime.
+    pub(crate) fn runtime_handle(&self) -> Option<tokio::runtime::Handle> {
+        self.runtime.get().cloned()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_runtime_handle_for_test(&self, handle: tokio::runtime::Handle) {
+        let _ = self.runtime.set(handle);
     }
 
     /// Every configured transport's current status, for the Settings UI.
@@ -2278,6 +2292,7 @@ impl ReplicatedSync {
     where
         F: Fn() + Send + Sync + 'static,
     {
+        let _ = self.runtime.set(tokio::runtime::Handle::current());
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(SYNC_INTERVAL);
             let mut was_active = false;
