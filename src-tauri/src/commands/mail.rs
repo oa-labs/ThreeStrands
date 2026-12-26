@@ -12,7 +12,7 @@ use crate::sync::SyncService;
 use tauri::State;
 
 use crate::{correspondence, mail_links, models, sync, unsubscribe_service};
-use crate::{resolve_account, run_database_task, sync_services, AppError, AppResult, AppState};
+use crate::{resolve_account, run_database_task, AppError, AppResult, AppState};
 
 /// Accounts currently checking for mail, for a frontend that mounted after
 /// their `mail-sync-activity` start event fired.
@@ -376,60 +376,15 @@ pub(crate) async fn backfill_search_threads(
     account_id: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<crate::provider::SearchReport> {
-    if query.trim().is_empty() {
-        return Ok(crate::provider::SearchReport::not_searched());
-    }
-
-    let services = sync_services(&state, account_id.as_deref()).await;
-
-    // Combining rule for a unified search over several accounts (Phase 5 run
-    // 5): fold every account's report together with `SearchReport::combine` —
-    // counts SUM, and the status takes the most-severe across accounts
-    // (Complete < Partial < NoServerMatches < Skipped), keeping ALL partial /
-    // skip reasons. So if any one account only managed a partial or skipped
-    // search, the unified result says so rather than being masked by another
-    // account's clean `Complete`. A provider ERROR (one account offline) is
-    // still collected into `errors` and fails the command exactly as before —
-    // the UI's existing "unavailable" state is unchanged.
-    let tasks = services
-        .into_iter()
-        .map(|service| {
-            let query = query.clone();
-            async move { service.backfill_search(&query).await }
-        })
-        .collect();
-    run_parallel_backfill(tasks).await
-}
-
-async fn run_parallel_backfill<F>(tasks: Vec<F>) -> AppResult<crate::provider::SearchReport>
-where
-    F: std::future::Future<Output = Result<crate::provider::SearchReport, String>> + Send + 'static,
-{
-    let mut join_set = tokio::task::JoinSet::new();
-    let mut results: Vec<Option<Result<crate::provider::SearchReport, String>>> =
-        vec![None; tasks.len()];
-    for (index, task) in tasks.into_iter().enumerate() {
-        join_set.spawn(async move { (index, task.await) });
-    }
-    let mut errors = Vec::new();
-    while let Some(joined) = join_set.join_next().await {
-        match joined {
-            Ok((index, outcome)) => results[index] = Some(outcome),
-            Err(error) => errors.push(format!("Search task failed unexpectedly: {error}")),
-        }
-    }
-    let mut report = crate::provider::SearchReport::not_searched();
-    for outcome in results.into_iter().flatten() {
-        match outcome {
-            Ok(account_report) => report = report.combine(account_report),
-            Err(error) => errors.push(error),
-        }
-    }
-    if errors.is_empty() {
-        Ok(report)
-    } else {
-        Err(errors.join("\n").into())
-    }
+    let filter_owned: Option<Vec<String>> = account_id
+        .as_deref()
+        .map(|account| vec![account.to_string()]);
+    crate::services::sync::backfill_search_for_accounts(
+        &state.accounts,
+        &query,
+        filter_owned.as_deref(),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -637,8 +592,8 @@ mod tests {
 
     use tokio::sync::{oneshot, Barrier};
 
-    use super::run_parallel_backfill;
     use crate::provider::{PartialSearchReason, SearchReport, SearchReportStatus};
+    use crate::services::sync::run_parallel_backfill;
 
     #[tokio::test]
     async fn parallel_backfill_runs_accounts_concurrently() {

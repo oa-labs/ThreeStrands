@@ -17,7 +17,7 @@ use crate::mcp::schema::{
     GetAttachmentTextOut, GetDraftIn, GetDraftOut, GetMessageIn, GetMessageOut, GetThreadIn,
     GetThreadOut, LabelSummary, ListAccountsOut, ListDraftsIn, ListDraftsOut, ListLabelsIn,
     ListLabelsOut, ListSplitsOut, ListThreadsIn, ListThreadsOut, MessageHeader, SearchThreadsIn,
-    SearchThreadsOut, SplitSummary, ThreadMessage, ThreadSummary,
+    SearchThreadsOut, ServerSearchSummary, SplitSummary, ThreadMessage, ThreadSummary,
 };
 use rmcp::model::{JsonObject, Tool};
 
@@ -34,10 +34,10 @@ pub fn tool_definitions() -> Vec<Tool> {
         ),
         define(
             "search_threads",
-            "Search thread subjects, senders, recipients, and bodies with the app's search language (from:, to:, subject:, label:, in:, before:, after:, is:unread, is:starred, has:attachment, quoted phrases). The search runs over mail already on this device only.",
+            "Search thread subjects, senders, recipients, and bodies with the app's search language (from:, to:, subject:, label:, in:, before:, after:, is:unread, is:starred, has:attachment, quoted phrases). By default the search runs over mail already on this device only; `includeServer: true` asks the mail server for older matches on visible accounts before searching locally.",
             input_schema::<SearchThreadsIn>(),
             output_schema::<SearchThreadsOut>(),
-            false,
+            true,
         ),
         define(
             "list_threads",
@@ -298,6 +298,22 @@ async fn search_threads(context: &ToolContext, arguments: Option<JsonObject>) ->
         Ok(scoped) => scoped,
         Err(ret) => return ret,
     };
+    // Opt-in server backfill runs before the local search so older hits
+    // it ingests are in the cache it reads. A failure here never fails
+    // the search: the local matches still return, with any successful
+    // account counts preserved alongside the error. Without
+    // `includeServer: true` this makes no network calls at all.
+    let server_search = if input.include_server == Some(true) {
+        let (report, errors) = crate::services::sync::backfill_search_with_partial(
+            &context.correspondence.accounts,
+            &input.query,
+            Some(&scoped),
+        )
+        .await;
+        Some(server_search_summary(&report, &errors))
+    } else {
+        None
+    };
     let (limit, offset) = page_params(input.limit, input.offset);
     // Fetch one past the page so `has_more` is real, not guessed.
     let request = crate::models::SearchThreadsRequest {
@@ -343,12 +359,71 @@ async fn search_threads(context: &ToolContext, arguments: Option<JsonObject>) ->
             threads: summaries,
             has_more,
             cache_note,
+            server_search,
         },
         input.account_id.as_deref(),
         None,
         None,
         Some(count),
     )
+}
+
+/// Words one backfill report into the wire summary. A report where no
+/// account searched the server (offline, not connected, or no
+/// server-search capability) reads as `unavailable`, not `complete`:
+/// the assistant must not be told older mail was checked when it was
+/// not reachable.
+fn server_search_summary(
+    report: &crate::provider::SearchReport,
+    errors: &[String],
+) -> ServerSearchSummary {
+    use crate::provider::{PartialSearchReason, SearchReportStatus, SkipSearchReason};
+    let error = (!errors.is_empty()).then(|| errors.join("\n"));
+    let (mut status, reasons) = match &report.status {
+        SearchReportStatus::Complete => {
+            if report.server_searched_accounts == 0 {
+                ("unavailable".to_string(), Vec::new())
+            } else {
+                ("complete".to_string(), Vec::new())
+            }
+        }
+        SearchReportStatus::Partial { reasons } => (
+            "partial".to_string(),
+            reasons
+                .iter()
+                .map(|reason| match reason {
+                    PartialSearchReason::Deadline => "deadline",
+                    PartialSearchReason::Budget => "budget",
+                    PartialSearchReason::FolderError => "folder_error",
+                })
+                .map(str::to_string)
+                .collect(),
+        ),
+        SearchReportStatus::Skipped { reasons } => (
+            "skipped".to_string(),
+            reasons
+                .iter()
+                .map(|reason| match reason {
+                    SkipSearchReason::Unsupported => "unsupported",
+                })
+                .map(str::to_string)
+                .collect(),
+        ),
+        SearchReportStatus::NoServerMatches { .. } => ("no_server_matches".to_string(), Vec::new()),
+    };
+    if error.is_some() {
+        status = if report.server_searched_accounts > 0 {
+            "partial".to_string()
+        } else {
+            "unavailable".to_string()
+        };
+    }
+    ServerSearchSummary {
+        status,
+        fetched: report.server_searched_accounts,
+        reasons,
+        error,
+    }
 }
 
 // ---- list_threads ---------------------------------------------------------
@@ -1131,4 +1206,245 @@ async fn get_draft(context: &ToolContext, arguments: Option<JsonObject>) -> Tool
         Some(&input.draft_id),
         Some(1),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dispatch;
+    use crate::db::mcp::{McpAccessLevel, McpSettings};
+    use crate::db::Database;
+    use crate::mcp::host::{SessionAuth, ToolContext};
+    use rmcp::model::JsonObject;
+    use serde_json::{json, Value};
+    use std::collections::BTreeSet;
+    use std::sync::{Arc, RwLock};
+
+    const VISIBLE: &str = "you@example.com";
+    const HIDDEN: &str = "hidden@example.com";
+
+    fn context(database: Arc<Database>) -> ToolContext {
+        let correspondence = crate::correspondence::Correspondence {
+            sending_identity: Arc::new(crate::scheduled_send::keychain_identity),
+            accounts: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
+            database: database.clone(),
+            root: std::env::temp_dir(),
+            gate: Arc::new(tokio::sync::RwLock::new(())),
+            edits: Arc::new(tokio::sync::Mutex::new(())),
+            scheduling: Arc::new(tokio::sync::Mutex::new(())),
+            draft_pushes: Arc::new(tokio::sync::Mutex::new(())),
+            draft_events: Arc::new(|_| {}),
+            draft_pull_requested: Arc::default(),
+        };
+        ToolContext {
+            database,
+            correspondence,
+            auth_config: crate::auth::AuthConfig::default(),
+            recording: None,
+            events: None,
+            replicated_sync: None,
+            settings: Arc::new(RwLock::new(McpSettings {
+                enabled: true,
+                access_level: McpAccessLevel::ReadOnly,
+                visible_accounts: Some(BTreeSet::from([VISIBLE.to_string()])),
+                ..Default::default()
+            })),
+            client_name: Arc::new(RwLock::new("MailReadTest".to_string())),
+            client_version: Arc::new(RwLock::new("test".to_string())),
+            session_id: "mail-read-session".to_string(),
+            approvals: Arc::new(crate::mcp::approval::ApprovalRegistry::new()),
+            tool_call_permits: Arc::new(tokio::sync::Semaphore::new(
+                crate::mcp::policy::MAX_CONCURRENT_TOOL_CALLS,
+            )),
+            session_auth: Arc::new(RwLock::new(SessionAuth::Interactive)),
+        }
+    }
+
+    fn seeded_context() -> ToolContext {
+        let database = Arc::new(Database::open_memory());
+        database.adopt_account(VISIBLE).unwrap();
+        database.adopt_account(HIDDEN).unwrap();
+        let visible_message = crate::db::test_support::message(
+            "msg-visible",
+            "conv-visible",
+            "2026-03-05T14:15:00Z",
+            "roadmap visible body",
+        );
+        database.upsert_thread(VISIBLE, &[visible_message]).unwrap();
+        let hidden_message = crate::db::test_support::message(
+            "msg-hidden",
+            "conv-hidden",
+            "2026-03-05T14:15:00Z",
+            "roadmap hidden body",
+        );
+        database.upsert_thread(HIDDEN, &[hidden_message]).unwrap();
+        context(database)
+    }
+
+    fn args(value: Value) -> Option<JsonObject> {
+        match value {
+            Value::Object(map) => Some(map),
+            _ => None,
+        }
+    }
+
+    fn structured(result: &super::ToolReturn) -> Value {
+        result
+            .result
+            .structured_content
+            .clone()
+            .expect("structuredContent")
+    }
+
+    fn assert_visible_only(value: &Value) {
+        let serialized = value.to_string();
+        assert!(!serialized.contains(HIDDEN), "{serialized}");
+        if let Some(threads) = value["threads"].as_array() {
+            for thread in threads {
+                assert_eq!(thread["accountId"], json!(VISIBLE), "{serialized}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn search_without_include_server_makes_no_server_search() {
+        let context = seeded_context();
+        for request in [
+            json!({ "query": "roadmap" }),
+            json!({ "query": "roadmap", "includeServer": false }),
+            json!({ "query": "roadmap", "includeServer": null }),
+        ] {
+            let result = dispatch(&context, "search_threads", args(request)).await;
+            assert_eq!(result.result.is_error, Some(false));
+            let value = structured(&result);
+            assert_eq!(value["serverSearch"], Value::Null, "{value}");
+            assert_visible_only(&value);
+            let threads = value["threads"].as_array().expect("threads array");
+            assert_eq!(threads.len(), 1, "{value}");
+        }
+    }
+
+    #[tokio::test]
+    async fn search_with_include_server_degrades_to_unavailable_offline() {
+        let context = seeded_context();
+        let result = dispatch(
+            &context,
+            "search_threads",
+            args(json!({ "query": "roadmap", "includeServer": true })),
+        )
+        .await;
+        assert_eq!(result.result.is_error, Some(false));
+        let value = structured(&result);
+        assert_visible_only(&value);
+        let threads = value["threads"].as_array().expect("threads array");
+        assert_eq!(threads.len(), 1, "{value}");
+        assert_eq!(
+            value["serverSearch"]["status"],
+            json!("unavailable"),
+            "{value}"
+        );
+        assert_eq!(value["serverSearch"]["fetched"], json!(0), "{value}");
+    }
+
+    #[tokio::test]
+    async fn search_include_server_refuses_a_hidden_account() {
+        let context = seeded_context();
+        let result = dispatch(
+            &context,
+            "search_threads",
+            args(json!({
+                "query": "roadmap",
+                "accountId": HIDDEN,
+                "includeServer": true,
+            })),
+        )
+        .await;
+        assert_eq!(result.result.is_error, Some(true));
+        assert!(result.result.structured_content.is_none());
+    }
+
+    #[test]
+    fn server_search_summary_maps_every_report_variant_and_partial_errors() {
+        use super::server_search_summary;
+        use crate::provider::{
+            NoMatchSearchReason, PartialSearchReason, SearchReport, SearchReportStatus,
+            SkipSearchReason,
+        };
+
+        let none_searched = SearchReport {
+            server_searched_accounts: 0,
+            status: SearchReportStatus::Complete,
+            ..SearchReport::not_searched()
+        };
+        let summary = server_search_summary(&none_searched, &[]);
+        assert_eq!(summary.status, "unavailable");
+        assert_eq!(summary.fetched, 0);
+        assert!(summary.reasons.is_empty());
+        assert!(summary.error.is_none());
+
+        let complete = SearchReport {
+            server_searched_accounts: 2,
+            status: SearchReportStatus::Complete,
+            ..SearchReport::not_searched()
+        };
+        let summary = server_search_summary(&complete, &[]);
+        assert_eq!(summary.status, "complete");
+        assert_eq!(summary.fetched, 2);
+        assert!(summary.reasons.is_empty());
+        assert!(summary.error.is_none());
+
+        let partial = SearchReport {
+            server_searched_accounts: 1,
+            status: SearchReportStatus::Partial {
+                reasons: vec![
+                    PartialSearchReason::Deadline,
+                    PartialSearchReason::Budget,
+                    PartialSearchReason::FolderError,
+                ],
+            },
+            ..SearchReport::not_searched()
+        };
+        let summary = server_search_summary(&partial, &[]);
+        assert_eq!(summary.status, "partial");
+        assert_eq!(summary.fetched, 1);
+        assert_eq!(summary.reasons, vec!["deadline", "budget", "folder_error"]);
+        assert!(summary.error.is_none());
+
+        let skipped = SearchReport {
+            server_searched_accounts: 0,
+            status: SearchReportStatus::Skipped {
+                reasons: vec![SkipSearchReason::Unsupported],
+            },
+            ..SearchReport::not_searched()
+        };
+        let summary = server_search_summary(&skipped, &[]);
+        assert_eq!(summary.status, "skipped");
+        assert_eq!(summary.fetched, 0);
+        assert_eq!(summary.reasons, vec!["unsupported"]);
+        assert!(summary.error.is_none());
+
+        let no_matches = SearchReport {
+            server_searched_accounts: 1,
+            status: SearchReportStatus::NoServerMatches {
+                reason: NoMatchSearchReason::UnknownName,
+            },
+            ..SearchReport::not_searched()
+        };
+        let summary = server_search_summary(&no_matches, &[]);
+        assert_eq!(summary.status, "no_server_matches");
+        assert_eq!(summary.fetched, 1);
+        assert!(summary.reasons.is_empty());
+        assert!(summary.error.is_none());
+
+        // Partial multi-account error: preserves fetched > 0 with status = "partial"
+        let partial_err = server_search_summary(&complete, &["acct2: offline".to_string()]);
+        assert_eq!(partial_err.status, "partial");
+        assert_eq!(partial_err.fetched, 2);
+        assert_eq!(partial_err.error.as_deref(), Some("acct2: offline"));
+
+        // All-error case: fetched == 0 gives status = "unavailable"
+        let all_err = server_search_summary(&none_searched, &["acct1: offline".to_string()]);
+        assert_eq!(all_err.status, "unavailable");
+        assert_eq!(all_err.fetched, 0);
+        assert_eq!(all_err.error.as_deref(), Some("acct1: offline"));
+    }
 }

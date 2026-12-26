@@ -124,6 +124,24 @@ pub struct SearchThreadsIn {
     pub limit: Option<i64>,
     pub offset: Option<i64>,
     pub include_archived: Option<bool>,
+    /// Ask the mail server for older matches on the visible accounts
+    /// before searching locally. Defaults to local-only.
+    #[serde(default)]
+    pub include_server: Option<bool>,
+}
+
+/// What the optional server search did. `status` is `complete`,
+/// `partial`, `skipped`, `no_server_matches`, or `unavailable` when no
+/// server search could run; `fetched` counts the accounts that actually
+/// searched the server (the report carries no hit count), and `error`
+/// carries the failure's text when the search was unavailable.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerSearchSummary {
+    pub status: String,
+    pub fetched: usize,
+    pub reasons: Vec<String>,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -134,6 +152,8 @@ pub struct SearchThreadsOut {
     /// Set when the local cache has nothing to say: the search runs over
     /// the on-device cache only, and older mail may have left it.
     pub cache_note: Option<String>,
+    /// Set only when `includeServer` was requested.
+    pub server_search: Option<ServerSearchSummary>,
 }
 
 // ---- list_threads ---------------------------------------------------------
