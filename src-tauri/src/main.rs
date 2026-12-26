@@ -8,6 +8,8 @@ fn main() {
     // After help, so `threestrands profiles --help` prints help instead of
     // listing profiles.
     threestrands_lib::print_profiles_if_requested();
+    threestrands_lib::run_token_cli_if_requested();
     threestrands_lib::run_mcp_bridge_if_requested();
+    threestrands_lib::run_daemon_if_requested();
     threestrands_lib::run();
 }

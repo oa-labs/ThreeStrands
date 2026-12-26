@@ -5,9 +5,10 @@
 //! Keep the text in step with what the binary parses: `profiles.rs`
 //! (`--profile`, `--profile-dir` and their environment variables),
 //! `profiles_cli.rs` (`profiles [--json]`), `mcp/bridge.rs`
-//! (`mcp [--launch]`), and `launch_args.rs` (links and `.ics` files on
-//! Windows and Linux). The tests below fail when one of those options
-//! goes missing from the text.
+//! (`mcp [--launch]`, `THREESTRANDS_MCP_TOKEN`), `daemon_cli.rs`
+//! (`daemon`), `token_cli.rs` (`token create|list|revoke`), and
+//! `launch_args.rs` (links and `.ics` files on Windows and Linux).
+//! The tests below fail when one of those options goes missing.
 
 use std::io::Write;
 
@@ -45,6 +46,11 @@ Usage:
   threestrands [--profile <NAME> | --profile-dir <DIR>]
   threestrands profiles [--json]
   threestrands mcp [--launch] [--profile <NAME> | --profile-dir <DIR>]
+  threestrands daemon [--profile <NAME> | --profile-dir <DIR>]
+  threestrands token create --name <LABEL> [--access LEVEL]
+                            [--profile <NAME> | --profile-dir <DIR>] [--json]
+  threestrands token list [--profile <NAME> | --profile-dir <DIR>] [--json]
+  threestrands token revoke <ID> [--profile <NAME> | --profile-dir <DIR>]
   threestrands --help | --version
 ",
     );
@@ -79,12 +85,27 @@ Environment:
   THREESTRANDS_PROFILE      Used like --profile when no option is given.
   THREESTRANDS_PROFILE_DIR  Used like --profile-dir when no option is
                             given. It wins over THREESTRANDS_PROFILE.
+  THREESTRANDS_MCP_TOKEN    MCP capability token for headless `mcp`
+                            sessions; read from the environment, never
+                            from a command-line flag.
 
 Commands:
   mcp       Connect an MCP client, such as an AI assistant, to ThreeStrands
             over standard input and output. Turn on Settings > Connected
-            Assistants in the app first. The profile options pick which
-            profile's app to connect to; mcp doesn't create profiles.
+            Assistants in the app first, or set THREESTRANDS_MCP_TOKEN
+            and connect to a headless daemon. The profile options pick
+            which profile's app to connect to; mcp doesn't create profiles.
+  daemon    Run ThreeStrands headlessly, with no window, serving MCP
+            sessions authenticated by a capability token (see token
+            below) until interrupted. It warns when the profile has
+            no active tokens yet.
+  token     Manage a profile's MCP access tokens without opening the
+            app. create --name <LABEL> takes [--access LEVEL], where
+            LEVEL is read_only (the default) or read_organize, and
+            prints the token once; it is never shown again. list
+            shows metadata only; revoke <ID> disables one token.
+            Add --json where it applies. While the profile is open,
+            use Settings > Connected Assistants instead.
   profiles  List each profile with its mail and calendar accounts and
             when it was last used. Add --json for machine-readable
             output. This checks which profiles are open without
@@ -212,6 +233,11 @@ mod tests {
             "--json",
             "mcp",
             "--launch",
+            "threestrands daemon",
+            "threestrands token create",
+            "threestrands token list",
+            "threestrands token revoke",
+            "THREESTRANDS_MCP_TOKEN",
             "--help",
             "--version",
         ] {
