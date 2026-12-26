@@ -103,6 +103,7 @@ pub struct ProfilesSnapshot {
 
 /// Exclusive advisory lock preventing two processes from opening the same
 /// profile database simultaneously.
+#[derive(Debug)]
 pub struct ProfileLock {
     _file: File,
 }
@@ -110,7 +111,17 @@ pub struct ProfileLock {
 impl ProfileLock {
     /// Creates `data_dir` (owner-only on Unix) and acquires a non-blocking
     /// exclusive lock on `<data_dir>/.profile.lock`.
+    // Desktop start-up goes through `CoreRuntime`, which stamps its
+    // mode; this plain form remains for callers that do not name one.
+    #[allow(dead_code)]
     pub fn acquire(data_dir: &Path) -> Result<Self, String> {
+        Self::acquire_for_mode(data_dir, "desktop")
+    }
+
+    /// Like [`Self::acquire`], stamping the lock file with `mode`
+    /// (`"desktop"` or `"daemon"`) so a conflicting launch can report
+    /// what currently owns the profile.
+    pub fn acquire_for_mode(data_dir: &Path, mode: &str) -> Result<Self, String> {
         fs::create_dir_all(data_dir).map_err(|error| {
             format!(
                 "Could not create profile directory {}: {error}",
@@ -120,7 +131,7 @@ impl ProfileLock {
         crate::restrict_data_dir_to_owner(data_dir);
         let lock_path = data_dir.join(LOCK_FILENAME);
         let file = open_and_lock(&lock_path)?;
-        stamp_lock_file(&file);
+        stamp_lock_file(&file, mode);
         Ok(Self { _file: file })
     }
 }
@@ -128,12 +139,33 @@ impl ProfileLock {
 /// Rewrites the lock file after the lock is taken so its modification
 /// time records when the profile was last opened. Best-effort: write
 /// errors are ignored and never fail acquiring the lock.
-fn stamp_lock_file(mut file: &File) {
+fn stamp_lock_file(mut file: &File, mode: &str) {
     let _ = file.set_len(0);
     let _ = file.seek(SeekFrom::Start(0));
-    let _ = file.write_all(format!("{}\n", std::process::id()).as_bytes());
+    let _ = file.write_all(format!("{}\n{}\n", std::process::id(), mode).as_bytes());
     let _ = file.flush();
     let _ = file.set_modified(std::time::SystemTime::now());
+}
+
+pub(crate) const LOCK_CONFLICT_DESKTOP: &str =
+    "This profile is already open in another ThreeStrands window.";
+pub(crate) const LOCK_CONFLICT_DAEMON: &str =
+    "This profile is already open in a running ThreeStrands daemon.";
+
+/// The conflict message for a lock another process holds, naming a
+/// daemon holder when the stamped mode line says so. Best-effort: an
+/// unreadable or legacy lock file (no mode line) reads as desktop.
+fn lock_conflict_message(lock_path: &Path) -> String {
+    match read_lock_mode(lock_path).as_deref() {
+        Some("daemon") => LOCK_CONFLICT_DAEMON.into(),
+        _ => LOCK_CONFLICT_DESKTOP.into(),
+    }
+}
+
+/// The mode stamped on the second line of `.profile.lock`, if present.
+fn read_lock_mode(lock_path: &Path) -> Option<String> {
+    let contents = fs::read_to_string(lock_path).ok()?;
+    contents.lines().nth(1).map(|line| line.trim().to_string())
 }
 
 #[cfg(unix)]
@@ -145,12 +177,12 @@ fn open_and_lock(lock_path: &Path) -> Result<File, String> {
         .truncate(false)
         .open(lock_path)
         .map_err(|error| format!("Could not open profile lock: {error}"))?;
-    lock_file_nonblocking(&file)?;
+    lock_file_nonblocking(&file, lock_path)?;
     Ok(file)
 }
 
 #[cfg(unix)]
-fn lock_file_nonblocking(file: &File) -> Result<(), String> {
+fn lock_file_nonblocking(file: &File, lock_path: &Path) -> Result<(), String> {
     use std::os::unix::io::AsRawFd;
     // SAFETY: `file.as_raw_fd()` is an open descriptor valid for the duration of the call.
     let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
@@ -160,7 +192,7 @@ fn lock_file_nonblocking(file: &File) -> Result<(), String> {
     let err = std::io::Error::last_os_error();
     if err.kind() == std::io::ErrorKind::WouldBlock || err.raw_os_error() == Some(libc::EWOULDBLOCK)
     {
-        return Err("This profile is already open in another ThreeStrands window.".into());
+        return Err(lock_conflict_message(lock_path));
     }
     Err(format!("Could not lock profile directory: {err}"))
 }
@@ -182,7 +214,7 @@ fn open_and_lock(lock_path: &Path) -> Result<File, String> {
         .open(lock_path)
         .map_err(|error| {
             if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION) {
-                "This profile is already open in another ThreeStrands window.".into()
+                lock_conflict_message(lock_path)
             } else {
                 format!("Could not open profile lock: {error}")
             }
@@ -201,7 +233,7 @@ fn open_and_lock(lock_path: &Path) -> Result<File, String> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn lock_file_nonblocking(_file: &File) -> Result<(), String> {
+fn lock_file_nonblocking(_file: &File, _lock_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
@@ -233,7 +265,7 @@ pub(crate) fn is_profile_locked(data_dir: &Path) -> bool {
     let Ok(file) = OpenOptions::new().read(true).write(true).open(&lock_path) else {
         return true;
     };
-    lock_file_nonblocking(&file).is_err()
+    lock_file_nonblocking(&file, &lock_path).is_err()
 }
 
 /// Read-only details about one profile, gathered without opening the app.
@@ -1474,7 +1506,7 @@ mod tests {
         let _lock = ProfileLock::acquire(&dir).unwrap();
 
         let contents = fs::read_to_string(&lock_path).unwrap();
-        assert_eq!(contents, format!("{}\n", std::process::id()));
+        assert_eq!(contents, format!("{}\ndesktop\n", std::process::id()));
         let modified = fs::metadata(&lock_path).unwrap().modified().unwrap();
         assert!(
             modified > stale_modified,
@@ -1513,5 +1545,31 @@ mod tests {
         assert_eq!(work.last_used_at, None);
         assert!(work.mail_accounts.is_empty());
         assert!(work.calendar_accounts.is_empty());
+    }
+
+    #[test]
+    fn lock_conflict_names_a_daemon_holder() {
+        let temp = crate::test_util::TempDir::named("lock-daemon");
+        let dir = temp.path().join("profile");
+        let _lock = ProfileLock::acquire_for_mode(&dir, "daemon").unwrap();
+        let contents = fs::read_to_string(dir.join(LOCK_FILENAME)).unwrap();
+        assert_eq!(contents, format!("{}\ndaemon\n", std::process::id()));
+        let error = ProfileLock::acquire(&dir).unwrap_err();
+        assert_eq!(
+            error,
+            "This profile is already open in a running ThreeStrands daemon."
+        );
+    }
+
+    #[test]
+    fn lock_conflict_names_a_desktop_holder() {
+        let temp = crate::test_util::TempDir::named("lock-desktop");
+        let dir = temp.path().join("profile");
+        let _lock = ProfileLock::acquire(&dir).unwrap();
+        let error = ProfileLock::acquire_for_mode(&dir, "daemon").unwrap_err();
+        assert_eq!(
+            error,
+            "This profile is already open in another ThreeStrands window."
+        );
     }
 }

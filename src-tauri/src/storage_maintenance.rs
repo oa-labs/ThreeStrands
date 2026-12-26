@@ -20,7 +20,10 @@ const STORAGE_BACKFILL_START_DELAY: std::time::Duration = std::time::Duration::f
 /// auto-vacuum, then a recurring prune of mail past the user's retention
 /// window with cheap incremental reclamation after. All off the blocking
 /// pool so a large existing mailbox doesn't stall startup or the UI thread.
-pub(super) fn spawn(database: Arc<Database>, activity: SyncActivity) {
+pub(crate) fn spawn(
+    database: Arc<Database>,
+    activity: SyncActivity,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         // The inbox loads and every account runs its first sync in the launch
         // window; one-time conversions are never urgent, so they wait it out
@@ -82,7 +85,7 @@ pub(super) fn spawn(database: Arc<Database>, activity: SyncActivity) {
             let _ = tokio::task::spawn_blocking(move || run_storage_maintenance(&prune_db)).await;
             tokio::time::sleep(STORAGE_MAINTENANCE_INTERVAL).await;
         }
-    });
+    })
 }
 
 /// Runs one backfill to completion, yielding to foreground work before each batch.
