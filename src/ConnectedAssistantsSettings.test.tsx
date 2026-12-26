@@ -77,7 +77,7 @@ function installMocks(overrides: {
   const settings = overrides.settings ?? baseSettings;
   const clients = overrides.clients ?? [];
   const activity = overrides.activity ?? [];
-  const tokens = overrides.tokens ?? [];
+  const tokens = [...(overrides.tokens ?? [])];
   const createdToken = overrides.createdToken ?? null;
   const revokedTokenIds = new Set<string>();
   const setupInfo = overrides.setupInfo ?? {
@@ -123,6 +123,9 @@ function installMocks(overrides: {
             : token,
         );
       case "mcp_create_token":
+        if (createdToken && !tokens.some((t) => t.id === createdToken.token.id)) {
+          tokens.push(createdToken.token);
+        }
         return createdToken;
       case "mcp_revoke_token": {
         const id = (args as { id: string }).id;
@@ -501,6 +504,22 @@ describe("connected assistants settings", () => {
       expect(within(dialog).queryByText(rawToken)).toBeNull();
     });
     expect(dialog).not.toHaveTextContent(rawToken);
+
+    // Creating again and revoking that same token also clears the reveal banner.
+    fireEvent.change(labelInput, { target: { value: "Headless laptop" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create Token" }));
+    expect(await within(dialog).findByText(rawToken)).toBeInTheDocument();
+    fireEvent.click(
+      await within(dialog).findByRole("button", { name: "Revoke Headless laptop" }),
+    );
+    const confirm = await within(dialog).findByRole("group", {
+      name: "Revoke Headless laptop confirmation",
+    });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Revoke Token" }));
+    await waitFor(() => {
+      expect(within(dialog).queryByText(rawToken)).toBeNull();
+    });
+    expect(invoke).toHaveBeenCalledWith("mcp_revoke_token", { id: "tok-1" });
   });
 
   it("lists active and revoked tokens with labels, levels, and status, without any secret", async () => {
@@ -529,11 +548,14 @@ describe("connected assistants settings", () => {
     });
     render(<SettingsHarness initialSection="connectedAssistants" />);
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
-    expect(await within(dialog).findByText("Headless laptop")).toBeInTheDocument();
-    expect(within(dialog).getByText("Old laptop")).toBeInTheDocument();
-    // "Read Only" also labels the settings radio, so match at least the token row's copy.
-    expect(within(dialog).getAllByText("Read Only").length).toBeGreaterThan(0);
-    expect(dialog).toHaveTextContent(/Read and Organize/);
+    const firstRow = (await within(dialog).findByText("Headless laptop")).closest(
+      ".settings-item",
+    ) as HTMLElement;
+    expect(within(firstRow).getByText("Read Only")).toBeInTheDocument();
+    const secondRow = within(dialog).getByText("Old laptop").closest(
+      ".settings-item",
+    ) as HTMLElement;
+    expect(within(secondRow).getByText("Read and Organize")).toBeInTheDocument();
     expect(dialog).toHaveTextContent(/Active · Created/);
     expect(dialog).toHaveTextContent(/Revoked · Created/);
     expect(dialog).not.toHaveTextContent("ts_tok_");

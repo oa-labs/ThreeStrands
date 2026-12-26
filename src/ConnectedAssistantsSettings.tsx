@@ -303,11 +303,7 @@ export function ConnectedAssistantsSettings({
     setActionError(null);
     setBusy("create-token");
     try {
-      const created = await mcpCreateToken(
-        label,
-        tokenAccessLevel,
-        settings?.visibleAccounts ?? null,
-      );
+      const created = await mcpCreateToken(label, tokenAccessLevel, null);
       // One-time reveal only: component state, never persisted.
       setCreatedToken(created);
       setTokenLabel("");
@@ -544,13 +540,13 @@ export function ConnectedAssistantsSettings({
           <p>
             <strong>Copy this token now.</strong> It will not be shown again.
           </p>
-          <pre className="settings-copy-details">
+          <p className="settings-hint">
             <code>{createdToken.rawToken}</code>
-          </pre>
+          </p>
           <p className="settings-hint">Or copy the env snippet for the <code>mcp</code> bridge:</p>
-          <pre className="settings-copy-details">
+          <p className="settings-hint">
             <code>{createdTokenSnippet}</code>
-          </pre>
+          </p>
           <div className="settings-row">
             <button
               type="button"
@@ -575,6 +571,7 @@ export function ConnectedAssistantsSettings({
         </div>
       ) : null}
       <form
+        className="sync-connector-form"
         onSubmit={(event) => {
           event.preventDefault();
           void createToken();
