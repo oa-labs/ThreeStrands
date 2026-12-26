@@ -131,6 +131,27 @@ impl Database {
         request: &AddToNoteRequest,
         files: Vec<AddedFile>,
     ) -> DbResult<NoteAddition> {
+        self.add_to_note_inner(request, files, false)
+    }
+
+    /// Like [`Self::add_to_note`], but checks atomically inside the write
+    /// transaction that an existing target is neither trashed nor marked
+    /// Exclude from AI, and refuses a nonexistent non-daily target as
+    /// `NotFound("Note")` before checking `expected`.
+    pub fn add_to_note_for_ai(
+        &self,
+        request: &AddToNoteRequest,
+        files: Vec<AddedFile>,
+    ) -> DbResult<NoteAddition> {
+        self.add_to_note_inner(request, files, true)
+    }
+
+    fn add_to_note_inner(
+        &self,
+        request: &AddToNoteRequest,
+        files: Vec<AddedFile>,
+        require_ai_visible: bool,
+    ) -> DbResult<NoteAddition> {
         request.check().map_err(DatabaseError::invalid)?;
         self.with_transaction(|tx| {
             let (reference, subject, href) = conversation_reference(tx, &request.thread)?;
@@ -151,6 +172,17 @@ impl Database {
                     (uuid::Uuid::new_v4().to_string(), None, Some(title))
                 }
             };
+            if require_ai_visible && new_title.is_none() {
+                match super::notes::get(tx, &note_id)? {
+                    Some(note) if note.exclude_from_ai || note.trashed => {
+                        return Err(DatabaseError::NotFound("Note"));
+                    }
+                    None if daily.is_none() => {
+                        return Err(DatabaseError::NotFound("Note"));
+                    }
+                    _ => {}
+                }
+            }
             let start = if new_title.is_some() {
                 None
             } else {

@@ -782,6 +782,90 @@ impl Database {
         })
     }
 
+    /// Saves a regular note for an AI caller atomically inside one
+    /// transaction: checks existence, non-trashed, `exclude_from_ai = 0`,
+    /// non-daily, and `expected_updated_at` before writing. Returns
+    /// `NotFound` indistinguishably for missing, trashed, or excluded notes,
+    /// and returns `note: None` when stale so content never leaks.
+    pub fn save_note_for_ai(
+        &self,
+        id: &str,
+        title: Option<&str>,
+        body: Option<&str>,
+        expected_updated_at: &str,
+    ) -> DbResult<NoteSave> {
+        self.with_transaction(|tx| {
+            let Some(current) = get(tx, id)? else {
+                return Err(DatabaseError::NotFound("Note"));
+            };
+            if current.trashed || current.exclude_from_ai {
+                return Err(DatabaseError::NotFound("Note"));
+            }
+            if current.daily_date.is_some() {
+                return Err(DatabaseError::invalid(
+                    "this is a daily note; use append_daily_note to append to it",
+                ));
+            }
+            if !is_current(Some(&current), Some(expected_updated_at)) {
+                return Ok(NoteSave {
+                    saved: false,
+                    note: None,
+                    relink: None,
+                });
+            }
+            let next_title = title.unwrap_or(&current.title);
+            let next_body = body.unwrap_or(&current.body);
+            let (note, relink) = update_in(tx, id, next_title, next_body)?;
+            Ok(NoteSave {
+                saved: true,
+                note: Some(note),
+                relink,
+            })
+        })
+    }
+
+    /// Appends `new_text` to a daily note for an AI caller atomically inside
+    /// one transaction: checks non-trashed, `exclude_from_ai = 0`, and
+    /// `expected_updated_at`, computes the joined body with fence and size
+    /// guards, and saves. Returns `NotFound` indistinguishably for trashed
+    /// or excluded days and `note: None` when stale.
+    pub fn append_daily_note_for_ai(
+        &self,
+        date: &str,
+        new_text: &str,
+        expected_updated_at: Option<&str>,
+    ) -> DbResult<NoteSave> {
+        if !is_daily_date(date) {
+            return Err(DatabaseError::invalid("That isn't a valid date"));
+        }
+        self.with_transaction(|tx| {
+            let current = get(tx, &daily_note_id(date))?;
+            if let Some(note) = &current {
+                if note.trashed || note.exclude_from_ai {
+                    return Err(DatabaseError::NotFound("Note"));
+                }
+            }
+            if !is_current(current.as_ref(), expected_updated_at) {
+                return Ok(NoteSave {
+                    saved: false,
+                    note: None,
+                    relink: None,
+                });
+            }
+            let existing = current
+                .as_ref()
+                .map(|note| note.body.as_str())
+                .unwrap_or("");
+            let joined = crate::services::notes::joined_daily_body(existing, new_text)
+                .map_err(DatabaseError::invalid)?;
+            Ok(NoteSave {
+                saved: true,
+                note: save_daily_in(tx, date, &joined)?,
+                relink: None,
+            })
+        })
+    }
+
     /// Saves the body of the daily note for `date`, if the day is still in
     /// the state the edit started from: the note's `updatedAt`, or `None`
     /// when the day had no note, and the note isn't in Trash. Saving an empty body for a day without a
@@ -953,6 +1037,30 @@ impl Database {
         })
     }
 
+    /// Like [`Self::list_recent_notes`], but notes marked Exclude from AI
+    /// never appear, so they cannot skew an AI-visible page. Pages directly
+    /// in SQL with `LIMIT`/`OFFSET` so callers can paginate past
+    /// [`MAX_LIST_ROWS`].
+    pub fn list_recent_notes_for_ai(
+        &self,
+        limit: usize,
+        offset: usize,
+    ) -> DbResult<Vec<NoteSummary>> {
+        let limit = limit.clamp(1, MAX_LIST_ROWS) as i64;
+        let offset = offset.min(i64::MAX as usize) as i64;
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare(
+                "SELECT n.id, n.title, n.daily_date, substr(n.body, 1, 1000), n.updated_at, v.visited_at, n.trashed_at, n.starred
+                 FROM notes n LEFT JOIN note_visits v ON v.note_id=n.id
+                 WHERE n.trashed=0 AND n.exclude_from_ai = 0
+                 ORDER BY n.updated_at DESC, n.id
+                 LIMIT ?1 OFFSET ?2",
+            )?;
+            let rows = statement.query_map(params![limit, offset], summary_from_row)?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
     /// Starred notes outside Trash, most recently changed first, independently of the recent-list limit.
     pub fn list_starred_notes(&self, limit: usize) -> DbResult<Vec<NoteSummary>> {
         self.with_connection(|connection| {
@@ -963,6 +1071,28 @@ impl Database {
                  ORDER BY n.updated_at DESC, n.id LIMIT ?1",
             )?;
             let rows = statement.query_map([limit.min(MAX_LIST_ROWS) as i64], summary_from_row)?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
+    /// Like [`Self::list_starred_notes`], but notes marked Exclude from AI
+    /// never appear. Pages directly in SQL with `LIMIT`/`OFFSET` so callers
+    /// can paginate past [`MAX_LIST_ROWS`].
+    pub fn list_starred_notes_for_ai(
+        &self,
+        limit: usize,
+        offset: usize,
+    ) -> DbResult<Vec<NoteSummary>> {
+        let limit = limit.clamp(1, MAX_LIST_ROWS) as i64;
+        let offset = offset.min(i64::MAX as usize) as i64;
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare(
+                "SELECT n.id, n.title, n.daily_date, substr(n.body, 1, 1000), n.updated_at, v.visited_at, n.trashed_at, n.starred
+                 FROM notes n LEFT JOIN note_visits v ON v.note_id=n.id
+                 WHERE n.trashed=0 AND n.starred=1 AND n.exclude_from_ai = 0
+                 ORDER BY n.updated_at DESC, n.id LIMIT ?1 OFFSET ?2",
+            )?;
+            let rows = statement.query_map(params![limit, offset], summary_from_row)?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
         })
     }
@@ -1099,6 +1229,29 @@ impl Database {
             let mut statement = connection.prepare(
                 "SELECT daily_date FROM notes
                  WHERE id BETWEEN ?1 AND ?2 AND daily_date IS NOT NULL AND trashed=0
+                   AND trim(body, ' ' || char(9, 10, 13)) <> ''
+                 ORDER BY id
+                 LIMIT ?3",
+            )?;
+            let rows = statement.query_map(
+                params![daily_note_id(from), daily_note_id(to), MAX_LIST_ROWS as i64],
+                |row| row.get::<_, String>(0),
+            )?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
+    /// Like [`Self::list_daily_note_dates`], but a day whose note is marked
+    /// Exclude from AI never appears.
+    pub fn list_daily_note_dates_for_ai(&self, from: &str, to: &str) -> DbResult<Vec<String>> {
+        if !is_daily_date(from) || !is_daily_date(to) {
+            return Err(DatabaseError::invalid("That isn't a valid date"));
+        }
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare(
+                "SELECT daily_date FROM notes
+                 WHERE id BETWEEN ?1 AND ?2 AND daily_date IS NOT NULL AND trashed=0
+                   AND exclude_from_ai = 0
                    AND trim(body, ' ' || char(9, 10, 13)) <> ''
                  ORDER BY id
                  LIMIT ?3",
