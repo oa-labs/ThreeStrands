@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { PanelRightClose, PauseCircle, Play, Settings2, Sparkles } from "lucide-react";
-import { effectiveAiPrices } from "./aiSettings";
+import { readAiCustomEndpointId, useAiPrices } from "./aiSettings";
 import { getStorageItem } from "./clientStorage";
 import { useWorkspaceBackdrop } from "./TodayBackdrop";
 import { AccountScopeChip } from "./AccountScope";
@@ -78,9 +78,7 @@ export function AgentsWorkspace({
   senderHygiene: SenderHygieneHandlers;
 }) {
   const { snapshot, loaded, busy, error } = controller;
-  // Entered and catalog prices, re-read whenever the assistants refresh.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const aiPrices = useMemo(() => effectiveAiPrices(), [snapshot]);
+  const { effectivePrices: aiPrices } = useAiPrices();
   const [filterAgent, setFilterAgent] = useState<InboxAgentId | "all">("all");
   const [sortOrder, setSortOrder] = useLocalStorageState<AssistantSortOrder>(
     SORT_STORAGE_KEY,
@@ -472,7 +470,7 @@ export function AgentsWorkspace({
                   const lastRun = agent.lastRun;
                   const failed = lastRun?.state === "failed";
                   const runDotState = running ? "running" : failed ? "failed" : lastRun ? "ok" : "idle";
-                  const runCost = lastRun ? describeRunCost(lastRun, aiPrices) : null;
+                  const runCost = lastRun ? describeRunCost(lastRun, aiPrices, readAiCustomEndpointId()) : null;
                   const runStatusText = running
                     ? "Running…"
                     : lastRun

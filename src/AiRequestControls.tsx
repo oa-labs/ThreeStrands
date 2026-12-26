@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { aiRequestSnapshot, recoverAiRequests, cancelAiRequest, setAiRequestPolicy, usePendingAiRequests, type AiRequestSnapshot, type AiRequestRecord } from "./aiRequests";
 import { aiActivityFeatureLabel } from "./AiActivityList";
 import { formatUsd } from "./aiUsage";
+import { resolveAiPrice, useAiPrices, type AiProvider } from "./aiSettings";
 import { errorMessage } from "./errors";
 
 export function AiCancelButton({ command, owner, label, className = "btn btn-sm ai-cancel-button" }: { command: string | string[]; owner?: string | null; label?: string; className?: string }) {
@@ -18,10 +19,21 @@ export function AiCancelButton({ command, owner, label, className = "btn btn-sm 
 export function AiRequestControls({
   showBudget = true,
   showActivity = true,
+  provider,
+  customEndpointId,
+  model,
+  fastModel,
 }: {
   showBudget?: boolean;
   showActivity?: boolean;
+  provider?: AiProvider;
+  customEndpointId?: string | null;
+  model?: string;
+  fastModel?: string;
 } = {}) {
+  // Subscribe so entering or refreshing a price clears (or raises) the
+  // missing-price warning below without waiting for the next poll.
+  useAiPrices();
   const [snapshot, setSnapshot] = useState<AiRequestSnapshot | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [budget, setBudget] = useState("");
@@ -44,6 +56,20 @@ export function AiRequestControls({
     const timer = setInterval(() => void refresh(), 1000);
     return () => { active = false; clearInterval(timer); };
   }, [historyOpen, showActivity]);
+
+  const enteredBudget = Number(budget);
+  const budgetActive = showBudget && (snapshot?.policy.dailyBudgetUsd != null
+    || (budget.trim() !== "" && Number.isFinite(enteredBudget) && enteredBudget > 0));
+  const reasoningModel = model?.trim() ?? "";
+  const distinctFastModel = fastModel?.trim() ?? "";
+  const activeModels = [...new Set([reasoningModel, distinctFastModel].filter(Boolean))];
+  const unpricedModels = budgetActive && provider && provider !== "none"
+    ? activeModels.filter((name) => resolveAiPrice(provider, name, customEndpointId) === undefined)
+    : [];
+  const unpricedLabel = unpricedModels.length > 1
+    ? `${unpricedModels.slice(0, -1).join(", ")} and ${unpricedModels[unpricedModels.length - 1]}`
+    : unpricedModels[0];
+
   return <section className="settings-section ai-request-controls" aria-label={showBudget ? "AI request controls" : "AI request provenance"}>
     {showBudget ? <>
       <h3>Request Controls</h3>
@@ -62,6 +88,7 @@ export function AiRequestControls({
         void setAiRequestPolicy({ dailyBudgetUsd }).then(() => aiRequestSnapshot(showActivity && historyOpen)).then(setSnapshot).catch((reason: unknown) => setError(errorMessage(reason)));
       }}>Save Budget</button>
     </div> : null}
+    {unpricedModels.length > 0 ? <p className="settings-inline-note" role="status">No price yet for {unpricedLabel}. Enter a price below so the daily AI budget can estimate the cost.</p> : null}
     {snapshot ? <>
       {showBudget ? <p className="settings-hint">{formatUsd(snapshot.chargedUsd)} charged or reserved today; unpriced requests are not included. Up to {snapshot.maxConcurrent} requests run at once; at most {snapshot.maxPending} can be running or waiting.</p> : null}
       {showActivity ? <>

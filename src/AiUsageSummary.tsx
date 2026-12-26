@@ -1,11 +1,12 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { AiUsageDay } from "./domain";
 import { mailClient } from "./data/client";
-import { aiPriceKey, catalogAiPrice, effectiveAiPrices, readAiPrices, saveAiPrice, type AiModelPrice, type AiProvider } from "./aiSettings";
+import { catalogAiPrice, readAiUserPrice, saveAiPrice, useAiPrices, type AiProvider } from "./aiSettings";
 import { aiUsageTotals, formatTokens, formatUsd } from "./aiUsage";
 import { localDay } from "./calendarTime";
 import { errorMessage } from "./errors";
 import { plural } from "./plural";
+import { formatModelPriceTag } from "./ModelCombobox";
 
 /** Days of usage shown alongside today's total. */
 export const AI_USAGE_WINDOW_DAYS = 7;
@@ -24,18 +25,20 @@ export function AiUsageSummary({
   provider,
   model,
   fastModel = "",
+  customEndpointId,
   showTotals = true,
   showPrices = true,
 }: {
   provider: AiProvider;
   model: string;
   fastModel?: string;
+  customEndpointId?: string | null;
   showTotals?: boolean;
   showPrices?: boolean;
 }) {
   const [rows, setRows] = useState<AiUsageDay[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [prices, setPrices] = useState(effectiveAiPrices);
+  const { effectivePrices: prices } = useAiPrices();
   const models = [...new Set([model, fastModel.trim()].filter(Boolean))];
 
   useEffect(() => {
@@ -48,8 +51,8 @@ export function AiUsageSummary({
   }, [showTotals]);
 
   const today = localDay(new Date());
-  const todayTotals = rows ? aiUsageTotals(rows.filter((row) => row.day === today), prices) : null;
-  const weekTotals = rows ? aiUsageTotals(rows, prices) : null;
+  const todayTotals = rows ? aiUsageTotals(rows.filter((row) => row.day === today), prices, customEndpointId) : null;
+  const weekTotals = rows ? aiUsageTotals(rows, prices, customEndpointId) : null;
   const describe = (totals: NonNullable<typeof todayTotals>) =>
     `${plural(totals.requests, "request")} · ${formatTokens(totals.inputTokens + totals.outputTokens)} tokens · ${formatUsd(totals.costUsd)}${totals.unpricedRequests > 0 ? "+" : ""}`;
 
@@ -69,27 +72,59 @@ export function AiUsageSummary({
       {!showTotals && provider !== "none" && models.length > 0 ? <h3>Model Prices</h3> : null}
       {provider === "openrouter" ? <p className="settings-hint">OpenRouter reports the exact cost of each request. The prices below only hold room under your daily limit.</p> : null}
       {provider !== "none" ? models.map((name) =>
-        <ModelPrices key={name} provider={provider} model={name} onSaved={() => setPrices(effectiveAiPrices())} />) : null}
+        <ModelPrices key={`${provider}:${customEndpointId ?? ""}:${name}`} provider={provider} model={name} customEndpointId={customEndpointId} />) : null}
     </> : null}
   </section>;
 }
 
 /** Per-million-token price inputs for one model, saved as they are typed. */
-function ModelPrices({ provider, model, onSaved }: { provider: AiProvider; model: string; onSaved: () => void }) {
-  const key = aiPriceKey(provider, model);
+function ModelPrices({ provider, model, customEndpointId }: { provider: AiProvider; model: string; customEndpointId?: string | null }) {
   const hintId = useId();
+  // Subscribe so a catalog arriving asynchronously (or a saved override)
+  // re-renders this group; the read helpers below then see fresh tables.
+  useAiPrices();
+  const userPrice = readAiUserPrice(provider, model, customEndpointId);
+  const catalogPrice = catalogAiPrice(provider, model, customEndpointId);
+  const fromCatalog = catalogPrice !== undefined;
+  const hasCachePricing = catalogPrice?.cacheReadPerMillion !== undefined || catalogPrice?.cacheWritePerMillion !== undefined;
   // The fields show the user's own price, else the catalog's; clearing both
   // removes the override and the catalog price applies again.
-  const shown = (): AiModelPrice | undefined => readAiPrices()[key] ?? catalogAiPrice(provider, model);
-  const [inputPrice, setInputPrice] = useState(() => priceInputValue(shown()?.inputPerMillion));
-  const [outputPrice, setOutputPrice] = useState(() => priceInputValue(shown()?.outputPerMillion));
-  const fromCatalog = catalogAiPrice(provider, model) !== undefined;
+  const [inputPrice, setInputPrice] = useState(() => priceInputValue((userPrice ?? catalogPrice)?.inputPerMillion));
+  const [outputPrice, setOutputPrice] = useState(() => priceInputValue((userPrice ?? catalogPrice)?.outputPerMillion));
+
+  const identity = `${provider}:${customEndpointId ?? ""}:${model}`;
+  const catalogRateKey = catalogPrice
+    ? `${catalogPrice.inputPerMillion}|${catalogPrice.outputPerMillion}|${catalogPrice.cacheReadPerMillion ?? ""}|${catalogPrice.cacheWritePerMillion ?? ""}`
+    : "";
+  const hasUserPrice = userPrice !== undefined;
+  const syncRef = useRef<{ identity: string; catalogRateKey: string; hasUserPrice: boolean } | null>(null);
 
   useEffect(() => {
-    const current = readAiPrices()[key] ?? catalogAiPrice(provider, model);
-    setInputPrice(priceInputValue(current?.inputPerMillion));
-    setOutputPrice(priceInputValue(current?.outputPerMillion));
-  }, [key, provider, model]);
+    const previous = syncRef.current;
+    syncRef.current = { identity, catalogRateKey, hasUserPrice };
+    if (!previous) return;
+    if (previous.identity !== identity) {
+      const shownNow = readAiUserPrice(provider, model, customEndpointId) ?? catalogAiPrice(provider, model, customEndpointId);
+      setInputPrice(priceInputValue(shownNow?.inputPerMillion));
+      setOutputPrice(priceInputValue(shownNow?.outputPerMillion));
+      return;
+    }
+    if (previous.hasUserPrice && !hasUserPrice) {
+      // The override was cleared (Reset to Provider Price or clearing both
+      // fields): fall back to the catalog price now in force.
+      const catalogNow = catalogAiPrice(provider, model, customEndpointId);
+      setInputPrice(priceInputValue(catalogNow?.inputPerMillion));
+      setOutputPrice(priceInputValue(catalogNow?.outputPerMillion));
+      return;
+    }
+    if (previous.catalogRateKey !== catalogRateKey && !hasUserPrice) {
+      // The catalog arrived or changed asynchronously; an active user
+      // override is never clobbered by it.
+      const catalogNow = catalogAiPrice(provider, model, customEndpointId);
+      setInputPrice(priceInputValue(catalogNow?.inputPerMillion));
+      setOutputPrice(priceInputValue(catalogNow?.outputPerMillion));
+    }
+  }, [identity, catalogRateKey, hasUserPrice, provider, model, customEndpointId]);
 
   const commitPrice = (nextInput: string, nextOutput: string) => {
     const parse = (value: string) => value.trim() === "" ? null : Number(value);
@@ -97,14 +132,19 @@ function ModelPrices({ provider, model, onSaved }: { provider: AiProvider; model
     const output = parse(nextOutput);
     const valid = (value: number | null) => value === null || (Number.isFinite(value) && value >= 0);
     if (!valid(input) || !valid(output)) return;
-    saveAiPrice(provider, model, input === null && output === null ? null : { inputPerMillion: input ?? 0, outputPerMillion: output ?? 0 });
-    onSaved();
+    saveAiPrice(provider, model, input === null && output === null ? null : { inputPerMillion: input ?? 0, outputPerMillion: output ?? 0 }, customEndpointId);
   };
+
+  const catalogTag = formatModelPriceTag(catalogPrice);
 
   return <div role="group" aria-label={`Prices for ${model}`} aria-describedby={hintId}>
     <p id={hintId} className="settings-hint">{fromCatalog
-      ? <>Prices for {model}, in US dollars per million tokens, come from the provider&rsquo;s model list. You can change them; changes stay on this device.</>
+      ? <>Prices for {model}, in US dollars per million tokens, come from the provider&rsquo;s model list. You can change them; changes stay on this device.{hasCachePricing ? " Cached input pricing at the listed cache rates also applies to cached tokens." : ""}</>
       : <>Prices for {model}, in US dollars per million tokens. Check your provider&rsquo;s pricing page; they stay on this device.</>}</p>
+    {catalogPrice && userPrice ? <p className="ai-usage-price-status" role="status">
+      <span>Your price overrides the provider listed price of {catalogTag}.</span>
+      <button type="button" className="btn-link" onClick={() => saveAiPrice(provider, model, null, customEndpointId)}>Reset to Provider Price</button>
+    </p> : null}
     <div className="ai-usage-prices">
       <label>Input Price
         <input type="number" inputMode="decimal" min={0} step="any" value={inputPrice} onChange={(event) => { setInputPrice(event.target.value); commitPrice(event.target.value, outputPrice); }} />

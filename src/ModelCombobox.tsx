@@ -14,6 +14,20 @@ import { SEARCH_INPUT_ATTRIBUTES } from "./searchInputAttributes";
  * `role="combobox"` on the input, `aria-expanded`, `aria-controls`, and
  * `aria-activedescendant` pointing at the highlighted option in the listbox.
  */
+function formatPriceRate(value: number): string {
+  // String(number) already trims trailing zeros; only tiny rates reach
+  // exponent form, so expand those without rounding (e.g. $0.075).
+  const raw = String(value);
+  if (!raw.includes("e") && !raw.includes("E")) return raw;
+  return value.toFixed(12).replace(/0+$/, "").replace(/\.$/, "");
+}
+
+export function formatModelPriceTag(price: { inputPerMillion: number; outputPerMillion: number } | null | undefined): string | null {
+  if (!price) return null;
+  if (price.inputPerMillion === 0 && price.outputPerMillion === 0) return "Free";
+  return `$${formatPriceRate(price.inputPerMillion)} / $${formatPriceRate(price.outputPerMillion)} per 1M`;
+}
+
 export function ModelCombobox({
   value,
   models,
@@ -167,7 +181,12 @@ export function ModelCombobox({
               }}
               onMouseEnter={() => setActiveIndex(index)}
             >
-              <span className="model-combobox-id">{model.id}</span>
+              <span className="model-combobox-option-head">
+                <span className="model-combobox-id">{model.id}</span>
+                {formatModelPriceTag(model.price) ? (
+                  <span className="model-combobox-price">{formatModelPriceTag(model.price)}</span>
+                ) : null}
+              </span>
               {model.label && model.label !== model.id ? (
                 <span className="model-combobox-label">{model.label}</span>
               ) : null}

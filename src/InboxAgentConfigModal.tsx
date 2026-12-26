@@ -1,5 +1,5 @@
-import { useId, useMemo, useRef, useState } from "react";
-import { effectiveAiPrices } from "./aiSettings";
+import { useId, useRef, useState } from "react";
+import { readAiCustomEndpointId, useAiPrices, type AiModelPrice } from "./aiSettings";
 import { Modal } from "./AppChrome";
 import type { Account, InboxAgentConfig, UpdateInboxAgentConfig } from "./domain";
 import { formatCostUsd, projectedMonthlyCost } from "./inboxAssistantCard";
@@ -12,14 +12,14 @@ const SCHEDULE_OPTIONS: { value: string; label: string; hours: number | null }[]
 ];
 
 /** What the assistant's recorded runs say about its cost, as one sentence for the schedule field. */
-function scheduleCostText(config: InboxAgentConfig, prices: ReturnType<typeof effectiveAiPrices>): string {
-  const daily = projectedMonthlyCost(config.recentRuns, prices, 24);
+function scheduleCostText(config: InboxAgentConfig, prices: Record<string, AiModelPrice>, customEndpointId?: string | null): string {
+  const daily = projectedMonthlyCost(config.recentRuns, prices, 24, customEndpointId);
   if (!daily) return "The cost estimate appears after this assistant has run.";
   if (daily.noAiCalls) return "This assistant runs without AI cost.";
   if (daily.perRunUsd === null) {
     return "No price yet for this assistant's AI model. Enter it in Settings → AI Provider to estimate the cost.";
   }
-  const weekly = projectedMonthlyCost(config.recentRuns, prices, 168);
+  const weekly = projectedMonthlyCost(config.recentRuns, prices, 168, customEndpointId);
   const mark = daily.partlyUnpriced;
   return `About ${formatCostUsd(daily.perRunUsd, mark)} per run · ≈ ${formatCostUsd(daily.monthlyUsd ?? 0, mark)}/month daily · ≈ ${formatCostUsd(weekly?.monthlyUsd ?? 0, mark)}/month weekly`;
 }
@@ -47,8 +47,8 @@ export function InboxAgentConfigModal({
     config.scheduleHours === 24 ? "daily" : config.scheduleHours === 168 ? "weekly" : "manual",
   );
   const [validationError, setValidationError] = useState("");
-  const prices = useMemo(() => effectiveAiPrices(), []);
-  const costText = scheduleCostText(config, prices);
+  const { effectivePrices: prices } = useAiPrices();
+  const costText = scheduleCostText(config, prices, readAiCustomEndpointId());
   const costId = useId();
 
   async function handleSubmit(event: React.FormEvent) {

@@ -118,6 +118,7 @@
 .ai-usage-totals div { display: grid; grid-template-columns: var(--settings-label-width) minmax(0, 1fr); gap: var(--settings-label-gap); }
 .ai-usage-totals dt { color: var(--muted); }
 .ai-usage-totals dd { margin: 0; color: var(--text); font-variant-numeric: tabular-nums; }
+.ai-usage-price-status { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); margin: 0 0 var(--space-2); color: var(--muted); font-size: var(--text-secondary); line-height: var(--leading-normal); }
 .ai-usage-prices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2-5); }
 .ai-usage-prices label { display: grid; gap: var(--space-1); color: var(--muted); font-size: var(--text-meta); }
 .ai-usage-prices input { min-width: 0; height: var(--control-h); padding: 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); color: var(--text); background: var(--input); font: inherit; }

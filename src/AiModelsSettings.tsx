@@ -20,6 +20,7 @@ import {
   readAiFastModel,
   readAiFeatures,
   readAiModel,
+  readAiModelsForProvider,
   readAiProvider,
   resolveActiveCustomEndpointUrl,
   resolveAiModel,
@@ -29,6 +30,7 @@ import {
   saveAiFastModel,
   saveAiFeatures,
   saveAiModel,
+  saveAiModelsForProvider,
   saveAiProvider,
   withAiArea,
   withAiAutomaticBriefs,
@@ -77,7 +79,7 @@ export function AiModelsSettings({
   const [provider, setProvider] = useState(readAiProvider);
   const [customEndpointId, setCustomEndpointId] = useState<string | null>(readAiCustomEndpointId);
   const [customEndpoints] = useState(readAiCustomEndpointsWithLegacy);
-  const [model, setModel] = useState(readAiModel);
+  const [model, setModel] = useState(() => resolveAiModel(readAiProvider(), readAiModel()));
   const [fastModel, setFastModel] = useState(readAiFastModel);
   const [features, setFeatures] = useState<AiFeatureFlags>(readAiFeatures);
   const featuresRef = useRef(features);
@@ -97,8 +99,9 @@ export function AiModelsSettings({
     setModelsLoading(false);
   }, []);
 
-  const loadModels = useCallback((forProvider: AiProvider, hasKey: boolean | null, forCustomId: string | null) => {
-    if (!canListAiModels(forProvider, hasKey)) {
+  const loadModels = useCallback((forProvider: AiProvider, hasKey: boolean | null, forCustomId: string | null, manual = false) => {
+    const hasEndpoint = forProvider === "custom" ? Boolean(resolveActiveCustomEndpointUrl()) : false;
+    if (!canListAiModels(forProvider, hasKey, hasEndpoint)) {
       clearModels();
       return;
     }
@@ -108,13 +111,15 @@ export function AiModelsSettings({
     void listAiModels(forProvider, forCustomId)
       .then((list) => {
         if (request !== modelRequest.current) return;
-        saveAiCatalogPrices(forProvider, list);
+        saveAiCatalogPrices(forProvider, list, forCustomId);
         setModels(list);
       })
       .catch((reason: unknown) => {
         if (request !== modelRequest.current) return;
         setModels([]);
-        setModelsError(errorMessage(reason));
+        // A custom endpoint's catalog is best-effort: an automatic load
+        // failing stays quiet; only a manual refresh reports the error.
+        if (manual || forProvider !== "custom") setModelsError(errorMessage(reason));
       })
       .finally(() => {
         if (request === modelRequest.current) setModelsLoading(false);
@@ -159,7 +164,7 @@ export function AiModelsSettings({
   const activeEndpointUrl = provider === "custom" ? resolveActiveCustomEndpointUrl() : "";
   const testDisabled = testingConnection || !keyConfigured || !resolveAiModel(provider, model)
     || (provider === "custom" && !activeEndpointUrl);
-  const hasCatalog = provider !== "none" && provider !== "custom";
+  const hasCatalog = provider !== "none" && (provider !== "custom" || Boolean(activeEndpointUrl));
   const selectedValue = encodeSelection(
     provider,
     provider === "custom" ? (customEndpointId ?? customEndpoints[0]?.id ?? null) : null,
@@ -190,10 +195,20 @@ export function AiModelsSettings({
               saveAiEndpoint(matched?.endpoint ?? "");
             }
             if (changed) {
-              setModel("");
-              saveAiModel("");
-              setFastModel("");
-              saveAiFastModel("");
+              // Remember the outgoing provider's models, then restore the
+              // incoming provider's remembered pair (or its explicit
+              // default on a built-in provider).
+              saveAiModelsForProvider(provider, model, fastModel, customEndpointId);
+              const remembered = readAiModelsForProvider(nextProvider, nextCustomId);
+              const restoredModel = remembered.model
+                ? remembered.model
+                : nextProvider === "custom" || nextProvider === "none" ? "" : AI_MODEL_PLACEHOLDERS[nextProvider];
+              const restoredFastModel = remembered.fastModel;
+              setModel(restoredModel);
+              saveAiModel(restoredModel);
+              setFastModel(restoredFastModel);
+              saveAiFastModel(restoredFastModel);
+              saveAiModelsForProvider(nextProvider, restoredModel, restoredFastModel, nextCustomId);
             }
             onChange?.();
           }}
@@ -230,6 +245,7 @@ export function AiModelsSettings({
                 setModel(next);
                 setConnectionTested(false);
                 saveAiModel(next);
+                saveAiModelsForProvider(provider, next, fastModel, customEndpointId);
                 onChange?.();
               }}
             />
@@ -239,20 +255,25 @@ export function AiModelsSettings({
               <button
                 type="button"
                 className="btn-link"
-                disabled={modelsLoading || !canListAiModels(provider, keyConfigured)}
-                onClick={() => loadModels(provider, keyConfigured, customEndpointId)}
+                disabled={modelsLoading || !canListAiModels(provider, keyConfigured, Boolean(activeEndpointUrl))}
+                onClick={() => loadModels(provider, keyConfigured, customEndpointId, true)}
               >
                 <RefreshCw size={ICON_SIZE.xs} aria-hidden="true" />
-                {modelsLoading ? "Loading models…" : "Refresh model list"}
+                {modelsLoading ? "Loading models…" : "Refresh Model List"}
               </button>
             ) : null}
-            {hasCatalog && !canListAiModels(provider, keyConfigured) && keyConfigured === false ? (
+            {hasCatalog && !canListAiModels(provider, keyConfigured, Boolean(activeEndpointUrl)) && keyConfigured === false ? (
               <span className="settings-hint">Save an API key in Providers to load available models.</span>
             ) : null}
             {modelsError ? (
               <span className="settings-hint">
                 Couldn’t load the model list ({modelsError}). You can still type a model name.
               </span>
+            ) : null}
+            {provider !== "custom" && model.trim() === "" ? (
+              <p className="settings-hint">
+                The reasoning model falls back to {AI_MODEL_PLACEHOLDERS[provider]} when this field is blank.
+              </p>
             ) : null}
             <p className="settings-hint">
               Used for suggestions, briefs, and conversation chat, where working through dates and multi-step questions pays off.
@@ -269,6 +290,7 @@ export function AiModelsSettings({
               onCommit={(next) => {
                 setFastModel(next);
                 saveAiFastModel(next);
+                saveAiModelsForProvider(provider, model, next, customEndpointId);
                 onChange?.();
               }}
             />
@@ -362,11 +384,19 @@ export function AiModelsSettings({
           </div>
 
           <p className="settings-hint">Test Connection also uses the daily spending limit. With a limit enabled, enter prices for the selected model below first.</p>
-          <AiRequestControls showBudget={true} showActivity={false} />
+          <AiRequestControls
+            showBudget={true}
+            showActivity={false}
+            provider={provider}
+            customEndpointId={customEndpointId}
+            model={resolveAiModel(provider, model)}
+            fastModel={fastModel}
+          />
           <AiUsageSummary
             provider={provider}
             model={resolveAiModel(provider, model)}
             fastModel={fastModel}
+            customEndpointId={customEndpointId}
             showTotals={false}
             showPrices={true}
           />

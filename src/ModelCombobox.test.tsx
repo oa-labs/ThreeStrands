@@ -103,6 +103,30 @@ describe("ModelCombobox", () => {
     expect(onCommit).toHaveBeenCalledWith("gpt-4o-mini");
   });
 
+  it("shows a compact price tag inside the option head", () => {
+    const priced: AiModelInfo[] = [
+      { id: "free-model", label: null, price: { inputPerMillion: 0, outputPerMillion: 0 } },
+      { id: "priced-model", label: null, price: { inputPerMillion: 2.5, outputPerMillion: 10 } },
+      { id: "precise-model", label: null, price: { inputPerMillion: 0.075, outputPerMillion: 1.25 } },
+      { id: "unpriced-model", label: null },
+    ];
+    render(<ModelCombobox value="" models={priced} ariaLabel="Reasoning model" onCommit={vi.fn()} />);
+    const input = screen.getByRole("combobox", { name: "Reasoning model" });
+    fireEvent.focus(input);
+    const options = screen.getAllByRole("option");
+    expect(options).toHaveLength(4);
+
+    const head = options[1].querySelector(".model-combobox-option-head");
+    expect(head).not.toBeNull();
+    expect(head?.querySelector(".model-combobox-id")?.textContent).toBe("priced-model");
+    expect(head?.querySelector(".model-combobox-price")?.textContent).toBe("$2.5 / $10 per 1M");
+
+    expect(options[0]).toHaveTextContent("free-model");
+    expect(options[0].querySelector(".model-combobox-price")?.textContent).toBe("Free");
+    expect(options[2].querySelector(".model-combobox-price")?.textContent).toBe("$0.075 / $1.25 per 1M");
+    expect(options[3].querySelector(".model-combobox-price")).toBeNull();
+  });
+
   it("does not commit when the value is unchanged", () => {
     const onCommit = vi.fn();
     render(<ModelCombobox value="gpt-4o" models={MODELS} ariaLabel="Reasoning model" onCommit={onCommit} />);

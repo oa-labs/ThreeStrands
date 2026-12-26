@@ -157,4 +157,50 @@ describe("native AI request controls", () => {
     await act(async () => { fireEvent.click(save); });
     expect(invoke).toHaveBeenCalledWith("set_ai_request_policy",{policy:{dailyBudgetUsd:null}});
   });
+  it("warns about unpriced active models when a saved budget exists", async () => {
+    const snapshot={policy:{dailyBudgetUsd:5},day:"2026-11-16",chargedUsd:0,active:[],records:[],maxConcurrent:2,maxPending:8};
+    vi.mocked(invoke).mockResolvedValue(snapshot);
+    render(<AiRequestControls provider="openai" model="gpt-4o" fastModel="gpt-4o-mini" />);
+    expect(await screen.findByRole("status")).toHaveTextContent("No price yet for gpt-4o and gpt-4o-mini.");
+  });
+  it("warns for an entered positive budget and clears as prices are entered", async () => {
+    const snapshot={policy:{dailyBudgetUsd:null},day:"2026-11-16",chargedUsd:0,active:[],records:[],maxConcurrent:2,maxPending:8};
+    vi.mocked(invoke).mockResolvedValue(snapshot);
+    render(<AiRequestControls provider="openai" model="gpt-4o" fastModel="gpt-4o-mini" showActivity={false} />);
+    await act(async()=>{});
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByRole("spinbutton",{name:"Daily AI Budget (USD)"}),{target:{value:"2"}});
+    expect(screen.getByRole("status")).toHaveTextContent("No price yet for gpt-4o and gpt-4o-mini.");
+    act(()=>{ saveAiPrice("openai","gpt-4o",{inputPerMillion:2,outputPerMillion:8}); });
+    expect(screen.getByRole("status")).toHaveTextContent("No price yet for gpt-4o-mini.");
+    expect(screen.getByRole("status")).not.toHaveTextContent("gpt-4o and");
+    act(()=>{ saveAiPrice("openai","gpt-4o-mini",{inputPerMillion:0.5,outputPerMillion:2}); });
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+  it("names the reasoning model once when the fast model matches it, and stays quiet when priced", async () => {
+    const snapshot={policy:{dailyBudgetUsd:5},day:"2026-11-16",chargedUsd:0,active:[],records:[],maxConcurrent:2,maxPending:8};
+    vi.mocked(invoke).mockResolvedValue(snapshot);
+    saveAiCatalogPrices("straitly",[{id:"m",label:null,price:{inputPerMillion:3,outputPerMillion:15}}]);
+    render(<AiRequestControls provider="straitly" model="m" fastModel="m" showActivity={false} />);
+    await act(async()=>{});
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    act(()=>{ localStorage.removeItem("threestrands.settings.ai.catalogPrices"); });
+    // A fresh mount with the same model for both tiers names it once; the
+    // catalog-backed mount above already proved a priced model stays quiet.
+    cleanup();
+    render(<AiRequestControls provider="openai" model="gpt-4o" fastModel="gpt-4o" showActivity={false} />);
+    const note = await screen.findByRole("status");
+    expect(note.textContent?.match(/gpt-4o/g)).toHaveLength(1);
+    expect(note).toHaveTextContent("No price yet for gpt-4o.");
+  });
+  it("resolves custom endpoint prices by endpoint id for the budget warning", async () => {
+    const snapshot={policy:{dailyBudgetUsd:5},day:"2026-11-16",chargedUsd:0,active:[],records:[],maxConcurrent:2,maxPending:8};
+    vi.mocked(invoke).mockResolvedValue(snapshot);
+    render(<AiRequestControls provider="custom" customEndpointId="gw" model="local" showActivity={false} />);
+    expect(await screen.findByRole("status")).toHaveTextContent("No price yet for local.");
+    act(()=>{ saveAiPrice("custom","local",{inputPerMillion:1,outputPerMillion:2},"other"); });
+    expect(screen.getByRole("status")).toHaveTextContent("local");
+    act(()=>{ saveAiPrice("custom","local",{inputPerMillion:1,outputPerMillion:2},"gw"); });
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
 });

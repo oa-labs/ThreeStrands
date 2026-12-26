@@ -13,7 +13,9 @@ import {
   readAiFeatures,
   readAiModel,
   readAiProvider,
+  saveAiCustomEndpointId,
   saveAiCustomEndpoints,
+  saveAiEndpoint,
   saveAiProvider,
 } from "./aiSettings";
 import { AiActivitySettings } from "./AiActivitySettings";
@@ -312,7 +314,7 @@ describe("AI Settings & Models tab", () => {
       if (command === "ai_list_models") {
         const provider = (args as { provider: string }).provider;
         if (provider === "openrouter") return new Promise((resolve) => { resolveOpenRouter = resolve; });
-        return [{ id: "gpt-4.1", label: null }];
+        return [{ id: "gpt-4o", label: null }, { id: "gpt-4.1", label: null }];
       }
       return false;
     });
@@ -323,20 +325,56 @@ describe("AI Settings & Models tab", () => {
     await waitFor(() => expect(listCalls()).toEqual(["openrouter", "openai"]));
     await act(async () => resolveOpenRouter([{ id: "openai/gpt-4o", label: null }]));
 
-    fireEvent.focus(screen.getByRole("combobox", { name: "Reasoning model" }));
+    // The restored explicit default (gpt-4o) filters the list; clearing the
+    // field shows the whole current catalog.
+    fireEvent.change(screen.getByRole("combobox", { name: "Reasoning model" }), { target: { value: "" } });
     const options = screen.getAllByRole("option").map((option) => option.textContent);
     expect(options).toContain("gpt-4.1");
     expect(options).not.toContain("openai/gpt-4o");
   });
 
-  it("offers no catalog refresh for a custom endpoint", async () => {
+  it("loads a custom endpoint catalog best-effort and refreshes it on demand", async () => {
     saveAiCustomEndpoints([{ id: "gw", name: "Gateway", endpoint: "https://gw.example/v1" }]);
     saveAiProvider("custom");
-    mockCatalog({ custom: true });
+    saveAiCustomEndpointId("gw");
+    saveAiEndpoint("https://gw.example/v1");
+    mockCatalog({ custom: true }, {
+      custom: [{ id: "gw-model", label: null, price: { inputPerMillion: 1, outputPerMillion: 2 } }],
+    });
     render(<AiModelsSettings />);
+    await waitFor(() => expect(listCalls()).toEqual(["custom"]));
+
+    const refresh = await screen.findByRole("button", { name: "Refresh Model List" });
+    expect(refresh).toBeEnabled();
+    fireEvent.focus(screen.getByRole("combobox", { name: "Reasoning model" }));
+    const optionTexts = screen.getAllByRole("option").map((option) => option.textContent ?? "");
+    expect(optionTexts.some((text) => text.includes("gw-model"))).toBe(true);
+    expect(optionTexts.some((text) => text.includes("$1 / $2 per 1M"))).toBe(true);
+
+    fireEvent.click(refresh);
+    await waitFor(() => expect(listCalls()).toEqual(["custom", "custom"]));
+  });
+
+  it("keeps automatic custom catalog failures quiet until a manual refresh", async () => {
+    saveAiCustomEndpoints([{ id: "gw", name: "Gateway", endpoint: "https://gw.example/v1" }]);
+    saveAiProvider("custom");
+    saveAiCustomEndpointId("gw");
+    saveAiEndpoint("https://gw.example/v1");
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "ai_request_snapshot") {
+        return { policy: { dailyBudgetUsd: null }, day: "", chargedUsd: 0, active: [], records: [], maxConcurrent: 2, maxPending: 8 };
+      }
+      if (command === "ai_api_key_configured") return true;
+      if (command === "ai_list_models") throw new Error("offline");
+      return false;
+    });
+    render(<AiModelsSettings />);
+    await waitFor(() => expect(listCalls()).toEqual(["custom"]));
     await act(async () => {});
-    expect(screen.queryByRole("button", { name: "Refresh model list" })).not.toBeInTheDocument();
-    expect(listCalls()).toEqual([]);
+    expect(screen.queryByText(/Couldn’t load the model list/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh Model List" }));
+    expect(await screen.findByText(/Couldn’t load the model list \(offline\)/)).toBeInTheDocument();
   });
 
   it("shows reasoning model, fast model, daily budget, and model prices on Settings & Models", async () => {
@@ -369,26 +407,49 @@ describe("AI Settings & Models tab", () => {
     expect(onOpenProviders).toHaveBeenCalledOnce();
   });
 
-  it("drops the old provider's models when the provider changes, so the new default applies", () => {
+  it("remembers models per provider and restores the explicit default on a new provider", () => {
     render(<AiModelsSettings onChange={queuePortablePreferences} />);
-    for (const [name, value] of [["Reasoning model", "gpt-4.1"], ["Fast model", "gpt-4.1-mini"]]) {
+    const setModel = (name: string, value: string) => {
       const field = screen.getByRole("combobox", { name });
       fireEvent.change(field, { target: { value } });
       fireEvent.blur(field);
-    }
+    };
+    setModel("Reasoning model", "gpt-4.1");
+    setModel("Fast model", "gpt-4.1-mini");
     expect(readAiModel()).toBe("gpt-4.1");
+    expect(readAiFastModel()).toBe("gpt-4.1-mini");
 
     fireEvent.change(screen.getByRole("combobox", { name: "Provider" }), { target: { value: "anthropic" } });
-    expect(readAiModel()).toBe("");
+    expect(readAiModel()).toBe(AI_MODEL_PLACEHOLDERS.anthropic);
     expect(readAiFastModel()).toBe("");
     const reasoning = screen.getByRole("combobox", { name: "Reasoning model" });
-    expect(reasoning).toHaveValue("");
+    expect(reasoning).toHaveValue(AI_MODEL_PLACEHOLDERS.anthropic);
     expect(reasoning).toHaveAttribute("placeholder", AI_MODEL_PLACEHOLDERS.anthropic);
 
-    fireEvent.change(reasoning, { target: { value: "claude-example" } });
-    fireEvent.blur(reasoning);
+    setModel("Reasoning model", "claude-example");
+    setModel("Fast model", "claude-fast");
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Provider" }), { target: { value: "openai" } });
+    expect(readAiModel()).toBe("gpt-4.1");
+    expect(readAiFastModel()).toBe("gpt-4.1-mini");
+    expect(screen.getByRole("combobox", { name: "Reasoning model" })).toHaveValue("gpt-4.1");
+    expect(screen.getByRole("combobox", { name: "Fast model" })).toHaveValue("gpt-4.1-mini");
+
     fireEvent.change(screen.getByRole("combobox", { name: "Provider" }), { target: { value: "anthropic" } });
     expect(readAiModel()).toBe("claude-example");
+    expect(readAiFastModel()).toBe("claude-fast");
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Provider" }), { target: { value: "anthropic" } });
+    expect(readAiModel()).toBe("claude-example");
+  });
+
+  it("names the fallback when the reasoning model is cleared on a built-in provider", () => {
+    render(<AiModelsSettings />);
+    const reasoning = screen.getByRole("combobox", { name: "Reasoning model" });
+    expect(reasoning).toHaveValue(AI_MODEL_PLACEHOLDERS.openai);
+    fireEvent.change(reasoning, { target: { value: "" } });
+    fireEvent.blur(reasoning);
+    expect(screen.getByText(/falls back to gpt-4o when this field is blank/)).toBeInTheDocument();
   });
 
   it("offers every on-demand area once a provider is chosen, and keeps automatic briefs off", () => {

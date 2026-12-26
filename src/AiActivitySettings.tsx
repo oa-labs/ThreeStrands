@@ -1,7 +1,7 @@
 import { AiActivityList } from "./AiActivityList";
 import { AiRequestControls } from "./AiRequestControls";
 import { AiUsageSummary } from "./AiUsageSummary";
-import { readAiFastModel, readAiModel, readAiProvider, resolveAiModel } from "./aiSettings";
+import { readAiCustomEndpointId, readAiFastModel, readAiModel, readAiProvider, resolveAiModel } from "./aiSettings";
 
 /**
  * Settings → AI → Activity.
@@ -19,6 +19,7 @@ export function AiActivitySettings() {
         provider={provider}
         model={model}
         fastModel={fastModel}
+        customEndpointId={readAiCustomEndpointId()}
         showTotals={true}
         showPrices={false}
       />
