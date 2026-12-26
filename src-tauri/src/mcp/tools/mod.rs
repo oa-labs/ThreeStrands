@@ -518,6 +518,7 @@ mod tests {
             threads: Vec::new(),
             has_more: false,
             cache_note: None,
+            server_search: None,
         })
         .unwrap();
         assert_eq!(result.get("cacheNote"), Some(&Value::Null));

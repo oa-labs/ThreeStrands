@@ -416,45 +416,12 @@ async fn sync_services(state: &AppState, account_id: Option<&str>) -> Vec<SyncSe
     }
 }
 
+#[cfg(test)]
 fn merge_sync_statuses(
     statuses: Vec<(String, SyncStatus)>,
-    mut additional_errors: Vec<String>,
+    additional_errors: Vec<String>,
 ) -> SyncStatus {
-    let single_account = statuses.len() == 1;
-    let mut last_successful_sync = None;
-    let mut cursor = None;
-    let mut pending_mutations = 0;
-    let mut failed_mutations = Vec::new();
-    let mut quarantined_messages = Vec::new();
-    let mut fetch_errors = Vec::new();
-
-    for (email, status) in statuses {
-        if status.last_successful_sync > last_successful_sync {
-            last_successful_sync = status.last_successful_sync;
-        }
-        if single_account {
-            cursor = status.cursor;
-        }
-        pending_mutations += status.pending_mutations;
-        failed_mutations.extend(status.failed_mutations);
-        quarantined_messages.extend(status.quarantined_messages);
-        fetch_errors.extend(status.fetch_errors);
-        if let Some(error) = status.error {
-            additional_errors.push(format!("{email}: {error}"));
-        }
-    }
-
-    let error = (!additional_errors.is_empty()).then(|| additional_errors.join("\n"));
-    SyncStatus {
-        state: if error.is_some() { "error" } else { "idle" },
-        last_successful_sync,
-        cursor,
-        pending_mutations,
-        failed_mutations,
-        quarantined_messages,
-        error,
-        fetch_errors,
-    }
+    services::sync::merge_sync_statuses(statuses, additional_errors)
 }
 
 #[cfg(test)]
@@ -469,26 +436,7 @@ mod combined_sync_status_tests;
 /// account catalog exists, never fall back to the pre-connect `default` row:
 /// after an in-process settings import that row is not a real mailbox.
 fn combined_sync_status(database: &Database) -> AppResult<SyncStatus> {
-    let accounts = database.list_accounts()?;
-    if accounts.is_empty() {
-        return database_result(database.sync_status(auth::LEGACY_KEY));
-    }
-    // Accounts not set up on this device have nothing to sync here.
-    let accounts = accounts
-        .into_iter()
-        .filter(|account| account.on_this_device);
-    let mut statuses = Vec::new();
-    let mut errors = Vec::new();
-    for account in accounts {
-        match database.sync_status(&account.email) {
-            Ok(status) => statuses.push((account.email, status)),
-            Err(error) if account.status == "connected" => {
-                errors.push(format!("{}: {error}", account.email));
-            }
-            Err(_) => {}
-        }
-    }
-    Ok(merge_sync_statuses(statuses, errors))
+    services::sync::combined_sync_status(database)
 }
 
 /// Builds a `SyncService` for `auth`, runs an immediate sync if it's already
