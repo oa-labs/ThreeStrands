@@ -51,6 +51,56 @@ pub const MAX_PENDING_APPROVALS: usize = 16;
 /// Longest thread, message, draft, label, event, or other id a client
 /// may pass to a tool or prompt.
 pub const MAX_ID_CHARS: usize = 1024;
+/// Prefix every device-local MCP capability token carries.
+pub const TOKEN_PREFIX: &str = "ts_tok_";
+/// Random secret bytes in one capability token; the raw token is the
+/// prefix plus these bytes base64url-encoded without padding.
+pub const TOKEN_SECRET_BYTES: usize = 32;
+/// Longest label shown for a capability token in Settings.
+pub const MAX_TOKEN_LABEL_CHARS: usize = 100;
+/// Most unrevoked capability tokens one device may hold.
+pub const MAX_ACTIVE_TOKENS: usize = 32;
+/// Longest raw capability token accepted; a well-formed one is 50
+/// characters (prefix plus 43 base64url chars for 32 bytes).
+pub const MAX_RAW_TOKEN_CHARS: usize = 128;
+
+/// A token label is shown in Settings and audit rows, so it must be
+/// non-blank and short enough to display.
+pub fn check_token_label(label: &str) -> Result<(), String> {
+    if label.trim().is_empty() {
+        return Err("token label must not be empty".to_string());
+    }
+    if label.chars().count() > MAX_TOKEN_LABEL_CHARS {
+        return Err(format!(
+            "token label is over {MAX_TOKEN_LABEL_CHARS} characters"
+        ));
+    }
+    Ok(())
+}
+
+/// A raw capability token is client input; blank, over-long, unprefixed,
+/// or payloads that are not exactly [`TOKEN_SECRET_BYTES`] of unpadded
+/// base64url are refused without a database lookup.
+pub fn check_raw_token_format(raw: &str) -> Result<(), String> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+    if raw.trim().is_empty() {
+        return Err("token must not be empty".to_string());
+    }
+    if raw.chars().count() > MAX_RAW_TOKEN_CHARS {
+        return Err(format!("token is over {MAX_RAW_TOKEN_CHARS} characters"));
+    }
+    let Some(payload) = raw.strip_prefix(TOKEN_PREFIX) else {
+        return Err("token has an invalid format".to_string());
+    };
+    let decoded = URL_SAFE_NO_PAD
+        .decode(payload)
+        .map_err(|_| "token has an invalid format".to_string())?;
+    if decoded.len() != TOKEN_SECRET_BYTES {
+        return Err("token has an invalid format".to_string());
+    }
+    Ok(())
+}
 
 /// Refuses an id that is blank or longer than [`MAX_ID_CHARS`].
 pub fn check_id_text(label: &str, value: &str) -> Result<(), String> {
@@ -342,5 +392,70 @@ mod tests {
     fn activity_retention_is_thirty_days_or_five_thousand_rows() {
         assert_eq!(ACTIVITY_RETENTION_DAYS, 30);
         assert_eq!(ACTIVITY_MAX_ROWS, 5_000);
+    }
+
+    #[test]
+    fn token_constants_match_the_design() {
+        assert_eq!(TOKEN_PREFIX, "ts_tok_");
+        assert_eq!(TOKEN_SECRET_BYTES, 32);
+        assert_eq!(MAX_TOKEN_LABEL_CHARS, 100);
+        assert_eq!(MAX_ACTIVE_TOKENS, 32);
+        assert_eq!(MAX_RAW_TOKEN_CHARS, 128);
+    }
+
+    #[test]
+    fn token_labels_refuse_blank_and_over_the_bound() {
+        assert!(check_token_label("Headless laptop").is_ok());
+        assert!(check_token_label(&"a".repeat(MAX_TOKEN_LABEL_CHARS - 1)).is_ok());
+        assert!(check_token_label(&"a".repeat(MAX_TOKEN_LABEL_CHARS)).is_ok());
+        assert!(check_token_label(&"a".repeat(MAX_TOKEN_LABEL_CHARS + 1)).is_err());
+        // The bound counts characters, not bytes.
+        assert!(check_token_label(&"é".repeat(MAX_TOKEN_LABEL_CHARS)).is_ok());
+        assert!(check_token_label(&"é".repeat(MAX_TOKEN_LABEL_CHARS + 1)).is_err());
+        assert!(check_token_label("").is_err());
+        assert!(check_token_label("   ").is_err());
+    }
+
+    #[test]
+    fn raw_tokens_refuse_blank_overlong_unprefixed_and_wrong_payloads() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+        let valid = format!(
+            "{TOKEN_PREFIX}{}",
+            URL_SAFE_NO_PAD.encode([7u8; TOKEN_SECRET_BYTES])
+        );
+        // A well-formed token is below the raw bound and carries 32 bytes.
+        assert_eq!(valid.chars().count(), 50);
+        assert!(valid.chars().count() < MAX_RAW_TOKEN_CHARS);
+        assert!(check_raw_token_format(&valid).is_ok());
+
+        assert!(check_raw_token_format("").is_err());
+        assert!(check_raw_token_format("   ").is_err());
+        // Above the raw bound.
+        assert!(check_raw_token_format(&"a".repeat(MAX_RAW_TOKEN_CHARS + 1)).is_err());
+        // Exactly at the raw bound but not a well-formed payload.
+        assert!(check_raw_token_format(&format!(
+            "{TOKEN_PREFIX}{}",
+            "a".repeat(MAX_RAW_TOKEN_CHARS - TOKEN_PREFIX.len())
+        ))
+        .is_err());
+        // Missing prefix.
+        assert!(check_raw_token_format(&valid[TOKEN_PREFIX.len()..]).is_err());
+        assert!(check_raw_token_format(&format!("xx_{}", &valid[TOKEN_PREFIX.len()..])).is_err());
+        // Invalid base64url characters and padding.
+        assert!(check_raw_token_format(&format!("{TOKEN_PREFIX}not*base64url")).is_err());
+        assert!(check_raw_token_format(&format!("{TOKEN_PREFIX}abc=")).is_err());
+        assert!(check_raw_token_format(&format!("{valid}=")).is_err());
+        // Below and above exactly TOKEN_SECRET_BYTES of payload.
+        for bytes in [
+            0usize,
+            1,
+            TOKEN_SECRET_BYTES - 1,
+            TOKEN_SECRET_BYTES + 1,
+            64,
+        ] {
+            let raw = format!("{TOKEN_PREFIX}{}", URL_SAFE_NO_PAD.encode(vec![9u8; bytes]));
+            assert!(check_raw_token_format(&raw).is_err(), "{bytes} bytes");
+        }
     }
 }

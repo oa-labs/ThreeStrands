@@ -5,11 +5,17 @@
 
 use super::{Database, DatabaseError, DbResult};
 use crate::mcp::policy::{
-    check_client_name as policy_client_name, ACTIVITY_MAX_ROWS, ACTIVITY_RETENTION_DAYS,
+    check_client_name as policy_client_name, check_id_text, check_raw_token_format,
+    check_token_label, ACTIVITY_MAX_ROWS, ACTIVITY_RETENTION_DAYS, MAX_ACTIVE_TOKENS, TOKEN_PREFIX,
+    TOKEN_SECRET_BYTES,
 };
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use rand::Rng as _;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+use uuid::Uuid;
 
 /// What an assistant may do. `ReadOrganize` is the default once enabled.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +73,39 @@ impl Default for McpSettings {
             contacts_enabled: true,
         }
     }
+}
+
+/// One capability token as Settings may show it: metadata only, never
+/// the stored digest and never the raw secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpTokenSummary {
+    pub id: String,
+    pub label: String,
+    pub access_level: McpAccessLevel,
+    pub visible_accounts: Option<BTreeSet<String>>,
+    pub created_at: String,
+    pub last_used_at: Option<String>,
+    pub revoked_at: Option<String>,
+}
+
+/// A freshly created token and its raw secret, shown once to the user.
+/// Only the SHA-256 hex digest of `raw_token` is stored.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatedMcpToken {
+    pub token: McpTokenSummary,
+    pub raw_token: String,
+}
+
+/// The grant a verified raw token carries, for live enforcement against
+/// the current MCP settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedMcpToken {
+    pub id: String,
+    pub label: String,
+    pub access_level: McpAccessLevel,
+    pub visible_accounts: Option<BTreeSet<String>>,
 }
 
 /// A stored answer for a claimed client name. `Denied` is a saved
@@ -369,6 +408,186 @@ impl Database {
         })
     }
 
+    /// Creates a device-local capability token. The raw secret is
+    /// returned once; only its SHA-256 hex digest is stored. Tokens are
+    /// capped below `read_organize_send`: that level can never be
+    /// granted unattended.
+    pub fn create_mcp_token(
+        &self,
+        label: &str,
+        access_level: McpAccessLevel,
+        visible_accounts: Option<&BTreeSet<String>>,
+    ) -> DbResult<CreatedMcpToken> {
+        check_token_label(label).map_err(DatabaseError::invalid)?;
+        if access_level == McpAccessLevel::ReadOrganizeSend {
+            return Err(DatabaseError::invalid(
+                "a capability token must not grant send approval",
+            ));
+        }
+        if let Some(visible) = visible_accounts {
+            if visible.iter().any(|id| id.trim().is_empty()) {
+                return Err(DatabaseError::invalid("account id is empty"));
+            }
+        }
+        let mut secret = [0u8; TOKEN_SECRET_BYTES];
+        rand::rng().fill_bytes(&mut secret);
+        let raw_token = format!("{TOKEN_PREFIX}{}", URL_SAFE_NO_PAD.encode(secret));
+        let token_hash = hex::encode(Sha256::digest(raw_token.as_bytes()));
+        let visible_json = visible_accounts
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(super::serialization_error)?;
+        let id = Uuid::new_v4().to_string();
+        let created_at = chrono::Utc::now().to_rfc3339();
+        let summary = McpTokenSummary {
+            id: id.clone(),
+            label: label.to_string(),
+            access_level,
+            visible_accounts: visible_accounts.cloned(),
+            created_at: created_at.clone(),
+            last_used_at: None,
+            revoked_at: None,
+        };
+        self.with_transaction(|transaction| {
+            let active: i64 = transaction.query_row(
+                "SELECT COUNT(*) FROM mcp_tokens WHERE revoked_at IS NULL",
+                [],
+                |row| row.get(0),
+            )?;
+            if active >= MAX_ACTIVE_TOKENS as i64 {
+                return Err(DatabaseError::invalid(format!(
+                    "at most {MAX_ACTIVE_TOKENS} active tokens are allowed"
+                )));
+            }
+            transaction.execute(
+                "INSERT INTO mcp_tokens(
+                     id, label, token_hash, access_level, visible_accounts_json,
+                     created_at, last_used_at, revoked_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, NULL)",
+                params![
+                    id,
+                    label,
+                    token_hash,
+                    access_level.as_str(),
+                    visible_json,
+                    created_at
+                ],
+            )?;
+            Ok(())
+        })?;
+        Ok(CreatedMcpToken {
+            token: summary,
+            raw_token,
+        })
+    }
+
+    /// Every token, newest first, with metadata only.
+    pub fn list_mcp_tokens(&self) -> DbResult<Vec<McpTokenSummary>> {
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare(
+                "SELECT id, label, access_level, visible_accounts_json,
+                        created_at, last_used_at, revoked_at
+                 FROM mcp_tokens ORDER BY created_at DESC, id DESC",
+            )?;
+            let rows = statement.query_map([], token_summary_from_row)?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
+    /// Verifies a raw token against the stored digests. Malformed,
+    /// unknown, and revoked tokens all yield `None` (fail closed, never
+    /// a fallback grant) and never panic on client input. A verified
+    /// token stamps `last_used_at`.
+    pub fn verify_mcp_token(&self, raw_token: &str) -> DbResult<Option<VerifiedMcpToken>> {
+        if check_raw_token_format(raw_token).is_err() {
+            return Ok(None);
+        }
+        let digest = Sha256::digest(raw_token.as_bytes());
+        let token_hash = hex::encode(digest);
+        self.with_connection(|connection| {
+            let row = connection
+                .query_row(
+                    "SELECT id, label, access_level, visible_accounts_json, token_hash
+                     FROM mcp_tokens
+                     WHERE token_hash = ?1 AND revoked_at IS NULL",
+                    [&token_hash],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, Option<String>>(3)?,
+                            row.get::<_, String>(4)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            let Some((id, label, stored_level, visible_json, stored_hash)) = row else {
+                return Ok(None);
+            };
+            let Ok(stored) = hex::decode(&stored_hash) else {
+                return Ok(None);
+            };
+            if stored.len() != digest.len() {
+                return Ok(None);
+            }
+            // Constant-time XOR fold over the 32-byte digests: compare
+            // every byte without an early exit on the first mismatch.
+            let mut diff = 0u8;
+            for index in 0..digest.len() {
+                diff |= stored[index] ^ digest[index];
+            }
+            if diff != 0 {
+                return Ok(None);
+            }
+            let access_level = McpAccessLevel::parse(&stored_level)
+                .ok_or_else(|| corrupt("access_level", &stored_level))?;
+            if access_level == McpAccessLevel::ReadOrganizeSend {
+                return Ok(None);
+            }
+            let visible_accounts = parse_token_visible_accounts(&visible_json)?;
+            let now = chrono::Utc::now().to_rfc3339();
+            connection.execute(
+                "UPDATE mcp_tokens SET last_used_at = ?1
+                 WHERE id = ?2 AND revoked_at IS NULL",
+                params![now, id],
+            )?;
+            Ok(Some(VerifiedMcpToken {
+                id,
+                label,
+                access_level,
+                visible_accounts,
+            }))
+        })
+    }
+
+    /// Revokes one token by id. Returns whether a live token was
+    /// revoked; an unknown or already-revoked id is `false`.
+    pub fn revoke_mcp_token(&self, id: &str) -> DbResult<bool> {
+        check_id_text("token id", id).map_err(DatabaseError::invalid)?;
+        let now = chrono::Utc::now().to_rfc3339();
+        self.with_connection(|connection| {
+            let changed = connection.execute(
+                "UPDATE mcp_tokens SET revoked_at = ?1
+                 WHERE id = ?2 AND revoked_at IS NULL",
+                params![now, id],
+            )?;
+            Ok(changed > 0)
+        })
+    }
+
+    /// How many tokens are not revoked.
+    pub fn count_active_mcp_tokens(&self) -> DbResult<usize> {
+        self.with_connection(|connection| {
+            let count: i64 = connection.query_row(
+                "SELECT COUNT(*) FROM mcp_tokens WHERE revoked_at IS NULL",
+                [],
+                |row| row.get(0),
+            )?;
+            Ok(usize::try_from(count).unwrap_or(usize::MAX))
+        })
+    }
+
     fn record_mcp_activity_at(
         &self,
         entry: &McpActivityEntry,
@@ -481,6 +700,53 @@ fn parse_bool(key: &str, value: &str) -> DbResult<bool> {
 
 fn corrupt(key: &str, value: &str) -> DatabaseError {
     DatabaseError::corrupt(format!("invalid {key}: {value}"))
+}
+
+fn parse_token_visible_accounts(stored: &Option<String>) -> DbResult<Option<BTreeSet<String>>> {
+    let Some(value) = stored else {
+        return Ok(None);
+    };
+    let parsed: BTreeSet<String> =
+        serde_json::from_str(value).map_err(|error| DatabaseError::corrupt(error.to_string()))?;
+    if parsed.iter().any(|id| id.trim().is_empty()) {
+        return Err(DatabaseError::corrupt(format!(
+            "invalid visible_accounts: {value}"
+        )));
+    }
+    Ok(Some(parsed))
+}
+
+fn token_summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<McpTokenSummary> {
+    let stored_level: String = row.get(2)?;
+    let visible_json: Option<String> = row.get(3)?;
+    let visible_accounts = parse_token_visible_accounts(&visible_json).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            3,
+            rusqlite::types::Type::Text,
+            Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                error.to_string(),
+            )),
+        )
+    })?;
+    Ok(McpTokenSummary {
+        id: row.get(0)?,
+        label: row.get(1)?,
+        access_level: McpAccessLevel::parse(&stored_level).ok_or_else(|| {
+            rusqlite::Error::FromSqlConversionFailure(
+                2,
+                rusqlite::types::Type::Text,
+                Box::new(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "unknown mcp token access level",
+                )),
+            )
+        })?,
+        visible_accounts,
+        created_at: row.get(4)?,
+        last_used_at: row.get(5)?,
+        revoked_at: row.get(6)?,
+    })
 }
 
 fn client_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<McpClient> {
@@ -860,5 +1126,223 @@ mod tests {
             )
             .unwrap();
         assert_eq!(oldest, 0);
+    }
+
+    #[test]
+    fn created_tokens_store_only_the_digest_and_verify_back() {
+        let database = Database::open_memory();
+        let visible: BTreeSet<String> = ["a@example.com".to_string()].into_iter().collect();
+        let created = database
+            .create_mcp_token("Headless laptop", McpAccessLevel::ReadOnly, Some(&visible))
+            .unwrap();
+        assert!(created.raw_token.starts_with(TOKEN_PREFIX));
+        assert_eq!(created.raw_token.chars().count(), 50);
+        assert!(check_raw_token_format(&created.raw_token).is_ok());
+        assert_eq!(created.token.label, "Headless laptop");
+        assert_eq!(created.token.access_level, McpAccessLevel::ReadOnly);
+        assert_eq!(created.token.visible_accounts, Some(visible));
+        assert_eq!(created.token.last_used_at, None);
+        assert_eq!(created.token.revoked_at, None);
+
+        // Only the SHA-256 hex digest of the raw token is stored; the
+        // summary serializes without either secret or digest.
+        let expected_hash = hex::encode(Sha256::digest(created.raw_token.as_bytes()));
+        let connection = database.connection().unwrap();
+        let stored_hash: String = connection
+            .query_row(
+                "SELECT token_hash FROM mcp_tokens WHERE id=?1",
+                [&created.token.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        drop(connection);
+        assert_eq!(stored_hash, expected_hash);
+        assert_ne!(stored_hash, created.raw_token);
+        let summary_json = serde_json::to_string(&created.token).unwrap();
+        assert!(!summary_json.contains(&created.raw_token));
+        assert!(!summary_json.contains(&expected_hash));
+        assert!(!summary_json.contains("tokenHash"));
+        assert!(!summary_json.contains("rawToken"));
+
+        let verified = database
+            .verify_mcp_token(&created.raw_token)
+            .unwrap()
+            .expect("fresh token verifies");
+        assert_eq!(verified.id, created.token.id);
+        assert_eq!(verified.label, "Headless laptop");
+        assert_eq!(verified.access_level, McpAccessLevel::ReadOnly);
+        assert_eq!(
+            verified.visible_accounts,
+            Some(["a@example.com".to_string()].into_iter().collect())
+        );
+        // Verification stamps last use.
+        let listed = database.list_mcp_tokens().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].last_used_at.is_some());
+        assert_eq!(database.count_active_mcp_tokens().unwrap(), 1);
+    }
+
+    #[test]
+    fn tokens_list_newest_first_and_revoke_fails_closed() {
+        let database = Database::open_memory();
+        let first = database
+            .create_mcp_token("first", McpAccessLevel::ReadOrganize, None)
+            .unwrap();
+        let second = database
+            .create_mcp_token("second", McpAccessLevel::ReadOnly, None)
+            .unwrap();
+        assert_ne!(first.raw_token, second.raw_token);
+        assert_eq!(second.token.visible_accounts, None);
+        // Distinct created_at values make newest-first deterministic
+        // even when both tokens are minted in the same instant.
+        let connection = database.connection().unwrap();
+        connection
+            .execute(
+                "UPDATE mcp_tokens SET created_at='2026-01-01T00:00:00Z' WHERE id=?1",
+                [&first.token.id],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "UPDATE mcp_tokens SET created_at='2026-01-02T00:00:00Z' WHERE id=?1",
+                [&second.token.id],
+            )
+            .unwrap();
+        drop(connection);
+        let listed = database.list_mcp_tokens().unwrap();
+        let ids: Vec<&str> = listed.iter().map(|token| token.id.as_str()).collect();
+        assert_eq!(ids, [second.token.id.as_str(), first.token.id.as_str()]);
+
+        // Revocation is live: the raw token stops verifying at once,
+        // a second revoke reports no change, and the count drops.
+        assert!(database.revoke_mcp_token(&second.token.id).unwrap());
+        assert!(!database.revoke_mcp_token(&second.token.id).unwrap());
+        assert_eq!(database.verify_mcp_token(&second.raw_token).unwrap(), None);
+        assert_eq!(database.count_active_mcp_tokens().unwrap(), 1);
+        let listed = database.list_mcp_tokens().unwrap();
+        assert!(listed[0].revoked_at.is_some());
+        // The other token is untouched.
+        assert!(database
+            .verify_mcp_token(&first.raw_token)
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
+    fn verify_refuses_malformed_unknown_and_tampered_tokens_without_panicking() {
+        let database = Database::open_memory();
+        let created = database
+            .create_mcp_token("target", McpAccessLevel::ReadOnly, None)
+            .unwrap();
+        for raw in [
+            "".to_string(),
+            "   ".to_string(),
+            "not-a-token".to_string(),
+            format!("{TOKEN_PREFIX}not*base64url"),
+            "a".repeat(200),
+            format!("{TOKEN_PREFIX}{}", URL_SAFE_NO_PAD.encode([3u8; 31])),
+            format!("{TOKEN_PREFIX}{}", URL_SAFE_NO_PAD.encode([3u8; 33])),
+        ] {
+            assert_eq!(database.verify_mcp_token(&raw).unwrap(), None, "{raw:?}");
+        }
+        // Well-formed but never issued, and a tampered copy of the real
+        // token (last char flipped to a different base64url char).
+        let unknown = format!("{TOKEN_PREFIX}{}", URL_SAFE_NO_PAD.encode([4u8; 32]));
+        assert_eq!(database.verify_mcp_token(&unknown).unwrap(), None);
+        let mut tampered = created.raw_token.clone();
+        let last = tampered.pop().unwrap();
+        tampered.push(if last == 'A' { 'B' } else { 'A' });
+        assert_eq!(database.verify_mcp_token(&tampered).unwrap(), None);
+        // Failed verifications stamp nothing.
+        let listed = database.list_mcp_tokens().unwrap();
+        assert_eq!(listed[0].last_used_at, None);
+    }
+
+    #[test]
+    fn token_creation_refuses_bad_labels_send_level_and_empty_accounts() {
+        let database = Database::open_memory();
+        assert!(database
+            .create_mcp_token("", McpAccessLevel::ReadOnly, None)
+            .is_err());
+        assert!(database
+            .create_mcp_token("   ", McpAccessLevel::ReadOnly, None)
+            .is_err());
+        assert!(database
+            .create_mcp_token(
+                &"a".repeat(crate::mcp::policy::MAX_TOKEN_LABEL_CHARS + 1),
+                McpAccessLevel::ReadOnly,
+                None,
+            )
+            .is_err());
+        assert!(database
+            .create_mcp_token(
+                &"a".repeat(crate::mcp::policy::MAX_TOKEN_LABEL_CHARS),
+                McpAccessLevel::ReadOnly,
+                None,
+            )
+            .is_ok());
+        assert!(database
+            .create_mcp_token("sender", McpAccessLevel::ReadOrganizeSend, None)
+            .is_err());
+        for empty in ["", "   "] {
+            let visible: BTreeSet<String> = [empty.to_string()].into_iter().collect();
+            assert!(database
+                .create_mcp_token("bad account", McpAccessLevel::ReadOnly, Some(&visible))
+                .is_err());
+        }
+        // Only the at-the-limit label was created.
+        assert_eq!(database.count_active_mcp_tokens().unwrap(), 1);
+        // The schema CHECK also refuses the send level.
+        let connection = database.connection().unwrap();
+        let inserted = connection.execute(
+            "INSERT INTO mcp_tokens(id, label, token_hash, access_level, created_at)
+             VALUES ('x', 'x', 'x', 'read_organize_send', 'now')",
+            [],
+        );
+        assert!(inserted.is_err());
+    }
+
+    #[test]
+    fn active_tokens_stop_at_the_cap_and_revoking_frees_a_slot() {
+        let database = Database::open_memory();
+        let mut first_id = None;
+        for index in 0..MAX_ACTIVE_TOKENS {
+            let created = database
+                .create_mcp_token(&format!("token {index}"), McpAccessLevel::ReadOnly, None)
+                .unwrap();
+            if index == 0 {
+                first_id = Some(created.token.id);
+            }
+        }
+        assert_eq!(
+            database.count_active_mcp_tokens().unwrap(),
+            MAX_ACTIVE_TOKENS
+        );
+        assert!(database
+            .create_mcp_token("one too many", McpAccessLevel::ReadOnly, None)
+            .is_err());
+        assert!(database.revoke_mcp_token(&first_id.unwrap()).unwrap());
+        assert_eq!(
+            database.count_active_mcp_tokens().unwrap(),
+            MAX_ACTIVE_TOKENS - 1
+        );
+        assert!(database
+            .create_mcp_token("fits again", McpAccessLevel::ReadOnly, None)
+            .is_ok());
+        assert_eq!(
+            database.count_active_mcp_tokens().unwrap(),
+            MAX_ACTIVE_TOKENS
+        );
+    }
+
+    #[test]
+    fn revoke_refuses_blank_and_oversized_ids() {
+        let database = Database::open_memory();
+        assert!(database.revoke_mcp_token("").is_err());
+        assert!(database.revoke_mcp_token("   ").is_err());
+        assert!(database
+            .revoke_mcp_token(&"x".repeat(crate::mcp::policy::MAX_ID_CHARS + 1))
+            .is_err());
+        assert!(!database.revoke_mcp_token("no-such-token").unwrap());
     }
 }
