@@ -80,7 +80,7 @@ impl Preamble {
 
 /// Everything a tool needs for one client session. Tool files build on
 /// this: the same `Database`/`Correspondence` the Tauri commands use,
-/// the account registry, the app handle for events, the settings the
+/// the account registry, the event sink, the settings the
 /// Settings toggle keeps up to date, and the per-session client
 /// identity and preamble. The client name and version start as
 /// `"unknown"` and are filled in from `initialize` once known; tools
@@ -95,9 +95,9 @@ pub struct ToolContext {
     /// `Some` in the running app, so calendar writes invalidate
     /// recording's cached offers like UI writes; `None` in tests.
     pub recording: Option<Arc<crate::recording::runtime::RecordingRuntime>>,
-    /// `None` only in tests that run without a Tauri app; production
+    /// `None` only in tests that run without an event sink; production
     /// always sets `Some`. Tools that need to emit events require it.
-    pub app_handle: Option<tauri::AppHandle>,
+    pub events: Option<Arc<dyn crate::runtime_events::AppEventSink>>,
     /// `Some` in the running app, so organize tools kick replicated sync
     /// exactly like UI writes; `None` in tests. Passed to
     /// [`crate::services::mutate_threads`], never `None` in production.
@@ -267,7 +267,7 @@ impl ToolContext {
             correspondence: base.correspondence.clone(),
             auth_config: base.auth_config.clone(),
             recording: base.recording.clone(),
-            app_handle: base.app_handle.clone(),
+            events: base.events.clone(),
             replicated_sync: base.replicated_sync.clone(),
             settings: base.settings.clone(),
             client_name: Arc::new(RwLock::new("unknown".to_string())),
@@ -294,7 +294,7 @@ pub struct BaseContext {
     /// The recording runtime calendar writes invalidate; `None` in
     /// tests that run without a Tauri app.
     pub recording: Option<Arc<crate::recording::runtime::RecordingRuntime>>,
-    pub app_handle: Option<tauri::AppHandle>,
+    pub events: Option<Arc<dyn crate::runtime_events::AppEventSink>>,
     /// The replicated-sync engine the running app owns; `None` in tests.
     /// Copied into each session's `ToolContext`.
     pub replicated_sync: Option<crate::replicated_sync::ReplicatedSync>,
@@ -1149,7 +1149,7 @@ async fn gate_client_approval(context: &ToolContext, tool_name: &str) -> Option<
                     )]));
                 }
             };
-            crate::mcp::approval::notify_requested(&context.app_handle, &shown);
+            crate::mcp::approval::notify_requested(&context.events, &shown);
             match context.approvals.wait(receiver).await {
                 ApprovalOutcome::Approved => {
                     // Only this live session is approved; nothing is

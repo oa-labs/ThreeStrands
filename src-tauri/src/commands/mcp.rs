@@ -70,7 +70,9 @@ pub(crate) async fn mcp_set_enabled(
         correspondence: state.correspondence.clone(),
         auth_config: state.auth_config.clone(),
         recording: Some(state.recording.clone()),
-        app_handle: Some(app.clone()),
+        events: Some(Arc::new(crate::runtime_events::TauriEventSink::new(
+            app.clone(),
+        ))),
         replicated_sync: Some(state.replicated_sync.clone()),
         settings: Arc::new(std::sync::RwLock::new(updated.clone())),
         // The slot adopts its shared registry over this placeholder.
@@ -313,7 +315,7 @@ pub(crate) async fn mcp_resolve_approval(
                 auth_config: state.auth_config.clone(),
                 database: state.database.clone(),
                 recording: Some(state.recording.clone()),
-                app_handle: Some(app),
+                events: Some(Arc::new(crate::runtime_events::TauriEventSink::new(app))),
             };
             crate::mcp::tools::calendar::resolve_calendar_decision(
                 &deps,

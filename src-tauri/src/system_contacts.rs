@@ -130,7 +130,7 @@ async fn run(
     operation: u8,
     selected: Option<Vec<String>>,
 ) -> Result<SystemContactsStatus, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let _guard = ACCESS
             .lock()
             .map_err(|_| "Contacts connection is unavailable")?;
@@ -165,19 +165,21 @@ pub async fn refresh_system_contacts(
     let _ = app.emit("system-contacts-changed", ());
     result
 }
-pub(crate) fn spawn(db: Arc<Database>, handle: tauri::AppHandle) {
+pub(crate) fn spawn(db: Arc<Database>, events: Arc<dyn crate::runtime_events::AppEventSink>) {
     #[cfg(target_os = "macos")]
-    tauri::async_runtime::spawn(async move {
-        loop {
-            if let Err(error) = run(db.clone(), 2, None).await {
-                log::warn!("Mac Contacts refresh: {error}");
+    {
+        tokio::spawn(async move {
+            loop {
+                if let Err(error) = run(db.clone(), 2, None).await {
+                    log::warn!("Mac Contacts refresh: {error}");
+                }
+                events.emit_json("system-contacts-changed", serde_json::Value::Null);
+                tokio::time::sleep(std::time::Duration::from_secs(120)).await;
             }
-            let _ = handle.emit("system-contacts-changed", ());
-            tokio::time::sleep(std::time::Duration::from_secs(120)).await;
-        }
-    });
+        });
+    }
     #[cfg(not(target_os = "macos"))]
-    let _ = (db, handle);
+    let _ = (db, events);
 }
 
 #[cfg(not(target_os = "macos"))]

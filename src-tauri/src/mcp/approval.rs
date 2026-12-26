@@ -8,7 +8,7 @@
 //! `.9` send and `.10` calendar beads reuse.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -606,15 +606,18 @@ impl Default for ApprovalRegistry {
     }
 }
 
-/// Raises the main window and emits the request to the frontend sheet.
-/// Best effort: the frontend also drains [`ApprovalRegistry::pending`]
-/// on mount, so a missed emit (for example a prompt created while the
-/// window was still loading under `--launch`) still surfaces.
-pub fn notify_requested(app_handle: &Option<tauri::AppHandle>, request: &ApprovalRequest) {
-    use tauri::Emitter;
-    if let Some(handle) = app_handle {
-        crate::focus_main_window(handle);
-        let _ = handle.emit(APPROVAL_REQUESTED_EVENT, request);
+/// Focuses the main window through the sink and emits the request to
+/// the frontend sheet. Best effort: the frontend also drains
+/// [`ApprovalRegistry::pending`] on mount, so a missed emit (for
+/// example a prompt created while the window was still loading under
+/// `--launch`) still surfaces.
+pub fn notify_requested(
+    events: &Option<Arc<dyn crate::runtime_events::AppEventSink>>,
+    request: &ApprovalRequest,
+) {
+    if let Some(sink) = events {
+        sink.focus_window();
+        crate::runtime_events::emit_event(sink.as_ref(), APPROVAL_REQUESTED_EVENT, request);
     }
 }
 

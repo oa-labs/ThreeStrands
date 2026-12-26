@@ -284,7 +284,7 @@ impl Runner {
     pub(crate) fn start(&self) {
         for _ in 0..CONCURRENT_JOBS {
             let worker = self.clone();
-            tauri::async_runtime::spawn(async move {
+            tokio::spawn(async move {
                 while !worker.stopped.load(Ordering::SeqCst) {
                     match worker
                         .tick(&ProductionExecutor, || Utc::now().timestamp())

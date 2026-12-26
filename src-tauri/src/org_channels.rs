@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use tauri::Emitter;
 use threestrands_sync_envelope::limits::{
     MAX_ORG_LOGO_PNG_BYTES, MAX_ORG_MANIFEST_ENVELOPE_BYTES, MAX_ORG_NAME_CHARS,
 };
@@ -652,9 +651,9 @@ fn is_subscription_due(sub: &OrgSubscriptionRecord, now: DateTime<Utc>) -> bool 
 pub(crate) fn spawn_org_channel_loop(
     database: std::sync::Arc<Database>,
     auth_config: AuthConfig,
-    handle: tauri::AppHandle,
+    events: std::sync::Arc<dyn crate::runtime_events::AppEventSink>,
 ) {
-    tauri::async_runtime::spawn(async move {
+    tokio::spawn(async move {
         tokio::time::sleep(POLL_LOOP_INITIAL_DELAY).await;
         let secrets = KeychainOrgSecretStore;
         loop {
@@ -685,7 +684,7 @@ pub(crate) fn spawn_org_channel_loop(
                     }
                 }
                 if changed {
-                    let _ = handle.emit(ORG_CLIENTS_CHANGED_EVENT, ());
+                    events.emit_json(ORG_CLIENTS_CHANGED_EVENT, serde_json::Value::Null);
                 }
             }
             tokio::time::sleep(POLL_LOOP_TICK).await;

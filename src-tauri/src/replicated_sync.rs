@@ -2274,11 +2274,11 @@ impl ReplicatedSync {
     /// otherwise `sync_once` returns immediately, so this is cheap to
     /// spawn unconditionally at startup. `on_synced` runs after every
     /// successful cycle, so the app can react to entities a pull removed.
-    pub fn spawn<F>(self, handle: tauri::AppHandle, on_synced: F)
+    pub fn spawn<F>(self, events: Arc<dyn crate::runtime_events::AppEventSink>, on_synced: F)
     where
-        F: Fn(&tauri::AppHandle) + Send + Sync + 'static,
+        F: Fn() + Send + Sync + 'static,
     {
-        tauri::async_runtime::spawn(async move {
+        tokio::spawn(async move {
             let mut interval = tokio::time::interval(SYNC_INTERVAL);
             let mut was_active = false;
             loop {
@@ -2295,13 +2295,12 @@ impl ReplicatedSync {
                 }
                 was_active = active;
                 match self.sync_once().await {
-                    Ok(()) => on_synced(&handle),
+                    Ok(()) => on_synced(),
                     Err(error) => {
                         log::warn!(target: "replicated_sync", "periodic sync failed: {error}")
                     }
                 }
-                use tauri::Emitter;
-                let _ = handle.emit("replicated-sync-status", ());
+                events.emit_json("replicated-sync-status", serde_json::Value::Null);
             }
         });
     }

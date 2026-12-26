@@ -36,7 +36,17 @@ pub(crate) fn kick_if_active(db: &Database, replicated: Option<&ReplicatedSync>)
         return;
     };
     let engine = engine.clone();
-    tauri::async_runtime::spawn(async move {
+    // `tokio::spawn` panics outside a runtime. Synchronous callers (unit
+    // tests calling the task services directly) have no runtime; the
+    // periodic loop still catches up, so skip the kick instead.
+    if tokio::runtime::Handle::try_current().is_err() {
+        log::warn!(
+            target: "replicated_sync",
+            "skipping replicated sync kick outside a Tokio runtime"
+        );
+        return;
+    }
+    tokio::spawn(async move {
         crate::log_failure("replicated sync", engine.sync_once().await);
     });
 }

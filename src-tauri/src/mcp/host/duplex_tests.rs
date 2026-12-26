@@ -81,7 +81,7 @@ fn fixture_with_approvals(
         correspondence,
         auth_config: crate::auth::AuthConfig::default(),
         recording: None,
-        app_handle: None,
+        events: None,
         replicated_sync: None,
         settings: Arc::new(RwLock::new(settings)),
         client_name: Arc::new(RwLock::new("DuplexTest".to_string())),
@@ -2305,7 +2305,7 @@ fn calendar_deps(fixture: &Fixture) -> crate::mcp::tools::calendar::CalendarDeps
         auth_config: fixture.context.auth_config.clone(),
         database: fixture.database.clone(),
         recording: None,
-        app_handle: None,
+        events: None,
     }
 }
 

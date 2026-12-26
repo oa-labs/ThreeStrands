@@ -362,16 +362,13 @@ pub(crate) fn mail_changed_for(
 }
 
 /// Emits each change as `unread-counts-changed`, the event the frontend's
-/// mailbox refresh listens for. No-op without an app handle (tests).
+/// mailbox refresh listens for. No-op without an event sink (tests).
 pub(crate) fn emit_mail_changed(
-    app_handle: &Option<tauri::AppHandle>,
+    events: &Option<std::sync::Arc<dyn crate::runtime_events::AppEventSink>>,
     changes: &[crate::sync::MailChanged],
 ) {
-    if let Some(handle) = app_handle {
-        use tauri::Emitter;
-        for change in changes {
-            let _ = handle.emit("unread-counts-changed", change);
-        }
+    for change in changes {
+        crate::runtime_events::emit_event_opt(events, "unread-counts-changed", change);
     }
 }
 
@@ -403,28 +400,32 @@ pub(crate) fn workspace_changed_payload(kind: WorkspaceKind) -> serde_json::Valu
     serde_json::json!({ "kind": kind.as_str() })
 }
 
-/// Emits `workspace-data-changed`. No-op without an app handle (tests).
-pub(crate) fn emit_workspace_changed(app_handle: &Option<tauri::AppHandle>, kind: WorkspaceKind) {
-    if let Some(handle) = app_handle {
-        use tauri::Emitter;
-        let _ = handle.emit("workspace-data-changed", workspace_changed_payload(kind));
-    }
+/// Emits `workspace-data-changed`. No-op without an event sink (tests).
+pub(crate) fn emit_workspace_changed(
+    events: &Option<std::sync::Arc<dyn crate::runtime_events::AppEventSink>>,
+    kind: WorkspaceKind,
+) {
+    crate::runtime_events::emit_event_opt(
+        events,
+        "workspace-data-changed",
+        &workspace_changed_payload(kind),
+    );
 }
 
 /// Tauri event carrying a calendar write to the schedule views, so an
 /// event an assistant creates appears without switching windows.
 pub const CALENDAR_SCHEDULE_CHANGED_EVENT: &str = "calendar-schedule-changed";
 
-/// Emits `calendar-schedule-changed`. No-op without an app handle
+/// Emits `calendar-schedule-changed`. No-op without an event sink
 /// (tests).
-pub(crate) fn emit_calendar_changed(app_handle: &Option<tauri::AppHandle>) {
-    if let Some(handle) = app_handle {
-        use tauri::Emitter;
-        let _ = handle.emit(
-            CALENDAR_SCHEDULE_CHANGED_EVENT,
-            serde_json::json!({ "kind": "calendar" }),
-        );
-    }
+pub(crate) fn emit_calendar_changed(
+    events: &Option<std::sync::Arc<dyn crate::runtime_events::AppEventSink>>,
+) {
+    crate::runtime_events::emit_event_opt(
+        events,
+        CALENDAR_SCHEDULE_CHANGED_EVENT,
+        &serde_json::json!({ "kind": "calendar" }),
+    );
 }
 
 /// Annotations for an organizing tool. `destructive` is true only for

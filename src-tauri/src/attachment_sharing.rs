@@ -632,7 +632,7 @@ async fn cleanup_once(state: &AppState) -> AppResult<CleanupOutcome> {
 /// the other background loops in `lib.rs`. The first pass runs as soon
 /// as `AppState` is available.
 pub(crate) fn spawn_shared_link_cleanup(handle: tauri::AppHandle) {
-    tauri::async_runtime::spawn(async move {
+    tokio::spawn(async move {
         loop {
             if let Some(state) = handle.try_state::<AppState>() {
                 match cleanup_once(&state).await {
