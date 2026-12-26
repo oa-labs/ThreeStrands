@@ -389,11 +389,17 @@ fn message_trust_view(trust: MessageTrust) -> MessageTrustView {
     }
 }
 
-/// A sender address is client input: blank, over-long, or missing `@`
-/// refuses without a database lookup.
+/// A sender address is client input: blank, over-long, whitespace-bearing,
+/// or not `local@domain` with exactly one `@` refuses without a database lookup.
 fn check_email(email: &str) -> Result<(), ToolReturn> {
     let trimmed = email.trim();
-    if trimmed.is_empty() || trimmed.chars().count() > 320 || !trimmed.contains('@') {
+    let valid_parts = trimmed.split_once('@').is_some_and(|(local, domain)| {
+        !local.is_empty()
+            && !domain.is_empty()
+            && !domain.contains('@')
+            && !trimmed.chars().any(char::is_whitespace)
+    });
+    if trimmed.is_empty() || trimmed.chars().count() > 320 || !valid_parts {
         return Err(refused("email must be a valid email address"));
     }
     Ok(())
@@ -1118,7 +1124,16 @@ mod tests {
             error_text(&hidden)
         );
 
-        for email in ["", "   ", "not-an-address"] {
+        for email in [
+            "",
+            "   ",
+            "not-an-address",
+            "@",
+            "a@",
+            "@b",
+            "a@b@c",
+            "a b@example.com",
+        ] {
             let bad = call(
                 &context,
                 "get_sender_history",

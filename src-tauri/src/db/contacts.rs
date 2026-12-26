@@ -849,7 +849,7 @@ impl Database {
             &format!("ci.email IN ({marks}) AND (? IS NULL OR ci.account_id=?)"),
             values,
             offset,
-            limit,
+            limit.min(100),
         )
     }
 
@@ -911,7 +911,7 @@ impl Database {
             "EXISTS (SELECT 1 FROM contact_group_members gm JOIN contact_addresses ca ON ca.contact_id=gm.contact_id WHERE gm.group_id=? AND ca.email=ci.email) AND (? IS NULL OR ci.account_id=?)",
             vec![rusqlite::types::Value::Text(id.to_string()), account.clone(), account],
             offset,
-            limit,
+            limit.min(100),
         )
     }
 
