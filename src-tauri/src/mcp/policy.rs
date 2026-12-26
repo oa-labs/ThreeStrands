@@ -136,6 +136,79 @@ pub const MAX_CALENDAR_COMPLETIONS: usize = 256;
 /// keeping one call's Google fetch bounded; wider ranges are refused
 /// without any network request.
 pub const MAX_CALENDAR_RANGE_DAYS: u64 = 31;
+/// Longest note title accepted by note-writing MCP tools.
+pub const MAX_NOTE_TITLE_CHARS: usize = 300;
+/// Largest note body accepted by note-writing MCP tools, matching the sync
+/// protocol ceiling.
+pub const MAX_NOTE_BODY_BYTES: usize = threestrands_sync_protocol::MAX_NOTE_BODY_BYTES;
+/// Default number of transcript lines returned per page.
+pub const TRANSCRIPT_LINES_DEFAULT: usize = 200;
+/// Most transcript lines returned per page.
+pub const MAX_TRANSCRIPT_LINES: usize = 500;
+/// Most transcript text characters returned in one tool response.
+pub const MAX_TRANSCRIPT_CHARS: usize = 60_000;
+/// Most follow-through items accepted in one `save_meeting_follow_through`
+/// call.
+pub const MAX_FOLLOW_THROUGH_ITEMS: usize = 50;
+/// Longest daily-note date range accepted by `list_notes` (`daily_dates`).
+pub const MAX_DAILY_DATE_RANGE_DAYS: i64 = 366;
+
+/// The page size for a transcript read: the default when omitted, clamped
+/// between one and [`MAX_TRANSCRIPT_LINES`].
+pub fn transcript_page_size(requested: Option<i64>) -> usize {
+    requested
+        .unwrap_or(TRANSCRIPT_LINES_DEFAULT as i64)
+        .clamp(1, MAX_TRANSCRIPT_LINES as i64) as usize
+}
+
+/// Validates a strict `YYYY-MM-DD` date string.
+pub fn check_iso_date(label: &str, value: &str) -> Result<(), String> {
+    if !crate::notes::is_daily_date(value) {
+        return Err(format!("{label} must be a valid YYYY-MM-DD date"));
+    }
+    Ok(())
+}
+
+/// Validates an inclusive `YYYY-MM-DD` date range (`from <= to`, spanning
+/// at most [`MAX_DAILY_DATE_RANGE_DAYS`] days).
+pub fn check_iso_date_range(from: &str, to: &str) -> Result<(), String> {
+    check_iso_date("from", from)?;
+    check_iso_date("to", to)?;
+    let start = chrono::NaiveDate::parse_from_str(from, "%Y-%m-%d")
+        .map_err(|_| "from must be a valid YYYY-MM-DD date".to_string())?;
+    let end = chrono::NaiveDate::parse_from_str(to, "%Y-%m-%d")
+        .map_err(|_| "to must be a valid YYYY-MM-DD date".to_string())?;
+    if end < start {
+        return Err("date range must end on or after it starts".to_string());
+    }
+    if end.signed_duration_since(start).num_days() > MAX_DAILY_DATE_RANGE_DAYS {
+        return Err(format!(
+            "date range must not span more than {MAX_DAILY_DATE_RANGE_DAYS} days"
+        ));
+    }
+    Ok(())
+}
+
+/// Validates a note title: non-blank and within [`MAX_NOTE_TITLE_CHARS`].
+pub fn check_note_title(title: &str) -> Result<(), String> {
+    if title.trim().is_empty() {
+        return Err("note title must not be empty".to_string());
+    }
+    if title.chars().count() > MAX_NOTE_TITLE_CHARS {
+        return Err(format!(
+            "note title is over {MAX_NOTE_TITLE_CHARS} characters"
+        ));
+    }
+    Ok(())
+}
+
+/// Validates a note body byte size against [`MAX_NOTE_BODY_BYTES`].
+pub fn check_note_body(body: &str) -> Result<(), String> {
+    if body.len() > MAX_NOTE_BODY_BYTES {
+        return Err(format!("note body is over {MAX_NOTE_BODY_BYTES} bytes"));
+    }
+    Ok(())
+}
 
 /// The page size for a search or list call: the default when the client
 /// asks for none, clamped between one and the maximum.
@@ -478,5 +551,58 @@ mod tests {
             let raw = format!("{TOKEN_PREFIX}{}", URL_SAFE_NO_PAD.encode(vec![9u8; bytes]));
             assert!(check_raw_token_format(&raw).is_err(), "{bytes} bytes");
         }
+    }
+
+    #[test]
+    fn transcript_page_size_defaults_and_clamps_to_the_bounds() {
+        assert_eq!(transcript_page_size(None), TRANSCRIPT_LINES_DEFAULT);
+        assert_eq!(transcript_page_size(Some(-5)), 1);
+        assert_eq!(transcript_page_size(Some(0)), 1);
+        assert_eq!(transcript_page_size(Some(1)), 1);
+        assert_eq!(
+            transcript_page_size(Some(MAX_TRANSCRIPT_LINES as i64 - 1)),
+            MAX_TRANSCRIPT_LINES - 1
+        );
+        assert_eq!(
+            transcript_page_size(Some(MAX_TRANSCRIPT_LINES as i64)),
+            MAX_TRANSCRIPT_LINES
+        );
+        assert_eq!(
+            transcript_page_size(Some(MAX_TRANSCRIPT_LINES as i64 + 1)),
+            MAX_TRANSCRIPT_LINES
+        );
+        assert_eq!((TRANSCRIPT_LINES_DEFAULT, MAX_TRANSCRIPT_LINES), (200, 500));
+        assert_eq!(MAX_TRANSCRIPT_CHARS, 60_000);
+        assert_eq!(MAX_FOLLOW_THROUGH_ITEMS, 50);
+    }
+
+    #[test]
+    fn iso_date_and_range_validate_format_order_and_span() {
+        assert!(check_iso_date("date", "2026-12-26").is_ok());
+        assert!(check_iso_date("date", "2026-13-01").is_err());
+        assert!(check_iso_date("date", "2026-2-6").is_err());
+        assert!(check_iso_date("date", "").is_err());
+
+        assert!(check_iso_date_range("2026-01-01", "2026-01-01").is_ok());
+        assert!(check_iso_date_range("2026-01-02", "2026-01-01").is_err());
+        assert!(check_iso_date_range("2026-01-01", "2027-01-01").is_ok()); // 365 days
+        assert!(check_iso_date_range("2026-01-01", "2027-01-02").is_ok()); // 366 days
+        assert!(check_iso_date_range("2026-01-01", "2027-01-03").is_err()); // 367 days
+        assert_eq!(MAX_DAILY_DATE_RANGE_DAYS, 366);
+    }
+
+    #[test]
+    fn note_title_and_body_enforce_bounds() {
+        assert!(check_note_title("").is_err());
+        assert!(check_note_title("   ").is_err());
+        assert!(check_note_title(&"t".repeat(MAX_NOTE_TITLE_CHARS - 1)).is_ok());
+        assert!(check_note_title(&"t".repeat(MAX_NOTE_TITLE_CHARS)).is_ok());
+        assert!(check_note_title(&"t".repeat(MAX_NOTE_TITLE_CHARS + 1)).is_err());
+        assert_eq!(MAX_NOTE_TITLE_CHARS, 300);
+
+        assert!(check_note_body("").is_ok());
+        assert!(check_note_body(&"b".repeat(MAX_NOTE_BODY_BYTES - 1)).is_ok());
+        assert!(check_note_body(&"b".repeat(MAX_NOTE_BODY_BYTES)).is_ok());
+        assert!(check_note_body(&"b".repeat(MAX_NOTE_BODY_BYTES + 1)).is_err());
     }
 }

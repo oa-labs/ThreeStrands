@@ -4,10 +4,14 @@
 //! same way.
 
 pub mod calendar;
+pub mod contacts;
 pub mod drafts;
 pub mod mail_read;
+pub mod meetings;
+pub mod notes;
 pub mod organize;
 pub mod send;
+pub mod sync;
 pub mod workspace;
 
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject, Tool, ToolAnnotations};
@@ -157,6 +161,10 @@ pub fn tool_definitions() -> Vec<Tool> {
     tools.extend(send::tool_definitions());
     tools.extend(workspace::tool_definitions());
     tools.extend(calendar::tool_definitions());
+    tools.extend(sync::tool_definitions());
+    tools.extend(notes::tool_definitions());
+    tools.extend(contacts::tool_definitions());
+    tools.extend(meetings::tool_definitions());
     tools
 }
 
@@ -168,6 +176,10 @@ pub fn is_known_tool(name: &str) -> bool {
         || send::is_known_tool(name)
         || workspace::is_known_tool(name)
         || calendar::is_known_tool(name)
+        || sync::is_known_tool(name)
+        || notes::is_known_tool(name)
+        || contacts::is_known_tool(name)
+        || meetings::is_known_tool(name)
 }
 
 /// Runs one tool call and returns its result plus audit fields.
@@ -188,6 +200,14 @@ pub async fn dispatch(
         workspace::dispatch(context, name, arguments).await
     } else if calendar::is_known_tool(name) {
         calendar::dispatch(context, name, arguments).await
+    } else if sync::is_known_tool(name) {
+        sync::dispatch(context, name, arguments).await
+    } else if notes::is_known_tool(name) {
+        notes::dispatch(context, name, arguments).await
+    } else if contacts::is_known_tool(name) {
+        contacts::dispatch(context, name, arguments).await
+    } else if meetings::is_known_tool(name) {
+        meetings::dispatch(context, name, arguments).await
     } else {
         fail(
             format!("unknown tool: {name}"),
@@ -384,12 +404,14 @@ pub(crate) fn send_access_ok(context: &crate::mcp::host::ToolContext) -> Result<
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WorkspaceKind {
     Tasks,
+    Notes,
 }
 
 impl WorkspaceKind {
     fn as_str(self) -> &'static str {
         match self {
             WorkspaceKind::Tasks => "tasks",
+            WorkspaceKind::Notes => "notes",
         }
     }
 }
@@ -536,6 +558,10 @@ mod tests {
         assert_eq!(
             workspace_changed_payload(WorkspaceKind::Tasks),
             serde_json::json!({ "kind": "tasks" })
+        );
+        assert_eq!(
+            workspace_changed_payload(WorkspaceKind::Notes),
+            serde_json::json!({ "kind": "notes" })
         );
     }
 }

@@ -25,6 +25,9 @@ use crate::sync::SyncActivity;
 use crate::{AppError, AppResult};
 
 pub(crate) mod calendar;
+pub(crate) mod notes;
+pub(crate) mod recordings;
+pub(crate) mod sync;
 
 /// Starts a replicated sync pass when sync is active. The one place that
 /// decides this, for commands and services alike.
