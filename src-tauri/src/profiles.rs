@@ -725,6 +725,47 @@ pub(crate) fn resolve_startup_profile(
     resolve_selection(base_data_dir, selection)
 }
 
+/// Resolves an existing profile for the headless `daemon` and `token`
+/// commands, which never open a window and never register a new profile:
+/// an unknown named profile is refused (like `resolve_mcp_data_dir`),
+/// while `--profile-dir` resolves ad hoc without being registered, and
+/// no selection means the registry's default profile.
+pub(crate) fn resolve_existing_profile(
+    base_data_dir: &Path,
+    args: &[String],
+) -> Result<ActiveProfile, String> {
+    let cli = parse_cli_selection(args)?;
+    let selection = match cli {
+        Some(sel) => Some(sel),
+        None => selection_from_env()?,
+    };
+    match selection {
+        None => {
+            let registry = load_registry(base_data_dir).unwrap_or_default();
+            let record = registry
+                .profiles
+                .iter()
+                .find(|profile| profile.id == registry.default_profile_id)
+                .cloned()
+                .unwrap_or_else(default_profile_record);
+            active_from_record(base_data_dir, &record)
+        }
+        Some(CliProfileSelection::Named(name)) if name.eq_ignore_ascii_case(DEFAULT_PROFILE_ID) => {
+            resolve_selection(base_data_dir, Some(CliProfileSelection::Named(name)))
+        }
+        Some(CliProfileSelection::Named(name)) => {
+            let registry = load_registry(base_data_dir)?;
+            let found = find_by_id_or_name(&registry, &name).ok_or_else(|| {
+                format!("Profile \"{name}\" does not exist. Open ThreeStrands with --profile \"{name}\" first.")
+            })?;
+            active_from_record(base_data_dir, found)
+        }
+        Some(CliProfileSelection::Dir(path)) => {
+            resolve_selection(base_data_dir, Some(CliProfileSelection::Dir(path)))
+        }
+    }
+}
+
 /// Resolves the target data directory for `threestrands mcp` given CLI arguments.
 pub(crate) fn resolve_mcp_data_dir(
     base_data_dir: &Path,

@@ -25,6 +25,8 @@ mod contact_interchange;
 pub(crate) mod core_runtime;
 mod correspondence;
 mod credentials;
+#[cfg(desktop)]
+mod daemon_cli;
 mod daily_plan;
 mod db;
 mod default_apps;
@@ -72,6 +74,8 @@ mod signatures;
 pub(crate) mod smime;
 mod storage_maintenance;
 mod system_contacts;
+#[cfg(desktop)]
+mod token_cli;
 mod transport_limits;
 mod transport_validation;
 #[cfg(desktop)]
@@ -706,6 +710,24 @@ pub fn print_profiles_if_requested() {
 pub fn run_mcp_bridge_if_requested() {
     #[cfg(desktop)]
     mcp::bridge::run_bridge_if_requested();
+}
+
+/// Manages MCP access tokens and exits when the process was started as
+/// `threestrands token create|list|revoke`. `main` calls this after
+/// the help check and the `profiles` listing, before the MCP helper.
+/// A no-op without the desktop build, which has no command line.
+pub fn run_token_cli_if_requested() {
+    #[cfg(desktop)]
+    token_cli::run_token_cli_if_requested();
+}
+
+/// Becomes the headless daemon and exits on SIGINT/SIGTERM when the
+/// process was started as `threestrands daemon`. `main` calls this
+/// after the MCP helper and before Tauri; the daemon opens no window.
+/// A no-op without the desktop build, which has no command line.
+pub fn run_daemon_if_requested() {
+    #[cfg(desktop)]
+    daemon_cli::run_daemon_if_requested();
 }
 
 #[cfg(desktop)]

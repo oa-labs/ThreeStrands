@@ -98,7 +98,7 @@ fn helper_exe_path() -> String {
         .unwrap_or_else(|_| String::new())
 }
 
-fn preamble_line_with_token(exe: &str, token: Option<&str>) -> String {
+pub(crate) fn preamble_line_with_token(exe: &str, token: Option<&str>) -> String {
     let mut json = serde_json::json!({
         "protocol_version": rmcp::model::ProtocolVersion::LATEST_WITH_INITIALIZE.to_string(),
         "helper_exe": exe,
@@ -151,12 +151,24 @@ async fn async_main() -> i32 {
         Err(_) => socket_path_from_data_dir(&default_data_dir()),
     };
     #[cfg(windows)]
-    let endpoint = match transport::pipe_name() {
-        Ok(name) => name,
-        Err(_) => {
-            answer_initialize_sync(UnavailableKind::DidNotStart);
-            return 0;
-        }
+    let endpoint = match crate::profiles::resolve_mcp_data_dir(
+        &crate::profiles::default_base_data_dir(),
+        &args,
+    ) {
+        Ok(dir) => match transport::pipe_name_for_data_dir(&dir) {
+            Ok(name) => name,
+            Err(_) => {
+                answer_initialize_sync(UnavailableKind::DidNotStart);
+                return 0;
+            }
+        },
+        Err(_) => match transport::pipe_name() {
+            Ok(name) => name,
+            Err(_) => {
+                answer_initialize_sync(UnavailableKind::DidNotStart);
+                return 0;
+            }
+        },
     };
 
     // Fast path: the host is already listening.

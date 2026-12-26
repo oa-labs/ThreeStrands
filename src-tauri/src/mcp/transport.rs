@@ -10,6 +10,9 @@
 
 use std::ffi::OsStr;
 use std::io;
+use std::path::Path;
+
+use sha2::{Digest, Sha256};
 #[cfg(windows)]
 use std::time::Duration;
 
@@ -61,8 +64,16 @@ pub struct Listener {
 
 #[cfg(windows)]
 impl Listener {
+    // Retained for parity with Unix `bind`; runtime callers use `bind_for_data_dir`.
+    #[allow(dead_code)]
     pub fn bind() -> io::Result<Self> {
-        let pipe_name = pipe_name()?;
+        Self::bind_for_data_dir(&crate::mcp::host::default_data_dir())
+    }
+
+    /// Binds the pipe scoped to `data_dir`, so each profile gets its
+    /// own pipe name (see [`scoped_pipe_name`]).
+    pub fn bind_for_data_dir(data_dir: &Path) -> io::Result<Self> {
+        let pipe_name = pipe_name_for_data_dir(data_dir)?;
         let sid = current_user_sid_string()?;
         let sddl = format!("D:P(A;;GA;;;{sid})");
         let mut listener = Self {
@@ -136,11 +147,42 @@ impl Listener {
     }
 }
 
+/// The Windows pipe name for a profile data directory, scoped by
+/// [`scoped_pipe_name`] against the default data directory.
+#[cfg(windows)]
+pub fn pipe_name_for_data_dir(data_dir: &Path) -> io::Result<String> {
+    let sid = current_user_sid_string()?;
+    Ok(scoped_pipe_name(
+        &sid,
+        data_dir,
+        &crate::mcp::host::default_data_dir(),
+    ))
+}
+
 /// The Windows pipe name, `\\.\pipe\threestrands-mcp-<SID>`.
 #[cfg(windows)]
 pub fn pipe_name() -> io::Result<String> {
-    let sid = current_user_sid_string()?;
-    Ok(format!(r"\\.\pipe\threestrands-mcp-{sid}"))
+    pipe_name_for_data_dir(&crate::mcp::host::default_data_dir())
+}
+
+/// The scoped pipe name for one profile: the legacy
+/// `\\.\pipe\threestrands-mcp-{sid}` when `data_dir` is the default
+/// data directory, otherwise the same name with a 16-character
+/// lowercase hex SHA-256 prefix of `data_dir`'s UTF-8 bytes appended,
+/// so named and `--profile-dir` profiles never collide on one pipe.
+/// Pure and platform-independent so it is unit-tested everywhere.
+#[allow(dead_code)] // On Unix only tests call it; Windows paths use it.
+pub fn scoped_pipe_name(sid: &str, data_dir: &Path, default_data_dir: &Path) -> String {
+    if data_dir == default_data_dir {
+        return format!(r"\\.\pipe\threestrands-mcp-{sid}");
+    }
+    let digest = Sha256::digest(data_dir.to_string_lossy().as_bytes());
+    let mut hex = String::with_capacity(16);
+    for byte in &digest[..8] {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    format!(r"\\.\pipe\threestrands-mcp-{sid}-{hex}")
 }
 
 /// The current user's SID as a string (`S-1-5-...`), via the process
@@ -223,5 +265,66 @@ pub async fn connect(endpoint: impl AsRef<OsStr>) -> io::Result<Stream> {
                 Err(error) => return Err(error),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_data_dir_keeps_the_legacy_pipe_name() {
+        let default = Path::new("/data/app.threestrands.mail");
+        assert_eq!(
+            scoped_pipe_name("S-1-5-21-1", default, default),
+            r"\\.\pipe\threestrands-mcp-S-1-5-21-1"
+        );
+    }
+
+    #[test]
+    fn custom_data_dir_appends_a_16_char_lowercase_hex_suffix() {
+        let default = Path::new("/data/app.threestrands.mail");
+        let custom = Path::new("/elsewhere/work-profile");
+        let name = scoped_pipe_name("S-1-5-21-1", custom, default);
+        let prefix = r"\\.\pipe\threestrands-mcp-S-1-5-21-1-";
+        assert!(name.starts_with(prefix), "{name}");
+        let suffix = &name[prefix.len()..];
+        assert_eq!(suffix.len(), 16, "{name}");
+        assert!(
+            suffix
+                .chars()
+                .all(|ch| ch.is_ascii_digit() || ('a'..='f').contains(&ch)),
+            "{suffix}"
+        );
+        // The suffix is the SHA-256 prefix of the data dir's bytes.
+        let digest = Sha256::digest(custom.to_string_lossy().as_bytes());
+        let expected: String = digest[..8]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(suffix, expected);
+    }
+
+    #[test]
+    fn scoped_pipe_name_is_deterministic_and_unique_per_data_dir() {
+        let default = Path::new("/data/app.threestrands.mail");
+        let one = Path::new("/profiles/one");
+        let two = Path::new("/profiles/two");
+        assert_eq!(
+            scoped_pipe_name("S-1", one, default),
+            scoped_pipe_name("S-1", one, default)
+        );
+        assert_ne!(
+            scoped_pipe_name("S-1", one, default),
+            scoped_pipe_name("S-1", two, default)
+        );
+        assert_ne!(
+            scoped_pipe_name("S-1", one, default),
+            scoped_pipe_name("S-2", one, default)
+        );
+        assert_ne!(
+            scoped_pipe_name("S-1", one, default),
+            scoped_pipe_name("S-1", default, default)
+        );
     }
 }

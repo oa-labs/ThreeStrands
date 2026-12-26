@@ -651,8 +651,7 @@ impl McpHost {
         }
         #[cfg(windows)]
         {
-            let _ = data_dir;
-            let listener = transport::Listener::bind()?;
+            let listener = transport::Listener::bind_for_data_dir(&data_dir)?;
             Ok(Self::spawn(listener, base, None))
         }
     }
