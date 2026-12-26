@@ -132,14 +132,17 @@ pub(crate) fn account_sync_statuses(
 }
 
 /// Syncs every connected account matching `account_filter` (`None` for
-/// all) concurrently and returns the combined status for that same
-/// scope, with per-task failures folded into its error. The accounts
-/// lock is held only long enough to clone the services; connection
-/// checks, which can read the keychain, run after it is released.
+/// all) concurrently and returns the combined status for `status_filter`
+/// (`None` for all accounts on this device, matching the desktop UI's
+/// global sync indicator; `Some(ids)` for scoped MCP callers), with
+/// per-task failures folded into its error. The accounts lock is held
+/// only long enough to clone the services; connection checks, which can
+/// read the keychain, run after it is released.
 pub(crate) async fn sync_accounts(
     database: Arc<Database>,
     correspondence: &Correspondence,
     account_filter: Option<&[String]>,
+    status_filter: Option<&[String]>,
     catch_up: bool,
 ) -> AppResult<SyncStatus> {
     crate::log_failure(
@@ -212,7 +215,7 @@ pub(crate) async fn sync_accounts(
         }
     }
 
-    let filter_owned: Option<Vec<String>> = account_filter.map(|wanted| wanted.to_vec());
+    let filter_owned: Option<Vec<String>> = status_filter.map(|wanted| wanted.to_vec());
     let mut status = crate::run_database_task(move || {
         combined_sync_status_for_accounts(database.as_ref(), filter_owned.as_deref())
     })
@@ -276,14 +279,16 @@ pub(crate) async fn flush_pending_for_accounts(
 }
 
 /// Backfills server search hits for every connected account matching
-/// `account_filter` (`None` for all) and combines their reports.
-pub(crate) async fn backfill_search_for_accounts(
+/// `account_filter` (`None` for all), returning both the combined report
+/// from accounts that succeeded and any per-account errors so callers can
+/// preserve `server_searched_accounts` on partial failures.
+pub(crate) async fn backfill_search_with_partial(
     accounts_reg: &crate::AccountRegistry,
     query: &str,
     account_filter: Option<&[String]>,
-) -> AppResult<crate::provider::SearchReport> {
+) -> (crate::provider::SearchReport, Vec<String>) {
     if query.trim().is_empty() {
-        return Ok(crate::provider::SearchReport::not_searched());
+        return (crate::provider::SearchReport::not_searched(), Vec::new());
     }
     let candidates = {
         let accounts = accounts_reg.lock().await;
@@ -303,16 +308,6 @@ pub(crate) async fn backfill_search_for_accounts(
         .map(|(_, service)| service)
         .collect();
 
-    // Combining rule for a unified search over several accounts (Phase 5
-    // run 5): fold every account's report together with
-    // `SearchReport::combine` — counts SUM, and the status takes the
-    // most-severe across accounts (Complete < Partial < NoServerMatches
-    // < Skipped), keeping ALL partial / skip reasons. So if any one
-    // account only managed a partial or skipped search, the unified
-    // result says so rather than being masked by another account's
-    // clean `Complete`. A provider ERROR (one account offline) is still
-    // collected into `errors` and fails the call exactly as before —
-    // the UI's existing "unavailable" state is unchanged.
     let query = query.to_string();
     let tasks = services
         .into_iter()
@@ -321,12 +316,25 @@ pub(crate) async fn backfill_search_for_accounts(
             async move { service.backfill_search(&query).await }
         })
         .collect();
-    run_parallel_backfill(tasks).await
+    run_parallel_backfill_partial(tasks).await
 }
 
-pub(crate) async fn run_parallel_backfill<F>(
+pub(crate) async fn backfill_search_for_accounts(
+    accounts_reg: &crate::AccountRegistry,
+    query: &str,
+    account_filter: Option<&[String]>,
+) -> AppResult<crate::provider::SearchReport> {
+    let (report, errors) = backfill_search_with_partial(accounts_reg, query, account_filter).await;
+    if errors.is_empty() {
+        Ok(report)
+    } else {
+        Err(errors.join("\n").into())
+    }
+}
+
+pub(crate) async fn run_parallel_backfill_partial<F>(
     tasks: Vec<F>,
-) -> AppResult<crate::provider::SearchReport>
+) -> (crate::provider::SearchReport, Vec<String>)
 where
     F: std::future::Future<Output = Result<crate::provider::SearchReport, String>> + Send + 'static,
 {
@@ -350,6 +358,17 @@ where
             Err(error) => errors.push(error),
         }
     }
+    (report, errors)
+}
+
+#[cfg(test)]
+pub(crate) async fn run_parallel_backfill<F>(
+    tasks: Vec<F>,
+) -> AppResult<crate::provider::SearchReport>
+where
+    F: std::future::Future<Output = Result<crate::provider::SearchReport, String>> + Send + 'static,
+{
+    let (report, errors) = run_parallel_backfill_partial(tasks).await;
     if errors.is_empty() {
         Ok(report)
     } else {

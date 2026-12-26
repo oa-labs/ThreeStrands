@@ -74,6 +74,7 @@ pub(crate) async fn sync_account(
         state.database.clone(),
         &state.correspondence,
         filter_owned.as_deref(),
+        None,
         catch_up.unwrap_or(false),
     )
     .await

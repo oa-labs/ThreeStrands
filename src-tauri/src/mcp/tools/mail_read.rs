@@ -300,24 +300,17 @@ async fn search_threads(context: &ToolContext, arguments: Option<JsonObject>) ->
     };
     // Opt-in server backfill runs before the local search so older hits
     // it ingests are in the cache it reads. A failure here never fails
-    // the search: the local matches still return, marked unavailable.
-    // Without `includeServer: true` this makes no network calls at all.
+    // the search: the local matches still return, with any successful
+    // account counts preserved alongside the error. Without
+    // `includeServer: true` this makes no network calls at all.
     let server_search = if input.include_server == Some(true) {
-        match crate::services::sync::backfill_search_for_accounts(
+        let (report, errors) = crate::services::sync::backfill_search_with_partial(
             &context.correspondence.accounts,
             &input.query,
             Some(&scoped),
         )
-        .await
-        {
-            Ok(report) => Some(server_search_summary(&report)),
-            Err(error) => Some(ServerSearchSummary {
-                status: "unavailable".to_string(),
-                fetched: 0,
-                reasons: Vec::new(),
-                error: Some(error.to_string()),
-            }),
-        }
+        .await;
+        Some(server_search_summary(&report, &errors))
     } else {
         None
     };
@@ -380,9 +373,13 @@ async fn search_threads(context: &ToolContext, arguments: Option<JsonObject>) ->
 /// server-search capability) reads as `unavailable`, not `complete`:
 /// the assistant must not be told older mail was checked when it was
 /// not reachable.
-fn server_search_summary(report: &crate::provider::SearchReport) -> ServerSearchSummary {
-    use crate::provider::SearchReportStatus;
-    let (status, reasons) = match &report.status {
+fn server_search_summary(
+    report: &crate::provider::SearchReport,
+    errors: &[String],
+) -> ServerSearchSummary {
+    use crate::provider::{PartialSearchReason, SearchReportStatus, SkipSearchReason};
+    let error = (!errors.is_empty()).then(|| errors.join("\n"));
+    let (mut status, reasons) = match &report.status {
         SearchReportStatus::Complete => {
             if report.server_searched_accounts == 0 {
                 ("unavailable".to_string(), Vec::new())
@@ -395,24 +392,37 @@ fn server_search_summary(report: &crate::provider::SearchReport) -> ServerSearch
             reasons
                 .iter()
                 .map(|reason| match reason {
-                    crate::provider::PartialSearchReason::Deadline => "deadline",
-                    crate::provider::PartialSearchReason::Budget => "budget",
-                    crate::provider::PartialSearchReason::FolderError => "folder_error",
+                    PartialSearchReason::Deadline => "deadline",
+                    PartialSearchReason::Budget => "budget",
+                    PartialSearchReason::FolderError => "folder_error",
                 })
                 .map(str::to_string)
                 .collect(),
         ),
         SearchReportStatus::Skipped { reasons } => (
             "skipped".to_string(),
-            reasons.iter().map(|_| "unsupported".to_string()).collect(),
+            reasons
+                .iter()
+                .map(|reason| match reason {
+                    SkipSearchReason::Unsupported => "unsupported",
+                })
+                .map(str::to_string)
+                .collect(),
         ),
         SearchReportStatus::NoServerMatches { .. } => ("no_server_matches".to_string(), Vec::new()),
     };
+    if error.is_some() {
+        status = if report.server_searched_accounts > 0 {
+            "partial".to_string()
+        } else {
+            "unavailable".to_string()
+        };
+    }
     ServerSearchSummary {
         status,
         fetched: report.server_searched_accounts,
         reasons,
-        error: None,
+        error,
     }
 }
 
@@ -1350,5 +1360,91 @@ mod tests {
         .await;
         assert_eq!(result.result.is_error, Some(true));
         assert!(result.result.structured_content.is_none());
+    }
+
+    #[test]
+    fn server_search_summary_maps_every_report_variant_and_partial_errors() {
+        use super::server_search_summary;
+        use crate::provider::{
+            NoMatchSearchReason, PartialSearchReason, SearchReport, SearchReportStatus,
+            SkipSearchReason,
+        };
+
+        let none_searched = SearchReport {
+            server_searched_accounts: 0,
+            status: SearchReportStatus::Complete,
+            ..SearchReport::not_searched()
+        };
+        let summary = server_search_summary(&none_searched, &[]);
+        assert_eq!(summary.status, "unavailable");
+        assert_eq!(summary.fetched, 0);
+        assert!(summary.reasons.is_empty());
+        assert!(summary.error.is_none());
+
+        let complete = SearchReport {
+            server_searched_accounts: 2,
+            status: SearchReportStatus::Complete,
+            ..SearchReport::not_searched()
+        };
+        let summary = server_search_summary(&complete, &[]);
+        assert_eq!(summary.status, "complete");
+        assert_eq!(summary.fetched, 2);
+        assert!(summary.reasons.is_empty());
+        assert!(summary.error.is_none());
+
+        let partial = SearchReport {
+            server_searched_accounts: 1,
+            status: SearchReportStatus::Partial {
+                reasons: vec![
+                    PartialSearchReason::Deadline,
+                    PartialSearchReason::Budget,
+                    PartialSearchReason::FolderError,
+                ],
+            },
+            ..SearchReport::not_searched()
+        };
+        let summary = server_search_summary(&partial, &[]);
+        assert_eq!(summary.status, "partial");
+        assert_eq!(summary.fetched, 1);
+        assert_eq!(summary.reasons, vec!["deadline", "budget", "folder_error"]);
+        assert!(summary.error.is_none());
+
+        let skipped = SearchReport {
+            server_searched_accounts: 0,
+            status: SearchReportStatus::Skipped {
+                reasons: vec![SkipSearchReason::Unsupported],
+            },
+            ..SearchReport::not_searched()
+        };
+        let summary = server_search_summary(&skipped, &[]);
+        assert_eq!(summary.status, "skipped");
+        assert_eq!(summary.fetched, 0);
+        assert_eq!(summary.reasons, vec!["unsupported"]);
+        assert!(summary.error.is_none());
+
+        let no_matches = SearchReport {
+            server_searched_accounts: 1,
+            status: SearchReportStatus::NoServerMatches {
+                reason: NoMatchSearchReason::UnknownName,
+            },
+            ..SearchReport::not_searched()
+        };
+        let summary = server_search_summary(&no_matches, &[]);
+        assert_eq!(summary.status, "no_server_matches");
+        assert_eq!(summary.fetched, 1);
+        assert!(summary.reasons.is_empty());
+        assert!(summary.error.is_none());
+
+        // Partial multi-account error: preserves fetched > 0 with status = "partial"
+        let partial_err = server_search_summary(&complete, &["acct2: offline".to_string()]);
+        assert_eq!(partial_err.status, "partial");
+        assert_eq!(partial_err.fetched, 2);
+        assert_eq!(partial_err.error.as_deref(), Some("acct2: offline"));
+
+        // All-error case: fetched == 0 gives status = "unavailable"
+        let all_err = server_search_summary(&none_searched, &["acct1: offline".to_string()]);
+        assert_eq!(all_err.status, "unavailable");
+        assert_eq!(all_err.fetched, 0);
+        assert_eq!(all_err.error.as_deref(), Some("acct1: offline"));
     }
 }

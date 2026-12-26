@@ -301,6 +301,7 @@ async fn sync_now(context: &ToolContext, arguments: Option<JsonObject>) -> ToolR
         context.database.clone(),
         &context.correspondence,
         Some(&scoped),
+        Some(&scoped),
         input.catch_up.unwrap_or(false),
     )
     .await
