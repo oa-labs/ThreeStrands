@@ -805,6 +805,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             initial_foreground: false,
         },
     )?;
+    core.initialize_global_ai();
     let data_dir = core.profile.data_dir.clone();
     spawn_badge_loop(core.database.clone(), app.handle().clone());
     system_contacts::spawn(core.database.clone(), events.clone());

@@ -92,16 +92,9 @@ impl CoreRuntime {
         let root = data_dir.join("attachments");
         std::fs::create_dir_all(&root)?;
         crate::restrict_data_dir_to_owner(&root);
-        crate::ai::diagnostics::initialize(data_dir.join("ai-diagnostics.json"));
-        if let Err(error) =
-            crate::ai::requests::RUNTIME.initialize(data_dir.join("ai-requests.json"))
-        {
-            log::error!(target: "ai_provider", "{error}");
-        }
         let (opened_database, recovery) =
             crate::db::open_with_recovery(&data_dir.join("threestrands.sqlite"));
         let database = Arc::new(opened_database);
-        crate::app_startup::register_ai_usage_recorder(database.clone());
         let recovery = match recovery {
             crate::db::RecoveryOutcome::Clean => None,
             other => Some(other),
@@ -236,6 +229,20 @@ impl CoreRuntime {
         }
     }
 
+    /// Initializes process-global AI diagnostics, request runtime, and
+    /// usage recording for this profile. Kept out of [`Self::start`] so
+    /// parallel tests that construct throwaway runtimes never clobber
+    /// global state.
+    pub(crate) fn initialize_global_ai(&self) {
+        crate::ai::diagnostics::initialize(self.profile.data_dir.join("ai-diagnostics.json"));
+        if let Err(error) =
+            crate::ai::requests::RUNTIME.initialize(self.profile.data_dir.join("ai-requests.json"))
+        {
+            log::error!(target: "ai_provider", "{error}");
+        }
+        crate::app_startup::register_ai_usage_recorder(self.database.clone());
+    }
+
     /// Starts the MCP listener when it should run: the stored setting
     /// is on, or this runtime auto-starts it (the daemon). In the
     /// auto-start case the in-memory settings handed to the host carry
@@ -246,6 +253,9 @@ impl CoreRuntime {
         &self,
         recording: Option<Arc<crate::recording::runtime::RecordingRuntime>>,
     ) -> std::io::Result<bool> {
+        if self.shutdown_token.is_cancelled() {
+            return Ok(false);
+        }
         let stored = stored_mcp_settings(&self.database);
         if !self.auto_start_mcp && !stored.enabled {
             return Ok(false);
@@ -255,13 +265,17 @@ impl CoreRuntime {
             effective.enabled = true;
         }
         let base = self.base_context(recording, effective);
+        if self.shutdown_token.is_cancelled() {
+            return Ok(false);
+        }
         self.mcp_slot.set_enabled(true, base).await?;
         Ok(true)
     }
 
     /// [`Self::start_mcp_host`] for synchronous callers (desktop
-    /// `setup_app`): spawns the start onto Tokio and logs any bind
-    /// failure without blocking startup.
+    /// `setup_app`): spawns the start onto Tokio, tracks its handle so
+    /// shutdown awaits it, and logs any bind failure without blocking
+    /// startup.
     pub(crate) fn spawn_mcp_host(
         &self,
         recording: Option<Arc<crate::recording::runtime::RecordingRuntime>>,
@@ -273,7 +287,11 @@ impl CoreRuntime {
         let replicated_sync = self.replicated_sync.clone();
         let events = self.events.clone();
         let auto_start_mcp = self.auto_start_mcp;
-        tokio::spawn(async move {
+        let shutdown_token = self.shutdown_token.clone();
+        let handle = tokio::spawn(async move {
+            if shutdown_token.is_cancelled() {
+                return;
+            }
             let stored = stored_mcp_settings(&database);
             if !auto_start_mcp && !stored.enabled {
                 return;
@@ -292,15 +310,24 @@ impl CoreRuntime {
                 settings: Arc::new(std::sync::RwLock::new(effective)),
                 approvals: Arc::new(crate::mcp::approval::ApprovalRegistry::new()),
             };
+            if shutdown_token.is_cancelled() {
+                return;
+            }
             if let Err(error) = slot.set_enabled(true, base).await {
                 log::warn!(target: "mcp", "could not start MCP listener: {error}");
             }
         });
+        let mut guard = self
+            .background_tasks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.push(handle);
     }
 
-    /// Cancels every background loop, stops the MCP listener (removing
-    /// `mcp.sock`), stops the Inbox Assistants runner, and checkpoints
-    /// the SQLite WAL. The profile lock releases when `self` drops.
+    /// Cancels every background loop, retires account pollers, stops the
+    /// MCP listener (removing `mcp.sock`), stops the Inbox Assistants
+    /// runner, and checkpoints the SQLite WAL off the async executor.
+    /// The profile lock releases when `self` drops.
     pub(crate) async fn shutdown(&self) {
         self.shutdown_token.cancel();
         let tasks = {
@@ -316,11 +343,14 @@ impl CoreRuntime {
         for task in tasks {
             let _ = task.await;
         }
-        {
-            let accounts = self.accounts.lock().await;
-            for connected in accounts.values() {
-                connected.poll_task.abort();
-            }
+        let connected_accounts: Vec<ConnectedAccount> = {
+            let mut accounts = self.accounts.lock().await;
+            accounts.drain().map(|(_, connected)| connected).collect()
+        };
+        for connected in connected_accounts {
+            connected.poll_task.abort();
+            let _ = connected.poll_task.await;
+            connected.sync.retire().await;
         }
         let stored = stored_mcp_settings(&self.database);
         let base = self.base_context(None, stored);
@@ -330,8 +360,31 @@ impl CoreRuntime {
         if let Err(error) = self.agent_runner.shutdown().await {
             log::warn!(target: "agents", "could not stop Inbox Assistants runner: {error}");
         }
-        if let Err(error) = self.database.checkpoint_on_exit() {
-            log::warn!(target: "threestrands", "checkpointing the WAL at exit failed: {error}");
+        let database = self.database.clone();
+        match tokio::task::spawn_blocking(move || database.checkpoint_on_exit()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                log::warn!(target: "threestrands", "checkpointing the WAL at exit failed: {error}");
+            }
+            Err(error) => {
+                log::warn!(target: "threestrands", "WAL checkpoint task stopped unexpectedly: {error}");
+            }
+        }
+    }
+}
+
+impl Drop for CoreRuntime {
+    fn drop(&mut self) {
+        self.shutdown_token.cancel();
+        if let Ok(mut guard) = self.background_tasks.lock() {
+            for task in guard.drain(..) {
+                task.abort();
+            }
+        }
+        if let Ok(accounts) = self.accounts.try_lock() {
+            for connected in accounts.values() {
+                connected.poll_task.abort();
+            }
         }
     }
 }
@@ -638,6 +691,11 @@ mod tests {
         .unwrap();
 
         assert!(runtime.start_mcp_host(None).await.unwrap());
+        // Auto-starting headless must not mutate the stored desktop setting.
+        assert!(
+            !runtime.database.mcp_settings().unwrap().enabled,
+            "auto_start_mcp must leave stored mcp_settings.enabled false"
+        );
         #[cfg(unix)]
         let socket_path = crate::mcp::host::socket_path_from_data_dir(&data_dir);
         #[cfg(unix)]
@@ -651,6 +709,19 @@ mod tests {
         runtime.shutdown().await;
         #[cfg(unix)]
         assert!(!socket_path.exists(), "shutdown should remove mcp.sock");
+        // Calling start_mcp_host after shutdown must not rebind the socket.
+        assert!(!runtime.start_mcp_host(None).await.unwrap());
+        #[cfg(unix)]
+        assert!(!socket_path.exists());
+        // WAL sidecar should be empty or absent once checkpoint_on_exit completes.
+        let wal_path = data_dir.join("threestrands.sqlite-wal");
+        if wal_path.exists() {
+            assert_eq!(
+                std::fs::metadata(&wal_path).unwrap().len(),
+                0,
+                "WAL sidecar should be truncated after shutdown"
+            );
+        }
 
         drop(runtime);
         let (_database, recovery) =
@@ -660,5 +731,35 @@ mod tests {
             "database should reopen cleanly after shutdown"
         );
         assert!(ProfileLock::acquire(&data_dir).is_ok());
+    }
+
+    #[tokio::test]
+    async fn desktop_runtime_does_not_start_mcp_when_setting_is_off() {
+        let temp = crate::test_util::TempDir::named("core-runtime-disabled");
+        let data_dir = temp.path().join("profile");
+        let profile = ActiveProfile {
+            id: "core-runtime-disabled".to_string(),
+            name: "Core Runtime Disabled".to_string(),
+            base_data_dir: data_dir.clone(),
+            data_dir: data_dir.clone(),
+            keychain_scope: crate::keychain::KeychainScope::Default,
+            is_default_storage: false,
+            is_custom_dir: true,
+        };
+        let events: Arc<dyn AppEventSink> = Arc::new(BroadcastEventSink::new());
+        let runtime = CoreRuntime::start(
+            profile,
+            events,
+            CoreRuntimeOptions {
+                mode: RuntimeMode::Desktop,
+                auto_start_mcp: false,
+                initial_foreground: false,
+            },
+        )
+        .unwrap();
+        assert!(!runtime.start_mcp_host(None).await.unwrap());
+        #[cfg(unix)]
+        assert!(!crate::mcp::host::socket_path_from_data_dir(&data_dir).exists());
+        runtime.shutdown().await;
     }
 }

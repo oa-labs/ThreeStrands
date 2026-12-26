@@ -682,6 +682,7 @@ fn an_imap_account_provider_is_now_accepted_on_import() {
 // travels in a transfer export), and the sync engine's `needs_reauth`
 // guard keeps it from syncing until the user re-enters the password — so
 // entering the registry is safe. This test now pins THAT contract.
+#[cfg(desktop)]
 #[test]
 fn an_imported_imap_account_enters_the_registry_but_stays_needs_reauth() {
     let path = crate::db::test_support::TempDbPath::new();
