@@ -637,6 +637,8 @@ pub fn transcribe_recording_cloud(
             model: model.to_string(),
             input_tokens: response.input_tokens,
             output_tokens: response.output_tokens,
+            cache_read_input_tokens: 0,
+            cache_creation_input_tokens: 0,
             cost_usd: response.cost_usd.or(Some(estimated_usd)),
             purpose: Some(RequestPurpose::about(
                 Feature::CloudTranscription.id(),

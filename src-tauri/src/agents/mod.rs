@@ -457,6 +457,8 @@ mod tests {
         ModelPrice {
             input_per_million: input,
             output_per_million: output,
+            cache_read_per_million: None,
+            cache_write_per_million: None,
         }
     }
 

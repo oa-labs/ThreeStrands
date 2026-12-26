@@ -29,23 +29,101 @@ const INPUT_FRAMING_TOKENS: usize = 1024;
 pub struct ModelPrice {
     pub input_per_million: f64,
     pub output_per_million: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_per_million: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_per_million: Option<f64>,
 }
 impl ModelPrice {
     fn valid(&self) -> bool {
-        [self.input_per_million, self.output_per_million]
-            .iter()
-            .all(|value| value.is_finite() && *value >= 0.0 && *value <= 1_000_000.0)
+        [
+            Some(self.input_per_million),
+            Some(self.output_per_million),
+            self.cache_read_per_million,
+            self.cache_write_per_million,
+        ]
+        .iter()
+        .all(|value| value.is_none_or(|v| v.is_finite() && v >= 0.0 && v <= 1_000_000.0))
     }
     fn cost(&self, input: u64, output: u64) -> f64 {
         (input as f64 * self.input_per_million + output as f64 * self.output_per_million)
             / 1_000_000.0
     }
+    /// Cost with prompt-cache tokens priced separately. An unpriced cache
+    /// rate falls back to the provider's usual discount on the input rate:
+    /// Anthropic reads at 10% and writes at 125%, OpenAI and Fireworks read
+    /// at 50%, and every other provider bills cache tokens at the input
+    /// rate. `provider` is the settings identifier (`AiProvider::id`).
+    pub fn cost_for_usage(
+        &self,
+        provider: &str,
+        input: u64,
+        output: u64,
+        cache_read: u64,
+        cache_write: u64,
+    ) -> f64 {
+        let cache_read_rate = self
+            .cache_read_per_million
+            .unwrap_or_else(|| match provider {
+                "anthropic" => self.input_per_million * 0.1,
+                "openai" | "fireworks" => self.input_per_million * 0.5,
+                _ => self.input_per_million,
+            });
+        let cache_write_rate = self
+            .cache_write_per_million
+            .unwrap_or_else(|| match provider {
+                "anthropic" => self.input_per_million * 1.25,
+                _ => self.input_per_million,
+            });
+        (input as f64 * self.input_per_million
+            + output as f64 * self.output_per_million
+            + cache_read as f64 * cache_read_rate
+            + cache_write as f64 * cache_write_rate)
+            / 1_000_000.0
+    }
+}
+
+/// The storage key for a model's price. A custom endpoint's prices are
+/// scoped to that endpoint (`custom:<id>:<model>`); anything else, including
+/// a bare custom endpoint with no id, keys by provider alone.
+pub fn price_key(provider: &str, custom_endpoint_id: Option<&str>, model: &str) -> String {
+    if provider == "custom" {
+        if let Some(id) = custom_endpoint_id.map(str::trim).filter(|s| !s.is_empty()) {
+            return format!("custom:{id}:{model}");
+        }
+    }
+    format!("{provider}:{model}")
+}
+
+/// The slot a provider's catalog prices live under: `custom:<id>` for a
+/// named custom endpoint, the bare provider id otherwise.
+pub fn provider_slot(provider: &str, custom_endpoint_id: Option<&str>) -> String {
+    if provider == "custom" {
+        if let Some(id) = custom_endpoint_id.map(str::trim).filter(|s| !s.is_empty()) {
+            return format!("custom:{id}");
+        }
+    }
+    provider.to_string()
+}
+
+fn slot_contains_key(slot: &str, key: &str) -> bool {
+    if slot == "custom" {
+        // Bare custom keys are `custom:<model>`; `custom:<id>:<model>` keys
+        // belong to a named endpoint's slot and must survive a bare
+        // replacement. Model ids here carry no second colon.
+        return key
+            .strip_prefix("custom:")
+            .is_some_and(|rest| !rest.contains(':'));
+    }
+    key.starts_with(&format!("{slot}:"))
 }
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RequestControl {
     pub request_id: String,
     pub price: Option<ModelPrice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_endpoint_id: Option<String>,
 }
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -108,6 +186,23 @@ struct Saved {
     day: String,
     charged_usd: f64,
     records: Vec<RequestRecord>,
+    #[serde(default)]
+    user_prices: HashMap<String, ModelPrice>,
+    #[serde(default)]
+    catalog_prices: HashMap<String, ModelPrice>,
+    #[serde(default)]
+    catalog_refreshed_at: HashMap<String, i64>,
+}
+
+/// The native price tables `requests::Runtime` resolves request prices
+/// from, keyed by [`price_key`]; `catalog_refreshed_at` is keyed by
+/// [`provider_slot`] with a Unix timestamp per slot.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiModelPricesSnapshot {
+    pub user_prices: HashMap<String, ModelPrice>,
+    pub catalog_prices: HashMap<String, ModelPrice>,
+    pub catalog_refreshed_at: HashMap<String, i64>,
 }
 struct State {
     saved: Saved,
@@ -130,6 +225,7 @@ pub static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| Runtime::new());
 struct Running {
     id: String,
     price: Option<ModelPrice>,
+    custom_endpoint_id: Option<String>,
     runtime: Runtime,
     latest: Arc<Mutex<Option<RequestRecord>>>,
 }
@@ -138,6 +234,34 @@ fn today() -> String {
     chrono::Local::now().format("%Y-%m-%d").to_string()
 }
 impl State {
+    /// The stored price for a request: the user's own entry for the exact
+    /// key, then the legacy bare-custom entry, then the catalog's, with the
+    /// same legacy fallback between the user and catalog tables.
+    fn resolve_price(
+        &self,
+        provider: &str,
+        custom_endpoint_id: Option<&str>,
+        model: &str,
+    ) -> Option<ModelPrice> {
+        let key = price_key(provider, custom_endpoint_id, model);
+        if let Some(price) = self.saved.user_prices.get(&key) {
+            return Some(price.clone());
+        }
+        let legacy = (provider == "custom"
+            && custom_endpoint_id
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty()))
+        .then(|| format!("custom:{model}"));
+        if let Some(legacy) = &legacy {
+            if let Some(price) = self.saved.user_prices.get(legacy) {
+                return Some(price.clone());
+            }
+        }
+        if let Some(price) = self.saved.catalog_prices.get(&key) {
+            return Some(price.clone());
+        }
+        legacy.and_then(|legacy| self.saved.catalog_prices.get(&legacy).cloned())
+    }
     fn prune(&mut self) {
         if self.saved.day != today() {
             self.saved.day = today();
@@ -216,7 +340,7 @@ impl Runtime {
             return Err("AI request controls are unavailable".into());
         }
         let path = state.path.clone();
-        let header = serde_json::json!({"policy":state.saved.policy,"day":state.saved.day,"chargedUsd":state.saved.charged_usd});
+        let header = serde_json::json!({"policy":state.saved.policy,"day":state.saved.day,"chargedUsd":state.saved.charged_usd,"userPrices":state.saved.user_prices,"catalogPrices":state.saved.catalog_prices,"catalogRefreshedAt":state.saved.catalog_refreshed_at});
         let encoded = state.encoded.clone();
         drop(state);
         let Some(path) = path else {
@@ -278,7 +402,9 @@ impl Runtime {
                 Ok(saved)
                     if saved.policy.validate().is_ok()
                         && saved.charged_usd.is_finite()
-                        && saved.charged_usd >= 0.0 =>
+                        && saved.charged_usd >= 0.0
+                        && saved.user_prices.values().all(|price| price.valid())
+                        && saved.catalog_prices.values().all(|price| price.valid()) =>
                 {
                     state.saved = saved
                 }
@@ -339,6 +465,121 @@ impl Runtime {
             max_concurrent: MAX_CONCURRENT,
             max_pending: MAX_PENDING,
         })
+    }
+    /// A copy of the native user and catalog price tables.
+    pub fn prices_snapshot(&self) -> Result<AiModelPricesSnapshot, String> {
+        let state = self.state.lock().unwrap();
+        if state.unavailable {
+            return Err("AI request controls are unavailable".into());
+        }
+        Ok(AiModelPricesSnapshot {
+            user_prices: state.saved.user_prices.clone(),
+            catalog_prices: state.saved.catalog_prices.clone(),
+            catalog_refreshed_at: state.saved.catalog_refreshed_at.clone(),
+        })
+    }
+    /// Saves (or with `None`, clears) the user's own price for one model.
+    /// The override wins over every catalog price at reservation time.
+    pub fn set_user_price(
+        &self,
+        provider: &str,
+        custom_endpoint_id: Option<&str>,
+        model: &str,
+        price: Option<ModelPrice>,
+    ) -> Result<(), String> {
+        if provider.trim().is_empty() || model.trim().is_empty() {
+            return Err("Invalid AI model name".into());
+        }
+        if price.as_ref().is_some_and(|price| !price.valid()) {
+            return Err("Invalid AI model prices".into());
+        }
+        let key = price_key(provider, custom_endpoint_id, model);
+        let _write = self.write_gate.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
+        if state.unavailable {
+            return Err("AI request controls are unavailable".into());
+        }
+        match price {
+            Some(price) => {
+                state.saved.user_prices.insert(key, price);
+            }
+            None => {
+                state.saved.user_prices.remove(&key);
+            }
+        }
+        self.persist(state)
+    }
+    /// Replaces the catalog prices held for one provider slot with `prices`
+    /// (keyed by [`price_key`]) and stamps the slot's refresh time. Keys
+    /// outside the slot are kept; replacing the bare `custom` slot never
+    /// wipes a named endpoint's `custom:<id>:` keys, while still storing
+    /// bare-custom model ids that contain colons (e.g. `llama3:8b`).
+    pub fn set_catalog_prices(
+        &self,
+        provider: &str,
+        custom_endpoint_id: Option<&str>,
+        prices: HashMap<String, ModelPrice>,
+    ) -> Result<(), String> {
+        if provider.trim().is_empty() {
+            return Err("Invalid AI provider".into());
+        }
+        if prices.values().any(|price| !price.valid()) {
+            return Err("Invalid AI model prices".into());
+        }
+        let slot = provider_slot(provider, custom_endpoint_id);
+        let slot_prefix = format!("{slot}:");
+        let _write = self.write_gate.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
+        if state.unavailable {
+            return Err("AI request controls are unavailable".into());
+        }
+        state
+            .saved
+            .catalog_prices
+            .retain(|key, _| !slot_contains_key(&slot, key));
+        for (key, price) in prices {
+            if key.starts_with(&slot_prefix) {
+                state.saved.catalog_prices.insert(key, price);
+            }
+        }
+        state
+            .saved
+            .catalog_refreshed_at
+            .insert(slot, chrono::Utc::now().timestamp());
+        self.persist(state)
+    }
+    /// Imports price entries the caller still holds (for example a legacy
+    /// webview store) without clobbering entries native storage already
+    /// has. Invalid entries are skipped. Persists only when something was
+    /// inserted.
+    pub fn sync_prices(
+        &self,
+        user_prices: HashMap<String, ModelPrice>,
+        catalog_prices: HashMap<String, ModelPrice>,
+    ) -> Result<(), String> {
+        let _write = self.write_gate.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
+        if state.unavailable {
+            return Err("AI request controls are unavailable".into());
+        }
+        let mut changed = false;
+        for (key, price) in user_prices {
+            if price.valid() && !state.saved.user_prices.contains_key(&key) {
+                state.saved.user_prices.insert(key, price);
+                changed = true;
+            }
+        }
+        for (key, price) in catalog_prices {
+            if price.valid() && !state.saved.catalog_prices.contains_key(&key) {
+                state.saved.catalog_prices.insert(key, price);
+                changed = true;
+            }
+        }
+        if changed {
+            self.persist(state)
+        } else {
+            Ok(())
+        }
     }
     pub fn configure(&self, policy: RequestPolicy) -> Result<(), String> {
         policy.validate()?;
@@ -407,6 +648,7 @@ impl Runtime {
         let control = control.unwrap_or_else(|| RequestControl {
             request_id: uuid::Uuid::new_v4().to_string(),
             price: None,
+            custom_endpoint_id: None,
         });
         uuid::Uuid::parse_str(&control.request_id).map_err(|_| "Invalid AI request ID")?;
         if control.price.as_ref().is_some_and(|price| !price.valid()) {
@@ -451,6 +693,7 @@ impl Runtime {
                     Running {
                         id: control.request_id,
                         price: control.price,
+                        custom_endpoint_id: control.custom_endpoint_id,
                         runtime: self.clone(),
                         latest: latest.clone(),
                     },
@@ -492,22 +735,29 @@ impl Runtime {
         let running = RUNNING
             .try_with(Clone::clone)
             .map_err(|_| "AI request has no native lifecycle")?;
+        // The caller's price wins; otherwise the native tables resolve one
+        // for this provider, endpoint, and model under the lock.
+        let (effective_price, has_budget) = {
+            let state = self.state.lock().unwrap();
+            (
+                running.price.clone().or_else(|| {
+                    state.resolve_price(
+                        &record.provider,
+                        running.custom_endpoint_id.as_deref(),
+                        &record.model,
+                    )
+                }),
+                state.saved.policy.daily_budget_usd.is_some(),
+            )
+        };
         // UTF-8 bytes are a conservative estimate for supported text tokenizers;
         // framing/schema overhead and the full output allowance are reserved too.
-        let estimate = running.price.as_ref().map(|price| {
+        let estimate = effective_price.as_ref().map(|price| {
             price.cost(
                 input_bytes.saturating_add(INPUT_FRAMING_TOKENS) as u64,
                 output_tokens as u64,
             )
         });
-        let has_budget = self
-            .state
-            .lock()
-            .unwrap()
-            .saved
-            .policy
-            .daily_budget_usd
-            .is_some();
         if has_budget && estimate.is_none() {
             return Err(
                 "Set this model's input and output prices before using the daily AI budget".into(),
@@ -517,7 +767,7 @@ impl Runtime {
             record,
             estimate.unwrap_or(0.0),
             running.id,
-            running.price,
+            effective_price,
             Some(running.latest),
         )
     }
@@ -561,6 +811,7 @@ impl Runtime {
         }
         record.request_id = request_id;
         record.price = price;
+        let provider = record.provider.clone();
         record.charged_usd = reserved;
         state.saved.charged_usd += reserved;
         let bytes = Arc::new(serde_json::to_vec(&record).expect("record JSON"));
@@ -581,6 +832,7 @@ impl Runtime {
             reserved,
             day,
             price: record.price,
+            provider,
         })
     }
 }
@@ -611,6 +863,7 @@ pub struct Reservation {
     reserved: f64,
     day: String,
     price: Option<ModelPrice>,
+    provider: String,
 }
 impl Reservation {
     pub fn failed(self, outcome: &str) -> Result<(), String> {
@@ -640,10 +893,27 @@ impl Reservation {
         has_usage: bool,
         outcome: &str,
     ) -> Result<(), String> {
+        self.finish_with_cache(body, input, output, 0, 0, reported_cost, has_usage, outcome)
+    }
+    /// Like [`Reservation::finish`], settling cache-read and cache-write
+    /// tokens at their own rates when no provider-reported cost arrived.
+    pub fn finish_with_cache(
+        self,
+        body: &str,
+        input: u64,
+        output: u64,
+        cache_read: u64,
+        cache_write: u64,
+        reported_cost: Option<f64>,
+        has_usage: bool,
+        outcome: &str,
+    ) -> Result<(), String> {
         let actual = reported_cost
             .or_else(|| {
                 if has_usage {
-                    self.price.as_ref().map(|price| price.cost(input, output))
+                    self.price.as_ref().map(|price| {
+                        price.cost_for_usage(&self.provider, input, output, cache_read, cache_write)
+                    })
                 } else {
                     None
                 }
@@ -692,6 +962,15 @@ mod tests {
         RequestControl {
             request_id: uuid::Uuid::new_v4().to_string(),
             price,
+            custom_endpoint_id: None,
+        }
+    }
+    fn priced(input: f64, output: f64) -> ModelPrice {
+        ModelPrice {
+            input_per_million: input,
+            output_per_million: output,
+            cache_read_per_million: None,
+            cache_write_per_million: None,
         }
     }
     fn record() -> RequestRecord {
@@ -807,10 +1086,7 @@ mod tests {
     }
     #[tokio::test]
     async fn reservations_are_atomic_at_the_exact_budget_boundary_and_require_prices() {
-        let price = ModelPrice {
-            input_per_million: 1.0,
-            output_per_million: 1.0,
-        };
+        let price = priced(1.0, 1.0);
         let exact = price.cost((INPUT_FRAMING_TOKENS + 10) as u64, 20);
         for cap in [exact - 0.0000001, exact, exact + 0.0000001] {
             let runtime = Runtime::new();
@@ -868,10 +1144,7 @@ mod tests {
                 daily_budget_usd: Some(1.0),
             })
             .unwrap();
-        let price = ModelPrice {
-            input_per_million: 1.0,
-            output_per_million: 1.0,
-        };
+        let price = priced(1.0, 1.0);
         runtime
             .run("brief", Some(control(Some(price.clone()))), async {
                 let _reservation = runtime.reserve(record(), 10, 20)?;
@@ -1040,5 +1313,390 @@ mod tests {
                 })
                 .is_err());
         }
+    }
+
+    #[test]
+    fn model_price_validates_cache_rates_and_costs_cache_tokens() {
+        let base = priced(2.0, 10.0);
+        assert!(base.valid());
+        assert!(!ModelPrice {
+            cache_read_per_million: Some(-0.1),
+            ..base.clone()
+        }
+        .valid());
+        assert!(!ModelPrice {
+            cache_write_per_million: Some(f64::NAN),
+            ..base.clone()
+        }
+        .valid());
+        assert!(!ModelPrice {
+            cache_read_per_million: Some(1_000_001.0),
+            ..base.clone()
+        }
+        .valid());
+        assert!(ModelPrice {
+            cache_read_per_million: Some(0.0),
+            cache_write_per_million: Some(1_000_000.0),
+            ..base.clone()
+        }
+        .valid());
+        // Anthropic defaults: read 10% of input, write 125%.
+        let anthropic = base.cost_for_usage("anthropic", 1_000_000, 0, 1_000_000, 1_000_000);
+        assert!((anthropic - (2.0 + 0.2 + 2.5)).abs() < 1e-9);
+        // OpenAI/Fireworks read at 50%; writes bill at the input rate.
+        for provider in ["openai", "fireworks"] {
+            let cost = base.cost_for_usage(provider, 0, 0, 1_000_000, 1_000_000);
+            assert!((cost - (1.0 + 2.0)).abs() < 1e-9, "{provider}");
+        }
+        // Every other provider bills both at the input rate.
+        let custom = base.cost_for_usage("custom", 0, 0, 1_000_000, 1_000_000);
+        assert!((custom - 4.0).abs() < 1e-9);
+        // Explicit cache rates win over the defaults, and plain cost is unchanged.
+        let explicit = ModelPrice {
+            cache_read_per_million: Some(0.5),
+            cache_write_per_million: Some(3.0),
+            ..base.clone()
+        };
+        assert!(
+            (explicit.cost_for_usage("anthropic", 0, 0, 1_000_000, 1_000_000) - 3.5).abs() < 1e-9
+        );
+        assert!((base.cost(500_000, 100_000) - 2.0).abs() < 1e-9);
+        // The cache fields round-trip and stay absent when unset.
+        let plain = serde_json::to_string(&base).unwrap();
+        assert!(!plain.contains("cache"), "{plain}");
+        let cached = serde_json::to_string(&explicit).unwrap();
+        assert!(cached.contains("cacheReadPerMillion"));
+        assert_eq!(
+            serde_json::from_str::<ModelPrice>(&cached).unwrap(),
+            explicit
+        );
+        assert_eq!(serde_json::from_str::<ModelPrice>(&plain).unwrap(), base);
+    }
+
+    #[test]
+    fn price_keys_and_slots_scope_custom_endpoints() {
+        assert_eq!(price_key("openai", None, "gpt"), "openai:gpt");
+        assert_eq!(price_key("custom", None, "m"), "custom:m");
+        assert_eq!(price_key("custom", Some("  "), "m"), "custom:m");
+        assert_eq!(price_key("custom", Some("ep1"), "m"), "custom:ep1:m");
+        assert_eq!(price_key("openai", Some("ep1"), "gpt"), "openai:gpt");
+        assert_eq!(provider_slot("custom", Some("ep1")), "custom:ep1");
+        assert_eq!(provider_slot("custom", None), "custom");
+        assert_eq!(provider_slot("anthropic", Some("ep1")), "anthropic");
+        assert_eq!(
+            crate::ai::requests::price_key("custom", Some("ep1"), "m"),
+            "custom:ep1:m"
+        );
+        assert_eq!(
+            crate::ai::requests::provider_slot("custom", Some("ep1")),
+            "custom:ep1"
+        );
+    }
+
+    #[test]
+    fn stored_prices_resolve_user_then_legacy_then_catalog() {
+        let runtime = Runtime::new();
+        runtime
+            .set_catalog_prices(
+                "custom",
+                Some("ep1"),
+                HashMap::from([("custom:ep1:m".into(), priced(9.0, 9.0))]),
+            )
+            .unwrap();
+        // A legacy bare-custom catalog entry, as an older store held it.
+        runtime
+            .sync_prices(
+                HashMap::new(),
+                HashMap::from([("custom:m".into(), priced(8.0, 8.0))]),
+            )
+            .unwrap();
+        runtime
+            .set_user_price("custom", None, "m", Some(priced(7.0, 7.0)))
+            .unwrap();
+        // Legacy user entry beats the endpoint-scoped catalog entry.
+        let state = runtime.state.lock().unwrap();
+        assert_eq!(
+            state.resolve_price("custom", Some("ep1"), "m"),
+            Some(priced(7.0, 7.0))
+        );
+        drop(state);
+        runtime
+            .set_user_price("custom", Some("ep1"), "m", Some(priced(6.0, 6.0)))
+            .unwrap();
+        let state = runtime.state.lock().unwrap();
+        assert_eq!(
+            state.resolve_price("custom", Some("ep1"), "m"),
+            Some(priced(6.0, 6.0))
+        );
+        // A bare custom request still finds its own entries.
+        assert_eq!(
+            state.resolve_price("custom", None, "m"),
+            Some(priced(7.0, 7.0))
+        );
+        assert_eq!(state.resolve_price("openai", None, "missing"), None);
+        drop(state);
+        // Clearing the user entry falls back to the scoped catalog entry.
+        runtime
+            .set_user_price("custom", Some("ep1"), "m", None)
+            .unwrap();
+        runtime.set_user_price("custom", None, "m", None).unwrap();
+        let state = runtime.state.lock().unwrap();
+        assert_eq!(
+            state.resolve_price("custom", Some("ep1"), "m"),
+            Some(priced(9.0, 9.0))
+        );
+        assert_eq!(
+            state.resolve_price("custom", None, "m"),
+            Some(priced(8.0, 8.0))
+        );
+        assert!(runtime
+            .set_user_price("openai", None, "gpt", Some(priced(-1.0, 1.0)))
+            .is_err());
+    }
+
+    #[test]
+    fn catalog_replacement_is_scoped_to_its_slot_and_stamps_refresh() {
+        let runtime = Runtime::new();
+        runtime
+            .set_catalog_prices(
+                "custom",
+                Some("ep1"),
+                HashMap::from([
+                    ("custom:ep1:a".into(), priced(1.0, 1.0)),
+                    ("custom:ep1:b".into(), priced(2.0, 2.0)),
+                ]),
+            )
+            .unwrap();
+        runtime
+            .set_catalog_prices(
+                "openai",
+                None,
+                HashMap::from([("openai:gpt".into(), priced(3.0, 3.0))]),
+            )
+            .unwrap();
+        // Replacing the bare custom slot must not wipe the named endpoint's keys.
+        runtime
+            .set_catalog_prices(
+                "custom",
+                None,
+                HashMap::from([("custom:bare".into(), priced(4.0, 4.0))]),
+            )
+            .unwrap();
+        let snapshot = runtime.prices_snapshot().unwrap();
+        assert_eq!(
+            snapshot.catalog_prices.get("custom:ep1:a"),
+            Some(&priced(1.0, 1.0))
+        );
+        assert_eq!(
+            snapshot.catalog_prices.get("custom:bare"),
+            Some(&priced(4.0, 4.0))
+        );
+        assert_eq!(
+            snapshot.catalog_prices.get("openai:gpt"),
+            Some(&priced(3.0, 3.0))
+        );
+        assert!(snapshot.catalog_refreshed_at.contains_key("custom"));
+        assert!(snapshot.catalog_refreshed_at.contains_key("custom:ep1"));
+        assert!(snapshot.catalog_refreshed_at.contains_key("openai"));
+        // Replacing the named slot drops only its own stale keys.
+        runtime
+            .set_catalog_prices(
+                "custom",
+                Some("ep1"),
+                HashMap::from([("custom:ep1:a".into(), priced(5.0, 5.0))]),
+            )
+            .unwrap();
+        let snapshot = runtime.prices_snapshot().unwrap();
+        assert_eq!(
+            snapshot.catalog_prices.get("custom:ep1:a"),
+            Some(&priced(5.0, 5.0))
+        );
+        assert!(!snapshot.catalog_prices.contains_key("custom:ep1:b"));
+        assert_eq!(
+            snapshot.catalog_prices.get("custom:bare"),
+            Some(&priced(4.0, 4.0))
+        );
+        // An invalid entry rejects the whole replacement.
+        assert!(runtime
+            .set_catalog_prices(
+                "openai",
+                None,
+                HashMap::from([("openai:x".into(), priced(f64::INFINITY, 1.0))])
+            )
+            .is_err());
+        assert!(!runtime
+            .prices_snapshot()
+            .unwrap()
+            .catalog_prices
+            .contains_key("openai:x"));
+    }
+
+    #[test]
+    fn sync_prices_fills_missing_entries_without_clobbering_native_ones() {
+        let runtime = Runtime::new();
+        runtime
+            .set_user_price("openai", None, "gpt", Some(priced(1.0, 1.0)))
+            .unwrap();
+        runtime
+            .sync_prices(
+                HashMap::from([
+                    ("openai:gpt".into(), priced(9.0, 9.0)),
+                    ("openai:new".into(), priced(2.0, 2.0)),
+                    ("openai:bad".into(), priced(-1.0, 1.0)),
+                ]),
+                HashMap::from([("anthropic:claude".into(), priced(3.0, 3.0))]),
+            )
+            .unwrap();
+        let snapshot = runtime.prices_snapshot().unwrap();
+        assert_eq!(
+            snapshot.user_prices.get("openai:gpt"),
+            Some(&priced(1.0, 1.0))
+        );
+        assert_eq!(
+            snapshot.user_prices.get("openai:new"),
+            Some(&priced(2.0, 2.0))
+        );
+        assert!(!snapshot.user_prices.contains_key("openai:bad"));
+        assert_eq!(
+            snapshot.catalog_prices.get("anthropic:claude"),
+            Some(&priced(3.0, 3.0))
+        );
+    }
+
+    #[test]
+    fn native_prices_survive_persist_and_invalid_stored_prices_fail_closed() {
+        let directory = crate::test_util::TempDir::named("ai-requests");
+        let path = directory.path().join("requests.json");
+        let runtime = Runtime::new();
+        runtime.initialize(path.clone()).unwrap();
+        runtime
+            .set_user_price(
+                "custom",
+                Some("ep1"),
+                "m",
+                Some(ModelPrice {
+                    cache_read_per_million: Some(0.25),
+                    ..priced(2.0, 8.0)
+                }),
+            )
+            .unwrap();
+        runtime
+            .set_catalog_prices(
+                "openai",
+                None,
+                HashMap::from([("openai:gpt".into(), priced(1.0, 4.0))]),
+            )
+            .unwrap();
+        let json = std::fs::read_to_string(&path).unwrap();
+        assert!(json.contains("userPrices"), "{json}");
+        assert!(json.contains("catalogPrices"));
+        assert!(json.contains("catalogRefreshedAt"));
+        let restored = Runtime::new();
+        restored.initialize(path.clone()).unwrap();
+        let snapshot = restored.prices_snapshot().unwrap();
+        assert_eq!(
+            snapshot
+                .user_prices
+                .get("custom:ep1:m")
+                .unwrap()
+                .cache_read_per_million,
+            Some(0.25)
+        );
+        assert_eq!(
+            snapshot.catalog_prices.get("openai:gpt"),
+            Some(&priced(1.0, 4.0))
+        );
+        assert!(snapshot.catalog_refreshed_at.contains_key("openai"));
+        // A corrupted price value makes the whole store unreadable, fail-closed.
+        let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        value["userPrices"]["custom:ep1:m"]["inputPerMillion"] = serde_json::json!(-5.0);
+        std::fs::write(&path, value.to_string()).unwrap();
+        let corrupt = Runtime::new();
+        assert!(corrupt.initialize(path.clone()).is_err());
+        assert!(corrupt.snapshot().is_err());
+        assert!(corrupt.prices_snapshot().is_err());
+    }
+
+    #[tokio::test]
+    async fn reserve_resolves_native_price_and_finish_settles_cache_tokens() {
+        let runtime = Runtime::new();
+        runtime
+            .configure(RequestPolicy {
+                daily_budget_usd: Some(10.0),
+            })
+            .unwrap();
+        runtime
+            .set_catalog_prices(
+                "anthropic",
+                None,
+                HashMap::from([("anthropic:claude".into(), priced(3.0, 15.0))]),
+            )
+            .unwrap();
+        let mut rec = record();
+        rec.provider = "anthropic".into();
+        rec.model = "claude".into();
+        runtime
+            .run("brief", None, async {
+                let reservation = runtime.reserve(rec, 10, 20)?;
+                assert_eq!(reservation.price, Some(priced(3.0, 15.0)));
+                reservation.finish_with_cache(
+                    "response", 1_000_000, 0, 1_000_000, 1_000_000, None, true, "received",
+                )
+            })
+            .await
+            .unwrap();
+        // 3.0 input + 0.3 cache-read (10%) + 3.75 cache-write (125%) per 1M each.
+        let charged = runtime.snapshot().unwrap().charged_usd;
+        assert!((charged - 7.05).abs() < 1e-9, "{charged}");
+    }
+
+    #[test]
+    fn bare_custom_colon_model_ids_persist_and_price_mutations_fail_closed() {
+        let runtime = Runtime::new();
+        // Named endpoint stays intact while bare custom model with colon (`llama3:8b`) is stored.
+        runtime
+            .set_catalog_prices(
+                "custom",
+                Some("ep1"),
+                HashMap::from([("custom:ep1:model".into(), priced(1.0, 2.0))]),
+            )
+            .unwrap();
+        runtime
+            .set_catalog_prices(
+                "custom",
+                None,
+                HashMap::from([("custom:llama3:8b".into(), priced(0.5, 1.5))]),
+            )
+            .unwrap();
+        let snapshot = runtime.prices_snapshot().unwrap();
+        assert_eq!(
+            snapshot.catalog_prices.get("custom:ep1:model"),
+            Some(&priced(1.0, 2.0))
+        );
+        assert_eq!(
+            snapshot.catalog_prices.get("custom:llama3:8b"),
+            Some(&priced(0.5, 1.5))
+        );
+        assert_eq!(
+            runtime
+                .state
+                .lock()
+                .unwrap()
+                .resolve_price("custom", None, "llama3:8b"),
+            Some(priced(0.5, 1.5))
+        );
+        assert!(runtime
+            .set_user_price("openai", None, "   ", Some(priced(1.0, 2.0)))
+            .is_err());
+
+        // Unavailable runtime refuses all mutations including no-op sync_prices.
+        runtime.state.lock().unwrap().unavailable = true;
+        assert!(runtime.sync_prices(HashMap::new(), HashMap::new()).is_err());
+        assert!(runtime
+            .set_user_price("openai", None, "gpt", Some(priced(1.0, 1.0)))
+            .is_err());
+        assert!(runtime
+            .set_catalog_prices("openai", None, HashMap::new())
+            .is_err());
     }
 }

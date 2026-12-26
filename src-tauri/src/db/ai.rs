@@ -174,6 +174,8 @@ impl Database {
         model: &str,
         input_tokens: u64,
         output_tokens: u64,
+        cache_read_input_tokens: u64,
+        cache_creation_input_tokens: u64,
         cost_usd: Option<f64>,
     ) -> DbResult<()> {
         let date = NaiveDate::parse_from_str(day, "%Y-%m-%d").map_err(super::display_error)?;
@@ -186,12 +188,14 @@ impl Database {
         let to_i64 = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
         self.with_connection(|connection| {
             connection.execute(
-                "INSERT INTO ai_usage(day, provider, model, requests, input_tokens, output_tokens, reported_cost_requests, reported_cost_usd)
-                 VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7)
+                "INSERT INTO ai_usage(day, provider, model, requests, input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, reported_cost_requests, reported_cost_usd)
+                 VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT(day, provider, model) DO UPDATE SET
                     requests = requests + 1,
                     input_tokens = input_tokens + excluded.input_tokens,
                     output_tokens = output_tokens + excluded.output_tokens,
+                    cache_read_input_tokens = cache_read_input_tokens + excluded.cache_read_input_tokens,
+                    cache_creation_input_tokens = cache_creation_input_tokens + excluded.cache_creation_input_tokens,
                     reported_cost_requests = reported_cost_requests + excluded.reported_cost_requests,
                     reported_cost_usd = reported_cost_usd + excluded.reported_cost_usd",
                 params![
@@ -200,6 +204,8 @@ impl Database {
                     model,
                     to_i64(input_tokens),
                     to_i64(output_tokens),
+                    to_i64(cache_read_input_tokens),
+                    to_i64(cache_creation_input_tokens),
                     i64::from(cost.is_some()),
                     cost.unwrap_or(0.0),
                 ],
@@ -313,7 +319,7 @@ impl Database {
     pub fn ai_usage_since(&self, since_day: &str) -> DbResult<Vec<AiUsageDay>> {
         self.with_connection(|connection| {
             let mut statement = connection.prepare(
-                "SELECT day, provider, model, requests, input_tokens, output_tokens, reported_cost_requests, reported_cost_usd
+                "SELECT day, provider, model, requests, input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, reported_cost_requests, reported_cost_usd
                  FROM ai_usage WHERE day >= ?1 ORDER BY day DESC, provider, model",
             )?;
             let rows = statement.query_map([since_day], |row| {
@@ -324,8 +330,10 @@ impl Database {
                     requests: row.get(3)?,
                     input_tokens: row.get(4)?,
                     output_tokens: row.get(5)?,
-                    reported_cost_requests: row.get(6)?,
-                    reported_cost_usd: row.get(7)?,
+                    cache_read_input_tokens: row.get(6)?,
+                    cache_creation_input_tokens: row.get(7)?,
+                    reported_cost_requests: row.get(8)?,
+                    reported_cost_usd: row.get(9)?,
                 })
             })?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -839,10 +847,10 @@ mod tests {
     fn usage_accumulates_per_day_and_model_and_keeps_reported_cost_separate() {
         let database = Database::open_memory();
         database
-            .record_ai_usage("2026-09-29", "openai", "gpt-4o", 1_000, 200, None)
+            .record_ai_usage("2026-09-29", "openai", "gpt-4o", 1_000, 200, 40, 10, None)
             .unwrap();
         database
-            .record_ai_usage("2026-09-29", "openai", "gpt-4o", 500, 100, None)
+            .record_ai_usage("2026-09-29", "openai", "gpt-4o", 500, 100, 2, 3, None)
             .unwrap();
         database
             .record_ai_usage(
@@ -851,6 +859,8 @@ mod tests {
                 "openai/gpt-4o",
                 300,
                 50,
+                0,
+                0,
                 Some(0.0125),
             )
             .unwrap();
@@ -861,11 +871,13 @@ mod tests {
                 "openai/gpt-4o",
                 10,
                 5,
+                0,
+                0,
                 Some(f64::NAN),
             )
             .unwrap();
         database
-            .record_ai_usage("2026-09-28", "openai", "gpt-4o", 10, 1, None)
+            .record_ai_usage("2026-09-28", "openai", "gpt-4o", 10, 1, 0, 0, None)
             .unwrap();
 
         let today = database.ai_usage_since("2026-09-29").unwrap();
@@ -876,9 +888,11 @@ mod tests {
                 openai.requests,
                 openai.input_tokens,
                 openai.output_tokens,
+                openai.cache_read_input_tokens,
+                openai.cache_creation_input_tokens,
                 openai.reported_cost_requests
             ),
-            (2, 1_500, 300, 0)
+            (2, 1_500, 300, 42, 13, 0)
         );
         let openrouter = today
             .iter()
@@ -909,11 +923,11 @@ mod tests {
             super::AI_USAGE_RETENTION_DAYS + 1,
         ] {
             database
-                .record_ai_usage(&day(offset), "openai", "gpt-4o", 1, 1, None)
+                .record_ai_usage(&day(offset), "openai", "gpt-4o", 1, 1, 0, 0, None)
                 .unwrap();
         }
         database
-            .record_ai_usage(&day(0), "openai", "gpt-4o", 1, 1, None)
+            .record_ai_usage(&day(0), "openai", "gpt-4o", 1, 1, 0, 0, None)
             .unwrap();
         let days = database
             .ai_usage_since("2000-01-01")
@@ -923,7 +937,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(days, vec![day(0), day(super::AI_USAGE_RETENTION_DAYS - 1)]);
         assert!(database
-            .record_ai_usage("not-a-day", "openai", "gpt-4o", 1, 1, None)
+            .record_ai_usage("not-a-day", "openai", "gpt-4o", 1, 1, 0, 0, None)
             .is_err());
     }
 
