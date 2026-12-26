@@ -511,7 +511,7 @@ describe("TodayWorkspace", () => {
     fireEvent.change(field, { target: { value: "Call Sam" } });
     fireEvent.keyDown(field, { key: "Enter" });
     const form = within(screen.getByRole("dialog", { name: "Add Task" }));
-    expect(form.getByRole("textbox", { name: "Task" })).toHaveValue("Call Sam");
+    expect(form.getByRole("textbox", { name: "Title" })).toHaveValue("Call Sam");
     fireEvent.click(form.getByRole("button", { name: "Cancel" }));
     expect(create).not.toHaveBeenCalled();
     await waitFor(() => expect(field).toHaveValue(""));

@@ -1,9 +1,11 @@
-import { useMemo, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
+import { Mail } from "lucide-react";
 import { Modal } from "./AppChrome";
-import { convertDueInputValue, dateTimeInputValue, isValidTimeZone, listSupportedTimeZones } from "./calendarTime";
+import { convertDueInputValue, dateTimeInputValue, friendlyZoneName, isValidTimeZone, timeZoneChoices } from "./calendarTime";
 import type { Goal, TaskDueKind, TaskKind } from "./domain";
 import { errorMessage } from "./errors";
 import { formatPeriod, GOAL_HORIZON_LABELS, GOAL_HORIZONS, goalOptionsForTask } from "./goals";
+import { ICON_SIZE } from "./iconSizes";
 import { MAX_REPEAT_INTERVAL_DAYS } from "./TaskDetailDialog";
 import { submitOnModEnter } from "./submitOnModEnter";
 
@@ -21,6 +23,26 @@ export type TaskEditorValues = {
 
 type TaskEditorInitial = Partial<TaskEditorValues> & Pick<TaskEditorValues, "title">;
 
+function defaultTimeZone(initial?: string | null): string {
+  const trimmed = initial?.trim();
+  if (trimmed && isValidTimeZone(trimmed)) return trimmed;
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+}
+
+function formatDueDayLabel(kind: TaskDueKind, value: string): string | null {
+  if (kind === "none" || !value) return null;
+  let parsed: Date;
+  if (kind === "date") {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+    if (!match) return null;
+    parsed = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  } else {
+    parsed = new Date(value);
+  }
+  if (Number.isNaN(parsed.getTime())) return null;
+  return new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric" }).format(parsed);
+}
+
 function normalizedDueValue(kind: TaskDueKind, value: string): string | null {
   if (kind === "none" || !value) return null;
   if (kind === "date") return value;
@@ -31,6 +53,7 @@ function normalizedDueValue(kind: TaskDueKind, value: string): string | null {
 export function TaskEditorDialog({
   initial,
   sourceSubject,
+  sourceSender,
   evidence,
   submitLabel = "Add Task",
   goals,
@@ -49,6 +72,7 @@ export function TaskEditorDialog({
   /** Marks the initial goal as the assistant's suggestion for the user to confirm. */
   goalSuggested?: boolean;
   sourceSubject?: string | null;
+  sourceSender?: string | null;
   evidence?: string | null;
   submitLabel?: string;
   onClose(): void;
@@ -64,9 +88,12 @@ export function TaskEditorDialog({
   const [dueValue, setDueValue] = useState(
     initial.dueKind === "datetime" ? dateTimeInputValue(initial.dueValue) : initial.dueValue ?? "",
   );
-  const [timeZone, setTimeZone] = useState(initial.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? "UTC");
-  const [timeZoneError, setTimeZoneError] = useState<string | null>(null);
-  const timeZones = useMemo(() => listSupportedTimeZones(), []);
+  const [timeZone, setTimeZone] = useState(() => defaultTimeZone(initial.timeZone));
+  const [zoneOpen, setZoneOpen] = useState(false);
+  const zoneControlsId = useId();
+  const zones = useMemo(() => timeZoneChoices(timeZone), [timeZone]);
+  const currentZoneLabel = useMemo(() => friendlyZoneName(timeZone), [timeZone]);
+  const dueDayLabel = useMemo(() => formatDueDayLabel(dueKind, dueValue), [dueKind, dueValue]);
   const [repeatIntervalDays, setRepeatIntervalDays] = useState(initial.repeatIntervalDays?.toString() ?? "");
   const [goalId, setGoalId] = useState(initial.goalId ?? "");
   const goalOptions = goals && accountId ? goalOptionsForTask(goals, { accountId, goalId: initial.goalId ?? null }) : [];
@@ -76,22 +103,11 @@ export function TaskEditorDialog({
   const [error, setError] = useState<string | null>(null);
   const titleRef = useRef<HTMLInputElement>(null);
 
-  const validateTimeZone = (value: string): boolean => {
-    const trimmed = value.trim();
-    if (!trimmed || isValidTimeZone(trimmed)) {
-      setTimeZoneError(null);
-      return true;
-    }
-    setTimeZoneError("Choose a valid timezone, such as America/New_York.");
-    return false;
-  };
-
   const formKey = JSON.stringify([title, notes, kind, dueKind, dueValue, timeZone, repeatIntervalDays, goalId]);
   const [initialKey] = useState(formKey);
   const submit = async (event: React.FormEvent | null, addNote = false) => {
     event?.preventDefault();
     if (!title.trim() || busy || (accountOptions && !selectedAccount)) return;
-    if (dueKind !== "none" && !validateTimeZone(timeZone)) return;
     setBusy(true);
     setError(null);
     try {
@@ -101,7 +117,7 @@ export function TaskEditorDialog({
         kind,
         dueKind,
         dueValue: normalizedDueValue(dueKind, dueValue),
-        timeZone: dueKind === "none" ? null : timeZone.trim() || null,
+        timeZone: dueKind === "datetime" ? timeZone : null,
         repeatIntervalDays: repeatIntervalDays ? Number(repeatIntervalDays) : null,
         ...(goals ? { goalId: offeredGoalId || null } : {}),
       };
@@ -115,53 +131,114 @@ export function TaskEditorDialog({
     }
   };
 
+  const hasGoals = Boolean(goals && goalOptions.length);
+  const typeField = (
+    <label><span>Type</span><select value={kind} onChange={(event) => setKind(event.target.value as TaskKind)}><option value="action">Action</option><option value="follow_up">Follow Up</option><option value="waiting_for">Waiting for Reply</option></select></label>
+  );
+  const goalField = hasGoals ? (
+    <label>
+      <span>Goal{goalSuggested && offeredGoalId && offeredGoalId === initial.goalId ? <small className="task-goal-suggested"> · Suggested</small> : null}</span>
+      <select value={offeredGoalId} onChange={(event) => setGoalId(event.target.value)}>
+        <option value="">No Goal</option>
+        {GOAL_HORIZONS.map((horizon) => {
+          const options = goalOptions.filter((goal) => goal.horizon === horizon);
+          return options.length ? <optgroup key={horizon} label={GOAL_HORIZON_LABELS[horizon]}>
+            {options.map((goal) => <option key={goal.id} value={goal.id}>{goal.title} ({formatPeriod(goal.period)})</option>)}
+          </optgroup> : null;
+        })}
+      </select>
+    </label>
+  ) : null;
+  const repeatField = kind === "follow_up" ? (
+    <label><span>Repeat Every (Days)</span><input type="number" min="1" max={MAX_REPEAT_INTERVAL_DAYS} value={repeatIntervalDays} onChange={(event) => setRepeatIntervalDays(event.target.value)} placeholder="Optional" /></label>
+  ) : null;
+  const dueSelectField = (
+    <label><span>Due</span><select value={dueKind} onChange={(event) => {
+      const nextKind = event.target.value as TaskDueKind;
+      setDueKind(nextKind);
+      setDueValue((current) => nextKind === "none" ? "" : convertDueInputValue(current, nextKind));
+      if (nextKind !== "datetime") setZoneOpen(false);
+    }}><option value="none">No Due Date</option><option value="date">Date</option><option value="datetime">Date and Time</option></select></label>
+  );
+
   return (
     <Modal title={submitLabel === "Save Proposal" ? "Edit Task Proposal" : submitLabel === "Save Task" ? "Edit Task" : "Add Task"} className="task-editor-modal" dismissible={!busy} onClose={onClose} initialFocusRef={titleRef}>
       <form className="modal-form" onSubmit={(event) => void submit(event)} onKeyDown={submitOnModEnter}>
-        {sourceSubject ? <p className="modal-form-context">From: {sourceSubject}</p> : null}
-        <label><span>Task</span><input ref={titleRef} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="What needs doing?" /></label>
+        {sourceSubject || evidence ? (
+          <div className="task-editor-source">
+            {sourceSubject ? (
+              <p className="task-editor-source-header">
+                <Mail size={ICON_SIZE.xs} aria-hidden="true" />
+                <span className="sr-only">Email: </span>
+                <span className="task-editor-source-subject">{sourceSubject}</span>
+                {sourceSender ? <span className="task-editor-source-sender"> · {sourceSender}</span> : null}
+              </p>
+            ) : null}
+            {evidence ? (
+              <div className="task-editor-source-quote">
+                <span>From the email</span>
+                <blockquote>{evidence}</blockquote>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+        <label className="task-editor-title-field"><span>Title</span><input ref={titleRef} value={title} maxLength={240} onChange={(event) => setTitle(event.target.value)} placeholder="What needs doing?" /></label>
         {accountOptions ? <label><span>Account</span><select required value={selectedAccount} onChange={(event) => setSelectedAccount(event.target.value)}>
           <option value="">Choose an account</option>{accountOptions.map((email) => <option key={email} value={email}>{email}</option>)}
         </select></label> : null}
-        <div className="modal-form-row">
-        <label><span>Type</span><select value={kind} onChange={(event) => setKind(event.target.value as TaskKind)}><option value="action">Action</option><option value="follow_up">Follow Up</option><option value="waiting_for">Waiting for Reply</option></select></label>
-        <label><span>Due</span><select value={dueKind} onChange={(event) => {
-          const nextKind = event.target.value as TaskDueKind;
-          setDueKind(nextKind);
-          setDueValue((current) => nextKind === "none" ? "" : convertDueInputValue(current, nextKind));
-        }}><option value="none">No Due Date</option><option value="date">Date</option><option value="datetime">Date and Time</option></select></label>
-        </div>
-        {dueKind !== "none" ? <label><span>{dueKind === "date" ? "Due Date" : "Due Date and Time"}</span><input type={dueKind === "date" ? "date" : "datetime-local"} value={dueValue} onChange={(event) => setDueValue(event.target.value)} required /></label> : null}
-        {dueKind !== "none" ? <label>
-          <span>Timezone</span>
-          <input
-            list="task-editor-timezones"
-            value={timeZone}
-            aria-invalid={timeZoneError ? "true" : undefined}
-            onChange={(event) => { setTimeZone(event.target.value); setTimeZoneError(null); }}
-            onBlur={(event) => validateTimeZone(event.target.value)}
-            placeholder="America/New_York"
-          />
-          <datalist id="task-editor-timezones">
-            {timeZones.map((zone) => <option key={zone} value={zone} />)}
-          </datalist>
-        </label> : null}
-        {timeZoneError ? <p className="form-error" role="alert">{timeZoneError}</p> : null}
-        {kind === "follow_up" ? <label><span>Repeat Every (Days)</span><input type="number" min="1" max={MAX_REPEAT_INTERVAL_DAYS} value={repeatIntervalDays} onChange={(event) => setRepeatIntervalDays(event.target.value)} placeholder="Optional" /></label> : null}
-        {goals && goalOptions.length ? <label>
-          <span>Goal{goalSuggested && offeredGoalId && offeredGoalId === initial.goalId ? <small className="task-goal-suggested"> · Suggested</small> : null}</span>
-          <select value={offeredGoalId} onChange={(event) => setGoalId(event.target.value)}>
-            <option value="">No Goal</option>
-            {GOAL_HORIZONS.map((horizon) => {
-              const options = goalOptions.filter((goal) => goal.horizon === horizon);
-              return options.length ? <optgroup key={horizon} label={GOAL_HORIZON_LABELS[horizon]}>
-                {options.map((goal) => <option key={goal.id} value={goal.id}>{goal.title} ({formatPeriod(goal.period)})</option>)}
-              </optgroup> : null;
-            })}
-          </select>
-        </label> : null}
-        <label><span>Description</span><textarea value={notes} onChange={(event) => setNotes(event.target.value)} rows={5} placeholder="Optional details" /></label>
-        {evidence ? <div className="modal-form-evidence"><span>Evidence</span><blockquote>{evidence}</blockquote></div> : null}
+        {hasGoals ? (
+          <>
+            <div className="modal-form-row">
+              {typeField}
+              {goalField}
+            </div>
+            {repeatField}
+          </>
+        ) : repeatField ? (
+          <div className="modal-form-row">
+            {typeField}
+            {repeatField}
+          </div>
+        ) : typeField}
+        {dueKind === "none" ? dueSelectField : (
+          <div className="modal-form-row">
+            {dueSelectField}
+            <label><span>{dueKind === "date" ? "Due Date" : "Due Date and Time"}</span><input type={dueKind === "date" ? "date" : "datetime-local"} value={dueValue} onChange={(event) => setDueValue(event.target.value)} required /></label>
+          </div>
+        )}
+        {dueKind !== "none" && (dueDayLabel || dueKind === "datetime") ? (
+          <div className="task-editor-due-meta">
+            {dueDayLabel ? <span className="modal-form-hint">{dueDayLabel}</span> : null}
+            {dueKind === "datetime" ? (
+              <button
+                type="button"
+                className="btn-link task-editor-zone-toggle"
+                aria-expanded={zoneOpen}
+                aria-controls={zoneControlsId}
+                onClick={() => setZoneOpen((open) => !open)}
+              >
+                <span className="sr-only">{`Time Zone: ${currentZoneLabel}`}</span>
+                <span aria-hidden="true">{currentZoneLabel}</span>
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        {dueKind === "datetime" && zoneOpen ? (
+          <div id={zoneControlsId}>
+            <label>
+              <span>Timezone</span>
+              <select value={timeZone} onChange={(event) => setTimeZone(event.target.value)}>
+                <optgroup label="Common Time Zones">
+                  {zones.common.map((zone) => <option key={zone.value} value={zone.value}>{zone.label}</option>)}
+                </optgroup>
+                <optgroup label="All Time Zones">
+                  {zones.all.map((zone) => <option key={zone.value} value={zone.value}>{zone.label}</option>)}
+                </optgroup>
+              </select>
+            </label>
+          </div>
+        ) : null}
+        <label><span>Description</span><textarea value={notes} maxLength={8000} onChange={(event) => setNotes(event.target.value)} rows={3} placeholder="Optional details" /></label>
         {error ? <p className="form-error" role="alert">{error}</p> : null}
         <div className="modal-form-actions">{onAddNote ? <button type="button" className="btn" disabled={busy || !title.trim()} onClick={() => void submit(null, true)}>Add Note</button> : null}<button type="button" className="btn" disabled={busy} onClick={onClose}>Cancel</button><button type="submit" className="btn btn-primary" disabled={busy || !title.trim() || Boolean(accountOptions && !selectedAccount)}>{busy ? "Saving…" : submitLabel}</button></div>
       </form>

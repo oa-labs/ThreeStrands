@@ -84,7 +84,7 @@ describe("Inbox Assistants wiring", () => {
     await showTaskProposal(task.id);
     await waitFor(() => expect(getTask).toHaveBeenCalledWith(task.id));
     const editor = await screen.findByRole("dialog", { name: "Edit Task" });
-    expect(within(editor).getByRole("textbox", { name: "Task" })).toHaveValue(task.title);
+    expect(within(editor).getByRole("textbox", { name: "Title" })).toHaveValue(task.title);
   });
 
   it("reports when a proposal's linked personal task is missing", async () => {

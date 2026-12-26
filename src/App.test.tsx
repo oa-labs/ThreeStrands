@@ -951,7 +951,7 @@ describe("keyboard-first task and action workspaces", () => {
 
     fireEvent.keyDown(window, { key: "d" });
     const dialog = await screen.findByRole("dialog", { name: "Add Task" });
-    expect(within(dialog).getByRole("textbox", { name: "Task" })).toHaveFocus();
+    expect(within(dialog).getByRole("textbox", { name: "Title" })).toHaveFocus();
     expect(screen.queryByRole("complementary", { name: "Actions" })).not.toBeInTheDocument();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog", { name: "Add Task" })).not.toBeInTheDocument();

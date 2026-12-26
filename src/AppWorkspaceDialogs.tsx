@@ -9,6 +9,7 @@ import { SenderSplitDialog } from "./SenderSplitDialog";
 import { TaskEditorDialog } from "./TaskEditorDialog";
 import { UnsubscribeConfirm } from "./UnsubscribeConfirm";
 import type { AvailabilityPreferences, CalendarAccount, CalendarOption, ThreadTask } from "./domain";
+import { formatDisplayName, parseAddress } from "./emailAddress";
 import type { useMeetingActions } from "./useMeetingActions";
 import type { useTaskActions } from "./useTaskActions";
 import type { useThreadIntelligence } from "./useThreadIntelligence";
@@ -42,6 +43,13 @@ export function AppWorkspaceDialogs({
     dismissOpenedCalendarFile, addOpenedInvitationToCalendar, meetingEditor, setMeetingEditor,
   } = meetings;
   const { taskEditor, taskEditorGoals, taskEditorAccountId, closeTaskEditor, submitTaskEditor } = tasks;
+  const taskSourceMessage = taskEditor?.kind === "proposal"
+    ? taskEditor.thread.messages.find((message) => message.id === taskEditor.proposal.evidence.sourceMessageId) ?? taskEditor.thread.messages.at(-1)
+    : taskEditor?.kind === "new"
+      ? taskEditor.thread.messages.at(-1)
+      : undefined;
+  const taskSourceParsed = taskSourceMessage?.sender ? parseAddress(taskSourceMessage.sender) : null;
+  const taskSourceSender = taskSourceParsed ? formatDisplayName(taskSourceParsed.name || taskSourceParsed.email) || null : null;
   return <>
     {correspondence}
     {meetingEventDraft ? (
@@ -95,7 +103,8 @@ export function AppWorkspaceDialogs({
           timeZone,
         }}
         sourceSubject={taskEditor.kind === "edit" ? taskEditor.task.subjectSnapshot : taskEditor.kind === "goal" ? null : taskEditor.thread.thread.subject}
-        evidence={taskEditor.kind === "proposal" ? taskEditor.proposal.evidence.excerpt : taskEditor.kind === "edit" ? taskEditor.task.evidenceText : taskEditor.kind === "goal" ? null : taskEditor.thread.messages.at(-1)?.bodyText.slice(0, 1000)}
+        sourceSender={taskSourceSender}
+        evidence={taskEditor.kind === "proposal" ? taskEditor.proposal.evidence.excerpt : taskEditor.kind === "edit" ? taskEditor.task.evidenceText : null}
         submitLabel={taskEditor.kind === "proposal" && taskEditor.intent === "edit" ? "Save Proposal" : taskEditor.kind === "edit" ? "Save Task" : "Add Task"}
         onClose={closeTaskEditor}
         onSubmit={submitTaskEditor}
