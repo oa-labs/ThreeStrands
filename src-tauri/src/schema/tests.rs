@@ -354,6 +354,8 @@ const ABOVE_BASELINE_OBJECTS: &[&str] = &[
     "index:task_attachments_by_task",
     "table:task_attachment_data",
     "table:task_attachment_objects",
+    "table:mcp_tokens",
+    "index:mcp_tokens_by_state",
 ];
 
 #[test]

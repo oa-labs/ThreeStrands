@@ -16,6 +16,29 @@ fn drafts_and_their_server_links_never_enter_the_settings_export() {
     assert!(!exported.contains("draft_server") && !exported.contains("serverDraft"));
 }
 
+#[cfg(desktop)]
+#[test]
+fn mcp_tokens_never_enter_the_settings_export() {
+    use sha2::{Digest, Sha256};
+
+    let db = Database::open_memory();
+    let created = db
+        .create_mcp_token(
+            "Export sentinel label z7k3",
+            crate::db::mcp::McpAccessLevel::ReadOnly,
+            None,
+        )
+        .unwrap();
+    let token_hash = hex::encode(Sha256::digest(created.raw_token.as_bytes()));
+    let exported =
+        serde_json::to_string(&build_export_payload(&db, payload().preferences).unwrap()).unwrap();
+    assert!(!exported.contains("Export sentinel label z7k3"));
+    assert!(!exported.contains(&created.raw_token));
+    assert!(!exported.contains(&token_hash));
+    assert!(!exported.contains(&created.token.id));
+    assert!(!exported.contains("mcp_token") && !exported.contains("mcpToken"));
+}
+
 #[test]
 fn export_size_validation_matches_the_import_limit() {
     assert!(validate_export_size(0).is_ok());
