@@ -1,13 +1,17 @@
-import { useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Mail } from "lucide-react";
 import { Modal } from "./AppChrome";
+import { AttachmentIcon } from "./AttachmentIcon";
 import { convertDueInputValue, dateTimeInputValue, friendlyZoneName, isValidTimeZone, timeZoneChoices } from "./calendarTime";
-import type { Goal, TaskDueKind, TaskKind } from "./domain";
+import { mailClient } from "./data/client";
+import type { Goal, TaskAttachment, TaskDueKind, TaskKind, TaskMailAttachmentRef } from "./domain";
 import { errorMessage } from "./errors";
 import { formatPeriod, GOAL_HORIZON_LABELS, GOAL_HORIZONS, goalOptionsForTask } from "./goals";
 import { ICON_SIZE } from "./iconSizes";
-import { MAX_REPEAT_INTERVAL_DAYS } from "./TaskDetailDialog";
+import { AttachTaskFileButton, MAX_REPEAT_INTERVAL_DAYS, TaskAttachmentRow } from "./TaskDetailDialog";
 import { submitOnModEnter } from "./submitOnModEnter";
+import { MAX_TASK_ADDITION_FILES, TASK_ATTACHMENTS_CHANGED, type TaskMailCandidate } from "./taskAttachments";
+import { formatAttachmentSize } from "./threadPresentation";
 
 export type TaskEditorValues = {
   title: string;
@@ -19,6 +23,8 @@ export type TaskEditorValues = {
   repeatIntervalDays: number | null;
   /** Present only when the dialog offers goals. */
   goalId?: string | null;
+  /** Mail files checked to copy onto the new task; present only when the dialog offers mail files. */
+  selectedAttachments?: TaskMailAttachmentRef[];
 };
 
 type TaskEditorInitial = Partial<TaskEditorValues> & Pick<TaskEditorValues, "title">;
@@ -60,6 +66,8 @@ export function TaskEditorDialog({
   accountId,
   accountOptions,
   goalSuggested = false,
+  mailAttachments = null,
+  taskId = null,
   onClose,
   onSubmit,
   onAddNote,
@@ -75,6 +83,10 @@ export function TaskEditorDialog({
   sourceSender?: string | null;
   evidence?: string | null;
   submitLabel?: string;
+  /** Mail files the new task may copy, for the Add and proposal flows; widening the dialog when there are any. */
+  mailAttachments?: { primary: TaskMailCandidate[]; earlier: TaskMailCandidate[] } | null;
+  /** The existing task being edited, whose pinned files the dialog lists; widening it when there are any. */
+  taskId?: string | null;
   onClose(): void;
   onSubmit(values: TaskEditorValues, selectedAccount?: string): Promise<void> | void;
   /** Offered when editing an existing task. Unsaved edits are saved first; the dialog closes before the note opens. */
@@ -102,12 +114,49 @@ export function TaskEditorDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const titleRef = useRef<HTMLInputElement>(null);
+  const [selectedMail, setSelectedMail] = useState<ReadonlySet<string>>(() => new Set());
+  const [earlierOpen, setEarlierOpen] = useState(false);
+  const [existingAttachments, setExistingAttachments] = useState<TaskAttachment[]>([]);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const pinnedHeadingId = useId();
+
+  useEffect(() => {
+    if (!taskId) { setExistingAttachments([]); return; }
+    let active = true;
+    const load = () => {
+      void mailClient.listTaskAttachments(taskId)
+        .then((loaded) => { if (active) setExistingAttachments(loaded); })
+        .catch(() => { if (active) setExistingAttachments([]); });
+    };
+    load();
+    const changed = () => load();
+    window.addEventListener(TASK_ATTACHMENTS_CHANGED, changed);
+    return () => { active = false; window.removeEventListener(TASK_ATTACHMENTS_CHANGED, changed); };
+  }, [taskId]);
+
+  const attachmentsChanged = () => { window.dispatchEvent(new Event(TASK_ATTACHMENTS_CHANGED)); };
+
+  const mailCandidateKey = (candidate: TaskMailCandidate) => `${candidate.messageId}\u0000${candidate.attachment.id}`;
+  const selectedMailRefs: TaskMailAttachmentRef[] = mailAttachments
+    ? [...mailAttachments.primary, ...mailAttachments.earlier]
+      .filter((candidate) => candidate.fits && selectedMail.has(mailCandidateKey(candidate)))
+      .map((candidate) => ({ messageId: candidate.messageId, attachmentId: candidate.attachment.id }))
+    : [];
+  const tooManySelected = selectedMailRefs.length > MAX_TASK_ADDITION_FILES;
+  const toggleMailCandidate = (candidate: TaskMailCandidate, checked: boolean) => {
+    const key = mailCandidateKey(candidate);
+    setSelectedMail((current) => {
+      const next = new Set(current);
+      if (checked) next.add(key); else next.delete(key);
+      return next;
+    });
+  };
 
   const formKey = JSON.stringify([title, notes, kind, dueKind, dueValue, timeZone, repeatIntervalDays, goalId]);
   const [initialKey] = useState(formKey);
   const submit = async (event: React.FormEvent | null, addNote = false) => {
     event?.preventDefault();
-    if (!title.trim() || busy || (accountOptions && !selectedAccount)) return;
+    if (!title.trim() || busy || tooManySelected || (accountOptions && !selectedAccount)) return;
     setBusy(true);
     setError(null);
     try {
@@ -120,6 +169,7 @@ export function TaskEditorDialog({
         timeZone: dueKind === "datetime" ? timeZone : null,
         repeatIntervalDays: repeatIntervalDays ? Number(repeatIntervalDays) : null,
         ...(goals ? { goalId: offeredGoalId || null } : {}),
+        ...(mailAttachments ? { selectedAttachments: selectedMailRefs } : {}),
       };
       if (addNote && formKey === initialKey) onClose();
       else if (accountOptions) await onSubmit(values, selectedAccount);
@@ -161,86 +211,153 @@ export function TaskEditorDialog({
     }}><option value="none">No Due Date</option><option value="date">Date</option><option value="datetime">Date and Time</option></select></label>
   );
 
-  return (
-    <Modal title={submitLabel === "Save Proposal" ? "Edit Task Proposal" : submitLabel === "Save Task" ? "Edit Task" : "Add Task"} className="task-editor-modal" dismissible={!busy} onClose={onClose} initialFocusRef={titleRef}>
-      <form className="modal-form" onSubmit={(event) => void submit(event)} onKeyDown={submitOnModEnter}>
-        {sourceSubject || evidence ? (
-          <div className="task-editor-source">
-            {sourceSubject ? (
-              <p className="task-editor-source-header">
-                <Mail size={ICON_SIZE.xs} aria-hidden="true" />
-                <span className="sr-only">Email: </span>
-                <span className="task-editor-source-subject">{sourceSubject}</span>
-                {sourceSender ? <span className="task-editor-source-sender"> · {sourceSender}</span> : null}
-              </p>
-            ) : null}
-            {evidence ? (
-              <div className="task-editor-source-quote">
-                <span>From the email</span>
-                <blockquote>{evidence}</blockquote>
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-        <label className="task-editor-title-field"><span>Title</span><input ref={titleRef} value={title} maxLength={240} onChange={(event) => setTitle(event.target.value)} placeholder="What needs doing?" /></label>
-        {accountOptions ? <label><span>Account</span><select required value={selectedAccount} onChange={(event) => setSelectedAccount(event.target.value)}>
-          <option value="">Choose an account</option>{accountOptions.map((email) => <option key={email} value={email}>{email}</option>)}
-        </select></label> : null}
-        {hasGoals ? (
-          <>
-            <div className="modal-form-row">
-              {typeField}
-              {goalField}
-            </div>
-            {repeatField}
-          </>
-        ) : repeatField ? (
+  const sourceBlock = sourceSubject || evidence ? (
+    <div className="task-editor-source">
+      {sourceSubject ? (
+        <p className="task-editor-source-header">
+          <Mail size={ICON_SIZE.xs} aria-hidden="true" />
+          <span className="sr-only">Email: </span>
+          <span className="task-editor-source-subject">{sourceSubject}</span>
+          {sourceSender ? <span className="task-editor-source-sender"> · {sourceSender}</span> : null}
+        </p>
+      ) : null}
+      {evidence ? (
+        <div className="task-editor-source-quote">
+          <span>From the email</span>
+          <blockquote>{evidence}</blockquote>
+        </div>
+      ) : null}
+    </div>
+  ) : null;
+
+  const mainFields = (
+    <>
+      <label className="task-editor-title-field"><span>Title</span><input ref={titleRef} value={title} maxLength={240} onChange={(event) => setTitle(event.target.value)} placeholder="What needs doing?" /></label>
+      {accountOptions ? <label><span>Account</span><select required value={selectedAccount} onChange={(event) => setSelectedAccount(event.target.value)}>
+        <option value="">Choose an account</option>{accountOptions.map((email) => <option key={email} value={email}>{email}</option>)}
+      </select></label> : null}
+      {hasGoals ? (
+        <>
           <div className="modal-form-row">
             {typeField}
-            {repeatField}
+            {goalField}
           </div>
-        ) : typeField}
-        {dueKind === "none" ? dueSelectField : (
-          <div className="modal-form-row">
-            {dueSelectField}
-            <label><span>{dueKind === "date" ? "Due Date" : "Due Date and Time"}</span><input type={dueKind === "date" ? "date" : "datetime-local"} value={dueValue} onChange={(event) => setDueValue(event.target.value)} required /></label>
+          {repeatField}
+        </>
+      ) : repeatField ? (
+        <div className="modal-form-row">
+          {typeField}
+          {repeatField}
+        </div>
+      ) : typeField}
+      {dueKind === "none" ? dueSelectField : (
+        <div className="modal-form-row">
+          {dueSelectField}
+          <label><span>{dueKind === "date" ? "Due Date" : "Due Date and Time"}</span><input type={dueKind === "date" ? "date" : "datetime-local"} value={dueValue} onChange={(event) => setDueValue(event.target.value)} required /></label>
+        </div>
+      )}
+      {dueKind !== "none" && (dueDayLabel || dueKind === "datetime") ? (
+        <div className="task-editor-due-meta">
+          {dueDayLabel ? <span className="modal-form-hint">{dueDayLabel}</span> : null}
+          {dueKind === "datetime" ? (
+            <button
+              type="button"
+              className="btn-link task-editor-zone-toggle"
+              aria-expanded={zoneOpen}
+              aria-controls={zoneControlsId}
+              onClick={() => setZoneOpen((open) => !open)}
+            >
+              <span className="sr-only">{`Time Zone: ${currentZoneLabel}`}</span>
+              <span aria-hidden="true">{currentZoneLabel}</span>
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {dueKind === "datetime" && zoneOpen ? (
+        <div id={zoneControlsId}>
+          <label>
+            <span>Timezone</span>
+            <select value={timeZone} onChange={(event) => setTimeZone(event.target.value)}>
+              <optgroup label="Common Time Zones">
+                {zones.common.map((zone) => <option key={zone.value} value={zone.value}>{zone.label}</option>)}
+              </optgroup>
+              <optgroup label="All Time Zones">
+                {zones.all.map((zone) => <option key={zone.value} value={zone.value}>{zone.label}</option>)}
+              </optgroup>
+            </select>
+          </label>
+        </div>
+      ) : null}
+      <label><span>Description</span><textarea value={notes} maxLength={8000} onChange={(event) => setNotes(event.target.value)} rows={3} placeholder="Optional details" /></label>
+    </>
+  );
+
+  const renderMailCandidate = (candidate: TaskMailCandidate) => {
+    const key = mailCandidateKey(candidate);
+    return <label key={key} className="modal-form-check">
+      <input type="checkbox" checked={selectedMail.has(key)} disabled={!candidate.fits} onChange={(event) => toggleMailCandidate(candidate, event.target.checked)} />
+      <AttachmentIcon filename={candidate.attachment.filename} mimeType={candidate.attachment.mimeType} size="sm" />
+      <span className="task-editor-attachment-name">{candidate.attachment.filename}</span>
+      <span className="task-editor-attachment-size">{formatAttachmentSize(candidate.attachment.size)}</span>
+      {!candidate.fits ? <span className="task-editor-attachment-note">Too large (over 20 MB)</span> : null}
+    </label>;
+  };
+
+  const mailPicker = mailAttachments && (mailAttachments.primary.length > 0 || mailAttachments.earlier.length > 0) ? (
+    <fieldset className="task-editor-attachments">
+      <legend className="eyebrow">Attachments</legend>
+      {mailAttachments.primary.map(renderMailCandidate)}
+      {mailAttachments.earlier.length && !earlierOpen ? (
+        <button type="button" className="btn-link task-editor-earlier-toggle" aria-expanded="false" onClick={() => setEarlierOpen(true)}>
+          {`${mailAttachments.earlier.length} more ${mailAttachments.earlier.length === 1 ? "file" : "files"} from earlier messages`}
+        </button>
+      ) : null}
+      {earlierOpen ? mailAttachments.earlier.map(renderMailCandidate) : null}
+      {tooManySelected ? <p className="form-error" role="alert">{`Too many files selected — attach at most ${MAX_TASK_ADDITION_FILES} from mail.`}</p> : null}
+    </fieldset>
+  ) : null;
+
+  const pinnedSection = taskId ? (
+    <section className="task-attachments" aria-labelledby={pinnedHeadingId}>
+      <h3 id={pinnedHeadingId} className="eyebrow">Attachments</h3>
+      {existingAttachments.length ? <ul className="task-attachment-list">
+        {existingAttachments.map((attachment) => <TaskAttachmentRow key={attachment.id} attachment={attachment} onChanged={attachmentsChanged} onError={setAttachmentError} />)}
+      </ul> : null}
+      <AttachTaskFileButton taskId={taskId} onChanged={attachmentsChanged} onError={setAttachmentError} />
+      {attachmentError ? <p className="form-error" role="alert">{attachmentError}</p> : null}
+    </section>
+  ) : null;
+
+  const hasMailAttachments = Boolean(mailAttachments && (mailAttachments.primary.length > 0 || mailAttachments.earlier.length > 0));
+  const wide = hasMailAttachments || (taskId ? existingAttachments.length > 0 : false);
+  const quietAttach = taskId && !wide ? (
+    <div className="task-editor-attach-quiet">
+      <AttachTaskFileButton taskId={taskId} onChanged={attachmentsChanged} onError={setAttachmentError} />
+      {attachmentError ? <p className="form-error" role="alert">{attachmentError}</p> : null}
+    </div>
+  ) : null;
+
+  return (
+    <Modal title={submitLabel === "Save Proposal" ? "Edit Task Proposal" : submitLabel === "Save Task" ? "Edit Task" : "Add Task"} className={`task-editor-modal${wide ? " task-editor-modal-wide" : ""}`} dismissible={!busy} onClose={onClose} initialFocusRef={titleRef}>
+      <form className="modal-form" onSubmit={(event) => void submit(event)} onKeyDown={submitOnModEnter}>
+        {wide ? (
+          <div className="task-editor-columns">
+            <div className="task-editor-main-column">{mainFields}</div>
+            <div className="task-editor-side-column">
+              {sourceBlock}
+              {mailPicker}
+              {pinnedSection}
+            </div>
           </div>
+        ) : (
+          <>
+            {sourceBlock}
+            {mainFields}
+            {quietAttach}
+          </>
         )}
-        {dueKind !== "none" && (dueDayLabel || dueKind === "datetime") ? (
-          <div className="task-editor-due-meta">
-            {dueDayLabel ? <span className="modal-form-hint">{dueDayLabel}</span> : null}
-            {dueKind === "datetime" ? (
-              <button
-                type="button"
-                className="btn-link task-editor-zone-toggle"
-                aria-expanded={zoneOpen}
-                aria-controls={zoneControlsId}
-                onClick={() => setZoneOpen((open) => !open)}
-              >
-                <span className="sr-only">{`Time Zone: ${currentZoneLabel}`}</span>
-                <span aria-hidden="true">{currentZoneLabel}</span>
-              </button>
-            ) : null}
-          </div>
-        ) : null}
-        {dueKind === "datetime" && zoneOpen ? (
-          <div id={zoneControlsId}>
-            <label>
-              <span>Timezone</span>
-              <select value={timeZone} onChange={(event) => setTimeZone(event.target.value)}>
-                <optgroup label="Common Time Zones">
-                  {zones.common.map((zone) => <option key={zone.value} value={zone.value}>{zone.label}</option>)}
-                </optgroup>
-                <optgroup label="All Time Zones">
-                  {zones.all.map((zone) => <option key={zone.value} value={zone.value}>{zone.label}</option>)}
-                </optgroup>
-              </select>
-            </label>
-          </div>
-        ) : null}
-        <label><span>Description</span><textarea value={notes} maxLength={8000} onChange={(event) => setNotes(event.target.value)} rows={3} placeholder="Optional details" /></label>
         {error ? <p className="form-error" role="alert">{error}</p> : null}
-        <div className="modal-form-actions">{onAddNote ? <button type="button" className="btn" disabled={busy || !title.trim()} onClick={() => void submit(null, true)}>Add Note</button> : null}<button type="button" className="btn" disabled={busy} onClick={onClose}>Cancel</button><button type="submit" className="btn btn-primary" disabled={busy || !title.trim() || Boolean(accountOptions && !selectedAccount)}>{busy ? "Saving…" : submitLabel}</button></div>
+        <div className="modal-form-actions">{onAddNote ? <button type="button" className="btn" disabled={busy || !title.trim()} onClick={() => void submit(null, true)}>Add Note</button> : null}<button type="button" className="btn" disabled={busy} onClick={onClose}>Cancel</button><button type="submit" className="btn btn-primary" disabled={busy || !title.trim() || tooManySelected || Boolean(accountOptions && !selectedAccount)}>{busy ? "Saving…" : submitLabel}</button></div>
       </form>
     </Modal>
   );

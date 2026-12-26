@@ -1,7 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Goal } from "./domain";
+import { mailClient } from "./data/client";
+import type { Goal, TaskAttachment } from "./domain";
 import { TaskEditorDialog } from "./TaskEditorDialog";
+import { MAX_TASK_ATTACHMENT_BYTES, TASK_ATTACHMENTS_CHANGED, type TaskMailCandidate } from "./taskAttachments";
 import { expectPrimaryActionLast } from "./test/sharedButtons";
 
 describe("TaskEditorDialog", () => {
@@ -254,6 +256,177 @@ describe("TaskEditorDialog", () => {
       fireEvent.click(screen.getByRole("button", { name: "Add Task" }));
       await waitFor(() => expect(onSubmit).toHaveBeenCalled());
       expect(onSubmit.mock.calls[0][0]).not.toHaveProperty("goalId");
+    });
+  });
+
+  describe("attachments", () => {
+    const candidate = (messageId: string, id: string, overrides: Partial<TaskMailCandidate["attachment"]> = {}): TaskMailCandidate => ({
+      messageId,
+      attachment: { id, filename: `${id}.pdf`, mimeType: "application/pdf", size: 2048, ...overrides },
+      fits: true,
+    });
+    const pinned = (id: string, overrides: Partial<TaskAttachment> = {}): TaskAttachment => ({
+      id, taskId: "task-1", name: `${id}.pdf`, mimeType: "application/pdf", size: 2048, image: false, available: true, createdAt: "2026-10-01T10:00:00Z", ...overrides,
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    it("widens to two columns with the source and mail files on the right, and submits checked files", async () => {
+      const onSubmit = vi.fn().mockResolvedValue(undefined);
+      const oversized = { ...candidate("m1", "big"), attachment: { id: "big", filename: "big.pdf", mimeType: "application/pdf", size: MAX_TASK_ATTACHMENT_BYTES + 1 }, fits: false };
+      render(
+        <TaskEditorDialog
+          initial={{ title: "Review deck", kind: "action", dueKind: "none" }}
+          sourceSubject="Deck for review"
+          sourceSender="Ronnie"
+          evidence="Please review the deck."
+          mailAttachments={{ primary: [candidate("m1", "guide"), oversized], earlier: [candidate("m0", "old")] }}
+          onClose={vi.fn()}
+          onSubmit={onSubmit}
+        />,
+      );
+      const modal = document.querySelector(".task-editor-modal")!;
+      expect(modal).toHaveClass("task-editor-modal-wide");
+      const columns = modal.querySelector(".task-editor-columns")!;
+      expect(columns).not.toBeNull();
+      expect(screen.getByRole("textbox", { name: "Title" }).closest(".task-editor-main-column")).not.toBeNull();
+      expect(screen.getByText("Deck for review").closest(".task-editor-side-column")).not.toBeNull();
+      expect(screen.getByText("From the email").closest(".task-editor-side-column")).not.toBeNull();
+
+      const guide = screen.getByRole("checkbox", { name: /guide\.pdf/ });
+      expect(guide).not.toBeChecked();
+      const big = screen.getByRole("checkbox", { name: /big\.pdf/ });
+      expect(big).toBeDisabled();
+      expect(screen.getByText(/Too large.*20 MB/)).toBeInTheDocument();
+
+      fireEvent.click(guide);
+      fireEvent.click(screen.getByRole("button", { name: "Add Task" }));
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+        selectedAttachments: [{ messageId: "m1", attachmentId: "guide" }],
+      })));
+    });
+
+    it("keeps earlier messages' files behind a disclosure", () => {
+      render(
+        <TaskEditorDialog
+          initial={{ title: "Review", kind: "action", dueKind: "none" }}
+          mailAttachments={{ primary: [candidate("m1", "guide")], earlier: [candidate("m0", "old")] }}
+          onClose={vi.fn()}
+          onSubmit={vi.fn()}
+        />,
+      );
+      expect(screen.queryByRole("checkbox", { name: /old\.pdf/ })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "1 more file from earlier messages" }));
+      expect(screen.getByRole("checkbox", { name: /old\.pdf/ })).toBeInTheDocument();
+
+      cleanup();
+      render(
+        <TaskEditorDialog
+          initial={{ title: "Review", kind: "action", dueKind: "none" }}
+          mailAttachments={{ primary: [], earlier: [candidate("m0", "a"), candidate("m0", "b")] }}
+          onClose={vi.fn()}
+          onSubmit={vi.fn()}
+        />,
+      );
+      expect(screen.getByRole("button", { name: "2 more files from earlier messages" })).toBeInTheDocument();
+    });
+
+    it("disables submit with an error when more than twenty files are selected", () => {
+      const files = Array.from({ length: 21 }, (_, index) => candidate("m1", `f${index}`));
+      render(
+        <TaskEditorDialog
+          initial={{ title: "Review", kind: "action", dueKind: "none" }}
+          mailAttachments={{ primary: files, earlier: [] }}
+          onClose={vi.fn()}
+          onSubmit={vi.fn()}
+        />,
+      );
+      for (const file of files) fireEvent.click(screen.getByRole("checkbox", { name: new RegExp(`${file.attachment.id}\\.pdf`) }));
+      expect(screen.getByRole("alert")).toHaveTextContent(/at most 20/);
+      expect(screen.getByRole("button", { name: "Add Task" })).toBeDisabled();
+    });
+
+    it("stays single-column when there are no mail files to pick", () => {
+      render(
+        <TaskEditorDialog
+          initial={{ title: "Review", kind: "action", dueKind: "none" }}
+          mailAttachments={{ primary: [], earlier: [] }}
+          onClose={vi.fn()}
+          onSubmit={vi.fn()}
+        />,
+      );
+      expect(document.querySelector(".task-editor-modal")).not.toHaveClass("task-editor-modal-wide");
+      expect(document.querySelector(".task-editor-columns")).toBeNull();
+      expect(screen.queryByRole("group", { name: "Attachments" })).not.toBeInTheDocument();
+    });
+
+    it("lists pinned files when editing, opens, saves, and removes them, and marks ones still syncing", async () => {
+      let files = [pinned("guide"), pinned("syncing", { available: false })];
+      vi.spyOn(mailClient, "listTaskAttachments").mockImplementation(async () => [...files]);
+      const open = vi.spyOn(mailClient, "openTaskAttachment").mockResolvedValue();
+      const save = vi.spyOn(mailClient, "saveTaskAttachment").mockResolvedValue();
+      const remove = vi.spyOn(mailClient, "removeTaskAttachment").mockImplementation(async (id) => {
+        files = files.filter((file) => file.id !== id);
+        return true;
+      });
+      render(
+        <TaskEditorDialog
+          initial={{ title: "Review", kind: "action", dueKind: "none" }}
+          submitLabel="Save Task"
+          taskId="task-1"
+          onClose={vi.fn()}
+          onSubmit={vi.fn()}
+        />,
+      );
+      expect(await screen.findByRole("button", { name: "guide.pdf" })).toBeInTheDocument();
+      await waitFor(() => expect(document.querySelector(".task-editor-modal")).toHaveClass("task-editor-modal-wide"));
+      expect(screen.getByRole("button", { name: "guide.pdf" }).closest(".task-editor-side-column")).not.toBeNull();
+
+      // The syncing file cannot be opened, saved, or removed yet.
+      expect(screen.getByText("Syncing…")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "syncing.pdf" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: /Save syncing\.pdf/ })).toBeDisabled();
+      expect(screen.getByRole("button", { name: /Remove syncing\.pdf/ })).toBeDisabled();
+
+      fireEvent.click(screen.getByRole("button", { name: "guide.pdf" }));
+      expect(open).toHaveBeenCalledWith("guide");
+      fireEvent.click(screen.getByRole("button", { name: /Save guide\.pdf/ }));
+      expect(save).toHaveBeenCalledWith("guide");
+      fireEvent.click(screen.getByRole("button", { name: /Remove guide\.pdf/ }));
+      await waitFor(() => expect(remove).toHaveBeenCalledWith("guide"));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "guide.pdf" })).not.toBeInTheDocument());
+    });
+
+    it("offers Attach File quietly in single-column edit mode and widens once a file lands", async () => {
+      let files: TaskAttachment[] = [];
+      vi.spyOn(mailClient, "listTaskAttachments").mockImplementation(async () => [...files]);
+      const add = vi.spyOn(mailClient, "addTaskAttachment").mockImplementation(async (_taskId, file) => {
+        const attachment = pinned("added", { name: file.name });
+        files = [attachment];
+        return attachment;
+      });
+      const changed = vi.fn();
+      window.addEventListener(TASK_ATTACHMENTS_CHANGED, changed);
+      try {
+        const { container } = render(
+          <TaskEditorDialog
+            initial={{ title: "Review", kind: "action", dueKind: "none" }}
+            submitLabel="Save Task"
+            taskId="task-1"
+            onClose={vi.fn()}
+            onSubmit={vi.fn()}
+          />,
+        );
+        expect(await screen.findByRole("button", { name: "Attach File…" })).toBeInTheDocument();
+        expect(document.querySelector(".task-editor-modal")).not.toHaveClass("task-editor-modal-wide");
+        const input = container.querySelector('input[type="file"]') ?? document.querySelector('input[type="file"]');
+        fireEvent.change(input!, { target: { files: [new File(["x"], "added.pdf", { type: "application/pdf" })] } });
+        await waitFor(() => expect(add).toHaveBeenCalledWith("task-1", expect.objectContaining({ name: "added.pdf" })));
+        await waitFor(() => expect(changed).toHaveBeenCalled());
+        expect(await screen.findByRole("button", { name: "added.pdf" })).toBeInTheDocument();
+        await waitFor(() => expect(document.querySelector(".task-editor-modal")).toHaveClass("task-editor-modal-wide"));
+      } finally {
+        window.removeEventListener(TASK_ATTACHMENTS_CHANGED, changed);
+      }
     });
   });
 });

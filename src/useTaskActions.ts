@@ -8,6 +8,7 @@ import type { useCorrespondence } from "./useCorrespondence";
 import type { Notice } from "./useNotice";
 import { mailClient } from "./data/client";
 import { errorMessage } from "./errors";
+import { TASK_ATTACHMENTS_CHANGED } from "./taskAttachments";
 
 /** Who is waiting on a new task from the editor, such as Today's plan: told the task once it saves, or that the editor closed without one. */
 type TaskEditorWaiter = { onSaved?(task: ThreadTask): void; onCancelled?(): void };
@@ -100,8 +101,12 @@ export function useTaskActions({
 
   const submitTaskEditor = useCallback(async (values: TaskEditorValues) => {
     if (!taskEditor) return;
+    // Mail files checked in the editor copy onto a newly created task only;
+    // edits and proposal edits neither send nor store them.
+    const { selectedAttachments, ...restValues } = values;
+    const mailAttachments = selectedAttachments?.length ? { attachments: selectedAttachments } : {};
     if (taskEditor.kind === "edit") {
-      await mailClient.updateTask({ id: taskEditor.task.id, ...values });
+      await mailClient.updateTask({ id: taskEditor.task.id, ...restValues });
       setTaskEditor(null);
       setTaskRevision((current) => current + 1);
       await refreshTaskIndicators();
@@ -109,16 +114,17 @@ export function useTaskActions({
       return;
     }
     if (taskEditor.kind === "proposal" && taskEditor.intent === "edit") {
-      updateActionProposal(taskEditor.index, { ...taskEditor.proposal, ...values });
+      updateActionProposal(taskEditor.index, { ...taskEditor.proposal, ...restValues });
       setTaskEditor(null);
       return;
     }
     if (taskEditor.kind === "goal") {
       // The goal stays set unless the user cleared it in the Goal field.
       const created = await mailClient.createTask({
-        accountId: taskEditor.accountId, threadId: null, subjectSnapshot: null, ...values,
+        accountId: taskEditor.accountId, threadId: null, subjectSnapshot: null, ...restValues, ...mailAttachments,
         goalId: "goalId" in values ? values.goalId : taskEditor.goalId,
       });
+      if (selectedAttachments?.length) window.dispatchEvent(new Event(TASK_ATTACHMENTS_CHANGED));
       setTaskEditor(null);
       taskEditor.onSaved?.(created);
       setTaskRevision((current) => current + 1);
@@ -138,9 +144,11 @@ export function useTaskActions({
       threadId: taskEditor.thread.thread.id,
       sourceMessageId: sourceMessage,
       subjectSnapshot: taskEditor.thread.thread.subject,
-      ...values,
+      ...restValues,
+      ...mailAttachments,
       evidenceText,
     });
+    if (selectedAttachments?.length) window.dispatchEvent(new Event(TASK_ATTACHMENTS_CHANGED));
     // A suggestion that became a task is done: it leaves Suggested, like a
     // meeting added to the calendar, and the task shows under Tasks instead.
     if (taskEditor.kind === "proposal") {

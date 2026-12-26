@@ -56,6 +56,9 @@
 .task-card-main span { overflow: hidden; width: 100%; color: var(--muted); font-size: var(--text-meta); text-overflow: ellipsis; white-space: nowrap; }
 .task-card-main small { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--secondary); font-size: var(--text-meta); }
 .task-card-main small.task-due-overdue { color: var(--error); font-weight: var(--weight-semibold); }
+/* The quiet paperclip on a conversation's task rows (ThreadTasks); the board
+ * and list cards carry theirs in the meta line's small print above. */
+.context-task-attachments { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--muted); }
 .task-complete-toast { gap: var(--space-2-5); }
 .task-status-button { align-self: center; margin-right: var(--space-1); }
 .task-follow-up-button { align-self: center; margin-right: var(--space-1); }

@@ -29,7 +29,7 @@ export function WorkspaceFileRow({ file, showReason = true, onOpenThread }: { fi
 /** The conversation a task came from, shown first in Conversations instead of as its own section. */
 export type WorkspaceContextSource = { threadId: string; subject: string | null; excerpt: string | null };
 
-export function WorkspaceRelatedContext({ target, accountIds, onOpenThread, source }: { target: WorkspaceContextTarget; accountIds: string[]; onOpenThread(id: string): void; source?: WorkspaceContextSource }) {
+export function WorkspaceRelatedContext({ target, accountIds, onOpenThread, source, pinnedAttachments = [] }: { target: WorkspaceContextTarget; accountIds: string[]; onOpenThread(id: string): void; source?: WorkspaceContextSource; /** Task files pinned from mail, already shown with the task; their mail originals stay out of Files. */ pinnedAttachments?: readonly { sourceMessageId?: string; sourceAttachmentId?: string }[] }) {
   const [conversations, setConversations] = useState<WorkspaceConversation[]>([]);
   const [files, setFiles] = useState<WorkspaceFile[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -66,15 +66,17 @@ export function WorkspaceRelatedContext({ target, accountIds, onOpenThread, sour
     }, CONTEXT_POLICY.debounceMs);
     return () => { active = false; window.clearTimeout(timer); };
   }, [requestKey, revision, sourceMessage, meeting]);
-  const fileReason = sharedReason(files);
+  const pinnedKeys = new Set(pinnedAttachments.flatMap((pinned) => pinned.sourceMessageId && pinned.sourceAttachmentId ? [JSON.stringify([pinned.sourceMessageId, pinned.sourceAttachmentId])] : []));
+  const visibleFiles = pinnedKeys.size ? files.filter((file) => !pinnedKeys.has(JSON.stringify([file.messageId, file.attachment.id]))) : files;
+  const fileReason = sharedReason(visibleFiles);
   // The source conversation has its own first row, so it is not listed again.
   const conversationRows = source ? conversations.filter((item) => item.threadId !== source.threadId) : conversations;
   const conversationReason = sharedReason(conversationRows);
   return <>
-    {loading && !conversations.length && !files.length && !source ? <p className="context-status" role="status">Finding related information…</p> : null}
+    {loading && !conversations.length && !visibleFiles.length && !source ? <p className="context-status" role="status">Finding related information…</p> : null}
     {error ? <p className="form-error" role="alert">{error}<button type="button" className="btn-link" onClick={() => setRevision((value) => value + 1)}>Try Again</button></p> : null}
     {fileError ? <p className="form-error" role="alert">{fileError}<button type="button" className="btn-link" onClick={() => setRevision((value) => value + 1)}>Try Again</button></p> : null}
-    {files.length ? <ContextSection id="workspace-files" title="Files" count={files.length} limit={CONTEXT_POLICY.rows} note={fileReason} rows={files.map((file) => <WorkspaceFileRow key={`${file.messageId}:${file.attachment.id}`} file={file} showReason={!fileReason} onOpenThread={onOpenThread} />)} /> : null}
+    {visibleFiles.length ? <ContextSection id="workspace-files" title="Files" count={visibleFiles.length} limit={CONTEXT_POLICY.rows} note={fileReason} rows={visibleFiles.map((file) => <WorkspaceFileRow key={`${file.messageId}:${file.attachment.id}`} file={file} showReason={!fileReason} onOpenThread={onOpenThread} />)} /> : null}
     {conversations.length || source ? <ContextSection id="workspace-conversations" title="Conversations" count={conversationRows.length + (source ? 1 : 0)} note={conversationReason} rows={[
       ...(source ? [<div key="source" className="task-source-conversation">
         <ContextRow icon={<MessageSquareText size={ICON_SIZE.sm} />} title={source.subject || "Source conversation"} detail="Source conversation" onActivate={() => onOpenThread(source.threadId)} />

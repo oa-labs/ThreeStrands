@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mailClient } from "./data/client";
 import type { MeetingProposal, TaskProposal, ThreadDetail, ThreadTask } from "./domain";
 import type { ProposalSource } from "./useThreadIntelligence";
+import { TASK_ATTACHMENTS_CHANGED } from "./taskAttachments";
 import { useTaskActions } from "./useTaskActions";
 
 function task(id: string, overrides: Partial<ThreadTask> = {}): ThreadTask {
@@ -129,6 +130,32 @@ describe("useTaskActions: a new task for a caller", () => {
     act(() => result.current.setTaskEditor({ kind: "proposal", thread, source, index: 0, proposal, sourceProposal, intent: "accept" }));
     await act(async () => { await result.current.submitTaskEditor(values); });
     expect(removeActionProposal).toHaveBeenCalledWith(source, sourceProposal);
+  });
+
+  it("copies checked mail files onto a new task and announces the change, but never sends them on an edit", async () => {
+    vi.spyOn(mailClient, "listGoals").mockResolvedValue([]);
+    const createTask = vi.spyOn(mailClient, "createTask").mockResolvedValue(task("made", { threadId: "th9" }));
+    const updateTask = vi.spyOn(mailClient, "updateTask").mockResolvedValue(task("existing"));
+    const thread = { thread: { id: "th9", accountId: "you@example.com", subject: "Board deck" }, messages: [{ id: "m1", bodyText: "Can you send it?" }] } as unknown as ThreadDetail;
+    const { result } = renderActions();
+    const changed = vi.fn();
+    window.addEventListener(TASK_ATTACHMENTS_CHANGED, changed);
+    try {
+      const selectedAttachments = [{ messageId: "m1", attachmentId: "guide" }];
+      act(() => result.current.setTaskEditor({ kind: "new", thread }));
+      await act(async () => { await result.current.submitTaskEditor({ ...values, selectedAttachments }); });
+      expect(createTask).toHaveBeenCalledWith(expect.objectContaining({ attachments: selectedAttachments }));
+      expect(changed).toHaveBeenCalledTimes(1);
+
+      act(() => result.current.setTaskEditor({ kind: "edit", task: task("existing") }));
+      await act(async () => { await result.current.submitTaskEditor({ ...values, selectedAttachments }); });
+      expect(updateTask).toHaveBeenCalledTimes(1);
+      expect(updateTask.mock.calls[0][0]).not.toHaveProperty("selectedAttachments");
+      expect(updateTask.mock.calls[0][0]).not.toHaveProperty("attachments");
+      expect(changed).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener(TASK_ATTACHMENTS_CHANGED, changed);
+    }
   });
 
   it("leaves the underlying suggestion in place when accepting a Remind Me task (index -1)", async () => {

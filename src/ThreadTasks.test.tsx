@@ -2,7 +2,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ThreadTasks } from "./ThreadTasks";
 import { mailClient } from "./data/client";
-import type { Thread, ThreadTask } from "./domain";
+import type { TaskAttachment, Thread, ThreadTask } from "./domain";
+import { TASK_ATTACHMENTS_CHANGED } from "./taskAttachments";
 import { expectContextRows } from "./test/contextRows";
 
 const thread = { id: "thread-1", accountId: "you@example.com" } as Thread;
@@ -174,5 +175,25 @@ describe("ThreadTasks", () => {
     renderTasks();
     expect(await screen.findByRole("alert")).toHaveTextContent("Database is locked");
     expect(screen.getByRole("button", { name: "Add Task" })).toBeInTheDocument();
+  });
+
+  it("shows a paperclip count on rows whose tasks have pinned files, and refreshes it when files change", async () => {
+    const pinned = (id: string, taskId: string): TaskAttachment => ({
+      id, taskId, name: `${id}.pdf`, mimeType: "application/pdf", size: 10, image: false, available: true, createdAt: "2026-10-01T10:00:00Z",
+    });
+    vi.spyOn(mailClient, "listTasks").mockResolvedValue([task("mine"), task("plain")]);
+    const listAttachments = vi.spyOn(mailClient, "listTaskAttachments").mockResolvedValue([pinned("a", "mine")]);
+    renderTasks();
+    await screen.findByText("Task mine");
+    expect(await screen.findByText("1 attachment")).toBeInTheDocument();
+    const row = screen.getByText("Task mine").closest("article")!;
+    expect(row.querySelector(".context-task-attachments svg")).not.toBeNull();
+    expect(screen.getByText("Task plain").closest("article")!.querySelector(".context-task-attachments")).toBeNull();
+    expect(listAttachments).toHaveBeenCalledWith();
+
+    listAttachments.mockResolvedValue([pinned("a", "mine"), pinned("b", "mine"), pinned("c", "plain")]);
+    fireEvent(window, new Event(TASK_ATTACHMENTS_CHANGED));
+    expect(await screen.findByText("2 attachments")).toBeInTheDocument();
+    expect(screen.getByText("1 attachment")).toBeInTheDocument();
   });
 });

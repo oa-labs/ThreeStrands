@@ -1,8 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mailClient } from "./data/client";
-import type { ThreadTask } from "./domain";
+import type { TaskAttachment, ThreadTask } from "./domain";
 import { TaskDetailDialog, taskDetailChanges, taskDetailDrafts } from "./TaskDetailDialog";
+import { TASK_ATTACHMENTS_CHANGED } from "./taskAttachments";
 
 const task: ThreadTask = {
   id: "plan", accountId: "you@example.com", threadId: null, sourceMessageId: null, subjectSnapshot: null,
@@ -132,5 +133,65 @@ describe("TaskDetailDialog repeat choice", () => {
     expect(document.querySelector(".task-detail-hints")).toBeNull();
     expect(screen.queryByRole("region", { name: "Source conversation" })).not.toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Title" })).toHaveAccessibleDescription("Changes save automatically");
+  });
+});
+
+describe("TaskDetailDialog attachments", () => {
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+  const pinned = (id: string, overrides: Partial<TaskAttachment> = {}): TaskAttachment => ({
+    id, taskId: "plan", name: `${id}.pdf`, mimeType: "application/pdf", size: 2048, image: false, available: true, createdAt: "2026-10-01T10:00:00Z", ...overrides,
+  });
+  const open = () => render(<TaskDetailDialog embedded task={task} onUpdate={vi.fn()} onSetStatus={vi.fn()} onNavigate={vi.fn()} onOpenThread={vi.fn()} onClose={vi.fn()} />);
+
+  it("lists pinned files, opens, saves, and removes them, and reloads when they change elsewhere", async () => {
+    let files = [pinned("guide"), pinned("syncing", { available: false })];
+    const list = vi.spyOn(mailClient, "listTaskAttachments").mockImplementation(async () => [...files]);
+    const openAttachment = vi.spyOn(mailClient, "openTaskAttachment").mockResolvedValue();
+    const saveAttachment = vi.spyOn(mailClient, "saveTaskAttachment").mockResolvedValue();
+    const removeAttachment = vi.spyOn(mailClient, "removeTaskAttachment").mockImplementation(async (id) => {
+      files = files.filter((file) => file.id !== id);
+      return true;
+    });
+    open();
+    expect(await screen.findByRole("region", { name: "Attachments" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "guide.pdf" })).toBeInTheDocument();
+    expect(list).toHaveBeenCalledWith("plan");
+
+    expect(screen.getByText("Syncing…")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "syncing.pdf" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Save syncing\.pdf/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Remove syncing\.pdf/ })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "guide.pdf" }));
+    expect(openAttachment).toHaveBeenCalledWith("guide");
+    fireEvent.click(screen.getByRole("button", { name: /Save guide\.pdf/ }));
+    expect(saveAttachment).toHaveBeenCalledWith("guide");
+    fireEvent.click(screen.getByRole("button", { name: /Remove guide\.pdf/ }));
+    await waitFor(() => expect(removeAttachment).toHaveBeenCalledWith("guide"));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "guide.pdf" })).not.toBeInTheDocument());
+
+    files = [pinned("elsewhere")];
+    fireEvent(window, new Event(TASK_ATTACHMENTS_CHANGED));
+    expect(await screen.findByRole("button", { name: "elsewhere.pdf" })).toBeInTheDocument();
+  });
+
+  it("attaches a chosen file and shows the error when attaching fails", async () => {
+    let files: TaskAttachment[] = [];
+    vi.spyOn(mailClient, "listTaskAttachments").mockImplementation(async () => [...files]);
+    const add = vi.spyOn(mailClient, "addTaskAttachment").mockImplementation(async (_taskId, file) => {
+      const attachment = pinned("added", { name: file.name });
+      files = [attachment];
+      return attachment;
+    });
+    const { container } = open();
+    expect(await screen.findByRole("button", { name: "Attach File…" })).toBeInTheDocument();
+    const input = container.querySelector('input[type="file"]')!;
+    fireEvent.change(input, { target: { files: [new File(["x"], "added.pdf", { type: "application/pdf" })] } });
+    await waitFor(() => expect(add).toHaveBeenCalledWith("plan", expect.objectContaining({ name: "added.pdf" })));
+    expect(await screen.findByRole("button", { name: "added.pdf" })).toBeInTheDocument();
+
+    add.mockRejectedValue(new Error("This file is larger than 20 MB, the most a task can hold."));
+    fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [new File(["x"], "huge.pdf")] } });
+    expect(await screen.findByRole("alert")).toHaveTextContent("larger than 20 MB");
   });
 });

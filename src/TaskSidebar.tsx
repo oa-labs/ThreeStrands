@@ -8,11 +8,11 @@ import { changeNoteItem, useNoteChanges } from "./noteMutations";
 import { NoteBacklinks } from "./NoteEntityContext";
 import { readLocalStorage, useLocalStorageState } from "./useLocalStorageState";
 import type { CommandResult } from "./commands";
-import { Check, Circle, CircleCheck, CircleDot, CircleSlash, Clock3, Columns3, List, Mail, Plus, RotateCcw, SquareCheckBig, Target, X } from "lucide-react";
+import { Check, Circle, CircleCheck, CircleDot, CircleSlash, Clock3, Columns3, List, Mail, Paperclip, Plus, RotateCcw, SquareCheckBig, Target, X } from "lucide-react";
 import { MoreActionsMenu } from "./MoreActionsMenu";
 import { useDrawerDismiss } from "./useDrawerDismiss";
 import { Fragment, forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
-import type { BoardColumnStatus, Goal, ThreadTask, UpdateGoalRequest, UpdateTaskRequest, TaskStatus } from "./domain";
+import type { BoardColumnStatus, Goal, TaskAttachment, ThreadTask, UpdateGoalRequest, UpdateTaskRequest, TaskStatus } from "./domain";
 import { mailClient } from "./data/client";
 import { Modal } from "./AppChrome";
 import { GoalDialog } from "./GoalDialog";
@@ -28,6 +28,7 @@ import { errorMessage } from "./errors";
 import { planBoardRanks } from "./taskBoardRank";
 import { adjacentTaskStatus, compareTasksForBoard, compareTasksForDisplay, formatDue, isActiveTaskStatus, isDue, isOverdue, TASK_BOARD_COLUMNS, isAddedByUser, isAllTasksView, TASK_VIEWS, taskBoardColumn, taskBoardColumnStatus, taskMatchesView, taskViewForAll, type TaskBoardColumn, type TaskView } from "./taskViews";
 import { ICON_SIZE } from "./iconSizes";
+import { TASK_ATTACHMENTS_CHANGED } from "./taskAttachments";
 import { SEARCH_INPUT_ATTRIBUTES } from "./searchInputAttributes";
 import { submitOnModEnter } from "./submitOnModEnter";
 import { useWorkspaceCommands } from "./workspaceCommands";
@@ -151,6 +152,7 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
   const pendingGoalLink=useRef<{ key: string; goal: Goal } | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [tasks, setTasks] = useState<ThreadTask[]>([]);
+  const [taskAttachments, setTaskAttachments] = useState<TaskAttachment[]>([]);
   const [goals, setGoals] = useState<Goal[]>([]);
   const [otherAccountGoals, setOtherAccountGoals] = useState<OtherAccountGoals[]>([]);
   const [goalFilter, setGoalFilter] = useState<GoalFilter>(restored.current?.goalFilter ?? null);
@@ -238,6 +240,22 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
   useNoteChanges(load);
   const cancelLoads=useCallback(() => { loadGeneration.current++; }, []);
   useEffect(() => { void load(); return cancelLoads; }, [load, refreshKey, cancelLoads]);
+  const loadTaskAttachments = useCallback(() => {
+    void mailClient.listTaskAttachments()
+      .then((attachments) => setTaskAttachments(attachments))
+      .catch(() => undefined);
+  }, []);
+  useEffect(() => { loadTaskAttachments(); }, [loadTaskAttachments, refreshKey]);
+  useEffect(() => {
+    const changed = () => loadTaskAttachments();
+    window.addEventListener(TASK_ATTACHMENTS_CHANGED, changed);
+    return () => window.removeEventListener(TASK_ATTACHMENTS_CHANGED, changed);
+  }, [loadTaskAttachments]);
+  const attachmentCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const attachment of taskAttachments) counts.set(attachment.taskId, (counts.get(attachment.taskId) ?? 0) + 1);
+    return counts;
+  }, [taskAttachments]);
   useEffect(() => {
     const interval = window.setInterval(() => setNow(new Date()), 60_000);
     return () => window.clearInterval(interval);
@@ -608,6 +626,8 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
     const kindLabel = TASK_CARD_KIND_LABELS[task.kind];
     const sourceLabel = task.subjectSnapshot ? `From email: ${task.subjectSnapshot}` : "From an email";
     const cardGoal = task.goalId ? goalsById.get(task.goalId) ?? null : null;
+    const attachmentCount = attachmentCounts.get(task.id) ?? 0;
+    const attachmentLabel = `${attachmentCount} ${attachmentCount === 1 ? "attachment" : "attachments"}`;
     const followUp = onDraftFollowUp && task.threadId && task.kind === "follow_up" && isDue(task) ? (
       <button type="button" className="btn btn-sm task-follow-up-button" onClick={() => onDraftFollowUp(task)}>Draft Follow-Up</button>
     ) : null;
@@ -670,11 +690,12 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
       >
         <strong>{task.title}</strong>
         {!board && task.status === "in_progress" ? <span className="task-progress-badge">In progress</span> : null}
-        {due || kindLabel || task.threadId || task.status === "cancelled" || cardGoal ? <span className="task-card-meta">
+        {due || kindLabel || task.threadId || task.status === "cancelled" || cardGoal || attachmentCount > 0 ? <span className="task-card-meta">
           {task.status === "cancelled" ? <small className="task-card-kind">Cancelled</small> : null}
           {due ? <small className={isOverdue(task) ? "task-due-overdue" : undefined}><Clock3 size={ICON_SIZE.xs} /> {due}</small> : null}
           {kindLabel ? <small className="task-card-kind">{kindLabel}</small> : null}
           {task.threadId ? <small className="task-card-source" title={sourceLabel}><Mail size={ICON_SIZE.xs} aria-hidden="true" /><span className="sr-only">{sourceLabel}</span></small> : null}
+          {attachmentCount > 0 ? <small className="task-card-attachments" title={attachmentLabel}><Paperclip size={ICON_SIZE.xs} aria-hidden="true" /><span className="sr-only">{attachmentLabel}</span></small> : null}
           {cardGoal ? <small className="task-card-goal" title={`Supports ${cardGoal.title}`}><Target size={ICON_SIZE.xs} aria-hidden="true" /><span className="sr-only">Supports </span>{cardGoal.title}</small> : null}
         </span> : null}
       </button>
@@ -848,7 +869,7 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
               onUpdate={(request) => updateTask(detailTask.id, request)} onSetStatus={(status) => void setStatus(detailTask, status)}
               onNavigate={moveSelection} onOpenThread={onOpenThread}
               onClose={() => taskCards.current.get(detailTask.id)?.querySelector<HTMLElement>(".task-card-main")?.focus()} />}
-            {!detailTask.noteSource ? <WorkspaceRelatedContext target={{ kind: "task", task: detailTask }} accountIds={accountId ? [accountId] : accountOptions} onOpenThread={onOpenThread}
+            {!detailTask.noteSource ? <WorkspaceRelatedContext target={{ kind: "task", task: detailTask }} accountIds={accountId ? [accountId] : accountOptions} onOpenThread={onOpenThread} pinnedAttachments={taskAttachments.filter((attachment) => attachment.taskId === detailTask.id)}
               source={detailTask.threadId ? { threadId: detailTask.threadId, subject: detailTask.subjectSnapshot, excerpt: detailTask.evidenceText ?? null } : undefined} /> : null}
             <NoteBacklinks reference={{ version: 1, kind: "task", id: detailTask.noteSource?.markerId ?? detailTask.id, ...(detailTask.noteSource ? { note: detailTask.noteSource.noteId } : {}) }} onOpenNote={onOpenNote}
               closing={onAddNote && !detailTask.noteSource ? <div className="task-note-backlinks-actions"><button type="button" className="btn btn-sm" onClick={() => onAddNote(detailTask)}>Add Note</button></div> : undefined} />

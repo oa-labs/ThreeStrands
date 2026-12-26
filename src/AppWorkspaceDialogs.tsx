@@ -10,6 +10,7 @@ import { TaskEditorDialog } from "./TaskEditorDialog";
 import { UnsubscribeConfirm } from "./UnsubscribeConfirm";
 import type { AvailabilityPreferences, CalendarAccount, CalendarOption, ThreadTask } from "./domain";
 import { formatDisplayName, parseAddress } from "./emailAddress";
+import { threadTaskAttachments } from "./taskAttachments";
 import type { useMeetingActions } from "./useMeetingActions";
 import type { useTaskActions } from "./useTaskActions";
 import type { useThreadIntelligence } from "./useThreadIntelligence";
@@ -50,6 +51,7 @@ export function AppWorkspaceDialogs({
       : undefined;
   const taskSourceParsed = taskSourceMessage?.sender ? parseAddress(taskSourceMessage.sender) : null;
   const taskSourceSender = taskSourceParsed ? formatDisplayName(taskSourceParsed.name || taskSourceParsed.email) || null : null;
+  const taskMailSourceId = taskEditor?.kind === "proposal" ? taskEditor.proposal.evidence.sourceMessageId : taskEditor?.kind === "new" ? taskEditor.thread.messages.at(-1)?.id ?? null : null;
   return <>
     {correspondence}
     {meetingEventDraft ? (
@@ -102,6 +104,8 @@ export function AppWorkspaceDialogs({
           dueKind: "none",
           timeZone,
         }}
+        mailAttachments={taskEditor.kind === "new" || taskEditor.kind === "proposal" ? threadTaskAttachments(taskEditor.thread, taskMailSourceId) : null}
+        taskId={taskEditor.kind === "edit" ? taskEditor.task.id : null}
         sourceSubject={taskEditor.kind === "edit" ? taskEditor.task.subjectSnapshot : taskEditor.kind === "goal" ? null : taskEditor.thread.thread.subject}
         sourceSender={taskSourceSender}
         evidence={taskEditor.kind === "proposal" ? taskEditor.proposal.evidence.excerpt : taskEditor.kind === "edit" ? taskEditor.task.evidenceText : null}
