@@ -45,6 +45,8 @@ export type InboxAgentRunUsage = {
   requests: number;
   inputTokens: number;
   outputTokens: number;
+  cacheReadInputTokens?: number;
+  cacheCreationInputTokens?: number;
   reportedCostRequests: number;
   reportedCostUsd: number;
 };
@@ -70,6 +72,8 @@ export type UpdateInboxAgentConfig = {
 export type AiRunModelPrice = {
   inputPerMillion: number;
   outputPerMillion: number;
+  cacheReadPerMillion?: number;
+  cacheWritePerMillion?: number;
 };
 
 export type AiRunConfig = {

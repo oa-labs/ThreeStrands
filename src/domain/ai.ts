@@ -34,6 +34,10 @@ export type AiUsageDay = {
   requests: number;
   inputTokens: number;
   outputTokens: number;
+  /** Prompt-cache read tokens, split out of `inputTokens` by the provider. */
+  cacheReadInputTokens?: number;
+  /** Prompt-cache write (creation) tokens, split out of `inputTokens`. */
+  cacheCreationInputTokens?: number;
   /** Requests whose provider reported a price; their total is `reportedCostUsd`. */
   reportedCostRequests: number;
   reportedCostUsd: number;

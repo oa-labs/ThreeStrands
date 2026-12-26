@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { saveAiCatalogPrices, saveAiFastModel, saveAiModel, saveAiPrice, saveAiProvider } from "./aiSettings";
+import { saveAiCatalogPrices, saveAiCustomEndpointId, saveAiCustomEndpoints, saveAiFastModel, saveAiModel, saveAiPrice, saveAiProvider } from "./aiSettings";
 import { mailClient } from "./data/client";
 import type { InboxAgentsSnapshot } from "./domain";
 import { readCurrentAiRunConfig, useInboxAgents } from "./useInboxAgents";
@@ -146,6 +146,23 @@ describe("readCurrentAiRunConfig", () => {
     expect(readCurrentAiRunConfig()).toMatchObject({
       modelPrice: { inputPerMillion: 0, outputPerMillion: 0 },
       fastModelPrice: { inputPerMillion: 0, outputPerMillion: 0 },
+    });
+  });
+
+  it("resolves custom endpoint prices scoped to the active endpoint with the legacy fallback", () => {
+    saveAiProvider("custom");
+    saveAiModel("main");
+    saveAiFastModel("fast");
+    saveAiCustomEndpoints([{ id: "ep1", name: "Local", endpoint: "http://localhost:8080/v1" }]);
+    saveAiCustomEndpointId("ep1");
+    saveAiPrice("custom", "main", { inputPerMillion: 1, outputPerMillion: 2 });
+    saveAiPrice("custom", "fast", { inputPerMillion: 3, outputPerMillion: 4 }, "ep1");
+
+    expect(readCurrentAiRunConfig()).toMatchObject({
+      provider: "custom",
+      customEndpointId: "ep1",
+      modelPrice: { inputPerMillion: 1, outputPerMillion: 2 },
+      fastModelPrice: { inputPerMillion: 3, outputPerMillion: 4 },
     });
   });
 

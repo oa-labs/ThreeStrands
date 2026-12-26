@@ -39,6 +39,7 @@ describe("native AI request controls", () => {
         control: {
           requestId: expect.any(String),
           price: { inputPerMillion: 2, outputPerMillion: 8 },
+          customEndpointId: "example",
         },
       },
     });
@@ -67,7 +68,7 @@ describe("native AI request controls", () => {
         endpoint: "https://example.com",
         customEndpointId: "default-endpoint",
         reasoning: "off",
-        control: { requestId: expect.any(String), price: null },
+        control: { requestId: expect.any(String), price: null, customEndpointId: "default-endpoint" },
       },
     });
     await invokeAi("ai_summarize_thread", { threadId: "t1", provider: "custom", model: "m", endpoint: null, reasoning: "off", customEndpointId: "explicit" });
@@ -84,7 +85,7 @@ describe("native AI request controls", () => {
       endpoint: null,
       reasoning: "off",
       customEndpointId: "default-endpoint",
-      control: { requestId: expect.any(String), price: null },
+      control: { requestId: expect.any(String), price: null, customEndpointId: "default-endpoint" },
     });
   });
   it.each([

@@ -259,8 +259,12 @@ function usageAsDay(row: InboxAgentRunUsage) {
 }
 
 /** Prices one run's usage rows with the same rules as the AI usage summary. */
-export function priceRunUsage(usage: readonly InboxAgentRunUsage[], prices: Record<string, AiModelPrice>): RunCost {
-  const totals = aiUsageTotals(usage.map(usageAsDay), prices);
+export function priceRunUsage(
+  usage: readonly InboxAgentRunUsage[],
+  prices: Record<string, AiModelPrice>,
+  customEndpointId?: string | null,
+): RunCost {
+  const totals = aiUsageTotals(usage.map(usageAsDay), prices, customEndpointId);
   const allUnpriced = totals.requests > 0 && totals.unpricedRequests >= totals.requests;
   return {
     requests: totals.requests,
@@ -287,9 +291,10 @@ export function projectedMonthlyCost(
   recentRuns: readonly InboxAgentRunCost[],
   prices: Record<string, AiModelPrice>,
   scheduleHours: number | null,
+  customEndpointId?: string | null,
 ): CostProjection | null {
   if (recentRuns.length === 0) return null;
-  const totals = aiUsageTotals(recentRuns.flatMap((run) => run.usage.map(usageAsDay)), prices);
+  const totals = aiUsageTotals(recentRuns.flatMap((run) => run.usage.map(usageAsDay)), prices, customEndpointId);
   const noAiCalls = totals.requests === 0;
   const allUnpriced = !noAiCalls && totals.unpricedRequests >= totals.requests;
   const perRunUsd = allUnpriced ? null : totals.costUsd / recentRuns.length;
@@ -311,9 +316,10 @@ export function formatCostUsd(costUsd: number, lowerBound: boolean): string {
 export function describeRunCost(
   run: { usageRecorded: boolean; usage: readonly InboxAgentRunUsage[] },
   prices: Record<string, AiModelPrice>,
+  customEndpointId?: string | null,
 ): { line: string; title: string } | null {
   if (!run.usageRecorded) return null;
-  const cost = priceRunUsage(run.usage, prices);
+  const cost = priceRunUsage(run.usage, prices, customEndpointId);
   if (cost.requests === 0) return { line: "No AI cost", title: "No AI cost" };
   const tokens = `${formatTokens(cost.tokens)} tokens`;
   if (cost.costUsd === null) {

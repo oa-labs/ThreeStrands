@@ -26,11 +26,45 @@ describe("AI usage totals", () => {
     expect(totals.unpricedRequests).toBe(5);
   });
 
-  it("prices a partly reported row entirely from entered prices when they exist", () => {
+  it("adds the reported part and the estimated share of the rest for a partly reported row", () => {
     const totals = aiUsageTotals([row({ provider: "openrouter", model: "m", requests: 2, inputTokens: 1_000_000, reportedCostRequests: 1, reportedCostUsd: 9 })],
       { "openrouter:m": { inputPerMillion: 1, outputPerMillion: 1 } });
-    expect(totals.costUsd).toBeCloseTo(1);
+    expect(totals.costUsd).toBeCloseTo(9.5);
     expect(totals.unpricedRequests).toBe(0);
+  });
+
+  it("prices cache tokens at the listed rates and counts them as input tokens", () => {
+    const totals = aiUsageTotals([
+      row({ provider: "anthropic", model: "claude", requests: 1, inputTokens: 1_000_000, outputTokens: 1_000_000, cacheReadInputTokens: 1_000_000, cacheCreationInputTokens: 1_000_000 }),
+    ], { "anthropic:claude": { inputPerMillion: 3, outputPerMillion: 15, cacheReadPerMillion: 0.3, cacheWritePerMillion: 3.75 } });
+    expect(totals.inputTokens).toBe(3_000_000);
+    expect(totals.costUsd).toBeCloseTo(3 + 15 + 0.3 + 3.75);
+  });
+
+  it("falls back to provider cache discounts when no cache rates are listed", () => {
+    // Anthropic: reads at 10% of input, writes at 125%.
+    expect(aiUsageTotals([
+      row({ provider: "anthropic", model: "claude", cacheReadInputTokens: 1_000_000, cacheCreationInputTokens: 1_000_000 }),
+    ], { "anthropic:claude": { inputPerMillion: 10, outputPerMillion: 0 } }).costUsd).toBeCloseTo(1 + 12.5);
+    // OpenAI: reads at 50%, writes at the input rate.
+    expect(aiUsageTotals([
+      row({ provider: "openai", model: "gpt", cacheReadInputTokens: 1_000_000, cacheCreationInputTokens: 1_000_000 }),
+    ], { "openai:gpt": { inputPerMillion: 10, outputPerMillion: 0 } }).costUsd).toBeCloseTo(5 + 10);
+    // Every other provider bills cache tokens at the input rate.
+    expect(aiUsageTotals([
+      row({ provider: "openrouter", model: "m", cacheReadInputTokens: 1_000_000, cacheCreationInputTokens: 1_000_000 }),
+    ], { "openrouter:m": { inputPerMillion: 10, outputPerMillion: 0 } }).costUsd).toBeCloseTo(20);
+  });
+
+  it("looks up the endpoint-scoped custom price before the bare one", () => {
+    const rowFor = row({ provider: "custom", model: "m", inputTokens: 1_000_000 });
+    const prices = {
+      "custom:m": { inputPerMillion: 1, outputPerMillion: 0 },
+      "custom:ep1:m": { inputPerMillion: 4, outputPerMillion: 0 },
+    };
+    expect(aiUsageTotals([rowFor], prices, "ep1").costUsd).toBeCloseTo(4);
+    expect(aiUsageTotals([rowFor], prices).costUsd).toBeCloseTo(1);
+    expect(aiUsageTotals([rowFor], { "custom:m": prices["custom:m"] }, "ep1").costUsd).toBeCloseTo(1);
   });
 
   it("formats small costs and local days", () => {

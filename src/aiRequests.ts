@@ -63,13 +63,24 @@ function nestedConfigPayload(
  * webview promise alone cannot abort a provider request. No payloads are kept. */
 async function invokeAiRequest<T>(command: string, args: Record<string, unknown>, owner: string | undefined, nested: boolean): Promise<T> {
   const requestId = crypto.randomUUID();
-  const price = resolveAiPrice(args.provider as AiProvider, String(args.model ?? ""));
   const request = args.request as { threadId?: string; sourceMessageId?: string } | undefined;
   const target = owner ?? (args.threadId as string | undefined) ?? request?.threadId ?? request?.sourceMessageId ?? (args.id as string | undefined) ?? null;
   const defaultCustomEndpointId = args.provider === "custom" && args.customEndpointId === undefined
     ? readAiCustomEndpointId()
     : undefined;
-  const control = { requestId, price: price ?? null };
+  const suppliedCustomEndpointId = args.customEndpointId === undefined
+    ? defaultCustomEndpointId
+    : (args.customEndpointId as string | null);
+  const effectiveCustomEndpointId = args.provider === "custom" && typeof suppliedCustomEndpointId === "string"
+    && suppliedCustomEndpointId.trim()
+    ? suppliedCustomEndpointId.trim()
+    : undefined;
+  const price = resolveAiPrice(args.provider as AiProvider, String(args.model ?? ""), effectiveCustomEndpointId ?? null);
+  const control: { requestId: string; price: unknown; customEndpointId?: string } = {
+    requestId,
+    price: price ?? null,
+    ...(effectiveCustomEndpointId ? { customEndpointId: effectiveCustomEndpointId } : {}),
+  };
   const payload = nested
     ? nestedConfigPayload(args, defaultCustomEndpointId, control)
     : defaultCustomEndpointId

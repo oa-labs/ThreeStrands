@@ -15,6 +15,7 @@ import {
   saveAiFeatures,
   saveAiModel,
   saveAiProvider,
+  refreshAiCatalogPricesIfStale,
   type AiCustomEndpoint,
   type AiFeatureFlags,
   type AiProvider,
@@ -248,6 +249,7 @@ export async function previewSettingsImport(password: string): Promise<SettingsI
 export async function applySettingsImport(notHere: string[]): Promise<SettingsImportResult> {
   const result = await invoke<SettingsImportResult>("apply_settings_import", { notHere });
   applyExportablePreferences(result.preferences);
+  void refreshAiCatalogPricesIfStale().catch(() => {});
   return result;
 }
 
