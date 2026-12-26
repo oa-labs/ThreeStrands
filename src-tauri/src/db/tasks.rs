@@ -1052,8 +1052,9 @@ impl Database {
 
     /// Removes a task another device deleted, with its attachments.
     pub(crate) fn delete_synced_task(&self, id: &str) -> DbResult<()> {
+        let record_sync = !self.is_projecting_remote_operation();
         self.with_transaction(|tx| {
-            super::task_attachments::delete_task_attachments_for_task(tx, id)?;
+            super::task_attachments::delete_task_attachments_for_task(tx, id, record_sync)?;
             tx.execute("DELETE FROM tasks WHERE id=?1", [id])?;
             Ok(())
         })

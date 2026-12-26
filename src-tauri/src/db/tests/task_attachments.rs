@@ -461,3 +461,161 @@ fn a_file_whose_task_is_still_arriving_is_kept() {
     assert_eq!(local.delete_orphaned_task_attachments().unwrap(), 0);
     assert!(local.task_attachment(&file.id).unwrap().is_some());
 }
+
+#[test]
+fn empty_mail_source_fields_normalize_to_none() {
+    let db = database();
+    let task = db.create_task(&request("Sources")).unwrap();
+    let file = db
+        .add_task_attachment(&task.id, "a.png", "", PNG, Some(""), Some(""))
+        .unwrap();
+    assert_eq!(file.source_message_id, None);
+    assert_eq!(file.source_attachment_id, None);
+    let too_long = "x".repeat(2_049);
+    assert!(db
+        .add_task_attachment(&task.id, "b.png", "", PNG, Some(&too_long), None)
+        .is_err());
+}
+
+#[test]
+fn removing_an_account_removes_its_tasks_attachments() {
+    let db = database();
+    db.adopt_account("gone@example.com").unwrap();
+    db.adopt_account("shared@example.com").unwrap();
+    db.adopt_calendar_account("shared@example.com").unwrap();
+    db.adopt_calendar_account("cal-gone@example.com").unwrap();
+
+    let gone_task = db
+        .create_task(&CreateTaskRequest {
+            account_id: "gone@example.com".into(),
+            ..request("Mail gone")
+        })
+        .unwrap();
+    let shared_task = db
+        .create_task(&CreateTaskRequest {
+            account_id: "shared@example.com".into(),
+            ..request("Shared")
+        })
+        .unwrap();
+    let cal_task = db
+        .create_task(&CreateTaskRequest {
+            account_id: "cal-gone@example.com".into(),
+            ..request("Cal gone")
+        })
+        .unwrap();
+    let gone_file = db
+        .add_task_attachment(&gone_task.id, "gone.png", "", PNG, None, None)
+        .unwrap();
+    let shared_file = db
+        .add_task_attachment(&shared_task.id, "shared.png", "", PNG, None, None)
+        .unwrap();
+    let cal_file = db
+        .add_task_attachment(&cal_task.id, "cal.png", "", PNG, None, None)
+        .unwrap();
+
+    db.remove_account("gone@example.com").unwrap();
+    db.remove_account("shared@example.com").unwrap();
+    db.remove_calendar_account("cal-gone@example.com").unwrap();
+
+    assert!(db.task_attachment(&gone_file.id).unwrap().is_none());
+    assert!(db.task_attachment(&cal_file.id).unwrap().is_none());
+    assert!(db.task_attachment(&shared_file.id).unwrap().is_some());
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM task_attachment_data"), 1);
+}
+
+#[test]
+fn deleting_a_synced_task_under_remote_projection_does_not_record_local_edit() {
+    let (a, b) = (synced(), synced());
+    let task = a.create_task(&request("Remote delete")).unwrap();
+    let file = a
+        .add_task_attachment(&task.id, "a.png", "", PNG, None, None)
+        .unwrap();
+    seal(&a, &file.id);
+    sync_into(&b, &a);
+    let before: Option<String> = b
+        .test_connection()
+        .unwrap()
+        .query_row(
+            "SELECT last_change_at FROM sync_local_state WHERE id=1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .unwrap()
+        .flatten();
+    b.with_remote_projection(|| b.delete_synced_task(&task.id))
+        .unwrap();
+    let after: Option<String> = b
+        .test_connection()
+        .unwrap()
+        .query_row(
+            "SELECT last_change_at FROM sync_local_state WHERE id=1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .unwrap()
+        .flatten();
+    assert_eq!(before, after);
+    assert!(b.task_attachment(&file.id).unwrap().is_none());
+}
+
+#[test]
+fn the_same_task_file_sealed_on_two_devices_settles_without_asking() {
+    let (a, b) = (synced(), synced());
+    let task = a.create_task(&request("Shared task")).unwrap();
+    sync_into(&b, &a);
+    let id = "0123456789abcdef0123456789abcdef";
+    for db in [&a, &b] {
+        let tx_db = db.test_connection().unwrap();
+        tx_db
+            .execute(
+                "INSERT INTO task_attachments(id, task_id, name, mime_type, size, sha256, created_at)
+                 VALUES (?1, ?2, 'a.png', 'image/png', ?3, ?4, '2026-09-01T10:00:00Z')",
+                params![id, task.id, PNG.len() as i64, sha256_hex(PNG)],
+            )
+            .unwrap();
+        tx_db
+            .execute(
+                "INSERT INTO task_attachment_data(id, bytes) VALUES (?1, ?2)",
+                params![id, PNG],
+            )
+            .unwrap();
+    }
+    let seal_by = |db: &Database, by: &str| {
+        let sealed = SealedAttachment {
+            sealed_by: by.into(),
+            index_cid: format!("index{by}"),
+            objects: vec![
+                (format!("chunk{by}"), "attachment_chunk", vec![1, 2, 3]),
+                (format!("index{by}"), "attachment_index", vec![4]),
+            ],
+        };
+        db.store_sealed_task_attachment(id, &sealed, &[TransportInstanceId("one".into())])
+            .unwrap();
+    };
+    seal_by(&a, &"aa".repeat(16));
+    seal_by(&b, &"bb".repeat(16));
+    sync_into(&b, &a);
+    sync_into(&a, &b);
+    sync_into(&b, &a);
+    for db in [&a, &b] {
+        let all = db.list_frontier_conflicts().unwrap();
+        assert!(all.is_empty(), "{all:?}");
+        assert!(db.task_attachment(id).unwrap().unwrap().available);
+    }
+    let winner = |db: &Database| -> String {
+        db.test_connection()
+            .unwrap()
+            .query_row(
+                "SELECT sealed_by FROM task_attachments WHERE id=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(winner(&a), winner(&b));
+    let kept = count(&a, "SELECT COUNT(*) FROM task_attachment_objects")
+        + count(&b, "SELECT COUNT(*) FROM task_attachment_objects");
+    assert_eq!(kept, 2, "only the winning device keeps its objects");
+}

@@ -141,6 +141,22 @@ impl Database {
                  )",
                 [email],
             )?;
+            let removed_task_ids: Vec<String> = {
+                let mut statement = transaction.prepare(
+                    "SELECT id FROM tasks
+                     WHERE lower(account_id) = lower(?1)
+                       AND NOT EXISTS (SELECT 1 FROM accounts WHERE lower(email) = lower(?1))",
+                )?;
+                let rows = statement.query_map([email], |row| row.get(0))?;
+                rows.collect::<Result<_, _>>()?
+            };
+            for task_id in &removed_task_ids {
+                super::task_attachments::delete_task_attachments_for_task(
+                    transaction,
+                    task_id,
+                    false,
+                )?;
+            }
             transaction.execute(
                 "DELETE FROM tasks
                  WHERE lower(account_id) = lower(?1)

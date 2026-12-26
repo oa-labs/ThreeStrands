@@ -74,10 +74,8 @@ pub struct AddedTaskFile {
 
 fn check_source(value: Option<&str>, field: &str) -> DbResult<Option<String>> {
     match value {
-        None => Ok(None),
-        Some(value) if !value.is_empty() && value.chars().count() <= 2_048 => {
-            Ok(Some(value.to_string()))
-        }
+        None | Some("") => Ok(None),
+        Some(value) if value.chars().count() <= 2_048 => Ok(Some(value.to_string())),
         Some(_) => Err(DatabaseError::invalid(format!("{field} is too long"))),
     }
 }
@@ -206,11 +204,14 @@ fn remove(tx: &Transaction<'_>, id: &str) -> DbResult<()> {
     Ok(())
 }
 
-/// Deletes every attachment of `task_id`, on every device once the replica
-/// holds it. Part of deleting the task, in its transaction.
+/// Deletes every attachment of `task_id` in the caller's transaction.
+/// When `record_sync` is true, also records tombstones for attachments
+/// already in the replica (skipped while materializing a remote deletion
+/// or wiping a local account copy).
 pub(super) fn delete_task_attachments_for_task(
     tx: &Transaction<'_>,
     task_id: &str,
+    record_sync: bool,
 ) -> DbResult<()> {
     let ids: Vec<String> = {
         let mut statement = tx.prepare("SELECT id FROM task_attachments WHERE task_id=?1")?;
@@ -218,7 +219,7 @@ pub(super) fn delete_task_attachments_for_task(
         rows.collect::<Result<_, _>>()?
     };
     for id in ids {
-        let recorded = in_replica(tx, &id)?;
+        let recorded = record_sync && in_replica(tx, &id)?;
         remove(tx, &id)?;
         if recorded {
             record_replicated_deletion_in_transaction(tx, EntityType::TaskAttachment, &id)?;
