@@ -6,12 +6,20 @@ import type {
   CreateTaskRequest,
   Goal,
   Message,
+  TaskAttachment,
+  TaskMailAttachmentRef,
   Thread,
   ThreadTask,
   UpdateGoalRequest,
   UpdateTaskRequest,
 } from "../domain";
 import type { MailClient } from "./clientTypes";
+
+/** The most files copied from mail when one task is created. */
+export const MAX_TASK_ADDITION_FILES = 20;
+/** The most a task file can hold, as the native side allows. */
+export const MAX_TASK_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+const RASTER_MIME_TYPES = new Set(["image/avif", "image/gif", "image/jpeg", "image/png", "image/webp"]);
 
 type TasksSources = {
   threads(): Thread[];
@@ -21,11 +29,15 @@ type TasksSources = {
   setTasks(next: ThreadTask[]): void;
   goals(): Goal[];
   setGoals(next: Goal[]): void;
+  taskAttachments(): TaskAttachment[];
+  setTaskAttachments(next: TaskAttachment[]): void;
 };
 
 /** In-memory tasks and goals for the browser demo. */
 export function createDemoTasks(sources: TasksSources): Pick<MailClient,
-  | "listTasks" | "getTask" | "createTask" | "updateTask" | "setTaskStatus" | "placeTaskOnBoard"
+  | "listTasks" | "getTask" | "createTask" | "listTaskAttachments" | "attachMessageFileToTask"
+  | "addTaskAttachment" | "removeTaskAttachment" | "openTaskAttachment" | "saveTaskAttachment"
+  | "updateTask" | "setTaskStatus" | "placeTaskOnBoard"
   | "findCompletedMessage" | "suggestTaskForOutbox" | "linkTaskToOutbox" | "recordFollowUp"
   | "reconcileTasks" | "listGoals" | "createGoal" | "updateGoal" | "deleteGoal"> {
   const ensureGoalLink = (accountId: string, goalId: string | null | undefined) => {
@@ -33,6 +45,40 @@ export function createDemoTasks(sources: TasksSources): Pick<MailClient,
     const goal = sources.goals().find((candidate) => candidate.id === goalId);
     if (!goal) throw new Error("Goal not found");
     if (goal.accountId !== accountId) throw new Error("A task can only support a goal in its own account");
+  };
+  const isRasterImage = (mimeType: string) => RASTER_MIME_TYPES.has(mimeType.toLowerCase());
+  const checkAttachmentSize = (size: number) => {
+    if (size > MAX_TASK_ATTACHMENT_BYTES) {
+      throw new Error("This file is larger than 20 MB, the most a task can hold.");
+    }
+  };
+  // One mail file copied onto a task, after checking the message is in the task's conversation.
+  const copiedMailAttachment = (taskId: string, threadId: string, reference: TaskMailAttachmentRef): TaskAttachment => {
+    const message = sources.findMessage(reference.messageId);
+    if (!message || message.threadId !== threadId) {
+      throw new Error("That file isn't part of this conversation.");
+    }
+    const part = message.attachments.find((candidate) => candidate.id === reference.attachmentId);
+    if (!part) throw new Error("Attachment not found");
+    checkAttachmentSize(part.size);
+    return {
+      id: `demo-task-attachment-${crypto.randomUUID()}`,
+      taskId,
+      name: part.filename,
+      mimeType: part.mimeType,
+      size: part.size,
+      image: isRasterImage(part.mimeType),
+      available: true,
+      createdAt: new Date().toISOString(),
+      sourceMessageId: reference.messageId,
+      sourceAttachmentId: reference.attachmentId,
+    };
+  };
+  const requireAvailableAttachment = (id: string) => {
+    const found = sources.taskAttachments().find((attachment) => attachment.id === id);
+    if (!found?.available) {
+      throw new Error("This file hasn't reached this device yet. It downloads the next time tasks sync.");
+    }
   };
   const validateGoal = (goal: Goal) => {
     if (!goal.title.trim() || goal.title.trim().length > 240) throw new Error("Goal title must be between 1 and 240 characters");
@@ -58,16 +104,37 @@ export function createDemoTasks(sources: TasksSources): Pick<MailClient,
       if (request.threadId && !thread) throw new Error("Source thread not found");
       if (!request.title.trim()) throw new Error("Task title is required");
       ensureGoalLink(request.accountId, request.goalId);
+      let existing: ThreadTask | undefined;
       if (completed) {
         if (!thread || thread.accountId !== request.accountId || !sources.messagesFor(thread).some((message) => message.id === request.sourceMessageId)) {
           throw new Error("Source message not found");
         }
-        const existing = sources.tasks().find((task) => task.threadId === thread.id && task.sourceMessageId === request.sourceMessageId && task.status === "completed");
-        if (existing) return structuredClone(existing);
+        existing = sources.tasks().find((task) => task.threadId === thread.id && task.sourceMessageId === request.sourceMessageId && task.status === "completed");
+      }
+      // Mail copies are checked before anything is stored, so a refusal creates no task.
+      const requested = request.attachments ?? [];
+      if (requested.length > 0 && !request.threadId) {
+        throw new Error("A standalone task can't take files from mail. Choose a conversation first.");
+      }
+      const seen = new Set<string>();
+      const refs = requested.filter((reference) => {
+        const key = `${reference.messageId}\u0000${reference.attachmentId}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      if (refs.length > MAX_TASK_ADDITION_FILES) {
+        throw new Error(`A task can take at most ${MAX_TASK_ADDITION_FILES} files from mail at once.`);
+      }
+      const taskId = existing?.id ?? `demo-task-${crypto.randomUUID()}`;
+      const copies = refs.map((reference) => copiedMailAttachment(taskId, request.threadId!, reference));
+      if (existing) {
+        if (copies.length > 0) sources.setTaskAttachments([...sources.taskAttachments(), ...copies]);
+        return structuredClone(existing);
       }
       const now = new Date().toISOString();
       const task: ThreadTask = {
-        id: `demo-task-${crypto.randomUUID()}`,
+        id: taskId,
         accountId: request.accountId,
         threadId: request.threadId,
         sourceMessageId: request.sourceMessageId ?? null,
@@ -89,7 +156,54 @@ export function createDemoTasks(sources: TasksSources): Pick<MailClient,
         goalId: request.goalId ?? null,
       };
       sources.setTasks([...sources.tasks(), task]);
+      if (copies.length > 0) sources.setTaskAttachments([...sources.taskAttachments(), ...copies]);
       return structuredClone(task);
+    },
+    async listTaskAttachments(taskId) {
+      return structuredClone(sources.taskAttachments()
+        .filter((attachment) => !taskId || attachment.taskId === taskId)
+        .sort((left, right) => left.createdAt.localeCompare(right.createdAt) || left.id.localeCompare(right.id)));
+    },
+    async attachMessageFileToTask(taskId, messageId, attachmentId) {
+      const task = sources.tasks().find((candidate) => candidate.id === taskId);
+      if (!task) throw new Error("Task not found");
+      if (!task.threadId) {
+        throw new Error("This task isn't linked to a conversation, so it can't take files from mail.");
+      }
+      const copy = copiedMailAttachment(taskId, task.threadId, { messageId, attachmentId });
+      sources.setTaskAttachments([...sources.taskAttachments(), copy]);
+      return structuredClone(copy);
+    },
+    async addTaskAttachment(taskId, file) {
+      const task = sources.tasks().find((candidate) => candidate.id === taskId);
+      if (!task) throw new Error("Task not found");
+      checkAttachmentSize(file.size);
+      const mimeType = file.type || "application/octet-stream";
+      const attachment: TaskAttachment = {
+        id: `demo-task-attachment-${crypto.randomUUID()}`,
+        taskId,
+        name: file.name,
+        mimeType,
+        size: file.size,
+        image: isRasterImage(mimeType),
+        available: true,
+        createdAt: new Date().toISOString(),
+      };
+      sources.setTaskAttachments([...sources.taskAttachments(), attachment]);
+      return structuredClone(attachment);
+    },
+    async removeTaskAttachment(id) {
+      const removed = sources.taskAttachments().some((attachment) => attachment.id === id);
+      if (removed) {
+        sources.setTaskAttachments(sources.taskAttachments().filter((attachment) => attachment.id !== id));
+      }
+      return removed;
+    },
+    async openTaskAttachment(id) {
+      requireAvailableAttachment(id);
+    },
+    async saveTaskAttachment(id) {
+      requireAvailableAttachment(id);
     },
     async updateTask(request: UpdateTaskRequest) {
       const index = sources.tasks().findIndex((task) => task.id === request.id);

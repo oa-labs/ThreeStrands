@@ -140,6 +140,7 @@ fn creating_a_task_with_attachments_is_atomic() {
     let task = db
         .create_task_with_attachments(
             &request("Ship it"),
+            false,
             &[
                 file("a.png", "", PNG),
                 AddedTaskFile {
@@ -162,6 +163,7 @@ fn creating_a_task_with_attachments_is_atomic() {
     let too_big = vec![0; MAX_TASK_ATTACHMENT_BYTES as usize + 1];
     let result = db.create_task_with_attachments(
         &request("Nope"),
+        false,
         &[
             file("ok.txt", "text/plain", b"ok"),
             file("big.bin", "", &too_big),

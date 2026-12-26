@@ -418,7 +418,20 @@ export const tauriClient: MailClient = {
   syncInboxAgentAiConfig: (aiConfig) => complete("sync_inbox_agent_ai_config", { aiConfig }),
   listTasks: (accountId, status) => read("list_tasks", { accountId, status }),
   getTask: (id) => read("get_task", { id }),
-  createTask: (request, options) => complete("create_task", { request, ...options }),
+  createTask: (request, options) => {
+    const { attachments, ...taskRequest } = request;
+    return complete("create_task", { request: taskRequest, ...options, ...(attachments?.length ? { attachments } : {}) });
+  },
+  listTaskAttachments: (taskId) => read("list_task_attachments", { taskId: taskId ?? null }),
+  attachMessageFileToTask: (taskId, messageId, attachmentId) =>
+    complete("attach_message_file_to_task", { taskId, messageId, attachmentId }),
+  // The file travels as the request body; its name and type are percent-encoded so any script survives the header.
+  addTaskAttachment: async (taskId, file) => invokeWithPolicy("task_attachment_add", new Uint8Array(await file.arrayBuffer()), WAIT_FOR_NATIVE_COMPLETION, {
+    headers: { "x-task-id": encodeURIComponent(taskId), "x-file-name": encodeURIComponent(file.name), "x-file-type": encodeURIComponent(file.type) },
+  }),
+  removeTaskAttachment: (id) => complete("remove_task_attachment", { id }),
+  openTaskAttachment: (id) => complete("task_attachment_open", { id }),
+  saveTaskAttachment: (id) => complete("task_attachment_save", { id }),
   updateTask: (request) => complete("update_task", { request }),
   setTaskStatus: (id, status, source = "user") => complete("set_task_status", { id, status, source }),
   placeTaskOnBoard: (id, status, orderedIds) => complete("place_task_on_board", { id, status, orderedIds }),

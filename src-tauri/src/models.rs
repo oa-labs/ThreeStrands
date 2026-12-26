@@ -54,13 +54,11 @@ pub use proposals::{ActionAnalysis, ActionProposal, ProposalEvidence};
 #[allow(unused_imports)]
 pub use proposals::{MeetingProposal, TaskProposal};
 pub use sync::{AccountSyncError, FailedMutation, QuarantinedMessage, SyncStatus, ThreadMutation};
+pub use tasks::TaskMailAttachmentRef;
 pub use tasks::{
     CompletedByEmail, CreateGoalRequest, CreateTaskRequest, Goal, MessageLocation, TaskAttachment,
     ThreadTask, UpdateGoalRequest, UpdateTaskRequest,
 };
-// Preserve the model path for the b1b.2 commands that construct it.
-#[allow(unused_imports)]
-pub use tasks::TaskMailAttachmentRef;
 pub(crate) use workspace::AttachmentThumbnail;
 pub use workspace::{
     ContextQuery, FilePage, FileQuery, NoteFileSource, WorkspaceConversation, WorkspaceFile,

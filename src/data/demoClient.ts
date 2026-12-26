@@ -17,7 +17,7 @@ import { demoCorrespondence } from "./demoCorrespondence";
 import type { MailClient } from "./clientTypes";
 import { DEMO_ACCOUNT_ID, defaultDemoDataset, type DemoDataset } from "./demoDataset";
 import { buildShowcaseDataset, SHOWCASE_WORK_ACCOUNT } from "./showcaseDataset";
-import type { GoogleOAuthClientSummary, SigningPreference, ThreadDetail } from "../domain";
+import type { GoogleOAuthClientSummary, SigningPreference, TaskAttachment, ThreadDetail } from "../domain";
 
 /** One simulated signable certificate for the browser preview. */
 function demoSigningCandidate(address: string) {
@@ -58,6 +58,7 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
   let splitInboxes = seed.splitInboxes;
   let tasks = seed.tasks;
   let goals = seed.goals ?? [];
+  let taskAttachments: TaskAttachment[] = [];
   const scheduleEvents = seed.scheduleEvents;
   const signingPreferences = new Map<string, SigningPreference>();
   const signingPreferenceKey = (account: string, address: string) =>
@@ -110,6 +111,8 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
     setTasks: (next) => { tasks = next; },
     goals: () => goals,
     setGoals: (next) => { goals = next; },
+    taskAttachments: () => taskAttachments,
+    setTaskAttachments: (next) => { taskAttachments = next; },
   });
   const demoLabels = createDemoLabels({
     labels: () => labels,

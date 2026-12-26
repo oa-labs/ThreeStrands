@@ -98,6 +98,7 @@ import type {
   OpenPromise,
   TodayMailPage,
   ThreadTask,
+  TaskAttachment,
   ThreadMutation,
   TriageEvent,
   TriageSenderStats,
@@ -755,6 +756,18 @@ export interface MailClient extends CorrespondenceClient {
   /** The task with this id on this device, or null when it is missing. */
   getTask(id: string): Promise<ThreadTask | null>;
   createTask(request: CreateTaskRequest, options?: { completed: boolean }): Promise<ThreadTask>;
+  /** A task's files, oldest first, or every task's files when `taskId` is omitted. */
+  listTaskAttachments(taskId?: string | null): Promise<TaskAttachment[]>;
+  /** Copies one mail file onto a task; the message must be in the task's conversation. */
+  attachMessageFileToTask(taskId: string, messageId: string, attachmentId: string): Promise<TaskAttachment>;
+  /** Stores a file dropped onto a task. */
+  addTaskAttachment(taskId: string, file: File): Promise<TaskAttachment>;
+  /** Removes a task's file everywhere; false when it wasn't there. */
+  removeTaskAttachment(id: string): Promise<boolean>;
+  /** Opens a task's file in its default app. */
+  openTaskAttachment(id: string): Promise<void>;
+  /** Saves a copy of a task's file where the user chooses. */
+  saveTaskAttachment(id: string): Promise<void>;
   updateTask(request: UpdateTaskRequest): Promise<ThreadTask>;
   setTaskStatus(id: string, status: ThreadTask["status"], source?: "user" | "reply" | "external"): Promise<ThreadTask>;
   /**

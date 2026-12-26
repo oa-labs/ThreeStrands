@@ -68,6 +68,31 @@ export type CreateTaskRequest = {
   repeatIntervalDays?: number | null;
   evidenceText?: string | null;
   goalId?: string | null;
+  /** Mail files to copy onto the new task; the bytes are loaded natively, never through this page. */
+  attachments?: TaskMailAttachmentRef[];
+};
+
+/** A file attached to a task. The description replicates; the bytes travel separately and may not be on this device yet (`available`). */
+export type TaskAttachment = {
+  id: string;
+  taskId: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  /** Whether the file is a raster image, identified by its bytes. */
+  image: boolean;
+  /** Whether this device has the file. */
+  available: boolean;
+  createdAt: string;
+  /** The mail attachment this file was copied from, when it was. Absent otherwise. */
+  sourceMessageId?: string;
+  sourceAttachmentId?: string;
+};
+
+/** A mail attachment to copy onto a task, named by its message and part ids. */
+export type TaskMailAttachmentRef = {
+  messageId: string;
+  attachmentId: string;
 };
 
 export type UpdateTaskRequest = {

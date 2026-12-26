@@ -288,7 +288,7 @@ pub(crate) async fn notes_storage(state: State<'_, AppState>) -> AppResult<Notes
 
 /// A request header's text: percent-encoded by the page, so a file name
 /// in any script survives the header's ASCII-only rules.
-fn header_text(request: &tauri::ipc::Request<'_>, name: &str) -> AppResult<String> {
+pub(crate) fn header_text(request: &tauri::ipc::Request<'_>, name: &str) -> AppResult<String> {
     let value = request
         .headers()
         .get(name)

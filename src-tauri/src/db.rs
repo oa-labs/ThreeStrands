@@ -94,9 +94,6 @@ pub(crate) mod split_inboxes;
 pub(crate) mod sync_state;
 mod synced_preferences;
 mod system_contacts;
-// The local file API is consumed by the task-attachment commands in
-// threestrands-b1b.2; until then it is exercised only by tests.
-#[allow(dead_code)]
 pub(crate) mod task_attachments;
 pub(crate) mod task_suggestions;
 mod tasks;
