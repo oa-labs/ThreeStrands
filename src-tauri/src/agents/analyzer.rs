@@ -13,6 +13,7 @@ use super::{AgentId, AiRunConfig, ProposalEvidence, ProposalKind, ProposalPayloa
 use crate::ai::manifest::Feature;
 use crate::ai::output::strip_markdown_fences;
 use crate::ai::provider::{call_provider_reply, AiCall, OutputSchema, STRUCTURED_OUTPUT_TOKENS};
+use crate::ai::requests::RequestControl;
 use crate::ai::schema::schema_value;
 use crate::ai::{sent_message_count, with_purpose, RequestPurpose};
 
@@ -372,12 +373,16 @@ pub(crate) async fn analyze_digest_chunk(
     let prompt = build_digest_prompt_json(candidates, current_date);
     let feature = Feature::AgentStaleReadsDigest;
     let schema = digest_schema();
-    let (model, reasoning) = ai.fast_or_main_model();
+    let (model, reasoning, price) = ai.fast_or_main_model();
     let mut purpose = RequestPurpose::about(
         feature.id(),
         "Stale Reads Digest",
         Some(sent_message_count(candidates.len())),
     );
+    purpose.control = Some(RequestControl {
+        request_id: uuid::Uuid::new_v4().to_string(),
+        price,
+    });
     purpose.scope.account_ids = candidates
         .iter()
         .map(|c| c.account_id.clone())
@@ -958,7 +963,7 @@ pub(crate) async fn analyze_candidate(
     }
     let prompt = build_prompt_json(agent_id, candidate, now);
     let msg_count = sent_message_count(candidate.messages.len());
-    let (feature, system_prompt, schema, (model, reasoning)) = match agent_id {
+    let (feature, system_prompt, schema, (model, reasoning, price)) = match agent_id {
         AgentId::StaleReads => (
             Feature::AgentStaleReads,
             STALE_READS_SYSTEM_PROMPT,
@@ -987,6 +992,10 @@ pub(crate) async fn analyze_candidate(
     };
 
     let mut purpose = RequestPurpose::about(feature.id(), &candidate.subject, Some(msg_count));
+    purpose.control = Some(RequestControl {
+        request_id: uuid::Uuid::new_v4().to_string(),
+        price,
+    });
     purpose.scope.account_ids = vec![candidate.account_id.clone()];
     purpose.scope.record_id = Some(candidate.thread_id.clone());
     purpose.scope.revision = Some(candidate.last_message_at.clone());
@@ -1187,6 +1196,8 @@ mod tests {
             provider: AiProvider::Custom,
             model: "test-model".into(),
             fast_model: None,
+            model_price: None,
+            fast_model_price: None,
             endpoint: Some(endpoint),
             custom_endpoint_id: None,
             reasoning: Reasoning::Default,
@@ -1626,6 +1637,8 @@ mod tests {
             provider: AiProvider::Custom,
             model: "test-model".into(),
             fast_model: None,
+            model_price: None,
+            fast_model_price: None,
             endpoint: Some(endpoint),
             custom_endpoint_id: None,
             reasoning: Reasoning::Default,
@@ -1713,5 +1726,231 @@ mod tests {
         .to_string();
         let parsed = validate_stale_reads_response(&candidate, &invented_deadline).unwrap();
         assert_eq!(parsed.payload.deadline, None);
+    }
+
+    fn recorded_price_for_thread(thread_id: &str) -> Option<crate::ai::requests::ModelPrice> {
+        crate::ai::requests::RUNTIME
+            .snapshot()
+            .unwrap()
+            .records
+            .into_iter()
+            .find(|record| record.context.scope.record_id.as_deref() == Some(thread_id))
+            .and_then(|record| record.price)
+    }
+
+    #[tokio::test]
+    async fn analyze_candidate_forwards_fast_model_price_for_stale_reads() {
+        let app = Router::new().route(
+            "/chat/completions",
+            post(|| async {
+                Json(json!({
+                    "choices": [{
+                        "message": {
+                            "content": serde_json::to_string(&json!({
+                                "worthSummarizing": false,
+                                "headline": "",
+                                "reason": "",
+                                "takeaways": [],
+                                "deadline": null,
+                                "noteTitle": null,
+                                "suggestSaveToNote": false,
+                                "sourceMessageId": "m1",
+                                "excerpt": ""
+                            })).unwrap()
+                        },
+                        "finish_reason": "stop"
+                    }]
+                }))
+            }),
+        );
+        let (endpoint, _) = crate::test_util::serve(app).await;
+        let fast_price = crate::ai::requests::ModelPrice {
+            input_per_million: 0.4,
+            output_per_million: 1.6,
+        };
+        let ai = AiRunConfig {
+            provider: AiProvider::Custom,
+            model: "main-model".into(),
+            fast_model: Some("fast-model".into()),
+            model_price: Some(crate::ai::requests::ModelPrice {
+                input_per_million: 3.0,
+                output_per_million: 15.0,
+            }),
+            fast_model_price: Some(fast_price.clone()),
+            endpoint: Some(endpoint),
+            custom_endpoint_id: None,
+            reasoning: Reasoning::Off,
+        };
+        let mut candidate = sample_candidate();
+        candidate.thread_id = uuid::Uuid::new_v4().to_string();
+
+        let _ = analyze_candidate(
+            AgentId::StaleReads,
+            &candidate,
+            &ai,
+            "test-key",
+            time("2026-11-25T10:00:00Z"),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            recorded_price_for_thread(&candidate.thread_id),
+            Some(fast_price)
+        );
+    }
+
+    #[tokio::test]
+    async fn analyze_candidate_forwards_main_model_price_for_resolved_and_expired() {
+        let app = Router::new().route(
+            "/chat/completions",
+            post(|| async {
+                Json(json!({
+                    "choices": [{
+                        "message": {
+                            "content": serde_json::to_string(&json!({
+                                "verdict": "keep",
+                                "confidence": 0.9,
+                                "headline": "Keep",
+                                "reason": "Still relevant.",
+                                "resolvedByKind": null,
+                                "resolvedById": null,
+                                "resolvedByMessageId": null,
+                                "resolvedByExcerpt": null,
+                                "expiredDate": null,
+                                "expiredAt": null,
+                                "expiryTimeZone": null,
+                                "sourceMessageId": "m1",
+                                "excerpt": "Q4 Roadmap Webinar"
+                            })).unwrap()
+                        },
+                        "finish_reason": "stop"
+                    }]
+                }))
+            }),
+        );
+        let (endpoint, _) = crate::test_util::serve(app).await;
+        let main_price = crate::ai::requests::ModelPrice {
+            input_per_million: 3.0,
+            output_per_million: 15.0,
+        };
+        let ai = AiRunConfig {
+            provider: AiProvider::Custom,
+            model: "main-model".into(),
+            fast_model: Some("fast-model".into()),
+            model_price: Some(main_price.clone()),
+            fast_model_price: Some(crate::ai::requests::ModelPrice {
+                input_per_million: 0.4,
+                output_per_million: 1.6,
+            }),
+            endpoint: Some(endpoint),
+            custom_endpoint_id: None,
+            reasoning: Reasoning::Off,
+        };
+        let mut candidate = sample_candidate();
+        candidate.thread_id = uuid::Uuid::new_v4().to_string();
+
+        let _ = analyze_candidate(
+            AgentId::ResolvedAndExpired,
+            &candidate,
+            &ai,
+            "test-key",
+            time("2026-11-25T10:00:00Z"),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            recorded_price_for_thread(&candidate.thread_id),
+            Some(main_price)
+        );
+    }
+
+    #[tokio::test]
+    async fn digest_chunk_forwards_selected_model_price() {
+        let app = Router::new().route(
+            "/chat/completions",
+            post(|| async {
+                Json(json!({
+                    "choices": [{
+                        "message": {
+                            "content": serde_json::to_string(&json!({"items": []})).unwrap()
+                        },
+                        "finish_reason": "stop"
+                    }]
+                }))
+            }),
+        );
+        let (endpoint, _) = crate::test_util::serve(app).await;
+        let fast_price = crate::ai::requests::ModelPrice {
+            input_per_million: 0.25,
+            output_per_million: 1.25,
+        };
+        let ai = AiRunConfig {
+            provider: AiProvider::Custom,
+            model: "main-model".into(),
+            fast_model: Some("fast-model".into()),
+            model_price: Some(crate::ai::requests::ModelPrice {
+                input_per_million: 3.0,
+                output_per_million: 15.0,
+            }),
+            fast_model_price: Some(fast_price.clone()),
+            endpoint: Some(endpoint),
+            custom_endpoint_id: None,
+            reasoning: Reasoning::Off,
+        };
+        let mut candidate = sample_candidate();
+        candidate.thread_id = uuid::Uuid::new_v4().to_string();
+
+        let _ = analyze_digest_chunk(&[&candidate], &ai, "test-key", "2026-11-25")
+            .await
+            .unwrap();
+
+        assert_eq!(
+            recorded_price_for_thread(&candidate.thread_id),
+            Some(fast_price)
+        );
+    }
+
+    #[tokio::test]
+    async fn analyze_candidate_rejects_invalid_model_price_without_calling_provider() {
+        let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let called_flag = std::sync::Arc::clone(&called);
+        let app = Router::new().route(
+            "/chat/completions",
+            post(move || {
+                let called_flag = std::sync::Arc::clone(&called_flag);
+                async move {
+                    called_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                    Json(json!({}))
+                }
+            }),
+        );
+        let (endpoint, _) = crate::test_util::serve(app).await;
+        let ai = AiRunConfig {
+            provider: AiProvider::Custom,
+            model: "test-model".into(),
+            fast_model: None,
+            model_price: Some(crate::ai::requests::ModelPrice {
+                input_per_million: -1.0,
+                output_per_million: 2.0,
+            }),
+            fast_model_price: None,
+            endpoint: Some(endpoint),
+            custom_endpoint_id: None,
+            reasoning: Reasoning::Default,
+        };
+
+        let err = analyze_candidate(
+            AgentId::StaleReads,
+            &sample_candidate(),
+            &ai,
+            "test-key",
+            time("2026-11-25T10:00:00Z"),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, "Invalid AI model prices");
+        assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
     }
 }

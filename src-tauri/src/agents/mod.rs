@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::ai::requests::ModelPrice;
 use crate::ai::{AiProvider, Reasoning};
 
 pub(crate) mod analyzer;
@@ -198,6 +199,10 @@ pub(crate) struct AiRunConfig {
     pub provider: AiProvider,
     pub model: String,
     pub fast_model: Option<String>,
+    #[serde(default)]
+    pub model_price: Option<ModelPrice>,
+    #[serde(default)]
+    pub fast_model_price: Option<ModelPrice>,
     pub endpoint: Option<String>,
     #[serde(default)]
     pub custom_endpoint_id: Option<String>,
@@ -206,21 +211,34 @@ pub(crate) struct AiRunConfig {
 }
 
 impl AiRunConfig {
-    pub(crate) fn fast_or_main_model(&self) -> (&str, Reasoning) {
+    pub(crate) fn fast_or_main_model(&self) -> (&str, Reasoning, Option<ModelPrice>) {
         if let Some(fast) = self
             .fast_model
             .as_deref()
             .map(str::trim)
             .filter(|m| !m.is_empty())
         {
-            (fast, self.reasoning)
+            let price = self.fast_model_price.clone().or_else(|| {
+                (fast == self.model.trim())
+                    .then(|| self.model_price.clone())
+                    .flatten()
+            });
+            (fast, self.reasoning, price)
         } else {
-            (self.model.trim(), Reasoning::Default)
+            (
+                self.model.trim(),
+                Reasoning::Default,
+                self.model_price.clone(),
+            )
         }
     }
 
-    pub(crate) fn main_model(&self) -> (&str, Reasoning) {
-        (self.model.trim(), Reasoning::Default)
+    pub(crate) fn main_model(&self) -> (&str, Reasoning, Option<ModelPrice>) {
+        (
+            self.model.trim(),
+            Reasoning::Default,
+            self.model_price.clone(),
+        )
     }
 }
 
@@ -429,4 +447,98 @@ pub(crate) struct InboxAgentsSnapshot {
     pub agents: Vec<InboxAgentConfig>,
     pub active_runs: Vec<InboxAgentRun>,
     pub proposals: Vec<InboxAgentProposal>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn price(input: f64, output: f64) -> ModelPrice {
+        ModelPrice {
+            input_per_million: input,
+            output_per_million: output,
+        }
+    }
+
+    fn base_config() -> AiRunConfig {
+        AiRunConfig {
+            provider: AiProvider::OpenRouter,
+            model: "main/model".into(),
+            fast_model: None,
+            model_price: Some(price(3.0, 15.0)),
+            fast_model_price: None,
+            endpoint: None,
+            custom_endpoint_id: None,
+            reasoning: Reasoning::Off,
+        }
+    }
+
+    #[test]
+    fn fast_or_main_model_uses_model_price_when_no_fast_model_is_set() {
+        let cfg = base_config();
+        assert_eq!(
+            cfg.fast_or_main_model(),
+            ("main/model", Reasoning::Default, Some(price(3.0, 15.0)))
+        );
+    }
+
+    #[test]
+    fn fast_or_main_model_uses_fast_model_price_for_distinct_fast_model() {
+        let mut cfg = base_config();
+        cfg.fast_model = Some("fast/model".into());
+        cfg.fast_model_price = Some(price(0.5, 1.5));
+        assert_eq!(
+            cfg.fast_or_main_model(),
+            ("fast/model", Reasoning::Off, Some(price(0.5, 1.5)))
+        );
+    }
+
+    #[test]
+    fn fast_or_main_model_does_not_leak_model_price_into_distinct_unpriced_fast_model() {
+        let mut cfg = base_config();
+        cfg.fast_model = Some("fast/model".into());
+        cfg.fast_model_price = None;
+        assert_eq!(
+            cfg.fast_or_main_model(),
+            ("fast/model", Reasoning::Off, None)
+        );
+    }
+
+    #[test]
+    fn fast_or_main_model_reuses_model_price_when_fast_model_matches_main_model() {
+        let mut cfg = base_config();
+        cfg.fast_model = Some(" main/model ".into());
+        cfg.fast_model_price = None;
+        assert_eq!(
+            cfg.fast_or_main_model(),
+            ("main/model", Reasoning::Off, Some(price(3.0, 15.0)))
+        );
+    }
+
+    #[test]
+    fn main_model_always_returns_model_price() {
+        let mut cfg = base_config();
+        cfg.fast_model = Some("fast/model".into());
+        cfg.fast_model_price = Some(price(0.5, 1.5));
+        assert_eq!(
+            cfg.main_model(),
+            ("main/model", Reasoning::Default, Some(price(3.0, 15.0)))
+        );
+    }
+
+    #[test]
+    fn legacy_ai_run_config_json_deserializes_without_price_fields() {
+        let raw = r#"{
+            "provider": "openai",
+            "model": "gpt-4o",
+            "fastModel": "gpt-4o-mini",
+            "endpoint": null,
+            "reasoning": "default"
+        }"#;
+        let parsed: AiRunConfig = serde_json::from_str(raw).unwrap();
+        assert_eq!(parsed.model, "gpt-4o");
+        assert_eq!(parsed.fast_model.as_deref(), Some("gpt-4o-mini"));
+        assert_eq!(parsed.model_price, None);
+        assert_eq!(parsed.fast_model_price, None);
+    }
 }

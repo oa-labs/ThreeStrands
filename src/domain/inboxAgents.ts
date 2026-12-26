@@ -67,10 +67,17 @@ export type UpdateInboxAgentConfig = {
   scheduleHours: number | null;
 };
 
+export type AiRunModelPrice = {
+  inputPerMillion: number;
+  outputPerMillion: number;
+};
+
 export type AiRunConfig = {
   provider: "none" | "openai" | "anthropic" | "openrouter" | "fireworks" | "straitly" | "custom";
   model: string;
   fastModel: string | null;
+  modelPrice?: AiRunModelPrice | null;
+  fastModelPrice?: AiRunModelPrice | null;
   endpoint: string | null;
   customEndpointId?: string | null;
   reasoning: "default" | "off";

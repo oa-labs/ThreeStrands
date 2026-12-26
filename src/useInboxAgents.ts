@@ -7,6 +7,7 @@ import {
   readAiProvider,
   resolveActiveCustomEndpointUrl,
   resolveAiModel,
+  resolveAiPrice,
 } from "./aiSettings";
 import type {
   AiRunConfig,
@@ -29,10 +30,14 @@ export function readCurrentAiRunConfig(): AiRunConfig | null {
   if (provider === "custom" && !endpoint) return null;
   const customEndpointId = provider === "custom" ? readAiCustomEndpointId() : null;
   const fastModel = readAiFastModel().trim() || null;
+  const modelPrice = resolveAiPrice(provider, model) ?? null;
+  const fastModelPrice = fastModel ? (resolveAiPrice(provider, fastModel) ?? null) : null;
   return {
     provider,
     model,
     fastModel,
+    modelPrice,
+    fastModelPrice,
     endpoint,
     ...(customEndpointId ? { customEndpointId } : {}),
     reasoning: fastModel ? "off" : "default",

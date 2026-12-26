@@ -1,8 +1,9 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { saveAiCatalogPrices, saveAiFastModel, saveAiModel, saveAiPrice, saveAiProvider } from "./aiSettings";
 import { mailClient } from "./data/client";
 import type { InboxAgentsSnapshot } from "./domain";
-import { useInboxAgents } from "./useInboxAgents";
+import { readCurrentAiRunConfig, useInboxAgents } from "./useInboxAgents";
 
 function sampleSnapshot(): InboxAgentsSnapshot {
   return {
@@ -108,5 +109,63 @@ describe("useInboxAgents", () => {
       await result.current.runAgent("stale_reads");
     });
     expect(run).toHaveBeenCalledWith("stale_reads", null, "you@example.com");
+  });
+});
+
+describe("readCurrentAiRunConfig", () => {
+  beforeEach(() => localStorage.clear());
+
+  it("includes main and fast model prices with user overrides taking precedence over catalog prices", () => {
+    saveAiProvider("openrouter");
+    saveAiModel("main/model");
+    saveAiFastModel("fast/model");
+    saveAiCatalogPrices("openrouter", [
+      { id: "main/model", label: null, price: { inputPerMillion: 3, outputPerMillion: 15 } },
+      { id: "fast/model", label: null, price: { inputPerMillion: 0.5, outputPerMillion: 1.5 } },
+    ]);
+    saveAiPrice("openrouter", "main/model", { inputPerMillion: 4, outputPerMillion: 20 });
+
+    expect(readCurrentAiRunConfig()).toEqual({
+      provider: "openrouter",
+      model: "main/model",
+      fastModel: "fast/model",
+      modelPrice: { inputPerMillion: 4, outputPerMillion: 20 },
+      fastModelPrice: { inputPerMillion: 0.5, outputPerMillion: 1.5 },
+      endpoint: null,
+      reasoning: "off",
+    });
+  });
+
+  it("preserves zero-dollar model prices instead of coercing them to null", () => {
+    saveAiProvider("openrouter");
+    saveAiModel("free/model");
+    saveAiFastModel("free/fast");
+    saveAiPrice("openrouter", "free/model", { inputPerMillion: 0, outputPerMillion: 0 });
+    saveAiPrice("openrouter", "free/fast", { inputPerMillion: 0, outputPerMillion: 0 });
+
+    expect(readCurrentAiRunConfig()).toMatchObject({
+      modelPrice: { inputPerMillion: 0, outputPerMillion: 0 },
+      fastModelPrice: { inputPerMillion: 0, outputPerMillion: 0 },
+    });
+  });
+
+  it("returns null for unpriced models and does not leak main model price into a distinct fast model", () => {
+    saveAiProvider("openrouter");
+    saveAiModel("priced/main");
+    saveAiFastModel("unpriced/fast");
+    saveAiPrice("openrouter", "priced/main", { inputPerMillion: 2, outputPerMillion: 8 });
+
+    expect(readCurrentAiRunConfig()).toMatchObject({
+      modelPrice: { inputPerMillion: 2, outputPerMillion: 8 },
+      fastModelPrice: null,
+    });
+
+    saveAiPrice("openrouter", "priced/main", null);
+    saveAiFastModel("");
+
+    expect(readCurrentAiRunConfig()).toMatchObject({
+      modelPrice: null,
+      fastModelPrice: null,
+    });
   });
 });
