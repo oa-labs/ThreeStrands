@@ -1,8 +1,6 @@
 //! Records what each successful provider request cost and what it was for,
 //! for the AI activity log.
 
-use serde::Deserialize;
-
 use std::sync::{Arc, RwLock};
 
 use super::provider::{AiProvider, ApiProtocol, ProviderRequest};
@@ -186,57 +184,57 @@ pub(super) struct ParsedUsage {
 }
 
 /// Reads token counts, and a reported cost when present, from a successful
-/// response body. Missing or malformed usage reads as zero tokens.
+/// response body. Missing or malformed fields read as zero without
+/// discarding valid sibling fields.
 pub(super) fn parse_usage(protocol: ApiProtocol, body: &str) -> ParsedUsage {
-    #[derive(Deserialize, Default)]
-    struct Envelope {
-        #[serde(default)]
-        usage: Option<Usage>,
-    }
-    #[derive(Deserialize, Default)]
-    struct Usage {
-        prompt_tokens: Option<u64>,
-        completion_tokens: Option<u64>,
-        input_tokens: Option<u64>,
-        output_tokens: Option<u64>,
-        cache_creation_input_tokens: Option<u64>,
-        cache_read_input_tokens: Option<u64>,
-        prompt_tokens_details: Option<PromptTokensDetails>,
-        cost: Option<f64>,
-    }
-    #[derive(Deserialize, Default)]
-    struct PromptTokensDetails {
-        cached_tokens: Option<u64>,
-        cache_write_tokens: Option<u64>,
-    }
-    let usage = serde_json::from_str::<Envelope>(body)
-        .ok()
-        .and_then(|envelope| envelope.usage)
-        .unwrap_or_default();
+    let Ok(envelope) = serde_json::from_str::<serde_json::Value>(body) else {
+        return ParsedUsage::default();
+    };
+    let Some(usage) = envelope.get("usage").and_then(serde_json::Value::as_object) else {
+        return ParsedUsage::default();
+    };
+    let u64_field = |map: &serde_json::Map<String, serde_json::Value>, key: &str| {
+        map.get(key)
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+    };
+    let cost_field = |map: &serde_json::Map<String, serde_json::Value>| {
+        map.get("cost")
+            .and_then(serde_json::Value::as_f64)
+            .filter(|cost| cost.is_finite() && *cost >= 0.0)
+    };
     match protocol {
         ApiProtocol::Anthropic => ParsedUsage {
-            input_tokens: usage.input_tokens.unwrap_or(0),
-            output_tokens: usage.output_tokens.unwrap_or(0),
-            cache_read_input_tokens: usage.cache_read_input_tokens.unwrap_or(0),
-            cache_creation_input_tokens: usage.cache_creation_input_tokens.unwrap_or(0),
+            input_tokens: u64_field(usage, "input_tokens"),
+            output_tokens: u64_field(usage, "output_tokens"),
+            cache_read_input_tokens: u64_field(usage, "cache_read_input_tokens"),
+            cache_creation_input_tokens: u64_field(usage, "cache_creation_input_tokens"),
             cost_usd: None,
         },
         ApiProtocol::OpenAiCompatible => {
             // `prompt_tokens` counts every input token, cache reads and
             // writes included; split the cache parts back out. Reported
             // details are clamped to the prompt total so a malformed body
-            // cannot invent tokens.
-            let prompt = usage.prompt_tokens.unwrap_or(0);
-            let details = usage.prompt_tokens_details.unwrap_or_default();
-            let cache_read = details.cached_tokens.unwrap_or(0).min(prompt);
+            // cannot invent tokens or drop valid top-level usage.
+            let prompt = u64_field(usage, "prompt_tokens");
+            let details = usage
+                .get("prompt_tokens_details")
+                .and_then(serde_json::Value::as_object);
+            let cache_read = details
+                .map(|d| u64_field(d, "cached_tokens"))
+                .unwrap_or(0)
+                .min(prompt);
             let remaining = prompt - cache_read;
-            let cache_write = details.cache_write_tokens.unwrap_or(0).min(remaining);
+            let cache_write = details
+                .map(|d| u64_field(d, "cache_write_tokens"))
+                .unwrap_or(0)
+                .min(remaining);
             ParsedUsage {
                 input_tokens: remaining - cache_write,
-                output_tokens: usage.completion_tokens.unwrap_or(0),
+                output_tokens: u64_field(usage, "completion_tokens"),
                 cache_read_input_tokens: cache_read,
                 cache_creation_input_tokens: cache_write,
-                cost_usd: usage.cost.filter(|cost| cost.is_finite() && *cost >= 0.0),
+                cost_usd: cost_field(usage),
             }
         }
         ApiProtocol::Disabled => ParsedUsage::default(),
@@ -349,6 +347,27 @@ mod tests {
             ),
             (0, 60, 40)
         );
+        // Malformed prompt_tokens_details never discards valid prompt/completion/cost.
+        for bad_details in [
+            r#"[]"#,
+            r#""bad""#,
+            r#"{"cached_tokens":"100","cache_write_tokens":-1}"#,
+        ] {
+            let body = format!(
+                r#"{{"usage":{{"prompt_tokens":120,"completion_tokens":30,"cost":0.02,"prompt_tokens_details":{bad_details}}}}}"#
+            );
+            assert_eq!(
+                parse_usage(ApiProtocol::OpenAiCompatible, &body),
+                ParsedUsage {
+                    input_tokens: 120,
+                    output_tokens: 30,
+                    cache_read_input_tokens: 0,
+                    cache_creation_input_tokens: 0,
+                    cost_usd: Some(0.02),
+                },
+                "{bad_details}"
+            );
+        }
     }
 
     #[test]

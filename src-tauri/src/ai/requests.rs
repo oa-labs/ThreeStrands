@@ -487,12 +487,18 @@ impl Runtime {
         model: &str,
         price: Option<ModelPrice>,
     ) -> Result<(), String> {
+        if provider.trim().is_empty() || model.trim().is_empty() {
+            return Err("Invalid AI model name".into());
+        }
         if price.as_ref().is_some_and(|price| !price.valid()) {
             return Err("Invalid AI model prices".into());
         }
         let key = price_key(provider, custom_endpoint_id, model);
         let _write = self.write_gate.lock().unwrap();
         let mut state = self.state.lock().unwrap();
+        if state.unavailable {
+            return Err("AI request controls are unavailable".into());
+        }
         match price {
             Some(price) => {
                 state.saved.user_prices.insert(key, price);
@@ -506,25 +512,33 @@ impl Runtime {
     /// Replaces the catalog prices held for one provider slot with `prices`
     /// (keyed by [`price_key`]) and stamps the slot's refresh time. Keys
     /// outside the slot are kept; replacing the bare `custom` slot never
-    /// wipes a named endpoint's `custom:<id>:` keys.
+    /// wipes a named endpoint's `custom:<id>:` keys, while still storing
+    /// bare-custom model ids that contain colons (e.g. `llama3:8b`).
     pub fn set_catalog_prices(
         &self,
         provider: &str,
         custom_endpoint_id: Option<&str>,
         prices: HashMap<String, ModelPrice>,
     ) -> Result<(), String> {
+        if provider.trim().is_empty() {
+            return Err("Invalid AI provider".into());
+        }
         if prices.values().any(|price| !price.valid()) {
             return Err("Invalid AI model prices".into());
         }
         let slot = provider_slot(provider, custom_endpoint_id);
+        let slot_prefix = format!("{slot}:");
         let _write = self.write_gate.lock().unwrap();
         let mut state = self.state.lock().unwrap();
+        if state.unavailable {
+            return Err("AI request controls are unavailable".into());
+        }
         state
             .saved
             .catalog_prices
             .retain(|key, _| !slot_contains_key(&slot, key));
         for (key, price) in prices {
-            if slot_contains_key(&slot, &key) {
+            if key.starts_with(&slot_prefix) {
                 state.saved.catalog_prices.insert(key, price);
             }
         }
@@ -545,6 +559,9 @@ impl Runtime {
     ) -> Result<(), String> {
         let _write = self.write_gate.lock().unwrap();
         let mut state = self.state.lock().unwrap();
+        if state.unavailable {
+            return Err("AI request controls are unavailable".into());
+        }
         let mut changed = false;
         for (key, price) in user_prices {
             if price.valid() && !state.saved.user_prices.contains_key(&key) {
@@ -1631,5 +1648,55 @@ mod tests {
         // 3.0 input + 0.3 cache-read (10%) + 3.75 cache-write (125%) per 1M each.
         let charged = runtime.snapshot().unwrap().charged_usd;
         assert!((charged - 7.05).abs() < 1e-9, "{charged}");
+    }
+
+    #[test]
+    fn bare_custom_colon_model_ids_persist_and_price_mutations_fail_closed() {
+        let runtime = Runtime::new();
+        // Named endpoint stays intact while bare custom model with colon (`llama3:8b`) is stored.
+        runtime
+            .set_catalog_prices(
+                "custom",
+                Some("ep1"),
+                HashMap::from([("custom:ep1:model".into(), priced(1.0, 2.0))]),
+            )
+            .unwrap();
+        runtime
+            .set_catalog_prices(
+                "custom",
+                None,
+                HashMap::from([("custom:llama3:8b".into(), priced(0.5, 1.5))]),
+            )
+            .unwrap();
+        let snapshot = runtime.prices_snapshot().unwrap();
+        assert_eq!(
+            snapshot.catalog_prices.get("custom:ep1:model"),
+            Some(&priced(1.0, 2.0))
+        );
+        assert_eq!(
+            snapshot.catalog_prices.get("custom:llama3:8b"),
+            Some(&priced(0.5, 1.5))
+        );
+        assert_eq!(
+            runtime
+                .state
+                .lock()
+                .unwrap()
+                .resolve_price("custom", None, "llama3:8b"),
+            Some(priced(0.5, 1.5))
+        );
+        assert!(runtime
+            .set_user_price("openai", None, "   ", Some(priced(1.0, 2.0)))
+            .is_err());
+
+        // Unavailable runtime refuses all mutations including no-op sync_prices.
+        runtime.state.lock().unwrap().unavailable = true;
+        assert!(runtime.sync_prices(HashMap::new(), HashMap::new()).is_err());
+        assert!(runtime
+            .set_user_price("openai", None, "gpt", Some(priced(1.0, 1.0)))
+            .is_err());
+        assert!(runtime
+            .set_catalog_prices("openai", None, HashMap::new())
+            .is_err());
     }
 }

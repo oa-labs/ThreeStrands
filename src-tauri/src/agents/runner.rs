@@ -453,7 +453,7 @@ mod tests {
 
     /// Makes the given AI requests, then succeeds or fails.
     struct UsageExecutor {
-        events: Vec<(&'static str, u64, u64, Option<f64>)>,
+        events: Vec<(&'static str, u64, u64, u64, u64, Option<f64>)>,
         fail: bool,
     }
 
@@ -468,14 +468,14 @@ mod tests {
             _now: i64,
             _stopped: &AtomicBool,
         ) -> Result<RunExecutionReport, String> {
-            for (model, input, output, cost) in &self.events {
+            for (model, input, output, cache_read, cache_write, cost) in &self.events {
                 crate::ai::usage::record_event(crate::ai::usage::UsageEvent {
                     provider: AiProvider::Custom,
                     model: model.to_string(),
                     input_tokens: *input,
                     output_tokens: *output,
-                    cache_read_input_tokens: 0,
-                    cache_creation_input_tokens: 0,
+                    cache_read_input_tokens: *cache_read,
+                    cache_creation_input_tokens: *cache_write,
                     cost_usd: *cost,
                     purpose: None,
                 });
@@ -508,9 +508,9 @@ mod tests {
     fn a_run_stores_its_ai_usage_summed_per_model() {
         let (_db, config) = run_with(UsageExecutor {
             events: vec![
-                ("model-a", 100, 10, Some(0.01)),
-                ("model-b", 50, 5, None),
-                ("model-a", 200, 20, Some(0.02)),
+                ("model-a", 100, 10, 40, 10, Some(0.01)),
+                ("model-b", 50, 5, 0, 0, None),
+                ("model-a", 200, 20, 0, 0, Some(0.02)),
             ],
             fail: false,
         });
@@ -525,7 +525,7 @@ mod tests {
                 a.input_tokens,
                 a.output_tokens
             ),
-            ("model-a", 2, 300, 30)
+            ("model-a", 2, 350, 30)
         );
         assert_eq!(a.reported_cost_requests, 2);
         assert!((a.reported_cost_usd - 0.03).abs() < 1e-9);
@@ -541,7 +541,7 @@ mod tests {
     #[test]
     fn a_failed_run_keeps_the_usage_it_incurred() {
         let (_db, config) = run_with(UsageExecutor {
-            events: vec![("model-a", 10, 1, None)],
+            events: vec![("model-a", 10, 1, 0, 0, None)],
             fail: true,
         });
         let last = config.last_run.unwrap();
