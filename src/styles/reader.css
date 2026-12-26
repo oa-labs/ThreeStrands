@@ -450,8 +450,6 @@ div.message-body-plain { color: var(--body-text); font-size: var(--text-reading)
   pointer-events: none;
 }
 .reader-empty { height: 100%; display: grid; place-content: center; justify-items: center; color: var(--muted); }
-.reader-empty p.inbox-zero-title { margin-bottom: 0; color: var(--text); font-size: var(--text-pane-title); font-weight: var(--weight-semibold); }
-.reader-empty p.inbox-zero-checked { margin-top: var(--space-1); font-size: var(--text-secondary); }
 /* A pane with nothing selected: an icon over one line of default UI text. */
 .reader-empty p,
 .contacts-empty-state p,
