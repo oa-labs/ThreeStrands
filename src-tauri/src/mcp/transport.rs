@@ -64,6 +64,8 @@ pub struct Listener {
 
 #[cfg(windows)]
 impl Listener {
+    // Retained for parity with Unix `bind`; runtime callers use `bind_for_data_dir`.
+    #[allow(dead_code)]
     pub fn bind() -> io::Result<Self> {
         Self::bind_for_data_dir(&crate::mcp::host::default_data_dir())
     }

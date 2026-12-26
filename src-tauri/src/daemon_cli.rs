@@ -353,6 +353,24 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unix_sigterm_sets_signalled_and_wakes_wait_for_signal() {
+        SIGNALLED.store(false, Ordering::SeqCst);
+        install_signal_handlers();
+        let waiter = tokio::spawn(wait_for_signal());
+        // SAFETY: sending SIGTERM to our own process triggers the
+        // handler we just installed, which only sets SIGNALLED.
+        let rc = unsafe { libc::kill(std::process::id() as libc::pid_t, libc::SIGTERM) };
+        assert_eq!(rc, 0, "kill(self, SIGTERM) must succeed");
+        tokio::time::timeout(std::time::Duration::from_secs(2), waiter)
+            .await
+            .expect("SIGTERM must wake wait_for_signal")
+            .unwrap();
+        assert!(SIGNALLED.load(Ordering::SeqCst));
+        SIGNALLED.store(false, Ordering::SeqCst);
+    }
+
     fn text_of(result: &CallToolResult) -> String {
         result
             .content

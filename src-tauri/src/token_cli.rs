@@ -243,16 +243,16 @@ fn lock_error_message(holder: &str) -> String {
 
 /// Opens `profile`'s database under a brief `"token"`-stamped profile
 /// lock, runs `work` against it, and releases the lock. A held lock is
-/// the [`lock_error_message`]; the database opens with the same
-/// recovery path as app startup.
+/// the [`lock_error_message`]; open failures return `Err` instead of
+/// panicking or replacing the database file.
 pub(crate) fn with_profile_database<R>(
     profile: &ActiveProfile,
     work: impl FnOnce(&Database) -> Result<R, String>,
 ) -> Result<R, String> {
     let _lock = ProfileLock::acquire_for_mode(&profile.data_dir, "token")
         .map_err(|error| lock_error_message(&error))?;
-    let (database, _recovery) =
-        crate::db::open_with_recovery(&profile.data_dir.join("threestrands.sqlite"));
+    let database = Database::open(&profile.data_dir.join("threestrands.sqlite"))
+        .map_err(|error| format!("Could not open profile database: {error}"))?;
     let result = work(&database);
     drop(database);
     result
@@ -332,14 +332,23 @@ fn execute_command(
                         "Save the token now: it is shown once and will not be shown again. \
                              Set THREESTRANDS_MCP_TOKEN to it when connecting a headless client."
                     );
-                    if *json {
+                    let write_result = if *json {
                         let text = serde_json::to_string_pretty(&created)
                             .unwrap_or_else(|_| "{}".to_string());
-                        let _ = writeln!(out, "{text}");
+                        writeln!(out, "{text}")
                     } else {
-                        let _ = writeln!(out, "{}", created.raw_token);
+                        writeln!(out, "{}", created.raw_token)
+                    };
+                    if let Err(error) = write_result {
+                        let _ = database.revoke_mcp_token(&created.token.id);
+                        let _ = writeln!(
+                            err,
+                            "error: could not write new token to stdout (token was revoked): {error}"
+                        );
+                        1
+                    } else {
+                        0
                     }
-                    0
                 }
                 Err(error) => {
                     let _ = writeln!(err, "error: {error}");
@@ -353,8 +362,12 @@ fn execute_command(
                     } else {
                         render_token_list_text(&tokens)
                     };
-                    let _ = out.write_all(text.as_bytes());
-                    0
+                    if let Err(error) = out.write_all(text.as_bytes()) {
+                        let _ = writeln!(err, "error: could not write token list: {error}");
+                        1
+                    } else {
+                        0
+                    }
                 }
                 Err(error) => {
                     let _ = writeln!(err, "error: {error}");
