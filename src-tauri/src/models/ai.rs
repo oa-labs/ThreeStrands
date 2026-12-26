@@ -34,6 +34,8 @@ pub struct AiUsageDay {
     pub requests: i64,
     pub input_tokens: i64,
     pub output_tokens: i64,
+    pub cache_read_input_tokens: i64,
+    pub cache_creation_input_tokens: i64,
     pub reported_cost_requests: i64,
     pub reported_cost_usd: f64,
 }

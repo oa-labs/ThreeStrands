@@ -635,7 +635,7 @@ async fn send_provider_request(
     let text = response.text().await.map_err(display)?;
     record_usage(request, &text);
     let parsed = parse_provider_reply(protocol, &text);
-    let (input, output, cost) = super::usage::parse_usage(protocol, &text);
+    let usage = super::usage::parse_usage(protocol, &text);
     let has_usage = serde_json::from_str::<serde_json::Value>(&text)
         .ok()
         .is_some_and(|value| {
@@ -644,11 +644,13 @@ async fn send_provider_request(
                     && (usage.get("input_tokens").is_some() || usage.get("prompt_tokens").is_some())
             })
         });
-    reservation.finish(
+    reservation.finish_with_cache(
         &text,
-        input,
-        output,
-        cost,
+        usage.input_tokens,
+        usage.output_tokens,
+        usage.cache_read_input_tokens,
+        usage.cache_creation_input_tokens,
+        usage.cost_usd,
         has_usage,
         if parsed.is_ok() {
             "received"
@@ -840,12 +842,19 @@ pub struct ModelInfo {
     pub price: Option<CatalogPrice>,
 }
 
-/// A catalog price in US dollars per million tokens.
+/// A catalog price in US dollars per million tokens. The prompt-cache
+/// rates are present only when the catalog lists them; costs then fall
+/// back to the provider's usual cache discount (see
+/// `ModelPrice::cost_for_usage`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogPrice {
     pub input_per_million: f64,
     pub output_per_million: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_read_per_million: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_write_per_million: Option<f64>,
 }
 
 /// Fetches the models a provider offers, for the settings model picker. Reads
@@ -854,17 +863,20 @@ pub struct CatalogPrice {
 ///
 /// A public catalog (OpenRouter, Straitly) is always fetched anonymously: the
 /// keychain holds one key for whichever provider the user set up, and a key
-/// must never reach a vendor that does not need it. The other providers
-/// require `api_key` and error without one.
+/// must never reach a vendor that does not need it. The other built-in
+/// providers require `api_key` and error without one. A custom endpoint is
+/// best-effort: the bearer key is attached when one is saved, and the list
+/// is fetched anonymously without one.
 pub async fn list_models(
     provider: AiProvider,
+    endpoint: Option<&str>,
     api_key: Option<&str>,
 ) -> Result<Vec<ModelInfo>, String> {
     let protocol = provider.descriptor().protocol;
     if matches!(protocol, ApiProtocol::Disabled) {
         return Err("Select an AI provider in settings".to_string());
     }
-    fetch_models(provider, &provider.base_url(None)?, api_key).await
+    fetch_models(provider, &provider.base_url(endpoint)?, api_key).await
 }
 
 async fn fetch_models(
@@ -879,8 +891,14 @@ async fn fetch_models(
     };
     let mut request = ai_client()?.get(url);
     if !provider.catalog_is_public() {
-        let api_key = api_key.ok_or_else(|| "No AI API key configured".to_string())?;
-        request = authorize(request, protocol, api_key);
+        if matches!(provider, AiProvider::Custom) {
+            if let Some(api_key) = api_key.filter(|key| !key.trim().is_empty()) {
+                request = authorize(request, protocol, api_key);
+            }
+        } else {
+            let api_key = api_key.ok_or_else(|| "No AI API key configured".to_string())?;
+            request = authorize(request, protocol, api_key);
+        }
     }
     let text = request
         .send()
@@ -940,9 +958,13 @@ fn catalog_price(pricing: &serde_json::Value) -> Option<CatalogPrice> {
         let scaled = format!("{:.9e}", raw * 1_000_000.0).parse::<f64>().ok()?;
         (scaled.is_finite() && (0.0..=MAX_CATALOG_PRICE).contains(&scaled)).then_some(scaled)
     };
+    // Cache rates are optional extras: a missing or unparsable one leaves
+    // that rate unset instead of dropping an otherwise usable price.
     Some(CatalogPrice {
         input_per_million: per_million("prompt")?,
         output_per_million: per_million("completion")?,
+        cache_read_per_million: per_million("input_cache_read"),
+        cache_write_per_million: per_million("input_cache_write"),
     })
 }
 
@@ -1107,7 +1129,8 @@ mod tests {
     fn parse_models_reads_catalog_prices_per_million() {
         let body = r#"{"data":[
             {"id":"or/model","name":"OR","pricing":{"prompt":"0.0000024","completion":"0.000012","request":"0","image":"0"}},
-            {"id":"straitly/model","pricing":{"prompt":"0.000003","completion":"0.000015","input_cache_read":"0.0000003"}},
+            {"id":"straitly/model","pricing":{"prompt":"0.000003","completion":"0.000015","input_cache_read":"0.0000003","input_cache_write":"0.00000375"}},
+            {"id":"badcache/model","pricing":{"prompt":"0.000003","completion":"0.000015","input_cache_read":"abc","input_cache_write":"-1"}},
             {"id":"or/auto","pricing":{"prompt":"-1","completion":"-1"}},
             {"id":"free","pricing":{"prompt":"0","completion":"0"}},
             {"id":"none"},
@@ -1119,38 +1142,29 @@ mod tests {
         ]}"#;
         let models = parse_models(body).expect("a bad price never fails the list");
         let price = |id: &str| models.iter().find(|m| m.id == id).unwrap().price;
-        assert_eq!(
-            price("or/model"),
-            Some(CatalogPrice {
-                input_per_million: 2.4,
-                output_per_million: 12.0
-            })
-        );
+        let plain = |input_per_million, output_per_million| CatalogPrice {
+            input_per_million,
+            output_per_million,
+            cache_read_per_million: None,
+            cache_write_per_million: None,
+        };
+        assert_eq!(price("or/model"), Some(plain(2.4, 12.0)));
         assert_eq!(
             price("straitly/model"),
             Some(CatalogPrice {
-                input_per_million: 3.0,
-                output_per_million: 15.0
+                cache_read_per_million: Some(0.3),
+                cache_write_per_million: Some(3.75),
+                ..plain(3.0, 15.0)
             })
         );
-        assert_eq!(
-            price("free"),
-            Some(CatalogPrice {
-                input_per_million: 0.0,
-                output_per_million: 0.0
-            })
-        );
-        assert_eq!(
-            price("numeric"),
-            Some(CatalogPrice {
-                input_per_million: 1.0,
-                output_per_million: 2.0
-            })
-        );
+        // Unusable cache rates drop to unset without losing the valid price.
+        assert_eq!(price("badcache/model"), Some(plain(3.0, 15.0)));
+        assert_eq!(price("free"), Some(plain(0.0, 0.0)));
+        assert_eq!(price("numeric"), Some(plain(1.0, 2.0)));
         for id in ["or/auto", "none", "garbage", "half", "huge", "odd"] {
             assert_eq!(price(id), None, "{id}");
         }
-        assert_eq!(models.len(), 10);
+        assert_eq!(models.len(), 11);
     }
 
     #[test]
@@ -1203,13 +1217,79 @@ mod tests {
 
     #[tokio::test]
     async fn list_models_without_key_errors_for_keyed_providers_only() {
-        // OpenRouter is the only one whose catalog lists anonymously; the others
-        // must report the missing key rather than fire a doomed request.
-        assert!(list_models(AiProvider::OpenAi, None).await.is_err());
-        assert!(list_models(AiProvider::Anthropic, None).await.is_err());
-        assert!(list_models(AiProvider::Fireworks, None).await.is_err());
-        assert!(list_models(AiProvider::None, None).await.is_err());
-        assert!(list_models(AiProvider::Custom, None).await.is_err());
+        // OpenRouter is the only built-in whose catalog lists anonymously; the keyed
+        // ones must report the missing key rather than fire a doomed request.
+        // Custom is best-effort and errors only without an endpoint URL.
+        assert!(list_models(AiProvider::OpenAi, None, None).await.is_err());
+        assert!(list_models(AiProvider::Anthropic, None, None)
+            .await
+            .is_err());
+        assert!(list_models(AiProvider::Fireworks, None, None)
+            .await
+            .is_err());
+        assert!(list_models(AiProvider::None, None, None).await.is_err());
+        let custom_error = list_models(AiProvider::Custom, None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(custom_error, "Set an endpoint URL in AI settings");
+    }
+
+    #[tokio::test]
+    async fn list_models_for_custom_attaches_a_saved_key_when_present() {
+        let captured = Arc::new(Mutex::new(Vec::<axum::http::HeaderMap>::new()));
+        async fn respond(
+            State(captured): State<Arc<Mutex<Vec<axum::http::HeaderMap>>>>,
+            headers: axum::http::HeaderMap,
+        ) -> Json<serde_json::Value> {
+            captured.lock().unwrap().push(headers);
+            Json(json!({"data": [{"id": "model-a"}]}))
+        }
+        let app = Router::new()
+            .route("/models", axum::routing::get(respond))
+            .with_state(captured.clone());
+        let (base_url, server) = crate::test_util::serve(app).await;
+
+        // No key (or a blank one) still lists anonymously; never an error.
+        assert_eq!(
+            fetch_models(AiProvider::Custom, &base_url, None)
+                .await
+                .unwrap()[0]
+                .id,
+            "model-a"
+        );
+        assert_eq!(
+            fetch_models(AiProvider::Custom, &base_url, Some("  "))
+                .await
+                .unwrap()[0]
+                .id,
+            "model-a"
+        );
+        assert_eq!(
+            fetch_models(AiProvider::Custom, &base_url, Some("secret-key"))
+                .await
+                .unwrap()[0]
+                .id,
+            "model-a"
+        );
+        // An explicit endpoint resolves through the public entry point too.
+        assert_eq!(
+            list_models(AiProvider::Custom, Some(&base_url), None)
+                .await
+                .unwrap()[0]
+                .id,
+            "model-a"
+        );
+
+        let headers = captured.lock().unwrap();
+        assert_eq!(headers.len(), 4);
+        assert!(headers[0].get("authorization").is_none());
+        assert!(headers[1].get("authorization").is_none());
+        assert_eq!(
+            headers[2].get("authorization").unwrap().to_str().unwrap(),
+            format!("Bearer {}", "sec".to_owned() + "ret-key")
+        );
+        assert!(headers[3].get("authorization").is_none());
+        server.abort();
     }
 
     #[tokio::test]
@@ -1948,7 +2028,10 @@ mod tests {
             price: Some(super::super::requests::ModelPrice {
                 input_per_million: 1.0,
                 output_per_million: 1.0,
+                cache_read_per_million: None,
+                cache_write_per_million: None,
             }),
+            custom_endpoint_id: None,
         };
         let result = runtime
             .run(

@@ -382,6 +382,7 @@ pub(crate) async fn analyze_digest_chunk(
     purpose.control = Some(RequestControl {
         request_id: uuid::Uuid::new_v4().to_string(),
         price,
+        custom_endpoint_id: ai.custom_endpoint_id.clone(),
     });
     purpose.scope.account_ids = candidates
         .iter()
@@ -995,6 +996,7 @@ pub(crate) async fn analyze_candidate(
     purpose.control = Some(RequestControl {
         request_id: uuid::Uuid::new_v4().to_string(),
         price,
+        custom_endpoint_id: ai.custom_endpoint_id.clone(),
     });
     purpose.scope.account_ids = vec![candidate.account_id.clone()];
     purpose.scope.record_id = Some(candidate.thread_id.clone());
@@ -1767,6 +1769,8 @@ mod tests {
         let fast_price = crate::ai::requests::ModelPrice {
             input_per_million: 0.4,
             output_per_million: 1.6,
+            cache_read_per_million: None,
+            cache_write_per_million: None,
         };
         let ai = AiRunConfig {
             provider: AiProvider::Custom,
@@ -1775,6 +1779,8 @@ mod tests {
             model_price: Some(crate::ai::requests::ModelPrice {
                 input_per_million: 3.0,
                 output_per_million: 15.0,
+                cache_read_per_million: None,
+                cache_write_per_million: None,
             }),
             fast_model_price: Some(fast_price.clone()),
             endpoint: Some(endpoint),
@@ -1833,6 +1839,8 @@ mod tests {
         let main_price = crate::ai::requests::ModelPrice {
             input_per_million: 3.0,
             output_per_million: 15.0,
+            cache_read_per_million: None,
+            cache_write_per_million: None,
         };
         let ai = AiRunConfig {
             provider: AiProvider::Custom,
@@ -1842,6 +1850,8 @@ mod tests {
             fast_model_price: Some(crate::ai::requests::ModelPrice {
                 input_per_million: 0.4,
                 output_per_million: 1.6,
+                cache_read_per_million: None,
+                cache_write_per_million: None,
             }),
             endpoint: Some(endpoint),
             custom_endpoint_id: None,
@@ -1885,6 +1895,8 @@ mod tests {
         let fast_price = crate::ai::requests::ModelPrice {
             input_per_million: 0.25,
             output_per_million: 1.25,
+            cache_read_per_million: None,
+            cache_write_per_million: None,
         };
         let ai = AiRunConfig {
             provider: AiProvider::Custom,
@@ -1893,6 +1905,8 @@ mod tests {
             model_price: Some(crate::ai::requests::ModelPrice {
                 input_per_million: 3.0,
                 output_per_million: 15.0,
+                cache_read_per_million: None,
+                cache_write_per_million: None,
             }),
             fast_model_price: Some(fast_price.clone()),
             endpoint: Some(endpoint),
@@ -1934,6 +1948,8 @@ mod tests {
             model_price: Some(crate::ai::requests::ModelPrice {
                 input_per_million: -1.0,
                 output_per_million: 2.0,
+                cache_read_per_million: None,
+                cache_write_per_million: None,
             }),
             fast_model_price: None,
             endpoint: Some(endpoint),

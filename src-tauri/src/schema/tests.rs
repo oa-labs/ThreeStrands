@@ -1560,6 +1560,68 @@ fn v165_adds_review_dismissed_at_to_meeting_recordings_and_keeps_rows() {
 }
 
 #[test]
+fn v166_adds_cache_token_columns_to_ai_usage_and_keeps_rows() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
+    super::migrate(&mut connection).unwrap();
+    // Back the database up to v165 without the columns, with a usage row.
+    connection
+        .execute_batch(
+            "ALTER TABLE ai_usage DROP COLUMN cache_read_input_tokens;
+             ALTER TABLE ai_usage DROP COLUMN cache_creation_input_tokens;
+             INSERT INTO ai_usage(day,provider,model,requests,input_tokens,output_tokens,reported_cost_requests,reported_cost_usd)
+             VALUES('2026-12-26','openai','gpt-4o',2,1500,300,1,0.0125);
+             PRAGMA user_version=165;",
+        )
+        .unwrap();
+    let has_column = |connection: &Connection, column: &str| -> bool {
+        connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('ai_usage') WHERE name=?1)",
+                [column],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    assert!(!has_column(&connection, "cache_read_input_tokens"));
+    assert!(!has_column(&connection, "cache_creation_input_tokens"));
+    super::migrate(&mut connection).unwrap();
+    assert!(has_column(&connection, "cache_read_input_tokens"));
+    assert!(has_column(&connection, "cache_creation_input_tokens"));
+    let row: (i64, i64, i64) = connection
+        .query_row(
+            "SELECT input_tokens, cache_read_input_tokens, cache_creation_input_tokens FROM ai_usage WHERE provider='openai'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        row,
+        (1500, 0, 0),
+        "existing rows start with zero cache tokens"
+    );
+    // Re-running the guarded migration keeps recorded cache counts.
+    connection
+        .execute(
+            "UPDATE ai_usage SET cache_read_input_tokens=42, cache_creation_input_tokens=13 WHERE provider='openai'",
+            [],
+        )
+        .unwrap();
+    connection
+        .execute_batch("PRAGMA user_version=165;")
+        .unwrap();
+    super::migrate(&mut connection).unwrap();
+    let row: (i64, i64) = connection
+        .query_row(
+            "SELECT cache_read_input_tokens, cache_creation_input_tokens FROM ai_usage WHERE provider='openai'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(row, (42, 13));
+}
+
+#[test]
 fn v130_rebuilds_agent_proposals_to_accept_digest_item_and_keeps_rows() {
     let mut connection = Connection::open_in_memory().unwrap();
     connection.execute_batch(super::INITIAL_SCHEMA).unwrap();

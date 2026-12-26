@@ -16,9 +16,22 @@ pub struct UsageEvent {
     pub model: String,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    pub cache_read_input_tokens: u64,
+    pub cache_creation_input_tokens: u64,
     pub cost_usd: Option<f64>,
     /// What the request was for, when the caller said; see `with_purpose`.
     pub purpose: Option<RequestPurpose>,
+}
+
+impl UsageEvent {
+    /// Every input token the request paid for, cache reads and writes
+    /// included. The activity log shows this total; the daily ledger
+    /// stores the parts separately.
+    pub fn total_input_tokens(&self) -> u64 {
+        self.input_tokens
+            .saturating_add(self.cache_read_input_tokens)
+            .saturating_add(self.cache_creation_input_tokens)
+    }
 }
 
 /// What a provider request was for, as the AI activity log shows it: a
@@ -136,14 +149,15 @@ pub fn set_usage_recorder(recorder: UsageRecorder) {
 }
 
 pub(super) fn record_usage(request: &ProviderRequest<'_>, body: &str) {
-    let (input_tokens, output_tokens, cost_usd) =
-        parse_usage(request.provider.descriptor().protocol, body);
+    let parsed = parse_usage(request.provider.descriptor().protocol, body);
     record_event(UsageEvent {
         provider: request.provider,
         model: request.model.to_string(),
-        input_tokens,
-        output_tokens,
-        cost_usd,
+        input_tokens: parsed.input_tokens,
+        output_tokens: parsed.output_tokens,
+        cache_read_input_tokens: parsed.cache_read_input_tokens,
+        cache_creation_input_tokens: parsed.cache_creation_input_tokens,
+        cost_usd: parsed.cost_usd,
         purpose: REQUEST_PURPOSE.try_with(Clone::clone).ok(),
     });
 }
@@ -159,9 +173,21 @@ pub fn record_event(event: UsageEvent) {
     }
 }
 
+/// Token counts and a reported cost read from one successful response.
+/// `input_tokens` excludes prompt-cache tokens, which are reported
+/// separately so each can settle at its own rate.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct ParsedUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_input_tokens: u64,
+    pub cache_creation_input_tokens: u64,
+    pub cost_usd: Option<f64>,
+}
+
 /// Reads token counts, and a reported cost when present, from a successful
 /// response body. Missing or malformed usage reads as zero tokens.
-pub(super) fn parse_usage(protocol: ApiProtocol, body: &str) -> (u64, u64, Option<f64>) {
+pub(super) fn parse_usage(protocol: ApiProtocol, body: &str) -> ParsedUsage {
     #[derive(Deserialize, Default)]
     struct Envelope {
         #[serde(default)]
@@ -175,28 +201,45 @@ pub(super) fn parse_usage(protocol: ApiProtocol, body: &str) -> (u64, u64, Optio
         output_tokens: Option<u64>,
         cache_creation_input_tokens: Option<u64>,
         cache_read_input_tokens: Option<u64>,
+        prompt_tokens_details: Option<PromptTokensDetails>,
         cost: Option<f64>,
+    }
+    #[derive(Deserialize, Default)]
+    struct PromptTokensDetails {
+        cached_tokens: Option<u64>,
+        cache_write_tokens: Option<u64>,
     }
     let usage = serde_json::from_str::<Envelope>(body)
         .ok()
         .and_then(|envelope| envelope.usage)
         .unwrap_or_default();
     match protocol {
-        ApiProtocol::Anthropic => (
-            usage
-                .input_tokens
-                .unwrap_or(0)
-                .saturating_add(usage.cache_creation_input_tokens.unwrap_or(0))
-                .saturating_add(usage.cache_read_input_tokens.unwrap_or(0)),
-            usage.output_tokens.unwrap_or(0),
-            None,
-        ),
-        ApiProtocol::OpenAiCompatible => (
-            usage.prompt_tokens.unwrap_or(0),
-            usage.completion_tokens.unwrap_or(0),
-            usage.cost.filter(|cost| cost.is_finite() && *cost >= 0.0),
-        ),
-        ApiProtocol::Disabled => (0, 0, None),
+        ApiProtocol::Anthropic => ParsedUsage {
+            input_tokens: usage.input_tokens.unwrap_or(0),
+            output_tokens: usage.output_tokens.unwrap_or(0),
+            cache_read_input_tokens: usage.cache_read_input_tokens.unwrap_or(0),
+            cache_creation_input_tokens: usage.cache_creation_input_tokens.unwrap_or(0),
+            cost_usd: None,
+        },
+        ApiProtocol::OpenAiCompatible => {
+            // `prompt_tokens` counts every input token, cache reads and
+            // writes included; split the cache parts back out. Reported
+            // details are clamped to the prompt total so a malformed body
+            // cannot invent tokens.
+            let prompt = usage.prompt_tokens.unwrap_or(0);
+            let details = usage.prompt_tokens_details.unwrap_or_default();
+            let cache_read = details.cached_tokens.unwrap_or(0).min(prompt);
+            let remaining = prompt - cache_read;
+            let cache_write = details.cache_write_tokens.unwrap_or(0).min(remaining);
+            ParsedUsage {
+                input_tokens: remaining - cache_write,
+                output_tokens: usage.completion_tokens.unwrap_or(0),
+                cache_read_input_tokens: cache_read,
+                cache_creation_input_tokens: cache_write,
+                cost_usd: usage.cost.filter(|cost| cost.is_finite() && *cost >= 0.0),
+            }
+        }
+        ApiProtocol::Disabled => ParsedUsage::default(),
     }
 }
 
@@ -211,42 +254,113 @@ mod tests {
 
     #[test]
     fn usage_is_read_from_each_protocol_and_tolerates_missing_fields() {
+        let plain = |input_tokens, output_tokens| ParsedUsage {
+            input_tokens,
+            output_tokens,
+            ..Default::default()
+        };
         assert_eq!(
             parse_usage(
                 ApiProtocol::OpenAiCompatible,
                 r#"{"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":30}}"#
             ),
-            (120, 30, None)
+            plain(120, 30)
         );
         assert_eq!(
             parse_usage(
                 ApiProtocol::OpenAiCompatible,
                 r#"{"usage":{"prompt_tokens":5,"completion_tokens":2,"cost":0.0042}}"#
             ),
-            (5, 2, Some(0.0042))
+            ParsedUsage {
+                cost_usd: Some(0.0042),
+                ..plain(5, 2)
+            }
         );
         assert_eq!(
             parse_usage(
                 ApiProtocol::OpenAiCompatible,
                 r#"{"usage":{"prompt_tokens":5,"cost":-1}}"#
             ),
-            (5, 0, None)
+            plain(5, 0)
         );
+        // Anthropic keeps cache tokens beside, not inside, `input_tokens`.
         assert_eq!(
             parse_usage(
                 ApiProtocol::Anthropic,
                 r#"{"content":[],"usage":{"input_tokens":100,"output_tokens":20,"cache_read_input_tokens":40,"cache_creation_input_tokens":10}}"#
             ),
-            (150, 20, None)
+            ParsedUsage {
+                input_tokens: 100,
+                output_tokens: 20,
+                cache_read_input_tokens: 40,
+                cache_creation_input_tokens: 10,
+                cost_usd: None,
+            }
         );
         assert_eq!(
             parse_usage(ApiProtocol::OpenAiCompatible, r#"{"choices":[]}"#),
-            (0, 0, None)
+            ParsedUsage::default()
         );
         assert_eq!(
             parse_usage(ApiProtocol::OpenAiCompatible, "not json"),
-            (0, 0, None)
+            ParsedUsage::default()
         );
+    }
+
+    #[test]
+    fn openai_cache_details_are_split_out_of_prompt_tokens_and_clamped() {
+        let parsed = parse_usage(
+            ApiProtocol::OpenAiCompatible,
+            r#"{"usage":{"prompt_tokens":1000,"completion_tokens":50,"prompt_tokens_details":{"cached_tokens":400,"cache_write_tokens":100}}}"#,
+        );
+        assert_eq!(
+            parsed,
+            ParsedUsage {
+                input_tokens: 500,
+                output_tokens: 50,
+                cache_read_input_tokens: 400,
+                cache_creation_input_tokens: 100,
+                cost_usd: None,
+            }
+        );
+        // Details claiming more than the prompt clamp to what was sent.
+        let clamped = parse_usage(
+            ApiProtocol::OpenAiCompatible,
+            r#"{"usage":{"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":250,"cache_write_tokens":250}}}"#,
+        );
+        assert_eq!(
+            (
+                clamped.input_tokens,
+                clamped.cache_read_input_tokens,
+                clamped.cache_creation_input_tokens
+            ),
+            (0, 100, 0)
+        );
+        // Write tokens clamp to whatever the read tokens left behind.
+        let write_clamped = parse_usage(
+            ApiProtocol::OpenAiCompatible,
+            r#"{"usage":{"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":60,"cache_write_tokens":90}}}"#,
+        );
+        assert_eq!(
+            (
+                write_clamped.input_tokens,
+                write_clamped.cache_read_input_tokens,
+                write_clamped.cache_creation_input_tokens
+            ),
+            (0, 60, 40)
+        );
+    }
+
+    #[test]
+    fn total_input_tokens_sums_cache_parts() {
+        let mut event = tap_event("total-test");
+        assert_eq!(event.total_input_tokens(), 1);
+        event.cache_read_input_tokens = 40;
+        event.cache_creation_input_tokens = 10;
+        event.input_tokens = 100;
+        assert_eq!(event.total_input_tokens(), 150);
+        event.input_tokens = u64::MAX;
+        assert_eq!(event.total_input_tokens(), u64::MAX);
     }
 
     /// The global recorder is process-wide; tests that replace it take turns.
@@ -258,6 +372,8 @@ mod tests {
             model: model.to_string(),
             input_tokens: 1,
             output_tokens: 2,
+            cache_read_input_tokens: 0,
+            cache_creation_input_tokens: 0,
             cost_usd: None,
             purpose: None,
         }
@@ -347,9 +463,11 @@ mod tests {
             (
                 events[0].input_tokens,
                 events[0].output_tokens,
+                events[0].cache_read_input_tokens,
+                events[0].cache_creation_input_tokens,
                 events[0].cost_usd
             ),
-            (77, 11, None)
+            (77, 11, 0, 0, None)
         );
         // The activity log learns what the request was for, never its text.
         assert_eq!(events[0].purpose, Some(purpose));

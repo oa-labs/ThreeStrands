@@ -487,6 +487,7 @@ pub async fn run(options: Options) -> Result<Report, String> {
         purpose.control = Some(requests::RequestControl {
             request_id: id.clone(),
             price: None,
+            custom_endpoint_id: None,
         });
         let start = std::time::Instant::now();
         let future = super::usage::with_recorder(

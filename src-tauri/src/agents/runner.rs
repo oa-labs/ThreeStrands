@@ -366,7 +366,9 @@ impl Runner {
                     ..Default::default()
                 });
             row.requests += 1;
-            row.input_tokens = row.input_tokens.saturating_add(event.input_tokens as i64);
+            row.input_tokens = row
+                .input_tokens
+                .saturating_add(i64::try_from(event.total_input_tokens()).unwrap_or(i64::MAX));
             row.output_tokens = row.output_tokens.saturating_add(event.output_tokens as i64);
             if let Some(cost) = event.cost_usd {
                 row.reported_cost_requests += 1;
@@ -472,6 +474,8 @@ mod tests {
                     model: model.to_string(),
                     input_tokens: *input,
                     output_tokens: *output,
+                    cache_read_input_tokens: 0,
+                    cache_creation_input_tokens: 0,
                     cost_usd: *cost,
                     purpose: None,
                 });

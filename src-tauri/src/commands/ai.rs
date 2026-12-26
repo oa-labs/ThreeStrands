@@ -127,14 +127,96 @@ pub(crate) async fn ai_test_connection(
 #[tauri::command]
 pub(crate) async fn ai_list_models(
     provider: ai::AiProvider,
+    endpoint: Option<String>,
     custom_endpoint_id: Option<String>,
 ) -> AppResult<Vec<ai::ModelInfo>> {
     // `list_models` decides per provider whether the key is sent: never to
-    // OpenRouter or Straitly, whose catalogs are public, and required by the others. A
-    // missing key is passed through rather than rejected here.
+    // OpenRouter or Straitly, whose catalogs are public, required by the other
+    // built-ins, and best-effort for a custom endpoint. A missing key is passed
+    // through rather than rejected here.
     let api_key = ai::get_key_for(provider, custom_endpoint_id.as_deref())?;
-    ai::list_models(provider, api_key.as_deref())
+    let models = ai::list_models(provider, endpoint.as_deref(), api_key.as_deref())
         .await
+        .map_err(AppError::from)?;
+    // Persist the catalog prices this list carried so request reservations
+    // resolve them natively; a storage failure never fails the listing.
+    let prices = models
+        .iter()
+        .filter_map(|model| {
+            model.price.map(|price| {
+                (
+                    ai::requests::price_key(
+                        provider.id(),
+                        custom_endpoint_id.as_deref(),
+                        &model.id,
+                    ),
+                    ai::requests::ModelPrice {
+                        input_per_million: price.input_per_million,
+                        output_per_million: price.output_per_million,
+                        cache_read_per_million: price.cache_read_per_million,
+                        cache_write_per_million: price.cache_write_per_million,
+                    },
+                )
+            })
+        })
+        .collect();
+    if let Err(error) = ai::requests::RUNTIME.set_catalog_prices(
+        provider.id(),
+        custom_endpoint_id.as_deref(),
+        prices,
+    ) {
+        log::warn!(target: "ai_provider", "could not store catalog prices: {error}");
+    }
+    Ok(models)
+}
+
+/// The native user and catalog price tables, for the settings price editors.
+#[tauri::command(async)]
+pub(crate) fn ai_model_prices_snapshot() -> AppResult<ai::requests::AiModelPricesSnapshot> {
+    ai::requests::RUNTIME
+        .prices_snapshot()
+        .map_err(AppError::from)
+}
+
+/// Saves (or with `price: null`, clears) the user's own price for one model.
+/// Returns the updated price tables.
+#[tauri::command(async)]
+pub(crate) fn set_ai_model_price(
+    provider: ai::AiProvider,
+    custom_endpoint_id: Option<String>,
+    model: String,
+    price: Option<ai::requests::ModelPrice>,
+) -> AppResult<ai::requests::AiModelPricesSnapshot> {
+    ai::requests::RUNTIME
+        .set_user_price(provider.id(), custom_endpoint_id.as_deref(), &model, price)
+        .and_then(|()| ai::requests::RUNTIME.prices_snapshot())
+        .map_err(AppError::from)
+}
+
+/// Replaces one provider slot's catalog prices (keyed by price key) with a
+/// fresh listing. Returns the updated price tables.
+#[tauri::command(async)]
+pub(crate) fn set_ai_catalog_prices(
+    provider: ai::AiProvider,
+    custom_endpoint_id: Option<String>,
+    prices: std::collections::HashMap<String, ai::requests::ModelPrice>,
+) -> AppResult<ai::requests::AiModelPricesSnapshot> {
+    ai::requests::RUNTIME
+        .set_catalog_prices(provider.id(), custom_endpoint_id.as_deref(), prices)
+        .and_then(|()| ai::requests::RUNTIME.prices_snapshot())
+        .map_err(AppError::from)
+}
+
+/// Imports price entries a legacy webview store still holds, without
+/// clobbering native entries. Returns the updated price tables.
+#[tauri::command(async)]
+pub(crate) fn sync_ai_model_prices(
+    user_prices: std::collections::HashMap<String, ai::requests::ModelPrice>,
+    catalog_prices: std::collections::HashMap<String, ai::requests::ModelPrice>,
+) -> AppResult<ai::requests::AiModelPricesSnapshot> {
+    ai::requests::RUNTIME
+        .sync_prices(user_prices, catalog_prices)
+        .and_then(|()| ai::requests::RUNTIME.prices_snapshot())
         .map_err(AppError::from)
 }
 

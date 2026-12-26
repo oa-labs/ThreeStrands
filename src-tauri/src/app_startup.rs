@@ -16,6 +16,8 @@ pub(super) fn register_ai_usage_recorder(database: Arc<Database>) {
             &event.model,
             event.input_tokens,
             event.output_tokens,
+            event.cache_read_input_tokens,
+            event.cache_creation_input_tokens,
             event.cost_usd,
         ) {
             log::warn!(target: "ai_provider", "could not record AI usage: {error}");
@@ -34,7 +36,7 @@ pub(super) fn register_ai_usage_recorder(database: Arc<Database>) {
             message_count: purpose
                 .message_count
                 .map(|count| i64::try_from(count).unwrap_or(i64::MAX)),
-            input_tokens: to_i64(event.input_tokens),
+            input_tokens: to_i64(event.total_input_tokens()),
             output_tokens: to_i64(event.output_tokens),
         };
         if let Err(error) = database.record_ai_activity(&entry) {
