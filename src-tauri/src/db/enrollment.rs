@@ -383,6 +383,10 @@ impl Database {
              DELETE FROM note_attachment_objects;
              DELETE FROM note_attachments WHERE id NOT IN (SELECT id FROM note_attachment_data);
              UPDATE note_attachments SET sealed_by=NULL, index_cid=NULL,
+                 fetch_attempts=0, fetch_after=NULL, fetch_error=NULL;
+             DELETE FROM task_attachment_objects;
+             DELETE FROM task_attachments WHERE id NOT IN (SELECT id FROM task_attachment_data);
+             UPDATE task_attachments SET sealed_by=NULL, index_cid=NULL,
                  fetch_attempts=0, fetch_after=NULL, fetch_error=NULL;",
         )?;
         tx.execute(

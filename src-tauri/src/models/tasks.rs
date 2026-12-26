@@ -182,6 +182,43 @@ pub struct UpdateGoalRequest {
     pub parent_goal_id: Option<Option<String>>,
 }
 
+/// A file attached to a task. Its description replicates
+/// (`EntityType::TaskAttachment`); its bytes travel as sealed objects and
+/// stay in `task_attachment_data` until this device downloads them.
+/// The source fields are absent (never null) when the file didn't come
+/// from mail.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskAttachment {
+    pub id: String,
+    pub task_id: String,
+    pub name: String,
+    pub mime_type: String,
+    pub size: u64,
+    /// Whether the file is a raster image, identified by its bytes.
+    pub image: bool,
+    /// Whether this device has the file. Another device's file is
+    /// unavailable until sync downloads it.
+    pub available: bool,
+    pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_attachment_id: Option<String>,
+}
+
+/// A mail attachment to copy onto a new task. The bytes are loaded in Rust
+/// (`services::load_attachment`) after the message is checked to belong to
+/// the task's conversation; raw mail bytes never cross the WebView.
+/// Constructed by the task-attachment commands in threestrands-b1b.2.
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskMailAttachmentRef {
+    pub message_id: String,
+    pub attachment_id: String,
+}
+
 fn default_task_due_kind() -> String {
     "none".to_string()
 }

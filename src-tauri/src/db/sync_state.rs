@@ -666,6 +666,7 @@ fn same_frontier_value(
     // differs only when two devices imported it from files with different
     // modification times. The working value stands.
     if entity_type == EntityType::NoteAttachment.as_str()
+        || entity_type == EntityType::TaskAttachment.as_str()
         || (entity_type == EntityType::Note.as_str() && field == "createdAt")
     {
         return true;

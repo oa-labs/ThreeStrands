@@ -48,6 +48,15 @@ pub const MAX_NOTE_ATTACHMENT_BYTES: u64 = 20 * 1024 * 1024;
 pub const MAX_SYNCED_NOTE_ATTACHMENTS: usize = 2_000;
 /// Most characters in a note attachment's file name.
 pub const MAX_NOTE_ATTACHMENT_NAME_CHARS: usize = 255;
+/// Largest file one task attachment may hold. The file's bytes travel as
+/// their own sealed objects, never inside a snapshot; the snapshot carries
+/// only the attachment's description (`EntityType::TaskAttachment`).
+pub const MAX_TASK_ATTACHMENT_BYTES: u64 = 20 * 1024 * 1024;
+/// Most attachments all tasks together may hold. Each one's description
+/// takes about 400 bytes of the snapshot, so this bounds their share.
+pub const MAX_SYNCED_TASK_ATTACHMENTS: usize = 2_000;
+/// Most characters in a task attachment's file name.
+pub const MAX_TASK_ATTACHMENT_NAME_CHARS: usize = 255;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -86,6 +95,9 @@ pub enum EntityType {
     /// A meeting time a sent reply offered, held in ThreeStrands only (never
     /// on a calendar). An earlier build cannot open a snapshot that holds one.
     OfferedTimeHold,
+    /// A file attached to a task: its name, type, size, hash, and where its
+    /// sealed bytes are. An earlier build cannot open a snapshot that holds one.
+    TaskAttachment,
 }
 
 /// Most `To` recipients one offered-time hold records.
@@ -126,6 +138,7 @@ impl EntityType {
             Self::Note => "note",
             Self::NoteAttachment => "note_attachment",
             Self::OfferedTimeHold => "offered_time_hold",
+            Self::TaskAttachment => "task_attachment",
         }
     }
 
@@ -154,6 +167,7 @@ impl EntityType {
             Self::Task => validate_task(object)?,
             Self::Note => validate_note(object)?,
             Self::NoteAttachment => validate_note_attachment(object)?,
+            Self::TaskAttachment => validate_task_attachment(object)?,
             Self::Snippet => {
                 required_string(object, "name", 200)?;
                 required_string(object, "body", 32_000)?;
@@ -390,6 +404,7 @@ impl std::str::FromStr for EntityType {
             "note" => Ok(Self::Note),
             "note_attachment" => Ok(Self::NoteAttachment),
             "offered_time_hold" => Ok(Self::OfferedTimeHold),
+            "task_attachment" => Ok(Self::TaskAttachment),
             _ => Err("Unknown synchronized entity type".to_string()),
         }
     }
@@ -531,15 +546,43 @@ fn is_lower_hex(value: &str, len: usize) -> bool {
 /// sealed parts. Optional `createdAt`. Unknown fields are allowed, as for
 /// notes.
 fn validate_note_attachment(object: &Map<String, Value>) -> Result<(), String> {
+    validate_attachment(
+        object,
+        "noteId",
+        MAX_NOTE_ATTACHMENT_NAME_CHARS,
+        MAX_NOTE_ATTACHMENT_BYTES,
+    )
+}
+
+/// A task attachment: like a note attachment, but owned by a task
+/// (`taskId`) and optionally copied from a mail attachment
+/// (`sourceMessageId` / `sourceAttachmentId`).
+fn validate_task_attachment(object: &Map<String, Value>) -> Result<(), String> {
+    validate_attachment(
+        object,
+        "taskId",
+        MAX_TASK_ATTACHMENT_NAME_CHARS,
+        MAX_TASK_ATTACHMENT_BYTES,
+    )?;
+    optional_string(object, "sourceMessageId", 2_048)?;
+    optional_string(object, "sourceAttachmentId", 2_048)
+}
+
+fn validate_attachment(
+    object: &Map<String, Value>,
+    owner_key: &str,
+    max_name_chars: usize,
+    max_bytes: u64,
+) -> Result<(), String> {
     let text = |key: &str| object.get(key).and_then(Value::as_str).unwrap_or_default();
     if !is_lower_hex(text("id"), 32) {
         return Err("id is invalid".into());
     }
-    required_string(object, "noteId", 128)?;
-    if text("noteId").chars().any(char::is_control) {
-        return Err("noteId is invalid".into());
+    required_string(object, owner_key, 128)?;
+    if text(owner_key).chars().any(char::is_control) {
+        return Err(format!("{owner_key} is invalid").into());
     }
-    required_string(object, "name", MAX_NOTE_ATTACHMENT_NAME_CHARS)?;
+    required_string(object, "name", max_name_chars)?;
     if text("name")
         .chars()
         .any(|c| c.is_control() || c == '/' || c == '\\')
@@ -562,7 +605,7 @@ fn validate_note_attachment(object: &Map<String, Value>) -> Result<(), String> {
     if object
         .get("size")
         .and_then(Value::as_u64)
-        .is_none_or(|size| size > MAX_NOTE_ATTACHMENT_BYTES)
+        .is_none_or(|size| size > max_bytes)
     {
         return Err("size is invalid".into());
     }
@@ -1151,7 +1194,8 @@ mod tests {
             | EntityType::ConversationSnooze
             | EntityType::Note
             | EntityType::NoteAttachment
-            | EntityType::OfferedTimeHold => entity_type,
+            | EntityType::OfferedTimeHold
+            | EntityType::TaskAttachment => entity_type,
         };
         for entity_type in [
             EntityType::Task,
@@ -1175,6 +1219,7 @@ mod tests {
             EntityType::Note,
             EntityType::NoteAttachment,
             EntityType::OfferedTimeHold,
+            EntityType::TaskAttachment,
         ] {
             let entity_type = listed(entity_type);
             assert_eq!(entity_type.as_str().parse::<EntityType>(), Ok(entity_type));
@@ -1770,6 +1815,118 @@ mod note_tests {
                 "{field} = {value}"
             );
         }
+    }
+
+    fn task_attachment() -> Value {
+        json!({
+            "id": "0123456789abcdef0123456789abcdef",
+            "taskId": "task-1",
+            "name": "Floor plan.png",
+            "mimeType": "image/png",
+            "size": 1024,
+            "sha256": "ab".repeat(32),
+            "sealedBy": "fedcba9876543210fedcba9876543210",
+            "index": "bafkreigh2akiscaildc",
+            "createdAt": "2026-11-09T09:00:00Z",
+        })
+    }
+
+    #[test]
+    fn task_attachment_size_is_bounded_below_at_and_above_the_limit() {
+        for (size, ok) in [
+            (MAX_TASK_ATTACHMENT_BYTES - 1, true),
+            (MAX_TASK_ATTACHMENT_BYTES, true),
+            (MAX_TASK_ATTACHMENT_BYTES + 1, false),
+        ] {
+            let mut payload = task_attachment();
+            payload["size"] = json!(size);
+            assert_eq!(
+                EntityType::TaskAttachment
+                    .validate_payload(&payload)
+                    .is_ok(),
+                ok,
+                "{size}"
+            );
+        }
+    }
+
+    #[test]
+    fn task_attachment_refuses_paths_bad_hashes_and_unsealed_files() {
+        assert!(EntityType::TaskAttachment
+            .validate_payload(&task_attachment())
+            .is_ok());
+        // The mail source fields are optional, and bounded when present.
+        let mut sourced = task_attachment();
+        sourced["sourceMessageId"] = json!("msg-1");
+        sourced["sourceAttachmentId"] = json!("att-1");
+        assert!(EntityType::TaskAttachment
+            .validate_payload(&sourced)
+            .is_ok());
+        let name_at_limit = "a".repeat(MAX_TASK_ATTACHMENT_NAME_CHARS);
+        let name_over = "a".repeat(MAX_TASK_ATTACHMENT_NAME_CHARS + 1);
+        for (field, value, ok) in [
+            ("name", json!(name_at_limit), true),
+            ("name", json!(name_over), false),
+            ("name", json!("../secrets.txt"), false),
+            ("name", json!("a\\b.txt"), false),
+            ("name", json!("line\nbreak.txt"), false),
+            ("name", json!(""), false),
+            ("id", json!("0123456789ABCDEF0123456789ABCDEF"), false),
+            ("id", json!("short"), false),
+            ("taskId", json!(""), false),
+            ("taskId", json!("a".repeat(129)), false),
+            ("taskId", json!("task\n1"), false),
+            ("taskId", json!(null), false),
+            ("sha256", json!("zz".repeat(32)), false),
+            ("sha256", json!("AB".repeat(32)), false),
+            ("mimeType", json!("text/html; charset=utf-8"), false),
+            ("mimeType", json!("image"), false),
+            ("mimeType", json!("image/"), false),
+            ("index", json!(null), false),
+            ("index", json!(""), false),
+            ("index", json!("bafy/../x"), false),
+            ("index", json!("a".repeat(129)), false),
+            ("sealedBy", json!("short"), false),
+            (
+                "sealedBy",
+                json!("fedcba9876543210fedcba9876543210fedc"),
+                false,
+            ),
+            ("size", json!(-1), false),
+            ("size", json!("1024"), false),
+            ("createdAt", json!("a".repeat(65)), false),
+            ("sourceMessageId", json!("a".repeat(2_049)), false),
+            ("sourceAttachmentId", json!("a".repeat(2_049)), false),
+            ("sourceMessageId", json!(42), false),
+        ] {
+            let mut payload = task_attachment();
+            payload[field] = value.clone();
+            assert_eq!(
+                EntityType::TaskAttachment
+                    .validate_payload(&payload)
+                    .is_ok(),
+                ok,
+                "{field} = {value}"
+            );
+        }
+        // Missing required fields are refused.
+        for field in [
+            "id", "taskId", "name", "mimeType", "size", "sha256", "sealedBy", "index",
+        ] {
+            let mut payload = task_attachment();
+            payload.as_object_mut().unwrap().remove(field);
+            assert!(
+                EntityType::TaskAttachment
+                    .validate_payload(&payload)
+                    .is_err(),
+                "missing {field}"
+            );
+        }
+        assert_eq!(EntityType::TaskAttachment.as_str(), "task_attachment");
+        assert_eq!(
+            "task_attachment".parse::<EntityType>(),
+            Ok(EntityType::TaskAttachment)
+        );
     }
 
     fn note(body: &str) -> Value {
