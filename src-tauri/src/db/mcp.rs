@@ -487,7 +487,7 @@ impl Database {
             let mut statement = connection.prepare(
                 "SELECT id, label, access_level, visible_accounts_json,
                         created_at, last_used_at, revoked_at
-                 FROM mcp_tokens ORDER BY created_at DESC, id DESC",
+                 FROM mcp_tokens ORDER BY created_at DESC, rowid DESC",
             )?;
             let rows = statement.query_map([], token_summary_from_row)?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -1193,8 +1193,23 @@ mod tests {
             .unwrap();
         assert_ne!(first.raw_token, second.raw_token);
         assert_eq!(second.token.visible_accounts, None);
-        // Distinct created_at values make newest-first deterministic
-        // even when both tokens are minted in the same instant.
+        // Equal timestamps break ties in reverse insertion order.
+        let connection = database.connection().unwrap();
+        connection
+            .execute(
+                "UPDATE mcp_tokens SET created_at='2026-01-01T00:00:00Z'",
+                [],
+            )
+            .unwrap();
+        drop(connection);
+        let tied = database.list_mcp_tokens().unwrap();
+        let tied_ids: Vec<&str> = tied.iter().map(|token| token.id.as_str()).collect();
+        assert_eq!(
+            tied_ids,
+            [second.token.id.as_str(), first.token.id.as_str()]
+        );
+
+        // Distinct created_at values order newest-first.
         let connection = database.connection().unwrap();
         connection
             .execute(

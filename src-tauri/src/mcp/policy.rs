@@ -431,14 +431,35 @@ mod tests {
 
         assert!(check_raw_token_format("").is_err());
         assert!(check_raw_token_format("   ").is_err());
-        // Above the raw bound.
-        assert!(check_raw_token_format(&"a".repeat(MAX_RAW_TOKEN_CHARS + 1)).is_err());
-        // Exactly at the raw bound but not a well-formed payload.
-        assert!(check_raw_token_format(&format!(
+        // Below, at, and above the raw length bound with the expected prefix
+        // and base64url alphabet so the length guard itself is exercised.
+        let at_minus_one = format!(
+            "{TOKEN_PREFIX}{}",
+            "a".repeat(MAX_RAW_TOKEN_CHARS - TOKEN_PREFIX.len() - 1)
+        );
+        let at_bound = format!(
             "{TOKEN_PREFIX}{}",
             "a".repeat(MAX_RAW_TOKEN_CHARS - TOKEN_PREFIX.len())
-        ))
-        .is_err());
+        );
+        let above_bound = format!(
+            "{TOKEN_PREFIX}{}",
+            "a".repeat(MAX_RAW_TOKEN_CHARS - TOKEN_PREFIX.len() + 1)
+        );
+        assert_eq!(at_minus_one.chars().count(), MAX_RAW_TOKEN_CHARS - 1);
+        assert_eq!(at_bound.chars().count(), MAX_RAW_TOKEN_CHARS);
+        assert_eq!(above_bound.chars().count(), MAX_RAW_TOKEN_CHARS + 1);
+        assert_eq!(
+            check_raw_token_format(&at_minus_one).unwrap_err(),
+            "token has an invalid format"
+        );
+        assert_eq!(
+            check_raw_token_format(&at_bound).unwrap_err(),
+            "token has an invalid format"
+        );
+        assert_eq!(
+            check_raw_token_format(&above_bound).unwrap_err(),
+            format!("token is over {MAX_RAW_TOKEN_CHARS} characters")
+        );
         // Missing prefix.
         assert!(check_raw_token_format(&valid[TOKEN_PREFIX.len()..]).is_err());
         assert!(check_raw_token_format(&format!("xx_{}", &valid[TOKEN_PREFIX.len()..])).is_err());

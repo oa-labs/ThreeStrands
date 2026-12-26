@@ -2085,3 +2085,98 @@ fn shared_retry_at_is_in_the_future_and_grows_with_attempts() {
     assert!(first.as_str() > now.as_str());
     assert!(later.as_str() > first.as_str());
 }
+
+#[cfg(desktop)]
+#[tokio::test]
+async fn mcp_tokens_never_enter_replicated_sync() {
+    use sha2::{Digest, Sha256};
+
+    let (source, peer) = (Database::open_memory(), Database::open_memory());
+    let created = source
+        .create_mcp_token(
+            "Replicated sync sentinel z7k3",
+            crate::db::mcp::McpAccessLevel::ReadOnly,
+            None,
+        )
+        .unwrap();
+    let revoked = source
+        .create_mcp_token(
+            "Revoked sentinel z7k3",
+            crate::db::mcp::McpAccessLevel::ReadOrganize,
+            None,
+        )
+        .unwrap();
+    assert!(source.revoke_mcp_token(&revoked.token.id).unwrap());
+    let created_hash = hex::encode(Sha256::digest(created.raw_token.as_bytes()));
+    let revoked_hash = hex::encode(Sha256::digest(revoked.raw_token.as_bytes()));
+
+    source.reconcile_replicated_sync_backlog().unwrap();
+    // Creating/revoking tokens and reconciling the backlog must record zero
+    // pending replicated values or entity materializations.
+    let conn = source.test_connection().unwrap();
+    for table in ["sync_values", "pending_entity_materializations"] {
+        let count: i64 = conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 0, "{table} must not record mcp_tokens");
+    }
+    drop(conn);
+
+    let source_keys = test_keys(&source);
+    let transport: Arc<dyn SyncTransport> = Arc::new(FakeTransport::new("tokens-check"));
+    push_local_state(&source, &source_keys, std::slice::from_ref(&transport))
+        .await
+        .unwrap();
+
+    // Even after push, no sync_objects row (metadata/kind/ciphertext) may carry
+    // a token sentinel; `push_local_state` only publishes normal device state.
+    let conn = source.test_connection().unwrap();
+    let mut stmt = conn
+        .prepare("SELECT cid, object_kind FROM sync_objects")
+        .unwrap();
+    let object_rows: Vec<(String, String)> = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    drop(stmt);
+    let objects_json = serde_json::to_string(&object_rows).unwrap();
+    for sentinel in [
+        "mcp_token",
+        "mcpToken",
+        "Replicated sync sentinel z7k3",
+        "Revoked sentinel z7k3",
+        created.token.id.as_str(),
+        revoked.token.id.as_str(),
+        created.raw_token.as_str(),
+        revoked.raw_token.as_str(),
+        created_hash.as_str(),
+        revoked_hash.as_str(),
+    ] {
+        assert!(!objects_json.contains(sentinel));
+    }
+    drop(conn);
+
+    // Pull onto a trusted peer: peer keeps zero tokens and no leaked references.
+    let peer_keys = test_keys(&peer);
+    trust(&peer, &source_keys);
+    pull_from_transports(&peer, &peer_keys, std::slice::from_ref(&transport))
+        .await
+        .unwrap();
+    assert!(peer.list_mcp_tokens().unwrap().is_empty());
+    let peer_json = serde_json::to_string(&peer.list_frontier_conflicts().unwrap()).unwrap();
+    for sentinel in [
+        "Replicated sync sentinel z7k3",
+        "Revoked sentinel z7k3",
+        created.token.id.as_str(),
+        revoked.token.id.as_str(),
+        created.raw_token.as_str(),
+        revoked.raw_token.as_str(),
+        created_hash.as_str(),
+        revoked_hash.as_str(),
+    ] {
+        assert!(!peer_json.contains(sentinel));
+    }
+}
