@@ -738,6 +738,19 @@ async fn request_invitation(
 ) -> ToolReturn {
     use crate::mcp::approval::ApprovalOutcome;
 
+    // Headless there is no sheet to approve an invitation: refuse
+    // at once instead of enrolling an approval nobody can decide.
+    let account_id = metadata.fields().account_id.clone();
+    if !crate::mcp::host::allows_interactive_approvals(&context.events) {
+        return fail(
+            "sending a calendar invitation requires interactive approval in the \
+             ThreeStrands desktop app",
+            McpActivityOutcome::Refused,
+            Some(&account_id),
+            None,
+            None,
+        );
+    }
     let (tool, success_status, voided_message, missing_message) = match &metadata {
         CalendarInvitationMetadata::Create(_) => (
             TOOL_CREATE,
@@ -758,7 +771,6 @@ async fn request_invitation(
         .read()
         .map(|version| version.clone())
         .unwrap_or_else(|_| "unknown".to_string());
-    let account_id = metadata.fields().account_id.clone();
     let calendar_id = metadata.fields().calendar_id.clone();
     let request = match invitation_request(
         &client_name,
