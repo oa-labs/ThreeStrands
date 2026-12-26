@@ -637,19 +637,27 @@ function applyAiPricesSnapshot(snapshot: unknown): boolean {
 }
 
 /**
- * Mirrors a price change to native storage. Failures are swallowed: the
- * local save already applied, and the next hydrate reconciles the tables.
+ * Mirrors a price change to native storage through a single serialized queue
+ * so native commits always follow JS issue order, and adopts the returned
+ * snapshot only when no newer local mutation was issued since it started.
+ * Failures are swallowed: the local save already applied, and the next
+ * hydrate reconciles the tables.
  */
-function syncAiPriceToNative(command: string, args: Record<string, unknown>): void {
-  if (!isTauri()) return;
-  try {
-    const result = invoke<unknown>(command, args) as unknown as Promise<unknown> | undefined;
-    if (result && typeof result.then === "function") {
-      void result.then((snapshot) => { applyAiPricesSnapshot(snapshot); }).catch(() => {});
+let priceMutationSeq = 0;
+let priceSyncQueue: Promise<void> = Promise.resolve();
+
+function enqueueNativePriceSync(run: () => Promise<unknown>): Promise<void> {
+  const seq = priceMutationSeq;
+  const next = priceSyncQueue.then(async () => {
+    try {
+      const snapshot = await run();
+      if (seq === priceMutationSeq) applyAiPricesSnapshot(snapshot);
+    } catch {
+      // Ignored; see `applyAiPricesSnapshot`.
     }
-  } catch {
-    // Ignored; see `applyAiPricesSnapshot`.
-  }
+  });
+  priceSyncQueue = next;
+  return next;
 }
 
 function nativeCustomEndpointId(provider: AiProvider, customEndpointId?: string | null): string | null {
@@ -679,13 +687,17 @@ export function saveAiCatalogPrices(
     ...readAiCatalogRefreshedAt(),
     [slot]: refreshedAt ?? Math.floor(Date.now() / 1000),
   };
+  priceMutationSeq += 1;
   writeAiPrices(readAiPrices(), { ...kept, ...fresh }, catalogRefreshedAt);
   notifyAiPriceListeners();
-  syncAiPriceToNative("set_ai_catalog_prices", {
-    provider,
-    customEndpointId: nativeCustomEndpointId(provider, customEndpointId),
-    prices: fresh,
-  });
+  if (isTauri()) {
+    const args = {
+      provider,
+      customEndpointId: nativeCustomEndpointId(provider, customEndpointId),
+      prices: fresh,
+    };
+    void enqueueNativePriceSync(() => invoke<unknown>("set_ai_catalog_prices", args));
+  }
 }
 
 /**
@@ -755,18 +767,22 @@ export function saveAiPrice(
   const key = aiPriceKey(provider, model, customEndpointId);
   if (price) prices[key] = price;
   else delete prices[key];
+  priceMutationSeq += 1;
   try {
     setStorageItem(PRICES_KEY, JSON.stringify(prices));
   } catch {
     // Ignored; see readAiFeatures.
   }
   notifyAiPriceListeners();
-  syncAiPriceToNative("set_ai_model_price", {
-    provider,
-    customEndpointId: nativeCustomEndpointId(provider, customEndpointId),
-    model,
-    price,
-  });
+  if (isTauri()) {
+    const args = {
+      provider,
+      customEndpointId: nativeCustomEndpointId(provider, customEndpointId),
+      model,
+      price,
+    };
+    void enqueueNativePriceSync(() => invoke<unknown>("set_ai_model_price", args));
+  }
 }
 
 /** How long a refreshed catalog stays fresh before the startup refresh runs again. */
@@ -780,53 +796,56 @@ export const AI_CATALOG_REFRESH_TTL_SECONDS = 86_400;
  */
 export async function hydrateAiModelPrices(): Promise<void> {
   if (!isTauri()) return;
-  const snapshot = await invoke<unknown>("sync_ai_model_prices", {
-    userPrices: readAiPrices(),
-    catalogPrices: readAiCatalogPrices(),
-  });
-  applyAiPricesSnapshot(snapshot);
+  const userPrices = readAiPrices();
+  const catalogPrices = readAiCatalogPrices();
+  await enqueueNativePriceSync(() => invoke<unknown>("sync_ai_model_prices", {
+    userPrices,
+    catalogPrices,
+  }));
 }
 
 const catalogRefreshInFlight = new Map<string, Promise<void>>();
 
 /**
- * Refreshes stale public and custom catalogs outside Settings: OpenRouter,
- * Straitly, and the active custom endpoint when it has a URL. A slot is stale
- * when `force` is set, it was never refreshed, or its last refresh is at
- * least {@link AI_CATALOG_REFRESH_TTL_SECONDS} old. Concurrent refreshes of a
- * slot share one fetch, and failures are swallowed so startup never breaks.
+ * Refreshes the active provider's catalog outside Settings when it is a
+ * public catalog (OpenRouter, Straitly) or a custom endpoint with a URL.
+ * Never contacts providers the user has not selected. A slot is stale when
+ * `force` is set, it was never refreshed, or its last refresh is at least
+ * {@link AI_CATALOG_REFRESH_TTL_SECONDS} old. Concurrent refreshes of a slot
+ * share one fetch, and failures are swallowed so startup never breaks.
  */
 export async function refreshAiCatalogPricesIfStale({ force = false }: { force?: boolean } = {}): Promise<void> {
   if (!isTauri()) return;
+  const provider = readAiProvider();
+  let customEndpointId: string | null = null;
+  let endpoint: string | null = null;
+  if (provider === "custom") {
+    endpoint = resolveActiveCustomEndpointUrl();
+    if (!endpoint) return;
+    customEndpointId = readAiCustomEndpointId();
+  } else if (!PUBLIC_CATALOG_PROVIDERS.includes(provider)) {
+    return;
+  }
   const now = Math.floor(Date.now() / 1000);
-  const refreshedAt = readAiCatalogRefreshedAt();
-  const jobs: Promise<void>[] = [];
-  const consider = (provider: AiProvider, customEndpointId: string | null, endpoint: string | null): void => {
-    const slot = aiPriceSlot(provider, customEndpointId);
-    const last = refreshedAt[slot];
-    if (!force && last !== undefined && now - last < AI_CATALOG_REFRESH_TTL_SECONDS) return;
-    const inFlight = catalogRefreshInFlight.get(slot);
-    if (inFlight) {
-      jobs.push(inFlight);
-      return;
+  const slot = aiPriceSlot(provider, customEndpointId);
+  const last = readAiCatalogRefreshedAt()[slot];
+  if (!force && last !== undefined && now - last < AI_CATALOG_REFRESH_TTL_SECONDS) return;
+  const inFlight = catalogRefreshInFlight.get(slot);
+  if (inFlight) {
+    await inFlight;
+    return;
+  }
+  const job = (async () => {
+    try {
+      const models = await listAiModels(provider, customEndpointId, endpoint);
+      saveAiCatalogPrices(provider, models, customEndpointId);
+    } catch {
+      // Best-effort background refresh; the cached prices stay in force.
     }
-    const job = (async () => {
-      try {
-        const models = await listAiModels(provider, customEndpointId, endpoint);
-        saveAiCatalogPrices(provider, models, customEndpointId);
-      } catch {
-        // Best-effort background refresh; the cached prices stay in force.
-      }
-    })();
-    catalogRefreshInFlight.set(slot, job);
-    void job.finally(() => { catalogRefreshInFlight.delete(slot); });
-    jobs.push(job);
-  };
-  consider("openrouter", null, null);
-  consider("straitly", null, null);
-  const customEndpoint = resolveActiveCustomEndpointUrl();
-  if (customEndpoint) consider("custom", readAiCustomEndpointId(), customEndpoint);
-  await Promise.allSettled(jobs);
+  })();
+  catalogRefreshInFlight.set(slot, job);
+  void job.finally(() => { catalogRefreshInFlight.delete(slot); });
+  await job;
 }
 
 const PROVIDER_MODELS_KEY = "threestrands.settings.ai.providerModels";
@@ -997,10 +1016,13 @@ export async function listAiModels(
     ? resolveActiveCustomEndpointUrl() || null
     : endpoint ?? null;
   if (provider === "custom" && !resolvedEndpoint?.trim()) return [];
+  const effectiveCustomEndpointId = provider === "custom" && customEndpointId === undefined && endpoint === undefined
+    ? readAiCustomEndpointId()
+    : customEndpointId;
   const result = await invoke<unknown>("ai_list_models", {
     provider,
     endpoint: resolvedEndpoint?.trim() ? resolvedEndpoint.trim() : null,
-    customEndpointId: nativeCustomEndpointId(provider, customEndpointId),
+    customEndpointId: nativeCustomEndpointId(provider, effectiveCustomEndpointId),
   });
   return Array.isArray(result) ? (result as AiModelInfo[]) : [];
 }

@@ -45,8 +45,6 @@ export type InboxAgentRunUsage = {
   requests: number;
   inputTokens: number;
   outputTokens: number;
-  cacheReadInputTokens?: number;
-  cacheCreationInputTokens?: number;
   reportedCostRequests: number;
   reportedCostUsd: number;
 };
