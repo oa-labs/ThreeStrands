@@ -633,21 +633,6 @@ struct SessionInfo {
     token_id: Option<String>,
 }
 
-/// Locks the sessions map from synchronous code (token revocation):
-/// the guard is only ever held briefly, never across an `.await`, so
-/// spinning on `try_lock` terminates without entering the runtime
-/// (where `blocking_lock` would panic).
-fn lock_sessions_sync(
-    sessions: &Arc<AsyncMutex<HashMap<String, SessionInfo>>>,
-) -> tokio::sync::MutexGuard<'_, HashMap<String, SessionInfo>> {
-    loop {
-        match sessions.try_lock() {
-            Ok(guard) => return guard,
-            Err(_) => std::thread::yield_now(),
-        }
-    }
-}
-
 impl McpHost {
     /// Starts the host listener for a data directory.
     ///
@@ -839,9 +824,9 @@ impl McpHost {
     /// `token_id`, returning how many were closed. Used when a token
     /// is revoked: aborting the session task drops its running
     /// service, which closes the client connection at once.
-    pub fn disconnect_token(&self, token_id: &str) -> usize {
+    pub async fn disconnect_token(&self, token_id: &str) -> usize {
         let target_ids: Vec<String> = {
-            let guard = lock_sessions_sync(&self.sessions);
+            let guard = self.sessions.lock().await;
             guard
                 .iter()
                 .filter(|(_, info)| info.token_id.as_deref() == Some(token_id))
@@ -852,8 +837,7 @@ impl McpHost {
             return 0;
         }
         let mut closed = 0;
-        if let Ok(tasks) = self.session_tasks.lock() {
-            let mut tasks = tasks;
+        if let Ok(mut tasks) = self.session_tasks.lock() {
             for id in &target_ids {
                 if let Some(task) = tasks.remove(id) {
                     task.abort();
@@ -862,7 +846,7 @@ impl McpHost {
             }
         }
         {
-            let mut guard = lock_sessions_sync(&self.sessions);
+            let mut guard = self.sessions.lock().await;
             for id in &target_ids {
                 guard.remove(id);
             }
@@ -993,22 +977,14 @@ impl McpHostSlot {
 
     /// Closes every live session authenticated with token
     /// `token_id`. Returns how many were closed. No-op when the
-    /// listener is off. Synchronous like
-    /// [`McpHost::disconnect_token`]: it spins on `try_lock` because
-    /// revocation must drop sessions at once, never across an await.
+    /// listener is off. Mirrors [`Self::disconnect_client`].
     /// Called by token revocation (Settings/CLI) landing next.
     #[allow(dead_code)]
-    pub fn disconnect_token(&self, token_id: &str) -> usize {
-        loop {
-            match self.inner.try_lock() {
-                Ok(guard) => {
-                    return match guard.as_ref() {
-                        Some(host) => host.disconnect_token(token_id),
-                        None => 0,
-                    };
-                }
-                Err(_) => std::thread::yield_now(),
-            }
+    pub async fn disconnect_token(&self, token_id: &str) -> usize {
+        let guard = self.inner.lock().await;
+        match guard.as_ref() {
+            Some(host) => host.disconnect_token(token_id).await,
+            None => 0,
         }
     }
 
@@ -1126,21 +1102,21 @@ async fn handle_connection_with_id(
     }
     let (read_half, write_half) = tokio::io::split(stream);
     let mut reader = tokio::io::BufReader::new(read_half);
-    let preamble = match read_preamble(&mut reader).await {
+    let mut preamble = match read_preamble(&mut reader).await {
         Ok(p) => p,
         Err(()) => return, // malformed preamble: refused without panic
     };
     let placeholder = ToolContext::for_session(&base, session_id.clone());
-    // A preamble token authenticates this session headlessly. The
-    // raw secret is verified once here and never stored: only the
-    // verified grant (or its id) lives on the session. A token that
-    // does not verify — unknown, revoked, malformed, or a failed
-    // check — fails closed: every tool call refuses and no GUI
-    // prompt is ever offered as a fallback.
+    // A preamble token authenticates this session headlessly. Consume
+    // `preamble.token` immediately so the raw secret drops after this
+    // check and never stays alive in the session future across
+    // `running.waiting().await`. A token that does not verify —
+    // unknown, revoked, malformed, or a failed check — fails closed:
+    // every tool call refuses and no GUI prompt is ever offered as a
+    // fallback.
     let mut token_id: Option<String> = None;
-    if let Some(raw_token) = &preamble.token {
+    if let Some(raw_token) = preamble.token.take() {
         let database = base.database.clone();
-        let raw_token = raw_token.clone();
         match crate::run_database_task(move || database.verify_mcp_token(&raw_token)).await {
             Ok(Some(verified)) => {
                 token_id = Some(verified.id.clone());
@@ -1150,6 +1126,21 @@ async fn handle_connection_with_id(
                 set_session_auth(&placeholder, SessionAuth::InvalidToken);
             }
         }
+    }
+    // Register the session (including `token_id`) before awaiting the
+    // handshake so a concurrent revocation/`disconnect_token` cannot
+    // miss an already-verified session in the window before
+    // `initialize` completes.
+    {
+        let mut guard = sessions.lock().await;
+        guard.insert(
+            session_id.clone(),
+            SessionInfo {
+                _preamble: preamble,
+                _client_name: "unknown".to_string(),
+                token_id,
+            },
+        );
     }
     let client_name_slot = placeholder.client_name.clone();
     let client_version_slot = placeholder.client_version.clone();
@@ -1174,10 +1165,14 @@ async fn handle_connection_with_id(
         Ok(Ok(r)) => r,
         Ok(Err(error)) => {
             log::debug!(target: "mcp", "session {session_id} ended during init: {error}");
+            let mut guard = sessions.lock().await;
+            guard.remove(&session_id);
             return;
         }
         Err(_elapsed) => {
             log::debug!(target: "mcp", "session {session_id} handshake timed out");
+            let mut guard = sessions.lock().await;
+            guard.remove(&session_id);
             return;
         }
     };
@@ -1194,6 +1189,8 @@ async fn handle_connection_with_id(
     // A name the Settings list cannot show ends the session.
     if crate::mcp::policy::check_client_name(&client_name).is_err() {
         let _ = running.close().await;
+        let mut guard = sessions.lock().await;
+        guard.remove(&session_id);
         return;
     }
     set_identity_slot(&client_name_slot, client_name.clone());
@@ -1206,18 +1203,10 @@ async fn handle_connection_with_id(
         let _ = crate::run_database_task(move || database.record_mcp_client_seen(&seen_name)).await;
     }
     {
-        // The recorded preamble never carries the raw token.
-        let mut recorded_preamble = preamble.clone();
-        recorded_preamble.token = None;
         let mut guard = sessions.lock().await;
-        guard.insert(
-            session_id.clone(),
-            SessionInfo {
-                _preamble: recorded_preamble,
-                _client_name: client_name,
-                token_id,
-            },
-        );
+        if let Some(info) = guard.get_mut(&session_id) {
+            info._client_name = client_name;
+        }
     }
     // The session lives until the client closes it or the host
     // is shut down; shutdown drops this task from the host side,

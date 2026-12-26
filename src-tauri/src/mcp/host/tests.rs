@@ -544,8 +544,8 @@ async fn disconnect_token_closes_live_token_sessions() {
     use rmcp::{model::CallToolRequestParams, service::RoleClient, ServiceExt as _};
     use tokio::io::AsyncWriteExt as _;
 
-    let dir = temp_dir("host-disconnect-token");
-    let socket_path = dir.join(SOCKET_NAME);
+    let dir = temp_dir("hdt");
+    let socket_path = socket_path_from_data_dir(&dir);
     let base = test_base(&dir);
     base.settings.write().unwrap().enabled = true;
     let created = base
@@ -585,18 +585,17 @@ async fn disconnect_token_closes_live_token_sessions() {
     .unwrap();
     assert_ne!(listed.is_error, Some(true), "token session lists accounts");
 
-    // Revocation drops the live session at once. The session is
-    // recorded after the handshake, so poll briefly for the count.
+    // Revocation drops the live session at once.
     let mut closed = 0;
     for _ in 0..200 {
-        closed = host.disconnect_token(&token_id);
+        closed = host.disconnect_token(&token_id).await;
         if closed == 1 {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(closed, 1, "disconnect_token closes the token session");
-    assert_eq!(host.disconnect_token(&token_id), 0, "already gone");
+    assert_eq!(host.disconnect_token(&token_id).await, 0, "already gone");
 
     // The client connection is closed: the next call fails instead
     // of hanging.
@@ -614,5 +613,127 @@ async fn disconnect_token_closes_live_token_sessions() {
 
     let _ = client.cancel().await;
     host.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn revoked_and_unknown_tokens_fail_closed_over_socket() {
+    use rmcp::{model::CallToolRequestParams, service::RoleClient, ServiceExt as _};
+    use tokio::io::AsyncWriteExt as _;
+
+    let dir = temp_dir("hfc");
+    let socket_path = socket_path_from_data_dir(&dir);
+    let base = test_base(&dir);
+    base.settings.write().unwrap().enabled = true;
+    let revoked = base
+        .database
+        .create_mcp_token("revoked-socket", McpAccessLevel::ReadOrganize, None)
+        .unwrap();
+    assert!(base.database.revoke_mcp_token(&revoked.token.id).unwrap());
+    let db = base.database.clone();
+    let approvals = base.approvals.clone();
+    let host = McpHost::start_at(socket_path.clone(), base).unwrap();
+
+    for token in [revoked.raw_token.as_str(), "ts_tok_not_valid"] {
+        let stream = tokio::net::UnixStream::connect(&socket_path).await.unwrap();
+        let (read_half, mut write_half) = tokio::io::split(stream);
+        let preamble = serde_json::json!({
+            "protocol_version": "2025-11-25",
+            "helper_exe": "/bin/test",
+            "token": token,
+        })
+        .to_string();
+        write_half
+            .write_all((preamble + "\n").as_bytes())
+            .await
+            .unwrap();
+        write_half.flush().await.unwrap();
+        let transport = rmcp::transport::async_rw::AsyncRwTransport::new(read_half, write_half);
+        let client: rmcp::service::RunningService<RoleClient, ()> =
+            ().serve(transport).await.unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            client.peer().call_tool(
+                CallToolRequestParams::new("list_accounts").with_arguments(serde_json::Map::new()),
+            ),
+        )
+        .await
+        .expect("invalid/revoked token must fail fast")
+        .unwrap();
+        assert_eq!(result.is_error, Some(true));
+        let text = format!("{:?}", result.content);
+        assert!(
+            text.contains("invalid or revoked MCP token"),
+            "unexpected error for {token}: {text}"
+        );
+        let _ = client.cancel().await;
+    }
+    assert!(
+        approvals.pending().is_empty(),
+        "invalid/revoked tokens must never enroll GUI approvals"
+    );
+    let activity = db.mcp_activity(10).unwrap();
+    assert!(activity.len() >= 2);
+    assert!(activity.iter().all(|row| row.client_name == "token:invalid"
+        && row.outcome == crate::db::mcp::McpActivityOutcome::Refused));
+    host.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn slot_disconnect_token_closes_live_token_sessions() {
+    use rmcp::{model::CallToolRequestParams, service::RoleClient, ServiceExt as _};
+    use tokio::io::AsyncWriteExt as _;
+
+    let dir = temp_dir("hsd");
+    let socket_path = socket_path_from_data_dir(&dir);
+    let base = test_base(&dir);
+    base.settings.write().unwrap().enabled = true;
+    let created = base
+        .database
+        .create_mcp_token("slot-test", McpAccessLevel::ReadOnly, None)
+        .unwrap();
+    let token_id = created.token.id.clone();
+    let slot = McpHostSlot::new(
+        dir.clone(),
+        McpSettings {
+            enabled: true,
+            ..Default::default()
+        },
+    );
+    slot.set_enabled(true, base).await.unwrap();
+
+    let stream = tokio::net::UnixStream::connect(&socket_path).await.unwrap();
+    let (read_half, mut write_half) = tokio::io::split(stream);
+    let preamble = serde_json::json!({
+        "protocol_version": "2025-11-25",
+        "helper_exe": "/bin/test",
+        "token": created.raw_token,
+    })
+    .to_string();
+    write_half
+        .write_all((preamble + "\n").as_bytes())
+        .await
+        .unwrap();
+    write_half.flush().await.unwrap();
+    let transport = rmcp::transport::async_rw::AsyncRwTransport::new(read_half, write_half);
+    let client: rmcp::service::RunningService<RoleClient, ()> = ().serve(transport).await.unwrap();
+    let listed = tokio::time::timeout(
+        Duration::from_secs(5),
+        client.peer().call_tool(
+            CallToolRequestParams::new("list_accounts").with_arguments(serde_json::Map::new()),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_ne!(listed.is_error, Some(true));
+
+    assert_eq!(slot.disconnect_token(&token_id).await, 1);
+    let _ = client.cancel().await;
+    let shutdown_base = test_base(&dir);
+    slot.set_enabled(false, shutdown_base).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
