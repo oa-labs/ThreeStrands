@@ -349,25 +349,85 @@ impl Database {
         operation_id: &str,
         accepted: &AcceptedFollowThrough,
     ) -> DbResult<FollowThroughSave> {
+        self.save_meeting_follow_through_inner(
+            reference,
+            destination,
+            expected_revision,
+            operation_id,
+            accepted,
+            false,
+        )
+    }
+
+    /// Like [`Self::save_meeting_follow_through`], for MCP/AI callers: a
+    /// destination note that is missing, trashed, or marked Exclude from
+    /// AI refuses as `NotFound("Note")`, checked atomically inside the
+    /// write transaction before both the revision check and receipt
+    /// replay, so a note excluded after the original save never returns
+    /// its cached section on replay.
+    pub fn save_meeting_follow_through_for_ai(
+        &self,
+        reference: &NoteReference,
+        destination: &FollowThroughDestination,
+        expected_revision: &str,
+        operation_id: &str,
+        accepted: &AcceptedFollowThrough,
+    ) -> DbResult<FollowThroughSave> {
+        self.save_meeting_follow_through_inner(
+            reference,
+            destination,
+            expected_revision,
+            operation_id,
+            accepted,
+            true,
+        )
+    }
+
+    fn save_meeting_follow_through_inner(
+        &self,
+        reference: &NoteReference,
+        destination: &FollowThroughDestination,
+        expected_revision: &str,
+        operation_id: &str,
+        accepted: &AcceptedFollowThrough,
+        for_ai: bool,
+    ) -> DbResult<FollowThroughSave> {
         if reference.kind != "event" || !reference.validate() {
             return Err(DatabaseError::invalid("Invalid event reference"));
         }
         receipts::checked_operation_id(operation_id)?;
         let scope = reference.target().map_err(DatabaseError::invalid)?;
         self.with_transaction(|tx| {
+            // The AI path loads the destination first and refuses a
+            // missing, trashed, or excluded note before receipt replay:
+            // replay must never hand back a now-excluded note's body.
+            let for_ai_note = if for_ai {
+                match super::notes::get(tx, &destination.note_id)? {
+                    Some(note) if !note.trashed && !note.exclude_from_ai => Some(note),
+                    _ => return Err(DatabaseError::NotFound("Note")),
+                }
+            } else {
+                None
+            };
             if let Some(receipt) = receipts::matching(tx, operation_id, RECEIPT_KIND, &scope)? {
                 let mut saved: FollowThroughSave =
                     serde_json::from_str(&receipt.result).map_err(super::serialization_error)?;
                 saved.replayed = true;
                 return Ok(saved);
             }
-            let note = super::notes::get(tx, &destination.note_id)?
-                .ok_or(DatabaseError::NotFound("Note"))?;
-            if note.trashed {
-                return Err(DatabaseError::invalid(
-                    "That note is in Trash. Restore it or choose another note.",
-                ));
-            }
+            let note = match for_ai_note {
+                Some(note) => note,
+                None => {
+                    let note = super::notes::get(tx, &destination.note_id)?
+                        .ok_or(DatabaseError::NotFound("Note"))?;
+                    if note.trashed {
+                        return Err(DatabaseError::invalid(
+                            "That note is in Trash. Restore it or choose another note.",
+                        ));
+                    }
+                    note
+                }
+            };
             if note.updated_at != expected_revision {
                 return Err(DatabaseError::invalid(
                     "That note changed since you started this review. Check the destination and save again.",
@@ -869,3 +929,135 @@ impl Database {
 #[cfg(test)]
 #[path = "tests/meeting_follow_through.rs"]
 mod tests;
+
+#[cfg(test)]
+mod for_ai_tests {
+    use super::*;
+    use crate::db::test_support::database;
+    use crate::meeting_follow_through::FollowThroughItem;
+
+    const ME: &str = "me@example.com";
+    const DAY: &str = "2026-11-16";
+    const OP: &str = "11111111-1111-4111-8111-111111111111";
+    const OP2: &str = "22222222-2222-4222-8222-222222222222";
+    const OP3: &str = "33333333-3333-4333-8333-333333333333";
+
+    fn occurrence(id: &str) -> NoteReference {
+        NoteReference {
+            version: 1,
+            kind: "event".into(),
+            id: id.into(),
+            account: Some(ME.into()),
+            calendar: Some("work".into()),
+            note: None,
+            contact: None,
+            series: None,
+        }
+    }
+
+    fn daily(db: &Database) -> Note {
+        db.save_daily_note(
+            DAY,
+            &format!(
+                "## Meetings\n\n- [9:30am]({}) for Sync\n  - Agenda\n",
+                occurrence("evt-1").href().unwrap()
+            ),
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    fn accepted() -> AcceptedFollowThrough {
+        AcceptedFollowThrough {
+            date: DAY.into(),
+            meeting: "Sync".into(),
+            summary: None,
+            items: vec![FollowThroughItem::Decision {
+                text: "Ship on Friday".into(),
+            }],
+            recording_id: None,
+            attach_transcript: false,
+            date_format: crate::note_meetings::MeetingNoteDateFormat::Long,
+        }
+    }
+
+    fn save_ai(
+        db: &Database,
+        note_id: &str,
+        revision: &str,
+        operation: &str,
+    ) -> DbResult<FollowThroughSave> {
+        db.save_meeting_follow_through_for_ai(
+            &occurrence("evt-1"),
+            &FollowThroughDestination {
+                note_id: note_id.into(),
+            },
+            revision,
+            operation,
+            &accepted(),
+        )
+    }
+
+    fn assert_note_not_found(result: &DbResult<FollowThroughSave>) {
+        assert!(
+            matches!(result, Err(DatabaseError::NotFound("Note"))),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn for_ai_saves_and_replays_like_the_desktop_path() {
+        let db = database();
+        let note = daily(&db);
+        let saved = save_ai(&db, &note.id, &note.updated_at, OP).unwrap();
+        assert!(!saved.replayed);
+        assert!(saved.section.contains("Ship on Friday"));
+        // Replay with the same operation id returns the first save even
+        // though the revision has since moved.
+        let replayed = save_ai(&db, &note.id, &note.updated_at, OP).unwrap();
+        assert!(replayed.replayed);
+        assert_eq!(replayed.note.updated_at, saved.note.updated_at);
+    }
+
+    #[test]
+    fn for_ai_refuses_excluded_trashed_and_missing_destinations_as_not_found() {
+        let db = database();
+        let note = daily(&db);
+        let excluded = db.create_note("Secret", "secret body").unwrap();
+        db.set_note_exclude_from_ai(&excluded.id, true).unwrap();
+        let trashed = db.create_note("Gone", "gone body").unwrap();
+        db.trash_note(&trashed.id).unwrap();
+
+        // Excluded, trashed, and missing are indistinguishable.
+        assert_note_not_found(&save_ai(&db, &excluded.id, "anything", OP));
+        assert_note_not_found(&save_ai(&db, &trashed.id, "anything", OP2));
+        assert_note_not_found(&save_ai(&db, "no-such-note", "anything", OP3));
+        // Nothing was written anywhere.
+        assert!(!db
+            .get_note(&excluded.id)
+            .unwrap()
+            .unwrap()
+            .body
+            .contains("Ship on Friday"));
+        assert!(!db
+            .get_note(&note.id)
+            .unwrap()
+            .unwrap()
+            .body
+            .contains("Ship on Friday"));
+    }
+
+    #[test]
+    fn for_ai_checks_exclusion_before_revision_and_before_replay() {
+        let db = database();
+        let note = daily(&db);
+        let saved = save_ai(&db, &note.id, &note.updated_at, OP).unwrap();
+        assert!(!saved.replayed);
+        db.set_note_exclude_from_ai(&note.id, true).unwrap();
+        // Exclusion wins over a stale revision...
+        assert_note_not_found(&save_ai(&db, &note.id, "stale-revision", OP2));
+        // ...and over receipt replay: the cached section (with the note
+        // body) must never come back for a now-excluded note.
+        assert_note_not_found(&save_ai(&db, &note.id, &saved.note.updated_at, OP));
+    }
+}

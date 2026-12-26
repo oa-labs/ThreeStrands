@@ -419,6 +419,47 @@ impl Database {
         })
     }
 
+    /// Recent recordings visible to an assistant, newest first: ad-hoc
+    /// recordings (no event) always, and event recordings only when the
+    /// event's account is in `visible_accounts`. The filter runs in SQL
+    /// before `LIMIT`/`OFFSET`, so hidden calendar accounts never distort
+    /// pages. An empty `visible_accounts` returns ad-hoc recordings only
+    /// and never errors.
+    pub fn list_recent_recordings_for_accounts(
+        &self,
+        visible_accounts: &[String],
+        limit: usize,
+        offset: usize,
+    ) -> DbResult<Vec<MeetingRecording>> {
+        let limit = i64::try_from(limit.clamp(1, 200)).unwrap_or(200);
+        let offset = i64::try_from(offset).unwrap_or(i64::MAX);
+        self.with_connection(|c| {
+            if visible_accounts.is_empty() {
+                let mut statement = c.prepare(&format!(
+                    "SELECT {RECORDING_COLUMNS} FROM meeting_recordings
+                     WHERE event_ref IS NULL
+                     ORDER BY started_at DESC, id DESC LIMIT ?1 OFFSET ?2"
+                ))?;
+                let rows = statement
+                    .query_map(params![limit, offset], |row| Ok(read_recording(c, row)))?;
+                return rows.map(|row| row?).collect();
+            }
+            let visible_json =
+                serde_json::to_string(visible_accounts).map_err(serialization_error)?;
+            let mut statement = c.prepare(&format!(
+                "SELECT {RECORDING_COLUMNS} FROM meeting_recordings
+                 WHERE event_ref IS NULL
+                    OR lower(json_extract(event_ref, '$.account'))
+                       IN (SELECT lower(value) FROM json_each(?1))
+                 ORDER BY started_at DESC, id DESC LIMIT ?2 OFFSET ?3"
+            ))?;
+            let rows = statement.query_map(params![visible_json, limit, offset], |row| {
+                Ok(read_recording(c, row))
+            })?;
+            rows.map(|row| row?).collect()
+        })
+    }
+
     /// The SQL part of "continuable" for an event occurrence: its newest
     /// recording (started_at DESC, id DESC), when that recording has an
     /// event reference, ended unexpectedly (`interrupted_at` set), is not
@@ -1716,5 +1757,72 @@ mod tests {
         let settings = database.recording_settings().unwrap();
         assert!(settings.record_meetings);
         assert!(settings.offer_to_record);
+    }
+
+    #[test]
+    fn recent_for_accounts_keeps_ad_hoc_filters_hidden_in_sql_and_paginates_exactly() {
+        let database = Database::open_memory();
+        let hidden_event = NoteReference {
+            version: 1,
+            kind: "event".into(),
+            id: "hidden-evt".into(),
+            account: Some("hidden@example.com".into()),
+            calendar: Some("primary".into()),
+            note: None,
+            contact: None,
+            series: None,
+        };
+        create(&database, "r-adhoc-old", None, "2026-01-01T10:00:00Z");
+        create(
+            &database,
+            "r-visible",
+            Some(&event("e1")),
+            "2026-01-02T10:00:00Z",
+        );
+        create(
+            &database,
+            "r-hidden",
+            Some(&hidden_event),
+            "2026-01-03T10:00:00Z",
+        );
+        create(&database, "r-adhoc-new", None, "2026-01-04T10:00:00Z");
+        create(
+            &database,
+            "r-visible-new",
+            Some(&event("e2")),
+            "2026-01-05T10:00:00Z",
+        );
+        let visible = vec!["you@example.com".to_string()];
+        fn ids<'a>(rows: &'a [MeetingRecording]) -> Vec<&'a str> {
+            rows.iter().map(|row| row.id.as_str()).collect()
+        }
+        // Hidden recordings never appear and never shrink a page: the
+        // SQL filter runs before LIMIT/OFFSET.
+        let page1 = database
+            .list_recent_recordings_for_accounts(&visible, 2, 0)
+            .unwrap();
+        assert_eq!(ids(&page1), ["r-visible-new", "r-adhoc-new"]);
+        let page2 = database
+            .list_recent_recordings_for_accounts(&visible, 2, 2)
+            .unwrap();
+        assert_eq!(ids(&page2), ["r-visible", "r-adhoc-old"]);
+        let page3 = database
+            .list_recent_recordings_for_accounts(&visible, 2, 4)
+            .unwrap();
+        assert!(page3.is_empty());
+        // Empty visible set: ad-hoc only, never an error.
+        let adhoc = database
+            .list_recent_recordings_for_accounts(&[], 10, 0)
+            .unwrap();
+        assert_eq!(ids(&adhoc), ["r-adhoc-new", "r-adhoc-old"]);
+        // Limit clamps to at least one (and at most 200).
+        let clamped = database
+            .list_recent_recordings_for_accounts(&visible, 0, 0)
+            .unwrap();
+        assert_eq!(ids(&clamped), ["r-visible-new"]);
+        let wide = database
+            .list_recent_recordings_for_accounts(&visible, 10_000, 0)
+            .unwrap();
+        assert_eq!(wide.len(), 4);
     }
 }
