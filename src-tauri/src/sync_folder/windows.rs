@@ -29,7 +29,7 @@ const FILE_OPEN: u32 = 1;
 const FILE_CREATE: u32 = 2;
 const FILE_OPEN_IF: u32 = 3;
 const OBJ_CASE_INSENSITIVE: u32 = 0x40;
-const FILE_RENAME_INFO: u32 = 3;
+const FILE_RENAME_INFORMATION: u32 = 10;
 const FILE_DISPOSITION_INFO: u32 = 4;
 const FILE_NAMES_INFORMATION: u32 = 12;
 const STATUS_NO_MORE_FILES: i32 = 0x8000_0006u32 as i32;
@@ -117,6 +117,13 @@ unsafe extern "system" {
         single_entry: u8,
         name: *mut UnicodeString,
         restart: u8,
+    ) -> i32;
+    fn NtSetInformationFile(
+        file: RawHandle,
+        status: *mut IoStatus,
+        information: *const c_void,
+        length: u32,
+        class: u32,
     ) -> i32;
     fn RtlNtStatusToDosError(status: i32) -> u32;
 }
@@ -340,17 +347,31 @@ impl Dir {
         let name_len = name.len() * size_of::<u16>();
         let mut info = RenameInformation {
             replace_if_exists: 1,
-            root_directory: self.0.as_raw_handle(),
+            root_directory: null_mut(),
             name_length: name_len as u32,
             name: [0; MAX_COMPONENT_UNITS],
         };
         info.name[..name.len()].copy_from_slice(&name);
-        set_file_information(
-            file,
-            FILE_RENAME_INFO,
-            &info,
-            size_of::<RenameInformation>(),
-        )
+        let mut status = IoStatus::default();
+        // SAFETY: `file` is live, `status` is writable, and `info` has the layout
+        // and bounded size required by `FileRenameInformation`. Passing a null
+        // `root_directory` with a simple filename (validated by `component` to
+        // contain no separators) renames `file` in place inside its existing
+        // parent directory without path resolution.
+        let result = unsafe {
+            NtSetInformationFile(
+                file.as_raw_handle(),
+                &mut status,
+                (&info as *const RenameInformation).cast(),
+                size_of::<RenameInformation>() as u32,
+                FILE_RENAME_INFORMATION,
+            )
+        };
+        if result < 0 {
+            Err(status_error(result))
+        } else {
+            Ok(())
+        }
     }
 
     pub(super) fn remove_child_file(&self, name: &str) -> io::Result<()> {

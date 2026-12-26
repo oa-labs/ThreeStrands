@@ -119,14 +119,7 @@ impl ProfileLock {
         })?;
         crate::restrict_data_dir_to_owner(data_dir);
         let lock_path = data_dir.join(LOCK_FILENAME);
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&lock_path)
-            .map_err(|error| format!("Could not open profile lock: {error}"))?;
-        lock_file_nonblocking(&file, &lock_path)?;
+        let file = open_and_lock(&lock_path)?;
         stamp_lock_file(&file);
         Ok(Self { _file: file })
     }
@@ -139,10 +132,25 @@ fn stamp_lock_file(mut file: &File) {
     let _ = file.set_len(0);
     let _ = file.seek(SeekFrom::Start(0));
     let _ = file.write_all(format!("{}\n", std::process::id()).as_bytes());
+    let _ = file.flush();
+    let _ = file.set_modified(std::time::SystemTime::now());
 }
 
 #[cfg(unix)]
-fn lock_file_nonblocking(file: &File, _lock_path: &Path) -> Result<(), String> {
+fn open_and_lock(lock_path: &Path) -> Result<File, String> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path)
+        .map_err(|error| format!("Could not open profile lock: {error}"))?;
+    lock_file_nonblocking(&file)?;
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn lock_file_nonblocking(file: &File) -> Result<(), String> {
     use std::os::unix::io::AsRawFd;
     // SAFETY: `file.as_raw_fd()` is an open descriptor valid for the duration of the call.
     let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
@@ -158,25 +166,65 @@ fn lock_file_nonblocking(file: &File, _lock_path: &Path) -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn lock_file_nonblocking(_file: &File, lock_path: &Path) -> Result<(), String> {
+const FILE_SHARE_READ: u32 = 0x0000_0001;
+#[cfg(windows)]
+const ERROR_SHARING_VIOLATION: i32 = 32;
+
+#[cfg(windows)]
+fn open_and_lock(lock_path: &Path) -> Result<File, String> {
     use std::os::windows::fs::OpenOptionsExt;
-    drop(_file);
     OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
-        .share_mode(0)
+        .truncate(false)
+        .share_mode(FILE_SHARE_READ)
         .open(lock_path)
-        .map(|_| ())
-        .map_err(|_| "This profile is already open in another ThreeStrands window.".to_string())
+        .map_err(|error| {
+            if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION) {
+                "This profile is already open in another ThreeStrands window.".into()
+            } else {
+                format!("Could not open profile lock: {error}")
+            }
+        })
 }
 
 #[cfg(not(any(unix, windows)))]
-fn lock_file_nonblocking(_file: &File, _lock_path: &Path) -> Result<(), String> {
+fn open_and_lock(lock_path: &Path) -> Result<File, String> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path)
+        .map_err(|error| format!("Could not open profile lock: {error}"))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn lock_file_nonblocking(_file: &File) -> Result<(), String> {
     Ok(())
 }
 
 /// Returns `true` if another process currently holds `.profile.lock` in `data_dir`.
+#[cfg(windows)]
+pub(crate) fn is_profile_locked(data_dir: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    let lock_path = data_dir.join(LOCK_FILENAME);
+    if !lock_path.exists() {
+        return false;
+    }
+    match OpenOptions::new()
+        .write(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&lock_path)
+    {
+        Ok(_) => false,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => true,
+    }
+}
+
+#[cfg(not(windows))]
 pub(crate) fn is_profile_locked(data_dir: &Path) -> bool {
     let lock_path = data_dir.join(LOCK_FILENAME);
     if !lock_path.exists() {
@@ -185,7 +233,7 @@ pub(crate) fn is_profile_locked(data_dir: &Path) -> bool {
     let Ok(file) = OpenOptions::new().read(true).write(true).open(&lock_path) else {
         return true;
     };
-    lock_file_nonblocking(&file, &lock_path).is_err()
+    lock_file_nonblocking(&file).is_err()
 }
 
 /// Read-only details about one profile, gathered without opening the app.

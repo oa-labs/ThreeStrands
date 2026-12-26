@@ -200,23 +200,26 @@ mod tests {
     }
 
     fn absolute_exe() -> PathBuf {
-        PathBuf::from("/Applications/ThreeStrands.app/Contents/MacOS/ThreeStrands")
+        #[cfg(windows)]
+        {
+            PathBuf::from(r"C:\Program Files\ThreeStrands\ThreeStrands.exe")
+        }
+        #[cfg(not(windows))]
+        {
+            PathBuf::from("/Applications/ThreeStrands.app/Contents/MacOS/ThreeStrands")
+        }
     }
 
     #[test]
     fn manifest_names_the_executable_with_mcp_launch() {
-        let manifest = build_manifest(&absolute_exe(), "0.214.2").unwrap();
+        let exe = absolute_exe();
+        let expected = exe.to_string_lossy();
+        let manifest = build_manifest(&exe, "0.214.2").unwrap();
         let server = &manifest["server"];
         assert_eq!(server["type"], SERVER_TYPE);
-        assert_eq!(
-            server["entry_point"],
-            "/Applications/ThreeStrands.app/Contents/MacOS/ThreeStrands"
-        );
+        assert_eq!(server["entry_point"], expected.as_ref());
         let config = &server["mcp_config"];
-        assert_eq!(
-            config["command"],
-            "/Applications/ThreeStrands.app/Contents/MacOS/ThreeStrands"
-        );
+        assert_eq!(config["command"], expected.as_ref());
         assert_eq!(config["args"], serde_json::json!(["mcp", "--launch"]));
         assert_eq!(config["env"], serde_json::json!({}));
     }
@@ -304,7 +307,8 @@ mod tests {
                 .unwrap_or(0)
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = build_bundle(&dir, &absolute_exe(), "1.2.3").unwrap();
+        let exe = absolute_exe();
+        let path = build_bundle(&dir, &exe, "1.2.3").unwrap();
         assert_eq!(path.extension().and_then(|ext| ext.to_str()), Some("mcpb"));
         assert!(path.exists());
 
@@ -334,7 +338,7 @@ mod tests {
         let manifest: serde_json::Value = serde_json::from_slice(&manifest_bytes).unwrap();
         assert_eq!(
             manifest["server"]["mcp_config"]["command"],
-            "/Applications/ThreeStrands.app/Contents/MacOS/ThreeStrands"
+            exe.to_string_lossy().as_ref()
         );
         assert_eq!(
             manifest["server"]["mcp_config"]["args"],
