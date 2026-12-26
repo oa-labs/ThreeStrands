@@ -377,6 +377,43 @@ describe("AI Settings & Models tab", () => {
     expect(await screen.findByText(/Couldn’t load the model list \(offline\)/)).toBeInTheDocument();
   });
 
+  it("clears the previous custom endpoint's models immediately when switching endpoints", async () => {
+    saveAiCustomEndpoints([
+      { id: "ep-a", name: "Endpoint A", endpoint: "https://a.example/v1" },
+      { id: "ep-b", name: "Endpoint B", endpoint: "https://b.example/v1" },
+    ]);
+    saveAiProvider("custom");
+    saveAiCustomEndpointId("ep-a");
+    saveAiEndpoint("https://a.example/v1");
+    let resolveB: (models: unknown) => void = () => {};
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "ai_request_snapshot") {
+        return { policy: { dailyBudgetUsd: null }, day: "", chargedUsd: 0, active: [], records: [], maxConcurrent: 2, maxPending: 8 };
+      }
+      if (command === "ai_api_key_configured") return true;
+      if (command === "ai_list_models") {
+        const id = (args as { customEndpointId?: string | null }).customEndpointId;
+        if (id === "ep-a") return [{ id: "model-from-a", label: null, price: { inputPerMillion: 1, outputPerMillion: 2 } }];
+        return new Promise((resolve) => { resolveB = resolve; });
+      }
+      return false;
+    });
+    render(<AiModelsSettings />);
+    const reasoning = screen.getByRole("combobox", { name: "Reasoning model" });
+    await waitFor(() => expect(listCalls()).toEqual(["custom"]));
+    fireEvent.focus(reasoning);
+    expect(await screen.findByRole("option", { name: /model-from-a/ })).toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Provider" }), { target: { value: "custom:ep-b" } });
+    fireEvent.focus(reasoning);
+    expect(screen.queryByRole("option", { name: /model-from-a/ })).not.toBeInTheDocument();
+
+    await waitFor(() => expect(listCalls()).toEqual(["custom", "custom"]));
+    await act(async () => resolveB([{ id: "model-from-b", label: null }]));
+    fireEvent.focus(reasoning);
+    expect(await screen.findByRole("option", { name: /model-from-b/ })).toBeInTheDocument();
+  });
+
   it("shows reasoning model, fast model, daily budget, and model prices on Settings & Models", async () => {
     const onOpenProviders = vi.fn();
     render(<AiModelsSettings onOpenProvidersSettings={onOpenProviders} />);

@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { AiUsageDay } from "./domain";
 import { mailClient } from "./data/client";
-import { catalogAiPrice, readAiUserPrice, saveAiPrice, useAiPrices, type AiProvider } from "./aiSettings";
+import { aiPriceKey, catalogAiPrice, readAiPrices, readAiUserPrice, saveAiPrice, useAiPrices, type AiProvider } from "./aiSettings";
 import { aiUsageTotals, formatTokens, formatUsd } from "./aiUsage";
 import { localDay } from "./calendarTime";
 import { errorMessage } from "./errors";
@@ -126,13 +126,21 @@ function ModelPrices({ provider, model, customEndpointId }: { provider: AiProvid
     }
   }, [identity, catalogRateKey, hasUserPrice, provider, model, customEndpointId]);
 
+  const clearOverride = () => {
+    saveAiPrice(provider, model, null, customEndpointId);
+    if (provider === "custom" && customEndpointId?.trim() && readAiPrices()[aiPriceKey("custom", model)] !== undefined) {
+      saveAiPrice("custom", model, null);
+    }
+  };
+
   const commitPrice = (nextInput: string, nextOutput: string) => {
     const parse = (value: string) => value.trim() === "" ? null : Number(value);
     const input = parse(nextInput);
     const output = parse(nextOutput);
     const valid = (value: number | null) => value === null || (Number.isFinite(value) && value >= 0);
     if (!valid(input) || !valid(output)) return;
-    saveAiPrice(provider, model, input === null && output === null ? null : { inputPerMillion: input ?? 0, outputPerMillion: output ?? 0 }, customEndpointId);
+    if (input === null && output === null) clearOverride();
+    else saveAiPrice(provider, model, { inputPerMillion: input ?? 0, outputPerMillion: output ?? 0 }, customEndpointId);
   };
 
   const catalogTag = formatModelPriceTag(catalogPrice);
@@ -142,8 +150,10 @@ function ModelPrices({ provider, model, customEndpointId }: { provider: AiProvid
       ? <>Prices for {model}, in US dollars per million tokens, come from the provider&rsquo;s model list. You can change them; changes stay on this device.{hasCachePricing ? " Cached input pricing at the listed cache rates also applies to cached tokens." : ""}</>
       : <>Prices for {model}, in US dollars per million tokens. Check your provider&rsquo;s pricing page; they stay on this device.</>}</p>
     {catalogPrice && userPrice ? <p className="ai-usage-price-status" role="status">
-      <span>Your price overrides the provider listed price of {catalogTag}.</span>
-      <button type="button" className="btn-link" onClick={() => saveAiPrice(provider, model, null, customEndpointId)}>Reset to Provider Price</button>
+      <span>{catalogTag === "Free"
+        ? "Your price overrides the provider’s free listed price."
+        : `Your price overrides the provider listed price of ${catalogTag}.`}</span>
+      <button type="button" className="btn-link" onClick={clearOverride}>Reset to Provider Price</button>
     </p> : null}
     <div className="ai-usage-prices">
       <label>Input Price

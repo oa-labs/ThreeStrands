@@ -205,6 +205,23 @@ describe("AiUsageSummary", () => {
     expect(screen.getAllByText("1 request · 1M tokens · $9.00").length).toBe(2);
   });
 
+  it("clears both scoped and legacy bare overrides when resetting a custom endpoint price", async () => {
+    saveAiCatalogPrices("custom", [{ id: "local", label: null, price: { inputPerMillion: 0, outputPerMillion: 0 } }], "gw");
+    saveAiPrice("custom", "local", { inputPerMillion: 3, outputPerMillion: 6 });
+    saveAiPrice("custom", "local", { inputPerMillion: 5, outputPerMillion: 10 }, "gw");
+    vi.spyOn(mailClient, "aiUsageSummary").mockResolvedValue([]);
+    render(<AiUsageSummary provider="custom" model="local" customEndpointId="gw" />);
+    await screen.findByText("Today");
+
+    const status = screen.getByRole("status");
+    expect(status).toHaveTextContent("Your price overrides the provider’s free listed price.");
+    fireEvent.click(within(status).getByRole("button", { name: "Reset to Provider Price" }));
+    expect(readAiPrices()).toEqual({});
+    const group = screen.getByRole("group", { name: "Prices for local" });
+    expect(within(group).getByLabelText("Input Price")).toHaveValue(0);
+    expect(within(group).getByLabelText("Output Price")).toHaveValue(0);
+  });
+
   it("reports a failure to load usage", async () => {
     vi.spyOn(mailClient, "aiUsageSummary").mockRejectedValue(new Error("Database is locked"));
     render(<AiUsageSummary provider="openai" model="gpt-4o" />);

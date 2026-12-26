@@ -128,9 +128,9 @@ export function AiModelsSettings({
 
   useEffect(() => {
     let active = true;
+    clearModels();
     if (provider === "none") {
       setKeyConfigured(false);
-      clearModels();
       return;
     }
     setKeyConfigured(null);
@@ -140,6 +140,11 @@ export function AiModelsSettings({
         if (!active) return;
         setKeyConfigured(configured);
         loadModels(provider, configured, customEndpointId);
+      })
+      .catch(() => {
+        if (!active) return;
+        setKeyConfigured(false);
+        clearModels();
       });
     return () => { active = false; };
   }, [provider, customEndpointId, loadModels, clearModels]);
@@ -195,6 +200,7 @@ export function AiModelsSettings({
               saveAiEndpoint(matched?.endpoint ?? "");
             }
             if (changed) {
+              clearModels();
               // Remember the outgoing provider's models, then restore the
               // incoming provider's remembered pair (or its explicit
               // default on a built-in provider).
