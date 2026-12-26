@@ -301,11 +301,13 @@ fn database_result<T>(result: db::DbResult<T>) -> AppResult<T> {
 #[path = "tests/database_task_tests.rs"]
 mod database_task_tests;
 
-#[cfg(all(test, desktop))]
+#[cfg(test)]
+#[cfg(desktop)]
 #[path = "tests/account_startup_tests.rs"]
 mod account_startup_tests;
 
-#[cfg(all(test, desktop))]
+#[cfg(test)]
+#[cfg(desktop)]
 #[path = "tests/background_failure_tests.rs"]
 mod background_failure_tests;
 
@@ -974,7 +976,8 @@ fn spawn_badge_loop(database: Arc<Database>, handle: tauri::AppHandle) {
     });
 }
 
-#[cfg(all(test, desktop))]
+#[cfg(test)]
+#[cfg(desktop)]
 #[path = "tests/startup_stagger_tests.rs"]
 mod startup_stagger_tests;
 
