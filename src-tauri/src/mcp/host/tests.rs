@@ -498,3 +498,121 @@ async fn updated_settings_reach_new_sessions_without_restart() {
     slot.set_enabled(false, base).await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn preamble_token_must_be_a_bounded_string_when_present() {
+    let with_token = Preamble::parse_line(
+        r#"{"protocol_version":"2025-11-25","helper_exe":"/bin/foo","token":"ts_tok_example"}"#,
+    )
+    .unwrap();
+    assert_eq!(with_token.token.as_deref(), Some("ts_tok_example"));
+    let without =
+        Preamble::parse_line(r#"{"protocol_version":"2025-11-25","helper_exe":"/bin/foo"}"#)
+            .unwrap();
+    assert_eq!(without.token, None);
+    // Non-strings and over-long tokens refuse the preamble cleanly.
+    for bad in [
+        r#"{"protocol_version":"2025-11-25","helper_exe":"/bin/foo","token":123}"#,
+        r#"{"protocol_version":"2025-11-25","helper_exe":"/bin/foo","token":null}"#,
+        r#"{"protocol_version":"2025-11-25","helper_exe":"/bin/foo","token":{"raw":"x"}}"#,
+    ] {
+        assert!(Preamble::parse_line(bad).is_none(), "{bad}");
+    }
+    let at_bound = format!(
+        r#"{{"protocol_version":"2025-11-25","helper_exe":"/bin/foo","token":"{}"}}"#,
+        "a".repeat(crate::mcp::policy::MAX_RAW_TOKEN_CHARS * 2)
+    );
+    assert!(Preamble::parse_line(&at_bound).is_some());
+    let over_bound = format!(
+        r#"{{"protocol_version":"2025-11-25","helper_exe":"/bin/foo","token":"{}"}}"#,
+        "a".repeat(crate::mcp::policy::MAX_RAW_TOKEN_CHARS * 2 + 1)
+    );
+    assert!(Preamble::parse_line(&over_bound).is_none());
+}
+
+#[test]
+fn allows_interactive_approvals_defaults_true_without_a_sink() {
+    assert!(allows_interactive_approvals(&None));
+    let headless: Option<Arc<dyn crate::runtime_events::AppEventSink>> =
+        Some(Arc::new(crate::runtime_events::BroadcastEventSink::new()));
+    assert!(!allows_interactive_approvals(&headless));
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn disconnect_token_closes_live_token_sessions() {
+    use rmcp::{model::CallToolRequestParams, service::RoleClient, ServiceExt as _};
+    use tokio::io::AsyncWriteExt as _;
+
+    let dir = temp_dir("host-disconnect-token");
+    let socket_path = dir.join(SOCKET_NAME);
+    let base = test_base(&dir);
+    base.settings.write().unwrap().enabled = true;
+    let created = base
+        .database
+        .create_mcp_token("socket-test", McpAccessLevel::ReadOrganize, None)
+        .unwrap();
+    let token_id = created.token.id.clone();
+    let host = McpHost::start_at(socket_path.clone(), base).unwrap();
+
+    // Connect like the helper: one preamble line carrying the token,
+    // then MCP bytes over the same socket.
+    let stream = tokio::net::UnixStream::connect(&socket_path).await.unwrap();
+    let (read_half, mut write_half) = tokio::io::split(stream);
+    let preamble = serde_json::json!({
+        "protocol_version": "2025-11-25",
+        "helper_exe": "/bin/test",
+        "token": created.raw_token,
+    })
+    .to_string();
+    write_half
+        .write_all((preamble + "\n").as_bytes())
+        .await
+        .unwrap();
+    write_half.flush().await.unwrap();
+    let transport = rmcp::transport::async_rw::AsyncRwTransport::new(read_half, write_half);
+    let client: rmcp::service::RunningService<RoleClient, ()> = ().serve(transport).await.unwrap();
+
+    // The token session runs tools with no GUI approval.
+    let listed = tokio::time::timeout(
+        Duration::from_secs(5),
+        client.peer().call_tool(
+            CallToolRequestParams::new("list_accounts").with_arguments(serde_json::Map::new()),
+        ),
+    )
+    .await
+    .expect("the token session call must answer fast")
+    .unwrap();
+    assert_ne!(listed.is_error, Some(true), "token session lists accounts");
+
+    // Revocation drops the live session at once. The session is
+    // recorded after the handshake, so poll briefly for the count.
+    let mut closed = 0;
+    for _ in 0..200 {
+        closed = host.disconnect_token(&token_id);
+        if closed == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(closed, 1, "disconnect_token closes the token session");
+    assert_eq!(host.disconnect_token(&token_id), 0, "already gone");
+
+    // The client connection is closed: the next call fails instead
+    // of hanging.
+    let after = tokio::time::timeout(
+        Duration::from_secs(5),
+        client.peer().call_tool(
+            CallToolRequestParams::new("list_accounts").with_arguments(serde_json::Map::new()),
+        ),
+    )
+    .await;
+    assert!(
+        matches!(after, Err(_) | Ok(Err(_))),
+        "a disconnected token session must not answer"
+    );
+
+    let _ = client.cancel().await;
+    host.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

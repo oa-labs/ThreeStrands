@@ -25,6 +25,12 @@ pub const MSG_NOT_RUNNING: &str =
 pub const MSG_DID_NOT_START: &str = "ThreeStrands didn't start";
 pub const MSG_TURNED_OFF: &str = "the MCP server is turned off in Settings → Connected Assistants";
 
+/// Environment variable carrying the device-local MCP capability token
+/// for headless sessions. The token is read only here, never from CLI
+/// argv (visible in `ps`), and sent in the one-line JSON preamble over
+/// the user-only socket. It is never logged or printed.
+pub const ENV_MCP_TOKEN: &str = "THREESTRANDS_MCP_TOKEN";
+
 /// The helper chose to answer `initialize` without a host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnavailableKind {
@@ -92,12 +98,23 @@ fn helper_exe_path() -> String {
         .unwrap_or_else(|_| String::new())
 }
 
-fn preamble_line() -> String {
-    let json = serde_json::json!({
+fn preamble_line_with_token(exe: &str, token: Option<&str>) -> String {
+    let mut json = serde_json::json!({
         "protocol_version": rmcp::model::ProtocolVersion::LATEST_WITH_INITIALIZE.to_string(),
-        "helper_exe": helper_exe_path(),
+        "helper_exe": exe,
     });
+    if let Some(token) = token {
+        json["token"] = serde_json::Value::String(token.to_string());
+    }
     format!("{}\n", json.to_string())
+}
+
+fn preamble_line() -> String {
+    let exe = helper_exe_path();
+    let token = std::env::var(ENV_MCP_TOKEN)
+        .ok()
+        .filter(|value| !value.is_empty());
+    preamble_line_with_token(&exe, token.as_deref())
 }
 
 /// Blocking entry used by `main` before Tauri. It never returns in helper
@@ -402,6 +419,24 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
         assert!(value["protocol_version"].as_str().is_some());
         assert!(value["helper_exe"].as_str().is_some());
+    }
+
+    #[test]
+    fn preamble_helper_omits_token_when_none_and_includes_it_when_some() {
+        assert_eq!(ENV_MCP_TOKEN, "THREESTRANDS_MCP_TOKEN");
+        let without = preamble_line_with_token("/bin/helper", None);
+        assert!(without.ends_with('\n'));
+        let value: serde_json::Value = serde_json::from_str(without.trim()).unwrap();
+        assert!(
+            value.get("token").is_none(),
+            "no token without one: {value}"
+        );
+        assert_eq!(value["helper_exe"], "/bin/helper");
+
+        let with = preamble_line_with_token("/bin/helper", Some("ts_tok_example"));
+        let value: serde_json::Value = serde_json::from_str(with.trim()).unwrap();
+        assert_eq!(value["token"], "ts_tok_example");
+        assert_eq!(value["helper_exe"], "/bin/helper");
     }
 
     // A pure test that `Can't assume socket exists`: `resolve_socket_path`

@@ -91,6 +91,7 @@ fn fixture_with_approvals(
         tool_call_permits: Arc::new(tokio::sync::Semaphore::new(
             crate::mcp::policy::MAX_CONCURRENT_TOOL_CALLS,
         )),
+        session_auth: Arc::new(RwLock::new(SessionAuth::Interactive)),
     };
     Fixture { database, context }
 }
@@ -3290,4 +3291,588 @@ async fn read_only_refuses_task_writes_but_reads() {
         structured(&call_json(&client, "list_tasks", serde_json::json!({})).await);
     assert!(listed.tasks.is_empty());
     shutdown(client, handle).await;
+}
+
+/// Mints a token in `database` and returns the raw secret plus the
+/// grant the host would verify it to.
+fn mint_token(
+    database: &crate::db::Database,
+    label: &str,
+    access: McpAccessLevel,
+    visible: Option<&BTreeSet<String>>,
+) -> (String, crate::db::mcp::VerifiedMcpToken) {
+    let created = database.create_mcp_token(label, access, visible).unwrap();
+    let verified = database
+        .verify_mcp_token(&created.raw_token)
+        .unwrap()
+        .expect("a fresh token verifies");
+    (created.raw_token, verified)
+}
+
+fn set_session_auth(context: &ToolContext, auth: SessionAuth) {
+    *context.session_auth.write().unwrap() = auth;
+}
+
+fn set_headless(context: &mut ToolContext) {
+    context.events = Some(Arc::new(crate::runtime_events::BroadcastEventSink::new())
+        as Arc<dyn crate::runtime_events::AppEventSink>);
+}
+
+fn token_digest_hex(raw: &str) -> String {
+    use sha2::Digest as _;
+    hex::encode(sha2::Sha256::digest(raw.as_bytes()))
+}
+
+/// A tool call that must answer at once (never wait out an approval
+/// timeout), failing the test if it does not.
+async fn call_fast(
+    client: &RunningService<RoleClient, ()>,
+    name: &'static str,
+    args: serde_json::Value,
+) -> CallToolResult {
+    tokio::time::timeout(Duration::from_secs(5), call_json(client, name, args))
+        .await
+        .expect("the call must fail or answer fast, not wait for approval")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn read_only_token_reads_without_approval_and_refuses_writes() {
+    // The global level is the highest so the token cap alone binds.
+    let fixture = fixture_with_approvals(
+        None,
+        McpAccessLevel::ReadOrganizeSend,
+        Arc::new(ApprovalRegistry::new()),
+    );
+    let (raw, grant) = mint_token(&fixture.database, "laptop", McpAccessLevel::ReadOnly, None);
+    set_session_auth(&fixture.context, SessionAuth::Token(grant));
+    let thread = seed_thread(
+        &fixture.database,
+        VISIBLE,
+        "token-ro-1",
+        vec![mail_message(
+            "tro1",
+            "token-ro-1",
+            "2026-03-05T14:15:00Z",
+            "token read body",
+        )],
+    );
+    let (handle, client) = duplex(fixture.context.clone()).await;
+
+    let accounts: crate::mcp::schema::ListAccountsOut =
+        structured(&call_fast(&client, "list_accounts", serde_json::json!({})).await);
+    assert!(
+        accounts
+            .accounts
+            .iter()
+            .any(|account| account.email == VISIBLE),
+        "read_only token lists accounts without approval: {accounts:?}"
+    );
+    assert!(
+        fixture.context.approvals.pending().is_empty(),
+        "a token session must never enroll a GUI approval"
+    );
+
+    let refused = call_fast(
+        &client,
+        "update_threads",
+        serde_json::json!({"threadIds": [thread.clone()], "archive": true}),
+    )
+    .await;
+    assert_eq!(refused.is_error, Some(true), "{}", text_of(&refused));
+    assert!(
+        text_of(&refused).contains("read_only"),
+        "the token cap binds: {}",
+        text_of(&refused)
+    );
+    assert!(
+        fixture.context.approvals.pending().is_empty(),
+        "a refused token write enrolls nothing"
+    );
+    assert!(
+        !fixture
+            .database
+            .get_thread(&thread)
+            .unwrap()
+            .thread
+            .archived,
+        "the refused write changed nothing"
+    );
+    shutdown(client, handle).await;
+
+    // Audit rows record the token label only — never the raw secret
+    // or its SHA-256 hash.
+    let digest = token_digest_hex(&raw);
+    let rows = fixture.database.mcp_activity(20).unwrap();
+    assert!(
+        rows.iter().any(|row| row.tool_name == "list_accounts"
+            && row.outcome == McpActivityOutcome::Ok
+            && row.client_name == "token:laptop"),
+        "token read audited by label: {rows:?}"
+    );
+    for row in &rows {
+        assert_eq!(row.client_name, "token:laptop", "{row:?}");
+        let serialized = serde_json::to_string(row).unwrap();
+        assert!(!serialized.contains(&raw), "audit leaked the raw token");
+        assert!(!serialized.contains(&digest), "audit leaked the token hash");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn read_organize_token_organizes_and_drafts_but_send_and_invite_fail_fast() {
+    let fixture = fixture_with_approvals(
+        None,
+        McpAccessLevel::ReadOrganizeSend,
+        Arc::new(ApprovalRegistry::new()),
+    );
+    let (raw, grant) = mint_token(
+        &fixture.database,
+        "worker",
+        McpAccessLevel::ReadOrganize,
+        None,
+    );
+    let token_id = grant.id.clone();
+    set_session_auth(&fixture.context, SessionAuth::Token(grant));
+    let thread = seed_thread(
+        &fixture.database,
+        VISIBLE,
+        "token-org-1",
+        vec![mail_message(
+            "torg1",
+            "token-org-1",
+            "2026-03-05T14:15:00Z",
+            "token organize body",
+        )],
+    );
+    let revision = seed_draft(
+        &fixture.database,
+        "token-send-1",
+        VISIBLE,
+        "friend@example.com",
+    );
+    adopt_calendar(&fixture, CALENDAR);
+    let (handle, client) = duplex(fixture.context.clone()).await;
+
+    // Organize and draft creation run without any approval.
+    let updated: crate::mcp::schema::UpdateThreadsOut = structured(
+        &call_fast(
+            &client,
+            "update_threads",
+            serde_json::json!({"threadIds": [thread.clone()], "archive": true}),
+        )
+        .await,
+    );
+    assert_eq!(updated.updated, vec![thread.clone()]);
+    assert!(
+        fixture
+            .database
+            .get_thread(&thread)
+            .unwrap()
+            .thread
+            .archived
+    );
+    let drafted = call_fast(
+        &client,
+        "create_draft",
+        serde_json::json!({
+            "mode": "new",
+            "accountId": VISIBLE,
+            "to": "friend@example.com",
+            "subject": "Token draft",
+            "body": "Drafted by token",
+        }),
+    )
+    .await;
+    assert_ok(&drafted);
+
+    // Sends stay approval-only: a token can never send, and the
+    // refusal is immediate with nothing enrolled or queued.
+    let send = call_fast(
+        &client,
+        "send_draft",
+        serde_json::json!({"draftId": "token-send-1", "expectedRevision": revision}),
+    )
+    .await;
+    assert_eq!(send.is_error, Some(true), "{}", text_of(&send));
+    assert!(fixture.context.approvals.pending().is_empty());
+    assert!(
+        fixture.database.outbox().unwrap().is_empty(),
+        "a token send queues nothing"
+    );
+
+    // Attendee-emailing event creation likewise fails fast.
+    let invite = call_fast(
+        &client,
+        "create_event",
+        serde_json::json!({
+            "title": "Roadmap review",
+            "start": "2026-09-21T14:00:00Z",
+            "end": "2026-09-21T15:00:00Z",
+            "attendees": ["jane@example.com"],
+        }),
+    )
+    .await;
+    assert_eq!(invite.is_error, Some(true), "{}", text_of(&invite));
+    assert!(
+        fixture.context.approvals.pending().is_empty(),
+        "a token invitation enrolls nothing"
+    );
+    shutdown(client, handle).await;
+
+    let digest = token_digest_hex(&raw);
+    let rows = fixture.database.mcp_activity(20).unwrap();
+    assert!(
+        rows.iter()
+            .any(|row| row.client_name == "token:worker" && row.tool_name == "update_threads"),
+        "token organize audited by label: {rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.client_name == "token:worker"
+            && row.tool_name == "send_draft"
+            && row.outcome == McpActivityOutcome::Refused),
+        "the refused token send is audited: {rows:?}"
+    );
+    for row in &rows {
+        let serialized = serde_json::to_string(row).unwrap();
+        assert!(!serialized.contains(&raw), "audit leaked the raw token");
+        assert!(!serialized.contains(&digest), "audit leaked the token hash");
+        assert!(!serialized.contains(&token_id), "audit leaked the token id");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn token_scoping_intersects_global_visibility() {
+    let fixture = fixture_with_approvals(
+        None,
+        McpAccessLevel::ReadOrganizeSend,
+        Arc::new(ApprovalRegistry::new()),
+    );
+    seed_thread(
+        &fixture.database,
+        VISIBLE,
+        "scope-visible",
+        vec![mail_message(
+            "sv1",
+            "scope-visible",
+            "2026-03-05T14:15:00Z",
+            "visible body",
+        )],
+    );
+    let hidden_thread = seed_thread(
+        &fixture.database,
+        HIDDEN,
+        "scope-hidden",
+        vec![mail_message(
+            "sh1",
+            "scope-hidden",
+            "2026-03-05T14:15:00Z",
+            "hidden body",
+        )],
+    );
+    adopt_calendar(&fixture, CALENDAR_OWNER);
+    let mut token_visible = BTreeSet::new();
+    token_visible.insert(VISIBLE.to_string());
+    let (_raw, grant) = mint_token(
+        &fixture.database,
+        "scoped",
+        McpAccessLevel::ReadOrganize,
+        Some(&token_visible),
+    );
+    set_session_auth(&fixture.context, SessionAuth::Token(grant.clone()));
+    let (handle, client) = duplex(fixture.context.clone()).await;
+
+    // The token grant hides HIDDEN (and the calendar owner) even
+    // though the global selection shows everything.
+    let accounts: crate::mcp::schema::ListAccountsOut =
+        structured(&call_json(&client, "list_accounts", serde_json::json!({})).await);
+    let emails: Vec<&str> = accounts
+        .accounts
+        .iter()
+        .map(|account| account.email.as_str())
+        .collect();
+    assert_eq!(emails, vec![VISIBLE], "token scope lists only its account");
+    let denied = call_json(
+        &client,
+        "get_thread",
+        serde_json::json!({"threadId": hidden_thread}),
+    )
+    .await;
+    assert_eq!(denied.is_error, Some(true), "outside the token scope");
+    assert_eq!(
+        fixture.context.visible_task_owner_ids().await,
+        vec![VISIBLE.to_string()],
+        "task owners intersect the token scope too"
+    );
+
+    // The intersection binds both ways: a global selection that
+    // excludes the token's account empties the visible list.
+    fixture.context.settings.write().unwrap().visible_accounts =
+        Some([HIDDEN.to_string()].into_iter().collect());
+    let accounts: crate::mcp::schema::ListAccountsOut =
+        structured(&call_json(&client, "list_accounts", serde_json::json!({})).await);
+    assert!(
+        accounts.accounts.is_empty(),
+        "global and token selections intersect to nothing: {accounts:?}"
+    );
+    fixture.context.settings.write().unwrap().visible_accounts = None;
+
+    // Task-owner matching ignores case while keeping the stored
+    // (calendar) spelling.
+    let mut upper = grant.clone();
+    upper.visible_accounts = Some(["CAL@EXAMPLE.COM".to_string()].into_iter().collect());
+    set_session_auth(&fixture.context, SessionAuth::Token(upper));
+    assert_eq!(
+        fixture.context.visible_task_owner_ids().await,
+        vec![CALENDAR_OWNER.to_string()]
+    );
+    shutdown(client, handle).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lowering_global_access_restricts_a_live_token_immediately() {
+    let fixture = fixture_with_approvals(
+        None,
+        McpAccessLevel::ReadOrganizeSend,
+        Arc::new(ApprovalRegistry::new()),
+    );
+    let (_raw, grant) = mint_token(
+        &fixture.database,
+        "live",
+        McpAccessLevel::ReadOrganize,
+        None,
+    );
+    set_session_auth(&fixture.context, SessionAuth::Token(grant));
+    let first = seed_thread(
+        &fixture.database,
+        VISIBLE,
+        "live-1",
+        vec![mail_message(
+            "l1",
+            "live-1",
+            "2026-03-05T14:15:00Z",
+            "live lowering one",
+        )],
+    );
+    let second = seed_thread(
+        &fixture.database,
+        VISIBLE,
+        "live-2",
+        vec![mail_message(
+            "l2",
+            "live-2",
+            "2026-03-05T14:15:00Z",
+            "live lowering two",
+        )],
+    );
+    let (handle, client) = duplex(fixture.context.clone()).await;
+
+    let updated: crate::mcp::schema::UpdateThreadsOut = structured(
+        &call_fast(
+            &client,
+            "update_threads",
+            serde_json::json!({"threadIds": [first.clone()], "archive": true}),
+        )
+        .await,
+    );
+    assert_eq!(updated.updated, vec![first]);
+
+    // Lowering the global level reaches the live token session at
+    // once: no reconnect, no stale grant.
+    fixture.context.settings.write().unwrap().access_level = McpAccessLevel::ReadOnly;
+    let refused = call_fast(
+        &client,
+        "update_threads",
+        serde_json::json!({"threadIds": [second.clone()], "archive": true}),
+    )
+    .await;
+    assert_eq!(refused.is_error, Some(true), "{}", text_of(&refused));
+    assert!(
+        text_of(&refused).contains("read_only"),
+        "{}",
+        text_of(&refused)
+    );
+    assert!(
+        !fixture
+            .database
+            .get_thread(&second)
+            .unwrap()
+            .thread
+            .archived,
+        "the lowered session changed nothing"
+    );
+    // Reads still work at the lowered level.
+    let accounts = call_fast(&client, "list_accounts", serde_json::json!({})).await;
+    assert_ok(&accounts);
+    shutdown(client, handle).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn invalid_and_revoked_tokens_fail_closed_without_approvals() {
+    let fixture = fixture_with_approvals(
+        None,
+        McpAccessLevel::ReadOrganizeSend,
+        Arc::new(ApprovalRegistry::new()),
+    );
+    let thread = seed_thread(
+        &fixture.database,
+        VISIBLE,
+        "invalid-1",
+        vec![mail_message(
+            "inv1",
+            "invalid-1",
+            "2026-03-05T14:15:00Z",
+            "invalid token body",
+        )],
+    );
+    // A revoked token verifies to nothing, so the host marks the
+    // session InvalidToken — exactly the state set here. A garbage
+    // raw token verifies to nothing the same way.
+    let (raw, grant) = mint_token(
+        &fixture.database,
+        "revoked",
+        McpAccessLevel::ReadOrganize,
+        None,
+    );
+    assert!(fixture.database.revoke_mcp_token(&grant.id).unwrap());
+    assert_eq!(fixture.database.verify_mcp_token(&raw).unwrap(), None);
+    assert_eq!(
+        fixture.database.verify_mcp_token("ts_tok_garbage").unwrap(),
+        None
+    );
+    set_session_auth(&fixture.context, SessionAuth::InvalidToken);
+    let (handle, client) = duplex(fixture.context.clone()).await;
+
+    for (tool, args) in [
+        ("list_accounts", serde_json::json!({})),
+        (
+            "update_threads",
+            serde_json::json!({"threadIds": [thread.clone()], "archive": true}),
+        ),
+    ] {
+        let refused = call_fast(&client, tool, args).await;
+        assert_eq!(refused.is_error, Some(true), "{tool}");
+        assert_eq!(
+            text_of(&refused),
+            "invalid or revoked MCP token",
+            "{tool} fails closed with the token error"
+        );
+        assert!(
+            fixture.context.approvals.pending().is_empty(),
+            "{tool} must never enroll a GUI approval"
+        );
+    }
+    assert!(
+        !fixture
+            .database
+            .get_thread(&thread)
+            .unwrap()
+            .thread
+            .archived,
+        "a fail-closed session changed nothing"
+    );
+    shutdown(client, handle).await;
+
+    let digest = token_digest_hex(&raw);
+    let rows = fixture.database.mcp_activity(20).unwrap();
+    assert!(!rows.is_empty(), "fail-closed refusals are audited");
+    for row in &rows {
+        assert_eq!(row.client_name, "token:invalid", "{row:?}");
+        assert_eq!(row.outcome, McpActivityOutcome::Refused, "{row:?}");
+        let serialized = serde_json::to_string(row).unwrap();
+        assert!(!serialized.contains(&raw), "audit leaked the raw token");
+        assert!(!serialized.contains(&digest), "audit leaked the token hash");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unauthenticated_headless_session_fails_fast_without_enrolling() {
+    let mut fixture = fixture_with_approvals(
+        None,
+        McpAccessLevel::ReadOrganizeSend,
+        Arc::new(ApprovalRegistry::new()),
+    );
+    set_headless(&mut fixture.context);
+    // Not session-approved: without a token the headless gate must
+    // refuse at once rather than enroll a sheet nobody can answer.
+    let (handle, client) = duplex(fixture.context.clone()).await;
+    let refused = call_fast(&client, "list_accounts", serde_json::json!({})).await;
+    assert_eq!(refused.is_error, Some(true));
+    let text = text_of(&refused);
+    assert!(text.contains("running headless"), "{text}");
+    assert!(text.contains("THREESTRANDS_MCP_TOKEN"), "{text}");
+    assert!(
+        fixture.context.approvals.pending().is_empty(),
+        "headless must not enroll an approval"
+    );
+    shutdown(client, handle).await;
+    let rows = fixture.database.mcp_activity(10).unwrap();
+    assert!(
+        rows.iter().any(|row| row.tool_name == "list_accounts"
+            && row.outcome == McpActivityOutcome::Refused
+            && row.client_name == "DuplexTest"),
+        "the headless refusal is audited under the client name: {rows:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn headless_send_and_invitation_dispatch_refuse_without_enrolling() {
+    // Direct dispatch (past the client gate): the tool-level
+    // headless refusals fire before any approval is enrolled.
+    let mut fixture = fixture_with_approvals(
+        None,
+        McpAccessLevel::ReadOrganizeSend,
+        Arc::new(ApprovalRegistry::new()),
+    );
+    set_headless(&mut fixture.context);
+    fixture.database.adopt_account(VISIBLE).unwrap();
+    let revision = seed_draft(
+        &fixture.database,
+        "headless-send",
+        VISIBLE,
+        "friend@example.com",
+    );
+    adopt_calendar(&fixture, CALENDAR);
+
+    let send_args = serde_json::json!({"draftId": "headless-send", "expectedRevision": revision})
+        .as_object()
+        .cloned();
+    let sent = tokio::time::timeout(
+        Duration::from_secs(5),
+        crate::mcp::tools::dispatch(&fixture.context, "send_draft", send_args),
+    )
+    .await
+    .expect("headless send must refuse fast, not wait 120s");
+    assert_eq!(sent.result.is_error, Some(true));
+    assert!(
+        text_of(&sent.result)
+            .contains("requires interactive approval in the ThreeStrands desktop app"),
+        "{}",
+        text_of(&sent.result)
+    );
+    assert_eq!(sent.outcome, McpActivityOutcome::Refused);
+    assert!(fixture.context.approvals.pending().is_empty());
+    assert!(fixture.database.outbox().unwrap().is_empty());
+
+    let invite_args = serde_json::json!({
+        "title": "Roadmap review",
+        "start": "2026-09-21T14:00:00Z",
+        "end": "2026-09-21T15:00:00Z",
+        "attendees": ["jane@example.com"],
+    })
+    .as_object()
+    .cloned();
+    let invited = tokio::time::timeout(
+        Duration::from_secs(5),
+        crate::mcp::tools::dispatch(&fixture.context, "create_event", invite_args),
+    )
+    .await
+    .expect("headless invitation must refuse fast, not wait 120s");
+    assert_eq!(invited.result.is_error, Some(true));
+    assert!(
+        text_of(&invited.result)
+            .contains("requires interactive approval in the ThreeStrands desktop app"),
+        "{}",
+        text_of(&invited.result)
+    );
+    assert_eq!(invited.outcome, McpActivityOutcome::Refused);
+    assert!(fixture.context.approvals.pending().is_empty());
 }

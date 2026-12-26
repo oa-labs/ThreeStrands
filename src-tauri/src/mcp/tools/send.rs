@@ -584,6 +584,17 @@ async fn send_draft(context: &ToolContext, arguments: Option<JsonObject>) -> Too
             Some(&draft.id),
         );
     }
+    // Headless there is no sheet to approve a send: refuse at once
+    // instead of enrolling an approval nobody can decide.
+    if !crate::mcp::host::allows_interactive_approvals(&context.events) {
+        return fail(
+            "send_draft requires interactive approval in the ThreeStrands desktop app",
+            McpActivityOutcome::Refused,
+            Some(&draft.account),
+            None,
+            Some(&draft.id),
+        );
+    }
     let participants = thread_participants(context, &draft).await;
     let fresh = new_recipients(&draft, &participants);
     let client_name = context.client_name_snapshot();

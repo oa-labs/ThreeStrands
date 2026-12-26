@@ -50,11 +50,16 @@ const PREAMBLE_TIMEOUT: Duration = Duration::from_secs(5);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One-line helper preamble, sent before any MCP bytes. The host
-/// records it per session but never forwards it to `rmcp`.
+/// records it per session but never forwards it to `rmcp`. The
+/// optional capability token authenticates a headless session; the
+/// host verifies it and never stores the raw secret (see
+/// `handle_connection_with_id`, which scrubs it before recording).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Preamble {
     pub protocol_version: String,
     pub helper_exe: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
 }
 
 impl Preamble {
@@ -71,9 +76,21 @@ impl Preamble {
         if protocol_version.len() > 64 || helper_exe.len() > 4096 {
             return None;
         }
+        // A present token must be a bounded string; anything else
+        // refuses the preamble cleanly instead of guessing.
+        let token = match object.get("token") {
+            None => None,
+            Some(value) => Some(value.as_str()?.to_string()),
+        };
+        if let Some(token) = &token {
+            if token.chars().count() > crate::mcp::policy::MAX_RAW_TOKEN_CHARS * 2 {
+                return None;
+            }
+        }
         Some(Preamble {
             protocol_version: protocol_version.to_string(),
             helper_exe: helper_exe.to_string(),
+            token,
         })
     }
 }
@@ -112,6 +129,37 @@ pub struct ToolContext {
     /// `MAX_CONCURRENT_TOOL_CALLS` permits for this session. A permit is
     /// released when its call ends, including when the client cancels it.
     pub tool_call_permits: Arc<tokio::sync::Semaphore>,
+    /// How this session authenticated: a live GUI approval
+    /// (`Interactive`), a verified capability token (`Token`), or a
+    /// token that did not verify (`InvalidToken`, fail closed).
+    /// Defaults to `Interactive` so sessions built without a token
+    /// preamble keep the existing approval flow.
+    pub session_auth: Arc<RwLock<SessionAuth>>,
+}
+
+/// How one MCP session authenticated, from the preamble token.
+/// `Interactive` sessions go through the per-session GUI approval;
+/// `Token` sessions carry a verified grant and bypass that prompt
+/// while still intersecting every live `McpSettings` bound;
+/// `InvalidToken` sessions are refused fail-closed and never fall
+/// back to a GUI prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionAuth {
+    Interactive,
+    Token(crate::db::mcp::VerifiedMcpToken),
+    InvalidToken,
+}
+
+/// Whether an approval sheet can be answered right now. `None` (unit
+/// tests without a sink) stays `true` so existing tests keep passing;
+/// a headless `BroadcastEventSink` is `false`; the desktop
+/// `TauriEventSink` is `true`.
+pub fn allows_interactive_approvals(
+    events: &Option<Arc<dyn crate::runtime_events::AppEventSink>>,
+) -> bool {
+    events
+        .as_ref()
+        .map_or(true, |sink| sink.supports_interactive_approvals())
 }
 
 /// Rank used for the access-level gate: `ReadOnly` first, then
@@ -121,6 +169,16 @@ fn access_rank(level: McpAccessLevel) -> u8 {
         McpAccessLevel::ReadOnly => 0,
         McpAccessLevel::ReadOrganize => 1,
         McpAccessLevel::ReadOrganizeSend => 2,
+    }
+}
+
+/// The access level for a rank from [`access_rank`]; ranks above the
+/// send level clamp to it.
+fn access_level_for_rank(rank: u8) -> McpAccessLevel {
+    match rank {
+        0 => McpAccessLevel::ReadOnly,
+        1 => McpAccessLevel::ReadOrganize,
+        _ => McpAccessLevel::ReadOrganizeSend,
     }
 }
 
@@ -181,19 +239,52 @@ impl ToolContext {
             .unwrap_or_default()
     }
 
-    /// The client name for the audit row, with the same poison fallback.
-    pub(crate) fn client_name_snapshot(&self) -> String {
-        self.client_name
+    /// How this session authenticated, with the poison fallback to
+    /// `Interactive` (the pre-token behavior).
+    pub(crate) fn session_auth_snapshot(&self) -> SessionAuth {
+        self.session_auth
             .read()
-            .map(|name| name.clone())
-            .unwrap_or_else(|_| "unknown".to_string())
+            .map(|auth| auth.clone())
+            .unwrap_or(SessionAuth::Interactive)
+    }
+
+    /// The client name for the audit row, with the same poison fallback.
+    /// Token sessions record only the token label (`token:<label>`),
+    /// never the secret or its hash; an unverified token records
+    /// `token:invalid`.
+    pub(crate) fn client_name_snapshot(&self) -> String {
+        match self.session_auth_snapshot() {
+            SessionAuth::Token(grant) => format!("token:{}", grant.label),
+            SessionAuth::InvalidToken => "token:invalid".to_string(),
+            SessionAuth::Interactive => self
+                .client_name
+                .read()
+                .map(|name| name.clone())
+                .unwrap_or_else(|_| "unknown".to_string()),
+        }
     }
 
     /// Whether this session's access level permits `minimum`. Stage 1
     /// reading tools pass `ReadOnly` (every level allows them); later
-    /// stages gate their tools at the level the design names.
+    /// stages gate their tools at the level the design names. A token
+    /// session's effective level is the intersection of the live
+    /// settings, the token grant, and the `ReadOrganize` cap, so a
+    /// token never grants send and a global lowering applies at once.
+    /// An invalid token refuses everything.
     pub(crate) fn require_access(&self, minimum: McpAccessLevel) -> Result<(), String> {
-        let current = self.settings_snapshot().access_level;
+        let settings_level = self.settings_snapshot().access_level;
+        let current = match self.session_auth_snapshot() {
+            SessionAuth::InvalidToken => {
+                return Err("invalid or revoked MCP token".to_string());
+            }
+            SessionAuth::Token(grant) => {
+                let rank = access_rank(settings_level)
+                    .min(access_rank(grant.access_level))
+                    .min(access_rank(McpAccessLevel::ReadOrganize));
+                access_level_for_rank(rank)
+            }
+            SessionAuth::Interactive => settings_level,
+        };
         if access_rank(current) >= access_rank(minimum) {
             Ok(())
         } else {
@@ -213,9 +304,22 @@ impl ToolContext {
             .await
             .unwrap_or_default();
         let account_ids: Vec<String> = accounts.into_iter().map(|account| account.email).collect();
-        crate::db::mcp::effective_visible_accounts(&self.settings_snapshot(), &account_ids)
-            .into_iter()
-            .collect()
+        let globally_visible: Vec<String> =
+            crate::db::mcp::effective_visible_accounts(&self.settings_snapshot(), &account_ids)
+                .into_iter()
+                .collect();
+        // A token narrows the globally visible list further; the
+        // comparison is exact for mail accounts.
+        match self.session_auth_snapshot() {
+            SessionAuth::Token(grant) => match grant.visible_accounts {
+                None => globally_visible,
+                Some(allowed) => globally_visible
+                    .into_iter()
+                    .filter(|id| allowed.contains(id))
+                    .collect(),
+            },
+            SessionAuth::Interactive | SessionAuth::InvalidToken => globally_visible,
+        }
     }
 
     /// Whether one account is visible to this assistant.
@@ -252,7 +356,23 @@ impl ToolContext {
         .await
         .unwrap_or_default();
         let owners = task_owner_ids(&lists.0, &lists.1);
-        filter_visible_task_owners(&self.settings_snapshot(), &owners)
+        let globally_visible = filter_visible_task_owners(&self.settings_snapshot(), &owners);
+        // A token narrows the globally visible owners further; the
+        // comparison ignores case, like the stored selection.
+        match self.session_auth_snapshot() {
+            SessionAuth::Token(grant) => match grant.visible_accounts {
+                None => globally_visible,
+                Some(allowed) => globally_visible
+                    .into_iter()
+                    .filter(|owner| {
+                        allowed
+                            .iter()
+                            .any(|id| id.eq_ignore_ascii_case(owner.as_str()))
+                    })
+                    .collect(),
+            },
+            SessionAuth::Interactive | SessionAuth::InvalidToken => globally_visible,
+        }
     }
 
     /// Whether one task-owner account is visible to this assistant,
@@ -277,6 +397,7 @@ impl ToolContext {
             tool_call_permits: Arc::new(tokio::sync::Semaphore::new(
                 crate::mcp::policy::MAX_CONCURRENT_TOOL_CALLS,
             )),
+            session_auth: Arc::new(RwLock::new(SessionAuth::Interactive)),
         }
     }
 }
@@ -507,6 +628,24 @@ pub struct McpHost {
 struct SessionInfo {
     _preamble: Preamble,
     _client_name: String,
+    /// The verified token's id for a token session, so revocation
+    /// can drop it. The raw token is never stored here.
+    token_id: Option<String>,
+}
+
+/// Locks the sessions map from synchronous code (token revocation):
+/// the guard is only ever held briefly, never across an `.await`, so
+/// spinning on `try_lock` terminates without entering the runtime
+/// (where `blocking_lock` would panic).
+fn lock_sessions_sync(
+    sessions: &Arc<AsyncMutex<HashMap<String, SessionInfo>>>,
+) -> tokio::sync::MutexGuard<'_, HashMap<String, SessionInfo>> {
+    loop {
+        match sessions.try_lock() {
+            Ok(guard) => return guard,
+            Err(_) => std::thread::yield_now(),
+        }
+    }
 }
 
 impl McpHost {
@@ -696,6 +835,44 @@ impl McpHost {
         closed
     }
 
+    /// Closes every live session authenticated with token
+    /// `token_id`, returning how many were closed. Used when a token
+    /// is revoked: aborting the session task drops its running
+    /// service, which closes the client connection at once.
+    pub fn disconnect_token(&self, token_id: &str) -> usize {
+        let target_ids: Vec<String> = {
+            let guard = lock_sessions_sync(&self.sessions);
+            guard
+                .iter()
+                .filter(|(_, info)| info.token_id.as_deref() == Some(token_id))
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        if target_ids.is_empty() {
+            return 0;
+        }
+        let mut closed = 0;
+        if let Ok(tasks) = self.session_tasks.lock() {
+            let mut tasks = tasks;
+            for id in &target_ids {
+                if let Some(task) = tasks.remove(id) {
+                    task.abort();
+                    closed += 1;
+                }
+            }
+        }
+        {
+            let mut guard = lock_sessions_sync(&self.sessions);
+            for id in &target_ids {
+                guard.remove(id);
+            }
+        }
+        for id in &target_ids {
+            self.approvals.forget_session(id);
+        }
+        closed
+    }
+
     /// Closes the listener and drops every live session so the
     /// client sees each connection end. Aborting a session task
     /// drops its running service, whose drop guard cancels the
@@ -814,6 +991,27 @@ impl McpHostSlot {
         }
     }
 
+    /// Closes every live session authenticated with token
+    /// `token_id`. Returns how many were closed. No-op when the
+    /// listener is off. Synchronous like
+    /// [`McpHost::disconnect_token`]: it spins on `try_lock` because
+    /// revocation must drop sessions at once, never across an await.
+    /// Called by token revocation (Settings/CLI) landing next.
+    #[allow(dead_code)]
+    pub fn disconnect_token(&self, token_id: &str) -> usize {
+        loop {
+            match self.inner.try_lock() {
+                Ok(guard) => {
+                    return match guard.as_ref() {
+                        Some(host) => host.disconnect_token(token_id),
+                        None => 0,
+                    };
+                }
+                Err(_) => std::thread::yield_now(),
+            }
+        }
+    }
+
     /// Number of live sessions, or 0 when the listener is off.
     pub async fn active_session_count(&self) -> usize {
         let guard = self.inner.lock().await;
@@ -895,6 +1093,13 @@ async fn read_preamble(
     Preamble::parse_line(text.trim()).ok_or(())
 }
 
+fn set_session_auth(context: &ToolContext, auth: SessionAuth) {
+    match context.session_auth.write() {
+        Ok(mut guard) => *guard = auth,
+        Err(poisoned) => *poisoned.into_inner() = auth,
+    }
+}
+
 fn set_identity_slot(slot: &RwLock<String>, value: String) {
     match slot.write() {
         Ok(mut guard) => *guard = value,
@@ -926,6 +1131,26 @@ async fn handle_connection_with_id(
         Err(()) => return, // malformed preamble: refused without panic
     };
     let placeholder = ToolContext::for_session(&base, session_id.clone());
+    // A preamble token authenticates this session headlessly. The
+    // raw secret is verified once here and never stored: only the
+    // verified grant (or its id) lives on the session. A token that
+    // does not verify — unknown, revoked, malformed, or a failed
+    // check — fails closed: every tool call refuses and no GUI
+    // prompt is ever offered as a fallback.
+    let mut token_id: Option<String> = None;
+    if let Some(raw_token) = &preamble.token {
+        let database = base.database.clone();
+        let raw_token = raw_token.clone();
+        match crate::run_database_task(move || database.verify_mcp_token(&raw_token)).await {
+            Ok(Some(verified)) => {
+                token_id = Some(verified.id.clone());
+                set_session_auth(&placeholder, SessionAuth::Token(verified));
+            }
+            Ok(None) | Err(_) => {
+                set_session_auth(&placeholder, SessionAuth::InvalidToken);
+            }
+        }
+    }
     let client_name_slot = placeholder.client_name.clone();
     let client_version_slot = placeholder.client_version.clone();
     let server = McpPingServer {
@@ -981,12 +1206,16 @@ async fn handle_connection_with_id(
         let _ = crate::run_database_task(move || database.record_mcp_client_seen(&seen_name)).await;
     }
     {
+        // The recorded preamble never carries the raw token.
+        let mut recorded_preamble = preamble.clone();
+        recorded_preamble.token = None;
         let mut guard = sessions.lock().await;
         guard.insert(
             session_id.clone(),
             SessionInfo {
-                _preamble: preamble,
+                _preamble: recorded_preamble,
                 _client_name: client_name,
+                token_id,
             },
         );
     }
@@ -1012,6 +1241,50 @@ async fn handle_connection_with_id(
 /// a failed check, which is audited as `Error`.
 async fn gate_client_approval(context: &ToolContext, tool_name: &str) -> Option<CallToolResult> {
     use crate::mcp::approval::ApprovalOutcome;
+    // Token sessions never reach the GUI sheet: a verified grant
+    // proceeds (the tool-level access checks still apply), and a
+    // session that presented a token but did not verify fails
+    // closed at once, audited under `token:invalid` — never a GUI
+    // fallback, never an enrolled approval.
+    match context.session_auth_snapshot() {
+        SessionAuth::InvalidToken => {
+            crate::mcp::audit::record(
+                context,
+                tool_name,
+                crate::db::mcp::McpActivityOutcome::Refused,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await;
+            return Some(CallToolResult::error(vec![ContentBlock::text(
+                "invalid or revoked MCP token",
+            )]));
+        }
+        SessionAuth::Token(_) => return None,
+        SessionAuth::Interactive => {}
+    }
+    // A headless interactive session has no sheet that can be
+    // answered: refuse at once, naming the token remedy, instead of
+    // enrolling an approval nobody can decide.
+    if !allows_interactive_approvals(&context.events) {
+        crate::mcp::audit::record(
+            context,
+            tool_name,
+            crate::db::mcp::McpActivityOutcome::Refused,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await;
+        return Some(CallToolResult::error(vec![ContentBlock::text(
+            "ThreeStrands is running headless; configure THREESTRANDS_MCP_TOKEN \
+             (or create a token with 'threestrands token create' or \
+             Settings → Connected Assistants)",
+        )]));
+    }
     let client_name = context.client_name_snapshot();
     if crate::mcp::policy::check_client_name(&client_name).is_err() {
         crate::mcp::audit::record(
