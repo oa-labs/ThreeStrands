@@ -971,6 +971,7 @@ async fn a_task_attachment_travels_in_its_own_objects_and_leaves_with_its_task()
     let task = database_b
         .create_task_with_attachments(
             &request,
+            false,
             &[AddedTaskFile {
                 name: "big.bin".into(),
                 declared_type: String::new(),

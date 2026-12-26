@@ -24,7 +24,7 @@ use crate::{
     enrollment::{self, EnrollmentStatus, JoinCodePreview, JoinCredentialsChoice},
     models::{
         CreateTaskRequest, Note, NoteLinks, NoteSave, NoteSearchHit, NoteSearchScope, NoteSummary,
-        NoteTitle, ThreadTask, UpdateTaskRequest,
+        NoteTitle, TaskAttachment, ThreadTask, UpdateTaskRequest,
     },
     replicated_sync::{FrontierConflict, ReplicatedSync},
     run_database_task,
@@ -329,6 +329,7 @@ async fn mobile_check_note_item(
 struct MobileTasks {
     standalone: Vec<ThreadTask>,
     from_notes: Vec<NoteTask>,
+    attachments: Vec<TaskAttachment>,
 }
 
 #[tauri::command]
@@ -338,6 +339,7 @@ async fn mobile_tasks(state: State<'_, MobileState>) -> AppResult<MobileTasks> {
         Ok::<_, AppError>(MobileTasks {
             standalone: db.list_tasks(None, None)?,
             from_notes: db.list_note_tasks()?,
+            attachments: db.list_task_attachments(None)?,
         })
     })
     .await

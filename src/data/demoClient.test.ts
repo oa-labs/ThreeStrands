@@ -126,6 +126,120 @@ describe("demoClient task lookup", () => {
   });
 });
 
+describe("demoClient task attachments", () => {
+  const guide = { messageId: "welcome-message", attachmentId: "demo-guide" };
+  const threadRequest = (attachments?: typeof guide[]) => ({
+    accountId: DEMO_ACCOUNT_ID,
+    threadId: "welcome",
+    sourceMessageId: null,
+    subjectSnapshot: "Welcome",
+    title: "Read the guide",
+    kind: "action" as const,
+    ...(attachments ? { attachments } : {}),
+  });
+
+  it("copies a mail file onto a new task and lists it with its source", async () => {
+    const client = createDemoClient(defaultDemoDataset());
+    const task = await client.createTask(threadRequest([guide]));
+    const attached = await client.listTaskAttachments(task.id);
+    expect(attached).toHaveLength(1);
+    expect(attached[0]).toMatchObject({
+      taskId: task.id,
+      name: "threestrands-shortcuts.txt",
+      mimeType: "text/plain",
+      size: 94,
+      image: false,
+      available: true,
+      sourceMessageId: "welcome-message",
+      sourceAttachmentId: "demo-guide",
+    });
+    expect(attached[0].createdAt).toEqual(expect.any(String));
+    expect(await client.listTaskAttachments()).toEqual(attached);
+    expect(await client.listTaskAttachments("another-task")).toEqual([]);
+  });
+
+  it("deduplicates a mail file picked twice", async () => {
+    const client = createDemoClient(defaultDemoDataset());
+    const task = await client.createTask(threadRequest([guide, guide]));
+    expect(await client.listTaskAttachments(task.id)).toHaveLength(1);
+  });
+
+  it("refuses mail files on a standalone task and creates nothing", async () => {
+    const client = createDemoClient(defaultDemoDataset());
+    await expect(client.createTask({
+      accountId: DEMO_ACCOUNT_ID, threadId: null, subjectSnapshot: null,
+      title: "Loose task", kind: "action", attachments: [guide],
+    })).rejects.toThrow("standalone");
+    expect(await client.listTasks()).toEqual([]);
+    expect(await client.listTaskAttachments()).toEqual([]);
+  });
+
+  it("refuses a file from another conversation and creates nothing", async () => {
+    const client = createDemoClient(defaultDemoDataset());
+    await expect(client.createTask(threadRequest([
+      { messageId: "roadmap-message", attachmentId: "demo-guide" },
+    ]))).rejects.toThrow("isn't part of this conversation");
+    expect(await client.listTasks()).toEqual([]);
+  });
+
+  it("refuses more than twenty unique mail files", async () => {
+    const client = createDemoClient(defaultDemoDataset());
+    const attachments = Array.from({ length: 21 }, (_, index) => ({
+      messageId: "welcome-message", attachmentId: `part-${index}`,
+    }));
+    await expect(client.createTask(threadRequest(attachments))).rejects.toThrow("at most 20");
+    expect(await client.listTasks()).toEqual([]);
+  });
+
+  it("attaches a mail file to an existing conversation task", async () => {
+    const client = createDemoClient(defaultDemoDataset());
+    const task = await client.createTask(threadRequest());
+    const attached = await client.attachMessageFileToTask(task.id, guide.messageId, guide.attachmentId);
+    expect(attached.name).toBe("threestrands-shortcuts.txt");
+    expect(await client.listTaskAttachments(task.id)).toEqual([attached]);
+
+    const standalone = await client.createTask({
+      accountId: DEMO_ACCOUNT_ID, threadId: null, subjectSnapshot: null,
+      title: "Loose task", kind: "action",
+    });
+    await expect(client.attachMessageFileToTask(standalone.id, guide.messageId, guide.attachmentId))
+      .rejects.toThrow("isn't linked to a conversation");
+    await expect(client.attachMessageFileToTask(task.id, "roadmap-message", "demo-guide"))
+      .rejects.toThrow("isn't part of this conversation");
+    await expect(client.attachMessageFileToTask("missing-task", guide.messageId, guide.attachmentId))
+      .rejects.toThrow("Task not found");
+  });
+
+  it("stores a dropped file, removing it only once", async () => {
+    const client = createDemoClient(defaultDemoDataset());
+    const task = await client.createTask(threadRequest());
+    const file = new File(["hello"], "notes.txt", { type: "text/plain" });
+    const attached = await client.addTaskAttachment(task.id, file);
+    expect(attached).toMatchObject({ taskId: task.id, name: "notes.txt", mimeType: "text/plain", size: 5, available: true });
+    expect(attached.sourceMessageId).toBeUndefined();
+
+    await expect(client.addTaskAttachment("missing-task", file)).rejects.toThrow("Task not found");
+    const oversized = new File([new Uint8Array(20 * 1024 * 1024 + 1)], "big.bin");
+    await expect(client.addTaskAttachment(task.id, oversized)).rejects.toThrow("larger than 20 MB");
+
+    expect(await client.removeTaskAttachment(attached.id)).toBe(true);
+    expect(await client.removeTaskAttachment(attached.id)).toBe(false);
+    expect(await client.listTaskAttachments(task.id)).toEqual([]);
+  });
+
+  it("opens and saves a held file, and reports one that hasn't arrived", async () => {
+    const client = createDemoClient(defaultDemoDataset());
+    const task = await client.createTask(threadRequest([guide]));
+    const [attached] = await client.listTaskAttachments(task.id);
+    await expect(client.openTaskAttachment(attached!.id)).resolves.toBeUndefined();
+    await expect(client.saveTaskAttachment(attached!.id)).resolves.toBeUndefined();
+    await expect(client.openTaskAttachment("missing-file"))
+      .rejects.toThrow("hasn't reached this device yet");
+    await expect(client.saveTaskAttachment("missing-file"))
+      .rejects.toThrow("hasn't reached this device yet");
+  });
+});
+
 describe("demoClient meeting recording", () => {
   const eventRef = { version: 1 as const, kind: "event" as const, id: "evt", account: "me@example.com", calendar: "work" };
 
@@ -713,5 +827,30 @@ describe("demoClient contact group styles", () => {
     await expect(client.updateContactGroup(created.id, { name: "Directors", color: "#ff0000", icon: null })).rejects.toThrow("color");
     await expect(client.createContactGroup("Odd", [], [], { icon: "users" })).rejects.toThrow("icon");
     expect((await client.listContactGroups()).map((group) => group.name)).not.toContain("Odd");
+  });
+});
+
+describe("demoClient task attachment edge cases", () => {
+  it("treats empty string taskId as a literal filter instead of all tasks", async () => {
+    const client = createDemoClient(defaultDemoDataset());
+    const task = await client.createTask({
+      accountId: DEMO_ACCOUNT_ID, threadId: null, subjectSnapshot: null, title: "File", kind: "action",
+    });
+    await client.addTaskAttachment(task.id, new File(["hi"], "hi.txt", { type: "text/plain" }));
+    expect(await client.listTaskAttachments()).toHaveLength(1);
+    expect(await client.listTaskAttachments("")).toEqual([]);
+  });
+
+  it("does not duplicate attachments when retrying an already-completed email task", async () => {
+    const client = createDemoClient(defaultDemoDataset());
+    const req = {
+      accountId: DEMO_ACCOUNT_ID, threadId: "welcome", sourceMessageId: "welcome-message",
+      subjectSnapshot: "Welcome", title: "Reviewed", kind: "action" as const,
+      attachments: [{ messageId: "welcome-message", attachmentId: "demo-guide" }],
+    };
+    const first = await client.createTask(req, { completed: true });
+    const second = await client.createTask(req, { completed: true });
+    expect(second.id).toBe(first.id);
+    expect(await client.listTaskAttachments(first.id)).toHaveLength(1);
   });
 });

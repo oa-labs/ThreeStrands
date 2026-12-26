@@ -72,6 +72,11 @@ pub struct AddedTaskFile {
     pub source_attachment_id: Option<String>,
 }
 
+/// Refuses a file larger than a task can hold, before anything copies it.
+pub(crate) fn check_task_attachment_size(bytes: usize) -> DbResult<()> {
+    check_attachment_size_at(bytes, MAX_TASK_ATTACHMENT_BYTES, TOO_LARGE)
+}
+
 fn check_source(value: Option<&str>, field: &str) -> DbResult<Option<String>> {
     match value {
         None | Some("") => Ok(None),
@@ -236,25 +241,43 @@ impl Database {
     pub fn create_task_with_attachments(
         &self,
         request: &CreateTaskRequest,
+        completed: bool,
         files: &[AddedTaskFile],
     ) -> DbResult<ThreadTask> {
         for file in files {
-            check_attachment_size_at(file.bytes.len(), MAX_TASK_ATTACHMENT_BYTES, TOO_LARGE)?;
+            check_task_attachment_size(file.bytes.len())?;
         }
         self.with_transaction(|tx| {
-            let task = create_task_in_tx(tx, request, false)?;
-            for file in files {
-                let id = encode_id(&random_id());
-                insert_task_attachment(
-                    tx,
-                    &id,
-                    &task.id,
-                    &file.name,
-                    &file.declared_type,
-                    &file.bytes,
-                    file.source_message_id.as_deref(),
-                    file.source_attachment_id.as_deref(),
-                )?;
+            let already_completed = if completed {
+                match (&request.thread_id, &request.source_message_id) {
+                    (Some(thread_id), Some(message_id)) => tx
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM tasks WHERE account_id=?1 AND thread_id=?2 AND source_message_id=?3 AND status='completed')",
+                            params![request.account_id, thread_id, message_id],
+                            |row| row.get(0),
+                        )?,
+                    _ => false,
+                }
+            } else {
+                false
+            };
+            let task = create_task_in_tx(tx, request, completed)?;
+            // A retry for an already-completed email task returns it unchanged
+            // instead of duplicating attachments onto it.
+            if !already_completed {
+                for file in files {
+                    let id = encode_id(&random_id());
+                    insert_task_attachment(
+                        tx,
+                        &id,
+                        &task.id,
+                        &file.name,
+                        &file.declared_type,
+                        &file.bytes,
+                        file.source_message_id.as_deref(),
+                        file.source_attachment_id.as_deref(),
+                    )?;
+                }
             }
             Ok(task)
         })
@@ -272,7 +295,7 @@ impl Database {
         source_message_id: Option<&str>,
         source_attachment_id: Option<&str>,
     ) -> DbResult<TaskAttachment> {
-        check_attachment_size_at(bytes.len(), MAX_TASK_ATTACHMENT_BYTES, TOO_LARGE)?;
+        check_task_attachment_size(bytes.len())?;
         let id = encode_id(&random_id());
         self.with_transaction(|tx| {
             let exists: bool = tx.query_row(

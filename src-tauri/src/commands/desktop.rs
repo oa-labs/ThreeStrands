@@ -340,6 +340,12 @@ pub(crate) fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + S
         commands::tasks::suggest_task_for_outbox,
         commands::tasks::link_task_to_outbox,
         commands::tasks::reconcile_tasks,
+        commands::tasks::list_task_attachments,
+        commands::tasks::attach_message_file_to_task,
+        commands::tasks::task_attachment_add,
+        commands::tasks::remove_task_attachment,
+        commands::tasks::task_attachment_open,
+        commands::tasks::task_attachment_save,
         // Notes
         commands::notes::list_recent_notes,
         commands::notes::list_starred_notes,

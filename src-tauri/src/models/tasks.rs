@@ -210,8 +210,6 @@ pub struct TaskAttachment {
 /// A mail attachment to copy onto a new task. The bytes are loaded in Rust
 /// (`services::load_attachment`) after the message is checked to belong to
 /// the task's conversation; raw mail bytes never cross the WebView.
-/// Constructed by the task-attachment commands in threestrands-b1b.2.
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskMailAttachmentRef {
