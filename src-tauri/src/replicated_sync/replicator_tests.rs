@@ -952,6 +952,173 @@ async fn a_note_attachment_with_altered_or_forged_parts_is_refused() {
 }
 
 #[tokio::test]
+async fn a_task_attachment_travels_in_its_own_objects_and_leaves_with_its_task() {
+    use crate::db::task_attachments::AddedTaskFile;
+    use threestrands_sync_envelope::limits::MAX_ATTACHMENT_PART_BYTES;
+    let (database_a, database_b) = (Database::open_memory(), Database::open_memory());
+    database_b.set_beta_features_enabled(true).unwrap();
+    let fake_transport = Arc::new(FakeTransport::new("shared"));
+    let transports: Vec<Arc<dyn SyncTransport>> = vec![fake_transport.clone()];
+    let keys_b = test_keys(&database_b);
+    // Larger than one part, so it travels as several.
+    let bytes: Vec<u8> = (0..MAX_ATTACHMENT_PART_BYTES + 10)
+        .map(|index| (index * 11 % 251) as u8)
+        .collect();
+    let request: crate::models::CreateTaskRequest = serde_json::from_value(serde_json::json!({
+        "accountId": "account@example.com", "title": "Ship it", "kind": "action"
+    }))
+    .unwrap();
+    let task = database_b
+        .create_task_with_attachments(
+            &request,
+            &[AddedTaskFile {
+                name: "big.bin".into(),
+                declared_type: String::new(),
+                bytes: bytes.clone(),
+                source_message_id: Some("msg-1".into()),
+                source_attachment_id: Some("att-1".into()),
+            }],
+        )
+        .unwrap();
+    let file = database_b.list_task_attachments(Some(&task.id)).unwrap()[0].clone();
+    let objects_before = fake_transport.object_count();
+    push_local_state(&database_b, &keys_b, &transports)
+        .await
+        .unwrap();
+    let snapshot_bytes: i64 = database_b
+        .test_connection()
+        .unwrap()
+        .query_row(
+            "SELECT SUM(length(bytes)) FROM sync_objects WHERE state_sequence IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        snapshot_bytes < 64 * 1024,
+        "the snapshot carries the file's description, not its bytes"
+    );
+
+    let keys_a = test_keys(&database_a);
+    trust(&database_a, &keys_b);
+    pull_from_transports(&database_a, &keys_a, &transports)
+        .await
+        .unwrap();
+    let seen = database_a.task_attachment(&file.id).unwrap().unwrap();
+    assert!(!seen.available);
+    assert_eq!(seen.source_message_id.as_deref(), Some("msg-1"));
+    assert_eq!(seen.source_attachment_id.as_deref(), Some("att-1"));
+    assert_eq!(
+        fetch_task_attachments(&database_a, &keys_a, &transports).await,
+        1
+    );
+    assert_eq!(
+        database_a
+            .task_attachment_bytes(&file.id)
+            .unwrap()
+            .unwrap()
+            .1,
+        bytes
+    );
+
+    // Deleting the attachment removes it on the other device, and its
+    // objects leave the connector once a snapshot without it is published.
+    let with_file = fake_transport.object_count();
+    assert!(database_b.delete_task_attachment(&file.id).unwrap());
+    push_local_state(&database_b, &keys_b, &transports)
+        .await
+        .unwrap();
+    assert!(
+        fake_transport.object_count() < with_file - 2,
+        "{} objects before the file, {with_file} with it, {} after",
+        objects_before,
+        fake_transport.object_count()
+    );
+    pull_from_transports(&database_a, &keys_a, &transports)
+        .await
+        .unwrap();
+    assert!(database_a.task_attachment(&file.id).unwrap().is_none());
+    assert!(database_a.get_task(&task.id).unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_task_attachment_with_altered_or_forged_parts_is_refused() {
+    let (database_a, database_b) = (Database::open_memory(), Database::open_memory());
+    database_b.set_beta_features_enabled(true).unwrap();
+    let fake_transport = Arc::new(FakeTransport::new("shared"));
+    let transports: Vec<Arc<dyn SyncTransport>> = vec![fake_transport.clone()];
+    let keys_b = test_keys(&database_b);
+    let task = database_b
+        .create_task(
+            &serde_json::from_value(serde_json::json!({
+                "accountId": "account@example.com", "title": "Ship it", "kind": "action"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let file = database_b
+        .add_task_attachment(
+            &task.id,
+            "a.txt",
+            "text/plain",
+            b"hello",
+            Some("msg-1"),
+            None,
+        )
+        .unwrap();
+    push_local_state(&database_b, &keys_b, &transports)
+        .await
+        .unwrap();
+    let keys_a = test_keys(&database_a);
+    trust(&database_a, &keys_b);
+    pull_from_transports(&database_a, &keys_a, &transports)
+        .await
+        .unwrap();
+
+    // Every object read comes back corrupted: the CID check refuses it.
+    fake_transport.inject_corruption_on_get(100);
+    assert_eq!(
+        fetch_task_attachments(&database_a, &keys_a, &transports).await,
+        0
+    );
+    assert!(
+        !database_a
+            .task_attachment(&file.id)
+            .unwrap()
+            .unwrap()
+            .available
+    );
+
+    // A part signed by another key than the sealer's doesn't open.
+    let impostor = at_epoch(&keys_b, keys_b.key_epoch, keys_b.k_epoch, &[]);
+    let impostor = LocalKeys {
+        signing_key: SigningKey::generate(&mut os_rng()),
+        ..impostor
+    };
+    let forged = seal_attachment(&impostor, &file.id, b"hello").unwrap();
+    let fetch = crate::db::note_attachments::AttachmentFetch {
+        id: file.id.clone(),
+        sealed_by: encode_id(keys_b.device_id.as_bytes()),
+        index_cid: forged.index_cid.clone(),
+        size: 5,
+        sha256: String::new(),
+    };
+    let forged_transport = Arc::new(FakeTransport::new("forged"));
+    for (cid, _, bytes) in &forged.objects {
+        forged_transport
+            .put_object(&TransportCid(cid.clone()), bytes)
+            .await
+            .unwrap();
+    }
+    let forged_transports: Vec<Arc<dyn SyncTransport>> = vec![forged_transport];
+    assert!(
+        fetch_attachment(&database_a, &keys_a, &forged_transports, &fetch)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn pull_skips_a_head_from_an_untrusted_device() {
     let (database_a, database_b) = (Database::open_memory(), Database::open_memory());
     let transports = fake("shared");

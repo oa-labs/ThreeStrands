@@ -232,6 +232,11 @@ impl Database {
                 repaired += 1;
             }
         }
+        for (id, payload) in self.task_attachment_sync_payloads()? {
+            if self.reconcile_one_entity(EntityType::TaskAttachment, &id, payload)? {
+                repaired += 1;
+            }
+        }
         for contact in self.list_saved_contact_profiles()? {
             repaired += usize::from(
                 self.reconcile_one_entity(
@@ -831,6 +836,9 @@ pub async fn push_local_state(
     if let Err(error) = seal_note_attachments(database, keys, &instance_ids) {
         log::warn!(target: "replicated_sync", "sealing note attachments failed: {error}");
     }
+    if let Err(error) = seal_task_attachments(database, keys, &instance_ids) {
+        log::warn!(target: "replicated_sync", "sealing task attachments failed: {error}");
+    }
     let sealed_snapshot = database.seal_local_state(keys, &instance_ids)?;
 
     let mut delivered = 0usize;
@@ -1148,9 +1156,18 @@ const MAX_CHUNKS_PER_ATTACHMENT_PART: usize = 64;
 /// wait for the next cycle. One file is always tried, whatever its size.
 const MAX_ATTACHMENT_FETCH_BYTES_PER_CYCLE: u64 = 64 * 1024 * 1024;
 
-/// Seals one file for the group: split into parts, each sealed and signed
-/// by this device, plus the index listing them.
+/// Seals one note file for the group: split into parts, each sealed and
+/// signed by this device, plus the index listing them.
 pub(crate) fn seal_note_attachment(
+    keys: &LocalKeys,
+    id: &str,
+    bytes: &[u8],
+) -> Result<crate::db::note_attachments::SealedAttachment, String> {
+    seal_attachment(keys, id, bytes)
+}
+
+/// Seals one file (a note's or a task's) for the group.
+fn seal_attachment(
     keys: &LocalKeys,
     id: &str,
     bytes: &[u8],
@@ -1204,6 +1221,25 @@ pub(crate) fn seal_note_attachment(
     })
 }
 
+/// Seals every task file this device holds that the group doesn't have
+/// yet, and schedules it for delivery.
+pub(crate) fn seal_task_attachments(
+    database: &Database,
+    keys: &LocalKeys,
+    transports: &[TransportInstanceId],
+) -> Result<usize, String> {
+    let mut sealed = 0;
+    for id in database.task_attachments_to_seal()? {
+        let Some((_, bytes)) = database.task_attachment_bytes(&id)? else {
+            continue;
+        };
+        let objects = seal_attachment(keys, &id, &bytes)?;
+        database.store_sealed_task_attachment(&id, &objects, transports)?;
+        sealed += 1;
+    }
+    Ok(sealed)
+}
+
 /// Seals every file this device holds that the group doesn't have yet, and
 /// schedules it for delivery. Pure local work, like sealing a snapshot.
 pub(crate) fn seal_note_attachments(
@@ -1240,11 +1276,21 @@ async fn fetch_verified_object(
     Err(last_error)
 }
 
-/// Downloads, opens, and reassembles one file another device sealed. Every
-/// object is checked against its CID, every part against its signer and
-/// position; the caller checks the result's size and hash against the
-/// record.
+/// Downloads, opens, and reassembles one note file another device sealed.
 async fn fetch_note_attachment(
+    database: &Database,
+    keys: &LocalKeys,
+    transports: &[Arc<dyn SyncTransport>],
+    fetch: &crate::db::note_attachments::AttachmentFetch,
+) -> Result<Vec<u8>, String> {
+    fetch_attachment(database, keys, transports, fetch).await
+}
+
+/// Downloads, opens, and reassembles one file (a note's or a task's)
+/// another device sealed. Every object is checked against its CID, every
+/// part against its signer and position; the caller checks the result's
+/// size and hash against the record.
+async fn fetch_attachment(
     database: &Database,
     keys: &LocalKeys,
     transports: &[Arc<dyn SyncTransport>],
@@ -1343,6 +1389,51 @@ pub(crate) async fn fetch_note_attachments(
                 if let Err(error) = database.record_note_attachment_fetch_failure(&fetch.id, &error)
                 {
                     log::warn!(target: "replicated_sync", "recording a note attachment download failure failed: {error}");
+                }
+            }
+        }
+    }
+    stored
+}
+
+/// Downloads other devices' task files this device doesn't have, up to a
+/// byte budget per cycle. A failure is recorded and retried later with
+/// backoff; it never fails the sync cycle. Returns how many files were
+/// stored.
+pub(crate) async fn fetch_task_attachments(
+    database: &Database,
+    keys: &LocalKeys,
+    transports: &[Arc<dyn SyncTransport>],
+) -> usize {
+    let pending = match database.task_attachments_to_fetch() {
+        Ok(pending) => pending,
+        Err(error) => {
+            log::warn!(target: "replicated_sync", "listing task attachments to download failed: {error}");
+            return 0;
+        }
+    };
+    let mut fetched_bytes = 0u64;
+    let mut stored = 0;
+    for fetch in pending {
+        if fetched_bytes > 0 && fetched_bytes + fetch.size > MAX_ATTACHMENT_FETCH_BYTES_PER_CYCLE {
+            break;
+        }
+        let result = match fetch_attachment(database, keys, transports, &fetch).await {
+            Ok(bytes) => {
+                fetched_bytes += bytes.len() as u64;
+                database
+                    .store_fetched_task_attachment(&fetch, &bytes)
+                    .map_err(String::from)
+            }
+            Err(error) => Err(error),
+        };
+        match result {
+            Ok(()) => stored += 1,
+            Err(error) => {
+                log::debug!(target: "replicated_sync", "downloading task attachment {} failed: {error}", fetch.id);
+                if let Err(error) = database.record_task_attachment_fetch_failure(&fetch.id, &error)
+                {
+                    log::warn!(target: "replicated_sync", "recording a task attachment download failure failed: {error}");
                 }
             }
         }
@@ -1922,9 +2013,22 @@ impl ReplicatedSync {
                 log::warn!(target: "replicated_sync", "removing orphaned note files failed: {error}")
             }
         }
+        // Files whose task was deleted on another device while they were
+        // being added go before anything downloads them.
+        match self.database.delete_orphaned_task_attachments() {
+            Ok(0) => {}
+            Ok(removed) => {
+                log::info!(target: "replicated_sync", "removed {removed} task files whose task was deleted")
+            }
+            Err(error) => {
+                log::warn!(target: "replicated_sync", "removing orphaned task files failed: {error}")
+            }
+        }
         // Android v1 displays file references and does not need their bytes.
         #[cfg(desktop)]
         fetch_note_attachments(&self.database, &keys, &transports).await;
+        #[cfg(desktop)]
+        fetch_task_attachments(&self.database, &keys, &transports).await;
         if let Err(error) =
             crate::enrollment::share_keys_with_lagging_peers(&self.database, &keys, &transports)
                 .await

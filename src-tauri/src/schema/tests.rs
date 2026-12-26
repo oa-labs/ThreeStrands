@@ -350,6 +350,10 @@ const ABOVE_BASELINE_OBJECTS: &[&str] = &[
     "table:message_smime_verification",
     "table:smime_certificates",
     "table:signing_preferences",
+    "table:task_attachments",
+    "index:task_attachments_by_task",
+    "table:task_attachment_data",
+    "table:task_attachment_objects",
 ];
 
 #[test]
@@ -1619,6 +1623,104 @@ fn v166_adds_cache_token_columns_to_ai_usage_and_keeps_rows() {
         )
         .unwrap();
     assert_eq!(row, (42, 13));
+}
+
+#[test]
+fn v167_adds_task_attachment_tables_and_keeps_existing_tasks() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
+    super::migrate(&mut connection).unwrap();
+    // Back the database up to v166 without the new tables, with a task.
+    connection
+        .execute_batch(
+            "DROP TABLE task_attachment_objects;
+             DROP TABLE task_attachment_data;
+             DROP INDEX task_attachments_by_task;
+             DROP TABLE task_attachments;
+             INSERT INTO accounts(email,color,status,sort_order,connected_at,provider)
+                 VALUES('me@example.com','#000','connected',0,'now','gmail');
+             INSERT INTO tasks(id,account_id,title,kind,due_kind,status,created_at,updated_at)
+                 VALUES('task-167','me@example.com','Existing','action','none','open','now','now');
+             PRAGMA user_version=166;",
+        )
+        .unwrap();
+    let objects = schema_objects(&connection);
+    for object in [
+        "table:task_attachments",
+        "index:task_attachments_by_task",
+        "table:task_attachment_data",
+        "table:task_attachment_objects",
+    ] {
+        assert!(
+            !objects.iter().any(|o| o == object),
+            "{object} must be absent at v166"
+        );
+    }
+    super::migrate(&mut connection).unwrap();
+    assert_eq!(
+        connection
+            .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        super::LATEST_VERSION
+    );
+    let objects = schema_objects(&connection);
+    for object in [
+        "table:task_attachments",
+        "index:task_attachments_by_task",
+        "table:task_attachment_data",
+        "table:task_attachment_objects",
+    ] {
+        assert!(
+            objects.iter().any(|o| o == object),
+            "{object} must exist after v167"
+        );
+    }
+    let columns: Vec<String> = {
+        let mut statement = connection
+            .prepare("SELECT name FROM pragma_table_info('task_attachments')")
+            .unwrap();
+        statement
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(
+        columns,
+        [
+            "id",
+            "task_id",
+            "name",
+            "mime_type",
+            "size",
+            "sha256",
+            "created_at",
+            "source_message_id",
+            "source_attachment_id",
+            "sealed_by",
+            "index_cid",
+            "fetch_attempts",
+            "fetch_after",
+            "fetch_error",
+        ]
+    );
+    let title: String = connection
+        .query_row("SELECT title FROM tasks WHERE id='task-167'", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(title, "Existing", "existing tasks are kept");
+    // The guarded migration is idempotent.
+    connection
+        .execute_batch("PRAGMA user_version=166;")
+        .unwrap();
+    super::migrate(&mut connection).unwrap();
+    assert_eq!(
+        connection
+            .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        super::LATEST_VERSION
+    );
 }
 
 #[test]

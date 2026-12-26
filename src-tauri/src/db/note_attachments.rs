@@ -44,7 +44,7 @@ const TOO_MANY: &str = "Notes already hold 2,000 files, the most they can sync. 
 
 /// The longest a download of another device's file waits before it is
 /// tried again.
-const MAX_FETCH_BACKOFF_MINUTES: i64 = 6 * 60;
+pub(super) const MAX_FETCH_BACKOFF_MINUTES: i64 = 6 * 60;
 
 fn attachment_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<NoteAttachment> {
     let mime_type: String = row.get(3)?;
@@ -126,7 +126,7 @@ pub(super) fn stored_mime_type(declared: &str, bytes: &[u8]) -> String {
     }
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     hex_encode(&Sha256::digest(bytes))
 }
 
@@ -247,12 +247,17 @@ pub(super) fn delete_attachments(
     Ok(())
 }
 
-/// Refuses a file larger than a note can hold, before anything copies it.
-pub(crate) fn check_attachment_size(bytes: usize) -> DbResult<()> {
-    if bytes as u64 > MAX_NOTE_ATTACHMENT_BYTES {
-        return Err(DatabaseError::invalid(TOO_LARGE));
+/// Refuses a file larger than `max`, before anything copies it.
+pub(crate) fn check_attachment_size_at(bytes: usize, max: u64, message: &str) -> DbResult<()> {
+    if bytes as u64 > max {
+        return Err(DatabaseError::invalid(message));
     }
     Ok(())
+}
+
+/// Refuses a file larger than a note can hold, before anything copies it.
+pub(crate) fn check_attachment_size(bytes: usize) -> DbResult<()> {
+    check_attachment_size_at(bytes, MAX_NOTE_ATTACHMENT_BYTES, TOO_LARGE)
 }
 
 /// Stores a file as attachment `id` of `note_id`, within the caller's
