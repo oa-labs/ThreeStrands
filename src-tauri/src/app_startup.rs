@@ -75,7 +75,9 @@ pub(super) fn setup_mcp_host(
             correspondence: correspondence.clone(),
             auth_config: auth_config.clone(),
             recording: Some(recording.clone()),
-            app_handle: Some(app.handle().clone()),
+            events: Some(Arc::new(crate::runtime_events::TauriEventSink::new(
+                app.handle().clone(),
+            ))),
             replicated_sync: Some(replicated_sync.clone()),
             settings: std::sync::Arc::new(std::sync::RwLock::new(mcp_settings.clone())),
             // The slot adopts its shared registry over this placeholder.
@@ -84,7 +86,7 @@ pub(super) fn setup_mcp_host(
         // `setup_app` is synchronous; the start itself is quick
         // (one bind), so hand it to the runtime and keep setup moving.
         let slot_for_start = slot.clone();
-        tauri::async_runtime::spawn(async move {
+        tokio::spawn(async move {
             if let Err(error) = slot_for_start.set_enabled(true, base).await {
                 log::warn!(target: "mcp", "could not start MCP listener: {error}");
             }

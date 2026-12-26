@@ -526,7 +526,7 @@ async fn create_task(context: &ToolContext, arguments: Option<JsonObject>) -> su
         Ok(task) => task,
         Err(error) => return db_fail(error),
     };
-    emit_workspace_changed(&context.app_handle, WorkspaceKind::Tasks);
+    emit_workspace_changed(&context.events, WorkspaceKind::Tasks);
     ok(
         CreateTaskOut {
             task: TaskSummary::from(task),
@@ -628,7 +628,7 @@ async fn update_task(context: &ToolContext, arguments: Option<JsonObject>) -> su
             Err(error) => return db_fail(error),
         };
     }
-    emit_workspace_changed(&context.app_handle, WorkspaceKind::Tasks);
+    emit_workspace_changed(&context.events, WorkspaceKind::Tasks);
     ok(
         UpdateTaskOut {
             task: TaskSummary::from(task),

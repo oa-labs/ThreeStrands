@@ -36,7 +36,20 @@ pub(crate) fn kick_if_active(db: &Database, replicated: Option<&ReplicatedSync>)
         return;
     };
     let engine = engine.clone();
-    tauri::async_runtime::spawn(async move {
+    // Synchronous Tauri commands and `spawn_blocking` tasks have no ambient
+    // Tokio runtime; fall back to the handle captured by `ReplicatedSync::spawn`
+    // so active kicks are never silently dropped.
+    let Some(handle) = tokio::runtime::Handle::try_current()
+        .ok()
+        .or_else(|| engine.runtime_handle())
+    else {
+        log::warn!(
+            target: "replicated_sync",
+            "skipping replicated sync kick: no Tokio runtime handle available"
+        );
+        return;
+    };
+    handle.spawn(async move {
         crate::log_failure("replicated sync", engine.sync_once().await);
     });
 }
@@ -554,5 +567,31 @@ mod tests {
         // In-memory db has no sync_spaces row, so replicated_sync_active is false.
         // Calling with None should not panic.
         kick_if_active(&db, None);
+    }
+
+    #[test]
+    fn kick_if_active_spawns_on_stored_runtime_handle_from_non_tokio_thread() {
+        let db = db_memory();
+        db.set_beta_features_enabled(true).unwrap();
+        assert!(db.replicated_sync_active().unwrap());
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let engine = ReplicatedSync::new(db.clone());
+        engine.set_runtime_handle_for_test(runtime.handle().clone());
+
+        // Spawn from a plain OS thread with no ambient Tokio runtime.
+        let handle = std::thread::spawn(move || {
+            assert!(tokio::runtime::Handle::try_current().is_err());
+            kick_if_active(&db, Some(&engine));
+        });
+        handle
+            .join()
+            .expect("kick_if_active must not panic off-runtime");
+        // Keep the runtime alive long enough for the spawned sync_once task to run.
+        runtime.block_on(async { tokio::task::yield_now().await });
     }
 }

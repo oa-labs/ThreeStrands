@@ -185,7 +185,7 @@ async fn update_threads(context: &ToolContext, arguments: Option<JsonObject>) ->
         return fail(message, outcome, None, None, None);
     }
     let changes = mail_changed_for(&affected, OrganizeKind::Update);
-    emit_mail_changed(&context.app_handle, &changes);
+    emit_mail_changed(&context.events, &changes);
     let count = input.thread_ids.len() as i64;
     ok(
         UpdateThreadsOut {
@@ -232,7 +232,7 @@ async fn trash_threads(context: &ToolContext, arguments: Option<JsonObject>) -> 
         return fail(message, outcome, None, None, None);
     }
     let changes = mail_changed_for(&affected, OrganizeKind::Trash);
-    emit_mail_changed(&context.app_handle, &changes);
+    emit_mail_changed(&context.events, &changes);
     let count = input.thread_ids.len() as i64;
     ok(
         TrashThreadsOut {
@@ -280,7 +280,7 @@ async fn snooze_threads(context: &ToolContext, arguments: Option<JsonObject>) ->
         return fail(message, outcome, None, None, None);
     }
     let changes = mail_changed_for(&affected, OrganizeKind::Snooze);
-    emit_mail_changed(&context.app_handle, &changes);
+    emit_mail_changed(&context.events, &changes);
     let count = input.thread_ids.len() as i64;
     ok(
         SnoozeThreadsOut {
@@ -318,7 +318,7 @@ async fn unsnooze_threads(context: &ToolContext, arguments: Option<JsonObject>) 
         return fail(message, outcome, None, None, None);
     }
     let changes = mail_changed_for(&affected, OrganizeKind::Unsnooze);
-    emit_mail_changed(&context.app_handle, &changes);
+    emit_mail_changed(&context.events, &changes);
     let count = input.thread_ids.len() as i64;
     ok(
         UnsnoozeThreadsOut {

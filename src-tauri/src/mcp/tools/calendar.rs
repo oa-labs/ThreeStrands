@@ -132,13 +132,13 @@ fn define_respond_to_event() -> Tool {
 
 /// Every handle a calendar write needs. The Tauri decision command
 /// builds this from `AppState`; the tools build it from their context.
-/// A missing app handle (tests) only silences events, never the write.
+/// A missing event sink (tests) only silences events, never the write.
 #[derive(Clone)]
 pub(crate) struct CalendarDeps {
     pub auth_config: crate::auth::AuthConfig,
     pub database: std::sync::Arc<crate::db::Database>,
     pub recording: Option<std::sync::Arc<crate::recording::runtime::RecordingRuntime>>,
-    pub app_handle: Option<tauri::AppHandle>,
+    pub events: Option<std::sync::Arc<dyn crate::runtime_events::AppEventSink>>,
 }
 
 impl CalendarDeps {
@@ -147,7 +147,7 @@ impl CalendarDeps {
             auth_config: context.auth_config.clone(),
             database: context.database.clone(),
             recording: context.recording.clone(),
-            app_handle: context.app_handle.clone(),
+            events: context.events.clone(),
         }
     }
 
@@ -476,7 +476,7 @@ pub(crate) async fn resolve_calendar_decision(
                     let id = event.id.clone();
                     record(STATUS_CREATED, Some(CalendarEventView::from(event)));
                     log::info!(target: "mcp", "approved invitation created {id}");
-                    emit_calendar_changed(&deps.app_handle);
+                    emit_calendar_changed(&deps.events);
                     Ok(())
                 }
                 Err(error) => {
@@ -505,7 +505,7 @@ pub(crate) async fn resolve_calendar_decision(
                                 let id = event.id.clone();
                                 record(STATUS_UPDATED, Some(CalendarEventView::from(event)));
                                 log::info!(target: "mcp", "approved invitation updated {id}");
-                                emit_calendar_changed(&deps.app_handle);
+                                emit_calendar_changed(&deps.events);
                                 Ok(())
                             }
                             Err(error) => {
@@ -775,7 +775,7 @@ async fn request_invitation(
         Ok(enrolled) => enrolled,
         Err(error) => return fail(error, McpActivityOutcome::Refused, None, None, None),
     };
-    crate::mcp::approval::notify_requested(&context.app_handle, &shown);
+    crate::mcp::approval::notify_requested(&context.events, &shown);
     let approval_id = shown.id;
     let (status, event, outcome) = match approvals.wait(receiver).await {
         ApprovalOutcome::Approved => match approvals.calendar_completion(&approval_id) {
@@ -1092,7 +1092,7 @@ async fn create_event(context: &ToolContext, arguments: Option<JsonObject>) -> T
         .await;
         return match created {
             Ok(event) => {
-                emit_calendar_changed(&deps.app_handle);
+                emit_calendar_changed(&deps.events);
                 ok_with_outcome(
                     CalendarWriteOut {
                         status: STATUS_CREATED.to_string(),
@@ -1190,7 +1190,7 @@ async fn update_event(context: &ToolContext, arguments: Option<JsonObject>) -> T
         .await;
         return match updated {
             Ok(event) => {
-                emit_calendar_changed(&deps.app_handle);
+                emit_calendar_changed(&deps.events);
                 ok_with_outcome(
                     CalendarWriteOut {
                         status: STATUS_UPDATED.to_string(),
@@ -1255,7 +1255,7 @@ async fn respond_to_event(context: &ToolContext, arguments: Option<JsonObject>) 
     .await;
     match responded {
         Ok(event) => {
-            emit_calendar_changed(&deps.app_handle);
+            emit_calendar_changed(&deps.events);
             ok_with_outcome(
                 RespondToEventOut {
                     event: calendar_event_view(event),

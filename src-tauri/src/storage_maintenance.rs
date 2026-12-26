@@ -21,7 +21,7 @@ const STORAGE_BACKFILL_START_DELAY: std::time::Duration = std::time::Duration::f
 /// window with cheap incremental reclamation after. All off the blocking
 /// pool so a large existing mailbox doesn't stall startup or the UI thread.
 pub(super) fn spawn(database: Arc<Database>, activity: SyncActivity) {
-    tauri::async_runtime::spawn(async move {
+    tokio::spawn(async move {
         // The inbox loads and every account runs its first sync in the launch
         // window; one-time conversions are never urgent, so they wait it out
         // and then pause for anything the user is doing.

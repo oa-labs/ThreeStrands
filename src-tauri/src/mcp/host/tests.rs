@@ -24,7 +24,7 @@ fn test_base(data_dir: &Path) -> BaseContext {
         correspondence,
         auth_config: crate::auth::AuthConfig::default(),
         recording: None,
-        app_handle: None,
+        events: None,
         replicated_sync: None,
         settings: Arc::new(RwLock::new(McpSettings::default())),
         approvals: Arc::new(crate::mcp::approval::ApprovalRegistry::new()),

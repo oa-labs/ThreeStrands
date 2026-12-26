@@ -89,6 +89,7 @@ mod notes_import;
 mod provider;
 mod recording;
 mod replicated_sync;
+mod runtime_events;
 mod s3_transport;
 mod schema;
 mod services;
@@ -760,6 +761,11 @@ pub fn run() {
 /// registers `AppState` before the first command can run.
 #[cfg(desktop)]
 fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    // Tauri invokes `setup` on the event-loop thread without entering its
+    // Tokio runtime; enter it here so every `tokio::spawn` during startup
+    // attaches to Tauri's runtime instead of panicking.
+    let runtime_handle = tauri::async_runtime::handle();
+    let _runtime_guard = runtime_handle.inner().enter();
     // The link or file that launched this copy; the webview drains both
     // queues once it loads.
     #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -803,8 +809,10 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             );
         },
     ));
+    let events: Arc<dyn runtime_events::AppEventSink> =
+        Arc::new(runtime_events::TauriEventSink::new(app.handle().clone()));
     spawn_badge_loop(database.clone(), app.handle().clone());
-    system_contacts::spawn(database.clone(), app.handle().clone());
+    system_contacts::spawn(database.clone(), events.clone());
     spawn_snooze_loop(database.clone(), app.handle().clone());
     storage_maintenance::spawn(
         database.clone(),
@@ -865,9 +873,10 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         worker.run().await;
     });
     let replicated_sync = replicated_sync::ReplicatedSync::new(database.clone());
-    replicated_sync
-        .clone()
-        .spawn(app.handle().clone(), reconcile_account_registry);
+    let reconcile_handle = app.handle().clone();
+    replicated_sync.clone().spawn(events.clone(), move || {
+        reconcile_account_registry(&reconcile_handle)
+    });
     let agent_runner = agents::Runner::new(database.clone());
     agent_runner.start();
     let recording = start_recording_runtime(
@@ -876,11 +885,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         &database,
         app.handle(),
     )?;
-    org_channels::spawn_org_channel_loop(
-        database.clone(),
-        auth_config.clone(),
-        app.handle().clone(),
-    );
+    org_channels::spawn_org_channel_loop(database.clone(), auth_config.clone(), events.clone());
     let _recording_sleep_observer = recording::sleep::install(recording.clone());
     let tray_auth = auth_config.clone();
     let tray_database = database.clone();

@@ -1777,6 +1777,7 @@ pub struct S3ConnectionTest {
 pub struct ReplicatedSync {
     database: Arc<Database>,
     gate: Arc<tokio::sync::Mutex<()>>,
+    runtime: Arc<std::sync::OnceLock<tokio::runtime::Handle>>,
 }
 
 impl ReplicatedSync {
@@ -1784,7 +1785,20 @@ impl ReplicatedSync {
         Self {
             database,
             gate: Arc::new(tokio::sync::Mutex::new(())),
+            runtime: Arc::new(std::sync::OnceLock::new()),
         }
+    }
+
+    /// Runtime handle captured when `spawn` started, so synchronous
+    /// callers (blocking Tauri commands and `spawn_blocking` tasks) can
+    /// still schedule an immediate sync kick without an ambient runtime.
+    pub(crate) fn runtime_handle(&self) -> Option<tokio::runtime::Handle> {
+        self.runtime.get().cloned()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_runtime_handle_for_test(&self, handle: tokio::runtime::Handle) {
+        let _ = self.runtime.set(handle);
     }
 
     /// Every configured transport's current status, for the Settings UI.
@@ -2274,11 +2288,12 @@ impl ReplicatedSync {
     /// otherwise `sync_once` returns immediately, so this is cheap to
     /// spawn unconditionally at startup. `on_synced` runs after every
     /// successful cycle, so the app can react to entities a pull removed.
-    pub fn spawn<F>(self, handle: tauri::AppHandle, on_synced: F)
+    pub fn spawn<F>(self, events: Arc<dyn crate::runtime_events::AppEventSink>, on_synced: F)
     where
-        F: Fn(&tauri::AppHandle) + Send + Sync + 'static,
+        F: Fn() + Send + Sync + 'static,
     {
-        tauri::async_runtime::spawn(async move {
+        let _ = self.runtime.set(tokio::runtime::Handle::current());
+        tokio::spawn(async move {
             let mut interval = tokio::time::interval(SYNC_INTERVAL);
             let mut was_active = false;
             loop {
@@ -2295,13 +2310,12 @@ impl ReplicatedSync {
                 }
                 was_active = active;
                 match self.sync_once().await {
-                    Ok(()) => on_synced(&handle),
+                    Ok(()) => on_synced(),
                     Err(error) => {
                         log::warn!(target: "replicated_sync", "periodic sync failed: {error}")
                     }
                 }
-                use tauri::Emitter;
-                let _ = handle.emit("replicated-sync-status", ());
+                events.emit_json("replicated-sync-status", serde_json::Value::Null);
             }
         });
     }

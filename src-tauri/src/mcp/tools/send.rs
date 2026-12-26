@@ -625,7 +625,7 @@ async fn send_draft(context: &ToolContext, arguments: Option<JsonObject>) -> Too
             );
         }
     };
-    crate::mcp::approval::notify_requested(&context.app_handle, &shown);
+    crate::mcp::approval::notify_requested(&context.events, &shown);
     match context.approvals.wait(receiver).await {
         crate::mcp::approval::ApprovalOutcome::Approved => {
             // `resolve_send_decision` queued (or voided) the send and
