@@ -853,6 +853,48 @@ impl Database {
         )
     }
 
+    /// Like [`Self::contact_timeline_for_account`], but scoped to an explicit
+    /// set of accounts: only interactions whose account is in `account_ids`
+    /// match. The account filter runs in SQL before `LIMIT`/`OFFSET`, so
+    /// pagination is exact and accounts outside the set never leak into a
+    /// page. An empty set matches nothing.
+    pub fn contact_timeline_for_accounts(
+        &self,
+        id: &str,
+        offset: usize,
+        limit: usize,
+        account_ids: &[String],
+    ) -> DbResult<Vec<ContactTimelineItem>> {
+        if account_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let addresses = self.contact_address_list(id)?;
+        if addresses.is_empty() {
+            return Ok(Vec::new());
+        }
+        let marks = std::iter::repeat_n("?", addresses.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let account_marks = std::iter::repeat_n("?", account_ids.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut values = addresses
+            .iter()
+            .map(|email| rusqlite::types::Value::Text(email.to_ascii_lowercase()))
+            .collect::<Vec<_>>();
+        values.extend(
+            account_ids
+                .iter()
+                .map(|account| rusqlite::types::Value::Text(account.clone())),
+        );
+        self.interaction_threads(
+            &format!("ci.email IN ({marks}) AND ci.account_id IN ({account_marks})"),
+            values,
+            offset,
+            limit,
+        )
+    }
+
     /// History follows the group's current members, across every saved address.
     /// Match before paging so conversations with several members appear once.
     pub fn contact_group_timeline(
@@ -884,7 +926,9 @@ impl Database {
     ) -> DbResult<Vec<ContactTimelineItem>> {
         self.with_connection(|connection|{
             let sql=format!("WITH matched AS (SELECT ci.thread_id,ci.account_id,ci.email,ci.sent_at,ROW_NUMBER() OVER (PARTITION BY ci.thread_id ORDER BY ci.sent_at DESC,ci.message_id DESC,ci.email) AS position FROM contact_interactions ci WHERE {filter}) SELECT t.id,t.account_id,matched.email,t.subject,t.snippet,matched.sent_at,t.labels_json FROM matched JOIN threads t ON t.id=matched.thread_id WHERE matched.position=1 ORDER BY matched.sent_at DESC,matched.thread_id LIMIT ? OFFSET ?");
-            values.push(rusqlite::types::Value::Integer(limit.clamp(1,100) as i64));
+            // One past the MCP page maximum (100) so a caller asking for a
+            // full page plus a `hasMore` probe still gets its extra row.
+            values.push(rusqlite::types::Value::Integer(limit.clamp(1,101) as i64));
             values.push(rusqlite::types::Value::Integer(offset.min(i64::MAX as usize) as i64));
             let mut statement=connection.prepare(&sql)?;
             let rows=statement.query_map(rusqlite::params_from_iter(values),|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,String>(3)?,row.get::<_,String>(4)?,row.get::<_,String>(5)?,row.get::<_,String>(6)?)))?;
