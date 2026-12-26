@@ -13,7 +13,7 @@ import { baseDraft } from "./test/draftFixture";
 
 vi.mock("./data/client", () => ({ mailClient: {
   listContactSuggestions: vi.fn(), resolveContactIds: vi.fn(), getContactProfile: vi.fn(), contactActivity: vi.fn(),
-  contactTimeline: vi.fn(), contactFiles: vi.fn(), listTasks: vi.fn(), listContactTasks: vi.fn(),
+  contactTimeline: vi.fn(), contactFiles: vi.fn(), listTasks: vi.fn(), listContactTasks: vi.fn(), listTaskAttachments: vi.fn().mockResolvedValue([]),
   findAvailability: vi.fn(), findTimes: vi.fn(), listScheduleEvents: vi.fn(), fileStars: vi.fn().mockResolvedValue([]),setFileStar: vi.fn().mockResolvedValue(undefined),openAttachment: vi.fn(), listContactGroupRecipients: vi.fn(),
 } }));
 

@@ -104,7 +104,7 @@ export function AppWorkspaceDialogs({
           dueKind: "none",
           timeZone,
         }}
-        mailAttachments={taskEditor.kind === "new" || taskEditor.kind === "proposal" ? threadTaskAttachments(taskEditor.thread, taskMailSourceId) : null}
+        mailAttachments={taskEditor.kind === "new" || (taskEditor.kind === "proposal" && taskEditor.intent !== "edit") ? threadTaskAttachments(taskEditor.thread, taskMailSourceId) : null}
         taskId={taskEditor.kind === "edit" ? taskEditor.task.id : null}
         sourceSubject={taskEditor.kind === "edit" ? taskEditor.task.subjectSnapshot : taskEditor.kind === "goal" ? null : taskEditor.thread.thread.subject}
         sourceSender={taskSourceSender}

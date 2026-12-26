@@ -1,5 +1,5 @@
 import { Paperclip, Plus } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { TaskAttachment, Thread, ThreadTask } from "./domain";
 import { mailClient } from "./data/client";
 import { HoverTooltip } from "./AppChrome";
@@ -7,7 +7,7 @@ import { errorMessage } from "./errors";
 import { ContextRow, ContextSection } from "./ContextSections";
 import { formatDue, isActiveTaskStatus, isCompletedToday, isDue, isOverdue } from "./taskViews";
 import { ICON_SIZE } from "./iconSizes";
-import { TASK_ATTACHMENTS_CHANGED } from "./taskAttachments";
+import { subscribeTaskAttachmentsChanged } from "./taskAttachments";
 
 /**
  * Open tasks linked to the conversation, followed by open tasks from other
@@ -31,9 +31,17 @@ export function ThreadTasks({ thread, contactId = null, refreshKey, onAddTask, o
   const [announcement, setAnnouncement] = useState("");
   const [attachmentCounts, setAttachmentCounts] = useState<ReadonlyMap<string, number>>(() => new Map());
 
+  const attachmentLoadSeq = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const loadAttachmentCounts = useCallback(() => {
+    const seq = ++attachmentLoadSeq.current;
     void mailClient.listTaskAttachments()
       .then((attachments: TaskAttachment[]) => {
+        if (!mountedRef.current || seq !== attachmentLoadSeq.current) return;
         const counts = new Map<string, number>();
         for (const attachment of attachments) counts.set(attachment.taskId, (counts.get(attachment.taskId) ?? 0) + 1);
         setAttachmentCounts(counts);
@@ -41,11 +49,7 @@ export function ThreadTasks({ thread, contactId = null, refreshKey, onAddTask, o
       .catch(() => undefined);
   }, []);
   useEffect(() => { loadAttachmentCounts(); }, [loadAttachmentCounts, refreshKey]);
-  useEffect(() => {
-    const changed = () => loadAttachmentCounts();
-    window.addEventListener(TASK_ATTACHMENTS_CHANGED, changed);
-    return () => window.removeEventListener(TASK_ATTACHMENTS_CHANGED, changed);
-  }, [loadAttachmentCounts]);
+  useEffect(() => subscribeTaskAttachmentsChanged(loadAttachmentCounts), [loadAttachmentCounts]);
 
   const threadId = thread?.id ?? null;
   const accountId = thread?.accountId ?? null;

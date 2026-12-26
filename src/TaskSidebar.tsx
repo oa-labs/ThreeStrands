@@ -28,7 +28,7 @@ import { errorMessage } from "./errors";
 import { planBoardRanks } from "./taskBoardRank";
 import { adjacentTaskStatus, compareTasksForBoard, compareTasksForDisplay, formatDue, isActiveTaskStatus, isDue, isOverdue, TASK_BOARD_COLUMNS, isAddedByUser, isAllTasksView, TASK_VIEWS, taskBoardColumn, taskBoardColumnStatus, taskMatchesView, taskViewForAll, type TaskBoardColumn, type TaskView } from "./taskViews";
 import { ICON_SIZE } from "./iconSizes";
-import { TASK_ATTACHMENTS_CHANGED } from "./taskAttachments";
+import { subscribeTaskAttachmentsChanged } from "./taskAttachments";
 import { SEARCH_INPUT_ATTRIBUTES } from "./searchInputAttributes";
 import { submitOnModEnter } from "./submitOnModEnter";
 import { useWorkspaceCommands } from "./workspaceCommands";
@@ -240,17 +240,20 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
   useNoteChanges(load);
   const cancelLoads=useCallback(() => { loadGeneration.current++; }, []);
   useEffect(() => { void load(); return cancelLoads; }, [load, refreshKey, cancelLoads]);
+  const attachmentLoadSeq = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const loadTaskAttachments = useCallback(() => {
+    const seq = ++attachmentLoadSeq.current;
     void mailClient.listTaskAttachments()
-      .then((attachments) => setTaskAttachments(attachments))
+      .then((attachments) => { if (mountedRef.current && seq === attachmentLoadSeq.current) setTaskAttachments(attachments); })
       .catch(() => undefined);
   }, []);
   useEffect(() => { loadTaskAttachments(); }, [loadTaskAttachments, refreshKey]);
-  useEffect(() => {
-    const changed = () => loadTaskAttachments();
-    window.addEventListener(TASK_ATTACHMENTS_CHANGED, changed);
-    return () => window.removeEventListener(TASK_ATTACHMENTS_CHANGED, changed);
-  }, [loadTaskAttachments]);
+  useEffect(() => subscribeTaskAttachmentsChanged(loadTaskAttachments), [loadTaskAttachments]);
   const attachmentCounts = useMemo(() => {
     const counts = new Map<string, number>();
     for (const attachment of taskAttachments) counts.set(attachment.taskId, (counts.get(attachment.taskId) ?? 0) + 1);

@@ -10,7 +10,7 @@ import { formatPeriod, GOAL_HORIZON_LABELS, GOAL_HORIZONS, goalOptionsForTask } 
 import { ICON_SIZE } from "./iconSizes";
 import { AttachTaskFileButton, MAX_REPEAT_INTERVAL_DAYS, TaskAttachmentRow } from "./TaskDetailDialog";
 import { submitOnModEnter } from "./submitOnModEnter";
-import { MAX_TASK_ADDITION_FILES, TASK_ATTACHMENTS_CHANGED, type TaskMailCandidate } from "./taskAttachments";
+import { MAX_TASK_ADDITION_FILES, subscribeTaskAttachmentsChanged, TASK_ATTACHMENTS_CHANGED, type TaskMailCandidate } from "./taskAttachments";
 import { formatAttachmentSize } from "./threadPresentation";
 
 export type TaskEditorValues = {
@@ -116,22 +116,28 @@ export function TaskEditorDialog({
   const titleRef = useRef<HTMLInputElement>(null);
   const [selectedMail, setSelectedMail] = useState<ReadonlySet<string>>(() => new Set());
   const [earlierOpen, setEarlierOpen] = useState(false);
-  const [existingAttachments, setExistingAttachments] = useState<TaskAttachment[]>([]);
-  const [attachmentError, setAttachmentError] = useState<string | null>(null);
+  const [loadedAttachments, setLoadedAttachments] = useState<{ taskId: string; items: TaskAttachment[] } | null>(null);
+  const [attachmentErrorState, setAttachmentErrorState] = useState<{ taskId: string | null; message: string } | null>(null);
+  const attachmentLoadSeq = useRef(0);
   const pinnedHeadingId = useId();
+  const earlierListId = useId();
+
+  const existingAttachments = taskId && loadedAttachments?.taskId === taskId ? loadedAttachments.items : [];
+  const attachmentError = attachmentErrorState && attachmentErrorState.taskId === taskId ? attachmentErrorState.message : null;
+  const setAttachmentError = (message: string | null) => setAttachmentErrorState(message ? { taskId, message } : null);
 
   useEffect(() => {
-    if (!taskId) { setExistingAttachments([]); return; }
+    if (!taskId) return;
     let active = true;
     const load = () => {
+      const seq = ++attachmentLoadSeq.current;
       void mailClient.listTaskAttachments(taskId)
-        .then((loaded) => { if (active) setExistingAttachments(loaded); })
-        .catch(() => { if (active) setExistingAttachments([]); });
+        .then((items) => { if (active && seq === attachmentLoadSeq.current) setLoadedAttachments({ taskId, items }); })
+        .catch((reason) => { if (active && seq === attachmentLoadSeq.current) setAttachmentErrorState({ taskId, message: errorMessage(reason) }); });
     };
     load();
-    const changed = () => load();
-    window.addEventListener(TASK_ATTACHMENTS_CHANGED, changed);
-    return () => { active = false; window.removeEventListener(TASK_ATTACHMENTS_CHANGED, changed); };
+    const unsubscribe = subscribeTaskAttachmentsChanged(load);
+    return () => { active = false; unsubscribe(); };
   }, [taskId]);
 
   const attachmentsChanged = () => { window.dispatchEvent(new Event(TASK_ATTACHMENTS_CHANGED)); };
@@ -307,12 +313,24 @@ export function TaskEditorDialog({
     <fieldset className="task-editor-attachments">
       <legend className="eyebrow">Attachments</legend>
       {mailAttachments.primary.map(renderMailCandidate)}
-      {mailAttachments.earlier.length && !earlierOpen ? (
-        <button type="button" className="btn-link task-editor-earlier-toggle" aria-expanded="false" onClick={() => setEarlierOpen(true)}>
-          {`${mailAttachments.earlier.length} more ${mailAttachments.earlier.length === 1 ? "file" : "files"} from earlier messages`}
+      {mailAttachments.earlier.length ? (
+        <button
+          type="button"
+          className="btn-link task-editor-earlier-toggle"
+          aria-expanded={earlierOpen}
+          aria-controls={earlierListId}
+          onClick={() => setEarlierOpen((open) => !open)}
+        >
+          {earlierOpen
+            ? "Hide files from earlier messages"
+            : `${mailAttachments.earlier.length} more ${mailAttachments.earlier.length === 1 ? "file" : "files"} from earlier messages`}
         </button>
       ) : null}
-      {earlierOpen ? mailAttachments.earlier.map(renderMailCandidate) : null}
+      {mailAttachments.earlier.length && earlierOpen ? (
+        <div id={earlierListId} className="task-editor-earlier-list">
+          {mailAttachments.earlier.map(renderMailCandidate)}
+        </div>
+      ) : null}
       {tooManySelected ? <p className="form-error" role="alert">{`Too many files selected — attach at most ${MAX_TASK_ADDITION_FILES} from mail.`}</p> : null}
     </fieldset>
   ) : null;
@@ -340,22 +358,20 @@ export function TaskEditorDialog({
   return (
     <Modal title={submitLabel === "Save Proposal" ? "Edit Task Proposal" : submitLabel === "Save Task" ? "Edit Task" : "Add Task"} className={`task-editor-modal${wide ? " task-editor-modal-wide" : ""}`} dismissible={!busy} onClose={onClose} initialFocusRef={titleRef}>
       <form className="modal-form" onSubmit={(event) => void submit(event)} onKeyDown={submitOnModEnter}>
-        {wide ? (
-          <div className="task-editor-columns">
-            <div className="task-editor-main-column">{mainFields}</div>
+        <div className={wide ? "task-editor-columns" : "task-editor-single"}>
+          <div className="task-editor-main-column">
+            {!wide ? sourceBlock : null}
+            {mainFields}
+            {!wide ? quietAttach : null}
+          </div>
+          {wide ? (
             <div className="task-editor-side-column">
               {sourceBlock}
               {mailPicker}
               {pinnedSection}
             </div>
-          </div>
-        ) : (
-          <>
-            {sourceBlock}
-            {mainFields}
-            {quietAttach}
-          </>
-        )}
+          ) : null}
+        </div>
         {error ? <p className="form-error" role="alert">{error}</p> : null}
         <div className="modal-form-actions">{onAddNote ? <button type="button" className="btn" disabled={busy || !title.trim()} onClick={() => void submit(null, true)}>Add Note</button> : null}<button type="button" className="btn" disabled={busy} onClick={onClose}>Cancel</button><button type="submit" className="btn btn-primary" disabled={busy || !title.trim() || tooManySelected || Boolean(accountOptions && !selectedAccount)}>{busy ? "Saving…" : submitLabel}</button></div>
       </form>

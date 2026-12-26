@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mailClient } from "./data/client";
 import type { Goal, TaskAttachment } from "./domain";
@@ -315,8 +315,13 @@ describe("TaskEditorDialog", () => {
         />,
       );
       expect(screen.queryByRole("checkbox", { name: /old\.pdf/ })).not.toBeInTheDocument();
-      fireEvent.click(screen.getByRole("button", { name: "1 more file from earlier messages" }));
+      const toggle = screen.getByRole("button", { name: "1 more file from earlier messages" });
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+      fireEvent.click(toggle);
+      expect(toggle).toHaveAttribute("aria-expanded", "true");
       expect(screen.getByRole("checkbox", { name: /old\.pdf/ })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Hide files from earlier messages" }));
+      expect(screen.queryByRole("checkbox", { name: /old\.pdf/ })).not.toBeInTheDocument();
 
       cleanup();
       render(
@@ -381,19 +386,57 @@ describe("TaskEditorDialog", () => {
       await waitFor(() => expect(document.querySelector(".task-editor-modal")).toHaveClass("task-editor-modal-wide"));
       expect(screen.getByRole("button", { name: "guide.pdf" }).closest(".task-editor-side-column")).not.toBeNull();
 
-      // The syncing file cannot be opened, saved, or removed yet.
+      // The syncing file cannot be opened or saved yet, but Remove remains available.
       expect(screen.getByText("Syncing…")).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "syncing.pdf" })).toBeDisabled();
       expect(screen.getByRole("button", { name: /Save syncing\.pdf/ })).toBeDisabled();
-      expect(screen.getByRole("button", { name: /Remove syncing\.pdf/ })).toBeDisabled();
+      expect(screen.getByRole("button", { name: /Remove syncing\.pdf/ })).toBeEnabled();
 
       fireEvent.click(screen.getByRole("button", { name: "guide.pdf" }));
       expect(open).toHaveBeenCalledWith("guide");
       fireEvent.click(screen.getByRole("button", { name: /Save guide\.pdf/ }));
       expect(save).toHaveBeenCalledWith("guide");
       fireEvent.click(screen.getByRole("button", { name: /Remove guide\.pdf/ }));
+      fireEvent.click(within(screen.getByRole("group", { name: "Remove guide.pdf" })).getByRole("button", { name: "Remove" }));
       await waitFor(() => expect(remove).toHaveBeenCalledWith("guide"));
       await waitFor(() => expect(screen.queryByRole("button", { name: "guide.pdf" })).not.toBeInTheDocument());
+    });
+
+    it("keeps Title focused when async pinned files widen the editor, and isolates state when taskId changes", async () => {
+      let resolveFirst!: (items: TaskAttachment[]) => void;
+      let resolveSecond!: (items: TaskAttachment[]) => void;
+      vi.spyOn(mailClient, "listTaskAttachments")
+        .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve; }))
+        .mockImplementationOnce(() => new Promise((resolve) => { resolveSecond = resolve; }));
+      const view = render(
+        <TaskEditorDialog
+          initial={{ title: "First", kind: "action", dueKind: "none" }}
+          submitLabel="Save Task"
+          taskId="task-1"
+          onClose={vi.fn()}
+          onSubmit={vi.fn()}
+        />,
+      );
+      const title = screen.getByRole("textbox", { name: "Title" });
+      await waitFor(() => expect(title).toHaveFocus());
+      resolveFirst([pinned("one")]);
+      expect(await screen.findByRole("button", { name: "one.pdf" })).toBeInTheDocument();
+      expect(document.querySelector(".task-editor-modal")).toHaveClass("task-editor-modal-wide");
+      expect(title).toHaveFocus();
+
+      view.rerender(
+        <TaskEditorDialog
+          initial={{ title: "Second", kind: "action", dueKind: "none" }}
+          submitLabel="Save Task"
+          taskId="task-2"
+          onClose={vi.fn()}
+          onSubmit={vi.fn()}
+        />,
+      );
+      expect(screen.queryByRole("button", { name: "one.pdf" })).not.toBeInTheDocument();
+      expect(document.querySelector(".task-editor-modal")).not.toHaveClass("task-editor-modal-wide");
+      resolveSecond([pinned("two", { taskId: "task-2" })]);
+      expect(await screen.findByRole("button", { name: "two.pdf" })).toBeInTheDocument();
     });
 
     it("offers Attach File quietly in single-column edit mode and widens once a file lands", async () => {

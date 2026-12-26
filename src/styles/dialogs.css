@@ -98,10 +98,12 @@
  * to one column when the dialog itself runs narrow. */
 .task-editor-modal-wide { width: min(var(--dialog-w-full), calc(100vw - var(--dialog-edge))); container-type: inline-size; }
 .task-editor-columns { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--space-5); align-items: start; }
+.task-editor-single { display: grid; gap: var(--space-3); min-width: 0; }
 @container (max-width: 820px) { .task-editor-columns { grid-template-columns: minmax(0, 1fr); } }
 .task-editor-main-column, .task-editor-side-column { display: grid; gap: var(--space-3); min-width: 0; align-content: start; }
 .task-editor-attachments { display: grid; gap: var(--space-2); min-width: 0; margin: 0; padding: 0; border: 0; }
 .task-editor-attachments legend { padding: 0; }
+.task-editor-earlier-list { display: grid; gap: var(--space-2); min-width: 0; }
 .task-editor-attachment-name { min-width: 0; overflow-wrap: anywhere; }
 .task-editor-attachment-size, .task-editor-attachment-note { flex-shrink: 0; color: var(--muted); font-size: var(--text-meta); }
 .task-editor-earlier-toggle { justify-self: start; }
@@ -109,6 +111,7 @@
 .task-attachments { display: grid; gap: var(--space-2); min-width: 0; }
 .task-attachment-list { display: grid; gap: var(--space-1-5); margin: 0; padding: 0; list-style: none; }
 .task-attachment-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
+.task-attachment-confirm { flex: 1 0 100%; }
 .task-attachment-open { min-width: 0; overflow-wrap: anywhere; text-align: left; }
 .task-attachment-size, .task-attachment-syncing { flex-shrink: 0; color: var(--muted); font-size: var(--text-meta); }
 .task-attach-file-button { justify-self: start; }
