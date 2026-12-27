@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime_events::AppEventSink as _;
 use std::sync::Arc;
 
 fn test_base(data_dir: &Path) -> BaseContext {
@@ -735,5 +736,612 @@ async fn slot_disconnect_token_closes_live_token_sessions() {
     let _ = client.cancel().await;
     let shutdown_base = test_base(&dir);
     slot.set_enabled(false, shutdown_base).await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn preamble_mode_parses_and_rejects_non_strings() {
+    let cli = Preamble::parse_line(
+        r#"{"protocol_version":"2025-11-25","helper_exe":"/bin/foo","mode":"cli"}"#,
+    )
+    .unwrap();
+    assert_eq!(cli.mode.as_deref(), Some("cli"));
+    let absent =
+        Preamble::parse_line(r#"{"protocol_version":"2025-11-25","helper_exe":"/bin/foo"}"#)
+            .unwrap();
+    assert_eq!(absent.mode, None);
+    for bad in [
+        r#"{"protocol_version":"2025-11-25","helper_exe":"/bin/foo","mode":5}"#,
+        r#"{"protocol_version":"2025-11-25","helper_exe":"/bin/foo","mode":"toolongmoderatelylong"}"#,
+    ] {
+        assert!(Preamble::parse_line(bad).is_none(), "{bad}");
+    }
+}
+
+/// One NDJSON line from a socket client, with a bounded wait.
+#[cfg(unix)]
+async fn read_socket_line(
+    reader: &mut tokio::io::BufReader<tokio::io::ReadHalf<tokio::net::UnixStream>>,
+) -> Option<serde_json::Value> {
+    use tokio::io::AsyncBufReadExt;
+    let mut line = String::new();
+    let read = tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut line)).await;
+    match read {
+        Ok(Ok(0)) | Ok(Err(_)) | Err(_) => None,
+        Ok(Ok(_)) => serde_json::from_str(line.trim()).ok(),
+    }
+}
+
+/// Splits a client stream for line-based request/response exchanges.
+#[cfg(unix)]
+fn split_client(
+    stream: tokio::net::UnixStream,
+) -> (
+    tokio::io::BufReader<tokio::io::ReadHalf<tokio::net::UnixStream>>,
+    tokio::io::WriteHalf<tokio::net::UnixStream>,
+) {
+    let (read_half, write_half) = tokio::io::split(stream);
+    (tokio::io::BufReader::new(read_half), write_half)
+}
+
+/// Sends one preamble for `mode` (with `token` when given).
+#[cfg(unix)]
+async fn write_preamble(
+    writer: &mut tokio::io::WriteHalf<tokio::net::UnixStream>,
+    mode: &str,
+    token: Option<&str>,
+) {
+    use tokio::io::AsyncWriteExt;
+    let mut preamble = serde_json::json!({
+        "protocol_version": "2025-11-25",
+        "helper_exe": "/bin/test",
+        "mode": mode,
+    });
+    if let Some(token) = token {
+        preamble["token"] = serde_json::Value::String(token.to_string());
+    }
+    writer
+        .write_all(format!("{preamble}\n").as_bytes())
+        .await
+        .unwrap();
+    writer.flush().await.unwrap();
+}
+
+/// One-shot CLI exchange: preamble + one request line, then the
+/// single response line.
+#[cfg(unix)]
+async fn cli_roundtrip(
+    socket_path: &Path,
+    token: Option<&str>,
+    request: serde_json::Value,
+) -> Option<serde_json::Value> {
+    use tokio::io::AsyncWriteExt;
+    let stream = tokio::net::UnixStream::connect(socket_path).await.unwrap();
+    let (mut reader, mut writer) = split_client(stream);
+    write_preamble(&mut writer, "cli", token).await;
+    writer
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .unwrap();
+    writer.flush().await.unwrap();
+    read_socket_line(&mut reader).await
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn cli_mode_without_valid_token_is_refused_fail_closed() {
+    let dir = temp_dir("cu");
+    let socket_path = socket_path_from_data_dir(&dir);
+    let base = test_base(&dir);
+    base.settings.write().unwrap().enabled = true;
+    let host = McpHost::start_at(socket_path.clone(), base.clone()).unwrap();
+
+    for token in [None, Some("ts_tok_not_valid")] {
+        let response = cli_roundtrip(&socket_path, token, serde_json::json!({ "op": "ping" }))
+            .await
+            .expect("refusal must be a structured line");
+        assert_eq!(response["ok"], serde_json::Value::Bool(false), "{response}");
+        assert_eq!(response["code"], "unauthorized", "{response}");
+        assert_eq!(response["error"], "invalid or missing MCP token");
+    }
+    // No GUI prompt was ever enrolled for the refused sessions.
+    assert!(base.approvals.pending().is_empty());
+    host.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn cli_ping_and_list_tools() {
+    let dir = temp_dir("cp");
+    let socket_path = socket_path_from_data_dir(&dir);
+    let base = test_base(&dir);
+    base.settings.write().unwrap().enabled = true;
+    let created = base
+        .database
+        .create_mcp_token("cli-ping", McpAccessLevel::ReadOnly, None)
+        .unwrap();
+    let host = McpHost::start_at(socket_path.clone(), base).unwrap();
+
+    let ping = cli_roundtrip(
+        &socket_path,
+        Some(&created.raw_token),
+        serde_json::json!({ "op": "ping" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ping["ok"], serde_json::Value::Bool(true), "{ping}");
+    let data = &ping["data"];
+    assert_eq!(data["ok"], serde_json::Value::Bool(true));
+    assert_eq!(data["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(data["accessLevel"], "read_only");
+    assert_eq!(data["tokenLabel"], "cli-ping");
+    assert!(data["toolCount"].as_u64().unwrap() >= 50, "{ping}");
+    let topics = data["eventTopics"].as_array().unwrap();
+    assert_eq!(topics.len(), 11);
+    assert!(topics.iter().any(|topic| topic == "mail.changed"));
+
+    let listed = cli_roundtrip(
+        &socket_path,
+        Some(&created.raw_token),
+        serde_json::json!({ "op": "list_tools" }),
+    )
+    .await
+    .unwrap();
+    let tools = listed["data"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len() as u64, data["toolCount"].as_u64().unwrap());
+    let first = &tools[0];
+    assert!(first["name"].as_str().is_some_and(|name| !name.is_empty()));
+    assert!(first["description"].is_string());
+    assert!(first["readOnly"].is_boolean());
+    assert!(first["inputSchema"].is_object());
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["readOnly"] == serde_json::Value::Bool(true)),
+        "read-only tools advertise readOnly"
+    );
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["readOnly"] == serde_json::Value::Bool(false)),
+        "organizing tools advertise not read-only"
+    );
+
+    let bad_op = cli_roundtrip(
+        &socket_path,
+        Some(&created.raw_token),
+        serde_json::json!({ "op": "nope" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(bad_op["code"], "bad_request", "{bad_op}");
+
+    host.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn cli_call_ok_unknown_refused_and_readonly_cap_audited() {
+    const VISIBLE: &str = "you@example.com";
+    let dir = temp_dir("cc");
+    let socket_path = socket_path_from_data_dir(&dir);
+    let base = test_base(&dir);
+    base.settings.write().unwrap().enabled = true;
+    base.database.adopt_account(VISIBLE).unwrap();
+    let created = base
+        .database
+        .create_mcp_token("cli-call", McpAccessLevel::ReadOnly, None)
+        .unwrap();
+    let token_id = created.token.id.clone();
+    let database = base.database.clone();
+    let host = McpHost::start_at(socket_path.clone(), base).unwrap();
+
+    // A reading call succeeds and is audited under the token label.
+    let ok = cli_roundtrip(
+        &socket_path,
+        Some(&created.raw_token),
+        serde_json::json!({
+            "op": "call",
+            "tool": "list_accounts",
+            "arguments": {},
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok["ok"], serde_json::Value::Bool(true), "{ok}");
+    assert_eq!(ok["tool"], "list_accounts");
+    assert!(!ok["data"].is_null(), "{ok}");
+
+    // An unknown tool is a clean not_found.
+    let unknown = cli_roundtrip(
+        &socket_path,
+        Some(&created.raw_token),
+        serde_json::json!({
+            "op": "call",
+            "tool": "no_such_tool",
+            "arguments": {},
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(unknown["ok"], serde_json::Value::Bool(false), "{unknown}");
+    assert_eq!(unknown["code"], "not_found", "{unknown}");
+
+    // A read_only token cannot run an organizing tool: refused,
+    // with the access-level message, never a GUI prompt.
+    let refused = cli_roundtrip(
+        &socket_path,
+        Some(&created.raw_token),
+        serde_json::json!({
+            "op": "call",
+            "tool": "update_threads",
+            "arguments": { "threadIds": ["some-thread"] },
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(refused["ok"], serde_json::Value::Bool(false), "{refused}");
+    assert_eq!(refused["code"], "refused", "{refused}");
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("read_only"),
+        "{refused}"
+    );
+
+    // Both the ok and the refused call landed in the audit log
+    // under `token:<label>`, never the raw secret.
+    let activity = database.mcp_activity(10).unwrap();
+    let mine: Vec<_> = activity
+        .iter()
+        .filter(|row| row.client_name == "token:cli-call")
+        .collect();
+    assert!(mine.len() >= 2, "audited calls: {mine:?}");
+    assert!(
+        mine.iter().any(|row| row.tool_name == "list_accounts"
+            && row.outcome == crate::db::mcp::McpActivityOutcome::Ok),
+        "ok call audited: {mine:?}"
+    );
+    assert!(
+        mine.iter().any(|row| row.tool_name == "update_threads"
+            && row.outcome == crate::db::mcp::McpActivityOutcome::Refused),
+        "refused call audited: {mine:?}"
+    );
+    assert_eq!(host.disconnect_token(&token_id).await, 0, "sessions ended");
+
+    host.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Opens an events session and completes the filter handshake,
+/// returning the client halves and the ack line.
+#[cfg(unix)]
+async fn events_session(
+    socket_path: &Path,
+    token: &str,
+    filter: serde_json::Value,
+) -> (
+    tokio::io::BufReader<tokio::io::ReadHalf<tokio::net::UnixStream>>,
+    tokio::io::WriteHalf<tokio::net::UnixStream>,
+    serde_json::Value,
+) {
+    use tokio::io::AsyncWriteExt;
+    let stream = tokio::net::UnixStream::connect(socket_path).await.unwrap();
+    let (mut reader, mut writer) = split_client(stream);
+    write_preamble(&mut writer, "events", Some(token)).await;
+    writer
+        .write_all(format!("{filter}\n").as_bytes())
+        .await
+        .unwrap();
+    writer.flush().await.unwrap();
+    let ack = read_socket_line(&mut reader).await.expect("handshake ack");
+    (reader, writer, ack)
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn events_mode_without_valid_token_is_refused_fail_closed() {
+    let dir = temp_dir("eu");
+    let socket_path = socket_path_from_data_dir(&dir);
+    let mut base = test_base(&dir);
+    base.settings.write().unwrap().enabled = true;
+    let sink = Arc::new(crate::runtime_events::BroadcastEventSink::new());
+    base.events = Some(sink.clone());
+    let host = McpHost::start_at(socket_path.clone(), base.clone()).unwrap();
+
+    use tokio::io::AsyncWriteExt;
+    for token in [None, Some("ts_tok_not_valid")] {
+        let stream = tokio::net::UnixStream::connect(&socket_path).await.unwrap();
+        let (mut reader, mut writer) = split_client(stream);
+        write_preamble(&mut writer, "events", token).await;
+        let _ = writer.write_all(b"{}\n").await;
+        let _ = writer.flush().await;
+        let response = read_socket_line(&mut reader).await.expect("refusal line");
+        assert_eq!(response["code"], "unauthorized", "{response}");
+    }
+    assert!(base.approvals.pending().is_empty());
+    host.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn events_stream_filters_hidden_accounts_and_unselected_topics() {
+    const VISIBLE: &str = "you@example.com";
+    const HIDDEN: &str = "hidden@example.com";
+    let dir = temp_dir("ef");
+    let socket_path = socket_path_from_data_dir(&dir);
+    let mut base = test_base(&dir);
+    *base.settings.write().unwrap() = McpSettings {
+        enabled: true,
+        visible_accounts: Some([VISIBLE.to_string()].into_iter().collect()),
+        ..Default::default()
+    };
+    base.database.adopt_account(VISIBLE).unwrap();
+    base.database.adopt_account(HIDDEN).unwrap();
+    let created = base
+        .database
+        .create_mcp_token("events-filter", McpAccessLevel::ReadOnly, None)
+        .unwrap();
+    let sink = Arc::new(crate::runtime_events::BroadcastEventSink::new());
+    base.events = Some(sink.clone());
+    let host = McpHost::start_at(socket_path.clone(), base).unwrap();
+
+    let (mut reader, _writer, ack) = events_session(
+        &socket_path,
+        &created.raw_token,
+        serde_json::json!({ "topics": ["mail.changed"] }),
+    )
+    .await;
+    assert_eq!(ack["ok"], serde_json::Value::Bool(true), "{ack}");
+    assert_eq!(ack["subscribed"], serde_json::Value::Bool(true));
+    assert_eq!(ack["topics"], serde_json::json!(["mail.changed"]));
+
+    let mail = |account_id: &str| {
+        serde_json::json!({
+            "accountId": account_id, "inbox": true, "sent": false,
+            "trash": false, "allMail": true, "snoozed": false,
+        })
+    };
+    // Hidden account, never-emitted source, unselected topic, then
+    // the visible mail event: only the last may arrive.
+    sink.emit_json("unread-counts-changed", mail(HIDDEN));
+    sink.emit_json(
+        "recording-state",
+        serde_json::json!({ "state": "recording" }),
+    );
+    sink.emit_json("drafts-changed", serde_json::Value::Null);
+    sink.emit_json("unread-counts-changed", mail(VISIBLE));
+
+    let received = read_socket_line(&mut reader).await.expect("visible event");
+    assert_eq!(received["type"], "mail.changed", "{received}");
+    assert_eq!(received["accountId"], VISIBLE);
+    assert_eq!(received["data"]["accountId"], VISIBLE);
+    assert!(received["timestamp"]
+        .as_str()
+        .is_some_and(|ts| ts.contains('T')));
+
+    host.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn events_unknown_topic_and_invisible_account_are_refused() {
+    const VISIBLE: &str = "you@example.com";
+    const HIDDEN: &str = "hidden@example.com";
+    let dir = temp_dir("er");
+    let socket_path = socket_path_from_data_dir(&dir);
+    let mut base = test_base(&dir);
+    *base.settings.write().unwrap() = McpSettings {
+        enabled: true,
+        visible_accounts: Some([VISIBLE.to_string()].into_iter().collect()),
+        ..Default::default()
+    };
+    base.database.adopt_account(VISIBLE).unwrap();
+    base.database.adopt_account(HIDDEN).unwrap();
+    let created = base
+        .database
+        .create_mcp_token("events-refuse", McpAccessLevel::ReadOnly, None)
+        .unwrap();
+    let sink = Arc::new(crate::runtime_events::BroadcastEventSink::new());
+    base.events = Some(sink.clone());
+    let host = McpHost::start_at(socket_path.clone(), base).unwrap();
+
+    let (_reader, _writer, refused) = events_session(
+        &socket_path,
+        &created.raw_token,
+        serde_json::json!({ "topics": ["bogus.topic"] }),
+    )
+    .await;
+    assert_eq!(refused["ok"], serde_json::Value::Bool(false), "{refused}");
+    assert_eq!(refused["code"], "bad_request", "{refused}");
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("unknown event topic: bogus.topic"),
+        "{refused}"
+    );
+
+    let (_reader, _writer, refused) = events_session(
+        &socket_path,
+        &created.raw_token,
+        serde_json::json!({ "account": HIDDEN }),
+    )
+    .await;
+    assert_eq!(refused["code"], "refused", "{refused}");
+    assert_eq!(refused["error"], "account not visible");
+
+    host.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn disconnect_token_terminates_a_live_events_stream() {
+    let dir = temp_dir("ed");
+    let socket_path = socket_path_from_data_dir(&dir);
+    let mut base = test_base(&dir);
+    base.settings.write().unwrap().enabled = true;
+    let created = base
+        .database
+        .create_mcp_token("events-disconnect", McpAccessLevel::ReadOnly, None)
+        .unwrap();
+    let token_id = created.token.id.clone();
+    let sink = Arc::new(crate::runtime_events::BroadcastEventSink::new());
+    base.events = Some(sink.clone());
+    let host = McpHost::start_at(socket_path.clone(), base).unwrap();
+
+    let (mut reader, _writer, ack) =
+        events_session(&socket_path, &created.raw_token, serde_json::json!({})).await;
+    assert_eq!(ack["subscribed"], serde_json::Value::Bool(true), "{ack}");
+
+    // Revocation closes the live stream at once (poll like the MCP
+    // disconnect test: registration may still be in flight).
+    let mut closed = 0;
+    for _ in 0..200 {
+        closed = host.disconnect_token(&token_id).await;
+        if closed == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(closed, 1, "disconnect_token closes the events stream");
+
+    // The client observes the close: EOF, not a hang.
+    use tokio::io::AsyncBufReadExt;
+    let mut line = String::new();
+    let read = tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut line)).await;
+    assert!(
+        matches!(read, Ok(Ok(0)) | Ok(Err(_))),
+        "stream must close on disconnect_token, got {read:?} line={line:?}"
+    );
+
+    host.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn events_stream_lagged_is_reported_after_a_burst() {
+    let dir = temp_dir("el");
+    let socket_path = socket_path_from_data_dir(&dir);
+    let mut base = test_base(&dir);
+    base.settings.write().unwrap().enabled = true;
+    let created = base
+        .database
+        .create_mcp_token("events-lagged", McpAccessLevel::ReadOnly, None)
+        .unwrap();
+    // A two-slot broadcast ring: a burst the handler cannot drain
+    // in time must surface as `stream.lagged`, not silent loss.
+    let sink = Arc::new(crate::runtime_events::BroadcastEventSink::with_capacity(2));
+    base.events = Some(sink.clone());
+    let host = McpHost::start_at(socket_path.clone(), base).unwrap();
+
+    let (mut reader, _writer, ack) = events_session(
+        &socket_path,
+        &created.raw_token,
+        serde_json::json!({ "topics": ["drafts.changed"] }),
+    )
+    .await;
+    assert_eq!(ack["subscribed"], serde_json::Value::Bool(true), "{ack}");
+
+    for _ in 0..100 {
+        sink.emit_json("drafts-changed", serde_json::Value::Null);
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let mut lagged = None;
+    for _ in 0..150 {
+        match read_socket_line(&mut reader).await {
+            Some(line) if line["type"] == "stream.lagged" => {
+                lagged = Some(line);
+                break;
+            }
+            Some(_) => continue,
+            None => break,
+        }
+    }
+    let lagged = lagged.expect("a burst past the ring must report stream.lagged");
+    assert_eq!(lagged["accountId"], serde_json::Value::Null, "{lagged}");
+    assert!(
+        lagged["data"]["skipped"].as_u64().unwrap_or(0) >= 1,
+        "{lagged}"
+    );
+
+    host.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn unknown_preamble_mode_is_refused_cleanly() {
+    let dir = temp_dir("mu");
+    let socket_path = socket_path_from_data_dir(&dir);
+    let base = test_base(&dir);
+    base.settings.write().unwrap().enabled = true;
+    let created = base
+        .database
+        .create_mcp_token("mode-unknown", McpAccessLevel::ReadOnly, None)
+        .unwrap();
+    let host = McpHost::start_at(socket_path.clone(), base).unwrap();
+
+    let stream = tokio::net::UnixStream::connect(&socket_path).await.unwrap();
+    let (mut reader, mut writer) = split_client(stream);
+    write_preamble(&mut writer, "bogus", Some(&created.raw_token)).await;
+    // No structured response: the host simply closes.
+    assert!(read_socket_line(&mut reader).await.is_none());
+
+    host.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn idle_events_stream_releases_session_on_client_disconnect() {
+    let dir = temp_dir("id");
+    let socket_path = socket_path_from_data_dir(&dir);
+    let mut base = test_base(&dir);
+    base.settings.write().unwrap().enabled = true;
+    base.events = Some(Arc::new(crate::runtime_events::BroadcastEventSink::new()));
+    let created = base
+        .database
+        .create_mcp_token("idle-disconnect", McpAccessLevel::ReadOnly, None)
+        .unwrap();
+    let host = McpHost::start_at(socket_path.clone(), base).unwrap();
+
+    let stream = tokio::net::UnixStream::connect(&socket_path).await.unwrap();
+    let (mut reader, mut writer) = split_client(stream);
+    write_preamble(&mut writer, "events", Some(&created.raw_token)).await;
+    tokio::io::AsyncWriteExt::write_all(&mut writer, b"{\"topics\":[\"mail.changed\"]}\n")
+        .await
+        .unwrap();
+    tokio::io::AsyncWriteExt::flush(&mut writer).await.unwrap();
+    let ack = read_socket_line(&mut reader).await.expect("subscribe ack");
+    assert_eq!(ack["ok"], true, "{ack}");
+    assert_eq!(host.active_session_count(), 1);
+
+    // Drop the client without emitting any event: the stream must
+    // notice EOF and release its session slot promptly.
+    drop(reader);
+    drop(writer);
+    let mut released = false;
+    for _ in 0..100 {
+        if host.active_session_count() == 0 {
+            released = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        released,
+        "idle events stream must release its session slot on EOF"
+    );
+
+    host.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }

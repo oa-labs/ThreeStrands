@@ -857,12 +857,38 @@ pub struct TranscriptionProgress {
 /// Sends recording changes to the webview and the tray.
 pub struct AppNotifier {
     app: tauri::AppHandle,
+    /// The shared backend sink, when the caller has one: emitting
+    /// `recordings-changed` through it reaches the webview once (the
+    /// Tauri sink emits through the handle) and the broadcast channel
+    /// for the CLI event stream. `None` falls back to a direct
+    /// `app.emit`, as before.
+    events: Option<Arc<dyn crate::runtime_events::AppEventSink>>,
     tray: std::sync::mpsc::Sender<TrayUpdate>,
     notifications: Arc<NotificationCenter>,
 }
 
 impl AppNotifier {
+    // Retained for callers without a shared sink; production uses
+    // `with_events`.
+    #[allow(dead_code)]
     pub fn new(app: tauri::AppHandle) -> Self {
+        Self::with_events_opt(app, None)
+    }
+
+    /// Production constructor: `recordings-changed` goes through the
+    /// shared sink so subscribers see the same event as the webview,
+    /// exactly once.
+    pub fn with_events(
+        app: tauri::AppHandle,
+        events: Arc<dyn crate::runtime_events::AppEventSink>,
+    ) -> Self {
+        Self::with_events_opt(app, Some(events))
+    }
+
+    fn with_events_opt(
+        app: tauri::AppHandle,
+        events: Option<Arc<dyn crate::runtime_events::AppEventSink>>,
+    ) -> Self {
         let tray = TrayWorker::spawn(app.clone());
         let notif_app = app.clone();
         let notifications = Arc::new(NotificationCenter::new(Arc::new(move |response| {
@@ -870,6 +896,7 @@ impl AppNotifier {
         })));
         Self {
             app,
+            events,
             tray,
             notifications,
         }
@@ -1025,6 +1052,16 @@ impl RecordingNotifier for AppNotifier {
     }
 
     fn recordings_changed(&self, recording_id: &str) {
+        // Through the shared sink when there is one: the Tauri sink
+        // emits to the webview itself, so emitting here as well would
+        // deliver the event twice. Without a sink, emit directly.
+        if let Some(events) = &self.events {
+            events.emit_json(
+                "recordings-changed",
+                serde_json::json!({ "recordingId": recording_id }),
+            );
+            return;
+        }
         use tauri::Emitter;
         let _ = self.app.emit(
             "recordings-changed",
