@@ -42,8 +42,8 @@ const byGroupName = (a:ContactGroup,b:ContactGroup) => a.name.localeCompare(b.na
 const stripPhonePunctuation = (value:string) => value.replace(/[\s\-().+]/g,"").toLocaleLowerCase();
 const matchesQuery = (profile:ContactProfile,needle:string) => !needle || `${profile.displayName??""} ${profile.addresses.join(" ")} ${profile.company??""} ${profile.phone??""}`.toLocaleLowerCase().includes(needle) || (!!profile.phone && /^[\d\s\-().+]+$/.test(needle) && /\d/.test(needle) && stripPhonePunctuation(profile.phone).includes(stripPhonePunctuation(needle)));
 
-const empty = (): SaveContactRequest => ({ id:null,displayName:"",role:"",company:"",phone:"",location:"",bio:"",notes:"",links:[],photoData:null,favorite:false,addresses:[],birthday:"" });
-const draftFrom = (item:ContactProfile): SaveContactRequest => ({ id:item.id,displayName:item.displayName??"",role:item.role??"",company:item.company??"",phone:item.phone??"",location:item.location??"",bio:item.bio??"",notes:item.notes??"",links:item.links,photoData:item.photoData,favorite:item.favorite,addresses:item.addresses,birthday:item.birthday??"" });
+const empty = (): SaveContactRequest => ({ id:null,displayName:"",role:"",company:"",phone:"",location:null,bio:"",notes:"",links:[],photoData:null,favorite:false,addresses:[],birthday:"" });
+const draftFrom = (item:ContactProfile): SaveContactRequest => ({ id:item.id,displayName:item.displayName??"",role:item.role??"",company:item.company??"",phone:item.phone??"",location:item.location,bio:item.bio??"",notes:item.notes??"",links:item.links,photoData:item.photoData,favorite:item.favorite,addresses:item.addresses,birthday:item.birthday??"" });
 // Everything Save contact writes. Favorite saves on its own, so it never
 // leaves the form with unsaved changes.
 const formSnapshot = (value:SaveContactRequest) => JSON.stringify([value.displayName??"",value.role??"",value.company??"",value.phone??"",value.location??"",value.bio??"",value.notes??"",value.links,value.photoData??null,value.addresses,value.birthday??""]);

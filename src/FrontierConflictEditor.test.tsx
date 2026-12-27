@@ -64,6 +64,19 @@ describe("FrontierConflictEditor", () => {
     expect(onResolve).toHaveBeenCalledWith(replacement);
   });
 
+  it.each([["contact", "location"], ["mail_account", "displayName"]])(
+    "labels a cleared %s field and preserves the empty string when selected",
+    (entityType, field) => {
+      const cleared = { ...conflict.candidates[1], value: "" };
+      const onResolve = vi.fn();
+      render(<FrontierConflictEditor conflict={{ ...conflict, entityType, field, candidates: [conflict.candidates[0], cleared] }} disabled={false} onResolve={onResolve} />);
+
+      fireEvent.click(screen.getByRole("radio", { name: /Cleared by user/ }));
+      fireEvent.click(screen.getByRole("button", { name: "Resolve conflict" }));
+      expect(onResolve).toHaveBeenCalledWith(cleared);
+    },
+  );
+
   it("handles a conflict-free frontier of exactly one candidate", () => {
     const onResolve = vi.fn();
     const single: FrontierConflict = {

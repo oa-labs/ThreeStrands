@@ -1411,7 +1411,8 @@ pub(super) fn save_contact_on(
     let role = clean_contact_text(request.role.as_deref(), 200)?;
     let company = clean_contact_text(request.company.as_deref(), 200)?;
     let phone = normalize_phone(request.phone.as_deref())?;
-    let location = clean_contact_text(request.location.as_deref(), 200)?;
+    let location = clean_contact_text(request.location.as_deref(), 200)?
+        .or_else(|| request.location.is_some().then(String::new));
     let bio = clean_contact_text(request.bio.as_deref(), 4000)?;
     let notes = clean_contact_text(request.notes.as_deref(), 8000)?;
     let birthday = normalize_birthday(request.birthday.as_deref())?;

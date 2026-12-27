@@ -250,7 +250,7 @@ fn build_message(
                 })
                 .unwrap_or(true);
             if is_primary {
-                account_display_name
+                account_display_name.filter(|name| !name.is_empty())
             } else {
                 None
             }

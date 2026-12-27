@@ -354,7 +354,7 @@ export function AccountsSettings({
                   placeholder="Your name"
                   hint="Shown to recipients in the From line."
                   onCommit={(name) =>
-                    onSetDisplayName(account.email, name).catch((reason: unknown) => {
+                    onSetDisplayName(account.email, name ?? "").catch((reason: unknown) => {
                       setError(errorMessage(reason));
                       throw reason;
                     })

@@ -111,6 +111,15 @@ describe("mail account settings", () => {
     expect(status).toBeEmptyDOMElement();
   });
 
+  it("saves a cleared sender name as an empty string", async () => {
+    const onSetDisplayName = vi.fn().mockResolvedValue(undefined);
+    renderAccounts(vi.fn(), { onSetDisplayName, accounts: [{ ...account, displayName: "Sam Rivera" }] });
+    const input = screen.getByRole("textbox", { name: `Sender Name for ${account.email}` });
+    fireEvent.change(input, { target: { value: "" } });
+    await act(async () => { fireEvent.blur(input); });
+    expect(onSetDisplayName).toHaveBeenCalledWith(account.email, "");
+  });
+
   it("shows the nickname and its initial while retaining the email and allows clearing it", async () => {
     const onSetNickname = vi.fn().mockResolvedValue(undefined);
     const { container } = renderAccounts(vi.fn(), {

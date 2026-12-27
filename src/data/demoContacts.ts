@@ -346,7 +346,7 @@ export function createDemoContacts(sources: ContactsSources, seed: { contacts: D
       // Like the backend, the form never carries keep-in-touch settings: a
       // re-save keeps them, whatever the request object holds.
       const candidate = withKeepInTouchDue({
-        id, displayName: request.displayName, role: request.role, company: request.company, phone, location: request.location, bio: request.bio, notes: request.notes,
+        id, displayName: request.displayName, role: request.role, company: request.company, phone, location: request.location?.trim() ?? null, bio: request.bio, notes: request.notes,
         links: request.links, photoData: request.photoData, favorite: request.favorite, addresses, birthday: request.birthday?.trim() || null,
         sentCount: previous?.sentCount ?? derived?.sentCount ?? 0, receivedCount: previous?.receivedCount ?? derived?.receivedCount ?? 0, lastInteractedAt: previous?.lastInteractedAt ?? derived?.lastInteractedAt ?? null,
         keepInTouch: previous?.keepInTouch ?? { ...NO_KEEP_IN_TOUCH }, keepInTouchDueAt: null,

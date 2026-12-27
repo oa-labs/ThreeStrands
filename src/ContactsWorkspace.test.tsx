@@ -193,8 +193,20 @@ describe("ContactsWorkspace",()=>{
     await waitFor(()=>expect(mailClient.listContactProfiles).toHaveBeenLastCalledWith("jane",500,undefined));
     fireEvent.change(field("Company"),{target:{value:"Acme"}});
     fireEvent.click(screen.getByRole("button",{name:/Save Contact/}));
-    await waitFor(()=>expect(mailClient.saveContactProfile).toHaveBeenCalledWith(expect.objectContaining({company:"Acme",addresses:["jane@example.com"]})));
+    await waitFor(()=>expect(mailClient.saveContactProfile).toHaveBeenCalledWith(expect.objectContaining({company:"Acme",location:null,addresses:["jane@example.com"]})));
     await waitFor(()=>expect(onSaved).toHaveBeenCalledOnce());
+  });
+
+  it("saves a deliberately cleared location as an empty string", async () => {
+    const located = { ...jane, location: "North Office" };
+    vi.mocked(mailClient.listContactProfiles).mockResolvedValue([located]);
+    vi.mocked(mailClient.getContactProfile).mockResolvedValue(located);
+    render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()} />);
+    await screen.findByRole("heading", { name: "Jane Doe" });
+
+    fireEvent.change(field("Location"), { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save Contact/ }));
+    await waitFor(() => expect(mailClient.saveContactProfile).toHaveBeenCalledWith(expect.objectContaining({ location: "" })));
   });
 
   it("resizes the contact list from the divider and persists the width",async()=>{

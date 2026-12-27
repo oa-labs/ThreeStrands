@@ -2180,3 +2180,111 @@ async fn mcp_tokens_never_enter_replicated_sync() {
         assert!(!peer_json.contains(sentinel));
     }
 }
+
+#[test]
+fn unset_contact_location_and_sender_name_yield_to_text_and_explicit_clears() {
+    let contact = json!({"id":"contact-1","location":"North Office","links":[],"favorite":false,"addresses":["person@example.com"]});
+    let account = json!({"email":"sender@example.com","displayName":"Alex Example","provider":"gmail","color":"#123456","sortOrder":0});
+    for (kind, id, field, payload) in [
+        (EntityType::Contact, "contact-1", "location", contact),
+        (
+            EntityType::MailAccount,
+            "sender@example.com",
+            "displayName",
+            account,
+        ),
+    ] {
+        let base = Database::open_memory();
+        let editor = Database::open_memory();
+        let clearer = Database::open_memory();
+        let all_fields = payload.as_object().unwrap().keys().cloned().collect();
+        base.record_replicated_write(kind, id, &all_fields, &payload)
+            .unwrap();
+
+        for peer in [&editor, &clearer] {
+            peer.merge_replica_state(&base.load_replica_state().unwrap())
+                .unwrap();
+        }
+
+        // Model an old client's newer, concurrent null, in both forms
+        // accepted by the replica.
+        let legacy = Database::open_memory();
+        legacy
+            .merge_replica_state(&base.load_replica_state().unwrap())
+            .unwrap();
+        for _ in 0..3 {
+            legacy
+                .record_replicated_write(kind, id, &fields(&[field]), &payload)
+                .unwrap();
+        }
+        let legacy = legacy.load_replica_state().unwrap();
+        let mut legacy_fields = legacy.fields().clone();
+        for (key, values) in &mut legacy_fields {
+            if key.field == field {
+                for value in values {
+                    value.value = if kind == EntityType::Contact {
+                        None
+                    } else {
+                        Some(Value::Null)
+                    };
+                }
+            }
+        }
+        let legacy = threestrands_sync_core::ReplicaState::from_parts(
+            legacy.context().clone(),
+            legacy_fields,
+        )
+        .unwrap();
+
+        let mut edit = payload.clone();
+        edit[field] = json!("Updated value");
+        editor
+            .record_replicated_write(kind, id, &fields(&[field]), &edit)
+            .unwrap();
+        let touched = editor.merge_replica_state(&legacy).unwrap();
+        editor.materialize_touched_entities(&touched).unwrap();
+        assert_eq!(
+            editor.resolve_field_winner(kind, id, field).unwrap(),
+            Some(json!("Updated value"))
+        );
+        assert!(editor.list_frontier_conflicts().unwrap().is_empty());
+
+        let mut clear = payload.clone();
+        clear[field] = json!("");
+        clearer
+            .record_replicated_write(kind, id, &fields(&[field]), &clear)
+            .unwrap();
+        let touched = clearer.merge_replica_state(&legacy).unwrap();
+        clearer.materialize_touched_entities(&touched).unwrap();
+        assert_eq!(
+            clearer.resolve_field_winner(kind, id, field).unwrap(),
+            Some(json!(""))
+        );
+        assert!(clearer.list_frontier_conflicts().unwrap().is_empty());
+
+        editor
+            .merge_replica_state(&clearer.load_replica_state().unwrap())
+            .unwrap();
+        let conflicts = editor.list_frontier_conflicts().unwrap();
+        let [conflict] = conflicts.as_slice() else {
+            panic!("expected one clear-versus-edit conflict")
+        };
+        assert_eq!(conflict.candidates.len(), 2);
+        let chosen = conflict
+            .candidates
+            .iter()
+            .find(|candidate| candidate.value == Some(json!("")))
+            .unwrap();
+        editor
+            .resolve_frontier_conflict(kind, id, field, &chosen.operation_id)
+            .unwrap();
+        assert!(editor.list_frontier_conflicts().unwrap().is_empty());
+
+        let resolved = match kind {
+            EntityType::Contact => editor.get_contact_profile(id).unwrap().unwrap().location,
+            EntityType::MailAccount => editor.get_account(id).unwrap().unwrap().display_name,
+            _ => unreachable!(),
+        };
+        assert_eq!(resolved.as_deref(), Some(""));
+    }
+}

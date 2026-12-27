@@ -623,7 +623,8 @@ impl From<Account> for TransferAccount {
     fn from(account: Account) -> Self {
         Self {
             email: account.email,
-            display_name: account.display_name,
+            // Keep the existing transfer format for an account with no sender name.
+            display_name: account.display_name.filter(|name| !name.is_empty()),
             nickname: account.nickname,
             color: account.color,
             provider: account.provider,

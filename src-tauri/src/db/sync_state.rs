@@ -231,10 +231,11 @@ pub(crate) fn record_replicated_write_in_transaction(
         values.push((ENTITY_EXISTENCE_FIELD.to_string(), Some(Value::Bool(true))));
     }
     for field in fields.iter().filter(|field| *field != "*") {
-        values.push((
-            field.clone(),
-            Some(payload.get(field).cloned().unwrap_or(Value::Null)),
-        ));
+        let value = payload.get(field).cloned().unwrap_or(Value::Null);
+        if is_clearable_text_field(entity_type.as_str(), field) && value.is_null() {
+            continue;
+        }
+        values.push((field.clone(), Some(value)));
     }
     for (field, value) in values {
         let key = FieldKey {
@@ -485,8 +486,9 @@ impl Database {
             Ok(connection
                 .query_row(
                     "SELECT value FROM sync_values WHERE entity_type=?1 AND entity_id=?2 AND field=?3
-                     ORDER BY lamport DESC, device_id DESC, counter DESC LIMIT 1",
-                    params![entity_type.as_str(), entity_id, field],
+                     ORDER BY CASE WHEN ?4 THEN value IS NOT NULL AND value <> 'null' ELSE 0 END DESC,
+                              lamport DESC, device_id DESC, counter DESC LIMIT 1",
+                    params![entity_type.as_str(), entity_id, field, is_clearable_text_field(entity_type.as_str(), field)],
                     |row| row.get(0),
                 )
                 .optional()?)
@@ -550,6 +552,9 @@ impl Database {
                         })
                     });
                 }
+                if is_clearable_text_field(&entity_type, &field) {
+                    resolved.retain(|candidate| candidate.value.as_ref().is_some_and(|value| !value.is_null()));
+                }
                 let Some(first) = resolved.first() else { continue };
                 if resolved.iter().all(|candidate| {
                     same_frontier_value(
@@ -611,6 +616,11 @@ impl Database {
         {
             return Err(DatabaseError::invalid("That conflict choice is invalid"));
         }
+        if is_clearable_text_field(entity_type.as_str(), field)
+            && payload.get(field).is_none_or(Value::is_null)
+        {
+            return Err(DatabaseError::invalid("That conflict choice is invalid"));
+        }
         self.record_replicated_write(
             entity_type,
             entity_id,
@@ -641,6 +651,12 @@ impl Database {
             )?)
         })
     }
+}
+
+// Unset values from older devices yield to text, including explicit clears.
+fn is_clearable_text_field(entity_type: &str, field: &str) -> bool {
+    (entity_type == EntityType::Contact.as_str() && field == "location")
+        || (entity_type == EntityType::MailAccount.as_str() && field == "displayName")
 }
 
 fn is_portable_meeting_summary_field(entity_type: &str, entity_id: &str, field: &str) -> bool {

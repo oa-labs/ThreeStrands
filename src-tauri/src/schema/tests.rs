@@ -3660,3 +3660,35 @@ fn v169_creates_mcp_proposals_and_is_idempotent() {
     );
     assert!(bad_state.is_err());
 }
+
+#[test]
+fn v170_queues_reprojection_for_legacy_unset_contact_locations_and_sender_names() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
+    super::migrate(&mut connection).unwrap();
+    connection.pragma_update(None, "user_version", 169).unwrap();
+    connection
+        .execute_batch(
+            r#"INSERT INTO sync_values(entity_type, entity_id, field, device_id, counter, lamport, value)
+             VALUES ('contact', 'c1', 'location', 'a', 1, 1, '"North Office"'),
+                    ('contact', 'c1', 'location', 'b', 1, 2, NULL),
+                    ('mail_account', 'a1', 'displayName', 'a', 1, 1, '""'),
+                    ('mail_account', 'a1', 'displayName', 'b', 1, 2, 'null'),
+                    ('contact', 'c2', 'location', 'a', 1, 1, 'null'),
+                    ('contact', 'c2', 'location', 'b', 1, 2, NULL),
+                    ('calendar_account', 'ca1', 'sortOrder', 'a', 1, 1, '4'),
+                    ('calendar_account', 'ca1', 'sortOrder', 'b', 1, 2, 'null');"#,
+        )
+        .unwrap();
+
+    super::migrate(&mut connection).unwrap();
+    let mut query = connection
+        .prepare("SELECT entity_id FROM pending_entity_materializations ORDER BY entity_id")
+        .unwrap();
+    let queued: Vec<String> = query
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(queued, ["a1", "c1"]);
+}

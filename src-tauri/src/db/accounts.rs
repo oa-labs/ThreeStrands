@@ -543,7 +543,7 @@ impl Database {
         email: &str,
         display_name: Option<&str>,
     ) -> DbResult<()> {
-        let normalized = display_name.map(str::trim).filter(|name| !name.is_empty());
+        let normalized = display_name.map(str::trim);
         if normalized
             .is_some_and(|name| name.chars().count() > 200 || name.chars().any(char::is_control))
         {

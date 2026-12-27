@@ -982,8 +982,9 @@ fn sender_display_name_can_be_saved_cleared_and_cannot_inject_headers() {
             .get_account("you@gmail.com")
             .unwrap()
             .unwrap()
-            .display_name,
-        None
+            .display_name
+            .as_deref(),
+        Some("")
     );
     assert!(database
         .set_account_display_name("missing@gmail.com", Some("Nobody"))

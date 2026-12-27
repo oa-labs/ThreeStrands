@@ -31,6 +31,8 @@ export function FrontierConflictEditor({
 }) {
   const isMeetingSummary = conflict.entityType === "preferences" && conflict.entityId === "portable"
     && conflict.field === "meetingSummaryInstructions";
+  const isClearableText = (conflict.entityType === "contact" && conflict.field === "location")
+    || (conflict.entityType === "mail_account" && conflict.field === "displayName");
   // After a sync the same summary value can be represented by another device.
   const choiceKey = (candidate: FrontierCandidate) => isMeetingSummary ? JSON.stringify(candidate.value) : candidate.operationId;
   const first = conflict.candidates[0];
@@ -51,7 +53,7 @@ export function FrontierConflictEditor({
             />
             <span>{deviceName(candidate.deviceId)}: {isMeetingSummary && isDefaultMeetingSummaryInstructions(candidate.value)
               ? "Use default instructions"
-              : JSON.stringify(candidate.value)}</span>
+              : isClearableText && candidate.value === "" ? "Cleared by user" : JSON.stringify(candidate.value)}</span>
           </label>
         ))}
       </fieldset>
