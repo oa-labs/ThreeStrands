@@ -1770,29 +1770,42 @@ async fn handle_events_connection(
         forget_host_session(&base, &sessions, &session_id).await;
         return;
     }
+    let mut eof_buf = [0u8; 64];
     loop {
-        match receiver.recv().await {
-            Ok(event) => {
-                let Some(mapped) = crate::mcp::events::map_event(&context, &filter, &event).await
-                else {
-                    continue;
-                };
-                let line = event_envelope(mapped.topic, mapped.account_id, mapped.data);
-                if write_json_line(&mut writer, &line).await.is_err() {
-                    break;
+        tokio::select! {
+            // Poll the read half so an idle stream frees its session
+            // slot promptly when the client closes or resets.
+            read = tokio::io::AsyncReadExt::read(&mut reader, &mut eof_buf) => {
+                match read {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => continue,
                 }
             }
-            Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                let line = event_envelope(
-                    "stream.lagged",
-                    None,
-                    serde_json::json!({ "skipped": skipped }),
-                );
-                if write_json_line(&mut writer, &line).await.is_err() {
-                    break;
+            recv = receiver.recv() => {
+                match recv {
+                    Ok(event) => {
+                        let Some(mapped) = crate::mcp::events::map_event(&context, &filter, &event).await
+                        else {
+                            continue;
+                        };
+                        let line = event_envelope(mapped.topic, mapped.account_id, mapped.data);
+                        if write_json_line(&mut writer, &line).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        let line = event_envelope(
+                            "stream.lagged",
+                            None,
+                            serde_json::json!({ "skipped": skipped }),
+                        );
+                        if write_json_line(&mut writer, &line).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
-            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
         }
     }
     forget_host_session(&base, &sessions, &session_id).await;

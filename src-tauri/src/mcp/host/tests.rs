@@ -1299,3 +1299,49 @@ async fn unknown_preamble_mode_is_refused_cleanly() {
     host.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn idle_events_stream_releases_session_on_client_disconnect() {
+    let dir = temp_dir("id");
+    let socket_path = socket_path_from_data_dir(&dir);
+    let mut base = test_base(&dir);
+    base.settings.write().unwrap().enabled = true;
+    base.events = Some(Arc::new(crate::runtime_events::BroadcastEventSink::new()));
+    let created = base
+        .database
+        .create_mcp_token("idle-disconnect", McpAccessLevel::ReadOnly, None)
+        .unwrap();
+    let host = McpHost::start_at(socket_path.clone(), base).unwrap();
+
+    let stream = tokio::net::UnixStream::connect(&socket_path).await.unwrap();
+    let (mut reader, mut writer) = split_client(stream);
+    write_preamble(&mut writer, "events", Some(&created.raw_token)).await;
+    tokio::io::AsyncWriteExt::write_all(&mut writer, b"{\"topics\":[\"mail.changed\"]}\n")
+        .await
+        .unwrap();
+    tokio::io::AsyncWriteExt::flush(&mut writer).await.unwrap();
+    let ack = read_socket_line(&mut reader).await.expect("subscribe ack");
+    assert_eq!(ack["ok"], true, "{ack}");
+    assert_eq!(host.active_session_count(), 1);
+
+    // Drop the client without emitting any event: the stream must
+    // notice EOF and release its session slot promptly.
+    drop(reader);
+    drop(writer);
+    let mut released = false;
+    for _ in 0..100 {
+        if host.active_session_count() == 0 {
+            released = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        released,
+        "idle events stream must release its session slot on EOF"
+    );
+
+    host.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

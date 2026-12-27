@@ -451,6 +451,7 @@ fn combined_sync_status(database: &Database) -> AppResult<SyncStatus> {
 /// Builds a `SyncService` for `auth`, runs an immediate sync if it's already
 /// connected, and spawns its polling loop. Every account is brought up this
 /// way, including the pre-connect placeholder.
+#[cfg(desktop)]
 fn spawn_synced_account(
     database: Arc<Database>,
     auth: AccountAuth,
@@ -463,6 +464,7 @@ fn spawn_synced_account(
 /// Like [`spawn_synced_account`], but the account's credential warm-up, first
 /// sync, and polling begin only after `start_delay`. Startup uses this to
 /// stagger accounts behind the primary one.
+#[cfg(desktop)]
 fn spawn_synced_account_after(
     database: Arc<Database>,
     auth: AccountAuth,
