@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "./openExternal";
 import { installTestShortcuts } from "./test/commandContext";
 import postcss from "postcss";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -20,7 +20,7 @@ function declarations(selector: string) {
   return found;
 }
 
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
+vi.mock("./openExternal", () => ({ openUrl: vi.fn() }));
 
 describe("calendar sidebar", () => {
   afterEach(() => {

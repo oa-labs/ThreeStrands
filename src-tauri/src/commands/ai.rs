@@ -1725,12 +1725,9 @@ pub(crate) fn clear_ai_diagnostics() -> AppResult<ai::diagnostics::Snapshot> {
 #[tauri::command(async)]
 pub(crate) fn open_logs_folder(app: tauri::AppHandle) -> AppResult<()> {
     use tauri::Manager;
-    use tauri_plugin_opener::OpenerExt;
     let path = app.path().app_log_dir().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
-    app.opener()
-        .open_path(path.to_string_lossy(), None::<&str>)
-        .map_err(|e| e.to_string())?;
+    crate::open_external::open_path_detached(&path, None).map_err(|e| e.to_string())?;
     Ok(())
 }
 

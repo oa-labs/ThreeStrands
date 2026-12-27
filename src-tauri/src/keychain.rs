@@ -150,11 +150,32 @@ pub(crate) struct KeychainReadError {
 
 #[cfg(not(target_os = "android"))]
 mod platform {
+    use std::sync::LazyLock;
+
     use super::KeychainReadError;
     use crate::error_text::display;
-    use keyring::{Entry, Error};
+    use keyring_core::{Entry, Error};
+
+    // Links `keyring-core` with the exact platform stores `keyring`'s `v1`
+    // feature used on macOS and Windows, and libdbus Secret Service on Linux
+    // instead of the zbus store (RUSTSEC-2026-0724). All stores search by the
+    // same `service` and `username` attributes in the `default` collection
+    // with label `keyring:{user}@{service}`, so stored credentials still load.
+    static STORE: LazyLock<Result<(), Error>> = LazyLock::new(|| {
+        #[cfg(target_os = "macos")]
+        let store = apple_native_keyring_store::keychain::Store::new()?;
+        #[cfg(target_os = "windows")]
+        let store = windows_native_keyring_store::Store::new()?;
+        #[cfg(target_os = "linux")]
+        let store = dbus_secret_service_keyring_store::Store::new()?;
+        keyring_core::set_default_store(store);
+        Ok(())
+    });
 
     fn entry(service: &str, account: &str) -> Result<Entry, String> {
+        if STORE.is_err() {
+            return Err(display(Error::NoDefaultStore));
+        }
         Entry::new(service, account).map_err(display)
     }
 
@@ -414,7 +435,15 @@ mod tests {
                 if trimmed.starts_with("//") {
                     continue;
                 }
-                if trimmed.contains("keyring::") || trimmed.contains("Entry::new") {
+                let forbidden = [
+                    "keyring::",
+                    "keyring_core",
+                    "Entry::new",
+                    "apple_native_keyring_store",
+                    "windows_native_keyring_store",
+                    "dbus_secret_service_keyring_store",
+                ];
+                if forbidden.iter().any(|needle| trimmed.contains(needle)) {
                     violations.push(format!("{}:{}", file.display(), index + 1));
                 }
             }

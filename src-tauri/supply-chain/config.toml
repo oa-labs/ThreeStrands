@@ -97,10 +97,6 @@ criteria = "safe-to-run"
 version = "0.2.0"
 criteria = "safe-to-run"
 
-[[exemptions.async-broadcast]]
-version = "0.7.2"
-criteria = "safe-to-deploy"
-
 [[exemptions.async-channel]]
 version = "1.9.0"
 criteria = "safe-to-deploy"
@@ -113,32 +109,8 @@ criteria = "safe-to-deploy"
 version = "0.4.50"
 criteria = "safe-to-deploy"
 
-[[exemptions.async-executor]]
-version = "1.14.1"
-criteria = "safe-to-deploy"
-
 [[exemptions.async-imap]]
 version = "0.12.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.async-io]]
-version = "2.6.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.async-lock]]
-version = "3.4.2"
-criteria = "safe-to-deploy"
-
-[[exemptions.async-process]]
-version = "2.5.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.async-recursion]]
-version = "1.2.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.async-signal]]
-version = "0.2.14"
 criteria = "safe-to-deploy"
 
 [[exemptions.async-trait]]
@@ -231,10 +203,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.block-padding]]
 version = "0.4.2"
-criteria = "safe-to-deploy"
-
-[[exemptions.blocking]]
-version = "1.7.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.brotli]]
@@ -469,6 +437,14 @@ criteria = "safe-to-deploy"
 version = "0.1.19"
 criteria = "safe-to-deploy"
 
+[[exemptions.dbus-secret-service]]
+version = "4.1.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.dbus-secret-service-keyring-store]]
+version = "1.0.1"
+criteria = "safe-to-deploy"
+
 [[exemptions.defmt]]
 version = "1.1.1"
 criteria = "safe-to-deploy"
@@ -587,18 +563,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.embed_plist]]
 version = "1.2.2"
-criteria = "safe-to-deploy"
-
-[[exemptions.endi]]
-version = "1.1.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.enumflags2]]
-version = "0.7.12"
-criteria = "safe-to-deploy"
-
-[[exemptions.enumflags2_derive]]
-version = "0.7.12"
 criteria = "safe-to-deploy"
 
 [[exemptions.env_filter]]
@@ -777,16 +741,20 @@ criteria = "safe-to-deploy"
 version = "0.12.2"
 criteria = "safe-to-deploy"
 
-[[exemptions.hermit-abi]]
-version = "0.5.3"
-criteria = "safe-to-deploy"
-
 [[exemptions.hex-conservative]]
 version = "0.2.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.hkdf]]
+version = "0.12.4"
+criteria = "safe-to-deploy"
+
+[[exemptions.hkdf]]
 version = "0.13.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.hmac]]
+version = "0.12.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.hmac]]
@@ -991,10 +959,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.keyboard-types]]
 version = "0.8.3"
-criteria = "safe-to-deploy"
-
-[[exemptions.keyring]]
-version = "4.2.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.keyring-core]]
@@ -1289,10 +1253,6 @@ criteria = "safe-to-deploy"
 version = "0.2.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.ordered-stream]]
-version = "0.2.0"
-criteria = "safe-to-deploy"
-
 [[exemptions.osakit]]
 version = "0.3.1"
 criteria = "safe-to-deploy"
@@ -1397,10 +1357,6 @@ criteria = "safe-to-deploy"
 version = "0.1.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.piper]]
-version = "0.2.5"
-criteria = "safe-to-deploy"
-
 [[exemptions.pkcs1]]
 version = "0.8.0"
 criteria = "safe-to-deploy"
@@ -1423,10 +1379,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.png]]
 version = "0.18.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.polling]]
-version = "3.11.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.pollster]]
@@ -1641,10 +1593,6 @@ criteria = "safe-to-deploy"
 version = "0.8.1"
 criteria = "safe-to-deploy"
 
-[[exemptions.secret-service]]
-version = "5.2.0"
-criteria = "safe-to-deploy"
-
 [[exemptions.security-framework]]
 version = "3.7.0"
 criteria = "safe-to-deploy"
@@ -1735,10 +1683,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.shake]]
 version = "0.1.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.signal-hook-registry]]
-version = "1.4.8"
 criteria = "safe-to-deploy"
 
 [[exemptions.signature]]
@@ -1901,14 +1845,6 @@ criteria = "safe-to-deploy"
 version = "2.10.0"
 criteria = "safe-to-deploy"
 
-[[exemptions.tauri-plugin-opener]]
-version = "2.7.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.tauri-plugin-single-instance]]
-version = "2.5.4"
-criteria = "safe-to-deploy"
-
 [[exemptions.tauri-plugin-updater]]
 version = "2.14.1"
 criteria = "safe-to-deploy"
@@ -2051,10 +1987,6 @@ criteria = "safe-to-deploy"
 
 [[exemptions.typenum]]
 version = "1.20.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.uds_windows]]
-version = "1.2.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.unicase]]
@@ -2385,26 +2317,6 @@ criteria = "safe-to-deploy"
 version = "0.8.4"
 criteria = "safe-to-deploy"
 
-[[exemptions.zbus]]
-version = "5.19.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.zbus-secret-service-keyring-store]]
-version = "1.0.1"
-criteria = "safe-to-deploy"
-
-[[exemptions.zbus_macros]]
-version = "5.19.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.zbus_names]]
-version = "4.3.4"
-criteria = "safe-to-deploy"
-
-[[exemptions.zcheapstr]]
-version = "1.1.0"
-criteria = "safe-to-deploy"
-
 [[exemptions.zerocopy]]
 version = "0.8.62"
 criteria = "safe-to-deploy"
@@ -2459,16 +2371,4 @@ criteria = "safe-to-deploy"
 
 [[exemptions.zstd-sys]]
 version = "2.1.2+zstd.1.5.7"
-criteria = "safe-to-deploy"
-
-[[exemptions.zvariant]]
-version = "5.15.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.zvariant_derive]]
-version = "5.15.0"
-criteria = "safe-to-deploy"
-
-[[exemptions.zvariant_utils]]
-version = "4.2.0"
 criteria = "safe-to-deploy"

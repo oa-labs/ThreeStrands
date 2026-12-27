@@ -1,4 +1,4 @@
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "./openExternal";
 import { describe, expect, it, vi } from "vitest";
 import {
   accountCommand,
@@ -12,7 +12,7 @@ import {
 } from "./commands";
 import { formattingShortcuts } from "./richText";
 
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(() => Promise.resolve()) }));
+vi.mock("./openExternal", () => ({ openUrl: vi.fn(() => Promise.resolve()) }));
 
 function noopContext(): CommandContext {
   return {

@@ -1,4 +1,4 @@
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "./openExternal";
 import { useEffect, useId, useRef, useState } from "react";
 import { mailClient } from "./data/client";
 import type {

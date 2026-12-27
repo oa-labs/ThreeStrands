@@ -6,7 +6,7 @@ import { mailClient } from "./data/client";
 import { dayRequests } from "./test/scheduleRequests";
 import { mockConnectedCalendar, findOpenConversation } from "./test/appHarness";
 
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
+vi.mock("./openExternal", () => ({ openUrl: vi.fn() }));
 
 // The schedule sidebar's own rules are CalendarSidebar.test.tsx's, and the
 // workspace rules (T, remembered column, no calendar) are useWorkspaces.test.ts's.

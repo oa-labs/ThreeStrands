@@ -45,11 +45,6 @@ gethostname = "1.1"
 hex = "0.4.3"
 hmac = "0.13"
 jiff = "0.2"
-# The default `v1` feature keeps keyring 3's entry naming (macOS login
-# keychain service/account, Windows `{user}.{service}` targets, Secret
-# Service service/username attributes), so stored OAuth tokens and keys
-# written by earlier releases still load. Re-check that on any upgrade.
-keyring = "4.2"
 log = "0.4"
 mail-builder = "1.0"
 mail-parser = "0.11"
@@ -79,7 +74,6 @@ serde_json = "1"
 sha2 = "0.11"
 tauri = { version = "2.13.1", features = ["tray-icon"] }
 tauri-plugin-log = "2.9.2"
-tauri-plugin-opener = "2"
 thiserror = "2"
 tokio = { version = "1", features = ["fs", "net", "sync", "time", "io-util", "macros", "rt-multi-thread"] }
 tokio-util = { version = "0.7", default-features = false }
@@ -164,16 +158,21 @@ xattr = "1"
 # like `smtp-proto` above — no new crate.
 libc = "0.2"
 
-# Windows and Linux open email links and calendar files by launching the app
-# with them as arguments; this forwards a second launch to the running copy
-# (launch_args.rs). macOS delivers them to the running app itself.
-[target.'cfg(any(target_os = "windows", target_os = "linux"))'.dependencies]
-tauri-plugin-single-instance = "2"
+# Windows and Linux second-launch forwarding (src/single_instance/ and
+# launch_args.rs) is built in so it needs no zbus dependency. macOS delivers
+# second launches to the running app itself.
 
 # S/MIME signer trust on Linux (smime/trust/linux.rs) loads the system roots.
 # Already compiled into the Linux build through rustls-platform-verifier;
 # declaring it adds no crate to Cargo.lock.
 [target.'cfg(target_os = "linux")'.dependencies]
+# Secret Service over libdbus instead of zbus (RUSTSEC-2026-0724); links the
+# system libdbus already used by tao, with pure-Rust session encryption and
+# identical service/username attributes to keyring's old zbus store.
+# Cargo.lock also holds its `dbus-secret-service` at =4.1.0 (`cargo update -p
+# dbus-secret-service --precise 4.1.0`); 4.2 requires libc >=0.2.191, which
+# would bump `libc` out of its vetted version. Re-vet `libc` before relaxing.
+dbus-secret-service-keyring-store = { version = "=1.0.1", default-features = false, features = ["crypto-rust"] }
 rustls-native-certs = "0.8"
 # S/MIME signing on Linux (smime/pkcs12.rs) imports a PKCS#12 (.p12/.pfx)
 # file, since Linux has no system certificate store with private keys.
@@ -193,6 +192,7 @@ cbc = { version = "0.2", features = ["alloc"] }
 # update, both through NSWorkspace; Files previews through Quick Look; the
 # remote image proxy's URLSession fallback for hosts that refuse reqwest.
 [target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "=1.0.2", default-features = false, features = ["keychain"] }
 block2 = "0.6"
 objc2-contacts = "0.3"
 objc2 = "0.6"
@@ -227,8 +227,20 @@ core-foundation = "0.10"
 # version Tauri already resolves so no second copy enters the tree. Settings →
 # Default Apps reads the installer's registration and the current associations
 # through the Registry and Shell APIs of the same crate.
+
+# Links `keyring-core` directly with the platform credential stores so Linux
+# can use libdbus Secret Service instead of `keyring` v1's zbus store. Store
+# constructors and entry naming match `keyring` 4.2's `v1` feature (macOS login
+# keychain service/account, Windows `{user}.{service}` targets, Secret Service
+# `service`/`username` attributes), so stored OAuth tokens and keys written by
+# earlier releases still load. Versions pinned to already-vetted lock entries.
+# Re-check credential compatibility on any upgrade.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+keyring-core = "=1.0.0"
+
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading", "Win32_NetworkManagement_Dns", "Win32_Security_Cryptography"] }
+windows-native-keyring-store = "=1.1.0"
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Registry", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading", "Win32_NetworkManagement_Dns", "Win32_Security_Cryptography"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

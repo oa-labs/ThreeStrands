@@ -82,7 +82,7 @@ client's stdio and the app.
   existing one-copy rules hold and the app never inherits the helper's
   stdio: on macOS through LaunchServices (`open -g -b app.threestrands.mail`,
   without stealing focus); on Windows and Linux as a detached process, where
-  the single-instance plugin hands a second launch to the running copy.
+  the single-instance guard hands a second launch to the running copy.
   It starts the app at most once per helper run.
 - The app remembers whether **Connected Assistants** is on, so a launched
   app opens the socket only if the user turned it on. If the socket still

@@ -1,4 +1,4 @@
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "./openExternal";
 import { docsUrl } from "./gettingStartedSteps";
 import type { SettingsSection } from "./settingsPanelTypes";
 

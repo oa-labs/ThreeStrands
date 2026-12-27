@@ -477,5 +477,6 @@ pub(crate) fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + S
         commands::calendar::find_calendar_invitation,
         default_apps::default_app_status,
         default_apps::make_default_app,
+        crate::open_external::open_external_url,
     ]
 }

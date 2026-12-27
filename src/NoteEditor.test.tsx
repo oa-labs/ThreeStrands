@@ -1,14 +1,14 @@
 import { emailNoteMarkdown } from "./emailNoteDraft";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createRef } from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "./openExternal";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { NoteEditor, linkMenuItems, type NoteEditorHandle } from "./NoteEditor";
 import { noteLinkTarget, openNoteLink } from "./noteLinks";
 import type { NoteSyntaxMode } from "./noteSyntaxMode";
 import type { NoteFiles } from "./noteAttachments";
 
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(() => Promise.resolve()) }));
+vi.mock("./openExternal", () => ({ openUrl: vi.fn(() => Promise.resolve()) }));
 
 function renderEditor(value: string, { mode = "hide", readOnly = false, files }: { mode?: NoteSyntaxMode; readOnly?: boolean; files?: NoteFiles } = {}) {
   const onChange = vi.fn();

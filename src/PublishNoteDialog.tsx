@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "./openExternal";
 import { Modal } from "./AppChrome";
 import { errorMessage } from "./errors";
 import { InlineConfirm } from "./InlineConfirm";

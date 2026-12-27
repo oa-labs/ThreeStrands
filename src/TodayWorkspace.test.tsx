@@ -32,7 +32,7 @@ vi.mock("./NoteEditor", () => import("./test/NoteEditorStub"));
 vi.mock("./refreshSyncedData", () => ({ refreshSyncedData: vi.fn(async () => {}) }));
 
 const openUrl = vi.hoisted(() => vi.fn());
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl }));
+vi.mock("./openExternal", () => ({ openUrl }));
 
 function task(id: string, overrides: Partial<ThreadTask> = {}): ThreadTask {
   return {

@@ -4,7 +4,7 @@ import { App } from "./App";
 import { mailClient } from "./data/client";
 import type { InboxAgentProposal } from "./domain";
 
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(() => Promise.resolve()) }));
+vi.mock("./openExternal", () => ({ openUrl: vi.fn(() => Promise.resolve()) }));
 
 describe("Inbox Assistants wiring", () => {
   beforeEach(() => localStorage.clear());

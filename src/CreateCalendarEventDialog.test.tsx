@@ -5,9 +5,9 @@ import { formatCalendarDate } from "./DatePickerField";
 import { CreateCalendarEventDialog, EditCalendarEventDialog } from "./CreateCalendarEventDialog";
 import { mailClient } from "./data/client";
 import { contactProfile } from "./test/contactProfile";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "./openExternal";
 
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(() => Promise.resolve()) }));
+vi.mock("./openExternal", () => ({ openUrl: vi.fn(() => Promise.resolve()) }));
 import type { CalendarAccount, CalendarOption, ContactSuggestion, ScheduleEvent } from "./domain";
 
 const accounts: CalendarAccount[] = [{ email: "you@example.com", connectedAt: "2026-09-01T00:00:00Z", status: "connected" }];

@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "./openExternal";
 import {
   SafeMessage,
   fillResolvedImages,
@@ -18,7 +18,7 @@ import { emailRenderingFixtures } from "./test/emailRenderingFixtures";
 import { setMailtoHandler } from "./mailtoLink";
 import { threadTextIndex } from "./threadTextIndex";
 
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
+vi.mock("./openExternal", () => ({ openUrl: vi.fn() }));
 
 afterEach(() => {
   cleanup();

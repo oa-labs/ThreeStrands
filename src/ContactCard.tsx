@@ -1,6 +1,6 @@
 import { createContext, useEffect, useId, useState } from "react";
 import { Check, Copy, Heart, Mail, Phone, UserPlus } from "lucide-react";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "./openExternal";
 import { mailClient } from "./data/client";
 import type { ContactProfile } from "./domain";
 import { describeActivity } from "./contactContext";

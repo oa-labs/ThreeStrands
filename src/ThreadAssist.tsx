@@ -2,7 +2,7 @@ import { AiCancelButton } from "./AiRequestControls";
 import { formatCompactDate } from "./dateFormatting";
 import { HiddenSuggestionsNotice } from "./HiddenSuggestionsNotice";
 import { useId, useState } from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "./openExternal";
 import { CalendarCheck, Check, ChevronRight, CircleAlert, CircleCheck, Copy, MapPin, RefreshCw, RotateCcw, Sparkles, Users, Video } from "lucide-react";
 import type { ActionProposal, AvailabilityCandidate, AvailabilityPreferences, MeetingProposal, Message, ScheduleEvent, TaskProposal, ThreadDetail } from "./domain";
 import type { CalendarAddition, ScheduleSlot } from "./MeetingScheduler";

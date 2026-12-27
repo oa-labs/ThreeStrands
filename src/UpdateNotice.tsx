@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Download, RefreshCw, X } from "lucide-react";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "./openExternal";
 import { checkForAppUpdate, installAppUpdate, type AvailableUpdate } from "./appUpdate";
 import { logBackgroundFailure } from "./errors";
 import { ICON_SIZE } from "./iconSizes";

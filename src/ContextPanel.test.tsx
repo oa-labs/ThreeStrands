@@ -10,7 +10,7 @@ import { contactProfile } from "./test/contactProfile";
 import { recentEmailKind, withoutReplyPrefix } from "./ContextSections";
 
 vi.mock("./data/client",()=>({mailClient:{getContactProfile:vi.fn(),resolveContactIds:vi.fn(),contactTimeline:vi.fn(),saveContactProfile:vi.fn(),contactActivity:vi.fn(),contactFiles:vi.fn(),senderHistory:vi.fn(),messageTrust:vi.fn(),senderFamiliarity:vi.fn(),confirmSenderDelivery:vi.fn(),forgetSenderDelivery:vi.fn(),fileStars:vi.fn().mockResolvedValue([]),setFileStar:vi.fn().mockResolvedValue(undefined),openAttachment:vi.fn()}}));
-vi.mock("@tauri-apps/plugin-opener",()=>({openUrl:vi.fn()}));
+vi.mock("./openExternal",()=>({openUrl:vi.fn()}));
 
 const jane:ContactProfile=contactProfile({id:"contact:jane@example.com",displayName:"Jane Doe",company:"Acme",addresses:["jane@example.com"],sentCount:1,receivedCount:1});
 const bob:ContactProfile={...jane,id:"contact:bob@example.com",displayName:"Bob Lee",addresses:["bob@example.com"]};

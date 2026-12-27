@@ -5,7 +5,6 @@ use std::sync::atomic::Ordering;
 
 use serde::Serialize;
 use tauri::{AppHandle, State};
-use tauri_plugin_opener::OpenerExt;
 
 use crate::profiles::{self, ProfileSummary, ProfilesSnapshot};
 use crate::{log_failure, run_database_task, AppError, AppResult, AppState};
@@ -126,15 +125,11 @@ pub(crate) async fn launch_profile(
 }
 
 #[tauri::command]
-pub(crate) async fn open_profile_folder(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> AppResult<()> {
+pub(crate) async fn open_profile_folder(state: State<'_, AppState>) -> AppResult<()> {
     let path = state.active_profile.data_dir.clone();
     run_database_task(move || {
         std::fs::create_dir_all(&path).map_err(|error| AppError::message(error.to_string()))?;
-        app.opener()
-            .open_path(path.to_string_lossy(), None::<&str>)
+        crate::open_external::open_path_detached(&path, None)
             .map_err(|error| AppError::message(error.to_string()))?;
         Ok::<_, AppError>(())
     })

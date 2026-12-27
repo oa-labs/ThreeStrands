@@ -1,4 +1,4 @@
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "./openExternal";
 import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GettingStartedPanel, useGettingStarted } from "./GettingStarted";
@@ -9,7 +9,7 @@ import {
   saveGettingStarted,
 } from "./gettingStartedSteps";
 
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(() => Promise.resolve()) }));
+vi.mock("./openExternal", () => ({ openUrl: vi.fn(() => Promise.resolve()) }));
 
 const noFacts = { mailConnected: false, calendarConnected: false, aiReady: false };
 

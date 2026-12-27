@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "./openExternal";
 import { ContactCard, useContactLookup } from "./ContactCard";
 import { mailClient } from "./data/client";
 import type { ContactProfile } from "./domain";
 import { contactProfile } from "./test/contactProfile";
 
 vi.mock("./data/client",()=>({mailClient:{getContactProfile:vi.fn(),resolveContactIds:vi.fn(),saveContactProfile:vi.fn(),contactActivity:vi.fn()}}));
-vi.mock("@tauri-apps/plugin-opener",()=>({openUrl:vi.fn()}));
+vi.mock("./openExternal",()=>({openUrl:vi.fn()}));
 
 const bob:ContactProfile=contactProfile({id:"contact:bob@example.com",displayName:"Bob Lee",company:"Acme",addresses:["bob@example.com"],sentCount:1,receivedCount:1});
 

@@ -1,4 +1,4 @@
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "./openExternal";
 import { invoke } from "@tauri-apps/api/core";
 import { invokeAi } from "./aiRequests";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -11,7 +11,7 @@ import { AVAILABILITY_SECTION_ID } from "./RecipientSections";
 import { briefScope, repeatsBriefLine, conversationPeople, meetingPlace, proposalDueText, ownNamesIn, participantName, participantsText, reminderTask, scheduleFollowUpTask, ThreadAssist, uncertaintyNote, type ThreadAssistProps } from "./ThreadAssist";
 import type { ActionProposal, MeetingProposal, ThreadDetail } from "./domain";
 
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
+vi.mock("./openExternal", () => ({ openUrl: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
 const detail: ThreadDetail = {

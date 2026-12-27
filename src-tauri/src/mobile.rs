@@ -16,7 +16,6 @@ use jni::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tauri::{plugin::PluginHandle, Manager, State, Wry};
-use tauri_plugin_opener::OpenerExt;
 use threestrands_sync_protocol::EntityType;
 
 use crate::{
@@ -605,13 +604,13 @@ async fn mobile_export(app: tauri::AppHandle, state: State<'_, MobileState>) -> 
 }
 
 #[tauri::command]
-fn mobile_open_url(url: String, app: tauri::AppHandle) -> AppResult<()> {
+fn mobile_open_url(url: String) -> AppResult<()> {
     let url = url::Url::parse(&url).map_err(AppError::message)?;
     if !matches!(url.scheme(), "http" | "https" | "mailto") {
         return Err("That link type cannot be opened.".into());
     }
-    app.opener()
-        .open_url(url.to_string(), None::<&str>)
+    native()?
+        .run_mobile_plugin::<()>("openUrl", json!({ "url": url.as_str() }))
         .map_err(AppError::message)
 }
 
@@ -670,7 +669,6 @@ pub fn run() {
         .build();
     tauri::Builder::default()
         .plugin(guard)
-        .plugin(tauri_plugin_opener::init())
         .plugin(
             tauri::plugin::Builder::<Wry>::new("native-services")
                 .setup(|_, api| {

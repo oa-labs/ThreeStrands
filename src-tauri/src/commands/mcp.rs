@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, State};
+use tauri::State;
 
 use crate::db::mcp::{
     CreatedMcpToken, McpAccessLevel, McpActivityRow, McpClient, McpSettings, McpTokenSummary,
@@ -231,9 +231,7 @@ pub(crate) struct McpClaudeDesktopInstall {
 /// if any, is removed first. Returns `installed: false` when Claude Desktop is
 /// not found; the bundle is not built in that case.
 #[tauri::command(async)]
-pub(crate) fn mcp_add_to_claude_desktop(app: AppHandle) -> AppResult<McpClaudeDesktopInstall> {
-    use tauri_plugin_opener::OpenerExt;
-
+pub(crate) fn mcp_add_to_claude_desktop() -> AppResult<McpClaudeDesktopInstall> {
     let Some(claude_app) = bundle::detect_claude_desktop() else {
         return Ok(McpClaudeDesktopInstall {
             installed: false,
@@ -253,14 +251,12 @@ pub(crate) fn mcp_add_to_claude_desktop(app: AppHandle) -> AppResult<McpClaudeDe
     // OS default handler opens the file.
     let opened = {
         #[cfg(target_os = "macos")]
-        let result = app.opener().open_path(
-            bundle_path.to_string_lossy().into_owned(),
-            Some(claude_app.to_string_lossy().into_owned()),
+        let result = crate::open_external::open_path_detached(
+            &bundle_path,
+            Some(claude_app.to_string_lossy().as_ref()),
         );
         #[cfg(not(target_os = "macos"))]
-        let result = app
-            .opener()
-            .open_path(bundle_path.to_string_lossy().into_owned(), None::<&str>);
+        let result = crate::open_external::open_path_detached(&bundle_path, None);
         result
     };
     // Claude Desktop reads the bundle after this returns, so it stays in

@@ -13,7 +13,7 @@ import { contactProfile } from "./test/contactProfile";
 import { openMessageLink } from "./mailtoLink";
 import { mockConnectedCalendar, selectFolder, threadTask, withMessages, withWorkAccount, findOpenConversation } from "./test/appHarness";
 
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(() => Promise.resolve()) }));
+vi.mock("./openExternal", () => ({ openUrl: vi.fn(() => Promise.resolve()) }));
 
 // Spies on the shared mail client outlive the test that made them unless they
 // are restored, and a later test then reads the mocked answer (for example a

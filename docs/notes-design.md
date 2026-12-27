@@ -505,7 +505,7 @@ version at least two weeks old.
 - **No raw HTML.** Note text comes from other devices and from pastes, so it
   is untrusted. HTML in Markdown renders as text or is dropped, never as
   live markup.
-- **Links open outside the app** through the opener plugin, after the same
+- **Links open outside the app** through the native external-link command, after the same
   safety check mail links get: only `http`, `https`, and `mailto` open, and a
   click on a link never navigates the app's own window.
 - **No remote fetches.** Remote images stay blocked in v1 and never load

@@ -1,4 +1,4 @@
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "./openExternal";
 import { Check, Copy } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { ICON_SIZE } from "./iconSizes";

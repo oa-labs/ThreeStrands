@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "./openExternal";
 import type { Draft } from "./correspondence";
 import { logBackgroundFailure } from "./errors";
 import { splitAddressList } from "./emailAddress";

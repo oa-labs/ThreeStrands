@@ -1,5 +1,5 @@
 import { CalendarDays, NotebookPen, Video } from "lucide-react";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "./openExternal";
 import type { ScheduleEvent } from "./domain";
 import { ICON_SIZE } from "./iconSizes";
 import { meetingEventReference, primaryMeetingNote } from "./meetingNoteEntry";

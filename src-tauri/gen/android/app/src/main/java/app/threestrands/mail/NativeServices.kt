@@ -3,6 +3,7 @@ package app.threestrands.mail
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
@@ -64,6 +65,20 @@ class NativeServices(private val activity: Activity) : Plugin(activity) {
             } catch (_: Exception) {
                 invoke.reject("Android could not access the secure sync store.")
             }
+        }
+    }
+
+    @Command
+    fun openUrl(invoke: Invoke) {
+        try {
+            // Rust's mobile_open_url validates the scheme before invoking this.
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(invoke.getArgs().getString("url"))).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+            activity.applicationContext.startActivity(intent)
+            invoke.resolve()
+        } catch (_: Exception) {
+            invoke.reject("Android could not open the link.")
         }
     }
 

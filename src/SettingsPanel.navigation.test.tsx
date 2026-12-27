@@ -1,4 +1,4 @@
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "./openExternal";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RecordingContext } from "./recordingContext";
@@ -10,7 +10,7 @@ import * as replicatedSync from "./replicatedSync";
 // The default harness cannot record, so the Meeting Recording group is not listed.
 const LISTED_SECTIONS = SETTINGS_SECTIONS.filter((item) => item.group !== "Meeting Recording");
 
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn(() => Promise.resolve()) }));
+vi.mock("./openExternal", () => ({ openUrl: vi.fn(() => Promise.resolve()) }));
 
 async function openSettings() {
   render(<SettingsHarness />);

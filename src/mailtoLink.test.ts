@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "./openExternal";
 import { isMailtoLink, openMessageLink, parseMailto, setMailtoHandler } from "./mailtoLink";
 
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
+vi.mock("./openExternal", () => ({ openUrl: vi.fn() }));
 
 const empty = { to: "", cc: "", bcc: "", subject: "", body: "" };
 

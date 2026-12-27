@@ -1,4 +1,4 @@
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "./openExternal";
 import { safeWebUrl } from "./calendarTime";
 
 const locationUrlPattern = /(https?:\/\/[^\s<>"]+)/;

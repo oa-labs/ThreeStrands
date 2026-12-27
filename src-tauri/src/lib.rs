@@ -65,6 +65,7 @@ mod meeting_prep_sources;
 #[cfg(target_os = "android")]
 mod mobile;
 mod models;
+mod open_external;
 mod org_channels;
 mod pdf_worker;
 #[cfg(desktop)]
@@ -74,6 +75,8 @@ mod profiles_cli;
 mod proposed_times;
 mod scheduled_send;
 mod signatures;
+#[cfg(any(test, target_os = "windows", target_os = "linux"))]
+mod single_instance;
 pub(crate) mod smime;
 mod storage_maintenance;
 mod system_contacts;
@@ -729,7 +732,7 @@ pub fn run() {
     // Non-default profiles skip single-instance so they can run side-by-side.
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     if active_profile.is_default_storage {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|handle, args, cwd| {
+        builder = builder.plugin(single_instance::init(|handle, args, cwd| {
             launch_args::deliver(handle, &args, std::path::Path::new(&cwd));
             focus_main_window(handle);
         }));
@@ -751,7 +754,6 @@ pub fn run() {
                 .build(),
         )
         .plugin(external_navigation_guard())
-        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(app_update::PendingUpdate::default())
         .manage(mail_links::MailLinkInbox::default())

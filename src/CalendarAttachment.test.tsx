@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "./openExternal";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CalendarAttachment, CalendarAttachmentGroup, CalendarEvent, calendarEventRange, isCalendarAttachment } from "./CalendarAttachment";
 import { invitationDay } from "./calendarInvitations";
@@ -12,7 +12,7 @@ const attachment = {
   size: 512,
 };
 
-vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
+vi.mock("./openExternal", () => ({ openUrl: vi.fn() }));
 
 describe("CalendarAttachment", () => {
   afterEach(() => {
