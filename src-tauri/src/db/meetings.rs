@@ -1779,6 +1779,7 @@ impl Database {
         &self,
         reference: &NoteReference,
         mail_scope: &[String],
+        visible_task_owners: &[String],
         include_notes: bool,
         now: DateTime<Utc>,
     ) -> DbResult<MeetingContext> {
@@ -1794,10 +1795,65 @@ impl Database {
                     now,
                 },
             )?;
+            if let Some(event) = ctx.event.as_mut() {
+                event.source_message_id = None;
+            }
             strip_notes_for_ai(c, &mut ctx, include_notes)?;
+            strip_hidden_accounts_for_ai(&mut ctx, mail_scope, visible_task_owners);
             Ok(ctx)
         })
     }
+}
+
+/// Drops every mail-backed or task-backed item belonging to an account outside
+/// the caller's visible sets, including `origin_conversation` items seeded
+/// from `source_message_id` and standalone task-link commitments.
+fn strip_hidden_accounts_for_ai(
+    ctx: &mut MeetingContext,
+    mail_scope: &[String],
+    visible_task_owners: &[String],
+) {
+    let mail_set: HashSet<String> = mail_scope
+        .iter()
+        .map(|account| account.to_ascii_lowercase())
+        .collect();
+    let owner_set: HashSet<String> = visible_task_owners
+        .iter()
+        .map(|account| account.to_ascii_lowercase())
+        .collect();
+    if mail_set.is_empty() {
+        ctx.mail_scope.clear();
+        ctx.conversations = MeetingSection::bounded(Vec::new(), 1);
+        ctx.promises = MeetingSection::bounded(Vec::new(), 1);
+    } else {
+        ctx.conversations
+            .items
+            .retain(|conv| mail_set.contains(&conv.account_id.to_ascii_lowercase()));
+        ctx.promises
+            .items
+            .retain(|promise| mail_set.contains(&promise.account_id.to_ascii_lowercase()));
+    }
+    ctx.files.items.retain(|file| {
+        file.source == "note"
+            || file
+                .account_id
+                .as_deref()
+                .is_some_and(|account| mail_set.contains(&account.to_ascii_lowercase()))
+    });
+    ctx.commitments.items.retain(|item| {
+        if item.note_id.is_some() {
+            return true;
+        }
+        let Some(account) = item.account_id.as_deref() else {
+            return false;
+        };
+        let lower = account.to_ascii_lowercase();
+        if item.thread_id.is_some() {
+            mail_set.contains(&lower)
+        } else {
+            owner_set.contains(&lower)
+        }
+    });
 }
 
 /// Strips AI-excluded notes from every section of `ctx`, reading each
@@ -2376,6 +2432,7 @@ mod for_ai_tests {
             .meeting_context_for_ai(
                 &occurrence("occ-3", Some(SERIES)),
                 &[ME.to_string()],
+                &[ME.to_string()],
                 true,
                 now(),
             )
@@ -2473,6 +2530,7 @@ mod for_ai_tests {
             .meeting_context_for_ai(
                 &occurrence("occ-3", Some(SERIES)),
                 &[ME.to_string()],
+                &[ME.to_string()],
                 false,
                 now(),
             )
@@ -2529,18 +2587,17 @@ mod for_ai_tests {
     fn for_ai_with_empty_mail_scope_looks_in_no_account() {
         let (db, _seed) = rich_db();
         let ctx = db
-            .meeting_context_for_ai(&occurrence("occ-3", Some(SERIES)), &[], true, now())
+            .meeting_context_for_ai(&occurrence("occ-3", Some(SERIES)), &[], &[], true, now())
             .unwrap();
         assert!(ctx.mail_scope.is_empty());
+        assert_eq!(ctx.conversations.status, SectionStatus::Ready);
+        assert!(ctx.conversations.items.is_empty());
+        assert!(ctx.promises.items.is_empty());
+        assert!(ctx.commitments.items.iter().all(|c| c.note_id.is_some()));
+        assert!(ctx.files.items.iter().all(|f| f.source == "note"));
         assert!(ctx
-            .conversations
-            .items
-            .iter()
-            .all(|c| c.account_id != OTHER));
-        assert!(!ctx
-            .conversations
-            .items
-            .iter()
-            .any(|c| c.thread_id == format!("{ME}:t-visible")));
+            .event
+            .as_ref()
+            .is_none_or(|e| e.source_message_id.is_none()));
     }
 }

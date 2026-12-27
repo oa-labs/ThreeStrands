@@ -198,7 +198,6 @@ pub struct EventSnapshotView {
     pub series_id: Option<String>,
     pub attendees: Vec<String>,
     pub attendees_omitted: usize,
-    pub source_message_id: Option<String>,
     pub response_status: Option<String>,
     pub description: Option<String>,
 }
@@ -453,7 +452,7 @@ pub fn tool_definitions() -> Vec<Tool> {
         ),
         define_read(
             "get_recording_transcript",
-            "Read one recording's transcript page by page (speaker labels included when the recording has them). A recording of a hidden calendar account answers as not found.",
+            "Read one recording's transcript page by page (speaker labels included when the recording has them). Each line's text is capped at 60,000 characters. A recording of a hidden calendar account answers as not found.",
             input_schema::<GetRecordingTranscriptIn>(),
             output_schema::<GetRecordingTranscriptOut>(),
         ),
@@ -670,6 +669,11 @@ async fn list_recordings(
 
 // ---- get_recording_transcript ----------------------------------------------
 
+const MAX_SPEAKER_LABEL_CHARS: usize = 120;
+const CONTEXT_NOTE_ITEM_CHARS: usize = 4_000;
+const CONTEXT_SHORT_ITEM_CHARS: usize = 1_000;
+const CONTEXT_TOTAL_TEXT_CHARS: usize = 120_000;
+
 fn transcript_line_view(line: &RecordingTranscriptLine, text: String) -> TranscriptLineView {
     TranscriptLineView {
         start_ms: line.start_ms,
@@ -678,7 +682,10 @@ fn transcript_line_view(line: &RecordingTranscriptLine, text: String) -> Transcr
             TranscriptSpeaker::You => "you".to_string(),
             TranscriptSpeaker::Others => "others".to_string(),
         }),
-        speaker_label: line.speaker_label.clone(),
+        speaker_label: line
+            .speaker_label
+            .as_deref()
+            .map(|label| policy::truncate_chars(label, MAX_SPEAKER_LABEL_CHARS).0),
         text,
     }
 }
@@ -730,7 +737,6 @@ async fn get_recording_transcript(
     let mut lines: Vec<TranscriptLineView> = Vec::new();
     let mut used_chars = 0usize;
     let mut truncated = false;
-    let mut first_line_truncated = false;
     for line in transcript.lines.iter().skip(offset) {
         if lines.len() >= page_size {
             break;
@@ -744,7 +750,6 @@ async fn get_recording_transcript(
                     .take(policy::MAX_TRANSCRIPT_CHARS)
                     .collect();
                 lines.push(transcript_line_view(line, text));
-                first_line_truncated = true;
             }
             truncated = true;
             break;
@@ -753,7 +758,7 @@ async fn get_recording_transcript(
         lines.push(transcript_line_view(line, line.text.clone()));
     }
     let next_offset_value = offset.saturating_add(lines.len());
-    let has_more = first_line_truncated || next_offset_value < total_lines;
+    let has_more = next_offset_value < total_lines;
     let next_offset = has_more.then_some(next_offset_value);
     let count = lines.len() as i64;
     ok(
@@ -786,18 +791,21 @@ fn status_str(status: SectionStatus) -> String {
     }
 }
 
-/// Bounds one long text field at `MESSAGE_BODY_CHARS`, like the note
-/// and message tools, so one field can never push the response past
-/// `TOOL_RESPONSE_MAX_BYTES` on its own.
-fn bound_text(text: &str) -> (String, bool) {
-    policy::truncate_chars(text, policy::MESSAGE_BODY_CHARS)
+/// Bounds one text field against both a per-field limit and the shared
+/// response-wide character budget so even large meetings degrade via
+/// truncation instead of failing host `TOOL_RESPONSE_MAX_BYTES`.
+fn bound_with_budget(text: &str, item_limit: usize, remaining: &mut usize) -> (String, bool) {
+    let cap = item_limit.min(*remaining);
+    let (kept, cut) = policy::truncate_chars(text, cap);
+    *remaining = remaining.saturating_sub(kept.chars().count());
+    (kept, cut)
 }
 
-fn note_source_view(source: MeetingNoteSource) -> NoteSourceView {
-    let (text, cut) = bound_text(&source.text);
+fn note_source_view(source: MeetingNoteSource, remaining: &mut usize) -> NoteSourceView {
+    let (text, cut) = bound_with_budget(&source.text, CONTEXT_NOTE_ITEM_CHARS, remaining);
     NoteSourceView {
         note_id: source.note_id,
-        title: source.title,
+        title: bound_with_budget(&source.title, CONTEXT_SHORT_ITEM_CHARS, remaining).0,
         daily_date: source.daily_date,
         revision: source.revision,
         kind: match source.kind {
@@ -812,11 +820,11 @@ fn note_source_view(source: MeetingNoteSource) -> NoteSourceView {
     }
 }
 
-fn follow_through_view(record: FollowThroughRecord) -> FollowThroughView {
-    let (text, cut) = bound_text(&record.text);
+fn follow_through_view(record: FollowThroughRecord, remaining: &mut usize) -> FollowThroughView {
+    let (text, cut) = bound_with_budget(&record.text, CONTEXT_NOTE_ITEM_CHARS, remaining);
     FollowThroughView {
         note_id: record.note_id,
-        title: record.title,
+        title: bound_with_budget(&record.title, CONTEXT_SHORT_ITEM_CHARS, remaining).0,
         daily_date: record.daily_date,
         revision: record.revision,
         date: record.date,
@@ -827,37 +835,41 @@ fn follow_through_view(record: FollowThroughRecord) -> FollowThroughView {
     }
 }
 
-fn section_out<T, U>(section: MeetingSection<T>, map: impl Fn(T) -> U) -> SectionOut<U>
+fn section_out<T, U>(section: MeetingSection<T>, mut map: impl FnMut(T) -> U) -> SectionOut<U>
 where
     U: JsonSchema,
 {
     SectionOut {
         status: status_str(section.status),
-        items: section.items.into_iter().map(map).collect(),
+        items: section.items.into_iter().map(&mut map).collect(),
         omitted: section.omitted,
         message: section.message,
     }
 }
 
 fn meeting_context_out(ctx: crate::db::meetings::MeetingContext) -> GetMeetingContextOut {
+    let mut remaining = CONTEXT_TOTAL_TEXT_CHARS;
     GetMeetingContextOut {
         reference: EventRefView::from(&ctx.reference),
         event: ctx
             .event
             .map(|event: MeetingEventSnapshot| EventSnapshotView {
-                title: event.title,
+                title: bound_with_budget(&event.title, CONTEXT_SHORT_ITEM_CHARS, &mut remaining).0,
                 start: event.start,
                 end: event.end,
                 all_day: event.all_day,
                 series_id: event.series_id,
                 attendees: event.attendees,
                 attendees_omitted: event.attendees_omitted,
-                source_message_id: event.source_message_id,
                 response_status: event.response_status,
-                description: event.description.map(|text| bound_text(&text).0),
+                description: event.description.map(|text| {
+                    bound_with_budget(&text, CONTEXT_SHORT_ITEM_CHARS, &mut remaining).0
+                }),
             }),
         mail_scope: ctx.mail_scope,
-        this_meeting: section_out(ctx.this_meeting, note_source_view),
+        this_meeting: section_out(ctx.this_meeting, |source| {
+            note_source_view(source, &mut remaining)
+        }),
         previous_meetings: section_out(ctx.previous_meetings, |occurrence: MeetingOccurrence| {
             OccurrenceView {
                 reference: EventRefView::from(&occurrence.reference),
@@ -866,17 +878,22 @@ fn meeting_context_out(ctx: crate::db::meetings::MeetingContext) -> GetMeetingCo
                 sources: occurrence
                     .sources
                     .into_iter()
-                    .map(note_source_view)
+                    .map(|source| note_source_view(source, &mut remaining))
                     .collect(),
             }
         }),
-        series_notes: section_out(ctx.series_notes, note_source_view),
-        related_notes: section_out(ctx.related_notes, note_source_view),
+        series_notes: section_out(ctx.series_notes, |source| {
+            note_source_view(source, &mut remaining)
+        }),
+        related_notes: section_out(ctx.related_notes, |source| {
+            note_source_view(source, &mut remaining)
+        }),
         conversations: section_out(ctx.conversations, |conv: MeetingConversation| {
             ConversationView {
                 thread_id: conv.thread_id,
                 account_id: conv.account_id,
-                subject: bound_text(&conv.subject).0,
+                subject: bound_with_budget(&conv.subject, CONTEXT_SHORT_ITEM_CHARS, &mut remaining)
+                    .0,
                 last_message_at: conv.last_message_at,
                 reason: match conv.reason {
                     ConversationReason::Origin => "origin".to_string(),
@@ -885,13 +902,15 @@ fn meeting_context_out(ctx: crate::db::meetings::MeetingContext) -> GetMeetingCo
                 },
                 attendees: conv.attendees,
                 related: conv.related,
-                snippet: conv.snippet.map(|text| bound_text(&text).0),
+                snippet: conv.snippet.map(|text| {
+                    bound_with_budget(&text, CONTEXT_SHORT_ITEM_CHARS, &mut remaining).0
+                }),
                 unread: conv.unread,
             }
         }),
         commitments: section_out(ctx.commitments, |item: MeetingCommitment| CommitmentView {
             id: item.id,
-            title: bound_text(&item.title).0,
+            title: bound_with_budget(&item.title, CONTEXT_SHORT_ITEM_CHARS, &mut remaining).0,
             status: item.status,
             kind: item.kind,
             note_id: item.note_id,
@@ -910,9 +929,11 @@ fn meeting_context_out(ctx: crate::db::meetings::MeetingContext) -> GetMeetingCo
             message_id: promise.message_id,
             thread_id: promise.thread_id,
             account_id: promise.account_id,
-            subject: bound_text(&promise.subject).0,
+            subject: bound_with_budget(&promise.subject, CONTEXT_SHORT_ITEM_CHARS, &mut remaining)
+                .0,
             recipients: promise.recipients,
-            excerpt: bound_text(&promise.excerpt).0,
+            excerpt: bound_with_budget(&promise.excerpt, CONTEXT_SHORT_ITEM_CHARS, &mut remaining)
+                .0,
             sent_at: promise.sent_at,
         }),
         files: section_out(ctx.files, |file: MeetingFile| FileView {
@@ -927,9 +948,16 @@ fn meeting_context_out(ctx: crate::db::meetings::MeetingContext) -> GetMeetingCo
             size: file.size,
             sent_at: file.sent_at,
             starred: file.starred,
-            context_label: bound_text(&file.context_label).0,
+            context_label: bound_with_budget(
+                &file.context_label,
+                CONTEXT_SHORT_ITEM_CHARS,
+                &mut remaining,
+            )
+            .0,
         }),
-        follow_through: section_out(ctx.follow_through, follow_through_view),
+        follow_through: section_out(ctx.follow_through, |record| {
+            follow_through_view(record, &mut remaining)
+        }),
     }
 }
 
@@ -965,6 +993,7 @@ async fn get_meeting_context(
         return refused("account not visible");
     }
     let visible_mail = context.visible_account_ids().await;
+    let visible_owners = context.visible_task_owner_ids().await;
     let include_notes = context.settings_snapshot().notes_enabled;
     let reference = NoteReference {
         version: 1,
@@ -979,7 +1008,13 @@ async fn get_meeting_context(
     let now = chrono::Utc::now();
     let database = context.database.clone();
     let ctx = match crate::run_database_task(move || {
-        database.meeting_context_for_ai(&reference, &visible_mail, include_notes, now)
+        database.meeting_context_for_ai(
+            &reference,
+            &visible_mail,
+            &visible_owners,
+            include_notes,
+            now,
+        )
     })
     .await
     {
@@ -1096,6 +1131,7 @@ async fn save_meeting_follow_through(
     let destination = FollowThroughDestination {
         note_id: input.destination_note_id.clone(),
     };
+    let visible_owners = context.visible_task_owner_ids().await;
     let expected_revision = input.expected_revision.clone();
     let operation_id = input.operation_id.clone();
     let database = context.database.clone();
@@ -1106,6 +1142,7 @@ async fn save_meeting_follow_through(
             &expected_revision,
             &operation_id,
             &accepted,
+            &visible_owners,
         )
     })
     .await
@@ -1492,6 +1529,8 @@ mod tests {
         assert_ok(&huge);
         let huge = structured(&huge);
         assert_eq!(huge["truncated"], true);
+        assert_eq!(huge["hasMore"], false);
+        assert_eq!(huge["nextOffset"], serde_json::Value::Null);
         assert_eq!(
             huge["lines"][0]["text"].as_str().unwrap().chars().count(),
             60_000
@@ -2110,5 +2149,40 @@ mod tests {
                 error_text(&ret)
             );
         }
+    }
+
+    #[test]
+    fn context_budget_caps_total_text_and_speaker_labels() {
+        let mut remaining = 100usize;
+        let (first, cut1) = bound_with_budget(&"a".repeat(80), 4_000, &mut remaining);
+        assert_eq!(first.len(), 80);
+        assert!(!cut1);
+        assert_eq!(remaining, 20);
+        let (second, cut2) = bound_with_budget(&"b".repeat(80), 4_000, &mut remaining);
+        assert_eq!(second.len(), 20);
+        assert!(cut2);
+        assert_eq!(remaining, 0);
+        let (third, cut3) = bound_with_budget("c", 4_000, &mut remaining);
+        assert!(third.is_empty());
+        assert!(cut3);
+
+        let line = RecordingTranscriptLine {
+            start_ms: 0,
+            end_ms: 1000,
+            speaker: Some(TranscriptSpeaker::Others),
+            speaker_label: Some("S".repeat(300)),
+            text: "hi".into(),
+        };
+        let view = transcript_line_view(&line, "hi".into());
+        assert_eq!(
+            view.speaker_label.unwrap().chars().count(),
+            MAX_SPEAKER_LABEL_CHARS
+        );
+    }
+
+    #[test]
+    fn event_snapshot_view_omits_source_message_id() {
+        let schema = serde_json::to_string(&output_schema::<EventSnapshotView>()).unwrap();
+        assert!(!schema.contains("sourceMessageId"), "{schema}");
     }
 }
