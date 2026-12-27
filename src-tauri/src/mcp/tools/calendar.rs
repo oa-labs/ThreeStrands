@@ -12,12 +12,13 @@
 //! changes the RSVP without inviting anyone.
 
 use super::{
-    check_id, emit_calendar_changed, fail, input_schema, ok, output_schema, parse, ToolReturn,
-    UNTRUSTED_GUARD,
+    check_id, emit_calendar_changed, fail, input_schema, map_db_error, ok, output_schema, parse,
+    ToolReturn, UNTRUSTED_GUARD,
 };
 use crate::db::mcp::McpActivityOutcome;
+use crate::db::mcp_proposals::{McpProposalKind, NewMcpProposal};
 use crate::mcp::approval::{ApprovalKind, ApprovalRequest, CalendarCompletion};
-use crate::mcp::host::ToolContext;
+use crate::mcp::host::{SessionAuth, ToolContext};
 use crate::mcp::policy;
 use crate::mcp::schema::{
     CalendarEventView, CalendarWriteOut, CreateEventIn, FindAvailabilityIn, FindAvailabilityOut,
@@ -33,6 +34,7 @@ const STATUS_DECLINED: &str = "declined";
 const STATUS_AWAITING: &str = "awaiting_approval";
 const STATUS_VOIDED: &str = "voided";
 const STATUS_FAILED: &str = "failed";
+const STATUS_STAGED: &str = "staged_for_review";
 
 /// Tool names for each approval's metadata.
 const TOOL_CREATE: &str = "create_event";
@@ -93,7 +95,7 @@ fn define_find_availability() -> Tool {
 fn define_create_event() -> Tool {
     Tool::new(
         "create_event",
-        "Create a calendar event. With attendees, nothing is created until the user presses Send Invitation in the approval sheet; a decline creates nothing, and a timeout leaves it awaiting approval. Without attendees it is a private event and is created at once. `calendarId` defaults to the primary calendar.",
+        "Create a calendar event. With attendees, nothing is created until the user presses Send Invitation in the approval sheet; a decline creates nothing, and a timeout leaves it awaiting approval. Without attendees it is a private event and is created at once. `calendarId` defaults to the primary calendar. With attendees and `stageForReview: true` (organize level suffices), the invitation is instead staged as a pending proposal for later review in Inbox Assistants, returning `staged_for_review` with a `proposalId`; no invitation is sent until a human approves it there.",
         std::sync::Arc::new(input_schema::<CreateEventIn>()),
     )
     .with_raw_output_schema(std::sync::Arc::new(output_schema::<CalendarWriteOut>()))
@@ -107,7 +109,7 @@ fn define_create_event() -> Tool {
 fn define_update_event() -> Tool {
     Tool::new(
         "update_event",
-        "Replace an event's editable fields in full: title, time, location, description, and guest list. If guests are on the event or being invited, the user approves the invitation first; a decline changes nothing. An event changed since the approval was opened is voided instead of updated. `calendarId` defaults to the calendar embedded in `eventId`.",
+        "Replace an event's editable fields in full: title, time, location, description, and guest list. If guests are on the event or being invited, the user approves the invitation first; a decline changes nothing. An event changed since the approval was opened is voided instead of updated. `calendarId` defaults to the calendar embedded in `eventId`. When the change would email guests, `stageForReview: true` (organize level suffices) instead stages it as a pending proposal for later review in Inbox Assistants, returning `staged_for_review` with a `proposalId`.",
         std::sync::Arc::new(input_schema::<UpdateEventIn>()),
     )
     .with_raw_output_schema(std::sync::Arc::new(output_schema::<CalendarWriteOut>()))
@@ -758,6 +760,102 @@ fn target_calendar(
     }
 }
 
+/// The capability-token attribution a staged proposal records:
+/// the grant's id and label for token sessions, nothing for
+/// interactive ones.
+fn token_attribution(context: &ToolContext) -> (Option<String>, Option<String>) {
+    match context.session_auth_snapshot() {
+        SessionAuth::Token(grant) => (Some(grant.id), Some(grant.label)),
+        SessionAuth::Interactive | SessionAuth::InvalidToken => (None, None),
+    }
+}
+
+/// Stages one validated invitation as a durable proposal instead of
+/// opening the approval sheet. The payload is the exact metadata the
+/// sheet path builds, so desktop approval replays it through
+/// `execute_calendar_invitation` unchanged; nothing is written here.
+async fn stage_invitation_proposal(
+    context: &ToolContext,
+    metadata: CalendarInvitationMetadata,
+    kind: McpProposalKind,
+    reason: Option<String>,
+) -> ToolReturn {
+    let account_id = metadata.fields().account_id.clone();
+    if let Some(reason) = &reason {
+        if let Err(error) = policy::check_proposal_reason(reason) {
+            return fail(
+                error,
+                McpActivityOutcome::Refused,
+                Some(&account_id),
+                None,
+                None,
+            );
+        }
+    }
+    let tool = match kind {
+        McpProposalKind::CalendarCreate => TOOL_CREATE,
+        McpProposalKind::CalendarUpdate => TOOL_UPDATE,
+        McpProposalKind::SendDraft => "send_draft",
+    };
+    let client_name = context.client_name_snapshot();
+    let client_version = context
+        .client_version
+        .read()
+        .map(|version| version.clone())
+        .unwrap_or_else(|_| "unknown".to_string());
+    let request = match invitation_request(
+        &client_name,
+        &client_version,
+        &context.session_id,
+        Some(tool),
+        metadata,
+    ) {
+        Ok(request) => request,
+        Err(error) => {
+            return fail(
+                error,
+                McpActivityOutcome::Refused,
+                Some(&account_id),
+                None,
+                None,
+            );
+        }
+    };
+    let (token_id, token_label) = token_attribution(context);
+    let new = NewMcpProposal {
+        kind,
+        account_id: account_id.clone(),
+        client_name: request.client_name.clone(),
+        client_version: request.client_version.clone(),
+        token_id,
+        token_label,
+        title: request.title.clone(),
+        summary: request.description.clone(),
+        reason,
+        payload_json: request.metadata.clone(),
+    };
+    let database = context.database.clone();
+    match crate::run_database_task(move || database.create_mcp_proposal(&new)).await {
+        Ok(created) => {
+            crate::services::proposals::emit_proposals_changed(&context.events);
+            let id = created.id;
+            ok_with_outcome(
+                CalendarWriteOut {
+                    status: STATUS_STAGED.to_string(),
+                    approval_id: Some(id.clone()),
+                    proposal_id: Some(id),
+                    event: None,
+                },
+                McpActivityOutcome::Ok,
+            )
+        }
+        Err(error) => {
+            let (message, outcome) = map_db_error(error);
+            fail(message, outcome, Some(&account_id), None, None)
+        }
+    }
+}
+
 /// Enrolls one invitation approval and waits for the sheet. The caller
 /// built the metadata; this only raises the request and reports what
 /// the decision path recorded, so the waiting call never writes.
@@ -773,7 +871,8 @@ async fn request_invitation(
     if !crate::mcp::host::allows_interactive_approvals(&context.events) {
         return fail(
             "sending a calendar invitation requires interactive approval in the \
-             ThreeStrands desktop app",
+             ThreeStrands desktop app, or pass stageForReview: true to stage it for \
+             later review in Inbox Assistants",
             McpActivityOutcome::Refused,
             Some(&account_id),
             None,
@@ -855,6 +954,7 @@ async fn request_invitation(
         CalendarWriteOut {
             status: status.to_string(),
             approval_id: Some(approval_id),
+            proposal_id: None,
             event,
         },
         outcome,
@@ -1083,7 +1183,14 @@ async fn create_event(context: &ToolContext, arguments: Option<JsonObject>) -> T
     };
     let attendees = input.attendees.clone().unwrap_or_default();
     let invites = !attendees.is_empty();
-    if invites {
+    // Staging an invitation asks only for the organize level; a live
+    // invitation keeps the send-level gate and the approval sheet.
+    let staged = invites && input.stage_for_review == Some(true);
+    if staged {
+        if let Err(ret) = organize_ok(context) {
+            return ret;
+        }
+    } else if invites {
         if let Err(ret) = send_ok(context) {
             return ret;
         }
@@ -1138,6 +1245,7 @@ async fn create_event(context: &ToolContext, arguments: Option<JsonObject>) -> T
                     CalendarWriteOut {
                         status: STATUS_CREATED.to_string(),
                         approval_id: None,
+                        proposal_id: None,
                         event: Some(calendar_event_view(event)),
                     },
                     McpActivityOutcome::Ok,
@@ -1145,6 +1253,15 @@ async fn create_event(context: &ToolContext, arguments: Option<JsonObject>) -> T
             }
             Err(error) => service_error(error.to_string(), Some(&account)),
         };
+    }
+    if staged {
+        return stage_invitation_proposal(
+            context,
+            create_metadata(request),
+            McpProposalKind::CalendarCreate,
+            input.reason.clone(),
+        )
+        .await;
     }
     request_invitation(context, create_metadata(request)).await
 }
@@ -1236,6 +1353,7 @@ async fn update_event(context: &ToolContext, arguments: Option<JsonObject>) -> T
                     CalendarWriteOut {
                         status: STATUS_UPDATED.to_string(),
                         approval_id: None,
+                        proposal_id: None,
                         event: Some(calendar_event_view(event)),
                     },
                     McpActivityOutcome::Ok,
@@ -1244,8 +1362,23 @@ async fn update_event(context: &ToolContext, arguments: Option<JsonObject>) -> T
             Err(error) => service_error(error.to_string(), Some(&account)),
         };
     }
-    if let Err(ret) = send_ok(context) {
-        return ret;
+    // The organize gate at the top of this tool already passed, so a
+    // staged guest-emailing update needs nothing more; a live one
+    // keeps the send-level gate and the approval sheet.
+    let staged = input.stage_for_review == Some(true);
+    if !staged {
+        if let Err(ret) = send_ok(context) {
+            return ret;
+        }
+    }
+    if staged {
+        return stage_invitation_proposal(
+            context,
+            update_metadata(request, snapshot),
+            McpProposalKind::CalendarUpdate,
+            input.reason.clone(),
+        )
+        .await;
     }
     request_invitation(context, update_metadata(request, snapshot)).await
 }
@@ -1615,5 +1748,371 @@ mod tests {
             panic!("expected an update intent with a snapshot");
         };
         assert!(snapshot.description.is_empty());
+    }
+
+    // ---- staged invitation dispatch -----------------------------------------
+
+    use super::{stage_invitation_proposal, ToolReturn};
+    use crate::db::mcp::{McpAccessLevel, McpActivityOutcome, McpSettings, VerifiedMcpToken};
+    use crate::db::mcp_proposals::{McpProposalKind, McpProposalState};
+    use crate::db::Database;
+    use crate::mcp::host::{SessionAuth, ToolContext};
+    use crate::runtime_events::BroadcastEventSink;
+    use rmcp::model::ContentBlock;
+    use std::sync::{Arc, RwLock};
+
+    const CALENDAR_ACCOUNT: &str = "calendar@example.com";
+
+    struct Harness {
+        database: Arc<Database>,
+        context: ToolContext,
+        receiver: tokio::sync::broadcast::Receiver<crate::runtime_events::RuntimeEvent>,
+    }
+
+    fn token_auth(access: McpAccessLevel) -> SessionAuth {
+        SessionAuth::Token(VerifiedMcpToken {
+            id: "tok-1".into(),
+            label: "worker".into(),
+            access_level: access,
+            visible_accounts: None,
+        })
+    }
+
+    fn harness(access: McpAccessLevel, auth: SessionAuth) -> Harness {
+        let database = Arc::new(Database::open_memory());
+        database.adopt_calendar_account(CALENDAR_ACCOUNT).unwrap();
+        let sink = Arc::new(BroadcastEventSink::new());
+        let receiver = sink.subscribe();
+        let correspondence = crate::correspondence::Correspondence {
+            sending_identity: Arc::new(|_| Ok(CALENDAR_ACCOUNT.to_string())),
+            database: database.clone(),
+            accounts: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
+            root: std::env::temp_dir(),
+            gate: Arc::new(tokio::sync::RwLock::new(())),
+            edits: Arc::new(tokio::sync::Mutex::new(())),
+            scheduling: Arc::new(tokio::sync::Mutex::new(())),
+            draft_pushes: Arc::new(tokio::sync::Mutex::new(())),
+            draft_events: Arc::new(|_| {}),
+            draft_pull_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let settings = McpSettings {
+            enabled: true,
+            access_level: access,
+            ..Default::default()
+        };
+        let context = ToolContext {
+            database: database.clone(),
+            correspondence,
+            auth_config: crate::auth::AuthConfig::default(),
+            recording: None,
+            events: Some(sink),
+            replicated_sync: None,
+            settings: Arc::new(RwLock::new(settings)),
+            client_name: Arc::new(RwLock::new("Test Client".to_string())),
+            client_version: Arc::new(RwLock::new("1.0".to_string())),
+            session_id: "calendar-test-session".to_string(),
+            approvals: Arc::new(crate::mcp::approval::ApprovalRegistry::new()),
+            tool_call_permits: Arc::new(tokio::sync::Semaphore::new(
+                crate::mcp::policy::MAX_CONCURRENT_TOOL_CALLS,
+            )),
+            session_auth: Arc::new(RwLock::new(auth)),
+        };
+        Harness {
+            database,
+            context,
+            receiver,
+        }
+    }
+
+    async fn call(context: &ToolContext, name: &str, args: serde_json::Value) -> ToolReturn {
+        let object = args.as_object().cloned().expect("args object");
+        super::dispatch(context, name, Some(object)).await
+    }
+
+    fn structured<T: serde::de::DeserializeOwned>(ret: &ToolReturn) -> T {
+        let value = ret
+            .result
+            .structured_content
+            .clone()
+            .expect("structured content");
+        serde_json::from_value(value).expect("decode structured content")
+    }
+
+    fn error_text(ret: &ToolReturn) -> String {
+        ret.result
+            .content
+            .iter()
+            .next()
+            .map(|block| match block {
+                ContentBlock::Text(text) => text.text.clone(),
+                other => format!("{other:?}"),
+            })
+            .unwrap_or_default()
+    }
+
+    fn pending_count(database: &Database) -> usize {
+        database
+            .list_mcp_proposals(&crate::db::mcp_proposals::ListMcpProposalsFilter {
+                state: "pending".into(),
+                account_ids: None,
+                limit: 50,
+                offset: 0,
+            })
+            .unwrap()
+            .len()
+    }
+
+    #[tokio::test]
+    async fn headless_token_stages_create_event_invitation() {
+        let mut harness = harness(
+            McpAccessLevel::ReadOrganizeSend,
+            token_auth(McpAccessLevel::ReadOrganize),
+        );
+        let ret = call(
+            &harness.context,
+            "create_event",
+            serde_json::json!({
+                "accountId": CALENDAR_ACCOUNT,
+                "title": "Roadmap review",
+                "start": "2026-09-21T14:00:00Z",
+                "end": "2026-09-21T15:00:00Z",
+                "attendees": ["jane@example.com"],
+                "stageForReview": true,
+                "reason": "please review",
+            }),
+        )
+        .await;
+        assert_eq!(ret.result.is_error, Some(false), "{}", error_text(&ret));
+        assert_eq!(ret.outcome, McpActivityOutcome::Ok);
+        let out: crate::mcp::schema::CalendarWriteOut = structured(&ret);
+        assert_eq!(out.status, "staged_for_review");
+        assert!(out.proposal_id.is_some());
+        assert_eq!(out.approval_id, out.proposal_id);
+        assert!(out.event.is_none());
+        assert!(harness.context.approvals.pending().is_empty());
+
+        let proposal_id = out.proposal_id.clone().expect("proposal id");
+        let stored = harness
+            .database
+            .get_mcp_proposal(&proposal_id)
+            .unwrap()
+            .expect("stored proposal");
+        assert_eq!(stored.kind, McpProposalKind::CalendarCreate);
+        assert_eq!(stored.state, McpProposalState::Pending);
+        assert_eq!(stored.account_id, CALENDAR_ACCOUNT);
+        assert_eq!(stored.token_id.as_deref(), Some("tok-1"));
+        assert_eq!(stored.token_label.as_deref(), Some("worker"));
+        assert_eq!(stored.reason.as_deref(), Some("please review"));
+        // The payload is the sheet metadata, replayable verbatim.
+        match intent_from_metadata(&stored.payload_json) {
+            Some(CalendarIntent::Create(request)) => {
+                assert_eq!(request.title, "Roadmap review");
+                assert_eq!(request.attendees, vec!["jane@example.com".to_string()]);
+                assert_eq!(request.account_id, CALENDAR_ACCOUNT);
+            }
+            other => panic!("expected a create intent, got {other:?}"),
+        }
+
+        match harness.receiver.try_recv() {
+            Ok(event) => assert_eq!(event.event, "mcp-proposals-changed"),
+            Err(error) => panic!("expected a proposals-changed event: {error}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn read_only_cannot_stage_create_event_invitation() {
+        let harness = harness(
+            McpAccessLevel::ReadOnly,
+            token_auth(McpAccessLevel::ReadOnly),
+        );
+        let ret = call(
+            &harness.context,
+            "create_event",
+            serde_json::json!({
+                "accountId": CALENDAR_ACCOUNT,
+                "title": "Roadmap review",
+                "start": "2026-09-21T14:00:00Z",
+                "end": "2026-09-21T15:00:00Z",
+                "attendees": ["jane@example.com"],
+                "stageForReview": true,
+            }),
+        )
+        .await;
+        assert_eq!(ret.result.is_error, Some(true));
+        assert_eq!(ret.outcome, McpActivityOutcome::Refused);
+        assert_eq!(pending_count(&harness.database), 0);
+    }
+
+    #[tokio::test]
+    async fn unstaged_headless_invitation_keeps_refusal_with_stage_hint() {
+        let harness = harness(McpAccessLevel::ReadOrganizeSend, SessionAuth::Interactive);
+        for args in [
+            serde_json::json!({
+                "accountId": CALENDAR_ACCOUNT,
+                "title": "Roadmap review",
+                "start": "2026-09-21T14:00:00Z",
+                "end": "2026-09-21T15:00:00Z",
+                "attendees": ["jane@example.com"],
+            }),
+            serde_json::json!({
+                "accountId": CALENDAR_ACCOUNT,
+                "title": "Roadmap review",
+                "start": "2026-09-21T14:00:00Z",
+                "end": "2026-09-21T15:00:00Z",
+                "attendees": ["jane@example.com"],
+                "stageForReview": false,
+            }),
+        ] {
+            let ret = call(&harness.context, "create_event", args).await;
+            assert_eq!(ret.result.is_error, Some(true));
+            let text = error_text(&ret);
+            assert!(
+                text.contains("requires interactive approval in the ThreeStrands desktop app"),
+                "{text}"
+            );
+            assert!(text.contains("stageForReview: true"), "{text}");
+            assert_eq!(ret.outcome, McpActivityOutcome::Refused);
+        }
+        assert_eq!(pending_count(&harness.database), 0);
+        assert!(harness.context.approvals.pending().is_empty());
+    }
+
+    #[tokio::test]
+    async fn staged_update_invitation_persists_with_its_snapshot() {
+        // Dispatch-level update staging needs a live credential to
+        // fetch the event snapshot (the same fetch the sheet path
+        // makes), which no unit test can supply; the staging step
+        // itself is exercised here with a fabricated snapshot, and
+        // the dispatch gates are covered by the tests below.
+        let mut harness = harness(
+            McpAccessLevel::ReadOrganizeSend,
+            token_auth(McpAccessLevel::ReadOrganize),
+        );
+        let snapshot = snapshot_of(&event(vec!["jane@example.com".into()]));
+        let request = UpdateCalendarEventRequest {
+            account_id: CALENDAR_ACCOUNT.into(),
+            calendar_id: "primary".into(),
+            event_id: "primary:abc".into(),
+            title: "Roadmap review v2".into(),
+            start: "2026-09-21T16:00:00Z".into(),
+            end: "2026-09-21T17:00:00Z".into(),
+            all_day: false,
+            location: "Room 4B".into(),
+            description: "Bring the deck".into(),
+            attendees: vec!["ops@example.com".into()],
+            scope: crate::models::EventChangeScope::Instance,
+        };
+        let ret = stage_invitation_proposal(
+            &harness.context,
+            super::update_metadata(request, snapshot.clone()),
+            McpProposalKind::CalendarUpdate,
+            Some("time changed".into()),
+        )
+        .await;
+        assert_eq!(ret.result.is_error, Some(false), "{}", error_text(&ret));
+        assert_eq!(ret.outcome, McpActivityOutcome::Ok);
+        let out: crate::mcp::schema::CalendarWriteOut = structured(&ret);
+        assert_eq!(out.status, "staged_for_review");
+        assert!(out.event.is_none());
+
+        let stored = harness
+            .database
+            .get_mcp_proposal(&out.proposal_id.clone().expect("proposal id"))
+            .unwrap()
+            .expect("stored proposal");
+        assert_eq!(stored.kind, McpProposalKind::CalendarUpdate);
+        assert_eq!(stored.token_label.as_deref(), Some("worker"));
+        assert_eq!(stored.reason.as_deref(), Some("time changed"));
+        match intent_from_metadata(&stored.payload_json) {
+            Some(CalendarIntent::Update {
+                request,
+                snapshot: parsed,
+            }) => {
+                assert_eq!(request.title, "Roadmap review v2");
+                assert_eq!(parsed.as_ref(), Some(&snapshot));
+            }
+            other => panic!("expected an update intent, got {other:?}"),
+        }
+        match harness.receiver.try_recv() {
+            Ok(event) => assert_eq!(event.event, "mcp-proposals-changed"),
+            Err(error) => panic!("expected a proposals-changed event: {error}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn staged_invitation_validates_reason() {
+        let harness = harness(
+            McpAccessLevel::ReadOrganizeSend,
+            token_auth(McpAccessLevel::ReadOrganize),
+        );
+        let long_reason = "r".repeat(crate::mcp::policy::MAX_PROPOSAL_REASON_CHARS + 1);
+        let ret = stage_invitation_proposal(
+            &harness.context,
+            create_metadata(create_request(vec!["jane@example.com".into()])),
+            McpProposalKind::CalendarCreate,
+            Some(long_reason),
+        )
+        .await;
+        assert_eq!(ret.result.is_error, Some(true));
+        assert!(error_text(&ret).contains("reason is over"));
+        assert_eq!(pending_count(&harness.database), 0);
+    }
+
+    #[tokio::test]
+    async fn update_event_staging_gates_before_any_credential_use() {
+        // Read-only never reaches the snapshot fetch.
+        let read_only = harness(
+            McpAccessLevel::ReadOnly,
+            token_auth(McpAccessLevel::ReadOnly),
+        );
+        let refused = call(
+            &read_only.context,
+            "update_event",
+            serde_json::json!({
+                "accountId": CALENDAR_ACCOUNT,
+                "eventId": "primary:abc",
+                "title": "Roadmap review v2",
+                "start": "2026-09-21T16:00:00Z",
+                "end": "2026-09-21T17:00:00Z",
+                "attendees": ["jane@example.com"],
+                "stageForReview": true,
+            }),
+        )
+        .await;
+        assert_eq!(refused.result.is_error, Some(true));
+        assert_eq!(refused.outcome, McpActivityOutcome::Refused);
+        assert!(error_text(&refused).contains("set to"));
+
+        // An organize token passes the gate and then fails on the
+        // missing credential (a service error, not an access refusal),
+        // staging nothing: the snapshot fetch is part of validation.
+        let token = harness(
+            McpAccessLevel::ReadOrganizeSend,
+            token_auth(McpAccessLevel::ReadOrganize),
+        );
+        let failed = call(
+            &token.context,
+            "update_event",
+            serde_json::json!({
+                "accountId": CALENDAR_ACCOUNT,
+                "eventId": "primary:abc",
+                "title": "Roadmap review v2",
+                "start": "2026-09-21T16:00:00Z",
+                "end": "2026-09-21T17:00:00Z",
+                "attendees": ["jane@example.com"],
+                "stageForReview": true,
+            }),
+        )
+        .await;
+        assert_eq!(
+            failed.result.is_error,
+            Some(true),
+            "{}",
+            error_text(&failed)
+        );
+        assert_eq!(failed.outcome, McpActivityOutcome::Error);
+        assert!(!error_text(&failed).contains("set to"));
+        assert_eq!(pending_count(&token.database), 0);
+        assert!(token.context.approvals.pending().is_empty());
     }
 }
