@@ -438,6 +438,10 @@ impl Database {
             // name the account and its threads, so keeping them would keep
             // the removed account's traces.
             transaction.execute("DELETE FROM mcp_activity WHERE account_id = ?1", [email])?;
+            transaction.execute(
+                "DELETE FROM mcp_proposals WHERE lower(account_id) = lower(?1)",
+                [email],
+            )?;
             transaction.execute("DELETE FROM split_inboxes WHERE account_id = ?1", [email])?;
             transaction.execute(
                 "DELETE FROM signing_preferences WHERE lower(account_id) = lower(?1)",
@@ -484,6 +488,10 @@ impl Database {
         self.with_imap_body_invalidation(email, |transaction| {
             transaction.execute(
                 "DELETE FROM inbox_agent_proposals WHERE account_id=?1",
+                [email],
+            )?;
+            transaction.execute(
+                "DELETE FROM mcp_proposals WHERE lower(account_id) = lower(?1)",
                 [email],
             )?;
             transaction.execute(

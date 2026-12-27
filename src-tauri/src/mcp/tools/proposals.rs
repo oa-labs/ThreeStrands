@@ -187,8 +187,8 @@ pub struct ProposalDetailView {
     /// Staged connected-assistant proposals only.
     pub client_name: Option<String>,
     pub token_label: Option<String>,
-    pub payload: serde_json::Value,
-    pub result: Option<serde_json::Value>,
+    pub payload: serde_json::Map<String, serde_json::Value>,
+    pub result: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -281,13 +281,22 @@ fn merge_and_page(
 }
 
 /// Caps a recorded payload/result for a detail view. Oversized values
-/// collapse to a marker instead of a half-cut JSON text.
-fn bounded_json(value: serde_json::Value) -> serde_json::Value {
+/// collapse to a marker instead of a half-cut JSON text. Non-object
+/// JSON values are wrapped so the schema stays a strict object.
+fn bounded_json(value: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
     let text = serde_json::to_string(&value).unwrap_or_default();
     if text.chars().count() > DETAIL_JSON_MAX_CHARS {
-        serde_json::json!({ "truncated": true })
-    } else {
-        value
+        let mut truncated = serde_json::Map::new();
+        truncated.insert("truncated".to_string(), serde_json::Value::Bool(true));
+        return truncated;
+    }
+    match value {
+        serde_json::Value::Object(map) => map,
+        other => {
+            let mut wrapped = serde_json::Map::new();
+            wrapped.insert("value".to_string(), other);
+            wrapped
+        }
     }
 }
 

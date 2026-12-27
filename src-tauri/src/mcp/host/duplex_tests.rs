@@ -372,6 +372,10 @@ async fn tools_list_advertises_reading_stage_two_and_stage_three_tools() {
             "get_recording_transcript",
             "get_meeting_context",
             "save_meeting_follow_through",
+            "list_proposals",
+            "get_proposal",
+            "cancel_proposal",
+            "list_inbox_assistants",
         ]
     );
     let read_only_names = [
@@ -405,6 +409,9 @@ async fn tools_list_advertises_reading_stage_two_and_stage_three_tools() {
         "list_recordings",
         "get_recording_transcript",
         "get_meeting_context",
+        "list_proposals",
+        "get_proposal",
+        "list_inbox_assistants",
     ];
     for tool in &tools {
         assert!(
@@ -1408,7 +1415,7 @@ async fn tools_list_answers_while_a_tool_call_waits_for_approval() {
         .await
         .expect("tools/list must not wait for approval")
         .unwrap();
-    assert_eq!(listed.tools.len(), 51);
+    assert_eq!(listed.tools.len(), 55);
     assert!(!call.is_finished(), "the tool call is still waiting");
     registry.resolve(&registry.pending()[0].id, ApprovalDecision::Declined);
     let refused = tokio::time::timeout(Duration::from_secs(5), call)
@@ -3902,4 +3909,113 @@ async fn headless_send_and_invitation_dispatch_refuse_without_enrolling() {
     );
     assert_eq!(invited.outcome, McpActivityOutcome::Refused);
     assert!(fixture.context.approvals.pending().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn headless_read_organize_token_stages_lists_gets_and_cancels_proposal() {
+    let mut fixture = fixture_with_approvals(
+        None,
+        McpAccessLevel::ReadOrganize,
+        Arc::new(ApprovalRegistry::new()),
+    );
+    set_headless(&mut fixture.context);
+    fixture.database.adopt_account(VISIBLE).unwrap();
+    let revision = seed_draft(
+        &fixture.database,
+        "headless-staged",
+        VISIBLE,
+        "friend@example.com",
+    );
+    let (_raw, grant) = mint_token(
+        &fixture.database,
+        "headless-worker",
+        McpAccessLevel::ReadOrganize,
+        None,
+    );
+    set_session_auth(&fixture.context, SessionAuth::Token(grant));
+    let (handle, client) = duplex(fixture.context.clone()).await;
+
+    let staged: crate::mcp::schema::SendDraftOut = structured(
+        &call_json(
+            &client,
+            "send_draft",
+            serde_json::json!({
+                "draftId": "headless-staged",
+                "expectedRevision": revision,
+                "stageForReview": true,
+                "reason": "Ready for review after standup",
+            }),
+        )
+        .await,
+    );
+    assert_eq!(staged.status, "staged_for_review");
+    let proposal_id = staged.proposal_id.expect("proposalId");
+    assert!(!proposal_id.is_empty());
+    assert_eq!(staged.approval_id.as_deref(), Some(proposal_id.as_str()));
+    assert!(fixture.context.approvals.pending().is_empty());
+    assert!(fixture.database.outbox().unwrap().is_empty());
+
+    let status: crate::mcp::schema::GetSendStatusOut = structured(
+        &call_json(
+            &client,
+            "get_send_status",
+            serde_json::json!({ "approvalId": proposal_id }),
+        )
+        .await,
+    );
+    assert_eq!(status.status, "awaiting_approval");
+
+    let listed: serde_json::Value = structured(
+        &call_json(
+            &client,
+            "list_proposals",
+            serde_json::json!({ "source": "mcp", "state": "pending" }),
+        )
+        .await,
+    );
+    let rows = listed["proposals"].as_array().expect("proposals array");
+    assert!(
+        rows.iter()
+            .any(|row| row["id"].as_str() == Some(proposal_id.as_str())),
+        "staged proposal missing from list_proposals: {listed}"
+    );
+
+    let detail: serde_json::Value = structured(
+        &call_json(
+            &client,
+            "get_proposal",
+            serde_json::json!({ "proposalId": proposal_id }),
+        )
+        .await,
+    );
+    assert_eq!(detail["source"].as_str(), Some("mcp"));
+    assert_eq!(detail["state"].as_str(), Some("pending"));
+    assert_eq!(
+        detail["reason"].as_str(),
+        Some("Ready for review after standup")
+    );
+    assert_eq!(detail["tokenLabel"].as_str(), Some("headless-worker"));
+
+    let canceled: serde_json::Value = structured(
+        &call_json(
+            &client,
+            "cancel_proposal",
+            serde_json::json!({ "proposalId": proposal_id }),
+        )
+        .await,
+    );
+    assert_eq!(canceled["id"].as_str(), Some(proposal_id.as_str()));
+    assert_eq!(canceled["state"].as_str(), Some("canceled"));
+
+    let after: crate::mcp::schema::GetSendStatusOut = structured(
+        &call_json(
+            &client,
+            "get_send_status",
+            serde_json::json!({ "approvalId": proposal_id }),
+        )
+        .await,
+    );
+    assert_eq!(after.status, "canceled");
+
+    shutdown(client, handle).await;
 }

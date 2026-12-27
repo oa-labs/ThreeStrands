@@ -848,6 +848,7 @@ fn every_table_keyed_by_account_is_purged_on_removal_or_deliberately_kept() {
         "inbox_agent_proposals",
         "inbox_agent_runs",
         "mcp_activity",
+        "mcp_proposals",
         "mutations",
         "offered_time_holds",
         "outbox_messages",
@@ -1408,4 +1409,51 @@ fn a_connected_calendar_account_counts_as_signed_in_to_calendar() {
     db.disconnect_calendar_account_locally("cal@example.com")
         .unwrap();
     assert!(!db.has_connected_calendar_account().unwrap());
+}
+
+#[cfg(desktop)]
+#[test]
+fn removing_or_disconnecting_an_account_purges_its_mcp_proposals() {
+    for disconnect in [false, true] {
+        let db = database();
+        db.adopt_account("remove@example.com").unwrap();
+        db.adopt_account("keep@example.com").unwrap();
+        let stage = |account_id: &str| {
+            db.create_mcp_proposal(&crate::db::mcp_proposals::NewMcpProposal {
+                kind: crate::db::mcp_proposals::McpProposalKind::SendDraft,
+                account_id: account_id.to_string(),
+                client_name: "Test Client".to_string(),
+                client_version: "1.0".to_string(),
+                token_id: None,
+                token_label: None,
+                title: "Send draft".to_string(),
+                summary: "Pending send".to_string(),
+                reason: None,
+                payload_json: serde_json::json!({ "draftId": "d1", "revision": 1 }),
+            })
+            .unwrap()
+        };
+        let removed_exact = stage("remove@example.com");
+        let removed_upper = stage("REMOVE@EXAMPLE.COM");
+        let kept = stage("keep@example.com");
+
+        if disconnect {
+            db.disconnect_account_locally("remove@example.com").unwrap();
+        } else {
+            db.remove_account("remove@example.com").unwrap();
+        }
+
+        assert!(
+            db.get_mcp_proposal(&removed_exact.id).unwrap().is_none(),
+            "disconnect={disconnect}"
+        );
+        assert!(
+            db.get_mcp_proposal(&removed_upper.id).unwrap().is_none(),
+            "case-insensitive purge, disconnect={disconnect}"
+        );
+        assert!(
+            db.get_mcp_proposal(&kept.id).unwrap().is_some(),
+            "other account preserved, disconnect={disconnect}"
+        );
+    }
 }
