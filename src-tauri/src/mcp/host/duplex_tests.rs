@@ -355,6 +355,23 @@ async fn tools_list_advertises_reading_stage_two_and_stage_three_tools() {
             "create_event",
             "update_event",
             "respond_to_event",
+            "sync_status",
+            "sync_now",
+            "flush_mutations",
+            "list_notes",
+            "get_daily_note",
+            "create_note",
+            "update_note",
+            "append_daily_note",
+            "add_to_note",
+            "get_contact_timeline",
+            "list_keep_in_touch",
+            "get_sender_history",
+            "get_message_trust",
+            "list_recordings",
+            "get_recording_transcript",
+            "get_meeting_context",
+            "save_meeting_follow_through",
         ]
     );
     let read_only_names = [
@@ -378,6 +395,16 @@ async fn tools_list_advertises_reading_stage_two_and_stage_three_tools() {
         "search_contacts",
         "list_events",
         "find_availability",
+        "sync_status",
+        "list_notes",
+        "get_daily_note",
+        "get_contact_timeline",
+        "list_keep_in_touch",
+        "get_sender_history",
+        "get_message_trust",
+        "list_recordings",
+        "get_recording_transcript",
+        "get_meeting_context",
     ];
     for tool in &tools {
         assert!(
@@ -1381,7 +1408,7 @@ async fn tools_list_answers_while_a_tool_call_waits_for_approval() {
         .await
         .expect("tools/list must not wait for approval")
         .unwrap();
-    assert_eq!(listed.tools.len(), 34);
+    assert_eq!(listed.tools.len(), 51);
     assert!(!call.is_finished(), "the tool call is still waiting");
     registry.resolve(&registry.pending()[0].id, ApprovalDecision::Declined);
     let refused = tokio::time::timeout(Duration::from_secs(5), call)
