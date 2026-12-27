@@ -356,6 +356,9 @@ const ABOVE_BASELINE_OBJECTS: &[&str] = &[
     "table:task_attachment_objects",
     "table:mcp_tokens",
     "index:mcp_tokens_by_state",
+    "table:mcp_proposals",
+    "index:mcp_proposals_by_state",
+    "index:mcp_proposals_by_account",
 ];
 
 #[test]
@@ -3616,4 +3619,44 @@ fn v159_adds_body_prose_to_note_search_and_is_idempotent() {
         .unwrap();
     assert_eq!(body_prose, "Discussed roadmap for");
     assert_eq!(body, "Discussed roadmap for Consultancy Forum");
+}
+
+#[test]
+fn v169_creates_mcp_proposals_and_is_idempotent() {
+    let mut connection = Connection::open_in_memory().unwrap();
+    connection
+        .execute_batch(crate::schema::INITIAL_SCHEMA)
+        .unwrap();
+    {
+        let tx = connection.transaction().unwrap();
+        for &(version, step) in super::MIGRATIONS {
+            if version < 169 {
+                step(&tx).unwrap();
+            }
+        }
+        tx.pragma_update(None, "user_version", 168).unwrap();
+        tx.commit().unwrap();
+    }
+
+    super::migrate(&mut connection).unwrap();
+    super::migrate(&mut connection).unwrap();
+
+    let version: i64 = connection
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, super::LATEST_VERSION);
+
+    let bad_kind = connection.execute(
+        "INSERT INTO mcp_proposals(id, kind, state, account_id, client_name, client_version, title, summary, payload_json, created_at, updated_at, expires_at)
+         VALUES ('p1', 'invalid_kind', 'pending', 'me@example.com', 'Bot', '1.0', 'T', 'S', '{}', '2026-12-27T00:00:00Z', '2026-12-27T00:00:00Z', '2027-01-03T00:00:00Z')",
+        [],
+    );
+    assert!(bad_kind.is_err());
+
+    let bad_state = connection.execute(
+        "INSERT INTO mcp_proposals(id, kind, state, account_id, client_name, client_version, title, summary, payload_json, created_at, updated_at, expires_at)
+         VALUES ('p2', 'send_draft', 'invalid_state', 'me@example.com', 'Bot', '1.0', 'T', 'S', '{}', '2026-12-27T00:00:00Z', '2026-12-27T00:00:00Z', '2027-01-03T00:00:00Z')",
+        [],
+    );
+    assert!(bad_state.is_err());
 }

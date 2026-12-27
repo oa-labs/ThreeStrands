@@ -152,6 +152,26 @@ pub const MAX_TRANSCRIPT_CHARS: usize = 60_000;
 pub const MAX_FOLLOW_THROUGH_ITEMS: usize = 50;
 /// Longest daily-note date range accepted by `list_notes` (`daily_dates`).
 pub const MAX_DAILY_DATE_RANGE_DAYS: i64 = 366;
+/// Most pending async MCP proposals held on one device at once.
+pub const MAX_PENDING_PROPOSALS: usize = 50;
+/// Longest optional reason an assistant may attach to a staged proposal.
+pub const MAX_PROPOSAL_REASON_CHARS: usize = 500;
+/// Days a pending async MCP proposal stays reviewable before expiring.
+pub const PROPOSAL_EXPIRY_DAYS: i64 = 7;
+/// Days resolved async MCP proposals are retained before pruning.
+pub const PROPOSAL_RETENTION_DAYS: i64 = 30;
+/// Most total async MCP proposal rows retained; oldest resolved go first.
+pub const MAX_PROPOSAL_ROWS: i64 = 500;
+
+/// Validates an optional proposal reason: within [`MAX_PROPOSAL_REASON_CHARS`].
+pub fn check_proposal_reason(reason: &str) -> Result<(), String> {
+    if reason.chars().count() > MAX_PROPOSAL_REASON_CHARS {
+        return Err(format!(
+            "proposal reason is over {MAX_PROPOSAL_REASON_CHARS} characters"
+        ));
+    }
+    Ok(())
+}
 
 /// The page size for a transcript read: the default when omitted, clamped
 /// between one and [`MAX_TRANSCRIPT_LINES`].
@@ -604,5 +624,19 @@ mod tests {
         assert!(check_note_body(&"b".repeat(MAX_NOTE_BODY_BYTES - 1)).is_ok());
         assert!(check_note_body(&"b".repeat(MAX_NOTE_BODY_BYTES)).is_ok());
         assert!(check_note_body(&"b".repeat(MAX_NOTE_BODY_BYTES + 1)).is_err());
+    }
+
+    #[test]
+    fn proposal_reason_and_constants_enforce_bounds() {
+        assert_eq!(MAX_PENDING_PROPOSALS, 50);
+        assert_eq!(MAX_PROPOSAL_REASON_CHARS, 500);
+        assert_eq!(PROPOSAL_EXPIRY_DAYS, 7);
+        assert_eq!(PROPOSAL_RETENTION_DAYS, 30);
+        assert_eq!(MAX_PROPOSAL_ROWS, 500);
+
+        assert!(check_proposal_reason("").is_ok());
+        assert!(check_proposal_reason(&"r".repeat(MAX_PROPOSAL_REASON_CHARS - 1)).is_ok());
+        assert!(check_proposal_reason(&"r".repeat(MAX_PROPOSAL_REASON_CHARS)).is_ok());
+        assert!(check_proposal_reason(&"r".repeat(MAX_PROPOSAL_REASON_CHARS + 1)).is_err());
     }
 }

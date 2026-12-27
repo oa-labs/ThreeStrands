@@ -26,6 +26,8 @@ use crate::{AppError, AppResult};
 
 pub(crate) mod calendar;
 pub(crate) mod notes;
+#[cfg(desktop)]
+pub(crate) mod proposals;
 pub(crate) mod recordings;
 pub(crate) mod sync;
 

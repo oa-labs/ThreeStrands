@@ -10,6 +10,7 @@ pub mod mail_read;
 pub mod meetings;
 pub mod notes;
 pub mod organize;
+pub mod proposals;
 pub mod send;
 pub mod sync;
 pub mod workspace;
@@ -165,6 +166,7 @@ pub fn tool_definitions() -> Vec<Tool> {
     tools.extend(notes::tool_definitions());
     tools.extend(contacts::tool_definitions());
     tools.extend(meetings::tool_definitions());
+    tools.extend(proposals::tool_definitions());
     tools
 }
 
@@ -180,6 +182,7 @@ pub fn is_known_tool(name: &str) -> bool {
         || notes::is_known_tool(name)
         || contacts::is_known_tool(name)
         || meetings::is_known_tool(name)
+        || proposals::is_known_tool(name)
 }
 
 /// Runs one tool call and returns its result plus audit fields.
@@ -208,6 +211,8 @@ pub async fn dispatch(
         contacts::dispatch(context, name, arguments).await
     } else if meetings::is_known_tool(name) {
         meetings::dispatch(context, name, arguments).await
+    } else if proposals::is_known_tool(name) {
+        proposals::dispatch(context, name, arguments).await
     } else {
         fail(
             format!("unknown tool: {name}"),

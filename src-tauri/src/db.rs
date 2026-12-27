@@ -50,6 +50,9 @@ mod maintenance;
 #[cfg(desktop)]
 #[allow(dead_code)]
 pub(crate) mod mcp;
+#[cfg(desktop)]
+#[allow(dead_code)]
+pub(crate) mod mcp_proposals;
 pub(crate) mod meeting_agenda;
 pub(crate) mod meeting_follow_through;
 pub(crate) mod meetings;
