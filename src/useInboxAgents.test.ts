@@ -3,7 +3,37 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { saveAiCatalogPrices, saveAiCustomEndpointId, saveAiCustomEndpoints, saveAiFastModel, saveAiModel, saveAiPrice, saveAiProvider } from "./aiSettings";
 import { mailClient } from "./data/client";
 import type { InboxAgentsSnapshot } from "./domain";
+import { MCP_PROPOSALS_CHANGED_EVENT, type McpProposal } from "./mcpSettings";
 import { readCurrentAiRunConfig, useInboxAgents } from "./useInboxAgents";
+
+const invokeMock = vi.hoisted(() => vi.fn());
+const listenMock = vi.hoisted(() => vi.fn());
+vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }));
+
+function sampleMcpProposal(overrides: Partial<McpProposal> = {}): McpProposal {
+  return {
+    id: "mcp-1",
+    kind: "send_draft",
+    state: "pending",
+    accountId: "you@example.com",
+    clientName: "Claude Desktop",
+    clientVersion: "1.0",
+    tokenId: "tok-1",
+    tokenLabel: "Headless laptop",
+    title: "Send draft: Hello",
+    summary: "A staged send",
+    reason: null,
+    payloadJson: { draftId: "draft-1" },
+    resultJson: null,
+    error: null,
+    createdAt: "2026-12-20T12:00:00Z",
+    updatedAt: "2026-12-20T12:00:00Z",
+    expiresAt: "2026-12-27T12:00:00Z",
+    resolvedAt: null,
+    ...overrides,
+  };
+}
 
 function sampleSnapshot(): InboxAgentsSnapshot {
   return {
@@ -52,7 +82,13 @@ function sampleSnapshot(): InboxAgentsSnapshot {
 }
 
 describe("useInboxAgents", () => {
-  beforeEach(() => localStorage.clear());
+  beforeEach(() => {
+    localStorage.clear();
+    invokeMock.mockReset();
+    listenMock.mockReset();
+    invokeMock.mockResolvedValue([]);
+    listenMock.mockResolvedValue(vi.fn());
+  });
   afterEach(() => vi.restoreAllMocks());
 
   it("loads snapshot, tracks pendingCount, resolves proposals, and filters by thread", async () => {
@@ -109,6 +145,137 @@ describe("useInboxAgents", () => {
       await result.current.runAgent("stale_reads");
     });
     expect(run).toHaveBeenCalledWith("stale_reads", null, "you@example.com");
+  });
+
+  it("loads MCP proposals alongside the snapshot and includes them in pendingCount", async () => {
+    const proposals = [
+      sampleMcpProposal(),
+      sampleMcpProposal({ id: "mcp-2", kind: "calendar_create", title: "Send invitation: Planning" }),
+    ];
+    invokeMock.mockImplementation(async (cmd: string) =>
+      cmd === "mcp_list_proposals" ? proposals : [],
+    );
+    vi.spyOn(mailClient, "getInboxAgentsSnapshot").mockResolvedValue(sampleSnapshot());
+    vi.spyOn(mailClient, "syncInboxAgentAiConfig").mockResolvedValue();
+
+    const { result } = renderHook(() => useInboxAgents(null, false));
+    await waitFor(() => expect(result.current.loaded).toBe(true));
+    await waitFor(() => expect(result.current.mcpProposals).toHaveLength(2));
+
+    expect(result.current.mcpProposals.map((p) => p.id)).toEqual(["mcp-1", "mcp-2"]);
+    expect(result.current.pendingCount).toBe(3);
+    expect(invokeMock).toHaveBeenCalledWith("mcp_list_proposals", {
+      accountId: null,
+      stateFilter: "pending",
+    });
+  });
+
+  it("fails soft to no MCP proposals when the proposal command is unavailable", async () => {
+    invokeMock.mockRejectedValue(new Error("command unavailable"));
+    vi.spyOn(mailClient, "getInboxAgentsSnapshot").mockResolvedValue(sampleSnapshot());
+    vi.spyOn(mailClient, "syncInboxAgentAiConfig").mockResolvedValue();
+
+    const { result } = renderHook(() => useInboxAgents(null, false));
+    await waitFor(() => expect(result.current.loaded).toBe(true));
+
+    expect(result.current.mcpProposals).toEqual([]);
+    expect(result.current.pendingCount).toBe(1);
+    expect(result.current.error).toBe("");
+  });
+
+  it("refreshes when mcp-proposals-changed fires", async () => {
+    let emit: (() => void) | undefined;
+    listenMock.mockImplementation(
+      async (event: string, handler: (e: { payload: unknown }) => void) => {
+        if (event === MCP_PROPOSALS_CHANGED_EVENT) {
+          emit = () => handler({ payload: { kind: "mcp_proposals" } });
+        }
+        return vi.fn();
+      },
+    );
+    const getSnapshot = vi
+      .spyOn(mailClient, "getInboxAgentsSnapshot")
+      .mockResolvedValue(sampleSnapshot());
+    vi.spyOn(mailClient, "syncInboxAgentAiConfig").mockResolvedValue();
+
+    const { result } = renderHook(() => useInboxAgents(null, false));
+    await waitFor(() => expect(result.current.loaded).toBe(true));
+    await waitFor(() => expect(emit).toBeDefined());
+    const initialCalls = getSnapshot.mock.calls.length;
+
+    await act(async () => {
+      emit?.();
+    });
+    await waitFor(() => expect(getSnapshot.mock.calls.length).toBeGreaterThan(initialCalls));
+    expect(listenMock).toHaveBeenCalledWith(MCP_PROPOSALS_CHANGED_EVENT, expect.any(Function));
+  });
+
+  it("resolveMcpProposal removes the row on success", async () => {
+    const proposals = [sampleMcpProposal(), sampleMcpProposal({ id: "mcp-2" })];
+    invokeMock.mockImplementation(async (cmd: string, args?: { id?: string }) => {
+      if (cmd === "mcp_list_proposals") return proposals;
+      if (cmd === "mcp_resolve_proposal") {
+        return sampleMcpProposal({ id: args?.id ?? "mcp-1", state: "approved" });
+      }
+      return [];
+    });
+    vi.spyOn(mailClient, "getInboxAgentsSnapshot").mockResolvedValue(sampleSnapshot());
+    vi.spyOn(mailClient, "syncInboxAgentAiConfig").mockResolvedValue();
+
+    const { result } = renderHook(() => useInboxAgents(null, false));
+    await waitFor(() => expect(result.current.mcpProposals).toHaveLength(2));
+
+    await act(async () => {
+      expect(await result.current.resolveMcpProposal("mcp-1", "approved")).toBe(true);
+    });
+    expect(result.current.mcpProposals.map((p) => p.id)).toEqual(["mcp-2"]);
+    expect(result.current.pendingCount).toBe(2);
+    expect(invokeMock).toHaveBeenCalledWith("mcp_resolve_proposal", {
+      id: "mcp-1",
+      decision: "approved",
+    });
+  });
+
+  it("resolveMcpProposal surfaces errors and refreshes on failure", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "mcp_list_proposals") return [sampleMcpProposal()];
+      if (cmd === "mcp_resolve_proposal") throw new Error("send failed");
+      return [];
+    });
+    const getSnapshot = vi
+      .spyOn(mailClient, "getInboxAgentsSnapshot")
+      .mockResolvedValue(sampleSnapshot());
+    vi.spyOn(mailClient, "syncInboxAgentAiConfig").mockResolvedValue();
+
+    const { result } = renderHook(() => useInboxAgents(null, false));
+    await waitFor(() => expect(result.current.mcpProposals).toHaveLength(1));
+    const initialCalls = getSnapshot.mock.calls.length;
+
+    await act(async () => {
+      expect(await result.current.resolveMcpProposal("mcp-1", "approved")).toBe(false);
+    });
+    expect(result.current.error).toBe("send failed");
+    expect(getSnapshot.mock.calls.length).toBeGreaterThan(initialCalls);
+    expect(result.current.mcpProposals.map((p) => p.id)).toEqual(["mcp-1"]);
+  });
+
+  it("resolveMcpProposal removes the row when the proposal has expired", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "mcp_list_proposals") return [sampleMcpProposal()];
+      if (cmd === "mcp_resolve_proposal") throw new Error("this proposal has expired");
+      return [];
+    });
+    vi.spyOn(mailClient, "getInboxAgentsSnapshot").mockResolvedValue(sampleSnapshot());
+    vi.spyOn(mailClient, "syncInboxAgentAiConfig").mockResolvedValue();
+
+    const { result } = renderHook(() => useInboxAgents(null, false));
+    await waitFor(() => expect(result.current.mcpProposals).toHaveLength(1));
+
+    await act(async () => {
+      expect(await result.current.resolveMcpProposal("mcp-1", "approved")).toBe(false);
+    });
+    expect(result.current.error).toBe("this proposal has expired");
+    expect(result.current.mcpProposals).toEqual([]);
   });
 });
 

@@ -385,6 +385,79 @@ pub(crate) async fn mcp_resolve_approval(
     Ok(true)
 }
 
+/// Builds the proposal list filter, defaulting to pending proposals.
+/// The state filter is validated at the boundary; account scoping is a
+/// single-id list when one account is named, otherwise every account.
+fn proposal_list_filter(
+    account_id: Option<String>,
+    state_filter: Option<String>,
+) -> AppResult<crate::db::mcp_proposals::ListMcpProposalsFilter> {
+    let state = state_filter.unwrap_or_else(|| "pending".to_string());
+    if !matches!(state.as_str(), "pending" | "resolved" | "all") {
+        return Err(crate::AppError::from(
+            "proposal state must be pending, resolved, or all",
+        ));
+    }
+    Ok(crate::db::mcp_proposals::ListMcpProposalsFilter {
+        state,
+        account_ids: account_id.map(|account| vec![account]),
+        limit: 200,
+        offset: 0,
+    })
+}
+
+fn validate_proposal_id(id: &str) -> AppResult<()> {
+    if id.trim().is_empty() || id.chars().count() > crate::mcp::policy::MAX_APPROVAL_ID_CHARS {
+        return Err(crate::AppError::from("invalid proposal id"));
+    }
+    Ok(())
+}
+
+/// Pending async MCP proposals for the Inbox Assistants queue, newest
+/// first. Device-local only; never exported or replicated.
+#[tauri::command]
+pub(crate) async fn mcp_list_proposals(
+    account_id: Option<String>,
+    state_filter: Option<String>,
+    state: State<'_, AppState>,
+) -> AppResult<Vec<crate::db::mcp_proposals::McpProposal>> {
+    let filter = proposal_list_filter(account_id, state_filter)?;
+    let database = state.database.clone();
+    run_database_task(move || database.list_mcp_proposals(&filter)).await
+}
+
+/// Records one human decision on a staged proposal through the shared
+/// resolution service, which re-checks the draft or event before any
+/// send or invitation goes out.
+#[tauri::command]
+pub(crate) async fn mcp_resolve_proposal(
+    id: String,
+    decision: ApprovalDecision,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<crate::db::mcp_proposals::McpProposal> {
+    validate_proposal_id(&id)?;
+    let events: Option<Arc<dyn crate::runtime_events::AppEventSink>> = Some(Arc::new(
+        crate::runtime_events::TauriEventSink::new(app.clone()),
+    ));
+    let deps = crate::mcp::tools::calendar::CalendarDeps {
+        auth_config: state.auth_config.clone(),
+        database: state.database.clone(),
+        recording: Some(state.recording.clone()),
+        events: events.clone(),
+    };
+    crate::services::proposals::resolve_mcp_proposal(
+        state.database.clone(),
+        &state.correspondence,
+        &deps,
+        &state.proposal_guard,
+        &events,
+        &id,
+        decision,
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -546,6 +619,78 @@ mod tests {
             .unwrap()
             .to_string()
             .contains(&created.raw_token));
+    }
+
+    #[test]
+    fn proposal_list_filter_defaults_to_pending_and_scopes_account() {
+        let filter = proposal_list_filter(None, None).unwrap();
+        assert_eq!(filter.state, "pending");
+        assert_eq!(filter.account_ids, None);
+        assert_eq!(filter.limit, 200);
+        assert_eq!(filter.offset, 0);
+
+        let scoped = proposal_list_filter(Some("you@example.com".to_string()), None).unwrap();
+        assert_eq!(scoped.state, "pending");
+        assert_eq!(
+            scoped.account_ids,
+            Some(vec!["you@example.com".to_string()])
+        );
+
+        for state in ["pending", "resolved", "all"] {
+            let filter = proposal_list_filter(None, Some(state.to_string())).unwrap();
+            assert_eq!(filter.state, state);
+        }
+    }
+
+    #[test]
+    fn proposal_list_filter_refuses_unknown_state() {
+        let refused = proposal_list_filter(None, Some("everything".to_string()));
+        assert!(refused.is_err());
+        let refused = proposal_list_filter(None, Some("".to_string()));
+        assert!(refused.is_err());
+    }
+
+    #[test]
+    fn proposal_list_filter_scopes_rows_to_one_account() {
+        let database = test_database();
+        let stage = |account_id: &str, title: &str| {
+            database
+                .create_mcp_proposal(&crate::db::mcp_proposals::NewMcpProposal {
+                    kind: crate::db::mcp_proposals::McpProposalKind::SendDraft,
+                    account_id: account_id.to_string(),
+                    client_name: "Test Client".to_string(),
+                    client_version: "1.0".to_string(),
+                    token_id: None,
+                    token_label: None,
+                    title: title.to_string(),
+                    summary: "A staged proposal".to_string(),
+                    reason: None,
+                    payload_json: serde_json::json!({ "draftId": "d1", "revision": 1 }),
+                })
+                .unwrap()
+        };
+        stage("you@example.com", "Mine");
+        stage("work@example.com", "Theirs");
+
+        let filter = proposal_list_filter(Some("you@example.com".to_string()), None).unwrap();
+        let listed = database.list_mcp_proposals(&filter).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].title, "Mine");
+
+        let filter = proposal_list_filter(None, None).unwrap();
+        let listed = database.list_mcp_proposals(&filter).unwrap();
+        assert_eq!(listed.len(), 2);
+    }
+
+    #[test]
+    fn proposal_id_validation_refuses_blank_and_overlong() {
+        assert!(validate_proposal_id("proposal-1").is_ok());
+        assert!(validate_proposal_id("").is_err());
+        assert!(validate_proposal_id("   ").is_err());
+        let overlong = "x".repeat(crate::mcp::policy::MAX_APPROVAL_ID_CHARS + 1);
+        assert!(validate_proposal_id(&overlong).is_err());
+        let at_limit = "x".repeat(crate::mcp::policy::MAX_APPROVAL_ID_CHARS);
+        assert!(validate_proposal_id(&at_limit).is_ok());
     }
 
     #[test]

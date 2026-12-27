@@ -4,6 +4,7 @@ import { AgentsWorkspace } from "./AgentsWorkspace";
 import { mailClient } from "./data/client";
 import { formatFullDate } from "./dateFormatting";
 import type { Account, InboxAgentProposal, InboxAgentsSnapshot, ThreadDetail } from "./domain";
+import type { McpProposal } from "./mcpSettings";
 import type { SenderHygieneHandlers } from "./SenderHygieneActions";
 import type { InboxAgentsController } from "./useInboxAgents";
 
@@ -139,9 +140,13 @@ function makeSnapshot(overrides?: Partial<InboxAgentsSnapshot>): InboxAgentsSnap
   };
 }
 
-function makeController(snapshot: InboxAgentsSnapshot): InboxAgentsController {
+function makeController(
+  snapshot: InboxAgentsSnapshot,
+  extras: Partial<InboxAgentsController> = {},
+): InboxAgentsController {
   return {
     snapshot,
+    mcpProposals: [],
     loaded: true,
     busy: false,
     error: "",
@@ -153,7 +158,41 @@ function makeController(snapshot: InboxAgentsSnapshot): InboxAgentsController {
     runEnabled: vi.fn().mockResolvedValue(true),
     resolveProposals: vi.fn().mockResolvedValue(true),
     resolveProposal: vi.fn().mockResolvedValue(true),
+    resolveMcpProposal: vi.fn().mockResolvedValue(true),
     proposalsForThread: (tid) => snapshot.proposals.filter((p) => p.threadId === tid),
+    ...extras,
+  };
+}
+
+function makeMcpProposal(overrides: Partial<McpProposal> = {}): McpProposal {
+  return {
+    id: "mcp-1",
+    kind: "send_draft",
+    state: "pending",
+    accountId: "you@example.com",
+    clientName: "Claude Desktop",
+    clientVersion: "1.0",
+    tokenId: "tok-1",
+    tokenLabel: "Headless laptop",
+    title: "Send draft: Hello",
+    summary: "A staged send",
+    reason: "Weekly update",
+    payloadJson: {
+      draftId: "draft-1",
+      from: "you@example.com",
+      to: "alex@example.com",
+      subject: "Hello",
+      bodyText: "Hi Alex",
+      attachmentNames: [],
+      newRecipients: [],
+    },
+    resultJson: null,
+    error: null,
+    createdAt: "2026-12-20T12:00:00Z",
+    updatedAt: "2026-12-20T12:00:00Z",
+    expiresAt: "2026-12-27T12:00:00Z",
+    resolvedAt: null,
+    ...overrides,
   };
 }
 
@@ -1007,5 +1046,158 @@ describe("AgentsWorkspace", () => {
     expect(onArchiveProposal).not.toHaveBeenCalled();
     fireEvent.keyDown(region, { key: "r" });
     expect(onReviewDraft).toHaveBeenCalledWith(followUp, "Checking in on Tuesday.");
+  });
+
+  it("shows connected-assistant proposals in one queue with safe j/k, x, e, and Enter handling", async () => {
+    const resolveMcpProposal = vi.fn().mockResolvedValue(true);
+    const onArchiveProposal = vi.fn();
+    const onOpenThread = vi.fn();
+    const mcpSend = makeMcpProposal();
+    const mcpCalendar = makeMcpProposal({
+      id: "mcp-2",
+      kind: "calendar_create",
+      title: "Send invitation: Planning",
+      summary: "A staged invitation",
+      payloadJson: {
+        tool: "create_event",
+        accountId: "you@example.com",
+        calendarId: "calendar-1",
+        title: "Planning",
+        start: "2026-12-28T15:00:00Z",
+        end: "2026-12-28T16:00:00Z",
+        location: "Room 4",
+        descriptionText: "Bring the roadmap.",
+        attendees: ["alex@example.com"],
+      },
+    });
+    const controller = makeController(makeSnapshot({ proposals: [makeSnapshot().proposals[0]] }), {
+      mcpProposals: [mcpSend, mcpCalendar],
+      resolveMcpProposal,
+    });
+    render(
+      <AgentsWorkspace
+        controller={controller}
+        accounts={ACCOUNTS}
+        accountId={null}
+        onOpenThread={onOpenThread}
+        onOpenTask={vi.fn()}
+        onArchiveProposal={onArchiveProposal}
+        onArchiveBatch={vi.fn()}
+        onSaveToNoteAndArchive={vi.fn()}
+        onCreateTask={vi.fn()}
+        onReopenTask={vi.fn()}
+        onReviewDraft={vi.fn()}
+        onOpenAiSettings={vi.fn()}
+        senderHygiene={hygieneHandlers()}
+      />,
+    );
+
+    const queue = screen.getByRole("listbox", { name: "Inbox suggestions" });
+    expect(within(queue).getAllByRole("option")).toHaveLength(3);
+    const sendRow = within(queue).getByRole("option", { name: /Send draft: Hello/ });
+    expect(sendRow).toHaveTextContent("Send Draft");
+    expect(sendRow).toHaveTextContent("Claude Desktop");
+    const calendarRow = within(queue).getByRole("option", { name: /Send invitation: Planning/ });
+    expect(calendarRow).toHaveTextContent("Calendar Invite");
+
+    const filterSelect = screen.getByRole("combobox", { name: "Filter by assistant" });
+    expect(within(filterSelect).getByRole("option", { name: "Connected Assistants (2)" })).toBeInTheDocument();
+
+    const section = screen.getByRole("region", { name: "Inbox Assistants" });
+    const detail = screen.getByRole("region", { name: "Suggestion details" });
+
+    // j moves from the built-in suggestion onto the MCP send proposal.
+    fireEvent.keyDown(section, { key: "j" });
+    expect(within(detail).getByText("Send draft: Hello")).toBeInTheDocument();
+    expect(within(detail).getByRole("button", { name: "Send" })).toBeInTheDocument();
+
+    // e and Enter never approve or send an MCP proposal.
+    fireEvent.keyDown(section, { key: "e" });
+    fireEvent.keyDown(section, { key: "Enter" });
+    expect(resolveMcpProposal).not.toHaveBeenCalled();
+    expect(onArchiveProposal).not.toHaveBeenCalled();
+    expect(onOpenThread).not.toHaveBeenCalled();
+
+    // j/k and arrows keep moving through the unified queue.
+    fireEvent.keyDown(section, { key: "j" });
+    expect(within(detail).getByText("Send invitation: Planning")).toBeInTheDocument();
+    fireEvent.keyDown(section, { key: "ArrowUp" });
+    expect(within(detail).getByText("Send draft: Hello")).toBeInTheDocument();
+    fireEvent.keyDown(section, { key: "k" });
+    expect(within(detail).queryByText("Send draft: Hello")).not.toBeInTheDocument();
+    fireEvent.keyDown(section, { key: "ArrowDown" });
+    expect(within(detail).getByText("Send draft: Hello")).toBeInTheDocument();
+
+    // x declines the selected MCP proposal.
+    fireEvent.keyDown(section, { key: "x" });
+    expect(resolveMcpProposal).toHaveBeenCalledTimes(1);
+    expect(resolveMcpProposal).toHaveBeenCalledWith("mcp-1", "declined");
+
+    // The Connected Assistants filter shows only MCP proposals.
+    fireEvent.change(filterSelect, { target: { value: "connected_assistants" } });
+    expect(within(queue).getAllByRole("option")).toHaveLength(2);
+    fireEvent.change(filterSelect, { target: { value: "all" } });
+    expect(within(queue).getAllByRole("option")).toHaveLength(3);
+    await Promise.resolve();
+  });
+
+  it("shows only the empty state when both queues are empty, and MCP detail otherwise", () => {
+    const renderWith = (mcpProposals: McpProposal[]) =>
+      render(
+        <AgentsWorkspace
+          controller={makeController(makeSnapshot({ proposals: [] }), { mcpProposals })}
+          accounts={ACCOUNTS}
+          accountId={null}
+          onOpenThread={vi.fn()}
+          onOpenTask={vi.fn()}
+          onArchiveProposal={vi.fn()}
+          onArchiveBatch={vi.fn()}
+          onSaveToNoteAndArchive={vi.fn()}
+          onCreateTask={vi.fn()}
+          onReopenTask={vi.fn()}
+          onReviewDraft={vi.fn()}
+          onOpenAiSettings={vi.fn()}
+          senderHygiene={hygieneHandlers()}
+        />,
+      );
+
+    const { unmount } = renderWith([]);
+    expect(screen.getByRole("heading", { name: "No pending suggestions" })).toBeInTheDocument();
+    unmount();
+
+    renderWith([makeMcpProposal()]);
+    expect(screen.queryByRole("heading", { name: "No pending suggestions" })).not.toBeInTheDocument();
+    const detail = screen.getByRole("region", { name: "Suggestion details" });
+    expect(within(detail).getByText("Send draft: Hello")).toBeInTheDocument();
+  });
+
+  it("opens the composer draft after Edit in Composer resolves in the workspace", async () => {
+    const resolveMcpProposal = vi.fn().mockResolvedValue(true);
+    const onOpenDraft = vi.fn();
+    render(
+      <AgentsWorkspace
+        controller={makeController(makeSnapshot({ proposals: [] }), {
+          mcpProposals: [makeMcpProposal()],
+          resolveMcpProposal,
+        })}
+        accounts={ACCOUNTS}
+        accountId={null}
+        onOpenThread={vi.fn()}
+        onOpenTask={vi.fn()}
+        onArchiveProposal={vi.fn()}
+        onArchiveBatch={vi.fn()}
+        onSaveToNoteAndArchive={vi.fn()}
+        onCreateTask={vi.fn()}
+        onReopenTask={vi.fn()}
+        onReviewDraft={vi.fn()}
+        onOpenAiSettings={vi.fn()}
+        senderHygiene={hygieneHandlers()}
+        onOpenDraft={onOpenDraft}
+      />,
+    );
+    const detail = screen.getByRole("region", { name: "Suggestion details" });
+    fireEvent.click(within(detail).getByRole("button", { name: "Edit in Composer" }));
+    await waitFor(() => expect(resolveMcpProposal).toHaveBeenCalledWith("mcp-1", "edit_in_composer"));
+    await waitFor(() => expect(onOpenDraft).toHaveBeenCalledWith("draft-1"));
   });
 });
