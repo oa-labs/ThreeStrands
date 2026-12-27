@@ -221,6 +221,7 @@ export function AgentsWorkspace({
           // e and Enter must never approve or send one.
           if (e.key === "x") {
             e.preventDefault();
+            if (busy) return;
             void controller.resolveMcpProposal?.(activeEntry.id, "declined");
           }
           return;
@@ -321,7 +322,9 @@ export function AgentsWorkspace({
               value={filterAgent}
               onChange={(e) => setFilterAgent(e.target.value as QueueFilter)}
             >
-              <option value="all">All Suggestions ({snapshot.proposals.length})</option>
+              <option value="all">
+                All Suggestions ({snapshot.proposals.length + mcpProposals.length})
+              </option>
               {mcpProposals.length > 0 || isConnectedFilter ? (
                 <option value="connected_assistants">
                   Connected Assistants ({mcpProposals.length})

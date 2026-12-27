@@ -1101,6 +1101,7 @@ describe("AgentsWorkspace", () => {
     expect(calendarRow).toHaveTextContent("Calendar Invite");
 
     const filterSelect = screen.getByRole("combobox", { name: "Filter by assistant" });
+    expect(within(filterSelect).getByRole("option", { name: "All Suggestions (3)" })).toBeInTheDocument();
     expect(within(filterSelect).getByRole("option", { name: "Connected Assistants (2)" })).toBeInTheDocument();
 
     const section = screen.getByRole("region", { name: "Inbox Assistants" });
@@ -1199,5 +1200,62 @@ describe("AgentsWorkspace", () => {
     fireEvent.click(within(detail).getByRole("button", { name: "Edit in Composer" }));
     await waitFor(() => expect(resolveMcpProposal).toHaveBeenCalledWith("mcp-1", "edit_in_composer"));
     await waitFor(() => expect(onOpenDraft).toHaveBeenCalledWith("draft-1"));
+  });
+
+  it("ignores x hotkey for MCP proposals when busy and renders a single alert with the backend reason", async () => {
+    const resolveMcpProposal = vi.fn().mockResolvedValue(false);
+    const { rerender } = render(
+      <AgentsWorkspace
+        controller={makeController(makeSnapshot({ proposals: [] }), {
+          busy: true,
+          mcpProposals: [makeMcpProposal()],
+          resolveMcpProposal,
+        })}
+        accounts={ACCOUNTS}
+        accountId={null}
+        onOpenThread={vi.fn()}
+        onOpenTask={vi.fn()}
+        onArchiveProposal={vi.fn()}
+        onArchiveBatch={vi.fn()}
+        onSaveToNoteAndArchive={vi.fn()}
+        onCreateTask={vi.fn()}
+        onReopenTask={vi.fn()}
+        onReviewDraft={vi.fn()}
+        onOpenAiSettings={vi.fn()}
+        senderHygiene={hygieneHandlers()}
+        onOpenDraft={vi.fn()}
+      />,
+    );
+    fireEvent.keyDown(screen.getByRole("region", { name: "Inbox Assistants" }), { key: "x" });
+    expect(resolveMcpProposal).not.toHaveBeenCalled();
+
+    rerender(
+      <AgentsWorkspace
+        controller={makeController(makeSnapshot({ proposals: [] }), {
+          busy: false,
+          error: "Draft revision no longer matches.",
+          mcpProposals: [makeMcpProposal()],
+          resolveMcpProposal,
+        })}
+        accounts={ACCOUNTS}
+        accountId={null}
+        onOpenThread={vi.fn()}
+        onOpenTask={vi.fn()}
+        onArchiveProposal={vi.fn()}
+        onArchiveBatch={vi.fn()}
+        onSaveToNoteAndArchive={vi.fn()}
+        onCreateTask={vi.fn()}
+        onReopenTask={vi.fn()}
+        onReviewDraft={vi.fn()}
+        onOpenAiSettings={vi.fn()}
+        senderHygiene={hygieneHandlers()}
+        onOpenDraft={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Don't Send" }));
+    await waitFor(() => expect(resolveMcpProposal).toHaveBeenCalledWith("mcp-1", "declined"));
+    const alerts = screen.getAllByRole("alert");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toHaveTextContent("Draft revision no longer matches.");
   });
 });

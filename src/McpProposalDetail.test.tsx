@@ -161,7 +161,7 @@ describe("McpProposalDetail", () => {
     await waitFor(() => expect(onOpenDraft).toHaveBeenCalledWith("draft-1"));
   });
 
-  it("Edit in Composer does not open a draft after a failed resolution", async () => {
+  it("Edit in Composer does not open a draft or add a duplicate alert when onResolve returns false", async () => {
     const onResolve = vi.fn().mockResolvedValue(false);
     const onOpenDraft = vi.fn();
     render(
@@ -176,7 +176,69 @@ describe("McpProposalDetail", () => {
     fireEvent.click(screen.getByRole("button", { name: "Edit in Composer" }));
     await waitFor(() => expect(onResolve).toHaveBeenCalledWith("mcp-1", "edit_in_composer"));
     expect(onOpenDraft).not.toHaveBeenCalled();
-    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("disables Edit in Composer when draftId or onOpenDraft is missing", () => {
+    const onResolve = vi.fn().mockResolvedValue(true);
+    const { rerender } = render(
+      <McpProposalDetail
+        proposal={sendProposal({ payloadJson: { subject: "No draft" } })}
+        busy={false}
+        showAccount={false}
+        onResolve={onResolve}
+        onOpenDraft={vi.fn()}
+      />,
+    );
+    const editMissingDraft = screen.getByRole("button", { name: "Edit in Composer" });
+    expect(editMissingDraft).toBeDisabled();
+    fireEvent.click(editMissingDraft);
+    expect(onResolve).not.toHaveBeenCalled();
+
+    rerender(
+      <McpProposalDetail
+        proposal={sendProposal()}
+        busy={false}
+        showAccount={false}
+        onResolve={onResolve}
+      />,
+    );
+    const editMissingHandler = screen.getByRole("button", { name: "Edit in Composer" });
+    expect(editMissingHandler).toBeDisabled();
+    fireEvent.click(editMissingHandler);
+    expect(onResolve).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["null", null],
+    ["invalid JSON", "{not valid json"],
+    ["array", ["a", "b"]],
+    [
+      "wrong-typed fields",
+      {
+        draftId: 123,
+        from: 42,
+        to: ["alex@example.com"],
+        subject: false,
+        bodyText: { nested: true },
+        attachmentNames: [1, null, "ok.pdf"],
+        newRecipients: "bad",
+      },
+    ],
+  ])("handles malformed payloadJson (%s) without crashing", (_label, payloadJson) => {
+    const onResolve = vi.fn().mockResolvedValue(true);
+    render(
+      <McpProposalDetail
+        proposal={sendProposal({ payloadJson })}
+        busy={false}
+        showAccount={false}
+        onResolve={onResolve}
+        onOpenDraft={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("article", { name: "Send draft: Hello" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Edit in Composer" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Don't Send" })).toBeEnabled();
   });
 
   it("Don't Send resolves declined without arming", async () => {
@@ -186,11 +248,22 @@ describe("McpProposalDetail", () => {
     await waitFor(() => expect(onResolve).toHaveBeenCalledWith("mcp-1", "declined"));
   });
 
-  it("shows an inline error when resolution fails", async () => {
+  it("shows an inline error when resolution fails and clears it on proposal change", async () => {
     const onResolve = vi.fn().mockRejectedValue(new Error("this proposal has expired"));
-    render(<McpProposalDetail proposal={sendProposal()} busy={false} showAccount={false} onResolve={onResolve} />);
+    const { rerender } = render(
+      <McpProposalDetail proposal={sendProposal()} busy={false} showAccount={false} onResolve={onResolve} />,
+    );
     fireEvent.click(screen.getByRole("button", { name: "Don't Send" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("this proposal has expired");
+    rerender(
+      <McpProposalDetail
+        proposal={sendProposal({ id: "mcp-2" })}
+        busy={false}
+        showAccount={false}
+        onResolve={onResolve}
+      />,
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("renders a calendar_create proposal and arms Send Invitation", async () => {

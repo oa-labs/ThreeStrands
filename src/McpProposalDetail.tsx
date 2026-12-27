@@ -126,6 +126,8 @@ export function McpProposalDetail({
   const payload = payloadRecord(proposal);
   const isSend = proposal.kind === "send_draft";
   const effectiveBusy = busy || resolving;
+  const draftId = payloadString(payload, "draftId");
+  const canEditInComposer = Boolean(draftId && onOpenDraft);
 
   const runResolve = async (decision: McpApprovalDecision): Promise<boolean> => {
     if (resolving) return false;
@@ -134,7 +136,6 @@ export function McpProposalDetail({
     try {
       const result = await onResolve(proposal.id, decision);
       if (result === false) {
-        setError("Could not resolve this proposal. Please try again.");
         setResolving(false);
         return false;
       }
@@ -147,9 +148,9 @@ export function McpProposalDetail({
   };
 
   const editInComposer = async () => {
+    if (!draftId || !onOpenDraft) return;
     const ok = await runResolve("edit_in_composer");
-    const draftId = payloadString(payload, "draftId");
-    if (ok && draftId && onOpenDraft) onOpenDraft(draftId);
+    if (ok) onOpenDraft(draftId);
   };
 
   const fresh = new Set(
@@ -342,7 +343,12 @@ export function McpProposalDetail({
           {resolving ? "Working…" : isSend ? "Send" : "Send Invitation"}
         </button>
         {isSend ? (
-          <button type="button" className="btn" disabled={effectiveBusy} onClick={() => void editInComposer()}>
+          <button
+            type="button"
+            className="btn"
+            disabled={effectiveBusy || !canEditInComposer}
+            onClick={() => void editInComposer()}
+          >
             Edit in Composer
           </button>
         ) : null}

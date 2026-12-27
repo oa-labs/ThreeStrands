@@ -68,6 +68,7 @@ export function useInboxAgents(accountId: string | null, settingsOpen = false) {
   const alive = useRef(true);
   const sequence = useRef(0);
   const mutating = useRef(false);
+  const inFlightMcpIds = useRef<Set<string>>(new Set());
 
   const refresh = useCallback(async () => {
     if (mutating.current) return;
@@ -221,6 +222,8 @@ export function useInboxAgents(accountId: string | null, settingsOpen = false) {
 
   const resolveMcpProposal = useCallback(
     async (id: string, decision: McpApprovalDecision): Promise<boolean> => {
+      if (inFlightMcpIds.current.has(id)) return false;
+      inFlightMcpIds.current.add(id);
       if (alive.current) {
         setBusy(true);
         setError("");
@@ -245,7 +248,8 @@ export function useInboxAgents(accountId: string | null, settingsOpen = false) {
         }
         return false;
       } finally {
-        if (alive.current) setBusy(false);
+        inFlightMcpIds.current.delete(id);
+        if (alive.current) setBusy(inFlightMcpIds.current.size > 0);
       }
     },
     [refresh],

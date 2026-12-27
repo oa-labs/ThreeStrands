@@ -259,6 +259,39 @@ describe("useInboxAgents", () => {
     expect(result.current.mcpProposals.map((p) => p.id)).toEqual(["mcp-1"]);
   });
 
+  it("resolveMcpProposal ignores concurrent re-entry for the same proposal id", async () => {
+    let finishResolve!: (value: McpProposal) => void;
+    const resolvePromise = new Promise<McpProposal>((resolve) => {
+      finishResolve = resolve;
+    });
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "mcp_list_proposals") return [sampleMcpProposal()];
+      if (cmd === "mcp_resolve_proposal") return resolvePromise;
+      return [];
+    });
+    vi.spyOn(mailClient, "getInboxAgentsSnapshot").mockResolvedValue(sampleSnapshot());
+    vi.spyOn(mailClient, "syncInboxAgentAiConfig").mockResolvedValue();
+
+    const { result } = renderHook(() => useInboxAgents(null, false));
+    await waitFor(() => expect(result.current.mcpProposals).toHaveLength(1));
+
+    let first!: Promise<boolean>;
+    let second!: Promise<boolean>;
+    await act(async () => {
+      first = result.current.resolveMcpProposal("mcp-1", "declined");
+      second = result.current.resolveMcpProposal("mcp-1", "declined");
+      expect(await second).toBe(false);
+    });
+    const resolveCalls = invokeMock.mock.calls.filter(([cmd]) => cmd === "mcp_resolve_proposal");
+    expect(resolveCalls).toHaveLength(1);
+
+    await act(async () => {
+      finishResolve(sampleMcpProposal({ state: "declined" }));
+      expect(await first).toBe(true);
+    });
+    expect(result.current.mcpProposals).toEqual([]);
+  });
+
   it("resolveMcpProposal removes the row when the proposal has expired", async () => {
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "mcp_list_proposals") return [sampleMcpProposal()];
