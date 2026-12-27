@@ -10,6 +10,8 @@ import type { Account, Message, MessageAttachment, NoteSummary, ScheduleEvent, T
 import { expectPrimaryActionLast } from "./test/sharedButtons";
 import { installTauriInternals } from "./test/tauriInternals";
 
+vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn().mockResolvedValue(vi.fn()) }));
+
 const now = new Date(2026, 10, 12, 8, 0);
 const thread = { id: "thread-1", providerThreadId: "p1", subject: "Q3 plan", accountId: "you@example.com" } as Thread;
 const accounts = [{ email: "you@example.com", displayName: "You" }] as Account[];
