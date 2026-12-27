@@ -16,7 +16,7 @@ function passages(body: string) {
         links.push({ label: inline.text, href: inline.href, kind: inline.type });
       }
     });
-    return [{ html, links }];
+    return [{ html, links, heading: token.type === "heading" }];
   });
 }
 
@@ -41,20 +41,32 @@ function displayLabel(link: Link): string {
 export function noteConflictPreview(shownBody: string, otherBody: string) {
   const shown = passages(shownBody);
   const other = passages(otherBody);
-  const htmlByKey = new Map<string, string>();
-  const keys = (blocks: typeof shown) => blocks.map(({ html, links }) => {
-    const key = JSON.stringify([html, links]);
-    htmlByKey.set(key, html);
+  const blockByKey = new Map<string, (typeof shown)[number]>();
+  const keys = (blocks: typeof shown) => blocks.map((block) => {
+    const key = JSON.stringify([block.html, block.links, block.heading]);
+    blockByKey.set(key, block);
     return key;
   }).join("\n");
   const changes = diffLines(keys(shown), keys(other));
-  const removed: string[] = [];
-  const added: string[] = [];
-  for (const { kind, text } of changes) {
-    if (kind === "same" || !text) continue;
-    const html = sanitizeNoteMarkdown(htmlByKey.get(text) ?? "", false);
-    (kind === "removed" ? removed : added).push(html);
-  }
+  const changedPassages = (side: "removed" | "added") => {
+    const result: string[] = [];
+    let sectionHeading: string | undefined;
+    for (const { kind, text } of changes) {
+      if (kind !== "same" && kind !== side) continue;
+      const block = blockByKey.get(text);
+      if (!block) continue;
+
+      // An unchanged heading labels the first changed passage in its section.
+      if (block.heading) sectionHeading = kind === "same" ? block.html : undefined;
+      if (kind === "same") continue;
+
+      result.push(sanitizeNoteMarkdown((sectionHeading ?? "") + block.html, false));
+      sectionHeading = undefined;
+    }
+    return result;
+  };
+  const removed = changedPassages("removed");
+  const added = changedPassages("added");
 
   const shownLinks = destinations(shown.flatMap(({ links }) => links));
   const otherLinks = destinations(other.flatMap(({ links }) => links));
