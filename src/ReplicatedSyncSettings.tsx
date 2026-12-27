@@ -383,7 +383,7 @@ export function ReplicatedSyncSettings({ onOpenNote }: { onOpenNote?(noteId: str
             <span className="sync-conflicts-count">{noteIds.length}</span>
           </div>
           <p className="settings-hint">
-            These notes were changed on more than one device. Open each note to compare versions and choose one to keep.
+            These notes were changed on more than one device. Open any note to review and resolve them in Notes.
           </p>
           <ul className="sync-note-conflict-list" aria-label="Note conflicts">
             {noteIds.map((noteId) => (

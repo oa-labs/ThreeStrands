@@ -8,6 +8,7 @@ import { useCalendarAccounts } from "./useCalendarAccounts";
 import { mailClient } from "./data/client";
 import { isKeepInTouchDue } from "./keepInTouch";
 import { errorMessage, logBackgroundFailure } from "./errors";
+import type { NotesListView } from "./noteSearchState";
 import type { SettingsSection } from "./settingsPanelTypes";
 import type { Notice } from "./useNotice";
 import { NARROW_LAYOUT_QUERY, useMediaQuery } from "./useMediaQuery";
@@ -20,7 +21,9 @@ const mailSidePanel = () => document.getElementById(MAIL_SIDE_PANEL_ID);
 
 export type RightWorkspace = "contacts" | "tasks" | "notes" | "week" | "files" | "today" | "agents" | null;
 /** A request for the Notes workspace to carry out once it is open; `id` tells repeats apart. */
-export type NotesRequest = { kind: "today"; id: number } | { kind: "note"; noteId: string; markerId?: string; referenceHref?: string; id: number };
+export type NotesRequest =
+  | { kind: "today"; id: number }
+  | { kind: "note"; noteId: string; markerId?: string; referenceHref?: string; view?: NotesListView; returnToSyncSettings?: boolean; id: number };
 // Keep-in-touch reminders fall due as time passes and as mail arrives,
 // without any local edit, so the Contacts badge is re-read on this cadence.
 const KEEP_IN_TOUCH_REFRESH_MS = 5 * 60_000;
@@ -195,6 +198,10 @@ export function useWorkspaces({ calendar, settingsOpen, settingsSection, visible
     setNotesRequest({ kind: "note", noteId, markerId, referenceHref, id: ++notesRequestId.current });
     setRightWorkspace("notes");
   }, []);
+  const openConflictNote = useCallback((noteId: string) => {
+    setNotesRequest({ kind: "note", noteId, view: "conflicts", returnToSyncSettings: true, id: ++notesRequestId.current });
+    setRightWorkspace("notes");
+  }, []);
   const openTodayView = useCallback(() => setRightWorkspace("today"), []);
   const openTasksView = useCallback(() => {
     setRightWorkspace("tasks");
@@ -245,7 +252,7 @@ export function useWorkspaces({ calendar, settingsOpen, settingsSection, visible
     calendarConnected, calendarSidebarStart, openCalendarAt, toggleSchedule, openTasks,
     sideColumn, setSideColumn, scheduleShown, showContextColumn, showMailContext, openTasksView,
     narrowLayout, sideDrawerOpen, setSideDrawerOpen: setDrawerRequested, mailPanel,
-    openAgentsView, openFilesView, openNotesView, openTodaysNote, openNote, notesRequest, consumeNotesRequest, openTodayView, openContactsView, openKeepInTouchView, openContactGroupsView, contactCardActions,
+    openAgentsView, openFilesView, openNotesView, openTodaysNote, openNote, openConflictNote, notesRequest, consumeNotesRequest, openTodayView, openContactsView, openKeepInTouchView, openContactGroupsView, contactCardActions,
     contextPersonEmail, openCalendarView, canReturnFromCalendar, returnFromCalendar, canReturnFromContacts, returnFromContacts,
   };
 }

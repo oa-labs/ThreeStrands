@@ -26,9 +26,9 @@ const conflictOn = (field: string, values: [string, unknown][]): FrontierConflic
 });
 const bodyConflict = () => conflictOn("body", [["self", "line one\nmine"], ["laptop", "line one\nlaptop text"]]);
 
-function renderBanner(conflicts: FrontierConflict[], shown: Note = note()) {
+function renderBanner(conflicts: FrontierConflict[], shown: Note = note(), progress?: { current: number; total: number }) {
   const handlers = { onResolved: vi.fn(), onKeptBoth: vi.fn() };
-  render(<NoteConflictBanner note={shown} title={shown.title} conflicts={conflicts} roster={roster} {...handlers} />);
+  render(<NoteConflictBanner note={shown} title={shown.title} conflicts={conflicts} roster={roster} progress={progress} {...handlers} />);
   return { ...handlers, banner: within(screen.getByRole("region", { name: "Note conflict" })) };
 }
 
@@ -232,5 +232,13 @@ describe("NoteConflictBanner", () => {
     finish();
     await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1));
     expect(resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows queue progress only when supplied", () => {
+    const { banner } = renderBanner([bodyConflict()]);
+    expect(banner.queryByText(/conflicted notes/)).not.toBeInTheDocument();
+    cleanup();
+    const withProgress = renderBanner([bodyConflict()], note(), { current: 1, total: 3 }).banner;
+    expect(withProgress.getByText("1 of 3 conflicted notes")).toBeInTheDocument();
   });
 });

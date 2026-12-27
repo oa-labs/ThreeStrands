@@ -43,6 +43,8 @@ import { useNoteSyntaxMode } from "./noteSyntaxMode";
 import { useNoteEditor } from "./useNoteEditor";
 import { useWorkspaceDataChanged } from "./useWorkspaceDataChanged";
 import { replicatedSyncConflicts, replicatedSyncDeviceRoster, type DeviceRosterEntry, type FrontierConflict } from "./replicatedSync";
+import { plural } from "./plural";
+import type { Notice } from "./useNotice";
 import type { NotesRequest } from "./useWorkspaces";
 import { formatShortcut } from "./shortcutLabels";
 import { FormattingHints } from "./FormattingHints";
@@ -109,9 +111,11 @@ export function relinkMessage({ updated, keptOldLink }: NoteRelink): string | nu
  * calendar opens any day's note, and a daily note lists that day's agenda,
  * where Add Note writes a meeting into it.
  */
-export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey = "", onOpenContact, onOpenEntity, onReturn, onOpenPublishingSettings, onOpenAiSettings, calendars, onOpenEvent, onAddNote, renderMeetingPreparation, meetingPreparation, onMeetingPreparationChange, onPreparationVisibilityChange, noteFormattingAi = false }: {
+export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey = "", onOpenContact, onOpenEntity, onReturn, onOpenPublishingSettings, onOpenAiSettings, onOpenSyncSettings, onNotice, calendars, onOpenEvent, onAddNote, renderMeetingPreparation, meetingPreparation, onMeetingPreparationChange, onPreparationVisibilityChange, noteFormattingAi = false }: {
   noteFormattingAi?: boolean;
   onOpenAiSettings?(): void;
+  onOpenSyncSettings?(): void;
+  onNotice?(notice: Notice | null): void;
   request?: NotesRequest | null;
   onOpenEntity?(href: string): Promise<void>;
   onReturn?(): void;
@@ -142,16 +146,20 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   const [starred, setStarred] = useState<NoteSummary[]>([]);
   const starredIds = useMemo(() => new Set(starred.map((note) => note.id)), [starred]);
   const [published, setPublished] = useState<NoteSummary[]>([]);
+  const [conflicts, setConflicts] = useState<Map<string, FrontierConflict[]>>(() => new Map());
+  const [conflictNotes, setConflictNotes] = useState<Map<string, Note>>(() => new Map());
+  const [returnToSyncSettings, setReturnToSyncSettings] = useState(false);
   const noteTabs: { view: NotesListView; label: string }[] = [{ view: "notes", label: "All Notes" }];
   if (starred.length) noteTabs.push({ view: "starred", label: "Starred" });
   if (published.length) noteTabs.push({ view: "published", label: "Published" });
+  if (conflicts.size) noteTabs.push({ view: "conflicts", label: `Conflicts (${conflicts.size})` });
   const listView = selectedView === "trash" || noteTabs.some(({ view }) => view === selectedView) ? selectedView : "notes";
   const canCycleViews = listView !== "trash" && noteTabs.length > 1;
   const [publishedError, setPublishedError] = useState<string | null>(null);
   const [trashed, setTrashed] = useState<NoteSummary[]>([]);
   const [listError, setListError] = useState<string | null>(null);
   const [query, setQuery] = useState(initialSearch.query);
-  const scope: NoteSearchScope = listView === "notes" ? (includeTrash ? "all" : "active") : listView;
+  const scope: NoteSearchScope = listView === "notes" ? (includeTrash ? "all" : "active") : listView === "conflicts" ? "all" : listView;
   const [result, setResult] = useState<{ query: string; scope: NoteSearchScope; hits: NoteSearchHit[] } | null>(null);
   const searchCurrent = result?.query === query && result.scope === scope;
   const hits = query.trim() ? searchCurrent ? result.hits : [] : null;
@@ -164,7 +172,6 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   const [publishing, setPublishing] = useState<PublishingPreview | null>(null);
   const [cleanup, setCleanup] = useState<{ key: string; source: string } | null>(null);
   const [focusEditor, setFocusEditor] = useState(false);
-  const [conflicts, setConflicts] = useState<Map<string, FrontierConflict[]>>(() => new Map());
   const [roster, setRoster] = useState<DeviceRosterEntry[]>([]);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -256,11 +263,13 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
     const version = ++conflictLoadVersion.current;
     return replicatedSyncConflicts().then((found) => {
       const byNote = noteConflictsById(found);
+      const otherCount = found.filter((conflict) => conflict.entityType !== "note").length;
       if (version === conflictLoadVersion.current) {
         setConflicts(byNote);
+        if (!byNote.size) setListView((current) => current === "conflicts" ? "notes" : current);
         if (byNote.size) void replicatedSyncDeviceRoster().then(setRoster, logBackgroundFailure("Sync device names"));
       }
-      return byNote;
+      return { byNote, otherCount };
     }, logBackgroundFailure("Note conflicts"));
   }, []);
   const showSaved = useCallback((note: Note) => {
@@ -370,7 +379,8 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   useEffect(() => {
     if (!request) return;
     setQuery("");
-    setListView("notes");
+    setListView(request.kind === "note" && request.view ? request.view : "notes");
+    setReturnToSyncSettings(Boolean(request.kind === "note" && request.returnToSyncSettings));
     if (request.kind === "note") pendingFocus.current = request;
     select(request.kind === "today" ? todayTarget() : parseNoteTargetKey(request.noteId));
     onRequestConsumed?.(request.id);
@@ -409,15 +419,81 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   const starConflict = noteConflicts.find(({ field }) => field === "starred");
   const versionConflicts = noteConflicts.filter(({ field }) => field !== "starred");
 
-  const list: Row[] = hits
-    ? hits.map((hit) => ({ key: hit.id, target: summaryTarget(hit), title: noteLabel(hit), detail: <NoteMatchSnippet text={hit.matchSnippet} />, trashed: hit.trashed, starred: hit.starred }))
+  const missingConflictIdsKey = [...conflicts.keys()]
+    .filter((id) => !recent.some((note) => note.id === id) && !trashed.some((note) => note.id === id) && !conflictNotes.has(id))
+    .join("\n");
+  useEffect(() => {
+    if (!missingConflictIdsKey) return;
+    const ids = missingConflictIdsKey.split("\n");
+    let active = true;
+    void Promise.all(
+      ids.map((id) => mailClient.getNote(id).then((note) => note ? [id, note] as const : null, (reason) => {
+        logBackgroundFailure("Conflicted note")(reason);
+        return null;
+      })),
+    ).then((entries) => {
+      if (!active) return;
+      const found = entries.filter((entry): entry is readonly [string, Note] => entry !== null);
+      if (!found.length) return;
+      setConflictNotes((current) => {
+        const next = new Map(current);
+        for (const [id, note] of found) next.set(id, note);
+        return next;
+      });
+    });
+    return () => { active = false; };
+  }, [missingConflictIdsKey]);
+
+  const conflictIds = [...conflicts.keys()];
+  const conflictIndex = editor.note ? conflictIds.indexOf(editor.note.id) : -1;
+  const conflictProgress = conflictIds.length > 1 && conflictIndex >= 0
+    ? { current: conflictIndex + 1, total: conflictIds.length }
+    : undefined;
+  const visibleHits = hits && listView === "conflicts" ? hits.filter((hit) => conflicts.has(hit.id)) : hits;
+  const conflictRows: Row[] = conflictIds.map((id) => {
+    const summary = recent.find((note) => note.id === id) ?? trashed.find((note) => note.id === id);
+    if (summary) {
+      return {
+        key: summary.id,
+        target: summaryTarget(summary),
+        title: noteLabel(summary),
+        detail: summary.preview || "No text yet",
+        date: summary.trashedAt ?? summary.updatedAt,
+        trashed: Boolean(summary.trashedAt),
+        starred: summary.starred,
+      };
+    }
+    const loaded = conflictNotes.get(id);
+    if (loaded) {
+      return {
+        key: loaded.id,
+        target: summaryTarget(loaded),
+        title: noteLabel(loaded),
+        detail: notePreview(loaded.body) || "No text yet",
+        date: loaded.trashedAt ?? loaded.updatedAt,
+        trashed: loaded.trashed,
+        starred: loaded.starred,
+      };
+    }
+    return {
+      key: id,
+      target: parseNoteTargetKey(id),
+      title: id.startsWith("daily:") ? formatNoteDate(id.slice("daily:".length)) : "Untitled",
+      detail: "Changed on two devices",
+    };
+  });
+
+  const list: Row[] = visibleHits
+    ? visibleHits.map((hit) => ({ key: hit.id, target: summaryTarget(hit), title: noteLabel(hit), detail: <NoteMatchSnippet text={hit.matchSnippet} />, trashed: hit.trashed, starred: hit.starred }))
     : listView === "trash"
       ? trashed.map((note): Row => ({ key: note.id, target: summaryTarget(note), title: noteLabel(note), detail: note.preview || "No text", date: note.trashedAt ?? note.updatedAt }))
-      : listView === "starred" || listView === "published"
-        ? (listView === "starred" ? starred : published).map((note): Row => ({
-          key: note.id, target: summaryTarget(note), title: noteLabel(note), detail: note.preview || "No text yet",
-          date: note.updatedAt, starred: note.starred,
-        }))
+      : listView === "conflicts"
+        ? conflictRows
+        : listView === "starred" || listView === "published"
+          ? (listView === "starred" ? starred : published).map((note): Row => ({
+            key: note.id, target: summaryTarget(note), title: noteLabel(note), detail: note.preview || "No text yet",
+            date: note.updatedAt, starred: note.starred,
+          }))
       : [
         { key: todayKey, target: today, title: "Today", detail: formatNoteDate(today.date) },
         ...recent.filter((note) => note.id !== todayKey).map((note): Row => ({
@@ -474,7 +550,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
       await mailClient.setNoteStarred(id, !starredIds.has(id));
     } catch (reason) {
       const current = await loadConflicts();
-      if (!current || !current.get(id)?.some(({ field }) => field === "starred")) throw reason;
+      if (!current || !current.byNote.get(id)?.some(({ field }) => field === "starred")) throw reason;
       if (openNoteId.current !== id) throw new Error("Open the note to choose whether to keep it starred.", { cause: reason });
       return;
     }
@@ -485,6 +561,39 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
     await mailClient.setNoteExcludeFromAi(id, excluded);
     await refresh();
   });
+  const handleConflictResolved = async (resolvedId: string, resolvedTitle: string) => {
+    const previousOrder = [...conflicts.keys()];
+    const [, , , , conflictResult] = await reloadAll();
+    if (!conflictResult || conflictResult.byNote.has(resolvedId)) return;
+    const { byNote, otherCount } = conflictResult;
+    const returnAction = onOpenSyncSettings ? { label: "Back to Replicated Sync", run: onOpenSyncSettings } : undefined;
+    if (byNote.size > 0) {
+      const previousIndex = previousOrder.indexOf(resolvedId);
+      const after = previousIndex >= 0 ? previousOrder.slice(previousIndex + 1).find((id) => byNote.has(id)) : undefined;
+      const nextId = after ?? byNote.keys().next().value!;
+      const nextNote = recent.find((note) => note.id === nextId)
+        ?? trashed.find((note) => note.id === nextId)
+        ?? conflictNotes.get(nextId);
+      select(nextNote ? summaryTarget(nextNote) : parseNoteTargetKey(nextId));
+      onNotice?.({
+        message: `Resolved “${resolvedTitle}” — ${plural(byNote.size, "note conflict")} remaining`,
+        ...(returnToSyncSettings && returnAction ? { action: returnAction } : {}),
+      });
+    } else {
+      if (otherCount > 0 && returnAction) {
+        onNotice?.({
+          message: `All note conflicts resolved — ${plural(otherCount, "other conflict")} remaining`,
+          action: returnAction,
+        });
+      } else {
+        onNotice?.({
+          message: `Resolved “${resolvedTitle}” — all note conflicts resolved`,
+          ...(returnToSyncSettings && returnAction ? { action: returnAction } : {}),
+        });
+      }
+      setReturnToSyncSettings(false);
+    }
+  };
   const switchList = (next: NotesListView) => {
     setListView(next);
     requestAnimationFrame(focusSelectedRow);
@@ -730,7 +839,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
         {searchOpen ? <div className="notes-search">
           <label className="search-box">
             <Search size={ICON_SIZE.md} aria-hidden="true" />
-            <input ref={search} type="search" {...SEARCH_INPUT_ATTRIBUTES} aria-label="Search Notes" value={query} placeholder={listView === "trash" ? "Search Trash" : listView === "published" ? "Search published notes" : "Search notes"}
+            <input ref={search} type="search" {...SEARCH_INPUT_ATTRIBUTES} aria-label="Search Notes" value={query} placeholder={listView === "trash" ? "Search Trash" : listView === "published" ? "Search published notes" : listView === "conflicts" ? "Search conflicted notes" : "Search notes"}
               data-shortcut-scope="search" data-mailbox-tab-shortcut
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
@@ -766,7 +875,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
         {listError ? <p className="form-error" role="alert">{listError}</p> : null}
         {publishedError ? <p className="form-error" role="alert">{publishedError}</p> : null}
         {listView === "trash" && !hits ? <h2 className="eyebrow notes-list-heading">Trash</h2> : null}
-        <div className="notes-list" role="list" aria-label={hits ? "Matching notes" : listView === "trash" ? "Trash" : listView === "starred" ? "Starred notes" : listView === "published" ? "Published notes" : "Notes"}>
+        <div className="notes-list" role="list" aria-label={visibleHits ? "Matching notes" : listView === "trash" ? "Trash" : listView === "starred" ? "Starred notes" : listView === "published" ? "Published notes" : listView === "conflicts" ? "Conflicted notes" : "Notes"}>
           {list.map((row) => <div key={row.key} role="listitem" className={`notes-list-item${row.key === selectedKey ? " selected" : ""}`}>
             <button type="button" data-mailbox-tab-shortcut className="notes-list-select" aria-current={row.key === selectedKey ? "true" : undefined}
               ref={(node) => { if (node) rows.current.set(row.key, node); else rows.current.delete(row.key); }}
@@ -792,8 +901,8 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
               onClick={() => void toggleStar(row.key)}><Star size={ICON_SIZE.sm} fill={starredIds.has(row.key) ? "currentColor" : "none"} aria-hidden="true" /></button> : null}
           </div>)}
         </div>
-        {hits && searchCurrent && !hits.length ? <p className="context-status">No notes match “{query.trim()}”.</p> : null}
-        {!hits && listView === "trash" && !trashed.length ? <p className="context-status">Trash is empty.</p> : null}
+        {visibleHits && searchCurrent && !visibleHits.length ? <p className="context-status">No notes match “{query.trim()}”.</p> : null}
+        {!visibleHits && listView === "trash" && !trashed.length ? <p className="context-status">Trash is empty.</p> : null}
         <div className="notes-list-footer">
           {listView !== "trash"
             ? <button type="button" className="btn btn-sm" onClick={() => { setListView("trash"); loadTrash(); }}>
@@ -822,9 +931,12 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
               </div>
             </div> : null}
             {editor.note && !stale && versionConflicts.length ? <NoteConflictBanner key={editor.note.id} note={editor.note} title={editorTitle} conflicts={versionConflicts} roster={roster}
-              onResolved={reloadAll}
+              progress={conflictProgress}
+              onResolved={() => handleConflictResolved(editor.note!.id, editorTitle)}
               onKeptBoth={showSaved} /> : null}
-            {starConflict ? <NoteStarConflict key={`star:${starConflict.entityId}`} conflict={starConflict} onResolved={reloadAll} /> : null}
+            {starConflict ? <NoteStarConflict key={`star:${starConflict.entityId}`} conflict={starConflict}
+              progress={versionConflicts.length ? undefined : conflictProgress}
+              onResolved={() => handleConflictResolved(editor.note!.id, editorTitle)} /> : null}
             {inTrash && !versionConflicts.length ? <div className="notes-trashed" role="region" aria-label="Note in Trash">
               <p>This note is in Trash. Restore it to edit it.</p>
               <div className="notes-stale-actions">

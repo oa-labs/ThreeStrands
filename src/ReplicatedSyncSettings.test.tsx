@@ -83,7 +83,7 @@ describe("replicated sync conflicts", () => {
 
     const section = (await screen.findByRole("heading", { name: "Resolve Conflicts" })).closest(".sync-conflicts") as HTMLElement;
     expect(within(section).getByText("2 items")).toBeInTheDocument();
-    expect(within(section).getAllByText(/Open each note to compare versions/)).toHaveLength(1);
+    expect(within(section).getAllByText(/Open any note to review and resolve them in Notes/)).toHaveLength(1);
     expect(await within(section).findByText("Conflict sample")).toBeInTheDocument();
     expect(await within(section).findByText("Second conflict")).toBeInTheDocument();
     expect(within(section).queryByRole("radio")).not.toBeInTheDocument();

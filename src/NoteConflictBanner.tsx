@@ -13,14 +13,16 @@ import { conflictChoices, deviceName, keptBothTitle, noteConflictView } from "./
  * note stays read-only meanwhile, since typing would quietly discard the
  * other version.
  */
-export function NoteConflictBanner({ note, title, conflicts, roster, onResolved, onKeptBoth }: {
+export function NoteConflictBanner({ note, title, conflicts, roster, progress, onResolved, onKeptBoth }: {
   note: Note;
   /** The note's name as the editor shows it. */
   title: string;
   conflicts: FrontierConflict[];
   roster: DeviceRosterEntry[];
+  /** Position in the note conflict queue when more than one note has conflicts. */
+  progress?: { current: number; total: number };
   /** Called after a choice is saved, to reload the note and its conflicts. */
-  onResolved(): void;
+  onResolved(): void | Promise<unknown>;
   onKeptBoth(created: Note): void;
 }) {
   const { others } = noteConflictView(note, conflicts);
@@ -61,7 +63,7 @@ export function NoteConflictBanner({ note, title, conflicts, roster, onResolved,
     for (const { conflict, chosen } of conflictChoices(note, conflicts, deviceId)) {
       await replicatedSyncResolveConflict(conflict, chosen);
     }
-    onResolved();
+    await onResolved();
   });
   const saveOtherAsCopy = () => run(async () => {
     // The other version becomes its own note first, so nothing is lost if keeping this one fails.
@@ -80,7 +82,7 @@ export function NoteConflictBanner({ note, title, conflicts, roster, onResolved,
     for (const { conflict, chosen } of conflictChoices(note, conflicts, null)) {
       await replicatedSyncResolveConflict(conflict, chosen);
     }
-    onResolved();
+    await onResolved();
   });
 
   const otherTitle = conflictChoices(note, conflicts, other.deviceId)
@@ -94,7 +96,10 @@ export function NoteConflictBanner({ note, title, conflicts, roster, onResolved,
   const keepLabel = !trashDiffers ? "Keep Shown Version" : other.trashed ? "Keep Note" : "Keep in Trash";
   const useOtherLabel = !trashDiffers ? "Use Other Version" : other.trashed ? "Move to Trash" : "Restore from Trash";
   return <div className="notes-conflict" role="region" aria-label="Note conflict">
-    <h3>{heading}</h3>
+    <div className="notes-conflict-header">
+      <h3>{heading}</h3>
+      {progress ? <span className="notes-conflict-progress">{progress.current} of {progress.total} conflicted notes</span> : null}
+    </div>
     <p>Your devices saved different versions before they synced.</p>
     {others.length > 1 ? <label className="notes-conflict-pick">Other version
       <select value={pick} disabled={busy} onChange={(event) => setPick(Number(event.target.value))}>

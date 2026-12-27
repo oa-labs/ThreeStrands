@@ -2,8 +2,9 @@ import { useState } from "react";
 import { errorMessage } from "./errors";
 import { replicatedSyncResolveConflict, type FrontierCandidate, type FrontierConflict } from "./replicatedSync";
 
-export function NoteStarConflict({ conflict, onResolved }: {
+export function NoteStarConflict({ conflict, progress, onResolved }: {
   conflict: FrontierConflict;
+  progress?: { current: number; total: number };
   onResolved(): Promise<unknown>;
 }) {
   const [busy, setBusy] = useState(false);
@@ -24,7 +25,10 @@ export function NoteStarConflict({ conflict, onResolved }: {
     }
   };
   return <div className="notes-conflict" role="region" aria-label="Note star conflict">
-    <h3>{starred && unstarred ? "Choose whether to keep this note starred" : "Confirm this note’s star status"}</h3>
+    <div className="notes-conflict-header">
+      <h3>{starred && unstarred ? "Choose whether to keep this note starred" : "Confirm this note’s star status"}</h3>
+      {progress ? <span className="notes-conflict-progress">{progress.current} of {progress.total} conflicted notes</span> : null}
+    </div>
     {starred && unstarred ? <p>Your devices saved different star settings for this note.</p> : null}
     <div className="notes-conflict-actions">
       {starred ? <button type="button" className="btn" disabled={busy} onClick={() => void choose(starred)}>Keep Starred</button> : null}

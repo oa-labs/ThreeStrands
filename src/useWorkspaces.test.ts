@@ -421,6 +421,18 @@ describe("Notes requests", () => {
     expect(result.current.rightWorkspace).toBe("contacts");
   });
 
+  it("opens a conflicted note in the Conflicts view marked to return to sync settings", () => {
+    const { result } = setup();
+    act(() => result.current.openConflictNote("n1"));
+    expect(result.current.rightWorkspace).toBe("notes");
+    expect(result.current.notesRequest).toMatchObject({
+      kind: "note",
+      noteId: "n1",
+      view: "conflicts",
+      returnToSyncSettings: true,
+    });
+  });
+
   it("keeps a newer request when an older request is acknowledged", () => {
     const { result } = setup();
     act(() => result.current.openNote("first"));

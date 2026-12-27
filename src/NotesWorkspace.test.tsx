@@ -1457,6 +1457,128 @@ describe("Notes workspace", () => {
       expect(create).toHaveBeenCalledTimes(1);
       expect(banner.queryByRole("alert")).not.toBeInTheDocument();
     });
+
+    it("shows a transient Conflicts tab including notes absent from recent and hides it once cleared", async () => {
+      const first = await mailClient.createNote(uniqueTitle("First conflict"), "mine one");
+      const second = await mailClient.createNote(uniqueTitle("Second conflict"), "mine two");
+      vi.spyOn(mailClient, "listRecentNotes").mockResolvedValue([
+        { id: first.id, title: first.title, dailyDate: null, preview: "mine one", updatedAt: first.updatedAt, visitedAt: null, trashedAt: null },
+      ]);
+      const c1 = conflictOn(first.id, "body", [["self", "mine one"], ["laptop", "theirs one"]]);
+      const c2 = conflictOn(second.id, "body", [["self", "mine two"], ["laptop", "theirs two"]]);
+      vi.mocked(replicatedSyncConflicts).mockResolvedValue([c1, c2]);
+      vi.mocked(replicatedSyncDeviceRoster).mockResolvedValue([
+        { deviceId: "self", status: "active", isSelf: true, label: null },
+        { deviceId: "laptop", status: "active", isSelf: false, label: "Work laptop" },
+      ]);
+
+      render(<NotesWorkspace request={{ kind: "note", noteId: first.id, view: "conflicts", returnToSyncSettings: true, id: 1 }} />);
+
+      const tab = await screen.findByRole("tab", { name: "Conflicts (2)" });
+      expect(tab).toHaveAttribute("aria-selected", "true");
+      const conflictList = within(screen.getByRole("list", { name: "Conflicted notes" }));
+      expect(await conflictList.findByRole("button", { name: new RegExp(first.title) })).toBeInTheDocument();
+      expect(await conflictList.findByRole("button", { name: new RegExp(second.title) })).toBeInTheDocument();
+
+      vi.mocked(replicatedSyncConflicts).mockResolvedValue([]);
+      fireEvent.click(within(await screen.findByRole("region", { name: "Note conflict" })).getByRole("button", { name: "Keep Shown Version" }));
+      await waitFor(() => expect(screen.queryByRole("tab", { name: /Conflicts/ })).not.toBeInTheDocument());
+    });
+
+    it("auto-advances to the next conflicted note and offers Back to Replicated Sync on notice", async () => {
+      const first = await mailClient.createNote(uniqueTitle("Queue one"), "one mine");
+      const second = await mailClient.createNote(uniqueTitle("Queue two"), "two mine");
+      const c1 = conflictOn(first.id, "body", [["self", "one mine"], ["laptop", "one theirs"]]);
+      const c2 = conflictOn(second.id, "body", [["self", "two mine"], ["laptop", "two theirs"]]);
+      vi.mocked(replicatedSyncConflicts).mockResolvedValue([c1, c2]);
+      vi.mocked(replicatedSyncDeviceRoster).mockResolvedValue([
+        { deviceId: "self", status: "active", isSelf: true, label: null },
+        { deviceId: "laptop", status: "active", isSelf: false, label: "Work laptop" },
+      ]);
+      const onNotice = vi.fn();
+      const onOpenSyncSettings = vi.fn();
+
+      render(<NotesWorkspace
+        request={{ kind: "note", noteId: first.id, view: "conflicts", returnToSyncSettings: true, id: 1 }}
+        onNotice={onNotice}
+        onOpenSyncSettings={onOpenSyncSettings}
+      />);
+
+      const banner = await screen.findByRole("region", { name: "Note conflict" });
+      expect(within(banner).getByText("1 of 2 conflicted notes")).toBeInTheDocument();
+
+      vi.mocked(replicatedSyncConflicts).mockResolvedValue([c2]);
+      fireEvent.click(within(banner).getByRole("button", { name: "Keep Shown Version" }));
+
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue(second.title));
+      expect(onNotice).toHaveBeenCalledWith(expect.objectContaining({
+        message: `Resolved “${first.title}” — 1 note conflict remaining`,
+        action: { label: "Back to Replicated Sync", run: onOpenSyncSettings },
+      }));
+      expect(screen.getByRole("tab", { name: "Conflicts (1)" })).toHaveAttribute("aria-selected", "true");
+    });
+
+    it("stays on the last resolved note and reports remaining non-note conflicts", async () => {
+      const only = await mailClient.createNote(uniqueTitle("Last note"), "mine");
+      const noteConflict = conflictOn(only.id, "body", [["self", "mine"], ["laptop", "theirs"]]);
+      const otherConflict: FrontierConflict = {
+        entityType: "calendar_account",
+        entityId: "work@example.com",
+        field: "sortOrder",
+        candidates: [{ operationId: "a:1", deviceId: "self", value: 0 }, { operationId: "b:1", deviceId: "laptop", value: 1 }],
+      };
+      vi.mocked(replicatedSyncConflicts).mockResolvedValue([noteConflict, otherConflict]);
+      vi.mocked(replicatedSyncDeviceRoster).mockResolvedValue([
+        { deviceId: "self", status: "active", isSelf: true, label: null },
+        { deviceId: "laptop", status: "active", isSelf: false, label: "Work laptop" },
+      ]);
+      const onNotice = vi.fn();
+      const onOpenSyncSettings = vi.fn();
+
+      render(<NotesWorkspace
+        request={{ kind: "note", noteId: only.id, view: "conflicts", returnToSyncSettings: true, id: 1 }}
+        onNotice={onNotice}
+        onOpenSyncSettings={onOpenSyncSettings}
+      />);
+
+      vi.mocked(replicatedSyncConflicts).mockResolvedValue([otherConflict]);
+      fireEvent.click(within(await screen.findByRole("region", { name: "Note conflict" })).getByRole("button", { name: "Keep Shown Version" }));
+
+      await waitFor(() => expect(onNotice).toHaveBeenCalledWith(expect.objectContaining({
+        message: "All note conflicts resolved — 1 other conflict remaining",
+        action: { label: "Back to Replicated Sync", run: onOpenSyncSettings },
+      })));
+      expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue(only.title);
+      expect(screen.getByRole("list", { name: "Notes" })).toBeInTheDocument();
+      expect(screen.queryByRole("tab", { name: /Conflicts/ })).not.toBeInTheDocument();
+    });
+
+    it("keeps the same note open when resolving its body leaves a star conflict on that note", async () => {
+      const first = await mailClient.createNote(uniqueTitle("Two conflicts"), "mine");
+      const second = await mailClient.createNote(uniqueTitle("Other note"), "other");
+      const bodyC = conflictOn(first.id, "body", [["self", "mine"], ["laptop", "theirs"]]);
+      const starC = conflictOn(first.id, "starred", [["self", true], ["laptop", false]]);
+      const otherC = conflictOn(second.id, "body", [["self", "other"], ["laptop", "alt"]]);
+      vi.mocked(replicatedSyncConflicts).mockResolvedValue([bodyC, starC, otherC]);
+      vi.mocked(replicatedSyncDeviceRoster).mockResolvedValue([
+        { deviceId: "self", status: "active", isSelf: true, label: null },
+        { deviceId: "laptop", status: "active", isSelf: false, label: "Work laptop" },
+      ]);
+      const onNotice = vi.fn();
+
+      render(<NotesWorkspace
+        request={{ kind: "note", noteId: first.id, view: "conflicts", returnToSyncSettings: true, id: 1 }}
+        onNotice={onNotice}
+      />);
+
+      vi.mocked(replicatedSyncConflicts).mockResolvedValue([starC, otherC]);
+      fireEvent.click(within(await screen.findByRole("region", { name: "Note conflict" })).getByRole("button", { name: "Keep Shown Version" }));
+
+      await waitFor(() => expect(screen.queryByRole("region", { name: "Note conflict" })).not.toBeInTheDocument());
+      expect(screen.getByRole("region", { name: "Note star conflict" })).toBeInTheDocument();
+      expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue(first.title);
+      expect(onNotice).not.toHaveBeenCalled();
+    });
   });
 
   it("opens a note asked for from elsewhere, even from Trash view", async () => {
