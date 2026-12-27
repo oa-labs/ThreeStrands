@@ -56,10 +56,10 @@ describe("FrontierConflictEditor", () => {
     const { rerender } = render(<FrontierConflictEditor conflict={instructionsConflict} disabled={false} onResolve={onResolve} />);
 
     expect(screen.getAllByRole("radio")).toHaveLength(2);
-    fireEvent.click(screen.getByRole("radio", { name: "Use default instructions" }));
+    fireEvent.click(screen.getByRole("radio", { name: /Use default instructions/ }));
     const replacement = { ...useDefault, operationId: "op-d", deviceId: "device-dddddddd" };
     rerender(<FrontierConflictEditor conflict={{ ...instructionsConflict, candidates: [instructionsConflict.candidates[0], replacement] }} disabled={false} onResolve={onResolve} />);
-    expect(screen.getByRole("radio", { name: "Use default instructions" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: /Use default instructions/ })).toBeChecked();
     fireEvent.click(screen.getByRole("button", { name: "Resolve conflict" }));
     expect(onResolve).toHaveBeenCalledWith(replacement);
   });

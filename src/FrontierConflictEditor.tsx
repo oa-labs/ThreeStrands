@@ -21,10 +21,12 @@ export type FrontierConflict = {
 export function FrontierConflictEditor({
   conflict,
   disabled,
+  deviceName = (id) => `Device ${id.slice(0, 8)}`,
   onResolve,
 }: {
   conflict: FrontierConflict;
   disabled: boolean;
+  deviceName?(deviceId: string): string;
   onResolve(chosen: FrontierCandidate): void;
 }) {
   const isMeetingSummary = conflict.entityType === "preferences" && conflict.entityId === "portable"
@@ -47,9 +49,9 @@ export function FrontierConflictEditor({
               checked={selected === candidate}
               onChange={() => setSelectedKey(choiceKey(candidate))}
             />
-            <span>{isMeetingSummary && isDefaultMeetingSummaryInstructions(candidate.value)
+            <span>{deviceName(candidate.deviceId)}: {isMeetingSummary && isDefaultMeetingSummaryInstructions(candidate.value)
               ? "Use default instructions"
-              : `Device ${candidate.deviceId.slice(0, 8)}: ${JSON.stringify(candidate.value)}`}</span>
+              : JSON.stringify(candidate.value)}</span>
           </label>
         ))}
       </fieldset>

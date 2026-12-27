@@ -319,6 +319,11 @@ export function ReplicatedSyncSettings({ onOpenNote }: { onOpenNote?(noteId: str
               <div key={key}>
                 <FrontierConflictEditor
                   conflict={conflict}
+                  deviceName={(id) => {
+                    const device = deviceRoster.find((entry) => entry.deviceId === id);
+                    const shortId = id.slice(0, 8);
+                    return device ? `${deviceDisplayName(device)} (${shortId})` : `Device ${shortId}`;
+                  }}
                   disabled={busy}
                   onResolve={(chosen) => actFor(key, () => replicatedSyncResolveConflict(conflict, chosen))}
                 />

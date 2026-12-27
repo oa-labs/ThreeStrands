@@ -545,12 +545,16 @@ describe("enrolled overview", () => {
       ],
     };
     setUp({ status: enrolled });
+    vi.mocked(sync.replicatedSyncDeviceRoster).mockResolvedValue([
+      { ...roster[0]!, deviceId: conflict.candidates[0].deviceId, label: "Office Mac" },
+    ]);
     vi.mocked(sync.replicatedSyncConflicts).mockResolvedValueOnce([conflict]).mockResolvedValue([]);
     vi.mocked(sync.replicatedSyncResolveConflict).mockResolvedValue(undefined);
     render(<ReplicatedSyncSettings />);
 
     expect(await screen.findByText("split inbox conflict: name")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("radio", { name: /"Office"/ }));
+    expect(screen.getByRole("radio", { name: 'Office Mac (device-s): "Work"' })).toBeChecked();
+    fireEvent.click(screen.getByRole("radio", { name: 'Device device-o: "Office"' }));
     fireEvent.click(screen.getByRole("button", { name: "Resolve conflict" }));
 
     await waitFor(() => expect(sync.replicatedSyncResolveConflict).toHaveBeenCalledWith(conflict, conflict.candidates[1]));
