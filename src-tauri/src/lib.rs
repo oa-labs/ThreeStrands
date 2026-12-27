@@ -50,6 +50,7 @@ mod image_format;
 mod image_proxy;
 mod imap_diagnostics;
 mod keychain;
+#[cfg(desktop)]
 mod launch_args;
 mod limits;
 mod mail_links;
@@ -226,6 +227,7 @@ struct AppState {
     events: Arc<dyn runtime_events::AppEventSink>,
     agent_runner: agents::Runner,
     /// Single-execution guard for async MCP proposal resolution.
+    #[cfg(desktop)]
     proposal_guard: Arc<crate::services::proposals::ProposalExecutionGuard>,
     database: Arc<Database>,
     /// The pluggable replicated-sync engine (see `replicated_sync.rs`).

@@ -6,8 +6,9 @@
 
 use std::sync::Arc;
 
+use threestrands_sync_protocol::MAX_NOTE_BODY_BYTES;
+
 use crate::db::Database;
-use crate::mcp::policy;
 use crate::models::Note;
 use crate::replicated_sync::ReplicatedSync;
 
@@ -15,7 +16,7 @@ use crate::replicated_sync::ReplicatedSync;
 ///
 /// Refuses blank text, an existing body or new text ending inside an
 /// unclosed code fence (via [`crate::note_entities::parse`] on both), and
-/// a joined body over [`policy::MAX_NOTE_BODY_BYTES`]. Joining is clean:
+/// a joined body over [`MAX_NOTE_BODY_BYTES`]. Joining is clean:
 /// a non-empty body is separated from the new text by one blank line,
 /// without doubling blank lines the body already ends with.
 pub(crate) fn joined_daily_body(existing: &str, new_text: &str) -> Result<String, String> {
@@ -44,11 +45,8 @@ pub(crate) fn joined_daily_body(existing: &str, new_text: &str) -> Result<String
     } else {
         format!("{existing}\n\n{new_text}")
     };
-    if joined.len() > policy::MAX_NOTE_BODY_BYTES {
-        return Err(format!(
-            "note body is over {} bytes",
-            policy::MAX_NOTE_BODY_BYTES
-        ));
+    if joined.len() > MAX_NOTE_BODY_BYTES {
+        return Err(format!("note body is over {MAX_NOTE_BODY_BYTES} bytes"));
     }
     Ok(joined)
 }
