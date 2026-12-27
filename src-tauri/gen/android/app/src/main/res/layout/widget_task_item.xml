@@ -11,7 +11,7 @@
     android:paddingEnd="2dp"
     android:paddingBottom="6dp">
 
-    <View
+    <FrameLayout
         android:id="@+id/task_priority_bar"
         android:layout_width="3dp"
         android:layout_height="32dp"

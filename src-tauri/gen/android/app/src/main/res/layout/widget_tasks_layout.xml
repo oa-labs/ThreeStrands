@@ -94,7 +94,7 @@
                 android:tint="@color/widget_icon_tint" />
         </LinearLayout>
 
-        <View
+        <FrameLayout
             android:id="@+id/widget_divider"
             android:layout_width="match_parent"
             android:layout_height="1dp"
