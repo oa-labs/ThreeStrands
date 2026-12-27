@@ -123,19 +123,44 @@ fn consume_profile_flag(
 /// `cli_help` handles them first.
 fn parse_token_command(args: &[String]) -> Option<Result<TokenCommand, String>> {
     let mut flags = ProfileFlags::default();
+    let mut leading_error: Option<String> = None;
     let mut index = 1;
     // Leading `--profile`/`--profile-dir` flags may precede `token`
-    // (e.g. `--profile Work token list`); they share validation
-    // with any trailing profile flags.
+    // (e.g. `--profile Work token list`); defer any error until
+    // `token` is confirmed so other commands (and the CLI router's
+    // JSON error envelope) are never hijacked.
     while index < args.len() {
+        let arg = &args[index];
+        let is_profile_flag = arg == "--profile"
+            || arg == "--profile-dir"
+            || arg.starts_with("--profile=")
+            || arg.starts_with("--profile-dir=");
+        if !is_profile_flag {
+            break;
+        }
         match consume_profile_flag(args, index, &mut flags) {
             Ok(Some(last)) => index = last + 1,
             Ok(None) => break,
-            Err(message) => return Some(Err(message)),
+            Err(message) => {
+                if leading_error.is_none() {
+                    leading_error = Some(message);
+                }
+                if arg == "--profile" || arg == "--profile-dir" {
+                    index += 1;
+                    if index < args.len() {
+                        index += 1;
+                    }
+                } else {
+                    index += 1;
+                }
+            }
         }
     }
     if args.get(index).map(String::as_str) != Some("token") {
         return None;
+    }
+    if let Some(message) = leading_error {
+        return Some(Err(message));
     }
     let subcommand = match args.get(index + 1).map(String::as_str) {
         Some("create") => "create",
@@ -586,6 +611,13 @@ mod tests {
             parse_token_command(&args(&["--profile", "Work", "daemon"])),
             None
         );
+        // Malformed leading profile flags on non-`token` commands
+        // pass through so the owning handler reports them.
+        assert_eq!(
+            parse_token_command(&args(&["--profile", "A", "--profile-dir", "B", "status"])),
+            None
+        );
+        assert_eq!(parse_token_command(&args(&["--profile"])), None);
     }
 
     #[test]

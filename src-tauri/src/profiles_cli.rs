@@ -55,6 +55,7 @@ fn request(args: &[String]) -> Option<Request> {
     let mut json = false;
     let mut named = false;
     let mut dir = false;
+    let mut leading_error: Option<String> = None;
     let mut index = 1;
     while index < args.len() {
         let arg = args[index].as_str();
@@ -77,27 +78,29 @@ fn request(args: &[String]) -> Option<Request> {
             Some(value) => value.to_string(),
             None => {
                 let Some(next) = args.get(index + 1) else {
-                    return Some(Request::Error(format!("missing value after {flag}")));
+                    if leading_error.is_none() {
+                        leading_error = Some(format!("missing value after {flag}"));
+                    }
+                    index += 1;
+                    break;
                 };
                 index += 1;
                 next.clone()
             }
         };
-        if value.trim().is_empty() {
-            return Some(Request::Error(format!("missing value for {flag}")));
+        if value.trim().is_empty() && leading_error.is_none() {
+            leading_error = Some(format!("missing value for {flag}"));
         }
         if is_dir {
-            if named {
-                return Some(Request::Error(
-                    "specify either --profile or --profile-dir, not both".to_string(),
-                ));
+            if named && leading_error.is_none() {
+                leading_error =
+                    Some("specify either --profile or --profile-dir, not both".to_string());
             }
             dir = true;
         } else {
-            if dir {
-                return Some(Request::Error(
-                    "specify either --profile or --profile-dir, not both".to_string(),
-                ));
+            if dir && leading_error.is_none() {
+                leading_error =
+                    Some("specify either --profile or --profile-dir, not both".to_string());
             }
             named = true;
         }
@@ -105,6 +108,9 @@ fn request(args: &[String]) -> Option<Request> {
     }
     if args.get(index).map(String::as_str) != Some("profiles") {
         return None;
+    }
+    if let Some(error) = leading_error {
+        return Some(Request::Error(error));
     }
     index += 1;
     while index < args.len() {
@@ -374,15 +380,26 @@ mod tests {
             };
             assert_eq!(request(&invocation), expected, "{invocation:?}");
         }
-        // Leading profile flags never turn another command into a
-        // profiles request.
+        // Leading profile flags (even malformed ones) never hijack
+        // another command before `profiles` is confirmed.
         assert_eq!(request(&args(&["--profile", "Work", "mcp"])), None);
         assert_eq!(request(&args(&["--json", "daemon"])), None);
-        // Conflicting or valueless selections are errors.
+        assert_eq!(request(&args(&["--profile"])), None);
+        assert_eq!(
+            request(&args(&[
+                "--json",
+                "--profile",
+                "A",
+                "--profile-dir",
+                "B",
+                "status"
+            ])),
+            None
+        );
+        // Conflicting or valueless selections on `profiles` are errors.
         for invocation in [
             args(&["--profile", "A", "--profile-dir", "B", "profiles"]),
             args(&["--profile-dir=B", "--profile", "A", "profiles"]),
-            args(&["--profile"]),
             args(&["--profile=", "profiles"]),
         ] {
             assert!(

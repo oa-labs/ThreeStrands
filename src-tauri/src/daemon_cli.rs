@@ -98,6 +98,7 @@ fn parse_daemon_request(args: &[String]) -> Option<Result<(), String>> {
     let mut seen_named = false;
     let mut seen_dir = false;
     let mut found = false;
+    let mut leading_error: Option<String> = None;
     let mut index = 1;
     while index < args.len() {
         let arg = args[index].clone();
@@ -110,6 +111,9 @@ fn parse_daemon_request(args: &[String]) -> Option<Result<(), String>> {
         } else if arg == "--profile" {
             (None, false, "--profile")
         } else if arg == "daemon" && !found {
+            if let Some(error) = leading_error.take() {
+                return Some(Err(error));
+            }
             found = true;
             index += 1;
             continue;
@@ -127,27 +131,44 @@ fn parse_daemon_request(args: &[String]) -> Option<Result<(), String>> {
             }
             None => {
                 let Some(next) = args.get(index + 1) else {
-                    return Some(Err(format!("missing value after {flag}")));
+                    if found {
+                        return Some(Err(format!("missing value after {flag}")));
+                    }
+                    return None;
                 };
                 index += 2;
                 next.clone()
             }
         };
         if value.trim().is_empty() {
-            return Some(Err(format!("missing value for {flag}")));
+            let message = format!("missing value for {flag}");
+            if found {
+                return Some(Err(message));
+            }
+            if leading_error.is_none() {
+                leading_error = Some(message);
+            }
         }
         if is_dir {
             if seen_named {
-                return Some(Err(
-                    "Specify either --profile or --profile-dir, not both.".to_string()
-                ));
+                let message = "Specify either --profile or --profile-dir, not both.".to_string();
+                if found {
+                    return Some(Err(message));
+                }
+                if leading_error.is_none() {
+                    leading_error = Some(message);
+                }
             }
             seen_dir = true;
         } else {
             if seen_dir {
-                return Some(Err(
-                    "Specify either --profile or --profile-dir, not both.".to_string()
-                ));
+                let message = "Specify either --profile or --profile-dir, not both.".to_string();
+                if found {
+                    return Some(Err(message));
+                }
+                if leading_error.is_none() {
+                    leading_error = Some(message);
+                }
             }
             seen_named = true;
         }
@@ -334,12 +355,18 @@ mod tests {
             args(&["daemon", "--profile-dir", "B", "--profile", "A"]),
             args(&["--profile", "A", "daemon", "--profile-dir", "B"]),
             args(&["--profile-dir", "B", "daemon", "--profile", "A"]),
-            args(&["--profile"]),
+            args(&["--profile", "A", "--profile-dir", "B", "daemon"]),
             args(&["daemon", "--profile", "A", "extra"]),
         ] {
             let result = parse_daemon_request(&invocation).unwrap();
             assert!(result.is_err(), "expected error for {invocation:?}");
         }
+        // Malformed leading profile flags without `daemon` pass through.
+        assert_eq!(parse_daemon_request(&args(&["--profile"])), None);
+        assert_eq!(
+            parse_daemon_request(&args(&["--profile", "A", "--profile-dir", "B", "status"])),
+            None
+        );
         let conflicting =
             parse_daemon_request(&args(&["daemon", "--profile", "A", "--profile-dir", "B"]))
                 .unwrap()

@@ -586,28 +586,51 @@ pub(crate) fn parse_local_or_rfc3339(
             "invalid timestamp for {flag}: '{raw}' (expected RFC 3339 or YYYY-MM-DDTHH:MM[:SS])"
         ))
     };
+    // Only accept exact YYYY-MM-DD[T ]HH:MM[:SS] (length 16 or 19,
+    // ASCII digits and fixed separators) so trailing offsets like
+    // `+05:00` without seconds, short offsets, zone brackets like
+    // `[Asia/Kolkata]`, or leap second `:60` are rejected instead of
+    // silently stripped/clamped by jiff's civil parser.
     let mut normalized = raw.to_string();
-    if normalized.get(10..11) == Some(" ") {
+    let len = normalized.len();
+    if len != 16 && len != 19 {
+        return Err(invalid());
+    }
+    if normalized.get(10..11) == Some(" ") || normalized.get(10..11) == Some("t") {
         normalized.replace_range(10..11, "T");
     }
-    // The local formats all carry a time of day; a bare date is
-    // `resolve_date_or_keyword`'s territory, not this parser's
-    // (jiff would otherwise read it as midnight).
-    match normalized.get(10..11) {
-        Some("T") => {}
-        Some("t") => normalized.replace_range(10..11, "T"),
-        _ => return Err(invalid()),
-    }
-    // jiff's civil parser wants seconds, so `THH:MM` gets `:00`
-    // appended on a retry (date-only input still fails both tries).
-    let civil: jiff::civil::DateTime = match normalized.parse() {
-        Ok(civil) => civil,
-        Err(_) => format!("{normalized}:00").parse().map_err(|_| invalid())?,
+    let fmt = if len == 19 {
+        "%Y-%m-%dT%H:%M:%S"
+    } else {
+        "%Y-%m-%dT%H:%M"
     };
+    use chrono::{Datelike, Timelike};
+    let naive = chrono::NaiveDateTime::parse_from_str(&normalized, fmt).map_err(|_| invalid())?;
+    // Verify canonical zero-padded layout with no extra junk or leap second (:60).
+    if naive.format(fmt).to_string() != normalized || naive.nanosecond() != 0 {
+        return Err(invalid());
+    }
+    if len == 19 {
+        let secs = normalized
+            .get(17..19)
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(60);
+        if secs > 59 {
+            return Err(invalid());
+        }
+    }
+    let civil = jiff::civil::date(naive.year() as i16, naive.month() as i8, naive.day() as i8).at(
+        naive.hour() as i8,
+        naive.minute() as i8,
+        naive.second() as i8,
+        0,
+    );
     let tz = jiff::tz::TimeZone::get(tz_name).unwrap_or(jiff::tz::TimeZone::UTC);
-    let zoned = civil
-        .to_zoned(tz)
-        .map_err(|err| CliError::usage(format!("invalid timestamp for {flag}: '{raw}': {err}")))?;
+    let zoned = tz.to_ambiguous_zoned(civil).unambiguous().map_err(|err| {
+        CliError::usage(format!(
+            "ambiguous or nonexistent local time for {flag}: '{raw}': {err}"
+        ))
+    })?;
     // jiff prints the zone in brackets (`...-05:00[America/New_York]`);
     // the returned string is plain RFC 3339 without it.
     let full = zoned.to_string();
@@ -886,8 +909,25 @@ mod tests {
             parse_local_or_rfc3339("2026-01-15T12:00:00Z", "America/New_York", "--at").unwrap();
         assert_eq!(text, "2026-01-15T12:00:00Z");
         assert_eq!(utc.format("%H:%M").to_string(), "12:00");
-        for raw in ["2026-01-15", "tomorrow", "2026-13-15T12:00", ""] {
+        for raw in [
+            "2026-01-15",
+            "tomorrow",
+            "2026-13-15T12:00",
+            "2026-01-15T12:00+05:00",
+            "2026-01-15T12:00:00+05",
+            "2026-01-15T12:00:00+05:00[Asia/Kolkata]",
+            "2026-01-15T12:00:00[Asia/Kolkata]",
+            "2026-01-15T12:00:60",
+            "",
+        ] {
             assert!(parse_local_or_rfc3339(raw, "UTC", "--at").is_err(), "{raw}");
+        }
+        // DST gap and fall-back fold are refused instead of guessed.
+        for raw in ["2024-03-10T02:30", "2024-11-03T01:30"] {
+            assert!(
+                parse_local_or_rfc3339(raw, "America/New_York", "--at").is_err(),
+                "{raw}"
+            );
         }
 
         assert_eq!(parse_duration_minutes("45", "--duration").unwrap(), 45);
