@@ -44,7 +44,9 @@ png = "=0.17.16"
 gethostname = "1.1"
 hex = "0.4.3"
 hmac = "0.13"
-jiff = "0.2"
+# Already compiled unconditionally on all targets via `chrono`; declaring it
+# adds no crate to Cargo.lock.
+iana-time-zone = "0.1"
 # The default `v1` feature keeps keyring 3's entry naming (macOS login
 # keychain service/account, Windows `{user}.{service}` targets, Secret
 # Service service/username attributes), so stored OAuth tokens and keys
@@ -68,8 +70,6 @@ reqwest = { version = "0.13", default-features = false, features = ["brotli", "d
 # `http_client::builder` installs ring, matching tauri-plugin-updater.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rusqlite = { version = "0.41", features = ["bundled", "functions"] }
-# Bucket URLs and ListObjectsV2 parsing for the S3 sync connector.
-rusty-s3 = { version = "0.10", default-features = false, features = ["rustcrypto", "xml"] }
 # Model Context Protocol server for local AI assistants (docs/mcp-server-design.md).
 rmcp = { version = "3.12.0", default-features = false, features = ["server", "macros"] }
 schemars = "=1.2.2"
@@ -102,9 +102,8 @@ csv = "1"
 cms = { version = "=0.3.0-rc.2", default-features = false, features = ["std"] }
 x509-cert = { version = "0.3", default-features = false, features = ["std"] }
 rsa = { version = "0.10", default-features = false, features = ["std", "encoding", "pkcs1v15"] }
-# Already locked in the tree (via multihash-codetable); declared directly
-# because S/MIME verification must still verify SHA-1-signed mail (and flag
-# it weak) rather than refuse it unread.
+# S/MIME verification must still verify SHA-1-signed mail (and flag it weak)
+# rather than refuse it unread.
 sha1 = "0.11"
 # X.509 path validation for S/MIME signer trust on Linux
 # (smime/trust/pathval.rs), compiled on every target so its tests run on all

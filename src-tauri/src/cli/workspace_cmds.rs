@@ -1214,18 +1214,33 @@ fn fill_range_slots(
 }
 
 /// Converts a `YYYY-MM-DD` date at local `00:00:00` in `tz` to an
-/// RFC 3339 timestamp string. Unknown zone names fall back to UTC.
+/// RFC 3339 UTC timestamp string. Unknown zone names fall back to UTC.
 fn date_start_rfc3339(date: NaiveDate, tz_name: &str, flag: &str) -> Result<String, CliError> {
-    use chrono::Datelike;
-    let tz = jiff::tz::TimeZone::get(tz_name).unwrap_or(jiff::tz::TimeZone::UTC);
-    let civil =
-        jiff::civil::date(date.year() as i16, date.month() as i8, date.day() as i8).at(0, 0, 0, 0);
-    let zoned = civil.to_zoned(tz).map_err(|err| {
-        usage(format!(
-            "invalid date for {flag} in time zone '{tz_name}': {err}"
-        ))
-    })?;
-    Ok(zoned.timestamp().to_string())
+    use chrono::TimeZone as _;
+    let tz: chrono_tz::Tz = tz_name.parse().unwrap_or(chrono_tz::Tz::UTC);
+    let naive = date
+        .and_hms_opt(0, 0, 0)
+        .ok_or_else(|| usage(format!("invalid date for {flag}")))?;
+    let dt = match tz.from_local_datetime(&naive) {
+        chrono::LocalResult::Single(dt) => dt,
+        // Match compatible disambiguation: choose the earlier instant on fall-back.
+        chrono::LocalResult::Ambiguous(earliest, _) => earliest,
+        // Spring-forward gap at midnight (e.g. America/Havana): step forward to
+        // the first valid local instant on that date.
+        chrono::LocalResult::None => (1..=180)
+            .find_map(|mins| {
+                let candidate = naive + chrono::Duration::minutes(mins);
+                match tz.from_local_datetime(&candidate) {
+                    chrono::LocalResult::Single(dt) => Some(dt),
+                    chrono::LocalResult::Ambiguous(earliest, _) => Some(earliest),
+                    chrono::LocalResult::None => None,
+                }
+            })
+            .ok_or_else(|| usage(format!("invalid date for {flag} in time zone '{tz_name}'")))?,
+    };
+    Ok(dt
+        .with_timezone(&chrono::Utc)
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
 }
 
 /// Presets shared by `calendar list` and `calendar availability`.
@@ -5626,5 +5641,38 @@ mod tests {
             "-",
             "--draft-body-stdin",
         ])));
+    }
+
+    #[test]
+    fn date_start_rfc3339_handles_zones_unknown_fallback_and_dst_edges() {
+        let d = |y, m, day| NaiveDate::from_ymd_opt(y, m, day).unwrap();
+        assert_eq!(
+            date_start_rfc3339(d(2026, 1, 15), "UTC", "--from").unwrap(),
+            "2026-01-15T00:00:00Z"
+        );
+        // Unknown zone falls back to UTC.
+        assert_eq!(
+            date_start_rfc3339(d(2026, 1, 15), "No/Such_Zone", "--from").unwrap(),
+            "2026-01-15T00:00:00Z"
+        );
+        // America/New_York: EST (UTC-5) in winter, EDT (UTC-4) in summer.
+        assert_eq!(
+            date_start_rfc3339(d(2026, 1, 15), "America/New_York", "--from").unwrap(),
+            "2026-01-15T05:00:00Z"
+        );
+        assert_eq!(
+            date_start_rfc3339(d(2026, 7, 15), "America/New_York", "--from").unwrap(),
+            "2026-07-15T04:00:00Z"
+        );
+        // Midnight spring-forward gap in America/Havana (00:00 -> 01:00 CDT, UTC-4).
+        assert_eq!(
+            date_start_rfc3339(d(2026, 3, 8), "America/Havana", "--from").unwrap(),
+            "2026-03-08T05:00:00Z"
+        );
+        // Midnight fall-back fold in America/Havana (00:00 occurs twice: UTC-4 then UTC-5).
+        assert_eq!(
+            date_start_rfc3339(d(2026, 11, 1), "America/Havana", "--from").unwrap(),
+            "2026-11-01T04:00:00Z"
+        );
     }
 }

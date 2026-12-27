@@ -28,7 +28,6 @@ use async_trait::async_trait;
 use base64::Engine;
 use md5::{Digest, Md5};
 use rand::Rng;
-use rusty_s3::{S3Action, UrlStyle};
 use serde::{Deserialize, Serialize};
 use threestrands_sync_envelope::os_rng;
 
@@ -279,7 +278,70 @@ fn validate_prefix(prefix: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-fn validate_credentials(credentials: &S3Credentials) -> Result<rusty_s3::Credentials, String> {
+use signing::Credentials;
+
+const S3_PATH_ESCAPE: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~')
+    .remove(b'/');
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum UrlStyle {
+    Path,
+    VirtualHost,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Bucket {
+    base_url: url::Url,
+    region: String,
+}
+
+impl Bucket {
+    pub(super) fn new(
+        mut endpoint: url::Url,
+        style: UrlStyle,
+        name: String,
+        region: String,
+    ) -> Result<Self, String> {
+        if !matches!(endpoint.scheme(), "http" | "https") {
+            return Err("unsupported endpoint scheme".to_string());
+        }
+        let host = endpoint
+            .host_str()
+            .map(str::to_owned)
+            .ok_or_else(|| "endpoint is missing a host".to_string())?;
+        let base_url = match style {
+            UrlStyle::Path => endpoint
+                .join(&format!("{name}/"))
+                .map_err(|error| error.to_string())?,
+            UrlStyle::VirtualHost => {
+                endpoint
+                    .set_host(Some(&format!("{name}.{host}")))
+                    .map_err(|error| error.to_string())?;
+                endpoint
+            }
+        };
+        Ok(Self { base_url, region })
+    }
+
+    pub(super) fn base_url(&self) -> &url::Url {
+        &self.base_url
+    }
+
+    pub(super) fn region(&self) -> &str {
+        &self.region
+    }
+
+    pub(super) fn object_url(&self, key: &str) -> Result<url::Url, url::ParseError> {
+        let encoded = percent_encoding::utf8_percent_encode(key, S3_PATH_ESCAPE).to_string();
+        self.base_url.join(&encoded)
+    }
+}
+
+fn validate_credentials(credentials: &S3Credentials) -> Result<Credentials, String> {
     let key = credentials.access_key_id.trim();
     let secret = credentials.secret_access_key.trim();
     let token = credentials
@@ -306,9 +368,9 @@ fn validate_credentials(credentials: &S3Credentials) -> Result<rusty_s3::Credent
         if token.len() > MAX_SESSION_TOKEN_CHARS || !printable(token) {
             return Err("Session token contains spaces or control characters".to_string());
         }
-        return Ok(rusty_s3::Credentials::new_with_token(key, secret, token));
+        return Ok(Credentials::new_with_token(key, secret, token));
     }
-    Ok(rusty_s3::Credentials::new(key, secret))
+    Ok(Credentials::new(key, secret))
 }
 
 /// `Content-Disposition: attachment` for a download under its original
@@ -532,8 +594,8 @@ pub struct S3ProbeReport {
 
 pub struct S3Transport {
     instance_id: TransportInstanceId,
-    bucket: rusty_s3::Bucket,
-    credentials: rusty_s3::Credentials,
+    bucket: Bucket,
+    credentials: Credentials,
     /// `<prefix>/threestrands-sync` (or just `threestrands-sync`), with no
     /// trailing slash. Every key this adapter touches starts with it.
     root: String,
@@ -721,19 +783,22 @@ impl S3PublicationTransport {
                 "Share link lifetime must be between 1 and {MAX_PRESIGN_EXPIRY_SECONDS} seconds"
             )));
         }
-        // Validate before rusty-s3 builds the URL: its signing unwraps
-        // the object URL, and a key this builder would normalize must be
-        // refused here instead.
-        self.s3.object_url(key)?;
+        // Validate dot segments before building and signing the URL.
+        let url = self.s3.object_url(key)?;
         let disposition =
             (download_name == LinkDownloadName::InLink).then(|| content_disposition(filename));
-        let mut action = self.s3.bucket.get_object(Some(&self.s3.credentials), key);
-        if let Some(disposition) = disposition.as_deref() {
-            action
-                .query_mut()
-                .insert("response-content-disposition", disposition);
-        }
-        Ok(action.sign(Duration::from_secs(expiry_seconds)))
+        let extra_query: Vec<(&str, &str)> = disposition
+            .as_deref()
+            .map(|value| vec![("response-content-disposition", value)])
+            .unwrap_or_default();
+        signing::presign_get(
+            url,
+            &self.s3.credentials,
+            self.s3.bucket.region(),
+            chrono::Utc::now(),
+            expiry_seconds,
+            &extra_query,
+        )
     }
 
     async fn unsigned_get_status(
@@ -985,15 +1050,13 @@ impl S3Transport {
         } else {
             UrlStyle::VirtualHost
         };
-        let bucket = rusty_s3::Bucket::new(
+        let bucket = Bucket::new(
             endpoint,
             style,
             validated.bucket.clone(),
             validated.region.clone(),
         )
-        .map_err(|error| {
-            TransportError::Permanent(format!("Invalid bucket endpoint: {error:?}"))
-        })?;
+        .map_err(|error| TransportError::Permanent(format!("Invalid bucket endpoint: {error}")))?;
         let root = if validated.prefix.is_empty() {
             CORPUS_DIR_NAME.to_string()
         } else {
@@ -1063,7 +1126,7 @@ impl S3Transport {
             &url,
             &self.credentials,
             self.bucket.region(),
-            jiff::Timestamp::now(),
+            chrono::Utc::now(),
             request_headers,
             body.as_deref().unwrap_or_default(),
         )?;
@@ -1187,14 +1250,18 @@ impl S3Transport {
     }
 
     fn list_url(&self, prefix: &str, start_after: Option<&str>, max_keys: usize) -> url::Url {
-        let mut action = self.bucket.list_objects_v2(None);
-        action.with_prefix(prefix);
-        action.with_max_keys(max_keys);
+        let max_keys_str = max_keys.to_string();
+        let mut pairs = vec![
+            ("list-type", "2"),
+            ("encoding-type", "url"),
+            ("prefix", prefix),
+            ("max-keys", max_keys_str.as_str()),
+        ];
         if let Some(start_after) = start_after {
-            action.with_start_after(start_after);
+            pairs.push(("start-after", start_after));
         }
         let mut url = self.bucket.base_url().clone();
-        signing::set_query(&mut url, action.query_mut().iter());
+        signing::set_query(&mut url, pairs.into_iter());
         url
     }
 

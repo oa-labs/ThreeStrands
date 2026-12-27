@@ -171,9 +171,8 @@ fn verify_signature(
         return false;
     }
 
-    let Ok(timestamp) = jiff::civil::DateTime::strptime("%Y%m%dT%H%M%SZ", date)
-        .and_then(|datetime| datetime.to_zoned(jiff::tz::TimeZone::UTC))
-        .map(|zoned| zoned.timestamp())
+    let Ok(timestamp) =
+        chrono::NaiveDateTime::parse_from_str(date, "%Y%m%dT%H%M%SZ").map(|dt| dt.and_utc())
     else {
         return false;
     };
@@ -210,8 +209,8 @@ fn verify_signature(
         return false;
     };
     let credentials = match &state.session_token {
-        Some(token) => rusty_s3::Credentials::new_with_token(ACCESS_KEY, SECRET_KEY, token),
-        None => rusty_s3::Credentials::new(ACCESS_KEY, SECRET_KEY),
+        Some(token) => super::Credentials::new_with_token(ACCESS_KEY, SECRET_KEY, token),
+        None => super::Credentials::new(ACCESS_KEY, SECRET_KEY),
     };
     super::signing::sign_headers(
         method,
@@ -226,12 +225,11 @@ fn verify_signature(
 }
 
 /// Verifies a presigned `GET`: regenerates the expected signature
-/// with rusty-s3 from the request's own date, expiry, and
+/// with `signing::presign_get` from the request's own date, expiry, and
 /// `response-content-disposition` override, and compares. An
 /// unsigned request, an expired-window signature, or any tampered
 /// parameter fails.
 fn verify_presigned(state: &ServerState, addr: std::net::SocketAddr, uri: &Uri) -> bool {
-    use rusty_s3::S3Action as _;
     let pairs = query_pairs(uri);
     let (Some(date), Some(expires), Some(signature)) = (
         query_one(&pairs, "X-Amz-Date"),
@@ -249,9 +247,8 @@ fn verify_presigned(state: &ServerState, addr: std::net::SocketAddr, uri: &Uri) 
     let Ok(expires_secs) = expires.parse::<u64>() else {
         return false;
     };
-    let Ok(timestamp) = jiff::civil::DateTime::strptime("%Y%m%dT%H%M%SZ", date)
-        .and_then(|datetime| datetime.to_zoned(jiff::tz::TimeZone::UTC))
-        .map(|zoned| zoned.timestamp())
+    let Ok(timestamp) =
+        chrono::NaiveDateTime::parse_from_str(date, "%Y%m%dT%H%M%SZ").map(|dt| dt.and_utc())
     else {
         return false;
     };
@@ -263,28 +260,26 @@ fn verify_presigned(state: &ServerState, addr: std::net::SocketAddr, uri: &Uri) 
     if bucket != BUCKET || key.is_empty() {
         return false;
     }
-    let Ok(endpoint) = format!("http://{addr}/").parse::<url::Url>() else {
-        return false;
-    };
-    let Ok(bucket_obj) = rusty_s3::Bucket::new(
-        endpoint,
-        rusty_s3::UrlStyle::Path,
-        BUCKET.to_string(),
-        REGION.to_string(),
-    ) else {
+    let Ok(object_url) = url::Url::parse(&format!("http://{addr}{}", uri.path())) else {
         return false;
     };
     let credentials = match &state.session_token {
-        Some(token) => rusty_s3::Credentials::new_with_token(ACCESS_KEY, SECRET_KEY, token),
-        None => rusty_s3::Credentials::new(ACCESS_KEY, SECRET_KEY),
+        Some(token) => super::Credentials::new_with_token(ACCESS_KEY, SECRET_KEY, token),
+        None => super::Credentials::new(ACCESS_KEY, SECRET_KEY),
     };
-    let mut action = bucket_obj.get_object(Some(&credentials), key);
-    if let Some(override_value) = query_one(&pairs, "response-content-disposition") {
-        action
-            .query_mut()
-            .insert("response-content-disposition", override_value);
-    }
-    let expected = action.sign_with_time(std::time::Duration::from_secs(expires_secs), &timestamp);
+    let extra_query: Vec<(&str, &str)> = query_one(&pairs, "response-content-disposition")
+        .map(|value| vec![("response-content-disposition", value)])
+        .unwrap_or_default();
+    let Ok(expected) = super::signing::presign_get(
+        object_url,
+        &credentials,
+        REGION,
+        timestamp,
+        expires_secs,
+        &extra_query,
+    ) else {
+        return false;
+    };
     let expected_pairs: Vec<(String, String)> = expected
         .query_pairs()
         .map(|(name, value)| (name.into_owned(), value.into_owned()))
