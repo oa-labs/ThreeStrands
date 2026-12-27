@@ -16,6 +16,8 @@ mod backoff;
 mod calendar;
 mod calendar_files;
 #[cfg(desktop)]
+mod cli;
+#[cfg(desktop)]
 mod cli_help;
 mod clock;
 #[cfg(desktop)]
@@ -678,6 +680,14 @@ pub fn run_token_cli_if_requested() {
 pub fn run_daemon_if_requested() {
     #[cfg(desktop)]
     daemon_cli::run_daemon_if_requested();
+}
+
+/// Runs a JSON CLI or reactive event-stream command over the running
+/// desktop or daemon socket when requested. A no-op without the
+/// desktop build, which has no command line.
+pub fn run_cli_if_requested() {
+    #[cfg(desktop)]
+    cli::run_cli_if_requested();
 }
 
 #[cfg(desktop)]
