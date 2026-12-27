@@ -148,16 +148,47 @@ fn subscribe(&self) -> Option<tokio::sync::broadcast::Receiver<RuntimeEvent>> {
   - `notes list|search|get|daily|create|update|append-daily|add`
   - `calendar list|availability|create|update|respond` (`list`/`availability`
     default to the next 7 days in the system timezone and support `--today`,
-    `--week`, `--days N`, and `YYYY-MM-DD` bounds)
+    `--yesterday`, `--week`, `--days N`, keywords, `YYYY-MM-DD`, local
+    datetimes, and RFC 3339 bounds; `create` defaults `--end` to start + 30m
+    (timed) or +1 day (all-day) and accepts `--duration`; `update` accepts
+    `--duration` in place of `--end`; start must precede end)
   - `contacts list|search|timeline|keep-in-touch`
   - `notes list|search|get|daily|create|update|append-daily|add` (`daily`
     defaults to today; `list --filter daily_dates` defaults to the last 30
-    days)
+    days; `append-daily` defaults its date to today; date flags accept
+    `today`/`tomorrow`/`yesterday`)
   - `meetings list|transcript|context|save-follow-through`
   - `sync status|now|flush`
   - `proposals list|get|cancel|assistants`
   - `events [--topic <T>]... [--account <A>] [--limit <N>] [--timeout <SECS>]`
   - `tool list`, `tool schema <NAME>`, `tool call <NAME> [--args <JSON> | --args-file <PATH> | --stdin]`
+- Ergonomics shared by the domain groups (`mail`, `drafts`, `tasks`, `notes`,
+  `calendar`, `contacts`, `meetings`):
+  - A bare group (or a leading flag) defaults to the read-only `list`;
+    `ls` aliases `list`. Unknown subcommands exit 2 with a
+    `did you mean '<closest>'?` hint when a name is close.
+  - `-n` spells `--limit` and `-a` spells `--account`/`--account-id`
+    wherever those flags exist; `--account-id` is also accepted on
+    `meetings`, `--tz` on `tasks` and `drafts send`, and `--revision`
+    wherever `--expected-updated-at`/`--expected-revision` is taken.
+  - Blank values (`trim().is_empty()`) on identifier flags (`--account`,
+    `--calendar`, `--event-id`, `--thread-id`, `--message-id`,
+    `--time-zone`, `--note-id`, `--contact-id`, `--recording-id`,
+    `--draft-id`, `--task-id`, `--split`) are usage errors.
+  - `--body -`, `--text -`, and `--draft-body -` read stdin (via the
+    shared `resolve_text_input`) and conflict with the matching
+    `--*-file` / `--*-stdin` spellings.
+  - Dates accept `today`/`tomorrow`/`yesterday` next to `YYYY-MM-DD`;
+    datetimes accept local `YYYY-MM-DDTHH:MM` forms resolved in
+    `--time-zone` (or the system zone) next to RFC 3339.
+  - `tasks --due`/`--due-value` accept keywords (kind `date`) and
+    `YYYY-MM-DD HH:MM` (normalized to `T`, kind `datetime`, zone
+    defaulting to the system zone). `drafts send --schedule` accepts a
+    space separator and defaults its zone to the system zone.
+    `mail snooze --until` accepts presets, RFC 3339, relative durations
+    (`30m`, `2h`, `3d`; > 0 and ≤ 365d), and future local datetimes.
+    `meetings save-follow-through` defaults `--date` to today and
+    `--operation-id` to a fresh UUID.
 
 ## 4. Subtask File Ownership
 

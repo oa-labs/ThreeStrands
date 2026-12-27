@@ -25,6 +25,10 @@ Commands:
 Global flags (anywhere before --):
   --profile <NAME>, --profile-dir <DIR>, --json, --compact
 
+Bare mail/drafts/tasks/notes/calendar/contacts/meetings
+default to list; `ls` aliases list in each group.
+Short flags: -n is --limit and -a is --account where offered.
+
 Run `threestrands <command> --help` for command options.";
 
 const STATUS_HELP: &str = "\
@@ -56,9 +60,10 @@ mail - read and organize threads
   mail archive|unarchive|read|unread|star|unstar <ID>...
   mail label <ID>... --add <LABEL> [--remove <LABEL>]
   mail trash <ID>... [--restore]
-  mail snooze <ID>... --until <RFC3339|preset>
+  mail snooze <ID>... --until <RFC3339|preset|30m|2h|3d>
             presets: later, later-today, tomorrow,
-            next-week, next-month (future only)
+            next-week, next-month (future only);
+            durations and local YYYY-MM-DDTHH:MM work too
   mail unsnooze <ID>...
   mail trust <MESSAGE_ID>
   mail sender-history <EMAIL> --account <A> [--limit N]
@@ -80,8 +85,10 @@ drafts - manage drafts
   drafts discard <DRAFT_ID>
   drafts send <DRAFT_ID> --expected-revision N
             [--stage] [--reason R] [--archive]
-            [--schedule <YYYY-MM-DDTHH:MM> --schedule-time-zone TZ]
-            [--schedule <local>@<TZ>] [--schedule-json JSON]
+            [--schedule T] [--schedule-json JSON]
+            (T is YYYY-MM-DDTHH:MM, space allowed too;
+             zone via --schedule-time-zone/--tz or <T>@<TZ>,
+             defaulting to the local zone)
   drafts status [--approval-id ID] [--outbox-id ID]
             (one of the two ids is required)
   drafts cancel [--approval-id ID] [--outbox-id ID]
@@ -109,24 +116,30 @@ tasks - workspace tasks
   tasks today [--account A] [--limit N] [--offset N]
 
 --due YYYY-MM-DD implies due-kind date;
-a --due with T implies datetime.";
+a --due with T implies datetime.
+--due also takes today/tomorrow/yesterday or
+YYYY-MM-DD HH:MM (zone defaults to the local zone).";
 
 const NOTES_HELP: &str = "\
 notes - notes and daily notes
 
   notes list [--filter recent|starred|daily_dates]
             [--from DATE] [--to DATE] [--limit N] [--offset N]
-            (--filter daily_dates defaults to the last 30 days)
+            (daily_dates bounds take today/tomorrow/
+             yesterday or YYYY-MM-DD; default last 30 days)
   notes search <QUERY> [--limit N] [--offset N]
   notes get <NOTE_ID>
-  notes daily [DATE] (defaults to today)
+  notes daily [DATE] (defaults to today;
+            today/tomorrow/yesterday also work)
   notes create --title T --body T
             (--body-file P and --body-stdin also work;
              positional TITLE [BODY...] works too)
   notes update <NOTE_ID> --expected-updated-at TS
             [--title T] [--body T] (title or body required)
-  notes append-daily <DATE> --text T [--expected-updated-at TS]
-            (--body/--content spellings feed the same text)
+  notes append-daily [DATE] --text T [--expected-updated-at TS]
+            (--body/--content spellings feed the same text;
+             date defaults to today, keywords work too;
+             --revision aliases --expected-updated-at)
   notes add --thread-id T --message-id M --date-label L
             (--target-note-id N | --new-note-title T)
             [--expected-updated-at TS] [--quote Q]
@@ -137,24 +150,30 @@ const CALENDAR_HELP: &str = "\
 calendar - events and availability
 
   calendar list [--from T] [--to T] [--time-zone TZ]
-            [--today | --week | --days N]
+            [--today | --yesterday | --week | --days N]
   calendar availability [--from T] [--to T] [--time-zone TZ]
-            [--today | --week | --days N] [--attendee A]...
+            [--today | --yesterday | --week | --days N]
+            [--attendee A]...
             [--duration-minutes N] [--slot-increment-minutes N]
             [--drive-time-buffer-minutes N] [--in-person]
             [--working-window DOW:HH:MM-HH:MM]...
             [--working-window-json JSON]...
-  calendar create --title T --start RFC3339 --end RFC3339
-            [--account A] [--calendar C] [--all-day]
+  calendar create --title T --start T [--end T | --duration D]
+            [--account A] [--calendar C] [--all-day] [--tz TZ]
             [--location L] [--description T] [--attendee A]...
             [--stage] [--reason R]
-  calendar update <EVENT_ID> --title T --start RFC3339
-            --end RFC3339 [...]
+  calendar update <EVENT_ID> --title T --start T
+            (--end T | --duration D) [...]
   calendar respond <EVENT_ID> accepted|declined|tentative
 
 --stage stages attendee-emailing writes for review.
 calendar list/availability default to the next 7 days in
-the local timezone; --from/--to accept RFC3339 or dates.
+the local timezone; --from/--to accept RFC3339, dates,
+today/tomorrow/yesterday, or local datetimes.
+Create defaults end to start + 30m (timed) or +1 day
+(all-day); --duration takes 30m, 1h, 1h30m, or minutes.
+Start must precede end. Timed bounds take RFC3339 or
+local datetimes; all-day bounds take dates or keywords.
 calendar update replaces fields in full: omitted
 optional fields clear, and --all-day resets when omitted.";
 
@@ -178,8 +197,11 @@ meetings - recordings and follow-through
             [--series S]
   meetings save-follow-through --account A --calendar C
             --event-id E --destination-note-id N
-            --expected-revision REV --operation-id ID
-            --date YYYY-MM-DD --meeting NAME
+            --expected-revision REV --meeting NAME
+            [--operation-id ID] [--date YYYY-MM-DD]
+            (date defaults to today and operation-id to a
+             fresh UUID; today/tomorrow/yesterday work;
+             --account-id and -a spell --account)
             [--summary T] [--recording-id ID] [--attach-transcript]
             items: --items-json JSON_ARRAY, or repeatable
             --item JSON, --decision/--task/--checklist/
@@ -331,7 +353,7 @@ mod tests {
         );
 
         let notes = command_help(Some("notes")).expect("notes help");
-        assert!(notes.contains("--filter daily_dates"), "{notes}");
+        assert!(notes.contains("daily_dates bounds take"), "{notes}");
         assert!(notes.contains("title or body required"), "{notes}");
         assert!(notes.contains("--draft-body-file"), "{notes}");
         assert!(notes.contains("--draft-body-stdin"), "{notes}");
@@ -339,8 +361,17 @@ mod tests {
         let calendar = command_help(Some("calendar")).expect("calendar help");
         assert!(calendar.contains("--working-window-json"), "{calendar}");
         assert!(calendar.contains("optional fields clear"), "{calendar}");
+        assert!(calendar.contains("--yesterday"), "{calendar}");
+        assert!(calendar.contains("--duration"), "{calendar}");
+        assert!(calendar.contains("start + 30m"), "{calendar}");
 
         let meetings = command_help(Some("meetings")).expect("meetings help");
         assert!(meetings.contains("--task-origin"), "{meetings}");
+        assert!(meetings.contains("defaults to today"), "{meetings}");
+
+        assert!(mail.contains("30m"), "{mail}");
+        assert!(notes.contains("[DATE]"), "{notes}");
+        let top = command_help(None).expect("top-level help");
+        assert!(top.contains("`ls`"), "{top}");
     }
 }

@@ -26,8 +26,10 @@ use chrono::NaiveDate;
 use serde_json::{Map, Value};
 
 use crate::cli::args::{
-    insert_opt_bool, insert_opt_i64, insert_opt_str, insert_opt_str_vec, resolve_text_input,
-    ArgCursor, CliAction, CliError,
+    default_time_zone, insert_opt_bool, insert_opt_i64, insert_opt_str, insert_opt_str_vec,
+    parse_duration_minutes, parse_local_or_rfc3339, require_non_empty, resolve_date_or_keyword,
+    resolve_text_input, set_once, suggest_word, take_bool_flag, take_i64_flag, take_str_flag,
+    today_in_zone, ArgCursor, CliAction, CliError,
 };
 
 fn usage(message: impl Into<String>) -> CliError {
@@ -53,66 +55,17 @@ fn strip_group<'a>(args: &'a [String], group: &str) -> &'a [String] {
     }
 }
 
-fn take_str_flag<'a>(
-    cursor: &mut ArgCursor<'a>,
-    current: &'a str,
-    names: &[&str],
-) -> Result<Option<String>, CliError> {
-    for name in names {
-        if let Some(value) = cursor.take_value(current, name)? {
-            return Ok(Some(value));
-        }
-    }
-    Ok(None)
-}
-
-fn take_i64_flag<'a>(
-    cursor: &mut ArgCursor<'a>,
-    current: &'a str,
-    names: &[&str],
-) -> Result<Option<i64>, CliError> {
-    for name in names {
-        if let Some(value) = cursor.take_i64(current, name)? {
-            return Ok(Some(value));
-        }
-    }
-    Ok(None)
-}
-
-fn take_bool_flag(
-    _cursor: &mut ArgCursor<'_>,
-    current: &str,
-    names: &[&str],
-) -> Result<Option<bool>, CliError> {
-    for name in names {
-        if current == *name {
-            return Ok(Some(true));
-        }
-        if let Some(rest) = current.strip_prefix(name) {
-            if let Some(raw) = rest.strip_prefix('=') {
-                return match raw {
-                    "true" | "1" | "yes" => Ok(Some(true)),
-                    "false" | "0" | "no" => Ok(Some(false)),
-                    _ => Err(usage(format!("invalid boolean for {name}: '{raw}'"))),
-                };
-            }
-        }
-    }
-    Ok(None)
-}
-
 fn unknown_flag(token: &str, context: &str) -> CliError {
     usage(format!("unknown flag for {context}: {token}"))
 }
 
-/// Stores a scalar flag value, refusing a second occurrence instead
-/// of silently keeping the last one.
-fn set_once<T>(slot: &mut Option<T>, value: T, flag: &str) -> Result<(), CliError> {
-    if slot.is_some() {
-        return Err(usage(format!("{flag} may be given only once")));
-    }
-    *slot = Some(value);
-    Ok(())
+/// Builds the usage error for an unrecognized subcommand word,
+/// appending a `did you mean` suggestion when one is close.
+fn unknown_subcommand(group: &str, other: &str, candidates: &[&str]) -> CliError {
+    let suggestion = suggest_word(other, candidates)
+        .map(|candidate| format!(" (did you mean '{candidate}'?)"))
+        .unwrap_or_default();
+    usage(format!("unknown {group} subcommand '{other}'{suggestion}"))
 }
 
 /// Rejects negative paging values (`limit`/`offset` must be >= 0,
@@ -143,16 +96,6 @@ fn validate_date(value: &str, flag: &str) -> Result<(), CliError> {
     } else {
         Err(usage(format!(
             "invalid date for {flag}: '{value}' (expected YYYY-MM-DD)"
-        )))
-    }
-}
-
-fn validate_rfc3339(value: &str, flag: &str) -> Result<(), CliError> {
-    if chrono::DateTime::parse_from_rfc3339(value).is_ok() {
-        Ok(())
-    } else {
-        Err(usage(format!(
-            "invalid timestamp for {flag}: '{value}' (expected RFC 3339)"
         )))
     }
 }
@@ -243,6 +186,29 @@ fn infer_due_kind(due_value: &str) -> String {
     }
 }
 
+/// Normalizes a task due value and reports its inferred kind:
+/// `today`/`tomorrow`/`yesterday` become a `YYYY-MM-DD` date, and a
+/// space-separated `YYYY-MM-DD HH:MM[:SS]` datetime becomes its
+/// `T` form (validated in `tz_name`).
+fn normalize_due_value(raw: &str, tz_name: &str, flag: &str) -> Result<(String, String), CliError> {
+    let trimmed = raw.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "today" | "tomorrow" | "yesterday" => {
+            let date = resolve_date_or_keyword(trimmed, tz_name, flag)?;
+            return Ok((date.format("%Y-%m-%d").to_string(), "date".to_string()));
+        }
+        _ => {}
+    }
+    let len = trimmed.len();
+    if (len == 16 || len == 19) && trimmed.get(10..11) == Some(" ") {
+        let mut normalized = trimmed.to_string();
+        normalized.replace_range(10..11, "T");
+        parse_local_or_rfc3339(&normalized, tz_name, flag)?;
+        return Ok((normalized, "datetime".to_string()));
+    }
+    Ok((trimmed.to_string(), infer_due_kind(trimmed)))
+}
+
 /// Shared task create/update fields after the title/register scan.
 #[derive(Default)]
 struct TaskFields {
@@ -306,8 +272,14 @@ fn collect_task_fields(
             set_once(&mut fields.due_inferred, value, "--due")?;
             continue;
         }
-        if let Some(value) = take_str_flag(&mut cursor, token, &["--time-zone", "--timezone"])? {
-            set_once(&mut fields.time_zone, value, "--time-zone")?;
+        if let Some(value) =
+            take_str_flag(&mut cursor, token, &["--time-zone", "--timezone", "--tz"])?
+        {
+            set_once(
+                &mut fields.time_zone,
+                require_non_empty(value, "--time-zone")?,
+                "--time-zone",
+            )?;
             continue;
         }
         if let Some(value) = take_i64_flag(
@@ -327,13 +299,22 @@ fn collect_task_fields(
             continue;
         }
         if create {
-            if let Some(value) = take_str_flag(&mut cursor, token, &["--account", "--account-id"])?
+            if let Some(value) =
+                take_str_flag(&mut cursor, token, &["--account", "--account-id", "-a"])?
             {
-                set_once(&mut fields.account, value, "--account")?;
+                set_once(
+                    &mut fields.account,
+                    require_non_empty(value, "--account")?,
+                    "--account",
+                )?;
                 continue;
             }
             if let Some(value) = take_str_flag(&mut cursor, token, &["--thread-id", "--thread"])? {
-                set_once(&mut fields.thread_id, value, "--thread-id")?;
+                set_once(
+                    &mut fields.thread_id,
+                    require_non_empty(value, "--thread-id")?,
+                    "--thread-id",
+                )?;
                 continue;
             }
         } else {
@@ -346,7 +327,11 @@ fn collect_task_fields(
                 continue;
             }
             if let Some(value) = take_str_flag(&mut cursor, token, &["--task-id"])? {
-                set_once(&mut fields.task_id_flag, value, "--task-id")?;
+                set_once(
+                    &mut fields.task_id_flag,
+                    require_non_empty(value, "--task-id")?,
+                    "--task-id",
+                )?;
                 continue;
             }
         }
@@ -366,16 +351,26 @@ fn collect_task_fields(
 fn insert_task_due_fields(
     map: &mut Map<String, Value>,
     fields: &TaskFields,
-) -> Result<(), CliError> {
+) -> Result<Option<String>, CliError> {
     if fields.due_value.is_some() && fields.due_inferred.is_some() {
         return Err(usage(
             "--due and --due-value cannot both be given; use one of them",
         ));
     }
-    let due_value = fields
+    let raw = fields
         .due_value
         .clone()
         .or_else(|| fields.due_inferred.clone());
+    let flag = if fields.due_value.is_some() {
+        "--due-value"
+    } else {
+        "--due"
+    };
+    let tz_name = fields.time_zone.clone().unwrap_or_else(default_time_zone);
+    let due_value = match &raw {
+        Some(value) => Some(normalize_due_value(value, &tz_name, flag)?),
+        None => None,
+    };
     if fields.due_kind.as_deref() == Some("none") && due_value.is_some() {
         return Err(usage(
             "--due-kind none contradicts --due/--due-value; omit the due value to clear it",
@@ -383,12 +378,12 @@ fn insert_task_due_fields(
     }
     let due_kind = match (&fields.due_kind, &due_value) {
         (Some(kind), _) => Some(kind.clone()),
-        (None, Some(value)) => Some(infer_due_kind(value)),
+        (None, Some((_, inferred))) => Some(inferred.clone()),
         (None, None) => None,
     };
-    insert_opt_str(map, "dueKind", due_kind);
-    insert_opt_str(map, "dueValue", due_value);
-    Ok(())
+    insert_opt_str(map, "dueKind", due_kind.clone());
+    insert_opt_str(map, "dueValue", due_value.map(|(value, _inferred)| value));
+    Ok(due_kind)
 }
 
 /// `tasks list` -> `list_tasks` (`ListTasksIn`).
@@ -402,7 +397,7 @@ fn tasks_list(rest: &[String]) -> Result<CliAction, CliError> {
         if token == "--" {
             return Err(usage("tasks list takes no positional arguments"));
         }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit"])? {
+        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit", "-n"])? {
             set_once(&mut limit, value, "--limit")?;
             continue;
         }
@@ -410,8 +405,14 @@ fn tasks_list(rest: &[String]) -> Result<CliAction, CliError> {
             set_once(&mut offset, value, "--offset")?;
             continue;
         }
-        if let Some(value) = take_str_flag(&mut cursor, token, &["--account", "--account-id"])? {
-            set_once(&mut account, value, "--account")?;
+        if let Some(value) =
+            take_str_flag(&mut cursor, token, &["--account", "--account-id", "-a"])?
+        {
+            set_once(
+                &mut account,
+                require_non_empty(value, "--account")?,
+                "--account",
+            )?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--status"])? {
@@ -454,8 +455,15 @@ fn tasks_create(rest: &[String]) -> Result<CliAction, CliError> {
     map.insert("title".to_string(), Value::String(title));
     insert_opt_str(&mut map, "notes", fields.notes.clone());
     insert_opt_str(&mut map, "kind", fields.kind.clone());
-    insert_task_due_fields(&mut map, &fields)?;
-    insert_opt_str(&mut map, "timeZone", fields.time_zone.clone());
+    let due_kind = insert_task_due_fields(&mut map, &fields)?;
+    let time_zone = fields.time_zone.clone().or_else(|| {
+        if due_kind.as_deref() == Some("datetime") {
+            Some(default_time_zone())
+        } else {
+            None
+        }
+    });
+    insert_opt_str(&mut map, "timeZone", time_zone);
     insert_opt_i64(&mut map, "repeatIntervalDays", fields.repeat_interval_days);
     insert_opt_str(&mut map, "threadId", fields.thread_id.clone());
     insert_opt_str(&mut map, "goalId", fields.goal_id.clone());
@@ -476,8 +484,15 @@ fn tasks_update(rest: &[String]) -> Result<CliAction, CliError> {
     insert_opt_str(&mut map, "title", fields.title_flag.clone());
     insert_opt_str(&mut map, "notes", fields.notes.clone());
     insert_opt_str(&mut map, "kind", fields.kind.clone());
-    insert_task_due_fields(&mut map, &fields)?;
-    insert_opt_str(&mut map, "timeZone", fields.time_zone.clone());
+    let due_kind = insert_task_due_fields(&mut map, &fields)?;
+    let time_zone = fields.time_zone.clone().or_else(|| {
+        if due_kind.as_deref() == Some("datetime") {
+            Some(default_time_zone())
+        } else {
+            None
+        }
+    });
+    insert_opt_str(&mut map, "timeZone", time_zone);
     insert_opt_i64(&mut map, "repeatIntervalDays", fields.repeat_interval_days);
     insert_opt_str(&mut map, "goalId", fields.goal_id.clone());
     insert_opt_str(&mut map, "status", fields.status.clone());
@@ -495,7 +510,7 @@ fn tasks_account_page(rest: &[String], context: &str) -> Result<Map<String, Valu
         if token == "--" {
             return Err(usage(format!("{context} takes no positional arguments")));
         }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit"])? {
+        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit", "-n"])? {
             set_once(&mut limit, value, "--limit")?;
             continue;
         }
@@ -503,8 +518,14 @@ fn tasks_account_page(rest: &[String], context: &str) -> Result<Map<String, Valu
             set_once(&mut offset, value, "--offset")?;
             continue;
         }
-        if let Some(value) = take_str_flag(&mut cursor, token, &["--account", "--account-id"])? {
-            set_once(&mut account, value, "--account")?;
+        if let Some(value) =
+            take_str_flag(&mut cursor, token, &["--account", "--account-id", "-a"])?
+        {
+            set_once(
+                &mut account,
+                require_non_empty(value, "--account")?,
+                "--account",
+            )?;
             continue;
         }
         if token.starts_with('-') && token.len() > 1 {
@@ -558,7 +579,7 @@ fn notes_list(rest: &[String]) -> Result<CliAction, CliError> {
         if token == "--" {
             return Err(usage("notes list takes no positional arguments"));
         }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit"])? {
+        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit", "-n"])? {
             set_once(&mut limit, value, "--limit")?;
             continue;
         }
@@ -584,50 +605,39 @@ fn notes_list(rest: &[String]) -> Result<CliAction, CliError> {
         return Err(usage("notes list takes no positional arguments"));
     }
     validate_limit_offset(limit, offset)?;
-    if let Some(value) = &from {
-        validate_date(value, "--from")?;
-    }
-    if let Some(value) = &to {
-        validate_date(value, "--to")?;
-    }
+    let tz_name = default_time_zone();
+    let from_date = match &from {
+        Some(value) => Some(resolve_date_or_keyword(value, &tz_name, "--from")?),
+        None => None,
+    };
+    let to_date = match &to {
+        Some(value) => Some(resolve_date_or_keyword(value, &tz_name, "--to")?),
+        None => None,
+    };
     if filter.as_deref() == Some("daily_dates") {
-        let today = chrono::Local::now().date_naive();
-        let (resolved_from, resolved_to) = match (from, to) {
-            (None, None) => (
-                (today - chrono::Duration::days(29))
-                    .format("%Y-%m-%d")
-                    .to_string(),
-                today.format("%Y-%m-%d").to_string(),
-            ),
-            (Some(f), None) => {
-                let parsed = NaiveDate::parse_from_str(&f, "%Y-%m-%d")
-                    .map_err(|_| usage(format!("invalid date for --from: '{f}'")))?;
-                let t = if parsed <= today {
+        let today = today_in_zone(&tz_name);
+        let (range_from, range_to) = match (from_date, to_date) {
+            (None, None) => (today - chrono::Duration::days(29), today),
+            (Some(f), None) => (
+                f,
+                if f <= today {
                     today
                 } else {
-                    parsed + chrono::Duration::days(29)
-                };
-                (f, t.format("%Y-%m-%d").to_string())
-            }
-            (None, Some(t)) => {
-                let parsed = NaiveDate::parse_from_str(&t, "%Y-%m-%d")
-                    .map_err(|_| usage(format!("invalid date for --to: '{t}'")))?;
-                let f = parsed - chrono::Duration::days(29);
-                (f.format("%Y-%m-%d").to_string(), t)
-            }
+                    f + chrono::Duration::days(29)
+                },
+            ),
+            (None, Some(t)) => (t - chrono::Duration::days(29), t),
             (Some(f), Some(t)) => (f, t),
         };
-        let from_date = NaiveDate::parse_from_str(&resolved_from, "%Y-%m-%d")
-            .map_err(|_| usage(format!("invalid date for --from: '{resolved_from}'")))?;
-        let to_date = NaiveDate::parse_from_str(&resolved_to, "%Y-%m-%d")
-            .map_err(|_| usage(format!("invalid date for --to: '{resolved_to}'")))?;
-        if from_date > to_date {
+        if range_from > range_to {
             return Err(usage(format!(
-                "invalid range: --from ({resolved_from}) must be on or before --to ({resolved_to})"
+                "invalid range: --from ({}) must be on or before --to ({})",
+                range_from.format("%Y-%m-%d"),
+                range_to.format("%Y-%m-%d")
             )));
         }
-        from = Some(resolved_from);
-        to = Some(resolved_to);
+        from = Some(range_from.format("%Y-%m-%d").to_string());
+        to = Some(range_to.format("%Y-%m-%d").to_string());
     } else if from.is_some() || to.is_some() {
         return Err(usage("notes list --from/--to require --filter daily_dates"));
     }
@@ -654,7 +664,7 @@ fn notes_search(rest: &[String]) -> Result<CliAction, CliError> {
             }
             break;
         }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit"])? {
+        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit", "-n"])? {
             set_once(&mut limit, value, "--limit")?;
             continue;
         }
@@ -705,7 +715,11 @@ fn notes_get(rest: &[String]) -> Result<CliAction, CliError> {
             break;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--note-id"])? {
-            set_once(&mut note_id_flag, value, "--note-id")?;
+            set_once(
+                &mut note_id_flag,
+                require_non_empty(value, "--note-id")?,
+                "--note-id",
+            )?;
             continue;
         }
         if token.starts_with('-') && token.len() > 1 {
@@ -740,15 +754,23 @@ fn notes_daily(rest: &[String]) -> Result<CliAction, CliError> {
         }
         positionals.push(token.to_string());
     }
-    let date = if date_flag.is_none() && positionals.is_empty() {
-        chrono::Local::now()
-            .date_naive()
-            .format("%Y-%m-%d")
-            .to_string()
+    let raw = if date_flag.is_none() && positionals.is_empty() {
+        None
     } else {
-        one_positional_or_flag(date_flag, positionals, "date", "notes daily")?
+        Some(one_positional_or_flag(
+            date_flag,
+            positionals,
+            "date",
+            "notes daily",
+        )?)
     };
-    validate_date(&date, "<DATE>")?;
+    let tz_name = default_time_zone();
+    let date = match raw {
+        Some(raw) => resolve_date_or_keyword(&raw, &tz_name, "<DATE>")?
+            .format("%Y-%m-%d")
+            .to_string(),
+        None => today_in_zone(&tz_name).format("%Y-%m-%d").to_string(),
+    };
     let mut map = Map::new();
     map.insert("date".to_string(), Value::String(date));
     Ok(tool_call("get_daily_note", map))
@@ -839,13 +861,22 @@ fn notes_update(rest: &[String]) -> Result<CliAction, CliError> {
             break;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--note-id"])? {
-            set_once(&mut note_id_flag, value, "--note-id")?;
+            set_once(
+                &mut note_id_flag,
+                require_non_empty(value, "--note-id")?,
+                "--note-id",
+            )?;
             continue;
         }
         if let Some(value) = take_str_flag(
             &mut cursor,
             token,
-            &["--expected-updated-at", "--expected-revision", "--expected"],
+            &[
+                "--expected-updated-at",
+                "--expected-revision",
+                "--revision",
+                "--expected",
+            ],
         )? {
             set_once(&mut expected, value, "--expected-updated-at")?;
             continue;
@@ -916,7 +947,12 @@ fn notes_append_daily(rest: &[String]) -> Result<CliAction, CliError> {
         if let Some(value) = take_str_flag(
             &mut cursor,
             token,
-            &["--expected-updated-at", "--expected-revision", "--expected"],
+            &[
+                "--expected-updated-at",
+                "--expected-revision",
+                "--revision",
+                "--expected",
+            ],
         )? {
             set_once(&mut expected, value, "--expected-updated-at")?;
             continue;
@@ -957,20 +993,30 @@ fn notes_append_daily(rest: &[String]) -> Result<CliAction, CliError> {
             "notes append-daily: specify the text file only once (--text-file/--body-file)",
         ));
     }
-    let (date, text_words) =
-        match (date_flag, positionals.split_first()) {
-            (Some(flag), Some((first, _rest_words))) if flag != *first => return Err(usage(
-                "notes append-daily: specify the date either positionally or with --date, not both",
-            )),
-            (Some(flag), Some((_, rest_words))) => (flag, rest_words.to_vec()),
-            (Some(flag), None) => (flag, Vec::new()),
-            (None, Some((first, rest_words))) => (first.clone(), rest_words.to_vec()),
-            (None, None) => return Err(usage("notes append-daily requires a <DATE> argument")),
-        };
-    if date.trim().is_empty() {
-        return Err(usage("notes append-daily requires a <DATE> argument"));
-    }
-    validate_date(&date, "<DATE>")?;
+    let tz_name = default_time_zone();
+    let resolve = |raw: &str| -> Result<String, CliError> {
+        Ok(resolve_date_or_keyword(raw, &tz_name, "<DATE>")?
+            .format("%Y-%m-%d")
+            .to_string())
+    };
+    let (date, text_words) = match (date_flag, positionals.split_first()) {
+        (Some(flag), Some((first, rest_words))) => {
+            let flag_date = resolve(&flag)?;
+            let first_date = resolve(first)?;
+            if flag_date != first_date {
+                return Err(usage(
+                    "notes append-daily: specify the date either positionally or with --date, not both",
+                ));
+            }
+            (flag_date, rest_words.to_vec())
+        }
+        (Some(flag), None) => (resolve(&flag)?, Vec::new()),
+        (None, Some((first, rest_words))) => (resolve(first)?, rest_words.to_vec()),
+        (None, None) => (
+            today_in_zone(&tz_name).format("%Y-%m-%d").to_string(),
+            Vec::new(),
+        ),
+    };
     let mut text = resolve_text_input(
         inline_values.into_iter().next(),
         file_values.into_iter().next(),
@@ -1016,11 +1062,19 @@ fn notes_add(rest: &[String]) -> Result<CliAction, CliError> {
             break;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--thread-id"])? {
-            set_once(&mut thread_id, value, "--thread-id")?;
+            set_once(
+                &mut thread_id,
+                require_non_empty(value, "--thread-id")?,
+                "--thread-id",
+            )?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--message-id"])? {
-            set_once(&mut message_id, value, "--message-id")?;
+            set_once(
+                &mut message_id,
+                require_non_empty(value, "--message-id")?,
+                "--message-id",
+            )?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--date-label", "--date"])? {
@@ -1029,7 +1083,11 @@ fn notes_add(rest: &[String]) -> Result<CliAction, CliError> {
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--target-note-id", "--note-id"])?
         {
-            set_once(&mut target_note_id, value, "--target-note-id")?;
+            set_once(
+                &mut target_note_id,
+                require_non_empty(value, "--target-note-id")?,
+                "--target-note-id",
+            )?;
             continue;
         }
         if let Some(value) =
@@ -1041,7 +1099,12 @@ fn notes_add(rest: &[String]) -> Result<CliAction, CliError> {
         if let Some(value) = take_str_flag(
             &mut cursor,
             token,
-            &["--expected-updated-at", "--expected-revision", "--expected"],
+            &[
+                "--expected-updated-at",
+                "--expected-revision",
+                "--revision",
+                "--expected",
+            ],
         )? {
             set_once(&mut expected, value, "--expected-updated-at")?;
             continue;
@@ -1140,15 +1203,6 @@ fn fill_range_slots(
     fill_positional_slots(&mut slots, positionals, context)
 }
 
-/// Returns the system's IANA time zone name when available, falling
-/// back to `"UTC"`.
-fn default_time_zone() -> String {
-    jiff::tz::TimeZone::system()
-        .iana_name()
-        .map(str::to_string)
-        .unwrap_or_else(|| "UTC".to_string())
-}
-
 /// Converts a `YYYY-MM-DD` date at local `00:00:00` in `tz` to an
 /// RFC 3339 timestamp string. Unknown zone names fall back to UTC.
 fn date_start_rfc3339(date: NaiveDate, tz_name: &str, flag: &str) -> Result<String, CliError> {
@@ -1164,14 +1218,6 @@ fn date_start_rfc3339(date: NaiveDate, tz_name: &str, flag: &str) -> Result<Stri
     Ok(zoned.timestamp().to_string())
 }
 
-/// Today's local date in `tz_name` (or UTC if the zone is unknown).
-fn today_in_zone(tz_name: &str) -> NaiveDate {
-    let tz = jiff::tz::TimeZone::get(tz_name).unwrap_or(jiff::tz::TimeZone::UTC);
-    let now = jiff::Timestamp::now().to_zoned(tz).date();
-    NaiveDate::from_ymd_opt(now.year() as i32, now.month() as u32, now.day() as u32)
-        .unwrap_or_else(|| chrono::Utc::now().date_naive())
-}
-
 /// Presets shared by `calendar list` and `calendar availability`.
 #[derive(Default)]
 struct CalendarRangeOptions {
@@ -1179,25 +1225,41 @@ struct CalendarRangeOptions {
     to: Option<String>,
     time_zone: Option<String>,
     today: Option<bool>,
+    yesterday: Option<bool>,
     week: Option<bool>,
     days: Option<i64>,
 }
 
-/// Parses `--from`/`--to` as either RFC 3339 or `YYYY-MM-DD`. For
-/// `YYYY-MM-DD`, `is_end` selects the start of the NEXT day so a range
-/// like `--from 2026-12-28 --to 2026-12-28` covers the entire day.
+/// The calendar date for a date-like range bound (the keywords
+/// `today`/`tomorrow`/`yesterday` or a strict `YYYY-MM-DD`), or
+/// `None` for datetime bounds.
+fn range_bound_date(raw: &str, tz_name: &str, flag: &str) -> Result<Option<NaiveDate>, CliError> {
+    let trimmed = raw.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "today" | "tomorrow" | "yesterday" => {
+            Ok(Some(resolve_date_or_keyword(trimmed, tz_name, flag)?))
+        }
+        _ if validate_date(trimmed, flag).is_ok() => {
+            let date = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
+                .map_err(|_| usage(format!("invalid date for {flag}: '{raw}'")))?;
+            Ok(Some(date))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Parses `--from`/`--to` as RFC 3339, a keyword or `YYYY-MM-DD`
+/// date, or a local `YYYY-MM-DDTHH:MM` / `YYYY-MM-DD HH:MM`
+/// datetime in `tz_name`. For date-like bounds, `is_end` selects
+/// the start of the NEXT day so a range like `--from 2026-12-28
+/// --to 2026-12-28` covers the entire day.
 fn parse_range_bound(
     raw: &str,
     tz_name: &str,
     is_end: bool,
     flag: &str,
 ) -> Result<(String, chrono::DateTime<chrono::Utc>), CliError> {
-    if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(raw) {
-        return Ok((raw.to_string(), parsed.with_timezone(&chrono::Utc)));
-    }
-    if validate_date(raw, flag).is_ok() {
-        let mut date = NaiveDate::parse_from_str(raw, "%Y-%m-%d")
-            .map_err(|_| usage(format!("invalid date for {flag}: '{raw}'")))?;
+    if let Some(mut date) = range_bound_date(raw, tz_name, flag)? {
         if is_end {
             date += chrono::Duration::days(1);
         }
@@ -1207,8 +1269,15 @@ fn parse_range_bound(
             .with_timezone(&chrono::Utc);
         return Ok((rfc, parsed));
     }
+    if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(raw.trim()) {
+        return Ok((raw.trim().to_string(), parsed.with_timezone(&chrono::Utc)));
+    }
+    if let Ok((text, utc)) = parse_local_or_rfc3339(raw.trim(), tz_name, flag) {
+        return Ok((text, utc));
+    }
     Err(usage(format!(
-        "invalid timestamp for {flag}: '{raw}' (expected RFC 3339 or YYYY-MM-DD)"
+        "invalid timestamp for {flag}: '{raw}' (expected RFC 3339, YYYY-MM-DD, \
+         today/tomorrow/yesterday, or YYYY-MM-DDTHH:MM)"
     )))
 }
 
@@ -1221,12 +1290,16 @@ fn resolve_calendar_range(
     context: &str,
 ) -> Result<(String, String, String), CliError> {
     let today_set = opts.today == Some(true);
+    let yesterday_set = opts.yesterday == Some(true);
     let week_set = opts.week == Some(true);
     let days_set = opts.days.is_some();
-    let presets = usize::from(today_set) + usize::from(week_set) + usize::from(days_set);
+    let presets = usize::from(today_set)
+        + usize::from(yesterday_set)
+        + usize::from(week_set)
+        + usize::from(days_set);
     if presets > 1 {
         return Err(usage(format!(
-            "{context}: specify at most one of --today, --week, or --days"
+            "{context}: specify at most one of --today, --yesterday, --week, or --days"
         )));
     }
     if let Some(days) = opts.days {
@@ -1236,9 +1309,9 @@ fn resolve_calendar_range(
             )));
         }
     }
-    if (today_set || week_set) && (opts.from.is_some() || opts.to.is_some()) {
+    if (today_set || yesterday_set || week_set) && (opts.from.is_some() || opts.to.is_some()) {
         return Err(usage(format!(
-            "{context}: --today and --week cannot be combined with --from or --to"
+            "{context}: --today, --yesterday, and --week cannot be combined with --from or --to"
         )));
     }
     if days_set && opts.to.is_some() {
@@ -1251,7 +1324,7 @@ fn resolve_calendar_range(
         Some(_) => return Err(usage(format!("{context} requires a non-empty --time-zone"))),
         None => default_time_zone(),
     };
-    let span_days = if today_set {
+    let span_days = if today_set || yesterday_set {
         1
     } else if let Some(days) = opts.days {
         days
@@ -1259,7 +1332,12 @@ fn resolve_calendar_range(
         7
     };
     let today = today_in_zone(&time_zone);
-    let today_start = date_start_rfc3339(today, &time_zone, "--from")?;
+    let start_date = if yesterday_set {
+        today - chrono::Duration::days(1)
+    } else {
+        today
+    };
+    let today_start = date_start_rfc3339(start_date, &time_zone, "--from")?;
     let today_utc = chrono::DateTime::parse_from_rfc3339(&today_start)
         .map_err(|_| usage("could not compute start of today"))?
         .with_timezone(&chrono::Utc);
@@ -1267,7 +1345,7 @@ fn resolve_calendar_range(
     let (from_str, from_utc, to_str, to_utc) = match (opts.from, opts.to) {
         (None, None) => {
             let end_str = date_start_rfc3339(
-                today + chrono::Duration::days(span_days),
+                start_date + chrono::Duration::days(span_days),
                 &time_zone,
                 "--to",
             )?;
@@ -1283,25 +1361,24 @@ fn resolve_calendar_range(
         }
         (Some(raw_from), None) => {
             let (f, f_utc) = parse_range_bound(&raw_from, &time_zone, false, "--from")?;
-            let (t, t_utc) = if validate_date(&raw_from, "--from").is_ok() {
-                let start_date = NaiveDate::parse_from_str(&raw_from, "%Y-%m-%d")
-                    .map_err(|_| usage(format!("invalid date for --from: '{raw_from}'")))?;
-                let t = date_start_rfc3339(
-                    start_date + chrono::Duration::days(span_days),
-                    &time_zone,
-                    "--to",
-                )?;
-                let t_utc = chrono::DateTime::parse_from_rfc3339(&t)
-                    .map_err(|_| usage("could not compute range end"))?
-                    .with_timezone(&chrono::Utc);
-                (t, t_utc)
-            } else {
-                let t_utc = f_utc + chrono::Duration::days(span_days);
-                (
-                    t_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-                    t_utc,
-                )
-            };
+            let (t, t_utc) =
+                if let Some(from_date) = range_bound_date(&raw_from, &time_zone, "--from")? {
+                    let t = date_start_rfc3339(
+                        from_date + chrono::Duration::days(span_days),
+                        &time_zone,
+                        "--to",
+                    )?;
+                    let t_utc = chrono::DateTime::parse_from_rfc3339(&t)
+                        .map_err(|_| usage("could not compute range end"))?
+                        .with_timezone(&chrono::Utc);
+                    (t, t_utc)
+                } else {
+                    let t_utc = f_utc + chrono::Duration::days(span_days);
+                    (
+                        t_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                        t_utc,
+                    )
+                };
             (f, f_utc, t, t_utc)
         }
         (None, Some(raw_to)) => {
@@ -1346,6 +1423,10 @@ fn calendar_list(rest: &[String]) -> Result<CliAction, CliError> {
             set_once(&mut opts.today, flag, "--today")?;
             continue;
         }
+        if let Some(flag) = take_bool_flag(&mut cursor, token, &["--yesterday"])? {
+            set_once(&mut opts.yesterday, flag, "--yesterday")?;
+            continue;
+        }
         if let Some(flag) = take_bool_flag(&mut cursor, token, &["--week"])? {
             set_once(&mut opts.week, flag, "--week")?;
             continue;
@@ -1373,7 +1454,11 @@ fn calendar_list(rest: &[String]) -> Result<CliAction, CliError> {
         if let Some(value) =
             take_str_flag(&mut cursor, token, &["--time-zone", "--timezone", "--tz"])?
         {
-            set_once(&mut opts.time_zone, value, "--time-zone")?;
+            set_once(
+                &mut opts.time_zone,
+                require_non_empty(value, "--time-zone")?,
+                "--time-zone",
+            )?;
             continue;
         }
         if token.starts_with('-') && token.len() > 1 {
@@ -1461,6 +1546,10 @@ fn calendar_availability(rest: &[String]) -> Result<CliAction, CliError> {
             set_once(&mut opts.today, flag, "--today")?;
             continue;
         }
+        if let Some(flag) = take_bool_flag(&mut cursor, token, &["--yesterday"])? {
+            set_once(&mut opts.yesterday, flag, "--yesterday")?;
+            continue;
+        }
         if let Some(flag) = take_bool_flag(&mut cursor, token, &["--week"])? {
             set_once(&mut opts.week, flag, "--week")?;
             continue;
@@ -1504,7 +1593,11 @@ fn calendar_availability(rest: &[String]) -> Result<CliAction, CliError> {
         if let Some(value) =
             take_str_flag(&mut cursor, token, &["--time-zone", "--timezone", "--tz"])?
         {
-            set_once(&mut opts.time_zone, value, "--time-zone")?;
+            set_once(
+                &mut opts.time_zone,
+                require_non_empty(value, "--time-zone")?,
+                "--time-zone",
+            )?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--attendee", "--attendees"])? {
@@ -1574,6 +1667,8 @@ struct EventFields {
     title_flag: Option<String>,
     start: Option<String>,
     end: Option<String>,
+    time_zone: Option<String>,
+    duration_minutes: Option<i64>,
     all_day: Option<bool>,
     location: Option<String>,
     description: Option<String>,
@@ -1610,12 +1705,48 @@ fn collect_event_fields(
             set_once(&mut fields.end, value, "--end")?;
             continue;
         }
-        if let Some(value) = take_str_flag(&mut cursor, token, &["--account", "--account-id"])? {
-            set_once(&mut fields.account, value, "--account")?;
+        if let Some(value) =
+            take_str_flag(&mut cursor, token, &["--time-zone", "--timezone", "--tz"])?
+        {
+            set_once(
+                &mut fields.time_zone,
+                require_non_empty(value, "--time-zone")?,
+                "--time-zone",
+            )?;
+            continue;
+        }
+        if let Some(value) = take_str_flag(&mut cursor, token, &["--duration"])? {
+            set_once(
+                &mut fields.duration_minutes,
+                parse_duration_minutes(&value, "--duration")?,
+                "--duration",
+            )?;
+            continue;
+        }
+        if let Some(value) = take_str_flag(&mut cursor, token, &["--duration-minutes"])? {
+            set_once(
+                &mut fields.duration_minutes,
+                parse_duration_minutes(&value, "--duration-minutes")?,
+                "--duration-minutes",
+            )?;
+            continue;
+        }
+        if let Some(value) =
+            take_str_flag(&mut cursor, token, &["--account", "--account-id", "-a"])?
+        {
+            set_once(
+                &mut fields.account,
+                require_non_empty(value, "--account")?,
+                "--account",
+            )?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--calendar", "--calendar-id"])? {
-            set_once(&mut fields.calendar, value, "--calendar")?;
+            set_once(
+                &mut fields.calendar,
+                require_non_empty(value, "--calendar")?,
+                "--calendar",
+            )?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--location"])? {
@@ -1644,7 +1775,11 @@ fn collect_event_fields(
         }
         if update {
             if let Some(value) = take_str_flag(&mut cursor, token, &["--event-id"])? {
-                set_once(&mut fields.event_id_flag, value, "--event-id")?;
+                set_once(
+                    &mut fields.event_id_flag,
+                    require_non_empty(value, "--event-id")?,
+                    "--event-id",
+                )?;
                 continue;
             }
         }
@@ -1656,35 +1791,125 @@ fn collect_event_fields(
     Ok(fields)
 }
 
+/// One resolved event bound: the string emitted to the tool plus
+/// its UTC instant for ordering checks and duration arithmetic.
+struct ResolvedBound {
+    text: String,
+    utc: chrono::DateTime<chrono::Utc>,
+}
+
+/// Resolves a `--start`/`--end` value. All-day bounds accept a
+/// keyword or strict `YYYY-MM-DD` date (emitted as-is) or an RFC
+/// 3339 timestamp; timed bounds accept RFC 3339 (verbatim) or a
+/// local `YYYY-MM-DD[T ]HH:MM[:SS]` datetime in `tz_name` (emitted
+/// as RFC 3339 in that zone).
+fn resolve_event_bound(
+    raw: &str,
+    all_day: bool,
+    tz_name: &str,
+    flag: &str,
+) -> Result<ResolvedBound, CliError> {
+    let trimmed = raw.trim();
+    if all_day {
+        if let Some(date) = range_bound_date(trimmed, tz_name, flag)? {
+            let rfc = date_start_rfc3339(date, tz_name, flag)?;
+            let utc = chrono::DateTime::parse_from_rfc3339(&rfc)
+                .map_err(|_| usage(format!("invalid date for {flag}: '{raw}'")))?
+                .with_timezone(&chrono::Utc);
+            return Ok(ResolvedBound {
+                text: date.format("%Y-%m-%d").to_string(),
+                utc,
+            });
+        }
+        if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+            return Ok(ResolvedBound {
+                text: trimmed.to_string(),
+                utc: parsed.with_timezone(&chrono::Utc),
+            });
+        }
+        return Err(usage(format!(
+            "invalid date for {flag}: '{raw}' (expected YYYY-MM-DD, today, tomorrow, yesterday, or RFC 3339)"
+        )));
+    }
+    let (text, utc) = parse_local_or_rfc3339(trimmed, tz_name, flag)?;
+    Ok(ResolvedBound { text, utc })
+}
+
 fn insert_event_fields(
     map: &mut Map<String, Value>,
     fields: EventFields,
     title: String,
+    create: bool,
 ) -> Result<(), CliError> {
-    let start = fields
+    let tz_name = fields.time_zone.clone().unwrap_or_else(default_time_zone);
+    let all_day = fields.all_day == Some(true);
+    if fields.duration_minutes.is_some() && fields.end.is_some() {
+        return Err(usage("--duration cannot be combined with --end"));
+    }
+    if fields.duration_minutes.is_some() && all_day {
+        return Err(usage("--duration cannot be combined with --all-day"));
+    }
+    let start_raw = fields
         .start
-        .filter(|value| !value.is_empty())
+        .clone()
+        .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| usage("calendar event requires --start <RFC3339|YYYY-MM-DD>"))?;
-    let end = fields
-        .end
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| usage("calendar event requires --end <RFC3339|YYYY-MM-DD>"))?;
-    if fields.all_day == Some(true) {
-        if validate_date(&start, "--start").is_err() {
-            validate_rfc3339(&start, "--start")?;
+    let start = resolve_event_bound(&start_raw, all_day, &tz_name, "--start")?;
+    let end = match (&fields.end, fields.duration_minutes) {
+        (Some(end_raw), _) => resolve_event_bound(end_raw, all_day, &tz_name, "--end")?,
+        (None, Some(minutes)) => {
+            let end_utc = start.utc + chrono::Duration::minutes(minutes);
+            ResolvedBound {
+                text: end_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                utc: end_utc,
+            }
         }
-        if validate_date(&end, "--end").is_err() {
-            validate_rfc3339(&end, "--end")?;
+        (None, None) if create && all_day => {
+            match range_bound_date(&start_raw, &tz_name, "--start")? {
+                Some(date) => {
+                    let end_date = date + chrono::Duration::days(1);
+                    let rfc = date_start_rfc3339(end_date, &tz_name, "--end")?;
+                    let end_utc = chrono::DateTime::parse_from_rfc3339(&rfc)
+                        .map_err(|_| usage("could not compute default event end"))?
+                        .with_timezone(&chrono::Utc);
+                    ResolvedBound {
+                        text: end_date.format("%Y-%m-%d").to_string(),
+                        utc: end_utc,
+                    }
+                }
+                None => {
+                    let end_utc = start.utc + chrono::Duration::days(1);
+                    ResolvedBound {
+                        text: end_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                        utc: end_utc,
+                    }
+                }
+            }
         }
-    } else {
-        validate_rfc3339(&start, "--start")?;
-        validate_rfc3339(&end, "--end")?;
+        (None, None) if create => {
+            let end_utc = start.utc + chrono::Duration::minutes(30);
+            ResolvedBound {
+                text: end_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                utc: end_utc,
+            }
+        }
+        (None, None) => {
+            return Err(usage(
+                "calendar event requires --end <RFC3339|YYYY-MM-DD> (or --duration)",
+            ))
+        }
+    };
+    if start.utc >= end.utc {
+        return Err(usage(format!(
+            "--start ({}) must be before --end ({})",
+            start.text, end.text
+        )));
     }
     insert_opt_str(map, "accountId", fields.account);
     insert_opt_str(map, "calendarId", fields.calendar);
     map.insert("title".to_string(), Value::String(title));
-    map.insert("start".to_string(), Value::String(start));
-    map.insert("end".to_string(), Value::String(end));
+    map.insert("start".to_string(), Value::String(start.text));
+    map.insert("end".to_string(), Value::String(end.text));
     insert_opt_bool(map, "allDay", fields.all_day);
     insert_opt_str(map, "location", fields.location);
     insert_opt_str(map, "description", fields.description);
@@ -1711,7 +1936,7 @@ fn calendar_create(rest: &[String]) -> Result<CliAction, CliError> {
         return Err(usage("calendar create requires a title"));
     }
     let mut map = Map::new();
-    insert_event_fields(&mut map, fields, title)?;
+    insert_event_fields(&mut map, fields, title, true)?;
     Ok(tool_call("create_event", map))
 }
 
@@ -1743,7 +1968,7 @@ fn calendar_update(rest: &[String]) -> Result<CliAction, CliError> {
         .ok_or_else(|| usage("calendar update requires --title <TITLE>"))?;
     let mut map = Map::new();
     map.insert("eventId".to_string(), Value::String(event_id));
-    insert_event_fields(&mut map, fields, title)?;
+    insert_event_fields(&mut map, fields, title, false)?;
     Ok(tool_call("update_event", map))
 }
 
@@ -1775,16 +2000,30 @@ fn calendar_respond(rest: &[String]) -> Result<CliAction, CliError> {
             after_dashes = true;
             continue;
         }
-        if let Some(value) = take_str_flag(&mut cursor, token, &["--account", "--account-id"])? {
-            set_once(&mut account, value, "--account")?;
+        if let Some(value) =
+            take_str_flag(&mut cursor, token, &["--account", "--account-id", "-a"])?
+        {
+            set_once(
+                &mut account,
+                require_non_empty(value, "--account")?,
+                "--account",
+            )?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--calendar", "--calendar-id"])? {
-            set_once(&mut calendar, value, "--calendar")?;
+            set_once(
+                &mut calendar,
+                require_non_empty(value, "--calendar")?,
+                "--calendar",
+            )?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--event-id"])? {
-            set_once(&mut event_id_flag, value, "--event-id")?;
+            set_once(
+                &mut event_id_flag,
+                require_non_empty(value, "--event-id")?,
+                "--event-id",
+            )?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--response"])? {
@@ -1874,7 +2113,7 @@ fn contacts_search(rest: &[String]) -> Result<CliAction, CliError> {
             after_dashes = true;
             continue;
         }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit"])? {
+        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit", "-n"])? {
             set_once(&mut limit, value, "--limit")?;
             continue;
         }
@@ -1927,7 +2166,7 @@ fn contacts_timeline(rest: &[String]) -> Result<CliAction, CliError> {
             after_dashes = true;
             continue;
         }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit"])? {
+        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit", "-n"])? {
             set_once(&mut limit, value, "--limit")?;
             continue;
         }
@@ -1935,12 +2174,22 @@ fn contacts_timeline(rest: &[String]) -> Result<CliAction, CliError> {
             set_once(&mut offset, value, "--offset")?;
             continue;
         }
-        if let Some(value) = take_str_flag(&mut cursor, token, &["--account", "--account-id"])? {
-            set_once(&mut account, value, "--account")?;
+        if let Some(value) =
+            take_str_flag(&mut cursor, token, &["--account", "--account-id", "-a"])?
+        {
+            set_once(
+                &mut account,
+                require_non_empty(value, "--account")?,
+                "--account",
+            )?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--contact-id"])? {
-            set_once(&mut contact_id_flag, value, "--contact-id")?;
+            set_once(
+                &mut contact_id_flag,
+                require_non_empty(value, "--contact-id")?,
+                "--contact-id",
+            )?;
             continue;
         }
         if token.starts_with('-') && token.len() > 1 {
@@ -1975,7 +2224,7 @@ fn contacts_keep_in_touch(rest: &[String]) -> Result<CliAction, CliError> {
                 "contacts keep-in-touch takes no positional arguments",
             ));
         }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit"])? {
+        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit", "-n"])? {
             set_once(&mut limit, value, "--limit")?;
             continue;
         }
@@ -2131,7 +2380,7 @@ fn meetings_list(rest: &[String]) -> Result<CliAction, CliError> {
             after_dashes = true;
             continue;
         }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit"])? {
+        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit", "-n"])? {
             set_once(&mut limit, value, "--limit")?;
             continue;
         }
@@ -2139,16 +2388,30 @@ fn meetings_list(rest: &[String]) -> Result<CliAction, CliError> {
             set_once(&mut offset, value, "--offset")?;
             continue;
         }
-        if let Some(value) = take_str_flag(&mut cursor, token, &["--account"])? {
-            set_once(&mut account, value, "--account")?;
+        if let Some(value) =
+            take_str_flag(&mut cursor, token, &["--account", "--account-id", "-a"])?
+        {
+            set_once(
+                &mut account,
+                require_non_empty(value, "--account")?,
+                "--account",
+            )?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--calendar"])? {
-            set_once(&mut calendar, value, "--calendar")?;
+            set_once(
+                &mut calendar,
+                require_non_empty(value, "--calendar")?,
+                "--calendar",
+            )?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--event-id"])? {
-            set_once(&mut event_id, value, "--event-id")?;
+            set_once(
+                &mut event_id,
+                require_non_empty(value, "--event-id")?,
+                "--event-id",
+            )?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--series"])? {
@@ -2211,7 +2474,7 @@ fn meetings_transcript(rest: &[String]) -> Result<CliAction, CliError> {
             after_dashes = true;
             continue;
         }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit"])? {
+        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit", "-n"])? {
             set_once(&mut limit, value, "--limit")?;
             continue;
         }
@@ -2220,7 +2483,11 @@ fn meetings_transcript(rest: &[String]) -> Result<CliAction, CliError> {
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--recording-id"])? {
-            set_once(&mut recording_id_flag, value, "--recording-id")?;
+            set_once(
+                &mut recording_id_flag,
+                require_non_empty(value, "--recording-id")?,
+                "--recording-id",
+            )?;
             continue;
         }
         if token.starts_with('-') && token.len() > 1 {
@@ -2262,16 +2529,30 @@ fn meetings_context(rest: &[String]) -> Result<CliAction, CliError> {
             after_dashes = true;
             continue;
         }
-        if let Some(value) = take_str_flag(&mut cursor, token, &["--account"])? {
-            set_once(&mut account, value, "--account")?;
+        if let Some(value) =
+            take_str_flag(&mut cursor, token, &["--account", "--account-id", "-a"])?
+        {
+            set_once(
+                &mut account,
+                require_non_empty(value, "--account")?,
+                "--account",
+            )?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--calendar"])? {
-            set_once(&mut calendar, value, "--calendar")?;
+            set_once(
+                &mut calendar,
+                require_non_empty(value, "--calendar")?,
+                "--calendar",
+            )?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--event-id", "--event"])? {
-            set_once(&mut event_id, value, "--event-id")?;
+            set_once(
+                &mut event_id,
+                require_non_empty(value, "--event-id")?,
+                "--event-id",
+            )?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--series"])? {
@@ -2355,16 +2636,30 @@ fn meetings_save_follow_through(rest: &[String]) -> Result<CliAction, CliError> 
             set_once(&mut attach_transcript, flag, "--attach-transcript")?;
             continue;
         }
-        if let Some(value) = take_str_flag(&mut cursor, token, &["--account"])? {
-            set_once(&mut account, value, "--account")?;
+        if let Some(value) =
+            take_str_flag(&mut cursor, token, &["--account", "--account-id", "-a"])?
+        {
+            set_once(
+                &mut account,
+                require_non_empty(value, "--account")?,
+                "--account",
+            )?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--calendar"])? {
-            set_once(&mut calendar, value, "--calendar")?;
+            set_once(
+                &mut calendar,
+                require_non_empty(value, "--calendar")?,
+                "--calendar",
+            )?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--event-id"])? {
-            set_once(&mut event_id, value, "--event-id")?;
+            set_once(
+                &mut event_id,
+                require_non_empty(value, "--event-id")?,
+                "--event-id",
+            )?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--series"])? {
@@ -2376,10 +2671,16 @@ fn meetings_save_follow_through(rest: &[String]) -> Result<CliAction, CliError> 
             token,
             &["--destination-note-id", "--note-id", "--destination"],
         )? {
-            set_once(&mut destination, value, "--destination-note-id")?;
+            set_once(
+                &mut destination,
+                require_non_empty(value, "--destination-note-id")?,
+                "--destination-note-id",
+            )?;
             continue;
         }
-        if let Some(value) = take_str_flag(&mut cursor, token, &["--expected-revision"])? {
+        if let Some(value) =
+            take_str_flag(&mut cursor, token, &["--expected-revision", "--revision"])?
+        {
             set_once(&mut expected_revision, value, "--expected-revision")?;
             continue;
         }
@@ -2400,7 +2701,11 @@ fn meetings_save_follow_through(rest: &[String]) -> Result<CliAction, CliError> 
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--recording-id"])? {
-            set_once(&mut recording_id, value, "--recording-id")?;
+            set_once(
+                &mut recording_id,
+                require_non_empty(value, "--recording-id")?,
+                "--recording-id",
+            )?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--items-json"])? {
@@ -2497,7 +2802,11 @@ fn meetings_save_follow_through(rest: &[String]) -> Result<CliAction, CliError> 
             token,
             &["--waiting-account", "--waiting-account-id"],
         )? {
-            set_once(&mut waiting_account, value, "--waiting-account")?;
+            set_once(
+                &mut waiting_account,
+                require_non_empty(value, "--waiting-account")?,
+                "--waiting-account",
+            )?;
             continue;
         }
         if token.starts_with('-') && token.len() > 1 {
@@ -2600,9 +2909,18 @@ fn meetings_save_follow_through(rest: &[String]) -> Result<CliAction, CliError> 
     };
     let destination = require_field(destination, "--destination-note-id <ID>")?;
     let expected_revision = require_field(expected_revision, "--expected-revision <REV>")?;
-    let operation_id = require_field(operation_id, "--operation-id <ID>")?;
-    let date = require_field(date, "--date <YYYY-MM-DD>")?;
-    validate_date(&date, "--date")?;
+    let operation_id = match operation_id {
+        Some(value) if !value.trim().is_empty() => value,
+        Some(_) => return Err(usage("missing value for --operation-id")),
+        None => uuid::Uuid::new_v4().to_string(),
+    };
+    let tz_name = default_time_zone();
+    let date = match date {
+        Some(value) => resolve_date_or_keyword(&value, &tz_name, "--date")?
+            .format("%Y-%m-%d")
+            .to_string(),
+        None => today_in_zone(&tz_name).format("%Y-%m-%d").to_string(),
+    };
     let meeting = require_field(meeting, "--meeting <NAME>")?;
     let mut map = Map::new();
     map.insert("eventRef".to_string(), event_ref);
@@ -2621,42 +2939,45 @@ fn meetings_save_follow_through(rest: &[String]) -> Result<CliAction, CliError> 
     Ok(tool_call("save_meeting_follow_through", map))
 }
 
-/// Parses `tasks <subcommand> ...`.
+/// Parses `tasks <subcommand> ...`. A bare `tasks` (or a leading
+/// flag) defaults to `list`; `ls` aliases it.
 #[allow(dead_code)]
 pub(crate) fn parse_tasks(args: &[String]) -> Result<CliAction, CliError> {
     let args = strip_group(args, "tasks");
     let Some((sub, rest)) = args.split_first() else {
-        return Err(usage(
-            "tasks requires a subcommand: list, create, update, promises, or today",
-        ));
+        return tasks_list(&[]);
     };
     match sub.as_str() {
         "-h" | "--help" => Ok(CliAction::Help {
             topic: Some("tasks".to_string()),
         }),
-        "list" => tasks_list(rest),
+        "list" | "ls" => tasks_list(rest),
         "create" => tasks_create(rest),
         "update" => tasks_update(rest),
         "promises" => tasks_promises(rest),
         "today" => tasks_today(rest),
-        other => Err(usage(format!("unknown tasks subcommand: {other}"))),
+        other if other.starts_with('-') => tasks_list(args),
+        other => Err(unknown_subcommand(
+            "tasks",
+            other,
+            &["list", "ls", "create", "update", "promises", "today"],
+        )),
     }
 }
 
-/// Parses `notes <subcommand> ...`.
+/// Parses `notes <subcommand> ...`. A bare `notes` (or a leading
+/// flag) defaults to `list`; `ls` aliases it.
 #[allow(dead_code)]
 pub(crate) fn parse_notes(args: &[String]) -> Result<CliAction, CliError> {
     let args = strip_group(args, "notes");
     let Some((sub, rest)) = args.split_first() else {
-        return Err(usage(
-            "notes requires a subcommand: list, search, get, daily, create, update, append-daily, or add",
-        ));
+        return notes_list(&[]);
     };
     match sub.as_str() {
         "-h" | "--help" => Ok(CliAction::Help {
             topic: Some("notes".to_string()),
         }),
-        "list" => notes_list(rest),
+        "list" | "ls" => notes_list(rest),
         "search" => notes_search(rest),
         "get" => notes_get(rest),
         "daily" => notes_daily(rest),
@@ -2664,29 +2985,48 @@ pub(crate) fn parse_notes(args: &[String]) -> Result<CliAction, CliError> {
         "update" => notes_update(rest),
         "append-daily" => notes_append_daily(rest),
         "add" => notes_add(rest),
-        other => Err(usage(format!("unknown notes subcommand: {other}"))),
+        other if other.starts_with('-') => notes_list(args),
+        other => Err(unknown_subcommand(
+            "notes",
+            other,
+            &[
+                "list",
+                "ls",
+                "search",
+                "get",
+                "daily",
+                "create",
+                "update",
+                "append-daily",
+                "add",
+            ],
+        )),
     }
 }
 
-/// Parses `calendar <subcommand> ...`.
+/// Parses `calendar <subcommand> ...`. A bare `calendar` (or a
+/// leading flag) defaults to `list`; `ls` aliases it.
 #[allow(dead_code)]
 pub(crate) fn parse_calendar(args: &[String]) -> Result<CliAction, CliError> {
     let args = strip_group(args, "calendar");
     let Some((sub, rest)) = args.split_first() else {
-        return Err(usage(
-            "calendar requires a subcommand: list, availability, create, update, or respond",
-        ));
+        return calendar_list(&[]);
     };
     match sub.as_str() {
         "-h" | "--help" => Ok(CliAction::Help {
             topic: Some("calendar".to_string()),
         }),
-        "list" => calendar_list(rest),
+        "list" | "ls" => calendar_list(rest),
         "availability" => calendar_availability(rest),
         "create" => calendar_create(rest),
         "update" => calendar_update(rest),
         "respond" => calendar_respond(rest),
-        other => Err(usage(format!("unknown calendar subcommand: {other}"))),
+        other if other.starts_with('-') => calendar_list(args),
+        other => Err(unknown_subcommand(
+            "calendar",
+            other,
+            &["list", "ls", "availability", "create", "update", "respond"],
+        )),
     }
 }
 
@@ -2702,7 +3042,7 @@ fn contacts_list(rest: &[String]) -> Result<CliAction, CliError> {
         if token == "--" {
             return Err(usage("contacts list takes no positional arguments"));
         }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit"])? {
+        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit", "-n"])? {
             set_once(&mut limit, value, "--limit")?;
             continue;
         }
@@ -2725,40 +3065,47 @@ fn contacts_list(rest: &[String]) -> Result<CliAction, CliError> {
 pub(crate) fn parse_contacts(args: &[String]) -> Result<CliAction, CliError> {
     let args = strip_group(args, "contacts");
     let Some((sub, rest)) = args.split_first() else {
-        return Err(usage(
-            "contacts requires a subcommand: list, search, timeline, or keep-in-touch",
-        ));
+        return contacts_list(&[]);
     };
     match sub.as_str() {
         "-h" | "--help" => Ok(CliAction::Help {
             topic: Some("contacts".to_string()),
         }),
-        "list" => contacts_list(rest),
+        "list" | "ls" => contacts_list(rest),
         "search" => contacts_search(rest),
         "timeline" => contacts_timeline(rest),
         "keep-in-touch" => contacts_keep_in_touch(rest),
-        other => Err(usage(format!("unknown contacts subcommand: {other}"))),
+        other if other.starts_with('-') => contacts_list(args),
+        other => Err(unknown_subcommand(
+            "contacts",
+            other,
+            &["list", "ls", "search", "timeline", "keep-in-touch"],
+        )),
     }
 }
 
-/// Parses `meetings <subcommand> ...`.
+/// Parses `meetings <subcommand> ...`. A bare `meetings` (or a
+/// leading flag) defaults to `list`; `ls` aliases it.
 #[allow(dead_code)]
 pub(crate) fn parse_meetings(args: &[String]) -> Result<CliAction, CliError> {
     let args = strip_group(args, "meetings");
     let Some((sub, rest)) = args.split_first() else {
-        return Err(usage(
-            "meetings requires a subcommand: list, transcript, context, or save-follow-through",
-        ));
+        return meetings_list(&[]);
     };
     match sub.as_str() {
         "-h" | "--help" => Ok(CliAction::Help {
             topic: Some("meetings".to_string()),
         }),
-        "list" => meetings_list(rest),
+        "list" | "ls" => meetings_list(rest),
         "transcript" => meetings_transcript(rest),
         "context" => meetings_context(rest),
         "save-follow-through" => meetings_save_follow_through(rest),
-        other => Err(usage(format!("unknown meetings subcommand: {other}"))),
+        other if other.starts_with('-') => meetings_list(args),
+        other => Err(unknown_subcommand(
+            "meetings",
+            other,
+            &["list", "ls", "transcript", "context", "save-follow-through"],
+        )),
     }
 }
 
@@ -2950,7 +3297,8 @@ mod tests {
         assert_eq!(parsed.account_id, None);
         assert_keys(&args, &[]);
         assert_usage(parse_tasks(&s(&["today", "--bogus"])));
-        assert_usage(parse_tasks(&s(&[])));
+        // Bare `tasks` defaults to list.
+        let _ = call(parse_tasks(&s(&[])).unwrap(), "list_tasks");
         assert_usage(parse_tasks(&s(&["bogus"])));
     }
 
@@ -3102,7 +3450,20 @@ mod tests {
             "--body",
             "b",
         ])));
-        assert_usage(parse_notes(&s(&["append-daily", "--text", "a"])));
+        // With no date anywhere, append-daily defaults to today.
+        let args = call(
+            parse_notes(&s(&["append-daily", "--text", "a"])).unwrap(),
+            "append_daily_note",
+        );
+        let parsed: AppendDailyNoteIn = serde_json::from_value(args).unwrap();
+        assert_eq!(parsed.text, "a");
+        assert_eq!(
+            parsed.date,
+            chrono::Local::now()
+                .date_naive()
+                .format("%Y-%m-%d")
+                .to_string()
+        );
 
         let args = call(
             parse_notes(&s(&[
@@ -3702,8 +4063,23 @@ mod tests {
             (parse_contacts, "contacts"),
             (parse_meetings, "meetings"),
         ] {
-            assert_usage(parse(&s(&[])));
+            // Bare groups default to list; `ls` aliases it.
+            assert!(matches!(
+                parse(&s(&[])).unwrap(),
+                CliAction::ToolCall { .. }
+            ));
+            assert!(matches!(
+                parse(&s(&["ls"])).unwrap(),
+                CliAction::ToolCall { .. }
+            ));
             assert_usage(parse(&s(&["bogus"])));
+            let err = parse(&s(&["lst"])).unwrap_err();
+            assert_eq!(err.exit_code, 2);
+            assert!(
+                err.message.contains("did you mean 'list'"),
+                "{group}: {}",
+                err.message
+            );
             assert!(matches!(
                 parse(&s(&[group, "--help"])).unwrap(),
                 CliAction::Help { .. }
@@ -4284,5 +4660,931 @@ mod tests {
         assert_eq!(c_paged, serde_json::json!({ "limit": 10, "offset": 5 }));
         assert_usage(parse_contacts(&s(&["list", "extra"])));
         assert_usage(parse_contacts(&s(&["list", "--bogus", "x"])));
+    }
+
+    #[test]
+    fn bare_workspace_groups_default_to_list_with_ls_alias() {
+        let _ = call(parse_tasks(&s(&[])).unwrap(), "list_tasks");
+        let _ = call(parse_tasks(&s(&["tasks"])).unwrap(), "list_tasks");
+        let _ = call(parse_tasks(&s(&["ls"])).unwrap(), "list_tasks");
+        let args = call(parse_tasks(&s(&["-n", "3"])).unwrap(), "list_tasks");
+        assert_eq!(args["limit"], 3);
+
+        let _ = call(parse_notes(&s(&[])).unwrap(), "list_notes");
+        let args = call(
+            parse_notes(&s(&["ls", "--limit", "2"])).unwrap(),
+            "list_notes",
+        );
+        assert_eq!(args["limit"], 2);
+
+        let _ = call(parse_calendar(&s(&[])).unwrap(), "list_events");
+        let _ = call(parse_calendar(&s(&["ls"])).unwrap(), "list_events");
+
+        let _ = call(parse_contacts(&s(&[])).unwrap(), "search_contacts");
+        let _ = call(parse_contacts(&s(&["ls"])).unwrap(), "search_contacts");
+
+        let _ = call(parse_meetings(&s(&[])).unwrap(), "list_recordings");
+        let _ = call(parse_meetings(&s(&["ls"])).unwrap(), "list_recordings");
+
+        assert_usage(parse_notes(&s(&["--bogus"])));
+        assert_usage(parse_tasks(&s(&["--bogus", "x"])));
+    }
+
+    #[test]
+    fn short_flags_aliases_and_blank_values_across_workspace() {
+        // `-n` / `-a` wherever --limit / --account exist.
+        let args = call(
+            parse_tasks(&s(&["list", "-n", "2", "-a", "a@x.io"])).unwrap(),
+            "list_tasks",
+        );
+        assert_eq!(args["limit"], 2);
+        assert_eq!(args["accountId"], "a@x.io");
+        let args = call(
+            parse_notes(&s(&["search", "q", "-n", "1"])).unwrap(),
+            "search_notes",
+        );
+        assert_eq!(args["limit"], 1);
+        let args = call(
+            parse_contacts(&s(&["search", "Ana", "-n", "7"])).unwrap(),
+            "search_contacts",
+        );
+        assert_eq!(args["limit"], 7);
+        let args = call(
+            parse_calendar(&s(&["respond", "ev1", "accepted", "-a", "a@x.io"])).unwrap(),
+            "respond_to_event",
+        );
+        assert_eq!(args["accountId"], "a@x.io");
+
+        // `--account-id` on meetings list/context.
+        let args = call(
+            parse_meetings(&s(&[
+                "list",
+                "--account-id",
+                "a@x.io",
+                "--calendar",
+                "cal",
+                "--event-id",
+                "ev",
+            ]))
+            .unwrap(),
+            "list_recordings",
+        );
+        assert_eq!(args["eventRef"]["account"], "a@x.io");
+        assert_eq!(args["eventRef"]["calendar"], "cal");
+        let args = call(
+            parse_meetings(&s(&[
+                "context",
+                "-a",
+                "a@x.io",
+                "--calendar",
+                "cal",
+                "--event-id",
+                "ev",
+            ]))
+            .unwrap(),
+            "get_meeting_context",
+        );
+        assert_eq!(args["account"], "a@x.io");
+
+        // `--tz` on tasks create/update.
+        let args = call(
+            parse_tasks(&s(&[
+                "create",
+                "x",
+                "--tz",
+                "Europe/London",
+                "--due",
+                "2030-01-01 09:00",
+            ]))
+            .unwrap(),
+            "create_task",
+        );
+        assert_eq!(args["timeZone"], "Europe/London");
+        let args = call(
+            parse_tasks(&s(&["update", "t1", "--tz", "UTC"])).unwrap(),
+            "update_task",
+        );
+        assert_eq!(args["timeZone"], "UTC");
+
+        // `--revision` spells the expected-value flags on notes.
+        let args = call(
+            parse_notes(&s(&[
+                "update",
+                "n1",
+                "--revision",
+                "2030-01-01T00:00:00Z",
+                "--title",
+                "New",
+            ]))
+            .unwrap(),
+            "update_note",
+        );
+        assert_eq!(args["expectedUpdatedAt"], "2030-01-01T00:00:00Z");
+        let args = call(
+            parse_notes(&s(&[
+                "append-daily",
+                "2030-01-01",
+                "--text",
+                "hi",
+                "--revision",
+                "rev-1",
+            ]))
+            .unwrap(),
+            "append_daily_note",
+        );
+        assert_eq!(args["expectedUpdatedAt"], "rev-1");
+        let args = call(
+            parse_notes(&s(&[
+                "add",
+                "--thread-id",
+                "t1",
+                "--message-id",
+                "m1",
+                "--date-label",
+                "L",
+                "--target-note-id",
+                "n1",
+                "--revision",
+                "rev-2",
+            ]))
+            .unwrap(),
+            "add_to_note",
+        );
+        assert_eq!(args["expectedUpdatedAt"], "rev-2");
+
+        // Blank identifier values are refused.
+        assert_usage(parse_calendar(&s(&[
+            "respond",
+            "ev1",
+            "accepted",
+            "--calendar",
+            " ",
+        ])));
+        assert_usage(parse_calendar(&s(&[
+            "respond",
+            "ev1",
+            "accepted",
+            "--event-id",
+            "",
+        ])));
+        assert_usage(parse_notes(&s(&["get", "--note-id", " "])));
+        assert_usage(parse_notes(&s(&[
+            "update",
+            "--note-id",
+            "",
+            "--revision",
+            "r",
+            "--title",
+            "x",
+        ])));
+        assert_usage(parse_contacts(&s(&["timeline", "--contact-id", ""])));
+        assert_usage(parse_contacts(&s(&["timeline", "c1", "--account", " "])));
+        assert_usage(parse_meetings(&s(&["transcript", "--recording-id", " "])));
+        assert_usage(parse_meetings(&s(&["list", "--calendar", ""])));
+        assert_usage(parse_tasks(&s(&["update", "t1", "--task-id", ""])));
+        assert_usage(parse_tasks(&s(&["create", "x", "--time-zone", " "])));
+        assert_usage(parse_tasks(&s(&["create", "x", "-a", ""])));
+        assert_usage(parse_notes(&s(&[
+            "add",
+            "--thread-id",
+            " ",
+            "--message-id",
+            "m1",
+            "--date-label",
+            "L",
+            "--target-note-id",
+            "n1",
+        ])));
+        assert_usage(parse_notes(&s(&[
+            "add",
+            "--thread-id",
+            "t1",
+            "--message-id",
+            "",
+            "--date-label",
+            "L",
+            "--target-note-id",
+            "n1",
+        ])));
+    }
+
+    #[test]
+    fn notes_daily_and_append_daily_accept_keywords_and_default_today() {
+        let today = chrono::Local::now().date_naive();
+        let fmt = |date: chrono::NaiveDate| date.format("%Y-%m-%d").to_string();
+        for (raw, expected) in [
+            ("today", today),
+            ("tomorrow", today + chrono::Duration::days(1)),
+            ("yesterday", today - chrono::Duration::days(1)),
+        ] {
+            let args = call(parse_notes(&s(&["daily", raw])).unwrap(), "get_daily_note");
+            assert_eq!(args["date"], fmt(expected), "{raw}");
+            let args = call(
+                parse_notes(&s(&["daily", "--date", raw])).unwrap(),
+                "get_daily_note",
+            );
+            assert_eq!(args["date"], fmt(expected), "{raw}");
+            let args = call(
+                parse_notes(&s(&["append-daily", raw, "--text", "hi"])).unwrap(),
+                "append_daily_note",
+            );
+            assert_eq!(args["date"], fmt(expected), "{raw}");
+            let args = call(
+                parse_notes(&s(&["append-daily", "--date", raw, "--text", "hi"])).unwrap(),
+                "append_daily_note",
+            );
+            assert_eq!(args["date"], fmt(expected), "{raw}");
+        }
+        // Bare daily and dateless append-daily both mean today.
+        let args = call(parse_notes(&s(&["daily"])).unwrap(), "get_daily_note");
+        assert_eq!(args["date"], fmt(today));
+        let args = call(
+            parse_notes(&s(&["append-daily", "--text", "hi"])).unwrap(),
+            "append_daily_note",
+        );
+        assert_eq!(args["date"], fmt(today));
+
+        assert_usage(parse_notes(&s(&["daily", "2026-13-45"])));
+        assert_usage(parse_notes(&s(&[
+            "append-daily",
+            "2026-13-45",
+            "--text",
+            "hi",
+        ])));
+        assert_usage(parse_notes(&s(&[
+            "append-daily",
+            "--date",
+            "2026-13-45",
+            "--text",
+            "hi",
+        ])));
+
+        // Flag and positional resolving to the same date agree;
+        // different dates conflict.
+        let args = call(
+            parse_notes(&s(&[
+                "append-daily",
+                "today",
+                "--date",
+                "today",
+                "--text",
+                "hi",
+            ]))
+            .unwrap(),
+            "append_daily_note",
+        );
+        assert_eq!(args["date"], fmt(today));
+        assert_usage(parse_notes(&s(&[
+            "append-daily",
+            "today",
+            "--date",
+            "tomorrow",
+            "--text",
+            "hi",
+        ])));
+    }
+
+    #[test]
+    fn notes_list_daily_dates_accept_keywords() {
+        let today = chrono::Local::now().date_naive();
+        let fmt = |date: chrono::NaiveDate| date.format("%Y-%m-%d").to_string();
+        let args = call(
+            parse_notes(&s(&[
+                "list",
+                "--filter",
+                "daily_dates",
+                "--from",
+                "today",
+                "--to",
+                "tomorrow",
+            ]))
+            .unwrap(),
+            "list_notes",
+        );
+        assert_eq!(args["from"], fmt(today));
+        assert_eq!(args["to"], fmt(today + chrono::Duration::days(1)));
+
+        let args = call(
+            parse_notes(&s(&[
+                "list",
+                "--filter",
+                "daily_dates",
+                "--from",
+                "yesterday",
+            ]))
+            .unwrap(),
+            "list_notes",
+        );
+        assert_eq!(args["from"], fmt(today - chrono::Duration::days(1)));
+        assert_eq!(args["to"], fmt(today));
+
+        let args = call(
+            parse_notes(&s(&[
+                "list",
+                "--filter",
+                "daily_dates",
+                "--to",
+                "yesterday",
+            ]))
+            .unwrap(),
+            "list_notes",
+        );
+        assert_eq!(args["to"], fmt(today - chrono::Duration::days(1)));
+        assert_eq!(args["from"], fmt(today - chrono::Duration::days(30)));
+
+        assert_usage(parse_notes(&s(&[
+            "list",
+            "--filter",
+            "daily_dates",
+            "--from",
+            "2026-13-45",
+        ])));
+        assert_usage(parse_notes(&s(&[
+            "list",
+            "--filter",
+            "daily_dates",
+            "--from",
+            "tomorrow",
+            "--to",
+            "yesterday",
+        ])));
+    }
+
+    #[test]
+    fn tasks_due_accepts_keywords_and_space_datetimes() {
+        let utc_today = chrono::Utc::now().date_naive();
+        let fmt = |date: chrono::NaiveDate| date.format("%Y-%m-%d").to_string();
+        for (raw, expected) in [
+            ("today", utc_today),
+            ("tomorrow", utc_today + chrono::Duration::days(1)),
+            ("yesterday", utc_today - chrono::Duration::days(1)),
+            ("TODAY", utc_today),
+        ] {
+            let args = call(
+                parse_tasks(&s(&["create", "x", "--due", raw, "--time-zone", "UTC"])).unwrap(),
+                "create_task",
+            );
+            assert_eq!(args["dueValue"], fmt(expected), "{raw}");
+            assert_eq!(args["dueKind"], "date", "{raw}");
+            assert_eq!(args["timeZone"], "UTC", "{raw}");
+        }
+        // Space datetimes normalize to `T`, kind datetime, and the
+        // system zone is filled in when none is given.
+        let args = call(
+            parse_tasks(&s(&["create", "x", "--due", "2030-01-01 09:00"])).unwrap(),
+            "create_task",
+        );
+        assert_eq!(args["dueValue"], "2030-01-01T09:00");
+        assert_eq!(args["dueKind"], "datetime");
+        assert_eq!(args["timeZone"], default_time_zone());
+
+        // An explicit zone (here via --due-value + --tz) wins.
+        let args = call(
+            parse_tasks(&s(&[
+                "update",
+                "t1",
+                "--due-value",
+                "2030-01-01 09:00:00",
+                "--tz",
+                "Europe/London",
+            ]))
+            .unwrap(),
+            "update_task",
+        );
+        assert_eq!(args["dueValue"], "2030-01-01T09:00:00");
+        assert_eq!(args["dueKind"], "datetime");
+        assert_eq!(args["timeZone"], "Europe/London");
+
+        // Date dues carry no default zone.
+        let args = call(
+            parse_tasks(&s(&["create", "x", "--due", "2030-01-01"])).unwrap(),
+            "create_task",
+        );
+        assert!(args.get("timeZone").is_none(), "{args}");
+
+        assert_usage(parse_tasks(&s(&[
+            "create",
+            "x",
+            "--due",
+            "2030-13-01 09:00",
+        ])));
+        assert_usage(parse_tasks(&s(&[
+            "create",
+            "x",
+            "--due-kind",
+            "none",
+            "--due",
+            "today",
+        ])));
+    }
+
+    #[test]
+    fn calendar_range_accepts_keywords_local_datetimes_and_yesterday() {
+        let today = chrono::Utc::now().date_naive();
+        let fmt = |date: chrono::NaiveDate| date.format("%Y-%m-%d").to_string();
+
+        // --yesterday: the single day starting yesterday 00:00 UTC.
+        let args = call(
+            parse_calendar(&s(&["list", "--yesterday", "--time-zone", "UTC"])).unwrap(),
+            "list_events",
+        );
+        assert_eq!(
+            args["timeMin"],
+            format!("{}T00:00:00Z", fmt(today - chrono::Duration::days(1)))
+        );
+        assert_eq!(args["timeMax"], format!("{}T00:00:00Z", fmt(today)));
+
+        // Keyword bounds cover whole days.
+        let args = call(
+            parse_calendar(&s(&[
+                "list",
+                "--from",
+                "today",
+                "--to",
+                "today",
+                "--time-zone",
+                "UTC",
+            ]))
+            .unwrap(),
+            "list_events",
+        );
+        assert_eq!(args["timeMin"], format!("{}T00:00:00Z", fmt(today)));
+        assert_eq!(
+            args["timeMax"],
+            format!("{}T00:00:00Z", fmt(today + chrono::Duration::days(1)))
+        );
+
+        // A lone keyword --from spans 7 days from that date.
+        let args = call(
+            parse_calendar(&s(&["list", "--from", "tomorrow", "--time-zone", "UTC"])).unwrap(),
+            "list_events",
+        );
+        assert_eq!(
+            args["timeMin"],
+            format!("{}T00:00:00Z", fmt(today + chrono::Duration::days(1)))
+        );
+        assert_eq!(
+            args["timeMax"],
+            format!("{}T00:00:00Z", fmt(today + chrono::Duration::days(8)))
+        );
+
+        // Local datetimes resolve in the named zone (EST in January).
+        let args = call(
+            parse_calendar(&s(&[
+                "availability",
+                "--from",
+                "2030-01-01T09:00",
+                "--to",
+                "2030-01-01 17:00",
+                "--time-zone",
+                "America/New_York",
+            ]))
+            .unwrap(),
+            "find_availability",
+        );
+        assert!(
+            args["rangeStart"]
+                .as_str()
+                .expect("rangeStart")
+                .contains("-05:00"),
+            "{args}"
+        );
+        assert!(
+            args["rangeEnd"]
+                .as_str()
+                .expect("rangeEnd")
+                .contains("17:00"),
+            "{args}"
+        );
+
+        // --today=false is not the preset, so --yesterday still applies.
+        let _ = call(
+            parse_calendar(&s(&[
+                "list",
+                "--today=false",
+                "--yesterday",
+                "--time-zone",
+                "UTC",
+            ]))
+            .unwrap(),
+            "list_events",
+        );
+
+        assert_usage(parse_calendar(&s(&["list", "--yesterday", "--today"])));
+        assert_usage(parse_calendar(&s(&["list", "--yesterday", "--week"])));
+        assert_usage(parse_calendar(&s(&["list", "--yesterday", "--days", "2"])));
+        assert_usage(parse_calendar(&s(&[
+            "list",
+            "--yesterday",
+            "--from",
+            "2030-01-01",
+        ])));
+        assert_usage(parse_calendar(&s(&[
+            "list",
+            "--yesterday",
+            "--to",
+            "2030-01-01",
+        ])));
+        assert_usage(parse_calendar(&s(&[
+            "availability",
+            "--yesterday",
+            "--today",
+        ])));
+    }
+
+    #[test]
+    fn calendar_create_update_durations_local_times_and_defaults() {
+        // Timed create without end/duration defaults to +30 minutes.
+        let args = call(
+            parse_calendar(&s(&[
+                "create",
+                "--title",
+                "x",
+                "--start",
+                "2030-01-02T09:00:00Z",
+            ]))
+            .unwrap(),
+            "create_event",
+        );
+        assert_eq!(args["end"], "2030-01-02T09:30:00Z");
+
+        // Local starts resolve in --tz; the default end follows.
+        let args = call(
+            parse_calendar(&s(&[
+                "create",
+                "--title",
+                "x",
+                "--start",
+                "2030-01-02 09:00",
+                "--tz",
+                "America/New_York",
+            ]))
+            .unwrap(),
+            "create_event",
+        );
+        assert!(
+            args["start"].as_str().expect("start").contains("-05:00"),
+            "{args}"
+        );
+        assert_eq!(args["end"], "2030-01-02T14:30:00Z");
+
+        // --duration / --duration-minutes spellings.
+        for (flag, value, expected_end) in [
+            ("--duration", "1h", "2030-01-02T10:00:00Z"),
+            ("--duration", "1h30m", "2030-01-02T10:30:00Z"),
+            ("--duration", "45", "2030-01-02T09:45:00Z"),
+            ("--duration-minutes", "45", "2030-01-02T09:45:00Z"),
+        ] {
+            let argv: Vec<String> = [
+                "create",
+                "--title",
+                "x",
+                "--start",
+                "2030-01-02T09:00:00Z",
+                flag,
+                value,
+            ]
+            .iter()
+            .map(|part| part.to_string())
+            .collect();
+            let args = call(parse_calendar(&argv).unwrap(), "create_event");
+            assert_eq!(args["end"], expected_end, "{flag} {value}");
+        }
+
+        assert_usage(parse_calendar(&s(&[
+            "create",
+            "--title",
+            "x",
+            "--start",
+            "2030-01-02T09:00:00Z",
+            "--end",
+            "2030-01-02T10:00:00Z",
+            "--duration",
+            "1h",
+        ])));
+        assert_usage(parse_calendar(&s(&[
+            "create",
+            "--title",
+            "x",
+            "--all-day",
+            "--start",
+            "2030-01-02",
+            "--duration",
+            "1h",
+        ])));
+        assert_usage(parse_calendar(&s(&[
+            "create",
+            "--title",
+            "x",
+            "--start",
+            "2030-01-02T09:00:00Z",
+            "--duration",
+            "0m",
+        ])));
+        assert_usage(parse_calendar(&s(&[
+            "create",
+            "--title",
+            "x",
+            "--start",
+            "2030-01-02T09:00:00Z",
+            "--duration",
+            "bogus",
+        ])));
+        assert_usage(parse_calendar(&s(&[
+            "create",
+            "--title",
+            "x",
+            "--start",
+            "2030-01-02T09:00:00Z",
+            "--duration",
+            "1h",
+            "--duration-minutes",
+            "30",
+        ])));
+
+        // All-day create: keyword start, default end is start + 1 day.
+        let today = chrono::Utc::now().date_naive();
+        let fmt = |date: chrono::NaiveDate| date.format("%Y-%m-%d").to_string();
+        let args = call(
+            parse_calendar(&s(&[
+                "create",
+                "--title",
+                "x",
+                "--all-day",
+                "--start",
+                "tomorrow",
+                "--time-zone",
+                "UTC",
+            ]))
+            .unwrap(),
+            "create_event",
+        );
+        assert_eq!(args["start"], fmt(today + chrono::Duration::days(1)));
+        assert_eq!(args["end"], fmt(today + chrono::Duration::days(2)));
+
+        // start must precede end, for both timed and all-day events.
+        assert_usage(parse_calendar(&s(&[
+            "create",
+            "--title",
+            "x",
+            "--start",
+            "2030-01-02T10:00:00Z",
+            "--end",
+            "2030-01-02T09:00:00Z",
+        ])));
+        assert_usage(parse_calendar(&s(&[
+            "create",
+            "--title",
+            "x",
+            "--start",
+            "2030-01-02T09:00:00Z",
+            "--end",
+            "2030-01-02T09:00:00Z",
+        ])));
+        assert_usage(parse_calendar(&s(&[
+            "create",
+            "--title",
+            "x",
+            "--all-day",
+            "--start",
+            "2030-01-02",
+            "--end",
+            "2030-01-02",
+        ])));
+        assert_usage(parse_calendar(&s(&[
+            "create",
+            "--title",
+            "x",
+            "--all-day",
+            "--start",
+            "2030-01-03",
+            "--end",
+            "2030-01-02",
+        ])));
+
+        // Update computes end from --duration but still requires
+        // one of --end / --duration.
+        let args = call(
+            parse_calendar(&s(&[
+                "update",
+                "ev1",
+                "--title",
+                "x",
+                "--start",
+                "2030-01-02T09:00",
+                "--duration",
+                "2h",
+                "--time-zone",
+                "UTC",
+            ]))
+            .unwrap(),
+            "update_event",
+        );
+        assert_eq!(args["end"], "2030-01-02T11:00:00Z");
+        assert_usage(parse_calendar(&s(&[
+            "update",
+            "ev1",
+            "--title",
+            "x",
+            "--start",
+            "2030-01-02T09:00:00Z",
+        ])));
+
+        // Timed starts do not take keywords or bare dates.
+        assert_usage(parse_calendar(&s(&[
+            "create", "--title", "x", "--start", "today",
+        ])));
+        assert_usage(parse_calendar(&s(&[
+            "create",
+            "--title",
+            "x",
+            "--start",
+            "2030-01-02T09:00:00Z",
+            "--tz",
+            " ",
+        ])));
+    }
+
+    #[test]
+    fn meetings_save_follow_through_defaults_date_and_operation_id() {
+        let today = chrono::Local::now()
+            .date_naive()
+            .format("%Y-%m-%d")
+            .to_string();
+        let args = call(
+            parse_meetings(&s(&[
+                "save-follow-through",
+                "--account-id",
+                "a@x.io",
+                "--calendar",
+                "cal",
+                "--event-id",
+                "ev",
+                "--destination-note-id",
+                "n1",
+                "--revision",
+                "rev1",
+                "--meeting",
+                "Sync",
+                "--decision",
+                "Ship it",
+            ]))
+            .unwrap(),
+            "save_meeting_follow_through",
+        );
+        assert_eq!(args["date"], today);
+        let operation_id = args["operationId"].as_str().expect("operationId");
+        assert!(
+            uuid::Uuid::parse_str(operation_id).is_ok(),
+            "{operation_id}"
+        );
+        assert_eq!(args["expectedRevision"], "rev1");
+        assert_eq!(args["eventRef"]["account"], "a@x.io");
+
+        // Explicit keyword date and operation id still win.
+        let tomorrow = (chrono::Local::now().date_naive() + chrono::Duration::days(1))
+            .format("%Y-%m-%d")
+            .to_string();
+        let args = call(
+            parse_meetings(&s(&[
+                "save-follow-through",
+                "--account",
+                "a@x.io",
+                "--calendar",
+                "cal",
+                "--event-id",
+                "ev",
+                "--destination-note-id",
+                "n1",
+                "--expected-revision",
+                "rev1",
+                "--operation-id",
+                "op-1",
+                "--date",
+                "tomorrow",
+                "--meeting",
+                "Sync",
+                "--decision",
+                "Ship it",
+            ]))
+            .unwrap(),
+            "save_meeting_follow_through",
+        );
+        assert_eq!(args["date"], tomorrow);
+        assert_eq!(args["operationId"], "op-1");
+
+        assert_usage(parse_meetings(&s(&[
+            "save-follow-through",
+            "--account",
+            "a@x.io",
+            "--calendar",
+            "cal",
+            "--event-id",
+            "ev",
+            "--destination-note-id",
+            "n1",
+            "--expected-revision",
+            "rev1",
+            "--operation-id",
+            " ",
+            "--meeting",
+            "Sync",
+            "--decision",
+            "Ship it",
+        ])));
+        assert_usage(parse_meetings(&s(&[
+            "save-follow-through",
+            "--account",
+            "a@x.io",
+            "--calendar",
+            " ",
+            "--event-id",
+            "ev",
+            "--destination-note-id",
+            "n1",
+            "--expected-revision",
+            "rev1",
+            "--meeting",
+            "Sync",
+            "--decision",
+            "Ship it",
+        ])));
+    }
+
+    #[test]
+    fn dash_body_is_stdin_shorthand_and_conflicts_with_file_sources() {
+        // `-` counts as the stdin source, so pairing it with the
+        // file or explicit-stdin spellings is refused up front.
+        assert_usage(parse_notes(&s(&[
+            "create",
+            "--title",
+            "t",
+            "--body",
+            "-",
+            "--body-stdin",
+        ])));
+        assert_usage(parse_notes(&s(&[
+            "create",
+            "--title",
+            "t",
+            "--body",
+            "-",
+            "--body-file",
+            "/tmp/x",
+        ])));
+        assert_usage(parse_notes(&s(&[
+            "update",
+            "n1",
+            "--expected-updated-at",
+            "2030-01-01T00:00:00Z",
+            "--body",
+            "-",
+            "--body-file",
+            "/tmp/x",
+        ])));
+        assert_usage(parse_notes(&s(&[
+            "append-daily",
+            "2030-01-01",
+            "--text",
+            "-",
+            "--text-file",
+            "/tmp/x",
+        ])));
+        assert_usage(parse_notes(&s(&[
+            "append-daily",
+            "2030-01-01",
+            "--text",
+            "-",
+            "--text-stdin",
+        ])));
+        assert_usage(parse_notes(&s(&[
+            "add",
+            "--thread-id",
+            "t1",
+            "--message-id",
+            "m1",
+            "--date-label",
+            "L",
+            "--target-note-id",
+            "n1",
+            "--draft-body",
+            "-",
+            "--draft-body-file",
+            "/tmp/x",
+        ])));
+        assert_usage(parse_notes(&s(&[
+            "add",
+            "--thread-id",
+            "t1",
+            "--message-id",
+            "m1",
+            "--date-label",
+            "L",
+            "--target-note-id",
+            "n1",
+            "--draft-body",
+            "-",
+            "--draft-body-stdin",
+        ])));
     }
 }
