@@ -192,6 +192,27 @@ describe("NoteConflictBanner", () => {
       expect(banner.getByRole("heading", { name: "After" })).toBeVisible();
     });
 
+    it("labels changed passages with their unchanged section headings", () => {
+      const body = (first: string, second: string) => [
+        "## Supplies", "- " + first, "Shared instructions.", "Use " + first + " first.",
+        "Plans\n-----", "- " + second, "## Archive", "Shared archive.",
+      ].join("\n\n");
+      const current = body("paper", "Monday");
+      const other = body("cardstock", "Tuesday");
+      const { banner } = renderBanner([conflictOn("body", [["self", current], ["laptop", other]])], note({ body: current }));
+
+      for (const [name, item, day] of [
+        ["Changed passages in the shown version", "paper", "Monday"],
+        ["Changed passages from Work laptop", "cardstock", "Tuesday"],
+      ]) {
+        const side = banner.getByRole("region", { name });
+        const excerpts = side.querySelectorAll(".notes-conflict-excerpt");
+        expect(Array.from(excerpts, (excerpt) =>
+          Array.from(excerpt.querySelectorAll("h2, li, p"), (element) => element.textContent),
+        )).toEqual([["Supplies", item], [`Use ${item} first.`], ["Plans", day]]);
+      }
+    });
+
     it("reports changed link destinations using their readable labels", () => {
       const current = "- [**Avery**](threestrands:contact/first) and [[Old draft|Draft]]\n\n[Reference][manual]\n\n[manual]: https://example.test/old";
       const other = "- [**Avery**](threestrands:contact/second) and [[New draft|Draft]]\n\n[Reference][manual]\n\n[manual]: https://example.test/new";
