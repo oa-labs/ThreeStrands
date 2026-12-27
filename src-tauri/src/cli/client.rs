@@ -214,21 +214,31 @@ fn data_from_response(value: &Value, token: &str) -> Result<Value, CliError> {
 
 /// Reads one bounded NDJSON line: at most `max_bytes`, enforced as
 /// bytes arrive (never after a whole line is buffered). `Ok(None)`
-/// is a clean EOF with nothing read; a final unterminated line at
-/// EOF still counts. Invalid UTF-8 and oversize lines are errors,
-/// never panics.
+/// is EOF (clean close or connection reset) with no complete line
+/// read; a final unterminated line at a clean EOF still counts.
+/// Invalid UTF-8 and oversize lines are errors, never panics.
 async fn read_bounded_line<R>(reader: &mut R, max_bytes: usize) -> Result<Option<String>, CliError>
 where
     R: tokio::io::AsyncBufRead + Unpin,
 {
     let mut buf: Vec<u8> = Vec::new();
     loop {
-        let available = reader.fill_buf().await.map_err(|error| {
-            CliError::runtime(
-                "error",
-                format!("could not read from the ThreeStrands daemon: {error}"),
-            )
-        })?;
+        let available = match reader.fill_buf().await {
+            Ok(available) => available,
+            // A daemon closing a socket with unread request bytes in flight
+            // (e.g. Connected Assistants disabled, or a session aborted on
+            // token revocation) sends ECONNRESET on Linux instead of EOF.
+            // Callers map `None` to `connection_closed` with remediation text.
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {
+                return Ok(None);
+            }
+            Err(error) => {
+                return Err(CliError::runtime(
+                    "error",
+                    format!("could not read from the ThreeStrands daemon: {error}"),
+                ));
+            }
+        };
         if available.is_empty() {
             break;
         }
@@ -674,6 +684,55 @@ mod tests {
         assert_eq!(read_bounded_line(&mut reader, 64).await.unwrap(), None);
     }
 
+    struct FailAfter {
+        prefix: &'static [u8],
+        kind: std::io::ErrorKind,
+    }
+
+    impl tokio::io::AsyncRead for FailAfter {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            let me = self.get_mut();
+            if !me.prefix.is_empty() {
+                buf.put_slice(me.prefix);
+                me.prefix = b"";
+                return std::task::Poll::Ready(Ok(()));
+            }
+            std::task::Poll::Ready(Err(std::io::Error::new(me.kind, "injected read failure")))
+        }
+    }
+
+    #[tokio::test]
+    async fn bounded_line_maps_connection_reset_to_closed_and_keeps_other_io_errors() {
+        let mut reset_now = tokio::io::BufReader::new(FailAfter {
+            prefix: b"",
+            kind: std::io::ErrorKind::ConnectionReset,
+        });
+        assert_eq!(read_bounded_line(&mut reset_now, 64).await.unwrap(), None);
+
+        // Unterminated JSON would be returned as a final line on clean EOF,
+        // but a reset mid-line is not a clean EOF and must yield None.
+        let mut reset_mid_line = tokio::io::BufReader::new(FailAfter {
+            prefix: b"{\"ok\":true}",
+            kind: std::io::ErrorKind::ConnectionReset,
+        });
+        assert_eq!(
+            read_bounded_line(&mut reset_mid_line, 64).await.unwrap(),
+            None
+        );
+
+        let mut broken_pipe = tokio::io::BufReader::new(FailAfter {
+            prefix: b"",
+            kind: std::io::ErrorKind::BrokenPipe,
+        });
+        let error = read_bounded_line(&mut broken_pipe, 64).await.unwrap_err();
+        assert_eq!(error.code, "error");
+        assert!(error.message.contains("could not read"), "{error:?}");
+    }
+
     #[tokio::test]
     async fn bounded_line_refuses_oversize_and_invalid_utf8() {
         let mut reader = tokio::io::BufReader::new(Cursor::new(vec![b'a'; 4096]));
@@ -847,7 +906,8 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.exit_code, 2, "{err:?}");
 
-        // 1: EOF before ack -> connection_closed (exit 1).
+        // 1: closes before ack (EOF on macOS, ECONNRESET from unread bytes on
+        // Linux) -> connection_closed (exit 1).
         let err = subscribe_events_once(
             &path,
             "tok",
