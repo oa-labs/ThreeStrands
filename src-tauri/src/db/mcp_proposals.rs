@@ -480,9 +480,9 @@ impl Database {
         })
     }
 
-    /// Moves a pending proposal to its next state in one atomic
+    /// Moves a pending, non-expired proposal to its next state in one atomic
     /// update, so a cancel racing a resolution wins exactly once.
-    /// `Ok(None)` means the row is missing or already resolved.
+    /// `Ok(None)` means the row is missing, expired, or already resolved.
     pub(crate) fn transition_mcp_proposal(
         &self,
         id: &str,
@@ -496,12 +496,43 @@ impl Database {
             .map_err(|error| DatabaseError::Serialization(error.to_string()))?;
         self.with_transaction(|conn| {
             let now = chrono::Utc::now().to_rfc3339();
+            expire_pending_conn(conn, &now)?;
             let changed = conn.execute(
                 "UPDATE mcp_proposals
                  SET state = ?2, result_json = ?3, error = ?4,
                      updated_at = ?5, resolved_at = ?5
-                 WHERE id = ?1 AND state = 'pending'",
+                 WHERE id = ?1 AND state = 'pending' AND expires_at > ?5",
                 params![id, next_state.as_str(), result_text, error, now],
+            )?;
+            if changed == 0 {
+                return Ok(None);
+            }
+            load_proposal_conn(conn, id)
+        })
+    }
+
+    /// Records the final outcome (`approved` with `result_json`, or `voided` /
+    /// `failed` with `error`) on a row that was already atomically claimed as
+    /// `approved` before its side effect ran.
+    pub(crate) fn finalize_approved_mcp_proposal(
+        &self,
+        id: &str,
+        final_state: McpProposalState,
+        result_json: Option<&serde_json::Value>,
+        error: Option<&str>,
+    ) -> DbResult<Option<McpProposal>> {
+        let result_text = result_json
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|error| DatabaseError::Serialization(error.to_string()))?;
+        self.with_transaction(|conn| {
+            let now = chrono::Utc::now().to_rfc3339();
+            let changed = conn.execute(
+                "UPDATE mcp_proposals
+                 SET state = ?2, result_json = ?3, error = ?4,
+                     updated_at = ?5, resolved_at = ?5
+                 WHERE id = ?1 AND state = 'approved'",
+                params![id, final_state.as_str(), result_text, error, now],
             )?;
             if changed == 0 {
                 return Ok(None);

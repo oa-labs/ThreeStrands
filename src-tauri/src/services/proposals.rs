@@ -74,6 +74,7 @@ impl Drop for ProposalExecutionClaim<'_> {
 
 fn transition_or_err(
     database: &Database,
+    events: &Option<Arc<dyn AppEventSink>>,
     id: &str,
     next_state: McpProposalState,
     result_json: Option<&serde_json::Value>,
@@ -81,7 +82,38 @@ fn transition_or_err(
 ) -> AppResult<McpProposal> {
     match database.transition_mcp_proposal(id, next_state, result_json, error)? {
         Some(updated) => Ok(updated),
-        None => Err("this proposal has already been resolved".into()),
+        None => match database.get_mcp_proposal(id)? {
+            Some(row) if row.state == McpProposalState::Expired => {
+                emit_proposals_changed(events);
+                Err("this proposal has expired".into())
+            }
+            _ => Err("this proposal has already been resolved".into()),
+        },
+    }
+}
+
+/// Atomically claims a pending, non-expired row as `approved` BEFORE any
+/// external side effect runs, so a concurrent `cancel_mcp_proposal` cannot
+/// win mid-flight and a post-write DB error can never leave the row pending
+/// for double execution.
+fn claim_approved_or_err(
+    database: &Database,
+    events: &Option<Arc<dyn AppEventSink>>,
+    id: &str,
+) -> AppResult<McpProposal> {
+    transition_or_err(database, events, id, McpProposalState::Approved, None, None)
+}
+
+fn finalize_claimed_or_err(
+    database: &Database,
+    id: &str,
+    final_state: McpProposalState,
+    result_json: Option<&serde_json::Value>,
+    error: Option<&str>,
+) -> AppResult<McpProposal> {
+    match database.finalize_approved_mcp_proposal(id, final_state, result_json, error)? {
+        Some(updated) => Ok(updated),
+        None => Err("this proposal could not be finalized".into()),
     }
 }
 
@@ -113,7 +145,14 @@ pub(crate) async fn resolve_mcp_proposal(
 
     match decision {
         ApprovalDecision::Declined => {
-            let updated = transition_or_err(&database, id, McpProposalState::Declined, None, None)?;
+            let updated = transition_or_err(
+                &database,
+                events,
+                id,
+                McpProposalState::Declined,
+                None,
+                None,
+            )?;
             emit_proposals_changed(events);
             Ok(updated)
         }
@@ -121,8 +160,14 @@ pub(crate) async fn resolve_mcp_proposal(
             if proposal.kind != McpProposalKind::SendDraft {
                 return Err("only send proposals can be edited in the composer".into());
             }
-            let updated =
-                transition_or_err(&database, id, McpProposalState::EditedByUser, None, None)?;
+            let updated = transition_or_err(
+                &database,
+                events,
+                id,
+                McpProposalState::EditedByUser,
+                None,
+                None,
+            )?;
             emit_proposals_changed(events);
             Ok(updated)
         }
@@ -152,17 +197,26 @@ async fn resolve_send_proposal(
 
     let Some(intent) = send_intent_from_metadata(&proposal.payload_json) else {
         let message = "This approval is incomplete; nothing was queued.".to_string();
-        transition_or_err(database, id, McpProposalState::Voided, None, Some(&message))?;
+        transition_or_err(
+            database,
+            events,
+            id,
+            McpProposalState::Voided,
+            None,
+            Some(&message),
+        )?;
         emit_proposals_changed(events);
         return Err(message.into());
     };
+    // Claim out of `pending` BEFORE running any external side effect.
+    claim_approved_or_err(database, events, id)?;
     match execute_send(correspondence, &intent).await {
         Ok(outbox) => {
             let result = serde_json::json!({
                 "outboxId": outbox.id,
                 "status": crate::mcp::tools::send::send_status_for_outbox(&outbox.state),
             });
-            let updated = transition_or_err(
+            let updated = finalize_claimed_or_err(
                 database,
                 id,
                 McpProposalState::Approved,
@@ -173,12 +227,12 @@ async fn resolve_send_proposal(
             Ok(updated)
         }
         Err(SendError::Voided(message)) => {
-            transition_or_err(database, id, McpProposalState::Voided, None, Some(&message))?;
+            finalize_claimed_or_err(database, id, McpProposalState::Voided, None, Some(&message))?;
             emit_proposals_changed(events);
             Err(message.into())
         }
         Err(SendError::Failed(message)) => {
-            transition_or_err(database, id, McpProposalState::Failed, None, Some(&message))?;
+            finalize_claimed_or_err(database, id, McpProposalState::Failed, None, Some(&message))?;
             emit_proposals_changed(events);
             Err(message.into())
         }
@@ -195,13 +249,15 @@ async fn resolve_calendar_proposal(
     id: &str,
     proposal: &McpProposal,
 ) -> AppResult<McpProposal> {
+    // Claim out of `pending` BEFORE running any external side effect.
+    claim_approved_or_err(database, events, id)?;
     match execute_calendar_invitation(calendar_deps, &proposal.payload_json).await {
         CalendarExecOutcome::Executed { status, event } => {
             let event_value = serde_json::to_value(&event).map_err(|error| {
                 AppError::from(format!("could not record the calendar result: {error}"))
             })?;
             let result = serde_json::json!({ "status": status, "event": event_value });
-            let updated = transition_or_err(
+            let updated = finalize_claimed_or_err(
                 database,
                 id,
                 McpProposalState::Approved,
@@ -213,12 +269,12 @@ async fn resolve_calendar_proposal(
             Ok(updated)
         }
         CalendarExecOutcome::Voided(message) => {
-            transition_or_err(database, id, McpProposalState::Voided, None, Some(&message))?;
+            finalize_claimed_or_err(database, id, McpProposalState::Voided, None, Some(&message))?;
             emit_proposals_changed(events);
             Err(message.into())
         }
         CalendarExecOutcome::Failed(message) => {
-            transition_or_err(database, id, McpProposalState::Failed, None, Some(&message))?;
+            finalize_claimed_or_err(database, id, McpProposalState::Failed, None, Some(&message))?;
             emit_proposals_changed(events);
             Err(message.into())
         }
@@ -434,5 +490,104 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("not found"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn already_claimed_proposal_is_refused_without_changing_state() {
+        let harness = harness();
+        let proposal = stage(&harness, McpProposalKind::SendDraft, send_payload());
+        let _held = harness.guard.try_claim(&proposal.id).unwrap();
+        let error = resolve(&harness, &proposal.id, ApprovalDecision::Declined)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("already being resolved"),
+            "{error}"
+        );
+        assert_eq!(
+            harness
+                .database
+                .get_mcp_proposal(&proposal.id)
+                .unwrap()
+                .unwrap()
+                .state,
+            McpProposalState::Pending
+        );
+    }
+
+    #[tokio::test]
+    async fn malformed_send_and_calendar_payloads_void_and_emit() {
+        let mut harness = harness();
+        let bad_send = stage(
+            &harness,
+            McpProposalKind::SendDraft,
+            serde_json::json!({ "wrong": true }),
+        );
+        let err = resolve(&harness, &bad_send.id, ApprovalDecision::Approved)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("incomplete"), "{err}");
+        assert_eq!(
+            harness
+                .database
+                .get_mcp_proposal(&bad_send.id)
+                .unwrap()
+                .unwrap()
+                .state,
+            McpProposalState::Voided
+        );
+        assert_proposals_changed(&mut harness);
+
+        let bad_cal = stage(
+            &harness,
+            McpProposalKind::CalendarCreate,
+            serde_json::json!({ "incomplete": true }),
+        );
+        let err = resolve(&harness, &bad_cal.id, ApprovalDecision::Approved)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("incomplete"), "{err}");
+        assert_eq!(
+            harness
+                .database
+                .get_mcp_proposal(&bad_cal.id)
+                .unwrap()
+                .unwrap()
+                .state,
+            McpProposalState::Voided
+        );
+        assert_proposals_changed(&mut harness);
+    }
+
+    #[tokio::test]
+    async fn calendar_create_without_credentials_fails_and_emits() {
+        let mut harness = harness();
+        let payload = serde_json::json!({
+            "tool": "create_event",
+            "accountId": "you@example.com",
+            "calendarId": "primary",
+            "title": "Coffee",
+            "start": "2026-12-28T10:00:00Z",
+            "end": "2026-12-28T10:30:00Z",
+            "allDay": false,
+            "location": "",
+            "descriptionText": "",
+            "descriptionTruncated": false,
+            "attendees": ["friend@example.com"]
+        });
+        let proposal = stage(&harness, McpProposalKind::CalendarCreate, payload);
+        let _err = resolve(&harness, &proposal.id, ApprovalDecision::Approved)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            harness
+                .database
+                .get_mcp_proposal(&proposal.id)
+                .unwrap()
+                .unwrap()
+                .state,
+            McpProposalState::Failed
+        );
+        assert_proposals_changed(&mut harness);
     }
 }
