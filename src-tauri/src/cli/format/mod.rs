@@ -16,6 +16,12 @@ use serde_json::Value;
 
 use crate::cli::args::{CliError, GlobalOptions};
 
+/// Defensive human-readable formatters for the domain tools (mail,
+/// drafts, tasks, notes, calendar, contacts, meetings). Each returns
+/// `None` on an unexpected shape so [`render_tool_text`] falls back
+/// to the generic pretty-JSON rendering.
+pub(crate) mod domain;
+
 /// Whether JSON output is wanted: `--json`, or `--compact` alone
 /// (compact JSON implies JSON).
 pub(crate) fn is_json_mode(globals: &GlobalOptions) -> bool {
@@ -558,7 +564,10 @@ pub(crate) fn render_tool_text(tool: &str, data: &Value) -> String {
         "list_proposals" => render_proposals_text(data),
         "get_proposal" | "cancel_proposal" => render_proposal_text(data),
         "list_inbox_assistants" => render_assistants_text(data),
-        _ => render_generic_text(data),
+        _ => match domain::render_domain_text(tool, data) {
+            Some(text) => text,
+            None => render_generic_text(data),
+        },
     }
 }
 
