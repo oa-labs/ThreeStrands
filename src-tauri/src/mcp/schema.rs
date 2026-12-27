@@ -568,8 +568,8 @@ pub struct GetSendStatusIn {
 #[serde(rename_all = "camelCase")]
 pub struct GetSendStatusOut {
     /// `awaiting_approval`, `declined`, `edited_by_user`, `voided`,
-    /// `undo_pending`, `scheduled`, `sent`, `uncertain`, `failed`, or
-    /// `canceled`.
+    /// `expired`, `undo_pending`, `scheduled`, `sent`, `uncertain`,
+    /// `failed`, or `canceled`.
     pub status: String,
     pub approval_id: Option<String>,
     pub outbox_id: Option<String>,

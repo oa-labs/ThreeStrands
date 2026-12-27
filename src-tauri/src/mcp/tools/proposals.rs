@@ -247,10 +247,37 @@ fn unix_to_rfc3339(seconds: i64) -> String {
         .unwrap_or_else(|| "1970-01-01T00:00:00+00:00".to_string())
 }
 
-fn rfc3339_to_unix(text: &str) -> i64 {
+fn rfc3339_to_utc(text: &str) -> chrono::DateTime<chrono::Utc> {
     chrono::DateTime::parse_from_rfc3339(text)
-        .map(|time| time.timestamp())
-        .unwrap_or(0)
+        .map(|time| time.with_timezone(&chrono::Utc))
+        .unwrap_or(chrono::DateTime::UNIX_EPOCH)
+}
+
+fn unix_to_utc(seconds: i64) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::from_timestamp(seconds, 0).unwrap_or(chrono::DateTime::UNIX_EPOCH)
+}
+
+/// Newest first across both sources at full timestamp precision; id
+/// breaks exact ties so pagination agrees with each source's SQL order.
+fn merge_and_page(
+    mut merged: Vec<(chrono::DateTime<chrono::Utc>, ProposalSummaryView)>,
+    page_offset: usize,
+    page_limit: usize,
+) -> (Vec<ProposalSummaryView>, bool) {
+    merged.sort_by(|left, right| {
+        right
+            .0
+            .cmp(&left.0)
+            .then_with(|| right.1.id.cmp(&left.1.id))
+    });
+    let has_more = merged.len() > page_offset + page_limit;
+    let page = merged
+        .into_iter()
+        .skip(page_offset)
+        .take(page_limit)
+        .map(|(_, view)| view)
+        .collect();
+    (page, has_more)
 }
 
 /// Caps a recorded payload/result for a detail view. Oversized values
@@ -367,6 +394,7 @@ fn assistant_view(
     config: &InboxAgentConfig,
     proposals: &[InboxAgentProposal],
     visible: &[String],
+    all_accounts_visible: bool,
 ) -> Option<InboxAssistantView> {
     if let Some(account) = &config.account_id {
         if !contains_ci(visible, account) {
@@ -382,9 +410,21 @@ fn assistant_view(
         })
         .count() as i64;
     let last_run = config.last_run.as_ref().and_then(|run| {
-        if let Some(account) = &run.account_id {
-            if !contains_ci(visible, account) {
-                return None;
+        if visible.is_empty() {
+            return None;
+        }
+        match &run.account_id {
+            Some(account) => {
+                if !contains_ci(visible, account) {
+                    return None;
+                }
+            }
+            None => {
+                // An un-scoped run aggregates every account, so omit it
+                // whenever any account is hidden or filtered out.
+                if !all_accounts_visible {
+                    return None;
+                }
             }
         }
         Some(LastRunView {
@@ -521,7 +561,7 @@ async fn list_proposals(context: &ToolContext, arguments: Option<JsonObject>) ->
         ),
     };
 
-    let mut merged: Vec<(i64, ProposalSummaryView)> = Vec::new();
+    let mut merged: Vec<(chrono::DateTime<chrono::Utc>, ProposalSummaryView)> = Vec::new();
     if let Some(accounts) = mcp_accounts.clone() {
         let filter = ListMcpProposalsFilter {
             state: state.to_string(),
@@ -533,7 +573,7 @@ async fn list_proposals(context: &ToolContext, arguments: Option<JsonObject>) ->
         match crate::run_database_task(move || database.list_mcp_proposals(&filter)).await {
             Ok(rows) => {
                 for proposal in &rows {
-                    merged.push((rfc3339_to_unix(&proposal.created_at), mcp_summary(proposal)));
+                    merged.push((rfc3339_to_utc(&proposal.created_at), mcp_summary(proposal)));
                 }
             }
             Err(error) => {
@@ -552,7 +592,7 @@ async fn list_proposals(context: &ToolContext, arguments: Option<JsonObject>) ->
         match rows {
             Ok(rows) => {
                 for proposal in &rows {
-                    merged.push((proposal.created_at, inbox_summary(proposal)));
+                    merged.push((unix_to_utc(proposal.created_at), inbox_summary(proposal)));
                 }
             }
             Err(error) => {
@@ -561,21 +601,7 @@ async fn list_proposals(context: &ToolContext, arguments: Option<JsonObject>) ->
             }
         }
     }
-    // Newest first across both sources; id breaks equal timestamps so
-    // pages stay stable.
-    merged.sort_by(|left, right| {
-        right
-            .0
-            .cmp(&left.0)
-            .then_with(|| right.1.id.cmp(&left.1.id))
-    });
-    let has_more = merged.len() > page_offset + page_limit;
-    let page: Vec<ProposalSummaryView> = merged
-        .into_iter()
-        .skip(page_offset)
-        .take(page_limit)
-        .map(|(_, view)| view)
-        .collect();
+    let (page, has_more) = merge_and_page(merged, page_offset, page_limit);
     let count = page.len() as i64;
     ok(
         ListProposalsOut {
@@ -728,6 +754,20 @@ async fn list_inbox_assistants(context: &ToolContext, arguments: Option<JsonObje
         None => context.visible_account_ids().await,
     };
     let database = context.database.clone();
+    let visible_for_check = visible.clone();
+    let all_accounts_visible = if visible_for_check.is_empty() {
+        false
+    } else {
+        crate::run_database_task(move || database.list_accounts())
+            .await
+            .map(|accounts| {
+                accounts
+                    .iter()
+                    .all(|account| contains_ci(&visible_for_check, &account.email))
+            })
+            .unwrap_or(false)
+    };
+    let database = context.database.clone();
     let snapshot =
         match crate::run_database_task(move || database.inbox_agents_snapshot(None)).await {
             Ok(snapshot) => snapshot,
@@ -739,7 +779,9 @@ async fn list_inbox_assistants(context: &ToolContext, arguments: Option<JsonObje
     let assistants: Vec<InboxAssistantView> = snapshot
         .agents
         .iter()
-        .filter_map(|config| assistant_view(config, &snapshot.proposals, &visible))
+        .filter_map(|config| {
+            assistant_view(config, &snapshot.proposals, &visible, all_accounts_visible)
+        })
         .collect();
     let count = assistants.len() as i64;
     ok(
@@ -1341,7 +1383,8 @@ mod tests {
             updated_at: 0,
         };
         let visible = vec![YOU.to_string()];
-        let masked = assistant_view(&config, &[], &visible).expect("config itself is visible");
+        let masked =
+            assistant_view(&config, &[], &visible, true).expect("config itself is visible");
         assert!(
             masked.last_run.is_none(),
             "hidden last run never summarized"
@@ -1351,11 +1394,64 @@ mod tests {
         if let Some(run) = shown.last_run.as_mut() {
             run.account_id = Some(YOU.into());
         }
-        let view = assistant_view(&shown, &[], &visible).expect("visible config");
+        let view = assistant_view(&shown, &[], &visible, true).expect("visible config");
         let last_run = view.last_run.expect("visible last run");
         assert_eq!(last_run.account_id.as_deref(), Some(YOU));
         assert_eq!(last_run.finished_at, unix_to_rfc3339(1_700_000_000));
         assert_eq!(last_run.state, "completed");
+
+        // An all-accounts last_run (account_id: None) is omitted when
+        // any account is hidden or when visible is empty, and included
+        // only when every account is visible.
+        let mut all_accounts_run = config.clone();
+        if let Some(run) = all_accounts_run.last_run.as_mut() {
+            run.account_id = None;
+        }
+        assert!(assistant_view(&all_accounts_run, &[], &visible, false)
+            .expect("config visible")
+            .last_run
+            .is_none());
+        assert!(assistant_view(&all_accounts_run, &[], &[], true)
+            .expect("config visible")
+            .last_run
+            .is_none());
+        assert!(assistant_view(&all_accounts_run, &[], &visible, true)
+            .expect("config visible")
+            .last_run
+            .is_some());
+    }
+
+    #[test]
+    fn merge_and_page_keeps_subsecond_order_consistent_with_sql() {
+        let make_row = |id: &str, created_at: &str| {
+            (
+                rfc3339_to_utc(created_at),
+                ProposalSummaryView {
+                    source: "mcp".into(),
+                    id: id.into(),
+                    kind: "send_draft".into(),
+                    state: "pending".into(),
+                    account_id: YOU.into(),
+                    title: id.into(),
+                    created_at: created_at.into(),
+                },
+            )
+        };
+        // Same whole second, with ids ordered oppositely from subsecond timestamps.
+        let rows = vec![
+            make_row("zzz", "2026-12-20T12:00:00.100Z"),
+            make_row("mmm", "2026-12-20T12:00:00.500Z"),
+            make_row("aaa", "2026-12-20T12:00:00.900Z"),
+        ];
+        let (p0, more0) = merge_and_page(rows.clone(), 0, 1);
+        let (p1, more1) = merge_and_page(rows.clone(), 1, 1);
+        let (p2, more2) = merge_and_page(rows, 2, 1);
+        assert_eq!(p0[0].id, "aaa");
+        assert!(more0);
+        assert_eq!(p1[0].id, "mmm");
+        assert!(more1);
+        assert_eq!(p2[0].id, "zzz");
+        assert!(!more2);
     }
 
     #[tokio::test]

@@ -1031,9 +1031,11 @@ async fn outbox_item(context: &ToolContext, outbox_id: &str) -> Result<OutboxIte
 }
 
 async fn get_send_status(context: &ToolContext, arguments: Option<JsonObject>) -> ToolReturn {
-    if let Err(ret) = send_access_ok(context) {
+    if let Err(ret) = organize_access_ok(context) {
         return ret;
     }
+    let send_check = send_access_ok(context);
+    let has_send_access = send_check.is_ok();
     let input: GetSendStatusIn = match parse(arguments) {
         Ok(input) => input,
         Err(ret) => return ret,
@@ -1056,27 +1058,35 @@ async fn get_send_status(context: &ToolContext, arguments: Option<JsonObject>) -
         );
     }
     if let Some(outbox_id) = outbox_id {
-        match outbox_item(context, outbox_id).await {
-            Ok(item) => {
-                let status = send_status_for_outbox(&item.state).to_string();
-                return ok(
-                    GetSendStatusOut {
-                        status,
-                        approval_id: approval_id.map(str::to_string),
-                        outbox_id: Some(item.id.clone()),
-                        draft_id: Some(item.draft.id.clone()),
-                        detail: item.error.clone(),
-                    },
-                    Some(&item.draft.account),
-                    None,
-                    Some(&item.draft.id),
-                    None,
-                );
-            }
-            Err(ret) => {
-                // An unknown outbox id with a known approval still answers below.
-                if approval_id.is_none() {
+        if !has_send_access {
+            if approval_id.is_none() {
+                if let Err(ret) = send_check {
                     return ret;
+                }
+            }
+        } else {
+            match outbox_item(context, outbox_id).await {
+                Ok(item) => {
+                    let status = send_status_for_outbox(&item.state).to_string();
+                    return ok(
+                        GetSendStatusOut {
+                            status,
+                            approval_id: approval_id.map(str::to_string),
+                            outbox_id: Some(item.id.clone()),
+                            draft_id: Some(item.draft.id.clone()),
+                            detail: item.error.clone(),
+                        },
+                        Some(&item.draft.account),
+                        None,
+                        Some(&item.draft.id),
+                        None,
+                    );
+                }
+                Err(ret) => {
+                    // An unknown outbox id with a known approval still answers below.
+                    if approval_id.is_none() {
+                        return ret;
+                    }
                 }
             }
         }
@@ -1097,61 +1107,64 @@ async fn get_send_status(context: &ToolContext, arguments: Option<JsonObject>) -
     if let Err(ret) = check_id("approvalId", approval_id) {
         return ret;
     }
-    let pending = context.approvals.pending();
-    if let Some(request) = pending.iter().find(|request| request.id == approval_id) {
-        let draft_id = request
-            .metadata
-            .get("draftId")
-            .and_then(|value| value.as_str())
-            .map(str::to_string);
-        return ok(
-            GetSendStatusOut {
-                status: STATUS_AWAITING.to_string(),
-                approval_id: Some(approval_id.to_string()),
-                outbox_id: None,
-                draft_id,
-                detail: None,
-            },
-            None,
-            None,
-            None,
-            None,
-        );
-    }
-    if let Some(completion) = context.approvals.send_completion(approval_id) {
-        if let Some(outbox_id) = &completion.outbox_id {
-            if let Ok(item) = outbox_item(context, outbox_id).await {
-                let status = send_status_for_outbox(&item.state).to_string();
-                return ok(
-                    GetSendStatusOut {
-                        status,
-                        approval_id: Some(approval_id.to_string()),
-                        outbox_id: Some(item.id.clone()),
-                        draft_id: Some(item.draft.id.clone()),
-                        detail: item.error.clone(),
-                    },
-                    Some(&item.draft.account),
-                    None,
-                    Some(&item.draft.id),
-                    None,
-                );
-            }
+    if has_send_access {
+        let pending = context.approvals.pending();
+        if let Some(request) = pending.iter().find(|request| request.id == approval_id) {
+            let draft_id = request
+                .metadata
+                .get("draftId")
+                .and_then(|value| value.as_str())
+                .map(str::to_string);
+            return ok(
+                GetSendStatusOut {
+                    status: STATUS_AWAITING.to_string(),
+                    approval_id: Some(approval_id.to_string()),
+                    outbox_id: None,
+                    draft_id,
+                    detail: None,
+                },
+                None,
+                None,
+                None,
+                None,
+            );
         }
-        return ok(
-            GetSendStatusOut {
-                status: completion.status.clone(),
-                approval_id: Some(approval_id.to_string()),
-                outbox_id: completion.outbox_id.clone(),
-                draft_id: Some(completion.draft_id.clone()),
-                detail: None,
-            },
-            None,
-            None,
-            Some(&completion.draft_id),
-            None,
-        );
+        if let Some(completion) = context.approvals.send_completion(approval_id) {
+            if let Some(outbox_id) = &completion.outbox_id {
+                if let Ok(item) = outbox_item(context, outbox_id).await {
+                    let status = send_status_for_outbox(&item.state).to_string();
+                    return ok(
+                        GetSendStatusOut {
+                            status,
+                            approval_id: Some(approval_id.to_string()),
+                            outbox_id: Some(item.id.clone()),
+                            draft_id: Some(item.draft.id.clone()),
+                            detail: item.error.clone(),
+                        },
+                        Some(&item.draft.account),
+                        None,
+                        Some(&item.draft.id),
+                        None,
+                    );
+                }
+            }
+            return ok(
+                GetSendStatusOut {
+                    status: completion.status.clone(),
+                    approval_id: Some(approval_id.to_string()),
+                    outbox_id: completion.outbox_id.clone(),
+                    draft_id: Some(completion.draft_id.clone()),
+                    detail: None,
+                },
+                None,
+                None,
+                Some(&completion.draft_id),
+                None,
+            );
+        }
     }
-    // Not a live approval: it may be a durable staged proposal.
+    // Not a live approval (or caller is capped at ReadOrganize): check
+    // durable staged send_draft proposals.
     if let Some(ret) = staged_send_status(context, approval_id).await {
         return ret;
     }
@@ -1204,9 +1217,11 @@ async fn cancel_outbox(context: &ToolContext, outbox_id: &str) -> Result<Draft, 
 }
 
 async fn cancel_send(context: &ToolContext, arguments: Option<JsonObject>) -> ToolReturn {
-    if let Err(ret) = send_access_ok(context) {
+    if let Err(ret) = organize_access_ok(context) {
         return ret;
     }
+    let send_check = send_access_ok(context);
+    let has_send_access = send_check.is_ok();
     let input: CancelSendIn = match parse(arguments) {
         Ok(input) => input,
         Err(ret) => return ret,
@@ -1229,23 +1244,31 @@ async fn cancel_send(context: &ToolContext, arguments: Option<JsonObject>) -> To
         );
     }
     if let Some(outbox_id) = outbox_id {
-        match cancel_outbox(context, outbox_id).await {
-            Ok(draft) => {
-                return ok(
-                    CancelSendOut {
-                        status: "canceled".to_string(),
-                        outbox_id: Some(outbox_id.to_string()),
-                        draft_id: Some(draft.id.clone()),
-                    },
-                    Some(&draft.account),
-                    None,
-                    Some(&draft.id),
-                    None,
-                );
-            }
-            Err(ret) => {
-                if approval_id.is_none() {
+        if !has_send_access {
+            if approval_id.is_none() {
+                if let Err(ret) = send_check {
                     return ret;
+                }
+            }
+        } else {
+            match cancel_outbox(context, outbox_id).await {
+                Ok(draft) => {
+                    return ok(
+                        CancelSendOut {
+                            status: "canceled".to_string(),
+                            outbox_id: Some(outbox_id.to_string()),
+                            draft_id: Some(draft.id.clone()),
+                        },
+                        Some(&draft.account),
+                        None,
+                        Some(&draft.id),
+                        None,
+                    );
+                }
+                Err(ret) => {
+                    if approval_id.is_none() {
+                        return ret;
+                    }
                 }
             }
         }
@@ -1265,67 +1288,71 @@ async fn cancel_send(context: &ToolContext, arguments: Option<JsonObject>) -> To
     if let Err(ret) = check_id("approvalId", approval_id) {
         return ret;
     }
-    // A still-pending approval is declined; a decided one with an outbox
-    // row cancels that row; anything else was never started here.
-    let pending = context.approvals.pending();
-    if let Some(request) = pending.iter().find(|request| request.id == approval_id) {
-        let draft_id = request
-            .metadata
-            .get("draftId")
-            .and_then(|value| value.as_str())
-            .unwrap_or_default()
-            .to_string();
-        let revision = request
-            .metadata
-            .get("revision")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0);
-        context.approvals.resolve(
-            approval_id,
-            crate::mcp::approval::ApprovalDecision::Declined,
-        );
-        context.approvals.record_send_completion(
-            approval_id,
-            SendCompletion {
-                draft_id: draft_id.clone(),
-                revision,
-                outbox_id: None,
-                status: STATUS_DECLINED.to_string(),
-            },
-        );
-        return ok(
-            CancelSendOut {
-                status: "canceled".to_string(),
-                outbox_id: None,
-                draft_id: Some(draft_id),
-            },
-            None,
-            None,
-            None,
-            None,
-        );
-    }
-    if let Some(completion) = context.approvals.send_completion(approval_id) {
-        if let Some(outbox_id) = &completion.outbox_id {
-            match cancel_outbox(context, outbox_id).await {
-                Ok(draft) => {
-                    return ok(
-                        CancelSendOut {
-                            status: "canceled".to_string(),
-                            outbox_id: Some(outbox_id.clone()),
-                            draft_id: Some(draft.id.clone()),
-                        },
-                        Some(&draft.account),
-                        None,
-                        Some(&draft.id),
-                        None,
-                    );
+    // Live approvals and outbox cancellations need ReadOrganizeSend; a
+    // ReadOrganize caller (including every headless token) can only
+    // cancel durable staged send_draft proposals.
+    if has_send_access {
+        let pending = context.approvals.pending();
+        if let Some(request) = pending.iter().find(|request| request.id == approval_id) {
+            let draft_id = request
+                .metadata
+                .get("draftId")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let revision = request
+                .metadata
+                .get("revision")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            context.approvals.resolve(
+                approval_id,
+                crate::mcp::approval::ApprovalDecision::Declined,
+            );
+            context.approvals.record_send_completion(
+                approval_id,
+                SendCompletion {
+                    draft_id: draft_id.clone(),
+                    revision,
+                    outbox_id: None,
+                    status: STATUS_DECLINED.to_string(),
+                },
+            );
+            return ok(
+                CancelSendOut {
+                    status: "canceled".to_string(),
+                    outbox_id: None,
+                    draft_id: Some(draft_id),
+                },
+                None,
+                None,
+                None,
+                None,
+            );
+        }
+        if let Some(completion) = context.approvals.send_completion(approval_id) {
+            if let Some(outbox_id) = &completion.outbox_id {
+                match cancel_outbox(context, outbox_id).await {
+                    Ok(draft) => {
+                        return ok(
+                            CancelSendOut {
+                                status: "canceled".to_string(),
+                                outbox_id: Some(outbox_id.clone()),
+                                draft_id: Some(draft.id.clone()),
+                            },
+                            Some(&draft.account),
+                            None,
+                            Some(&draft.id),
+                            None,
+                        );
+                    }
+                    Err(ret) => return ret,
                 }
-                Err(ret) => return ret,
             }
         }
     }
-    // Not a live approval: it may be a durable staged proposal.
+    // Not a live approval (or caller is capped at ReadOrganize): check
+    // durable staged send_draft proposals.
     if let Some(ret) = cancel_staged_send(context, approval_id).await {
         return ret;
     }
@@ -1930,5 +1957,102 @@ mod tests {
                 .state,
             McpProposalState::Pending
         );
+    }
+
+    #[tokio::test]
+    async fn token_read_organize_can_poll_and_cancel_staged_send_but_not_live_outbox() {
+        let harness = harness(
+            McpAccessLevel::ReadOrganize,
+            token_auth(McpAccessLevel::ReadOrganize),
+            None,
+        );
+        let revision = seed_draft(&harness.database, "d-token", YOU, "friend@example.com");
+        let staged: crate::mcp::schema::SendDraftOut = structured(
+            &call(
+                &harness.context,
+                "send_draft",
+                serde_json::json!({
+                    "draftId": "d-token",
+                    "expectedRevision": revision,
+                    "stageForReview": true,
+                }),
+            )
+            .await,
+        );
+        let proposal_id = staged.proposal_id.expect("proposal id");
+        assert_eq!(staged.approval_id.as_deref(), Some(proposal_id.as_str()));
+
+        // Polling and canceling the staged proposal succeed at ReadOrganize.
+        let status: crate::mcp::schema::GetSendStatusOut = structured(
+            &call(
+                &harness.context,
+                "get_send_status",
+                serde_json::json!({ "approvalId": proposal_id }),
+            )
+            .await,
+        );
+        assert_eq!(status.status, "awaiting_approval");
+        assert_eq!(status.draft_id.as_deref(), Some("d-token"));
+
+        // Direct outbox access still requires ReadOrganizeSend.
+        let outbox_status = call(
+            &harness.context,
+            "get_send_status",
+            serde_json::json!({ "outboxId": "outbox-live" }),
+        )
+        .await;
+        assert_eq!(outbox_status.result.is_error, Some(true));
+        let outbox_cancel = call(
+            &harness.context,
+            "cancel_send",
+            serde_json::json!({ "outboxId": "outbox-live" }),
+        )
+        .await;
+        assert_eq!(outbox_cancel.result.is_error, Some(true));
+
+        let canceled: crate::mcp::schema::CancelSendOut = structured(
+            &call(
+                &harness.context,
+                "cancel_send",
+                serde_json::json!({ "approvalId": proposal_id }),
+            )
+            .await,
+        );
+        assert_eq!(canceled.status, "canceled");
+
+        let after: crate::mcp::schema::GetSendStatusOut = structured(
+            &call(
+                &harness.context,
+                "get_send_status",
+                serde_json::json!({ "approvalId": proposal_id }),
+            )
+            .await,
+        );
+        assert_eq!(after.status, "canceled");
+
+        // ReadOnly cannot call get_send_status or cancel_send at all.
+        let read_only = harness_with_auth_read_only();
+        let ro_status = call(
+            &read_only.context,
+            "get_send_status",
+            serde_json::json!({ "approvalId": proposal_id }),
+        )
+        .await;
+        assert_eq!(ro_status.result.is_error, Some(true));
+        let ro_cancel = call(
+            &read_only.context,
+            "cancel_send",
+            serde_json::json!({ "approvalId": proposal_id }),
+        )
+        .await;
+        assert_eq!(ro_cancel.result.is_error, Some(true));
+    }
+
+    fn harness_with_auth_read_only() -> Harness {
+        harness(
+            McpAccessLevel::ReadOnly,
+            token_auth(McpAccessLevel::ReadOnly),
+            None,
+        )
     }
 }
