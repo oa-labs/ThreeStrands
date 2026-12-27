@@ -8,7 +8,10 @@
 //!   `tauri-plugin-single-instance` 2.5, so forwarding still works across an
 //!   upgrade between builds using the old plugin and this module.
 
-#[cfg(any(target_os = "linux", test))]
+// Unix only, never bare `test`: Windows `cargo test` also sets `cfg(test)`,
+// where std::os::unix and the unix-only `libc` dependency do not exist.
+// macOS unit tests exercise unix.rs because macOS is unix.
+#[cfg(unix)]
 mod unix;
 #[cfg(target_os = "windows")]
 mod windows;
