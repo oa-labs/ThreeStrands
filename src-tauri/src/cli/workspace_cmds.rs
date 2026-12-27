@@ -22,6 +22,7 @@
 //! (with `--body` / `--content` accepted as aliases feeding the
 //! same `text` field).
 
+use chrono::NaiveDate;
 use serde_json::{Map, Value};
 
 use crate::cli::args::{
@@ -40,13 +41,14 @@ fn tool_call(tool: &str, map: Map<String, Value>) -> CliAction {
     }
 }
 
-/// Strips the group name when the caller passes the full argv tail
-/// including it, so dispatch may pass either shape.
+/// Strips the group name when it is the first token, so dispatch may
+/// pass either the full argv tail including the group or the
+/// post-group slice (`mod.rs` passes the latter). Only the first
+/// token is examined: a value equal to the group name in second
+/// position (`notes search notes`) is data, not the group.
 fn strip_group<'a>(args: &'a [String], group: &str) -> &'a [String] {
     match args.first() {
         Some(first) if first == group => &args[1..],
-        // Tolerate a leading program name: [prog, group, ...].
-        Some(_) if args.get(1).map(String::as_str) == Some(group) => &args[2..],
         _ => args,
     }
 }
@@ -103,6 +105,79 @@ fn unknown_flag(token: &str, context: &str) -> CliError {
     usage(format!("unknown flag for {context}: {token}"))
 }
 
+/// Stores a scalar flag value, refusing a second occurrence instead
+/// of silently keeping the last one.
+fn set_once<T>(slot: &mut Option<T>, value: T, flag: &str) -> Result<(), CliError> {
+    if slot.is_some() {
+        return Err(usage(format!("{flag} may be given only once")));
+    }
+    *slot = Some(value);
+    Ok(())
+}
+
+/// Rejects negative paging values (`limit`/`offset` must be >= 0,
+/// matching the core command parsers).
+fn validate_limit_offset(limit: Option<i64>, offset: Option<i64>) -> Result<(), CliError> {
+    if limit.is_some_and(|value| value < 0) {
+        return Err(usage("--limit must be non-negative"));
+    }
+    if offset.is_some_and(|value| value < 0) {
+        return Err(usage("--offset must be non-negative"));
+    }
+    Ok(())
+}
+
+fn validate_non_negative(value: Option<i64>, flag: &str) -> Result<(), CliError> {
+    if value.is_some_and(|value| value < 0) {
+        return Err(usage(format!("{flag} must be non-negative")));
+    }
+    Ok(())
+}
+
+/// Validates a strict zero-padded `YYYY-MM-DD` calendar date.
+fn validate_date(value: &str, flag: &str) -> Result<(), CliError> {
+    let valid = NaiveDate::parse_from_str(value, "%Y-%m-%d")
+        .is_ok_and(|date| date.format("%Y-%m-%d").to_string() == value);
+    if valid {
+        Ok(())
+    } else {
+        Err(usage(format!(
+            "invalid date for {flag}: '{value}' (expected YYYY-MM-DD)"
+        )))
+    }
+}
+
+fn validate_rfc3339(value: &str, flag: &str) -> Result<(), CliError> {
+    if chrono::DateTime::parse_from_rfc3339(value).is_ok() {
+        Ok(())
+    } else {
+        Err(usage(format!(
+            "invalid timestamp for {flag}: '{value}' (expected RFC 3339)"
+        )))
+    }
+}
+
+/// Fills the next still-empty slot (in field order) from each
+/// positional, so leading flags do not shift the positional mapping.
+/// A positional with no empty slot left is a usage error.
+fn fill_positional_slots(
+    slots: &mut [&mut Option<String>],
+    positionals: &[String],
+    context: &str,
+) -> Result<(), CliError> {
+    for positional in positionals {
+        match slots.iter_mut().find(|slot| slot.is_none()) {
+            Some(slot) => **slot = Some(positional.clone()),
+            None => {
+                return Err(usage(format!(
+                    "{context}: unexpected positional argument '{positional}'"
+                )))
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Resolves an id supplied either as the single positional or as a
 /// flag; supplying both (with different values) is a usage error.
 fn one_positional_or_flag(
@@ -122,7 +197,8 @@ fn one_positional_or_flag(
         (Some(flag), Some(pos)) if flag != pos => Err(usage(format!(
             "{context}: specify {what} either positionally or by flag, not both"
         ))),
-        (Some(flag), _) => Ok(flag),
+        (Some(flag), _) if !flag.is_empty() => Ok(flag),
+        (Some(_), _) => Err(usage(format!("{context} requires a {what} argument"))),
         (None, Some(pos)) => Ok(pos),
         (None, None) => Err(usage(format!("{context} requires a {what} argument"))),
     }
@@ -201,33 +277,37 @@ fn collect_task_fields(
             break;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--title"])? {
-            fields.title_flag = Some(value);
+            set_once(&mut fields.title_flag, value, "--title")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--notes", "--note"])? {
-            fields.notes = Some(value);
+            set_once(&mut fields.notes, value, "--notes")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--kind"])? {
-            fields.kind = Some(normalize_task_kind(&value)?);
+            set_once(&mut fields.kind, normalize_task_kind(&value)?, "--kind")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--due-kind"])? {
-            fields.due_kind = Some(normalize_due_kind(&value)?);
+            set_once(
+                &mut fields.due_kind,
+                normalize_due_kind(&value)?,
+                "--due-kind",
+            )?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--due-value"])? {
-            fields.due_value = Some(value);
+            set_once(&mut fields.due_value, value, "--due-value")?;
             continue;
         }
         if let Some(value) =
             take_str_flag(&mut cursor, token, &["--due", "--due-date", "--due-at"])?
         {
-            fields.due_inferred = Some(value);
+            set_once(&mut fields.due_inferred, value, "--due")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--time-zone", "--timezone"])? {
-            fields.time_zone = Some(value);
+            set_once(&mut fields.time_zone, value, "--time-zone")?;
             continue;
         }
         if let Some(value) = take_i64_flag(
@@ -235,30 +315,38 @@ fn collect_task_fields(
             token,
             &["--repeat-interval-days", "--repeat-days", "--repeat"],
         )? {
-            fields.repeat_interval_days = Some(value);
+            set_once(
+                &mut fields.repeat_interval_days,
+                value,
+                "--repeat-interval-days",
+            )?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--goal-id", "--goal"])? {
-            fields.goal_id = Some(value);
+            set_once(&mut fields.goal_id, value, "--goal-id")?;
             continue;
         }
         if create {
             if let Some(value) = take_str_flag(&mut cursor, token, &["--account", "--account-id"])?
             {
-                fields.account = Some(value);
+                set_once(&mut fields.account, value, "--account")?;
                 continue;
             }
             if let Some(value) = take_str_flag(&mut cursor, token, &["--thread-id", "--thread"])? {
-                fields.thread_id = Some(value);
+                set_once(&mut fields.thread_id, value, "--thread-id")?;
                 continue;
             }
         } else {
             if let Some(value) = take_str_flag(&mut cursor, token, &["--status"])? {
-                fields.status = Some(normalize_task_status(&value)?);
+                set_once(
+                    &mut fields.status,
+                    normalize_task_status(&value)?,
+                    "--status",
+                )?;
                 continue;
             }
             if let Some(value) = take_str_flag(&mut cursor, token, &["--task-id"])? {
-                fields.task_id_flag = Some(value);
+                set_once(&mut fields.task_id_flag, value, "--task-id")?;
                 continue;
             }
         }
@@ -267,14 +355,32 @@ fn collect_task_fields(
         }
         fields.positionals.push(token.to_string());
     }
+    if let Some(days) = fields.repeat_interval_days {
+        if !(1..=365).contains(&days) {
+            return Err(usage("--repeat-interval-days must be between 1 and 365"));
+        }
+    }
     Ok(fields)
 }
 
-fn insert_task_due_fields(map: &mut Map<String, Value>, fields: &TaskFields) {
+fn insert_task_due_fields(
+    map: &mut Map<String, Value>,
+    fields: &TaskFields,
+) -> Result<(), CliError> {
+    if fields.due_value.is_some() && fields.due_inferred.is_some() {
+        return Err(usage(
+            "--due and --due-value cannot both be given; use one of them",
+        ));
+    }
     let due_value = fields
         .due_value
         .clone()
         .or_else(|| fields.due_inferred.clone());
+    if fields.due_kind.as_deref() == Some("none") && due_value.is_some() {
+        return Err(usage(
+            "--due-kind none contradicts --due/--due-value; omit the due value to clear it",
+        ));
+    }
     let due_kind = match (&fields.due_kind, &due_value) {
         (Some(kind), _) => Some(kind.clone()),
         (None, Some(value)) => Some(infer_due_kind(value)),
@@ -282,6 +388,7 @@ fn insert_task_due_fields(map: &mut Map<String, Value>, fields: &TaskFields) {
     };
     insert_opt_str(map, "dueKind", due_kind);
     insert_opt_str(map, "dueValue", due_value);
+    Ok(())
 }
 
 /// `tasks list` -> `list_tasks` (`ListTasksIn`).
@@ -296,19 +403,19 @@ fn tasks_list(rest: &[String]) -> Result<CliAction, CliError> {
             return Err(usage("tasks list takes no positional arguments"));
         }
         if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit"])? {
-            limit = Some(value);
+            set_once(&mut limit, value, "--limit")?;
             continue;
         }
         if let Some(value) = take_i64_flag(&mut cursor, token, &["--offset"])? {
-            offset = Some(value);
+            set_once(&mut offset, value, "--offset")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--account", "--account-id"])? {
-            account = Some(value);
+            set_once(&mut account, value, "--account")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--status"])? {
-            status = Some(normalize_task_status(&value)?);
+            set_once(&mut status, normalize_task_status(&value)?, "--status")?;
             continue;
         }
         if token.starts_with('-') && token.len() > 1 {
@@ -316,6 +423,7 @@ fn tasks_list(rest: &[String]) -> Result<CliAction, CliError> {
         }
         return Err(usage("tasks list takes no positional arguments"));
     }
+    validate_limit_offset(limit, offset)?;
     let mut map = Map::new();
     insert_opt_str(&mut map, "accountId", account);
     insert_opt_str(&mut map, "status", status);
@@ -346,7 +454,7 @@ fn tasks_create(rest: &[String]) -> Result<CliAction, CliError> {
     map.insert("title".to_string(), Value::String(title));
     insert_opt_str(&mut map, "notes", fields.notes.clone());
     insert_opt_str(&mut map, "kind", fields.kind.clone());
-    insert_task_due_fields(&mut map, &fields);
+    insert_task_due_fields(&mut map, &fields)?;
     insert_opt_str(&mut map, "timeZone", fields.time_zone.clone());
     insert_opt_i64(&mut map, "repeatIntervalDays", fields.repeat_interval_days);
     insert_opt_str(&mut map, "threadId", fields.thread_id.clone());
@@ -368,7 +476,7 @@ fn tasks_update(rest: &[String]) -> Result<CliAction, CliError> {
     insert_opt_str(&mut map, "title", fields.title_flag.clone());
     insert_opt_str(&mut map, "notes", fields.notes.clone());
     insert_opt_str(&mut map, "kind", fields.kind.clone());
-    insert_task_due_fields(&mut map, &fields);
+    insert_task_due_fields(&mut map, &fields)?;
     insert_opt_str(&mut map, "timeZone", fields.time_zone.clone());
     insert_opt_i64(&mut map, "repeatIntervalDays", fields.repeat_interval_days);
     insert_opt_str(&mut map, "goalId", fields.goal_id.clone());
@@ -388,15 +496,15 @@ fn tasks_account_page(rest: &[String], context: &str) -> Result<Map<String, Valu
             return Err(usage(format!("{context} takes no positional arguments")));
         }
         if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit"])? {
-            limit = Some(value);
+            set_once(&mut limit, value, "--limit")?;
             continue;
         }
         if let Some(value) = take_i64_flag(&mut cursor, token, &["--offset"])? {
-            offset = Some(value);
+            set_once(&mut offset, value, "--offset")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--account", "--account-id"])? {
-            account = Some(value);
+            set_once(&mut account, value, "--account")?;
             continue;
         }
         if token.starts_with('-') && token.len() > 1 {
@@ -404,6 +512,7 @@ fn tasks_account_page(rest: &[String], context: &str) -> Result<Map<String, Valu
         }
         return Err(usage(format!("{context} takes no positional arguments")));
     }
+    validate_limit_offset(limit, offset)?;
     let mut map = Map::new();
     insert_opt_str(&mut map, "accountId", account);
     insert_opt_i64(&mut map, "limit", limit);
@@ -450,29 +559,45 @@ fn notes_list(rest: &[String]) -> Result<CliAction, CliError> {
             return Err(usage("notes list takes no positional arguments"));
         }
         if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit"])? {
-            limit = Some(value);
+            set_once(&mut limit, value, "--limit")?;
             continue;
         }
         if let Some(value) = take_i64_flag(&mut cursor, token, &["--offset"])? {
-            offset = Some(value);
+            set_once(&mut offset, value, "--offset")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--filter"])? {
-            filter = Some(normalize_notes_filter(&value)?);
+            set_once(&mut filter, normalize_notes_filter(&value)?, "--filter")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--from"])? {
-            from = Some(value);
+            set_once(&mut from, value, "--from")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--to"])? {
-            to = Some(value);
+            set_once(&mut to, value, "--to")?;
             continue;
         }
         if token.starts_with('-') && token.len() > 1 {
             return Err(unknown_flag(token, "notes list"));
         }
         return Err(usage("notes list takes no positional arguments"));
+    }
+    validate_limit_offset(limit, offset)?;
+    if let Some(value) = &from {
+        validate_date(value, "--from")?;
+    }
+    if let Some(value) = &to {
+        validate_date(value, "--to")?;
+    }
+    if filter.as_deref() == Some("daily_dates") {
+        if from.is_none() || to.is_none() {
+            return Err(usage(
+                "notes list --filter daily_dates requires both --from and --to",
+            ));
+        }
+    } else if from.is_some() || to.is_some() {
+        return Err(usage("notes list --from/--to require --filter daily_dates"));
     }
     let mut map = Map::new();
     insert_opt_str(&mut map, "filter", filter);
@@ -498,15 +623,15 @@ fn notes_search(rest: &[String]) -> Result<CliAction, CliError> {
             break;
         }
         if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit"])? {
-            limit = Some(value);
+            set_once(&mut limit, value, "--limit")?;
             continue;
         }
         if let Some(value) = take_i64_flag(&mut cursor, token, &["--offset"])? {
-            offset = Some(value);
+            set_once(&mut offset, value, "--offset")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--query"])? {
-            query_flag = Some(value);
+            set_once(&mut query_flag, value, "--query")?;
             continue;
         }
         if token.starts_with('-') && token.len() > 1 {
@@ -514,6 +639,7 @@ fn notes_search(rest: &[String]) -> Result<CliAction, CliError> {
         }
         words.push(token.to_string());
     }
+    validate_limit_offset(limit, offset)?;
     let query = match (query_flag, words.is_empty()) {
         (Some(flag), true) => flag,
         (Some(_), false) => {
@@ -547,7 +673,7 @@ fn notes_get(rest: &[String]) -> Result<CliAction, CliError> {
             break;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--note-id"])? {
-            note_id_flag = Some(value);
+            set_once(&mut note_id_flag, value, "--note-id")?;
             continue;
         }
         if token.starts_with('-') && token.len() > 1 {
@@ -574,7 +700,7 @@ fn notes_daily(rest: &[String]) -> Result<CliAction, CliError> {
             break;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--date"])? {
-            date_flag = Some(value);
+            set_once(&mut date_flag, value, "--date")?;
             continue;
         }
         if token.starts_with('-') && token.len() > 1 {
@@ -583,6 +709,7 @@ fn notes_daily(rest: &[String]) -> Result<CliAction, CliError> {
         positionals.push(token.to_string());
     }
     let date = one_positional_or_flag(date_flag, positionals, "date", "notes daily")?;
+    validate_date(&date, "<DATE>")?;
     let mut map = Map::new();
     map.insert("date".to_string(), Value::String(date));
     Ok(tool_call("get_daily_note", map))
@@ -596,7 +723,7 @@ fn notes_create(rest: &[String]) -> Result<CliAction, CliError> {
     let mut title_flag: Option<String> = None;
     let mut body_inline: Option<String> = None;
     let mut body_file: Option<String> = None;
-    let mut body_stdin = false;
+    let mut body_stdin: Option<bool> = None;
     let mut positionals: Vec<String> = Vec::new();
     while let Some(token) = cursor.next_arg() {
         if token == "--" {
@@ -606,22 +733,22 @@ fn notes_create(rest: &[String]) -> Result<CliAction, CliError> {
             break;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--title"])? {
-            title_flag = Some(value);
+            set_once(&mut title_flag, value, "--title")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--body", "--content"])? {
-            body_inline = Some(value);
+            set_once(&mut body_inline, value, "--body")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--body-file", "--content-file"])?
         {
-            body_file = Some(value);
+            set_once(&mut body_file, value, "--body-file")?;
             continue;
         }
         if let Some(flag) =
             take_bool_flag(&mut cursor, token, &["--body-stdin", "--content-stdin"])?
         {
-            body_stdin = flag;
+            set_once(&mut body_stdin, flag, "--body-stdin")?;
             continue;
         }
         if token.starts_with('-') && token.len() > 1 {
@@ -641,7 +768,7 @@ fn notes_create(rest: &[String]) -> Result<CliAction, CliError> {
     if title.trim().is_empty() {
         return Err(usage("notes create requires a title"));
     }
-    let mut body = resolve_text_input(body_inline, body_file, body_stdin, "body")?;
+    let mut body = resolve_text_input(body_inline, body_file, body_stdin.unwrap_or(false), "body")?;
     if body.is_none() && !body_words.is_empty() {
         body = Some(body_words.join(" "));
     }
@@ -663,7 +790,7 @@ fn notes_update(rest: &[String]) -> Result<CliAction, CliError> {
     let mut title: Option<String> = None;
     let mut body_inline: Option<String> = None;
     let mut body_file: Option<String> = None;
-    let mut body_stdin = false;
+    let mut body_stdin: Option<bool> = None;
     let mut positionals: Vec<String> = Vec::new();
     while let Some(token) = cursor.next_arg() {
         if token == "--" {
@@ -673,7 +800,7 @@ fn notes_update(rest: &[String]) -> Result<CliAction, CliError> {
             break;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--note-id"])? {
-            note_id_flag = Some(value);
+            set_once(&mut note_id_flag, value, "--note-id")?;
             continue;
         }
         if let Some(value) = take_str_flag(
@@ -681,26 +808,26 @@ fn notes_update(rest: &[String]) -> Result<CliAction, CliError> {
             token,
             &["--expected-updated-at", "--expected-revision", "--expected"],
         )? {
-            expected = Some(value);
+            set_once(&mut expected, value, "--expected-updated-at")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--title"])? {
-            title = Some(value);
+            set_once(&mut title, value, "--title")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--body", "--content"])? {
-            body_inline = Some(value);
+            set_once(&mut body_inline, value, "--body")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--body-file", "--content-file"])?
         {
-            body_file = Some(value);
+            set_once(&mut body_file, value, "--body-file")?;
             continue;
         }
         if let Some(flag) =
             take_bool_flag(&mut cursor, token, &["--body-stdin", "--content-stdin"])?
         {
-            body_stdin = flag;
+            set_once(&mut body_stdin, flag, "--body-stdin")?;
             continue;
         }
         if token.starts_with('-') && token.len() > 1 {
@@ -712,7 +839,12 @@ fn notes_update(rest: &[String]) -> Result<CliAction, CliError> {
     let expected = expected
         .filter(|value| !value.is_empty())
         .ok_or_else(|| usage("notes update requires --expected-updated-at <TS>"))?;
-    let body = resolve_text_input(body_inline, body_file, body_stdin, "body")?;
+    let body = resolve_text_input(body_inline, body_file, body_stdin.unwrap_or(false), "body")?;
+    if title.is_none() && body.is_none() {
+        return Err(usage(
+            "notes update requires --title or a body (--body/--body-file/--body-stdin)",
+        ));
+    }
     let mut map = Map::new();
     map.insert("noteId".to_string(), Value::String(note_id));
     map.insert("expectedUpdatedAt".to_string(), Value::String(expected));
@@ -729,7 +861,7 @@ fn notes_append_daily(rest: &[String]) -> Result<CliAction, CliError> {
     let mut expected: Option<String> = None;
     let mut inline_values: Vec<String> = Vec::new();
     let mut file_values: Vec<String> = Vec::new();
-    let mut from_stdin = false;
+    let mut from_stdin: Option<bool> = None;
     let mut positionals: Vec<String> = Vec::new();
     while let Some(token) = cursor.next_arg() {
         if token == "--" {
@@ -739,7 +871,7 @@ fn notes_append_daily(rest: &[String]) -> Result<CliAction, CliError> {
             break;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--date"])? {
-            date_flag = Some(value);
+            set_once(&mut date_flag, value, "--date")?;
             continue;
         }
         if let Some(value) = take_str_flag(
@@ -747,7 +879,7 @@ fn notes_append_daily(rest: &[String]) -> Result<CliAction, CliError> {
             token,
             &["--expected-updated-at", "--expected-revision", "--expected"],
         )? {
-            expected = Some(value);
+            set_once(&mut expected, value, "--expected-updated-at")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--text", "--body", "--content"])?
@@ -768,7 +900,7 @@ fn notes_append_daily(rest: &[String]) -> Result<CliAction, CliError> {
             token,
             &["--text-stdin", "--body-stdin", "--content-stdin"],
         )? {
-            from_stdin = flag;
+            set_once(&mut from_stdin, flag, "--text-stdin")?;
             continue;
         }
         if token.starts_with('-') && token.len() > 1 {
@@ -799,10 +931,11 @@ fn notes_append_daily(rest: &[String]) -> Result<CliAction, CliError> {
     if date.trim().is_empty() {
         return Err(usage("notes append-daily requires a <DATE> argument"));
     }
+    validate_date(&date, "<DATE>")?;
     let mut text = resolve_text_input(
         inline_values.into_iter().next(),
         file_values.into_iter().next(),
-        from_stdin,
+        from_stdin.unwrap_or(false),
         "text",
     )?;
     if text.is_none() && !text_words.is_empty() {
@@ -833,7 +966,7 @@ fn notes_add(rest: &[String]) -> Result<CliAction, CliError> {
     let mut quote: Option<String> = None;
     let mut draft_inline: Option<String> = None;
     let mut draft_file: Option<String> = None;
-    let mut draft_stdin = false;
+    let mut draft_stdin: Option<bool> = None;
     let mut include_source: Option<bool> = None;
     let mut positionals: Vec<String> = Vec::new();
     while let Some(token) = cursor.next_arg() {
@@ -844,26 +977,26 @@ fn notes_add(rest: &[String]) -> Result<CliAction, CliError> {
             break;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--thread-id"])? {
-            thread_id = Some(value);
+            set_once(&mut thread_id, value, "--thread-id")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--message-id"])? {
-            message_id = Some(value);
+            set_once(&mut message_id, value, "--message-id")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--date-label", "--date"])? {
-            date_label = Some(value);
+            set_once(&mut date_label, value, "--date-label")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--target-note-id", "--note-id"])?
         {
-            target_note_id = Some(value);
+            set_once(&mut target_note_id, value, "--target-note-id")?;
             continue;
         }
         if let Some(value) =
             take_str_flag(&mut cursor, token, &["--new-note-title", "--new-title"])?
         {
-            new_note_title = Some(value);
+            set_once(&mut new_note_title, value, "--new-note-title")?;
             continue;
         }
         if let Some(value) = take_str_flag(
@@ -871,27 +1004,27 @@ fn notes_add(rest: &[String]) -> Result<CliAction, CliError> {
             token,
             &["--expected-updated-at", "--expected-revision", "--expected"],
         )? {
-            expected = Some(value);
+            set_once(&mut expected, value, "--expected-updated-at")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--quote"])? {
-            quote = Some(value);
+            set_once(&mut quote, value, "--quote")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--draft-body"])? {
-            draft_inline = Some(value);
+            set_once(&mut draft_inline, value, "--draft-body")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--draft-body-file"])? {
-            draft_file = Some(value);
+            set_once(&mut draft_file, value, "--draft-body-file")?;
             continue;
         }
         if let Some(flag) = take_bool_flag(&mut cursor, token, &["--draft-body-stdin"])? {
-            draft_stdin = flag;
+            set_once(&mut draft_stdin, flag, "--draft-body-stdin")?;
             continue;
         }
         if let Some(flag) = take_bool_flag(&mut cursor, token, &["--include-source"])? {
-            include_source = Some(flag);
+            set_once(&mut include_source, flag, "--include-source")?;
             continue;
         }
         if token.starts_with('-') && token.len() > 1 {
@@ -899,19 +1032,8 @@ fn notes_add(rest: &[String]) -> Result<CliAction, CliError> {
         }
         positionals.push(token.to_string());
     }
-    if positionals.len() > 3 {
-        return Err(usage(
-            "notes add takes at most <THREAD_ID> <MESSAGE_ID> <DATE_LABEL> positionals",
-        ));
-    }
-    let fill = |slot: &mut Option<String>, index: usize| {
-        if slot.is_none() {
-            *slot = positionals.get(index).cloned();
-        }
-    };
-    fill(&mut thread_id, 0);
-    fill(&mut message_id, 1);
-    fill(&mut date_label, 2);
+    let mut slots = [&mut thread_id, &mut message_id, &mut date_label];
+    fill_positional_slots(&mut slots, &positionals, "notes add")?;
     let thread_id = thread_id
         .filter(|value| !value.is_empty())
         .ok_or_else(|| usage("notes add requires --thread-id <THREAD_ID>"))?;
@@ -934,7 +1056,12 @@ fn notes_add(rest: &[String]) -> Result<CliAction, CliError> {
         }
         _ => {}
     }
-    let draft_body = resolve_text_input(draft_inline, draft_file, draft_stdin, "draft-body")?;
+    let draft_body = resolve_text_input(
+        draft_inline,
+        draft_file,
+        draft_stdin.unwrap_or(false),
+        "draft-body",
+    )?;
     let mut map = Map::new();
     insert_opt_str(&mut map, "targetNoteId", target_note_id);
     insert_opt_str(&mut map, "newNoteTitle", new_note_title);
@@ -961,7 +1088,8 @@ fn split_attendees(values: Vec<String>) -> Vec<String> {
     out
 }
 
-/// Fills range slots from positionals in `from, to, timeZone` order.
+/// Fills range slots from positionals in `from, to, timeZone` order,
+/// skipping slots already set by flags; leftover positionals error.
 fn fill_range_slots(
     from: &mut Option<String>,
     to: &mut Option<String>,
@@ -969,18 +1097,8 @@ fn fill_range_slots(
     positionals: &[String],
     context: &str,
 ) -> Result<(), CliError> {
-    if positionals.len() > 3 {
-        return Err(usage(format!(
-            "{context} takes at most <FROM> <TO> <TIME_ZONE> positionals"
-        )));
-    }
-    let slots = [&mut *from, &mut *to, &mut *time_zone];
-    for (slot, positional) in slots.into_iter().zip(positionals.iter()) {
-        if slot.is_none() {
-            *slot = Some(positional.clone());
-        }
-    }
-    Ok(())
+    let mut slots = [&mut *from, &mut *to, &mut *time_zone];
+    fill_positional_slots(&mut slots, positionals, context)
 }
 
 fn require_range(
@@ -1023,7 +1141,7 @@ fn calendar_list(rest: &[String]) -> Result<CliAction, CliError> {
             token,
             &["--from", "--time-min", "--start", "--range-start"],
         )? {
-            from = Some(value);
+            set_once(&mut from, value, "--from")?;
             continue;
         }
         if let Some(value) = take_str_flag(
@@ -1031,13 +1149,13 @@ fn calendar_list(rest: &[String]) -> Result<CliAction, CliError> {
             token,
             &["--to", "--time-max", "--end", "--range-end"],
         )? {
-            to = Some(value);
+            set_once(&mut to, value, "--to")?;
             continue;
         }
         if let Some(value) =
             take_str_flag(&mut cursor, token, &["--time-zone", "--timezone", "--tz"])?
         {
-            time_zone = Some(value);
+            set_once(&mut time_zone, value, "--time-zone")?;
             continue;
         }
         if token.starts_with('-') && token.len() > 1 {
@@ -1053,11 +1171,27 @@ fn calendar_list(rest: &[String]) -> Result<CliAction, CliError> {
         "calendar list",
     )?;
     let (from, to, time_zone) = require_range(from, to, time_zone, "calendar list")?;
+    validate_rfc3339(&from, "--from")?;
+    validate_rfc3339(&to, "--to")?;
     let mut map = Map::new();
     map.insert("timeMin".to_string(), Value::String(from));
     map.insert("timeMax".to_string(), Value::String(to));
     map.insert("timeZone".to_string(), Value::String(time_zone));
     Ok(tool_call("list_events", map))
+}
+
+/// `WorkingWindowIn` only derives `Deserialize` upstream; this impl
+/// lets `--working-window-json` re-emit the typed value so unknown
+/// keys in the caller's JSON are dropped.
+impl serde::Serialize for crate::mcp::schema::WorkingWindowIn {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("weekday", &self.weekday)?;
+        map.serialize_entry("start", &self.start)?;
+        map.serialize_entry("end", &self.end)?;
+        map.end()
+    }
 }
 
 /// Parses `--working-window <weekday>:<start>-<end>` into a
@@ -1109,19 +1243,19 @@ fn calendar_availability(rest: &[String]) -> Result<CliAction, CliError> {
             continue;
         }
         if let Some(value) = take_i64_flag(&mut cursor, token, &["--duration-minutes"])? {
-            duration = Some(value);
+            set_once(&mut duration, value, "--duration-minutes")?;
             continue;
         }
         if let Some(value) = take_i64_flag(&mut cursor, token, &["--slot-increment-minutes"])? {
-            slot_increment = Some(value);
+            set_once(&mut slot_increment, value, "--slot-increment-minutes")?;
             continue;
         }
         if let Some(value) = take_i64_flag(&mut cursor, token, &["--drive-time-buffer-minutes"])? {
-            drive_buffer = Some(value);
+            set_once(&mut drive_buffer, value, "--drive-time-buffer-minutes")?;
             continue;
         }
         if let Some(flag) = take_bool_flag(&mut cursor, token, &["--in-person"])? {
-            in_person = Some(flag);
+            set_once(&mut in_person, flag, "--in-person")?;
             continue;
         }
         if let Some(value) = take_str_flag(
@@ -1129,7 +1263,7 @@ fn calendar_availability(rest: &[String]) -> Result<CliAction, CliError> {
             token,
             &["--from", "--range-start", "--start", "--time-min"],
         )? {
-            from = Some(value);
+            set_once(&mut from, value, "--from")?;
             continue;
         }
         if let Some(value) = take_str_flag(
@@ -1137,13 +1271,13 @@ fn calendar_availability(rest: &[String]) -> Result<CliAction, CliError> {
             token,
             &["--to", "--range-end", "--end", "--time-max"],
         )? {
-            to = Some(value);
+            set_once(&mut to, value, "--to")?;
             continue;
         }
         if let Some(value) =
             take_str_flag(&mut cursor, token, &["--time-zone", "--timezone", "--tz"])?
         {
-            time_zone = Some(value);
+            set_once(&mut time_zone, value, "--time-zone")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--attendee", "--attendees"])? {
@@ -1157,10 +1291,19 @@ fn calendar_availability(rest: &[String]) -> Result<CliAction, CliError> {
         if let Some(value) = take_str_flag(&mut cursor, token, &["--working-window-json"])? {
             let parsed: Value = serde_json::from_str(&value)
                 .map_err(|_| usage("--working-window-json is not valid JSON"))?;
-            serde_json::from_value::<crate::mcp::schema::WorkingWindowIn>(parsed.clone()).map_err(
-                |_| usage("--working-window-json must have weekday (0-6), start, and end"),
-            )?;
-            windows.push(parsed);
+            let typed = serde_json::from_value::<crate::mcp::schema::WorkingWindowIn>(parsed)
+                .map_err(|_| {
+                    usage("--working-window-json must have weekday (0-6), start, and end")
+                })?;
+            if !(0..=6).contains(&typed.weekday) {
+                return Err(usage(
+                    "--working-window-json weekday must be between 0 and 6",
+                ));
+            }
+            let typed_value = serde_json::to_value(&typed).map_err(|_| {
+                usage("--working-window-json must have weekday (0-6), start, and end")
+            })?;
+            windows.push(typed_value);
             continue;
         }
         if token.starts_with('-') && token.len() > 1 {
@@ -1176,6 +1319,11 @@ fn calendar_availability(rest: &[String]) -> Result<CliAction, CliError> {
         "calendar availability",
     )?;
     let (from, to, time_zone) = require_range(from, to, time_zone, "calendar availability")?;
+    validate_rfc3339(&from, "--from")?;
+    validate_rfc3339(&to, "--to")?;
+    validate_non_negative(duration, "--duration-minutes")?;
+    validate_non_negative(slot_increment, "--slot-increment-minutes")?;
+    validate_non_negative(drive_buffer, "--drive-time-buffer-minutes")?;
     let mut map = Map::new();
     map.insert("rangeStart".to_string(), Value::String(from));
     map.insert("rangeEnd".to_string(), Value::String(to));
@@ -1226,31 +1374,31 @@ fn collect_event_fields(
             break;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--title"])? {
-            fields.title_flag = Some(value);
+            set_once(&mut fields.title_flag, value, "--title")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--start"])? {
-            fields.start = Some(value);
+            set_once(&mut fields.start, value, "--start")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--end"])? {
-            fields.end = Some(value);
+            set_once(&mut fields.end, value, "--end")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--account", "--account-id"])? {
-            fields.account = Some(value);
+            set_once(&mut fields.account, value, "--account")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--calendar", "--calendar-id"])? {
-            fields.calendar = Some(value);
+            set_once(&mut fields.calendar, value, "--calendar")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--location"])? {
-            fields.location = Some(value);
+            set_once(&mut fields.location, value, "--location")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--description"])? {
-            fields.description = Some(value);
+            set_once(&mut fields.description, value, "--description")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--attendee", "--attendees"])? {
@@ -1258,20 +1406,20 @@ fn collect_event_fields(
             continue;
         }
         if let Some(flag) = take_bool_flag(&mut cursor, token, &["--all-day"])? {
-            fields.all_day = Some(flag);
+            set_once(&mut fields.all_day, flag, "--all-day")?;
             continue;
         }
         if let Some(flag) = take_bool_flag(&mut cursor, token, &["--stage"])? {
-            fields.stage = Some(flag);
+            set_once(&mut fields.stage, flag, "--stage")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--reason"])? {
-            fields.reason = Some(value);
+            set_once(&mut fields.reason, value, "--reason")?;
             continue;
         }
         if update {
             if let Some(value) = take_str_flag(&mut cursor, token, &["--event-id"])? {
-                fields.event_id_flag = Some(value);
+                set_once(&mut fields.event_id_flag, value, "--event-id")?;
                 continue;
             }
         }
@@ -1296,6 +1444,8 @@ fn insert_event_fields(
         .end
         .filter(|value| !value.is_empty())
         .ok_or_else(|| usage("calendar event requires --end <RFC3339>"))?;
+    validate_rfc3339(&start, "--start")?;
+    validate_rfc3339(&end, "--end")?;
     insert_opt_str(map, "accountId", fields.account);
     insert_opt_str(map, "calendarId", fields.calendar);
     map.insert("title".to_string(), Value::String(title));
@@ -1392,19 +1542,19 @@ fn calendar_respond(rest: &[String]) -> Result<CliAction, CliError> {
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--account", "--account-id"])? {
-            account = Some(value);
+            set_once(&mut account, value, "--account")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--calendar", "--calendar-id"])? {
-            calendar = Some(value);
+            set_once(&mut calendar, value, "--calendar")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--event-id"])? {
-            event_id_flag = Some(value);
+            set_once(&mut event_id_flag, value, "--event-id")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--response"])? {
-            response_flag = Some(value);
+            set_once(&mut response_flag, value, "--response")?;
             continue;
         }
         if token.starts_with('-') && token.len() > 1 {
@@ -1491,15 +1641,15 @@ fn contacts_search(rest: &[String]) -> Result<CliAction, CliError> {
             continue;
         }
         if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit"])? {
-            limit = Some(value);
+            set_once(&mut limit, value, "--limit")?;
             continue;
         }
         if let Some(value) = take_i64_flag(&mut cursor, token, &["--offset"])? {
-            offset = Some(value);
+            set_once(&mut offset, value, "--offset")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--query"])? {
-            query_flag = Some(value);
+            set_once(&mut query_flag, value, "--query")?;
             continue;
         }
         if token.starts_with('-') && token.len() > 1 {
@@ -1516,6 +1666,7 @@ fn contacts_search(rest: &[String]) -> Result<CliAction, CliError> {
             (None, false) => Some(words.join(" ")),
             (None, true) => None,
         };
+    validate_limit_offset(limit, offset)?;
     let mut map = Map::new();
     insert_opt_str(&mut map, "query", query);
     insert_opt_i64(&mut map, "limit", limit);
@@ -1543,19 +1694,19 @@ fn contacts_timeline(rest: &[String]) -> Result<CliAction, CliError> {
             continue;
         }
         if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit"])? {
-            limit = Some(value);
+            set_once(&mut limit, value, "--limit")?;
             continue;
         }
         if let Some(value) = take_i64_flag(&mut cursor, token, &["--offset"])? {
-            offset = Some(value);
+            set_once(&mut offset, value, "--offset")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--account", "--account-id"])? {
-            account = Some(value);
+            set_once(&mut account, value, "--account")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--contact-id"])? {
-            contact_id_flag = Some(value);
+            set_once(&mut contact_id_flag, value, "--contact-id")?;
             continue;
         }
         if token.starts_with('-') && token.len() > 1 {
@@ -1569,6 +1720,7 @@ fn contacts_timeline(rest: &[String]) -> Result<CliAction, CliError> {
         "contact id",
         "contacts timeline",
     )?;
+    validate_limit_offset(limit, offset)?;
     let mut map = Map::new();
     map.insert("contactId".to_string(), Value::String(contact_id));
     insert_opt_str(&mut map, "accountId", account);
@@ -1590,11 +1742,11 @@ fn contacts_keep_in_touch(rest: &[String]) -> Result<CliAction, CliError> {
             ));
         }
         if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit"])? {
-            limit = Some(value);
+            set_once(&mut limit, value, "--limit")?;
             continue;
         }
         if let Some(value) = take_i64_flag(&mut cursor, token, &["--offset"])? {
-            offset = Some(value);
+            set_once(&mut offset, value, "--offset")?;
             continue;
         }
         if token.starts_with('-') && token.len() > 1 {
@@ -1604,10 +1756,89 @@ fn contacts_keep_in_touch(rest: &[String]) -> Result<CliAction, CliError> {
             "contacts keep-in-touch takes no positional arguments",
         ));
     }
+    validate_limit_offset(limit, offset)?;
     let mut map = Map::new();
     insert_opt_i64(&mut map, "limit", limit);
     insert_opt_i64(&mut map, "offset", offset);
     Ok(tool_call("list_keep_in_touch", map))
+}
+
+/// The meetings input structs only derive `Deserialize` upstream;
+/// these impls let JSON-passthrough flags re-emit typed values via
+/// `serde_json::to_value`, dropping unknown caller keys.
+impl serde::Serialize for crate::mcp::tools::meetings::EventRefIn {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("account", &self.account)?;
+        map.serialize_entry("calendar", &self.calendar)?;
+        map.serialize_entry("eventId", &self.event_id)?;
+        if let Some(series) = &self.series {
+            map.serialize_entry("series", series)?;
+        }
+        map.end()
+    }
+}
+
+impl serde::Serialize for crate::mcp::tools::meetings::TaskRefIn {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("id", &self.id)?;
+        if let Some(note) = &self.note {
+            map.serialize_entry("note", note)?;
+        }
+        map.end()
+    }
+}
+
+impl serde::Serialize for crate::mcp::tools::meetings::FollowThroughItemIn {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use crate::mcp::tools::meetings::FollowThroughItemIn;
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        match self {
+            FollowThroughItemIn::Decision { text } => {
+                map.serialize_entry("kind", "decision")?;
+                map.serialize_entry("text", text)?;
+            }
+            FollowThroughItemIn::Task { text, origin } => {
+                map.serialize_entry("kind", "task")?;
+                map.serialize_entry("text", text)?;
+                if let Some(origin) = origin {
+                    map.serialize_entry("origin", origin)?;
+                }
+            }
+            FollowThroughItemIn::Checklist { text } => {
+                map.serialize_entry("kind", "checklist")?;
+                map.serialize_entry("text", text)?;
+            }
+            FollowThroughItemIn::Action { text } => {
+                map.serialize_entry("kind", "action")?;
+                map.serialize_entry("text", text)?;
+            }
+            FollowThroughItemIn::Question { text } => {
+                map.serialize_entry("kind", "question")?;
+                map.serialize_entry("text", text)?;
+            }
+            FollowThroughItemIn::Link { task, title } => {
+                map.serialize_entry("kind", "link")?;
+                map.serialize_entry("task", task)?;
+                map.serialize_entry("title", title)?;
+            }
+            FollowThroughItemIn::Waiting {
+                text,
+                follow_up,
+                account_id,
+            } => {
+                map.serialize_entry("kind", "waiting")?;
+                map.serialize_entry("text", text)?;
+                map.serialize_entry("followUp", follow_up)?;
+                map.serialize_entry("accountId", account_id)?;
+            }
+        }
+        map.end()
+    }
 }
 
 /// Builds an `EventRefIn` object (`{account, calendar, eventId,
@@ -1667,31 +1898,31 @@ fn meetings_list(rest: &[String]) -> Result<CliAction, CliError> {
             continue;
         }
         if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit"])? {
-            limit = Some(value);
+            set_once(&mut limit, value, "--limit")?;
             continue;
         }
         if let Some(value) = take_i64_flag(&mut cursor, token, &["--offset"])? {
-            offset = Some(value);
+            set_once(&mut offset, value, "--offset")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--account"])? {
-            account = Some(value);
+            set_once(&mut account, value, "--account")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--calendar"])? {
-            calendar = Some(value);
+            set_once(&mut calendar, value, "--calendar")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--event-id"])? {
-            event_id = Some(value);
+            set_once(&mut event_id, value, "--event-id")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--series"])? {
-            series = Some(value);
+            set_once(&mut series, value, "--series")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--event-ref-json"])? {
-            event_ref_json = Some(value);
+            set_once(&mut event_ref_json, value, "--event-ref-json")?;
             continue;
         }
         if token.starts_with('-') && token.len() > 1 {
@@ -1708,12 +1939,17 @@ fn meetings_list(rest: &[String]) -> Result<CliAction, CliError> {
             }
             let parsed: Value = serde_json::from_str(&raw)
                 .map_err(|_| usage("--event-ref-json is not valid JSON"))?;
-            serde_json::from_value::<crate::mcp::tools::meetings::EventRefIn>(parsed.clone())
+            let typed = serde_json::from_value::<crate::mcp::tools::meetings::EventRefIn>(parsed)
+                .map_err(|_| {
+                usage("--event-ref-json must have account, calendar, and eventId")
+            })?;
+            let typed_value = serde_json::to_value(&typed)
                 .map_err(|_| usage("--event-ref-json must have account, calendar, and eventId"))?;
-            Some(parsed)
+            Some(typed_value)
         }
         None => build_event_ref(account, calendar, event_id, series, "meetings list")?,
     };
+    validate_limit_offset(limit, offset)?;
     let mut map = Map::new();
     if let Some(event_ref) = event_ref {
         map.insert("eventRef".to_string(), event_ref);
@@ -1742,15 +1978,15 @@ fn meetings_transcript(rest: &[String]) -> Result<CliAction, CliError> {
             continue;
         }
         if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit"])? {
-            limit = Some(value);
+            set_once(&mut limit, value, "--limit")?;
             continue;
         }
         if let Some(value) = take_i64_flag(&mut cursor, token, &["--offset"])? {
-            offset = Some(value);
+            set_once(&mut offset, value, "--offset")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--recording-id"])? {
-            recording_id_flag = Some(value);
+            set_once(&mut recording_id_flag, value, "--recording-id")?;
             continue;
         }
         if token.starts_with('-') && token.len() > 1 {
@@ -1764,6 +2000,7 @@ fn meetings_transcript(rest: &[String]) -> Result<CliAction, CliError> {
         "recording id",
         "meetings transcript",
     )?;
+    validate_limit_offset(limit, offset)?;
     let mut map = Map::new();
     map.insert("recordingId".to_string(), Value::String(recording_id));
     insert_opt_i64(&mut map, "offset", offset);
@@ -1792,19 +2029,19 @@ fn meetings_context(rest: &[String]) -> Result<CliAction, CliError> {
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--account"])? {
-            account = Some(value);
+            set_once(&mut account, value, "--account")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--calendar"])? {
-            calendar = Some(value);
+            set_once(&mut calendar, value, "--calendar")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--event-id", "--event"])? {
-            event_id = Some(value);
+            set_once(&mut event_id, value, "--event-id")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--series"])? {
-            series = Some(value);
+            set_once(&mut series, value, "--series")?;
             continue;
         }
         if token.starts_with('-') && token.len() > 1 {
@@ -1812,17 +2049,8 @@ fn meetings_context(rest: &[String]) -> Result<CliAction, CliError> {
         }
         positionals.push(token.to_string());
     }
-    if positionals.len() > 4 {
-        return Err(usage(
-            "meetings context takes at most <ACCOUNT> <CALENDAR> <EVENT_ID> <SERIES> positionals",
-        ));
-    }
-    let slots = [&mut account, &mut calendar, &mut event_id, &mut series];
-    for (slot, positional) in slots.into_iter().zip(positionals.iter()) {
-        if slot.is_none() {
-            *slot = Some(positional.clone());
-        }
-    }
+    let mut slots = [&mut account, &mut calendar, &mut event_id, &mut series];
+    fill_positional_slots(&mut slots, &positionals, "meetings context")?;
     let account = account
         .filter(|value| !value.is_empty())
         .ok_or_else(|| usage("meetings context requires --account <ACCOUNT>"))?;
@@ -1890,23 +2118,23 @@ fn meetings_save_follow_through(rest: &[String]) -> Result<CliAction, CliError> 
             continue;
         }
         if let Some(flag) = take_bool_flag(&mut cursor, token, &["--attach-transcript"])? {
-            attach_transcript = Some(flag);
+            set_once(&mut attach_transcript, flag, "--attach-transcript")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--account"])? {
-            account = Some(value);
+            set_once(&mut account, value, "--account")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--calendar"])? {
-            calendar = Some(value);
+            set_once(&mut calendar, value, "--calendar")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--event-id"])? {
-            event_id = Some(value);
+            set_once(&mut event_id, value, "--event-id")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--series"])? {
-            series = Some(value);
+            set_once(&mut series, value, "--series")?;
             continue;
         }
         if let Some(value) = take_str_flag(
@@ -1914,48 +2142,48 @@ fn meetings_save_follow_through(rest: &[String]) -> Result<CliAction, CliError> 
             token,
             &["--destination-note-id", "--note-id", "--destination"],
         )? {
-            destination = Some(value);
+            set_once(&mut destination, value, "--destination-note-id")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--expected-revision"])? {
-            expected_revision = Some(value);
+            set_once(&mut expected_revision, value, "--expected-revision")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--operation-id"])? {
-            operation_id = Some(value);
+            set_once(&mut operation_id, value, "--operation-id")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--date"])? {
-            date = Some(value);
+            set_once(&mut date, value, "--date")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--meeting"])? {
-            meeting = Some(value);
+            set_once(&mut meeting, value, "--meeting")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--summary"])? {
-            summary = Some(value);
+            set_once(&mut summary, value, "--summary")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--recording-id"])? {
-            recording_id = Some(value);
+            set_once(&mut recording_id, value, "--recording-id")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--items-json"])? {
-            if items_json.is_some() {
-                return Err(usage("--items-json may be given only once"));
-            }
-            items_json = Some(value);
+            set_once(&mut items_json, value, "--items-json")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--item"])? {
             let parsed: Value =
                 serde_json::from_str(&value).map_err(|_| usage("--item is not valid JSON"))?;
-            serde_json::from_value::<crate::mcp::tools::meetings::FollowThroughItemIn>(
-                parsed.clone(),
-            )
-            .map_err(|_| usage("--item must be a follow-through item object with a kind"))?;
-            items.push(parsed);
+            let typed =
+                serde_json::from_value::<crate::mcp::tools::meetings::FollowThroughItemIn>(parsed)
+                    .map_err(|_| {
+                        usage("--item must be a follow-through item object with a kind")
+                    })?;
+            let typed_value = serde_json::to_value(&typed)
+                .map_err(|_| usage("--item must be a follow-through item object with a kind"))?;
+            items.push(typed_value);
             item_sources += 1;
             continue;
         }
@@ -1978,6 +2206,9 @@ fn meetings_save_follow_through(rest: &[String]) -> Result<CliAction, CliError> 
                 return Err(usage("--task-origin requires a preceding --task"));
             };
             if let Some(obj) = task.as_object_mut() {
+                if obj.contains_key("origin") {
+                    return Err(usage("--task-origin may be given only once per --task"));
+                }
                 obj.insert("origin".to_string(), Value::String(value));
             }
             continue;
@@ -2015,7 +2246,7 @@ fn meetings_save_follow_through(rest: &[String]) -> Result<CliAction, CliError> 
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--link-note"])? {
-            link_note = Some(value);
+            set_once(&mut link_note, value, "--link-note")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--waiting"])? {
@@ -2024,7 +2255,7 @@ fn meetings_save_follow_through(rest: &[String]) -> Result<CliAction, CliError> 
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--waiting-follow-up"])? {
-            waiting_follow_up = Some(value);
+            set_once(&mut waiting_follow_up, value, "--waiting-follow-up")?;
             continue;
         }
         if let Some(value) = take_str_flag(
@@ -2032,7 +2263,7 @@ fn meetings_save_follow_through(rest: &[String]) -> Result<CliAction, CliError> 
             token,
             &["--waiting-account", "--waiting-account-id"],
         )? {
-            waiting_account = Some(value);
+            set_once(&mut waiting_account, value, "--waiting-account")?;
             continue;
         }
         if token.starts_with('-') && token.len() > 1 {
@@ -2064,6 +2295,7 @@ fn meetings_save_follow_through(rest: &[String]) -> Result<CliAction, CliError> 
     match (waiting_texts.len(), &waiting_follow_up, &waiting_account) {
         (0, None, None) => {}
         (1, Some(follow_up), Some(waiting_account)) => {
+            validate_date(follow_up, "--waiting-follow-up")?;
             let mut item = Map::new();
             item.insert(
                 "kind".to_string(),
@@ -2098,17 +2330,15 @@ fn meetings_save_follow_through(rest: &[String]) -> Result<CliAction, CliError> 
             }
             let parsed: Value =
                 serde_json::from_str(&raw).map_err(|_| usage("--items-json is not valid JSON"))?;
-            let array = parsed.as_array().ok_or_else(|| {
-                usage("--items-json must be a JSON array of follow-through items")
-            })?;
-            serde_json::from_value::<Vec<crate::mcp::tools::meetings::FollowThroughItemIn>>(
-                parsed.clone(),
-            )
+            let typed = serde_json::from_value::<
+                Vec<crate::mcp::tools::meetings::FollowThroughItemIn>,
+            >(parsed)
             .map_err(|_| usage("--items-json contains an invalid follow-through item"))?;
-            if array.is_empty() {
+            if typed.is_empty() {
                 return Err(usage("--items-json must contain at least one item"));
             }
-            parsed
+            serde_json::to_value(&typed)
+                .map_err(|_| usage("--items-json contains an invalid follow-through item"))?
         }
         None => {
             if items.is_empty() {
@@ -2138,6 +2368,7 @@ fn meetings_save_follow_through(rest: &[String]) -> Result<CliAction, CliError> 
     let expected_revision = require_field(expected_revision, "--expected-revision <REV>")?;
     let operation_id = require_field(operation_id, "--operation-id <ID>")?;
     let date = require_field(date, "--date <YYYY-MM-DD>")?;
+    validate_date(&date, "--date")?;
     let meeting = require_field(meeting, "--meeting <NAME>")?;
     let mut map = Map::new();
     map.insert("eventRef".to_string(), event_ref);
@@ -3203,5 +3434,385 @@ mod tests {
                 CliAction::Help { .. }
             ));
         }
+    }
+
+    #[test]
+    fn post_group_slices_keep_group_named_values() {
+        let args = call(
+            parse_notes(&s(&["search", "notes"])).unwrap(),
+            "search_notes",
+        );
+        let parsed: SearchNotesIn = serde_json::from_value(args).unwrap();
+        assert_eq!(parsed.query, "notes");
+
+        let args = call(
+            parse_tasks(&s(&["create", "tasks"])).unwrap(),
+            "create_task",
+        );
+        let parsed: CreateTaskIn = serde_json::from_value(args).unwrap();
+        assert_eq!(parsed.title, "tasks");
+    }
+
+    #[test]
+    fn mixed_flags_and_positionals_fill_next_empty_slot() {
+        // Leading --from flag: positionals fill to/time-zone, not from.
+        let args = call(
+            parse_calendar(&s(&[
+                "list",
+                "--from",
+                "2030-01-01T00:00:00Z",
+                "2030-01-08T00:00:00Z",
+                "UTC",
+            ]))
+            .unwrap(),
+            "list_events",
+        );
+        let parsed: ListEventsIn = serde_json::from_value(args).unwrap();
+        assert_eq!(parsed.time_min, "2030-01-01T00:00:00Z");
+        assert_eq!(parsed.time_max, "2030-01-08T00:00:00Z");
+        assert_eq!(parsed.time_zone, "UTC");
+
+        // Leftover positional with every slot set by flags is refused.
+        assert_usage(parse_calendar(&s(&[
+            "list",
+            "--from",
+            "2030-01-01T00:00:00Z",
+            "--to",
+            "2030-01-08T00:00:00Z",
+            "--time-zone",
+            "UTC",
+            "extra",
+        ])));
+
+        let args = call(
+            parse_calendar(&s(&[
+                "availability",
+                "--time-zone",
+                "UTC",
+                "2030-01-01T00:00:00Z",
+                "2030-01-08T00:00:00Z",
+            ]))
+            .unwrap(),
+            "find_availability",
+        );
+        let parsed: FindAvailabilityIn = serde_json::from_value(args).unwrap();
+        assert_eq!(parsed.range_start, "2030-01-01T00:00:00Z");
+        assert_eq!(parsed.range_end, "2030-01-08T00:00:00Z");
+        assert_eq!(parsed.time_zone, "UTC");
+
+        let args = call(
+            parse_meetings(&s(&["context", "--account", "a@x.io", "primary", "ev1"])).unwrap(),
+            "get_meeting_context",
+        );
+        let parsed: GetMeetingContextIn = serde_json::from_value(args).unwrap();
+        assert_eq!(parsed.account, "a@x.io");
+        assert_eq!(parsed.calendar, "primary");
+        assert_eq!(parsed.event_id, "ev1");
+        assert_usage(parse_meetings(&s(&[
+            "context",
+            "--account",
+            "a@x.io",
+            "--calendar",
+            "primary",
+            "--event-id",
+            "ev1",
+            "--series",
+            "s1",
+            "extra",
+        ])));
+
+        let args = call(
+            parse_notes(&s(&[
+                "add",
+                "--thread-id",
+                "a@x.io:t1",
+                "m1",
+                "Jan 2",
+                "--new-note-title",
+                "Fresh",
+            ]))
+            .unwrap(),
+            "add_to_note",
+        );
+        let parsed: AddToNoteIn = serde_json::from_value(args).unwrap();
+        assert_eq!(parsed.thread_id, "a@x.io:t1");
+        assert_eq!(parsed.message_id, "m1");
+        assert_eq!(parsed.date_label, "Jan 2");
+        assert_usage(parse_notes(&s(&[
+            "add",
+            "--thread-id",
+            "t",
+            "--message-id",
+            "m",
+            "--date-label",
+            "Jan 2",
+            "extra",
+            "--new-note-title",
+            "Fresh",
+        ])));
+    }
+
+    #[test]
+    fn duplicate_conflicting_and_negative_flags_are_refused() {
+        assert_usage(parse_notes(&s(&[
+            "create",
+            "--title",
+            "T",
+            "--body",
+            "a",
+            "--content",
+            "b",
+        ])));
+        assert_usage(parse_notes(&s(&[
+            "create", "--title", "T", "--body", "a", "--body", "b",
+        ])));
+        assert_usage(parse_notes(&s(&[
+            "update",
+            "n1",
+            "--expected-updated-at",
+            "2030-01-01T00:00:00Z",
+            "--expected-updated-at",
+            "2030-01-02T00:00:00Z",
+            "--title",
+            "x",
+        ])));
+        assert_usage(parse_tasks(&s(&[
+            "create",
+            "x",
+            "--due",
+            "2030-01-02",
+            "--due-value",
+            "2030-01-03",
+        ])));
+        assert_usage(parse_tasks(&s(&[
+            "create",
+            "x",
+            "--due-kind",
+            "none",
+            "--due",
+            "2030-01-02",
+        ])));
+        assert_usage(parse_tasks(&s(&["list", "--limit", "1", "--limit", "2"])));
+        assert_usage(parse_tasks(&s(&["list", "--limit", "-1"])));
+        assert_usage(parse_notes(&s(&["search", "q", "--offset", "-1"])));
+        assert_usage(parse_notes(&s(&["list", "--offset", "-1"])));
+        assert_usage(parse_tasks(&s(&[
+            "create",
+            "x",
+            "--repeat-interval-days",
+            "0",
+        ])));
+        assert_usage(parse_tasks(&s(&[
+            "create",
+            "x",
+            "--repeat-interval-days",
+            "366",
+        ])));
+        assert_usage(parse_tasks(&s(&[
+            "create",
+            "x",
+            "--repeat-interval-days",
+            "-1",
+        ])));
+        assert_usage(parse_calendar(&s(&[
+            "availability",
+            "--from",
+            "2030-01-01T00:00:00Z",
+            "--to",
+            "2030-01-08T00:00:00Z",
+            "--time-zone",
+            "UTC",
+            "--duration-minutes",
+            "-5",
+        ])));
+        assert_usage(parse_calendar(&s(&[
+            "availability",
+            "--from",
+            "2030-01-01T00:00:00Z",
+            "--to",
+            "2030-01-08T00:00:00Z",
+            "--time-zone",
+            "UTC",
+            "--slot-increment-minutes",
+            "-1",
+        ])));
+        assert_usage(parse_calendar(&s(&[
+            "availability",
+            "--from",
+            "2030-01-01T00:00:00Z",
+            "--to",
+            "2030-01-08T00:00:00Z",
+            "--time-zone",
+            "UTC",
+            "--drive-time-buffer-minutes",
+            "-1",
+        ])));
+    }
+
+    #[test]
+    fn required_and_empty_value_checks_are_refused() {
+        assert_usage(parse_notes(&s(&["get", "--note-id", ""])));
+        assert_usage(parse_notes(&s(&[
+            "update",
+            "n1",
+            "--expected-updated-at",
+            "2030-01-01T00:00:00Z",
+        ])));
+        assert_usage(parse_notes(&s(&["list", "--filter", "daily_dates"])));
+        assert_usage(parse_notes(&s(&[
+            "list",
+            "--filter",
+            "daily_dates",
+            "--from",
+            "2030-01-01",
+        ])));
+        assert_usage(parse_notes(&s(&[
+            "list",
+            "--from",
+            "2030-01-01",
+            "--to",
+            "2030-01-31",
+        ])));
+        assert_usage(parse_notes(&s(&[
+            "list",
+            "--filter",
+            "recent",
+            "--from",
+            "2030-01-01",
+            "--to",
+            "2030-01-31",
+        ])));
+    }
+
+    #[test]
+    fn invalid_dates_and_timestamps_are_refused() {
+        assert_usage(parse_notes(&s(&["daily", "2030-13-01"])));
+        assert_usage(parse_notes(&s(&["daily", "2030-1-02"])));
+        assert_usage(parse_notes(&s(&[
+            "append-daily",
+            "2030-02-30",
+            "--text",
+            "hello",
+        ])));
+        assert_usage(parse_notes(&s(&[
+            "list",
+            "--filter",
+            "daily_dates",
+            "--from",
+            "2030-13-01",
+            "--to",
+            "2030-01-31",
+        ])));
+        assert_usage(parse_calendar(&s(&[
+            "list",
+            "--from",
+            "banana",
+            "--to",
+            "2030-01-08T00:00:00Z",
+            "--time-zone",
+            "UTC",
+        ])));
+        assert_usage(parse_calendar(&s(&[
+            "create",
+            "--title",
+            "Sync",
+            "--start",
+            "banana",
+            "--end",
+            "2030-01-02T10:00:00Z",
+        ])));
+        let mut argv = follow_through_base();
+        for value in argv.iter_mut() {
+            if value == "2030-01-02" {
+                *value = "banana".to_string();
+            }
+        }
+        argv.extend(s(&["--decision", "Ship"]));
+        assert_usage(parse_meetings(&argv));
+    }
+
+    #[test]
+    fn json_passthrough_unknown_keys_are_stripped() {
+        assert_usage(parse_calendar(&s(&[
+            "availability",
+            "--from",
+            "2030-01-01T00:00:00Z",
+            "--to",
+            "2030-01-08T00:00:00Z",
+            "--time-zone",
+            "UTC",
+            "--working-window-json",
+            "{\"weekday\":7,\"start\":\"09:00\",\"end\":\"17:00\"}",
+        ])));
+        let args = call(
+            parse_calendar(&s(&[
+                "availability",
+                "--from",
+                "2030-01-01T00:00:00Z",
+                "--to",
+                "2030-01-08T00:00:00Z",
+                "--time-zone",
+                "UTC",
+                "--working-window-json",
+                "{\"weekday\":1,\"start\":\"09:00\",\"end\":\"17:00\",\"bogus\":1}",
+            ]))
+            .unwrap(),
+            "find_availability",
+        );
+        let windows = args
+            .as_object()
+            .expect("args object")
+            .get("workingWindows")
+            .expect("working windows");
+        assert_eq!(windows.as_array().expect("windows array").len(), 1);
+        assert_keys(&windows[0], &["weekday", "start", "end"]);
+
+        let args = call(
+            parse_meetings(&s(&[
+                "list",
+                "--event-ref-json",
+                "{\"account\":\"a\",\"calendar\":\"c\",\"eventId\":\"e\",\"bogus\":1}",
+            ]))
+            .unwrap(),
+            "list_recordings",
+        );
+        let event_ref = args
+            .as_object()
+            .expect("args object")
+            .get("eventRef")
+            .expect("event ref");
+        assert_keys(event_ref, &["account", "calendar", "eventId"]);
+
+        let mut argv = follow_through_base();
+        argv.extend(s(&[
+            "--item",
+            "{\"kind\":\"action\",\"text\":\"Email Ana\",\"bogus\":1}",
+        ]));
+        let args = call(
+            parse_meetings(&argv).unwrap(),
+            "save_meeting_follow_through",
+        );
+        let items = args
+            .as_object()
+            .expect("args object")
+            .get("items")
+            .expect("items");
+        assert_keys(&items[0], &["kind", "text"]);
+
+        let mut argv = follow_through_base();
+        argv.extend(s(&[
+            "--items-json",
+            "[{\"kind\":\"decision\",\"text\":\"Ship\",\"bogus\":1}]",
+        ]));
+        let args = call(
+            parse_meetings(&argv).unwrap(),
+            "save_meeting_follow_through",
+        );
+        let items = args
+            .as_object()
+            .expect("args object")
+            .get("items")
+            .expect("items");
+        assert_keys(&items[0], &["kind", "text"]);
     }
 }

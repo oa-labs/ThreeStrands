@@ -43,28 +43,28 @@ Lists the mail accounts visible to the CLI token.";
 const MAIL_HELP: &str = "\
 mail - read and organize threads
 
-  mail list [--view V] [--label V] [--split ID]
-            [--account A] [--unread] [--starred]
-            [--limit N] [--offset N]
+  mail list [--view V] [--split ID] [--account A]
+            [--unread] [--starred] [--limit N] [--offset N]
   mail search <QUERY> [--account A] [--limit N]
-            [--offset N] [--include-server]
+            [--offset N] [--include-server] [--include-archived]
   mail get <THREAD_ID> [--limit N] [--offset N]
   mail message <MESSAGE_ID> --thread-id <THREAD_ID>
             [--include-quoted]
   mail attachment <MESSAGE_ID> <ATTACHMENT_ID>
   mail labels [--account A]
-  mail splits [--account A]  (account accepted, unused)
+  mail splits
   mail archive|unarchive|read|unread|star|unstar <ID>...
   mail label <ID>... --add <LABEL> [--remove <LABEL>]
   mail trash <ID>... [--restore]
   mail snooze <ID>... --until <RFC3339|preset>
-            presets: later, tomorrow, next-week, next-month
+            presets: later, later-today, tomorrow,
+            next-week, next-month (future only)
   mail unsnooze <ID>...
   mail trust <MESSAGE_ID>
   mail sender-history <EMAIL> --account <A> [--limit N]
 
 Views: inbox, starred, sent, snoozed, trash, all_mail,
-today. --label names a view; --starred selects starred.";
+today (use --view; --starred selects starred).";
 
 const DRAFTS_HELP: &str = "\
 drafts - manage drafts
@@ -77,17 +77,20 @@ drafts - manage drafts
             [--body-format text|markdown]
             [--reply-to ID] [--thread-id ID] [--message-id ID]
   drafts update <DRAFT_ID> --expected-revision N [...]
-  drafts discard <DRAFT_ID> [--expected-revision N]
-            (accepted, unused: discard takes no revision)
+  drafts discard <DRAFT_ID>
   drafts send <DRAFT_ID> --expected-revision N
             [--stage] [--reason R] [--archive]
             [--schedule <YYYY-MM-DDTHH:MM> --schedule-time-zone TZ]
             [--schedule <local>@<TZ>] [--schedule-json JSON]
   drafts status [--approval-id ID] [--outbox-id ID]
+            (one of the two ids is required)
   drafts cancel [--approval-id ID] [--outbox-id ID]
-  drafts snippets [--account A]  (account accepted, unused)
+            (one of the two ids is required)
+  drafts snippets
 
 Modes: new, reply, replyAll, forward.
+reply/replyAll/forward need --thread-id, or
+--message-id with --account.
 --stage stages the send for review instead of sending.";
 
 const TASKS_HELP: &str = "\
@@ -113,6 +116,7 @@ notes - notes and daily notes
 
   notes list [--filter recent|starred|daily_dates]
             [--from DATE] [--to DATE] [--limit N] [--offset N]
+            (--from/--to require --filter daily_dates, both)
   notes search <QUERY> [--limit N] [--offset N]
   notes get <NOTE_ID>
   notes daily <DATE>
@@ -120,13 +124,14 @@ notes - notes and daily notes
             (--body-file P and --body-stdin also work;
              positional TITLE [BODY...] works too)
   notes update <NOTE_ID> --expected-updated-at TS
-            [--title T] [--body T]
+            [--title T] [--body T] (title or body required)
   notes append-daily <DATE> --text T [--expected-updated-at TS]
             (--body/--content spellings feed the same text)
   notes add --thread-id T --message-id M --date-label L
             (--target-note-id N | --new-note-title T)
             [--expected-updated-at TS] [--quote Q]
-            [--draft-body T] [--include-source]";
+            [--draft-body T|--draft-body-file P|--draft-body-stdin]
+            [--include-source]";
 
 const CALENDAR_HELP: &str = "\
 calendar - events and availability
@@ -137,6 +142,7 @@ calendar - events and availability
             [--duration-minutes N] [--slot-increment-minutes N]
             [--drive-time-buffer-minutes N] [--in-person]
             [--working-window DOW:HH:MM-HH:MM]...
+            [--working-window-json JSON]...
   calendar create --title T --start RFC3339 --end RFC3339
             [--account A] [--calendar C] [--all-day]
             [--location L] [--description T] [--attendee A]...
@@ -145,7 +151,9 @@ calendar - events and availability
             --end RFC3339 [...]
   calendar respond <EVENT_ID> accepted|declined|tentative
 
---stage stages attendee-emailing writes for review.";
+--stage stages attendee-emailing writes for review.
+calendar update replaces fields in full: omitted
+optional fields clear, and --all-day resets when omitted.";
 
 const CONTACTS_HELP: &str = "\
 contacts - contacts and sender history
@@ -171,7 +179,8 @@ meetings - recordings and follow-through
             [--summary T] [--recording-id ID] [--attach-transcript]
             items: --items-json JSON_ARRAY, or repeatable
             --item JSON, --decision/--task/--checklist/
-            --action/--question TEXT, one --link-task +
+            --action/--question TEXT, --task-origin O
+            (after a --task), one --link-task +
             --link-title pair, one --waiting TEXT with
             --waiting-follow-up DATE --waiting-account A";
 
@@ -296,5 +305,38 @@ mod tests {
         assert_eq!(command_help(Some("task")), command_help(Some("tasks")));
         assert_eq!(command_help(Some("draft")), command_help(Some("drafts")));
         assert!(command_help(None).expect("top-level help").contains("mail"));
+    }
+
+    #[test]
+    fn help_documents_refused_and_required_flags() {
+        let mail = command_help(Some("mail")).expect("mail help");
+        assert!(!mail.contains("--label"), "{mail}");
+        assert!(mail.contains("--include-archived"), "{mail}");
+        assert!(!mail.contains("mail splits [--account"), "{mail}");
+        assert!(mail.contains("later-today"), "{mail}");
+
+        let drafts = command_help(Some("drafts")).expect("drafts help");
+        assert!(
+            drafts.contains("one of the two ids is required"),
+            "{drafts}"
+        );
+        assert!(!drafts.contains("drafts snippets [--account"), "{drafts}");
+        assert!(
+            !drafts.contains("drafts discard <DRAFT_ID> [--expected-revision"),
+            "{drafts}"
+        );
+
+        let notes = command_help(Some("notes")).expect("notes help");
+        assert!(notes.contains("--filter daily_dates"), "{notes}");
+        assert!(notes.contains("title or body required"), "{notes}");
+        assert!(notes.contains("--draft-body-file"), "{notes}");
+        assert!(notes.contains("--draft-body-stdin"), "{notes}");
+
+        let calendar = command_help(Some("calendar")).expect("calendar help");
+        assert!(calendar.contains("--working-window-json"), "{calendar}");
+        assert!(calendar.contains("optional fields clear"), "{calendar}");
+
+        let meetings = command_help(Some("meetings")).expect("meetings help");
+        assert!(meetings.contains("--task-origin"), "{meetings}");
     }
 }

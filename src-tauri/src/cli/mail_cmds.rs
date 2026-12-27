@@ -12,15 +12,15 @@
 //! `discard_draft`, `send_draft`, `get_send_status`, `cancel_send`,
 //! and `list_snippets` (`EmptyIn`).
 //!
-//! Compatibility notes where the CLI surface accepts a flag the tool
-//! schema has no field for (the flag is accepted and validated, but
-//! never emitted, so the JSON stays schema-exact):
+//! Flags with no field in the target tool schema are refused with a
+//! usage error instead of being silently dropped, so the caller never
+//! believes a filter or check was applied when it was not:
 //! - `mail splits --account` and `drafts snippets --account`:
 //!   both tools take `EmptyIn`; visibility is already token-scoped.
 //! - `drafts discard --expected-revision`: `DiscardDraftIn` is only
 //!   `{draftId}`; the revision check does not exist server-side.
-//! - `mail list --label <view>`: `ListThreadsIn` has no label field;
-//!   the label is read as a view name (`starred`, `inbox`, ...).
+//! - `mail list --label`: `ListThreadsIn` has no label field; the
+//!   caller must use `--view` instead.
 
 use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone};
 use serde_json::{Map, Value};
@@ -41,13 +41,14 @@ fn tool_call(tool: &str, map: Map<String, Value>) -> CliAction {
     }
 }
 
-/// Strips the group name (`mail` / `drafts`) when the caller passes the
-/// full argv tail including it, so dispatch may pass either shape.
+/// Strips the group name (`mail` / `drafts`) when it is the first
+/// token, so dispatch may pass either the full argv tail including
+/// the group or the post-group slice (`mod.rs` passes the latter).
+/// Only the first token is examined: a value equal to the group name
+/// in second position (`notes search notes`) is data, not the group.
 fn strip_group<'a>(args: &'a [String], group: &str) -> &'a [String] {
     match args.first() {
         Some(first) if first == group => &args[1..],
-        // Tolerate a leading program name: [prog, group, ...].
-        Some(_) if args.get(1).map(String::as_str) == Some(group) => &args[2..],
         _ => args,
     }
 }
@@ -102,6 +103,35 @@ fn take_bool_flag(
 
 fn unknown_flag(token: &str, context: &str) -> CliError {
     usage(format!("unknown flag for {context}: {token}"))
+}
+
+/// Stores a scalar flag value, refusing a second occurrence instead
+/// of silently keeping the last one.
+fn set_once<T>(slot: &mut Option<T>, value: T, flag: &str) -> Result<(), CliError> {
+    if slot.is_some() {
+        return Err(usage(format!("{flag} may be given only once")));
+    }
+    *slot = Some(value);
+    Ok(())
+}
+
+/// Rejects negative paging values (`limit`/`offset` must be >= 0,
+/// matching the core command parsers).
+fn validate_limit_offset(limit: Option<i64>, offset: Option<i64>) -> Result<(), CliError> {
+    if limit.is_some_and(|value| value < 0) {
+        return Err(usage("--limit must be non-negative"));
+    }
+    if offset.is_some_and(|value| value < 0) {
+        return Err(usage("--offset must be non-negative"));
+    }
+    Ok(())
+}
+
+fn validate_non_negative(value: Option<i64>, flag: &str) -> Result<(), CliError> {
+    if value.is_some_and(|value| value < 0) {
+        return Err(usage(format!("{flag} must be non-negative")));
+    }
+    Ok(())
 }
 
 /// Collects plain positionals (after `--` everything is positional);
@@ -163,21 +193,29 @@ fn resolve_snooze_until(raw: &str) -> Result<String, CliError> {
     let preset = value.to_ascii_lowercase().replace('_', "-");
     let now = Local::now();
     let at_nine = |date: NaiveDate| -> Result<String, CliError> {
-        let naive = date.and_hms_opt(9, 0, 0).ok_or_else(|| {
-            CliError::runtime("clock_error", "could not build snooze preset time")
-        })?;
+        let naive = date
+            .and_hms_opt(9, 0, 0)
+            .ok_or_else(|| usage("could not build snooze preset time"))?;
         match Local.from_local_datetime(&naive) {
             chrono::LocalResult::Single(dt) | chrono::LocalResult::Ambiguous(dt, _) => {
                 Ok(dt.to_rfc3339())
             }
-            chrono::LocalResult::None => Err(CliError::runtime(
-                "clock_error",
-                "snooze preset time does not exist in local time",
+            chrono::LocalResult::None => Err(usage(
+                "snooze preset time does not exist in local time (DST gap)",
             )),
         }
     };
     match preset.as_str() {
-        "later" | "later-today" => Ok((now + Duration::hours(3)).to_rfc3339()),
+        "later" => Ok((now + Duration::hours(3)).to_rfc3339()),
+        "later-today" => {
+            let target = now + Duration::hours(3);
+            if target.date_naive() != now.date_naive() {
+                return Err(usage(
+                    "--until 'later-today' would fall tomorrow; use 'later' or 'tomorrow'",
+                ));
+            }
+            Ok(target.to_rfc3339())
+        }
         "tomorrow" => at_nine(now.date_naive() + Duration::days(1)),
         "next-week" => {
             // Mirrors snoozeTimes.ts: days until next Monday (never today).
@@ -193,36 +231,33 @@ fn resolve_snooze_until(raw: &str) -> Result<String, CliError> {
             } else {
                 (date.year(), date.month() + 1)
             };
-            let first_next = NaiveDate::from_ymd_opt(year, month, 1).ok_or_else(|| {
-                CliError::runtime("clock_error", "could not build snooze preset date")
-            })?;
             let (next_year, next_month) = if month == 12 {
                 (year + 1, 1)
             } else {
                 (year, month + 1)
             };
-            let first_after =
-                NaiveDate::from_ymd_opt(next_year, next_month, 1).ok_or_else(|| {
-                    CliError::runtime("clock_error", "could not build snooze preset date")
-                })?;
+            let first_after = NaiveDate::from_ymd_opt(next_year, next_month, 1)
+                .ok_or_else(|| usage("could not build snooze preset date"))?;
             let last_day = (first_after - Duration::days(1)).day();
             let day = date.day().min(last_day);
-            let target = NaiveDate::from_ymd_opt(year, month, day).ok_or_else(|| {
-                CliError::runtime("clock_error", "could not build snooze preset date")
-            })?;
-            let _ = first_next;
+            let target = NaiveDate::from_ymd_opt(year, month, day)
+                .ok_or_else(|| usage("could not build snooze preset date"))?;
             at_nine(target)
         }
-        _ => {
-            if chrono::DateTime::parse_from_rfc3339(value).is_ok() {
+        _ => match chrono::DateTime::parse_from_rfc3339(value) {
+            Ok(parsed) => {
+                if parsed.timestamp() <= now.timestamp() {
+                    return Err(usage(format!(
+                        "invalid --until '{raw}': timestamp must be in the future"
+                    )));
+                }
                 Ok(value.to_string())
-            } else {
-                Err(usage(format!(
-                    "invalid --until '{raw}': expected an RFC 3339 timestamp \
-                     or a preset (later, tomorrow, next-week, next-month)"
-                )))
             }
-        }
+            Err(_) => Err(usage(format!(
+                "invalid --until '{raw}': expected a future RFC 3339 timestamp \
+                 or a preset (later, later-today, tomorrow, next-week, next-month)"
+            ))),
+        },
     }
 }
 
@@ -232,8 +267,8 @@ fn mail_list(rest: &[String]) -> Result<CliAction, CliError> {
     let mut view: Option<String> = None;
     let mut account: Option<String> = None;
     let mut split: Option<String> = None;
-    let mut unread = false;
-    let mut starred = false;
+    let mut unread: Option<bool> = None;
+    let mut starred: Option<bool> = None;
     let mut limit: Option<i64> = None;
     let mut offset: Option<i64> = None;
     let mut positionals: Vec<String> = Vec::new();
@@ -244,31 +279,27 @@ fn mail_list(rest: &[String]) -> Result<CliAction, CliError> {
             }
             break;
         } else if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit"])? {
-            limit = Some(value);
+            set_once(&mut limit, value, "--limit")?;
         } else if let Some(value) = take_i64_flag(&mut cursor, token, &["--offset"])? {
-            offset = Some(value);
+            set_once(&mut offset, value, "--offset")?;
         } else if let Some(flag) = take_bool_flag(&mut cursor, token, &["--unread"])? {
-            unread = flag;
+            set_once(&mut unread, flag, "--unread")?;
         } else if let Some(flag) = take_bool_flag(&mut cursor, token, &["--starred"])? {
-            starred = flag;
+            set_once(&mut starred, flag, "--starred")?;
         } else if let Some(value) =
             take_str_flag(&mut cursor, token, &["--account", "--account-id"])?
         {
-            account = Some(value);
+            set_once(&mut account, value, "--account")?;
         } else if let Some(value) =
             take_str_flag(&mut cursor, token, &["--split", "--split-inbox-id"])?
         {
-            split = Some(value);
+            set_once(&mut split, value, "--split")?;
         } else if let Some(value) = take_str_flag(&mut cursor, token, &["--view"])? {
-            view = Some(normalize_view(&value)?);
-        } else if let Some(value) = take_str_flag(&mut cursor, token, &["--label"])? {
-            let label_view = normalize_view(&value)?;
-            if let Some(existing) = &view {
-                if *existing != label_view {
-                    return Err(usage("--label conflicts with --view"));
-                }
-            }
-            view = Some(label_view);
+            set_once(&mut view, normalize_view(&value)?, "--view")?;
+        } else if take_str_flag(&mut cursor, token, &["--label"])?.is_some() {
+            return Err(usage(
+                "mail list --label is not supported (ListThreadsIn has no label field); use --view instead",
+            ));
         } else if token.starts_with('-') && token.len() > 1 {
             return Err(unknown_flag(token, "mail list"));
         } else {
@@ -278,15 +309,16 @@ fn mail_list(rest: &[String]) -> Result<CliAction, CliError> {
     if !positionals.is_empty() {
         return Err(usage("mail list takes no positional arguments"));
     }
-    if starred {
+    validate_limit_offset(limit, offset)?;
+    if starred == Some(true) {
         if let Some(existing) = &view {
             if existing != "starred" {
-                return Err(usage("--starred conflicts with --view/--label"));
+                return Err(usage("--starred conflicts with --view"));
             }
         }
     }
     let view = view.unwrap_or_else(|| {
-        if starred {
+        if starred == Some(true) {
             "starred".to_string()
         } else {
             "inbox".to_string()
@@ -297,7 +329,7 @@ fn mail_list(rest: &[String]) -> Result<CliAction, CliError> {
     map.insert("view".to_string(), Value::String(view));
     insert_opt_str(&mut map, "splitInboxId", split);
     insert_opt_str(&mut map, "accountId", account);
-    if unread {
+    if unread == Some(true) {
         map.insert("unreadOnly".to_string(), Value::Bool(true));
     }
     insert_opt_i64(&mut map, "limit", limit);
@@ -321,23 +353,24 @@ fn mail_search(rest: &[String]) -> Result<CliAction, CliError> {
             }
             break;
         } else if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit"])? {
-            limit = Some(value);
+            set_once(&mut limit, value, "--limit")?;
         } else if let Some(value) = take_i64_flag(&mut cursor, token, &["--offset"])? {
-            offset = Some(value);
+            set_once(&mut offset, value, "--offset")?;
         } else if let Some(flag) = take_bool_flag(&mut cursor, token, &["--include-server"])? {
-            include_server = Some(flag);
+            set_once(&mut include_server, flag, "--include-server")?;
         } else if let Some(flag) = take_bool_flag(&mut cursor, token, &["--include-archived"])? {
-            include_archived = Some(flag);
+            set_once(&mut include_archived, flag, "--include-archived")?;
         } else if let Some(value) =
             take_str_flag(&mut cursor, token, &["--account", "--account-id"])?
         {
-            account = Some(value);
+            set_once(&mut account, value, "--account")?;
         } else if token.starts_with('-') && token.len() > 1 {
             return Err(unknown_flag(token, "mail search"));
         } else {
             words.push(token.to_string());
         }
     }
+    validate_limit_offset(limit, offset)?;
     let query = words.join(" ");
     if query.trim().is_empty() {
         return Err(usage("mail search requires a <QUERY> argument"));
@@ -366,17 +399,18 @@ fn mail_get(rest: &[String]) -> Result<CliAction, CliError> {
             }
             break;
         } else if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit"])? {
-            limit = Some(value);
+            set_once(&mut limit, value, "--limit")?;
         } else if let Some(value) = take_i64_flag(&mut cursor, token, &["--offset"])? {
-            offset = Some(value);
+            set_once(&mut offset, value, "--offset")?;
         } else if let Some(value) = take_str_flag(&mut cursor, token, &["--thread-id"])? {
-            thread_id_flag = Some(value);
+            set_once(&mut thread_id_flag, value, "--thread-id")?;
         } else if token.starts_with('-') && token.len() > 1 {
             return Err(unknown_flag(token, "mail get"));
         } else {
             positionals.push(token.to_string());
         }
     }
+    validate_limit_offset(limit, offset)?;
     // One positional thread id, or --thread-id (not both when different).
     let thread_id =
         match (thread_id_flag, positionals.len()) {
@@ -418,9 +452,9 @@ fn mail_message(rest: &[String]) -> Result<CliAction, CliError> {
             token,
             &["--include-quoted", "--include-quoted-history"],
         )? {
-            include_quoted = Some(flag);
+            set_once(&mut include_quoted, flag, "--include-quoted")?;
         } else if let Some(value) = take_str_flag(&mut cursor, token, &["--thread-id"])? {
-            thread_id = Some(value);
+            set_once(&mut thread_id, value, "--thread-id")?;
         } else if token.starts_with('-') && token.len() > 1 {
             return Err(unknown_flag(token, "mail message"));
         } else {
@@ -484,7 +518,7 @@ fn mail_labels(rest: &[String]) -> Result<CliAction, CliError> {
         } else if let Some(value) =
             take_str_flag(&mut cursor, token, &["--account", "--account-id"])?
         {
-            account = Some(value);
+            set_once(&mut account, value, "--account")?;
         } else if token.starts_with('-') && token.len() > 1 {
             return Err(unknown_flag(token, "mail labels"));
         } else {
@@ -496,26 +530,24 @@ fn mail_labels(rest: &[String]) -> Result<CliAction, CliError> {
     Ok(tool_call("list_labels", map))
 }
 
-/// `mail splits [--account <A>]` -> `list_splits` (`EmptyIn`).
-/// `--account` is accepted for CLI symmetry but not emitted: the
-/// tool has no account field and visibility is token-scoped.
+/// `mail splits` -> `list_splits` (`EmptyIn`). `--account` is
+/// refused: the tool has no account field, so accepting it would
+/// silently return unfiltered data.
 fn mail_splits(rest: &[String]) -> Result<CliAction, CliError> {
     let mut cursor = ArgCursor::new(rest);
-    let mut account: Option<String> = None;
     while let Some(token) = cursor.next_arg() {
         if token == "--" {
             return Err(usage("mail splits takes no positional arguments"));
-        } else if let Some(value) =
-            take_str_flag(&mut cursor, token, &["--account", "--account-id"])?
-        {
-            account = Some(value);
+        } else if take_str_flag(&mut cursor, token, &["--account", "--account-id"])?.is_some() {
+            return Err(usage(
+                "mail splits does not accept --account (list_splits takes no account filter)",
+            ));
         } else if token.starts_with('-') && token.len() > 1 {
             return Err(unknown_flag(token, "mail splits"));
         } else {
             return Err(usage("mail splits takes no positional arguments"));
         }
     }
-    let _ = account;
     Ok(tool_call("list_splits", Map::new()))
 }
 
@@ -550,16 +582,16 @@ fn mail_update_threads(rest: &[String], sub: &str) -> Result<CliAction, CliError
     Ok(tool_call("update_threads", map))
 }
 
-/// Collapses a repeated single-value label flag list, refusing
-/// conflicting repeats (`UpdateThreadsIn` holds one id per side).
+/// Collapses a single-value label flag list, refusing any repeat
+/// (`UpdateThreadsIn` holds one id per side).
 fn single_label(values: Vec<String>, flag: &str) -> Result<Option<String>, CliError> {
     let mut iter = values.into_iter();
     let Some(first) = iter.next() else {
         return Ok(None);
     };
-    if iter.any(|value| value != first) {
+    if iter.next().is_some() {
         return Err(usage(format!(
-            "{flag} may name only one label (update_threads takes a single id)"
+            "{flag} may be given only once (update_threads takes a single id)"
         )));
     }
     Ok(Some(first))
@@ -629,7 +661,7 @@ fn mail_trash(rest: &[String]) -> Result<CliAction, CliError> {
             }
             break;
         } else if let Some(flag) = take_bool_flag(&mut cursor, token, &["--restore"])? {
-            restore = Some(flag);
+            set_once(&mut restore, flag, "--restore")?;
         } else if token.starts_with('-') && token.len() > 1 {
             return Err(unknown_flag(token, "mail trash"));
         } else {
@@ -658,7 +690,7 @@ fn mail_snooze(rest: &[String]) -> Result<CliAction, CliError> {
             }
             break;
         } else if let Some(value) = take_str_flag(&mut cursor, token, &["--until"])? {
-            until_raw = Some(value);
+            set_once(&mut until_raw, value, "--until")?;
         } else if token.starts_with('-') && token.len() > 1 {
             return Err(unknown_flag(token, "mail snooze"));
         } else {
@@ -715,11 +747,11 @@ fn mail_sender_history(rest: &[String]) -> Result<CliAction, CliError> {
             }
             break;
         } else if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit"])? {
-            limit = Some(value);
+            set_once(&mut limit, value, "--limit")?;
         } else if let Some(value) =
             take_str_flag(&mut cursor, token, &["--account", "--account-id"])?
         {
-            account = Some(value);
+            set_once(&mut account, value, "--account")?;
         } else if token.starts_with('-') && token.len() > 1 {
             return Err(unknown_flag(token, "mail sender-history"));
         } else {
@@ -744,6 +776,7 @@ fn mail_sender_history(rest: &[String]) -> Result<CliAction, CliError> {
         (Some(flag), _) => Some(flag),
         (None, pos) => pos,
     };
+    validate_limit_offset(limit, None)?;
     let account = account
         .filter(|value| !value.is_empty())
         .ok_or_else(|| usage("mail sender-history requires --account <ACCOUNT>"))?;
@@ -839,7 +872,7 @@ struct DraftEditFields {
     subject: Option<String>,
     body_inline: Option<String>,
     body_file: Option<String>,
-    body_stdin: bool,
+    body_stdin: Option<bool>,
     body_format: Option<String>,
     expected_revision: Option<i64>,
     positionals: Vec<String>,
@@ -872,57 +905,61 @@ fn collect_draft_fields(
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--subject"])? {
-            fields.subject = Some(value);
+            set_once(&mut fields.subject, value, "--subject")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--body"])? {
-            fields.body_inline = Some(value);
+            set_once(&mut fields.body_inline, value, "--body")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--body-file"])? {
-            fields.body_file = Some(value);
+            set_once(&mut fields.body_file, value, "--body-file")?;
             continue;
         }
         if let Some(flag) = take_bool_flag(&mut cursor, token, &["--body-stdin"])? {
-            fields.body_stdin = flag;
+            set_once(&mut fields.body_stdin, flag, "--body-stdin")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--body-format", "--format"])? {
-            fields.body_format = Some(normalize_body_format(&value)?);
+            set_once(
+                &mut fields.body_format,
+                normalize_body_format(&value)?,
+                "--body-format",
+            )?;
             continue;
         }
         if !create {
             if let Some(value) =
                 take_i64_flag(&mut cursor, token, &["--expected-revision", "--revision"])?
             {
-                fields.expected_revision = Some(value);
+                set_once(&mut fields.expected_revision, value, "--expected-revision")?;
                 continue;
             }
         }
         if create {
             if let Some(value) = take_str_flag(&mut cursor, token, &["--account", "--account-id"])?
             {
-                fields.account = Some(value);
+                set_once(&mut fields.account, value, "--account")?;
                 continue;
             }
             if let Some(value) = take_str_flag(&mut cursor, token, &["--from"])? {
-                fields.from = Some(value);
+                set_once(&mut fields.from, value, "--from")?;
                 continue;
             }
             if let Some(value) = take_str_flag(&mut cursor, token, &["--mode"])? {
-                fields.mode = Some(normalize_draft_mode(&value)?);
+                set_once(&mut fields.mode, normalize_draft_mode(&value)?, "--mode")?;
                 continue;
             }
             if let Some(value) = take_str_flag(&mut cursor, token, &["--thread-id"])? {
-                fields.thread_id = Some(value);
+                set_once(&mut fields.thread_id, value, "--thread-id")?;
                 continue;
             }
             if let Some(value) = take_str_flag(&mut cursor, token, &["--message-id"])? {
-                fields.message_id = Some(value);
+                set_once(&mut fields.message_id, value, "--message-id")?;
                 continue;
             }
             if let Some(value) = take_str_flag(&mut cursor, token, &["--reply-to"])? {
-                fields.reply_to = Some(value);
+                set_once(&mut fields.reply_to, value, "--reply-to")?;
                 continue;
             }
         }
@@ -931,6 +968,7 @@ fn collect_draft_fields(
         }
         fields.positionals.push(token.to_string());
     }
+    validate_non_negative(fields.expected_revision, "--expected-revision")?;
     Ok(fields)
 }
 
@@ -945,7 +983,7 @@ fn insert_draft_edit_fields(
     let body = resolve_text_input(
         fields.body_inline,
         fields.body_file,
-        fields.body_stdin,
+        fields.body_stdin.unwrap_or(false),
         "body",
     )?;
     insert_opt_str(map, "body", body);
@@ -963,19 +1001,20 @@ fn drafts_list(rest: &[String]) -> Result<CliAction, CliError> {
         if token == "--" {
             return Err(usage("drafts list takes no positional arguments"));
         } else if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit"])? {
-            limit = Some(value);
+            set_once(&mut limit, value, "--limit")?;
         } else if let Some(value) = take_i64_flag(&mut cursor, token, &["--offset"])? {
-            offset = Some(value);
+            set_once(&mut offset, value, "--offset")?;
         } else if let Some(value) =
             take_str_flag(&mut cursor, token, &["--account", "--account-id"])?
         {
-            account = Some(value);
+            set_once(&mut account, value, "--account")?;
         } else if token.starts_with('-') && token.len() > 1 {
             return Err(unknown_flag(token, "drafts list"));
         } else {
             return Err(usage("drafts list takes no positional arguments"));
         }
     }
+    validate_limit_offset(limit, offset)?;
     let mut map = Map::new();
     insert_opt_str(&mut map, "accountId", account);
     insert_opt_i64(&mut map, "limit", limit);
@@ -1018,12 +1057,29 @@ fn drafts_create(rest: &[String]) -> Result<CliAction, CliError> {
             fields.message_id = Some(reply_to);
         }
     }
+    let mode = fields.mode.clone().unwrap_or_else(|| "new".to_string());
+    if mode != "new" {
+        let has_thread = fields
+            .thread_id
+            .as_deref()
+            .is_some_and(|value| !value.is_empty());
+        let has_message_and_account = fields
+            .message_id
+            .as_deref()
+            .is_some_and(|value| !value.is_empty())
+            && fields
+                .account
+                .as_deref()
+                .is_some_and(|value| !value.is_empty());
+        if !has_thread && !has_message_and_account {
+            return Err(usage(format!(
+                "drafts create --mode {mode} requires --thread-id, or --message-id with --account"
+            )));
+        }
+    }
     let mut map = Map::new();
     // `mode` is required by CreateDraftIn's serde contract.
-    map.insert(
-        "mode".to_string(),
-        Value::String(fields.mode.clone().unwrap_or_else(|| "new".to_string())),
-    );
+    map.insert("mode".to_string(), Value::String(mode));
     insert_opt_str(&mut map, "threadId", fields.thread_id.clone());
     insert_opt_str(&mut map, "messageId", fields.message_id.clone());
     insert_opt_str(&mut map, "accountId", fields.account.clone());
@@ -1048,13 +1104,11 @@ fn drafts_update(rest: &[String]) -> Result<CliAction, CliError> {
     Ok(tool_call("update_draft", map))
 }
 
-/// `drafts discard <DRAFT_ID> [--expected-revision <N>]` ->
-/// `discard_draft`. `DiscardDraftIn` is only `{draftId}`, so the
-/// revision flag is accepted and validated but deliberately not
-/// emitted (see the module docs).
+/// `drafts discard <DRAFT_ID>` -> `discard_draft`.
+/// `DiscardDraftIn` is only `{draftId}`, so `--expected-revision`
+/// is refused instead of silently dropped (see the module docs).
 fn drafts_discard(rest: &[String]) -> Result<CliAction, CliError> {
     let mut cursor = ArgCursor::new(rest);
-    let mut discarded_revision: Option<i64> = None;
     let mut positionals: Vec<String> = Vec::new();
     while let Some(token) = cursor.next_arg() {
         if token == "--" {
@@ -1062,21 +1116,38 @@ fn drafts_discard(rest: &[String]) -> Result<CliAction, CliError> {
                 positionals.push(extra.to_string());
             }
             break;
-        } else if let Some(value) =
-            take_i64_flag(&mut cursor, token, &["--expected-revision", "--revision"])?
+        } else if take_i64_flag(&mut cursor, token, &["--expected-revision", "--revision"])?
+            .is_some()
         {
-            discarded_revision = Some(value);
+            return Err(usage(
+                "drafts discard does not accept --expected-revision (discard takes no revision)",
+            ));
         } else if token.starts_with('-') && token.len() > 1 {
             return Err(unknown_flag(token, "drafts discard"));
         } else {
             positionals.push(token.to_string());
         }
     }
-    let _ = discarded_revision;
     require_positional_count(&positionals, 1, "draft id")?;
     let mut map = Map::new();
     map.insert("draftId".to_string(), Value::String(positionals[0].clone()));
     Ok(tool_call("discard_draft", map))
+}
+
+/// `ScheduleSelection` only derives `Deserialize` upstream; this
+/// impl lets `--schedule-json` re-emit the typed value so unknown
+/// keys in the caller's JSON are dropped.
+impl serde::Serialize for crate::mcp::schema::ScheduleSelection {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("localTime", &self.local_time)?;
+        map.serialize_entry("timeZone", &self.time_zone)?;
+        if let Some(offset) = &self.offset_seconds {
+            map.serialize_entry("offsetSeconds", offset)?;
+        }
+        map.end()
+    }
 }
 
 /// Builds the `schedule` object for `send_draft`
@@ -1098,9 +1169,13 @@ fn schedule_value(
         }
         let value: Value =
             serde_json::from_str(&raw).map_err(|_| usage("--schedule-json is not valid JSON"))?;
-        serde_json::from_value::<crate::mcp::schema::ScheduleSelection>(value.clone()).map_err(
-            |_| usage("--schedule-json must be a schedule object with localTime and timeZone"),
-        )?;
+        let typed = serde_json::from_value::<crate::mcp::schema::ScheduleSelection>(value)
+            .map_err(|_| {
+                usage("--schedule-json must be a schedule object with localTime and timeZone")
+            })?;
+        let value = serde_json::to_value(&typed).map_err(|_| {
+            usage("--schedule-json must be a schedule object with localTime and timeZone")
+        })?;
         return Ok(Some(value));
     }
     if let Some(local_time) = local_time {
@@ -1153,17 +1228,17 @@ fn drafts_send(rest: &[String]) -> Result<CliAction, CliError> {
         } else if let Some(value) =
             take_i64_flag(&mut cursor, token, &["--expected-revision", "--revision"])?
         {
-            expected_revision = Some(value);
+            set_once(&mut expected_revision, value, "--expected-revision")?;
         } else if let Some(flag) = take_bool_flag(&mut cursor, token, &["--stage"])? {
-            stage = Some(flag);
+            set_once(&mut stage, flag, "--stage")?;
         } else if let Some(flag) =
             take_bool_flag(&mut cursor, token, &["--archive", "--archive-on-send"])?
         {
-            archive = Some(flag);
+            set_once(&mut archive, flag, "--archive")?;
         } else if let Some(value) = take_str_flag(&mut cursor, token, &["--reason"])? {
-            reason = Some(value);
+            set_once(&mut reason, value, "--reason")?;
         } else if let Some(value) = take_str_flag(&mut cursor, token, &["--schedule-json"])? {
-            schedule_json = Some(value);
+            set_once(&mut schedule_json, value, "--schedule-json")?;
         } else if let Some(value) = take_str_flag(
             &mut cursor,
             token,
@@ -1178,12 +1253,12 @@ fn drafts_send(rest: &[String]) -> Result<CliAction, CliError> {
             // JSON object as the value.
             let trimmed = value.trim();
             if trimmed.starts_with('{') {
-                schedule_json = Some(value);
+                set_once(&mut schedule_json, value, "--schedule")?;
             } else if let Some((local, tz)) = trimmed.split_once('@') {
-                schedule_local = Some(local.to_string());
-                schedule_tz = Some(tz.to_string());
+                set_once(&mut schedule_local, local.to_string(), "--schedule")?;
+                set_once(&mut schedule_tz, tz.to_string(), "--schedule")?;
             } else {
-                schedule_local = Some(value);
+                set_once(&mut schedule_local, value, "--schedule")?;
             }
         } else if let Some(value) = take_str_flag(
             &mut cursor,
@@ -1196,13 +1271,13 @@ fn drafts_send(rest: &[String]) -> Result<CliAction, CliError> {
                 "--timezone",
             ],
         )? {
-            schedule_tz = Some(value);
+            set_once(&mut schedule_tz, value, "--schedule-time-zone")?;
         } else if let Some(value) = take_i64_flag(
             &mut cursor,
             token,
             &["--schedule-offset-seconds", "--schedule-offset"],
         )? {
-            schedule_offset = Some(value);
+            set_once(&mut schedule_offset, value, "--schedule-offset-seconds")?;
         } else if token.starts_with('-') && token.len() > 1 {
             return Err(unknown_flag(token, "drafts send"));
         } else {
@@ -1210,6 +1285,7 @@ fn drafts_send(rest: &[String]) -> Result<CliAction, CliError> {
         }
     }
     require_positional_count(&positionals, 1, "draft id")?;
+    validate_non_negative(expected_revision, "--expected-revision")?;
     let expected_revision =
         expected_revision.ok_or_else(|| usage("drafts send requires --expected-revision <N>"))?;
     let schedule = schedule_value(schedule_json, schedule_local, schedule_tz, schedule_offset)?;
@@ -1240,15 +1316,24 @@ fn send_status_fields(
         } else if let Some(value) =
             take_str_flag(&mut cursor, token, &["--approval-id", "--approval"])?
         {
-            approval_id = Some(value);
+            set_once(&mut approval_id, value, "--approval-id")?;
         } else if let Some(value) = take_str_flag(&mut cursor, token, &["--outbox-id", "--outbox"])?
         {
-            outbox_id = Some(value);
+            set_once(&mut outbox_id, value, "--outbox-id")?;
         } else if token.starts_with('-') && token.len() > 1 {
             return Err(unknown_flag(token, context));
         } else {
             return Err(usage(format!("{context} takes no positional arguments")));
         }
+    }
+    let has_approval = approval_id
+        .as_deref()
+        .is_some_and(|value| !value.is_empty());
+    let has_outbox = outbox_id.as_deref().is_some_and(|value| !value.is_empty());
+    if !has_approval && !has_outbox {
+        return Err(usage(format!(
+            "{context} requires --approval-id <ID> or --outbox-id <ID>"
+        )));
     }
     Ok((approval_id, outbox_id))
 }
@@ -1273,25 +1358,23 @@ fn drafts_cancel(rest: &[String]) -> Result<CliAction, CliError> {
     Ok(tool_call("cancel_send", map))
 }
 
-/// `drafts snippets [--account <A>]` -> `list_snippets` (`EmptyIn`).
-/// `--account` is accepted but not emitted (see module docs).
+/// `drafts snippets` -> `list_snippets` (`EmptyIn`). `--account` is
+/// refused: the tool has no account field (see module docs).
 fn drafts_snippets(rest: &[String]) -> Result<CliAction, CliError> {
     let mut cursor = ArgCursor::new(rest);
-    let mut account: Option<String> = None;
     while let Some(token) = cursor.next_arg() {
         if token == "--" {
             return Err(usage("drafts snippets takes no positional arguments"));
-        } else if let Some(value) =
-            take_str_flag(&mut cursor, token, &["--account", "--account-id"])?
-        {
-            account = Some(value);
+        } else if take_str_flag(&mut cursor, token, &["--account", "--account-id"])?.is_some() {
+            return Err(usage(
+                "drafts snippets does not accept --account (list_snippets takes no account filter)",
+            ));
         } else if token.starts_with('-') && token.len() > 1 {
             return Err(unknown_flag(token, "drafts snippets"));
         } else {
             return Err(usage("drafts snippets takes no positional arguments"));
         }
     }
-    let _ = account;
     Ok(tool_call("list_snippets", Map::new()))
 }
 
@@ -1416,12 +1499,11 @@ mod tests {
         let parsed: ListThreadsIn = serde_json::from_value(args).unwrap();
         assert_eq!(parsed.view, "starred");
 
-        let args = call(
-            parse_mail(&s(&["list", "--label", "sent"])).unwrap(),
-            "list_threads",
-        );
-        let parsed: ListThreadsIn = serde_json::from_value(args).unwrap();
-        assert_eq!(parsed.view, "sent");
+        // --label is refused: ListThreadsIn has no label field.
+        let err = parse_mail(&s(&["list", "--label", "sent"])).expect_err("label refused");
+        assert_eq!(err.exit_code, 2);
+        assert!(err.message.contains("--view"), "{err:?}");
+        assert_usage(parse_mail(&s(&["list", "--label", "inbox"])));
 
         assert_usage(parse_mail(&s(&["list", "--view", "bogus"])));
         assert_usage(parse_mail(&s(&["list", "--label", "Work"])));
@@ -1521,13 +1603,11 @@ mod tests {
         assert_eq!(parsed.account_id.as_deref(), Some("a@x.io"));
         assert_keys(&args, &["accountId"]);
 
-        // list_splits is EmptyIn: --account accepted, never emitted.
-        let args = call(
-            parse_mail(&s(&["splits", "--account", "a@x.io"])).unwrap(),
-            "list_splits",
-        );
+        // list_splits is EmptyIn: --account is refused, not ignored.
+        let args = call(parse_mail(&s(&["splits"])).unwrap(), "list_splits");
         let _: EmptyIn = serde_json::from_value(args.clone()).unwrap();
         assert_keys(&args, &[]);
+        assert_usage(parse_mail(&s(&["splits", "--account", "a@x.io"])));
 
         let args = call(
             parse_mail(&s(&["trust", "m1"])).unwrap(),
@@ -1611,7 +1691,7 @@ mod tests {
         assert_eq!(parsed.until, "2030-01-02T09:00:00Z");
         assert_keys(&args, &["threadIds", "until"]);
 
-        for preset in ["tomorrow", "next-week", "next-month", "later-today"] {
+        for preset in ["tomorrow", "next-week", "next-month"] {
             let args = call(
                 parse_mail(&s(&["snooze", "t1", "--until", preset])).unwrap(),
                 "snooze_threads",
@@ -1623,8 +1703,25 @@ mod tests {
                 parsed.until
             );
         }
+        // later-today is refused once now+3h crosses local midnight.
+        let now = chrono::Local::now();
+        let crosses_midnight = (now + chrono::Duration::hours(3)).date_naive() != now.date_naive();
+        let later_today = parse_mail(&s(&["snooze", "t1", "--until", "later-today"]));
+        if crosses_midnight {
+            assert_usage(later_today);
+        } else {
+            let args = call(later_today.unwrap(), "snooze_threads");
+            let parsed: SnoozeThreadsIn = serde_json::from_value(args).unwrap();
+            assert!(chrono::DateTime::parse_from_rfc3339(&parsed.until).is_ok());
+        }
         assert_usage(parse_mail(&s(&["snooze", "t1"])));
         assert_usage(parse_mail(&s(&["snooze", "t1", "--until", "banana"])));
+        assert_usage(parse_mail(&s(&[
+            "snooze",
+            "t1",
+            "--until",
+            "2020-01-01T00:00:00Z",
+        ])));
         assert_usage(parse_mail(&s(&["snooze", "--until", "tomorrow"])));
 
         let args = call(
@@ -1738,12 +1835,50 @@ mod tests {
         assert_eq!(parsed.mode, "replyAll");
         assert_eq!(parsed.thread_id.as_deref(), Some("a@x.io:t9"));
 
+        // Message-only reply-to needs --account (see drafts tool rule).
         let args = call(
-            parse_drafts(&s(&["create", "--mode", "reply", "--reply-to", "m9"])).unwrap(),
+            parse_drafts(&s(&[
+                "create",
+                "--mode",
+                "reply",
+                "--account",
+                "a@x.io",
+                "--reply-to",
+                "m9",
+            ]))
+            .unwrap(),
             "create_draft",
         );
         let parsed: CreateDraftIn = serde_json::from_value(args).unwrap();
         assert_eq!(parsed.message_id.as_deref(), Some("m9"));
+        assert_eq!(parsed.account_id.as_deref(), Some("a@x.io"));
+
+        // reply/replyAll/forward require threadId, or messageId+accountId.
+        assert_usage(parse_drafts(&s(&[
+            "create",
+            "--mode",
+            "reply",
+            "--reply-to",
+            "m9",
+        ])));
+        assert_usage(parse_drafts(&s(&["create", "--mode", "reply"])));
+        assert_usage(parse_drafts(&s(&["create", "--mode", "forward"])));
+        assert_usage(parse_drafts(&s(&[
+            "create",
+            "--mode",
+            "replyAll",
+            "--message-id",
+            "m9",
+        ])));
+        assert_usage(parse_drafts(&s(&[
+            "create",
+            "--mode",
+            "reply",
+            "--thread-id",
+            "",
+            "--message-id",
+            "m9",
+        ])));
 
         assert_usage(parse_drafts(&s(&["create", "--mode", "bogus"])));
         assert_usage(parse_drafts(&s(&["create", "--body-format", "html"])));
@@ -1794,9 +1929,16 @@ mod tests {
             "nope",
         ])));
 
-        // DiscardDraftIn has no revision field: accepted, not emitted.
+        // DiscardDraftIn has no revision field: the flag is refused.
+        assert_usage(parse_drafts(&s(&[
+            "discard",
+            "--expected-revision",
+            "3",
+            "d1",
+        ])));
+        assert_usage(parse_drafts(&s(&["discard", "d1", "--revision", "3"])));
         let args = call(
-            parse_drafts(&s(&["discard", "d1", "--expected-revision", "3"])).unwrap(),
+            parse_drafts(&s(&["discard", "d1"])).unwrap(),
             "discard_draft",
         );
         let parsed: DiscardDraftIn = serde_json::from_value(args.clone()).unwrap();
@@ -1937,13 +2079,113 @@ mod tests {
         let parsed: CancelSendIn = serde_json::from_value(args.clone()).unwrap();
         assert_eq!(parsed.outbox_id.as_deref(), Some("ob1"));
         assert_usage(parse_drafts(&s(&["status", "extra"])));
+        assert_usage(parse_drafts(&s(&["status"])));
+        assert_usage(parse_drafts(&s(&["cancel"])));
+        assert_usage(parse_drafts(&s(&["status", "--approval-id", ""])));
 
-        // list_snippets is EmptyIn: --account accepted, never emitted.
-        let args = call(
-            parse_drafts(&s(&["snippets", "--account", "a@x.io"])).unwrap(),
-            "list_snippets",
-        );
+        // list_snippets is EmptyIn: --account is refused, not ignored.
+        let args = call(parse_drafts(&s(&["snippets"])).unwrap(), "list_snippets");
         let _: EmptyIn = serde_json::from_value(args.clone()).unwrap();
         assert_keys(&args, &[]);
+        assert_usage(parse_drafts(&s(&["snippets", "--account", "a@x.io"])));
+    }
+
+    #[test]
+    fn post_group_slices_keep_group_named_values() {
+        // mod.rs passes post-group slices: ["search", "mail"] must keep
+        // "mail" as the query, not strip it as a group/program token.
+        let args = call(
+            parse_mail(&s(&["search", "mail"])).unwrap(),
+            "search_threads",
+        );
+        let parsed: SearchThreadsIn = serde_json::from_value(args).unwrap();
+        assert_eq!(parsed.query, "mail");
+
+        let args = call(
+            parse_mail(&s(&["mail", "search", "mail"])).unwrap(),
+            "search_threads",
+        );
+        let parsed: SearchThreadsIn = serde_json::from_value(args).unwrap();
+        assert_eq!(parsed.query, "mail");
+
+        let args = call(parse_drafts(&s(&["get", "drafts"])).unwrap(), "get_draft");
+        let parsed: GetDraftIn = serde_json::from_value(args).unwrap();
+        assert_eq!(parsed.draft_id, "drafts");
+    }
+
+    #[test]
+    fn duplicate_and_negative_scalar_flags_are_refused() {
+        assert_usage(parse_mail(&s(&["list", "--limit", "1", "--limit", "2"])));
+        assert_usage(parse_mail(&s(&[
+            "list", "--view", "inbox", "--view", "sent",
+        ])));
+        assert_usage(parse_mail(&s(&["list", "--limit", "-1"])));
+        assert_usage(parse_mail(&s(&["list", "--offset", "-1"])));
+        assert_usage(parse_mail(&s(&["search", "q", "--offset", "-2"])));
+        assert_usage(parse_mail(&s(&["get", "t1", "--limit", "-1"])));
+        assert_usage(parse_drafts(&s(&["list", "--limit", "-5"])));
+        assert_usage(parse_mail(&s(&[
+            "snooze",
+            "t1",
+            "--until",
+            "2030-01-01T00:00:00Z",
+            "--until",
+            "2030-01-02T00:00:00Z",
+        ])));
+        assert_usage(parse_drafts(&s(&["create", "--body", "a", "--body", "b"])));
+        assert_usage(parse_drafts(&s(&[
+            "send",
+            "d1",
+            "--expected-revision",
+            "1",
+            "--expected-revision",
+            "2",
+        ])));
+        assert_usage(parse_drafts(&s(&[
+            "send",
+            "d1",
+            "--expected-revision",
+            "-1",
+        ])));
+        assert_usage(parse_drafts(&s(&[
+            "update",
+            "d1",
+            "--expected-revision",
+            "-1",
+            "--subject",
+            "x",
+        ])));
+        assert_usage(parse_drafts(&s(&[
+            "status",
+            "--approval-id",
+            "a1",
+            "--approval-id",
+            "a2",
+        ])));
+    }
+
+    #[test]
+    fn schedule_json_unknown_keys_are_stripped() {
+        let args = call(
+            parse_drafts(&s(&[
+                "send",
+                "d1",
+                "--expected-revision",
+                "2",
+                "--schedule-json",
+                "{\"localTime\":\"2030-01-02T09:00\",\"timeZone\":\"UTC\",\"bogus\":1}",
+            ]))
+            .unwrap(),
+            "send_draft",
+        );
+        let parsed: SendDraftIn = serde_json::from_value(args.clone()).unwrap();
+        let schedule = parsed.schedule.expect("schedule");
+        assert_eq!(schedule.time_zone, "UTC");
+        let schedule_value = args
+            .as_object()
+            .expect("args object")
+            .get("schedule")
+            .expect("schedule key");
+        assert_keys(schedule_value, &["localTime", "timeZone"]);
     }
 }
