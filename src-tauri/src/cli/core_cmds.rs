@@ -61,9 +61,10 @@ pub(crate) fn parse_accounts(args: &[String]) -> Result<CliAction, CliError> {
     }
 }
 
-/// `sync status|now|flush [--account <A>]` maps to `sync_status`,
-/// `sync_now`, and `flush_mutations` — each takes an optional
-/// `accountId` (see `tools/sync.rs`).
+/// `sync status|now [--catch-up]|flush [--account <A>]` maps to
+/// `sync_status`, `sync_now`, and `flush_mutations` — each takes an
+/// optional `accountId`, and `sync now` takes optional `catchUp`
+/// (see `tools/sync.rs`).
 pub(crate) fn parse_sync(args: &[String]) -> Result<CliAction, CliError> {
     let mut cursor = ArgCursor::new(args);
     let Some(subcommand) = cursor.next_arg() else {
@@ -80,9 +81,17 @@ pub(crate) fn parse_sync(args: &[String]) -> Result<CliAction, CliError> {
         }
     };
     let mut account: Option<String> = None;
+    let mut catch_up = false;
     while let Some(arg) = cursor.next_arg() {
         if let Some(value) = cursor.take_value(arg, "--account")? {
             account = Some(require_non_empty(value, "--account")?);
+            continue;
+        }
+        if arg == "--catch-up" && subcommand == "now" {
+            if catch_up {
+                return Err(usage("duplicate flag --catch-up for sync now"));
+            }
+            catch_up = true;
             continue;
         }
         return Err(usage(format!(
@@ -91,6 +100,9 @@ pub(crate) fn parse_sync(args: &[String]) -> Result<CliAction, CliError> {
     }
     let mut map = Map::new();
     insert_opt_str(&mut map, "accountId", account);
+    if catch_up {
+        map.insert("catchUp".to_string(), Value::Bool(true));
+    }
     Ok(tool_call(tool, map))
 }
 
@@ -628,5 +640,22 @@ mod tests {
         usage_err(&parse_events(&s(&["--topic"])));
         usage_err(&parse_events(&s(&["--bogus", "x"])));
         usage_err(&parse_events(&s(&["positional"])));
+    }
+
+    #[test]
+    fn sync_now_supports_catch_up_and_rejects_misuse() {
+        assert_eq!(
+            parse_sync(&s(&["now", "--catch-up", "--account=you@example.com"])).unwrap(),
+            CliAction::ToolCall {
+                tool: "sync_now".to_string(),
+                args: serde_json::json!({
+                    "accountId": "you@example.com",
+                    "catchUp": true,
+                }),
+            }
+        );
+        usage_err(&parse_sync(&s(&["now", "--catch-up", "--catch-up"])));
+        usage_err(&parse_sync(&s(&["status", "--catch-up"])));
+        usage_err(&parse_sync(&s(&["flush", "--catch-up"])));
     }
 }

@@ -1439,13 +1439,22 @@ fn insert_event_fields(
     let start = fields
         .start
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| usage("calendar event requires --start <RFC3339>"))?;
+        .ok_or_else(|| usage("calendar event requires --start <RFC3339|YYYY-MM-DD>"))?;
     let end = fields
         .end
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| usage("calendar event requires --end <RFC3339>"))?;
-    validate_rfc3339(&start, "--start")?;
-    validate_rfc3339(&end, "--end")?;
+        .ok_or_else(|| usage("calendar event requires --end <RFC3339|YYYY-MM-DD>"))?;
+    if fields.all_day == Some(true) {
+        if validate_date(&start, "--start").is_err() {
+            validate_rfc3339(&start, "--start")?;
+        }
+        if validate_date(&end, "--end").is_err() {
+            validate_rfc3339(&end, "--end")?;
+        }
+    } else {
+        validate_rfc3339(&start, "--start")?;
+        validate_rfc3339(&end, "--end")?;
+    }
     insert_opt_str(map, "accountId", fields.account);
     insert_opt_str(map, "calendarId", fields.calendar);
     map.insert("title".to_string(), Value::String(title));
@@ -3814,5 +3823,36 @@ mod tests {
             .get("items")
             .expect("items");
         assert_keys(&items[0], &["kind", "text"]);
+    }
+
+    #[test]
+    fn calendar_create_all_day_allows_iso_dates_and_rejects_them_without_flag() {
+        let args = call(
+            parse_calendar(&s(&[
+                "create",
+                "Offsite",
+                "--start",
+                "2026-12-28",
+                "--end",
+                "2026-12-30",
+                "--all-day",
+            ]))
+            .unwrap(),
+            "create_event",
+        );
+        assert_eq!(args["allDay"], true);
+        assert_eq!(args["start"], "2026-12-28");
+        assert_eq!(args["end"], "2026-12-30");
+
+        let err = parse_calendar(&s(&[
+            "create",
+            "Timed",
+            "--start",
+            "2026-12-28",
+            "--end",
+            "2026-12-30",
+        ]))
+        .unwrap_err();
+        assert_eq!(err.exit_code, 2);
     }
 }

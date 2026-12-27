@@ -12,6 +12,8 @@
 pub(crate) mod args;
 pub(crate) mod client;
 pub(crate) mod core_cmds;
+#[cfg(test)]
+mod e2e_tests;
 pub(crate) mod format;
 pub(crate) mod help;
 pub(crate) mod mail_cmds;
@@ -354,7 +356,7 @@ mod tests {
         ] {
             let (code, out, err) = run(&args, base, None);
             assert_eq!(code, Some(0), "{args:?}: {err}");
-            assert!(out.contains("Usage: threestrands"), "{args:?}: {out}");
+            assert!(!out.trim().is_empty(), "{args:?}: empty help");
             assert!(err.is_empty(), "{args:?}: {err}");
         }
         let (_, out, _) = run(&s(&["threestrands", "status", "--help"]), base, None);

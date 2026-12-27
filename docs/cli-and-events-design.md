@@ -134,8 +134,10 @@ fn subscribe(&self) -> Option<tokio::sync::broadcast::Receiver<RuntimeEvent>> {
   - `2` — usage/argument error
   - `124` — `events --timeout` elapsed before `--limit` reached
 - Output contract:
-  - `--json` writes JSON only to stdout (`--compact` emits single-line JSON);
-    errors go to stderr as `{"ok":false,"code":"...","error":"..."}`.
+  - `--json` writes the raw RPC `data` payload as pretty-printed JSON to stdout
+    (`--compact` implies JSON and emits single-line JSON); errors go to stderr
+    as `{"ok":false,"code":"...","error":"..."}` (single-line when
+    `--compact`).
   - Default (non-JSON) renders concise human-readable text.
 - Subcommands:
   - `status`

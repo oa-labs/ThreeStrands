@@ -1,7 +1,36 @@
 # Headless and agentic drivability
 
-Status: assessment and roadmap notes, 2026-12-26. This document records an
-evaluation of the current codebase and does not change application behavior.
+Status: assessment and roadmap notes, 2026-12-26 (updated 2026-12-27).
+
+## Current status (shipped)
+
+All four roadmap milestones are implemented on `master` / this branch:
+
+1. **Tauri-free `CoreRuntime`, headless daemon, and capability tokens**
+   ([core-runtime-headless-auth-design.md](core-runtime-headless-auth-design.md)):
+   `AppEventSink` + `CoreRuntime`, `threestrands daemon`, and device-local
+   `threestrands token create|list|revoke` (capped at `read_only` /
+   `read_organize`, read from `THREESTRANDS_MCP_TOKEN`).
+2. **High-value agent domain tools** (34 → 51 MCP tools; 55 total with the
+   proposal tools below, 33 read-only):
+   sync (`sync_status`, `sync_now`, `flush_mutations`), notes write & daily
+   notes, contacts/Mail Trust (`get_contact_timeline`, `list_keep_in_touch`,
+   `get_sender_history`, `get_message_trust`), and meetings/transcripts
+   (`list_recordings`, `get_recording_transcript`, `get_meeting_context`,
+   `save_meeting_follow_through`).
+3. **Async Proposal Queue** ([async-proposal-queue-design.md](async-proposal-queue-design.md)):
+   durable `mcp_proposals` table, `stageForReview` on `send_draft` /
+   `create_event` / `update_event` at `read_organize`, MCP tools
+   (`list_proposals`, `get_proposal`, `cancel_proposal`,
+   `list_inbox_assistants`), and unified desktop review in **Inbox Assistants**.
+4. **First-class JSON CLI & reactive NDJSON event stream**
+   ([cli-and-events-design.md](cli-and-events-design.md)):
+   `status`, `accounts`, `mail`, `drafts`, `tasks`, `notes`, `calendar`,
+   `contacts`, `meetings`, `sync`, `proposals`, `tool`, and `events` over the
+   same profile-scoped local socket with token auth, privacy filtering, and
+   `--json`/`--compact` output.
+
+The assessment below is preserved as the original 2026-12-26 baseline.
 
 ## Context and verdict
 

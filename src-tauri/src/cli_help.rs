@@ -14,22 +14,36 @@ use std::io::Write;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Request {
-    Help,
+    Help(Option<String>),
     Version,
 }
 
 /// Whether the arguments ask for help or the version. Only arguments before
 /// a `--` count, as with the profile options, and help wins when both are
-/// given. The first argument is the program itself.
+/// given. The first argument is the program itself. When a CLI command
+/// (`mail`, `drafts`, `tasks`, etc.) precedes `--help`, carry it so we
+/// print that command's own help without touching the socket or token.
 fn request(args: &[String]) -> Option<Request> {
     let mut version = false;
-    for arg in args.iter().skip(1) {
-        match arg.as_str() {
+    let mut cli_cmd: Option<String> = None;
+    let mut i = 1;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        match arg {
             "--" => break,
-            "-h" | "--help" => return Some(Request::Help),
+            "-h" | "--help" => return Some(Request::Help(cli_cmd)),
             "-V" | "--version" => version = true,
-            _ => {}
+            "--profile" | "--profile-dir" => {
+                i += 1; // skip value
+            }
+            other if other.starts_with('-') => {}
+            other => {
+                if cli_cmd.is_none() && crate::cli::args::is_cli_command(other) {
+                    cli_cmd = Some(other.to_string());
+                }
+            }
         }
+        i += 1;
     }
     version.then_some(Request::Version)
 }
@@ -51,6 +65,8 @@ Usage:
                             [--profile <NAME> | --profile-dir <DIR>] [--json]
   threestrands token list [--profile <NAME> | --profile-dir <DIR>] [--json]
   threestrands token revoke <ID> [--profile <NAME> | --profile-dir <DIR>]
+  threestrands <command> [subcommand] [options] [--json] [--compact]
+  threestrands <command> --help
   threestrands --help | --version
 ",
     );
@@ -85,11 +101,17 @@ Environment:
   THREESTRANDS_PROFILE      Used like --profile when no option is given.
   THREESTRANDS_PROFILE_DIR  Used like --profile-dir when no option is
                             given. It wins over THREESTRANDS_PROFILE.
-  THREESTRANDS_MCP_TOKEN    MCP capability token for headless `mcp`
-                            sessions; read from the environment, never
-                            from a command-line flag.
+  THREESTRANDS_MCP_TOKEN    MCP capability token for headless `mcp`, CLI,
+                            and `events` sessions; read from the
+                            environment, never from a command-line flag.
 
 Commands:
+  status, accounts, mail, drafts, tasks, notes, calendar, contacts,
+  meetings, sync, proposals, events, tool
+            Drive a running ThreeStrands app or headless daemon over its
+            local socket using THREESTRANDS_MCP_TOKEN. Add --json for
+            structured output or --compact for single-line JSON. Run
+            `threestrands <command> --help` for subcommands and options.
   mcp       Connect an MCP client, such as an AI assistant, to ThreeStrands
             over standard input and output. Turn on Settings > Connected
             Assistants in the app first, or set THREESTRANDS_MCP_TOKEN
@@ -143,6 +165,15 @@ Examples:
     text
 }
 
+fn rendered_help(topic: Option<&str>) -> String {
+    if let Some(cmd) = topic {
+        if let Some(text) = crate::cli::help::command_help(Some(cmd)) {
+            return text.to_string();
+        }
+    }
+    help_text()
+}
+
 /// Prints the help or the version and exits when the process was started
 /// with `--help`, `-h`, `--version` or `-V`.
 pub fn print_and_exit_if_requested() {
@@ -150,7 +181,7 @@ pub fn print_and_exit_if_requested() {
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
     let text = match request(&args) {
-        Some(Request::Help) => help_text(),
+        Some(Request::Help(topic)) => rendered_help(topic.as_deref()),
         Some(Request::Version) => version_text(),
         None => return,
     };
@@ -182,8 +213,8 @@ mod tests {
 
     #[test]
     fn recognizes_help_and_version_in_long_and_short_forms() {
-        assert_eq!(request(&args(&["--help"])), Some(Request::Help));
-        assert_eq!(request(&args(&["-h"])), Some(Request::Help));
+        assert_eq!(request(&args(&["--help"])), Some(Request::Help(None)));
+        assert_eq!(request(&args(&["-h"])), Some(Request::Help(None)));
         assert_eq!(request(&args(&["--version"])), Some(Request::Version));
         assert_eq!(request(&args(&["-V"])), Some(Request::Version));
     }
@@ -192,14 +223,30 @@ mod tests {
     fn finds_help_after_other_arguments() {
         assert_eq!(
             request(&args(&["--profile", "Work", "--help"])),
-            Some(Request::Help)
+            Some(Request::Help(None))
         );
-        assert_eq!(request(&args(&["mcp", "--help"])), Some(Request::Help));
+        assert_eq!(
+            request(&args(&["mcp", "--help"])),
+            Some(Request::Help(None))
+        );
+        assert_eq!(
+            request(&args(&["mail", "--help"])),
+            Some(Request::Help(Some("mail".to_string())))
+        );
+        assert_eq!(
+            request(&args(&["--profile", "mail", "--help"])),
+            Some(Request::Help(None)),
+            "a profile named after a CLI command is not a command help topic"
+        );
+        let mail_help = rendered_help(Some("mail"));
+        assert!(mail_help.contains("mail"), "{mail_help}");
+        assert_ne!(mail_help, help_text());
+        assert_eq!(rendered_help(None), help_text());
     }
 
     #[test]
     fn help_wins_over_version() {
-        assert_eq!(request(&args(&["-V", "--help"])), Some(Request::Help));
+        assert_eq!(request(&args(&["-V", "--help"])), Some(Request::Help(None)));
     }
 
     #[test]
@@ -238,6 +285,10 @@ mod tests {
             "threestrands token list",
             "threestrands token revoke",
             "THREESTRANDS_MCP_TOKEN",
+            "status, accounts, mail, drafts, tasks, notes, calendar, contacts,",
+            "meetings, sync, proposals, events, tool",
+            "threestrands <command> --help",
+            "--compact",
             "--help",
             "--version",
         ] {
