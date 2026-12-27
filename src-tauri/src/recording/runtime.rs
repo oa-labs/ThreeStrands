@@ -1135,44 +1135,7 @@ impl RecordingRuntime {
     /// A transcribed recording's transcript, in time order, without the
     /// lines dropped as echo.
     pub fn recording_transcript(&self, id: &str) -> Result<RecordingTranscript, String> {
-        let recording = self
-            .database
-            .recording(id)
-            .map_err(String::from)?
-            .ok_or("This recording no longer exists.")?;
-        if recording.state != RecordingState::Transcribed {
-            return Err("This recording hasn't been transcribed yet.".into());
-        }
-        let speaker_labels = recording
-            .tracks
-            .iter()
-            .any(|track| track.track == Track::System && track.first_frame_offset_ms.is_some());
-        let lines = self
-            .database
-            .transcript_rows(id)
-            .map_err(String::from)?
-            .into_iter()
-            .filter(|row| !row.dropped_as_echo)
-            .map(|row| RecordingTranscriptLine {
-                start_ms: row.start_ms,
-                end_ms: row.end_ms,
-                speaker: speaker_labels.then_some(match row.track {
-                    Track::Mic => TranscriptSpeaker::You,
-                    Track::System => TranscriptSpeaker::Others,
-                }),
-                speaker_label: if speaker_labels && row.track == Track::System {
-                    row.speaker_label
-                } else {
-                    None
-                },
-                text: row.text,
-            })
-            .collect();
-        Ok(RecordingTranscript {
-            recording_id: id.to_string(),
-            speaker_labels,
-            lines,
-        })
+        crate::services::recordings::recording_transcript(&self.database, id)
     }
 
     /// Scans Sent email locally for recurring domain terms, acronyms, and

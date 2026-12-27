@@ -1767,6 +1767,188 @@ impl Database {
             )
         })
     }
+
+    /// The meeting context an MCP/AI caller may see: mail scoped to
+    /// `mail_scope` (empty means no mail account is in scope), and every
+    /// note marked Exclude from AI stripped from every section —
+    /// including note-backed commitments and files — checked inside the
+    /// same read snapshot that built the context. With `include_notes`
+    /// false the note sections are unavailable instead, and note-backed
+    /// commitments and files drop either way.
+    pub fn meeting_context_for_ai(
+        &self,
+        reference: &NoteReference,
+        mail_scope: &[String],
+        visible_task_owners: &[String],
+        include_notes: bool,
+        now: DateTime<Utc>,
+    ) -> DbResult<MeetingContext> {
+        Self::checked_occurrence(reference)?;
+        let own = self.meeting_own_addresses()?;
+        self.with_read_snapshot(|c| {
+            let mut ctx = build(
+                c,
+                &Inputs {
+                    reference,
+                    requested_scope: Some(mail_scope),
+                    own_addresses: &own,
+                    now,
+                },
+            )?;
+            if let Some(event) = ctx.event.as_mut() {
+                event.source_message_id = None;
+            }
+            strip_notes_for_ai(c, &mut ctx, include_notes)?;
+            strip_hidden_accounts_for_ai(&mut ctx, mail_scope, visible_task_owners);
+            Ok(ctx)
+        })
+    }
+}
+
+/// Drops every mail-backed or task-backed item belonging to an account outside
+/// the caller's visible sets, including `origin_conversation` items seeded
+/// from `source_message_id` and standalone task-link commitments.
+fn strip_hidden_accounts_for_ai(
+    ctx: &mut MeetingContext,
+    mail_scope: &[String],
+    visible_task_owners: &[String],
+) {
+    let mail_set: HashSet<String> = mail_scope
+        .iter()
+        .map(|account| account.to_ascii_lowercase())
+        .collect();
+    let owner_set: HashSet<String> = visible_task_owners
+        .iter()
+        .map(|account| account.to_ascii_lowercase())
+        .collect();
+    if mail_set.is_empty() {
+        ctx.mail_scope.clear();
+        ctx.conversations = MeetingSection::bounded(Vec::new(), 1);
+        ctx.promises = MeetingSection::bounded(Vec::new(), 1);
+    } else {
+        ctx.conversations
+            .items
+            .retain(|conv| mail_set.contains(&conv.account_id.to_ascii_lowercase()));
+        ctx.promises
+            .items
+            .retain(|promise| mail_set.contains(&promise.account_id.to_ascii_lowercase()));
+    }
+    ctx.files.items.retain(|file| {
+        file.source == "note"
+            || file
+                .account_id
+                .as_deref()
+                .is_some_and(|account| mail_set.contains(&account.to_ascii_lowercase()))
+    });
+    ctx.commitments.items.retain(|item| {
+        if item.note_id.is_some() {
+            return true;
+        }
+        let Some(account) = item.account_id.as_deref() else {
+            return false;
+        };
+        let lower = account.to_ascii_lowercase();
+        if item.thread_id.is_some() {
+            mail_set.contains(&lower)
+        } else {
+            owner_set.contains(&lower)
+        }
+    });
+}
+
+/// Strips AI-excluded notes from every section of `ctx`, reading each
+/// note's exclusion flag on `c` (the same snapshot that built `ctx`).
+/// With notes off, the note sections become unavailable and
+/// note-backed commitments and files drop. Section `status`/`omitted`
+/// are left untouched: recomputing them after filtering would leak how
+/// many excluded items were dropped.
+fn strip_notes_for_ai(
+    c: &Connection,
+    ctx: &mut MeetingContext,
+    include_notes: bool,
+) -> DbResult<()> {
+    if !include_notes {
+        let message = "notes are turned off in Settings → Connected Assistants";
+        ctx.this_meeting = MeetingSection::unavailable(message);
+        ctx.previous_meetings = MeetingSection::unavailable(message);
+        ctx.series_notes = MeetingSection::unavailable(message);
+        ctx.related_notes = MeetingSection::unavailable(message);
+        ctx.follow_through = MeetingSection::unavailable(message);
+        ctx.commitments.items.retain(|item| item.note_id.is_none());
+        ctx.files.items.retain(|file| file.source != "note");
+        return Ok(());
+    }
+    let mut candidate_ids: Vec<String> = Vec::new();
+    for source in &ctx.this_meeting.items {
+        candidate_ids.push(source.note_id.clone());
+    }
+    for source in &ctx.series_notes.items {
+        candidate_ids.push(source.note_id.clone());
+    }
+    for source in &ctx.related_notes.items {
+        candidate_ids.push(source.note_id.clone());
+    }
+    for record in &ctx.follow_through.items {
+        candidate_ids.push(record.note_id.clone());
+    }
+    for occurrence in &ctx.previous_meetings.items {
+        for source in &occurrence.sources {
+            candidate_ids.push(source.note_id.clone());
+        }
+    }
+    for commitment in &ctx.commitments.items {
+        if let Some(note_id) = &commitment.note_id {
+            candidate_ids.push(note_id.clone());
+        }
+    }
+    for file in &ctx.files.items {
+        if let Some(note_id) = &file.note_id {
+            candidate_ids.push(note_id.clone());
+        }
+    }
+    let mut queried: HashSet<String> = HashSet::new();
+    let mut excluded: HashSet<String> = HashSet::new();
+    for note_id in candidate_ids {
+        if queried.insert(note_id.clone()) && note_excluded_from_ai(c, &note_id)? {
+            excluded.insert(note_id);
+        }
+    }
+    if excluded.is_empty() {
+        return Ok(());
+    }
+    ctx.this_meeting
+        .items
+        .retain(|source| !excluded.contains(&source.note_id));
+    ctx.series_notes
+        .items
+        .retain(|source| !excluded.contains(&source.note_id));
+    ctx.related_notes
+        .items
+        .retain(|source| !excluded.contains(&source.note_id));
+    ctx.follow_through
+        .items
+        .retain(|record| !excluded.contains(&record.note_id));
+    for occurrence in &mut ctx.previous_meetings.items {
+        occurrence
+            .sources
+            .retain(|source| !excluded.contains(&source.note_id));
+    }
+    ctx.previous_meetings
+        .items
+        .retain(|occurrence| !occurrence.sources.is_empty());
+    ctx.commitments.items.retain(|item| {
+        item.note_id
+            .as_deref()
+            .is_none_or(|note_id| !excluded.contains(note_id))
+    });
+    ctx.files.items.retain(|file| {
+        !(file.source == "note"
+            && file
+                .note_id
+                .as_deref()
+                .is_some_and(|note_id| excluded.contains(note_id)))
+    });
+    Ok(())
 }
 
 fn note_excluded_from_ai(c: &Connection, note_id: &str) -> DbResult<bool> {
@@ -1955,3 +2137,467 @@ impl Database {
 #[cfg(test)]
 #[path = "tests/meetings.rs"]
 mod tests;
+
+#[cfg(test)]
+mod for_ai_tests {
+    use super::*;
+    use crate::db::meeting_follow_through::{AcceptedFollowThrough, FollowThroughDestination};
+    use crate::db::test_support::{database, message};
+    use crate::meeting_follow_through::FollowThroughItem;
+    use chrono::TimeZone;
+
+    const ME: &str = "me@example.com";
+    const OTHER: &str = "other@example.com";
+    const CAL: &str = "work";
+    const SERIES: &str = "series-1";
+    const OP: &str = "11111111-1111-4111-8111-111111111111";
+
+    fn now() -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 11, 16, 12, 0, 0).unwrap()
+    }
+
+    fn event(id: &str, series: Option<&str>, start: &str) -> ScheduleEvent {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "seriesId": series, "accountId": ME, "calendarId": CAL,
+            "title": "Weekly", "start": start,
+            "end": start.replace("T15:", "T16:"), "allDay": false,
+            "attendees": ["taylor@example.org"], "attendeeResponses": {},
+            "canRespond": false, "canEdit": true
+        }))
+        .unwrap()
+    }
+
+    fn occurrence(id: &str, series: Option<&str>) -> NoteReference {
+        NoteReference {
+            version: 1,
+            kind: "event".into(),
+            id: id.into(),
+            account: Some(ME.into()),
+            calendar: Some(CAL.into()),
+            note: None,
+            contact: None,
+            series: series.map(Into::into),
+        }
+    }
+
+    fn href(id: &str, series: Option<&str>) -> String {
+        occurrence(id, series).href().unwrap()
+    }
+
+    fn contact_href(address: &str) -> String {
+        NoteReference {
+            version: 1,
+            kind: "contact".into(),
+            id: address.into(),
+            account: None,
+            calendar: None,
+            note: None,
+            contact: None,
+            series: None,
+        }
+        .href()
+        .unwrap()
+    }
+
+    fn mail(
+        id: &str,
+        thread: &str,
+        date: &str,
+        from: &str,
+        to: &[&str],
+        subject: &str,
+    ) -> crate::mime::NormalizedMessage {
+        let mut message = message(id, thread, date, "Body");
+        message.subject = subject.into();
+        message.from = from.into();
+        message.to = to.iter().map(|address| address.to_string()).collect();
+        message
+    }
+
+    struct Seed {
+        visible_today: String,
+        secret_today: String,
+        prior_visible: String,
+        prior_secret: String,
+        series_visible: String,
+        series_secret: String,
+        related_visible: String,
+        related_secret: String,
+    }
+
+    /// A series meeting with visible and Exclude-from-AI notes in every
+    /// section, mail on both a visible and a hidden account, a thread
+    /// task, a sent promise, and note attachments on both sides.
+    fn rich_db() -> (Database, Seed) {
+        let db = database();
+        db.adopt_account(ME).unwrap();
+        db.adopt_calendar_account(ME).unwrap();
+        db.adopt_account(OTHER).unwrap();
+        db.cache_note_events(
+            ME,
+            &[],
+            "",
+            "",
+            &[
+                event("occ-1", Some(SERIES), "2026-11-02T15:00:00Z"),
+                event("occ-2", Some(SERIES), "2026-11-09T15:00:00Z"),
+                event("occ-3", Some(SERIES), "2026-11-16T15:00:00Z"),
+            ],
+        )
+        .unwrap();
+
+        let prior_visible = db
+            .save_daily_note(
+                "2026-11-02",
+                &format!(
+                    "- [3pm]({})\n  - Prior visible notes\n  - ( ) Prior visible task\n",
+                    href("occ-1", Some(SERIES))
+                ),
+            )
+            .unwrap()
+            .unwrap();
+        let prior_secret = db
+            .save_daily_note(
+                "2026-11-09",
+                &format!(
+                    "- [3pm]({})\n  - Prior secret notes\n  - ( ) Prior secret task\n",
+                    href("occ-2", Some(SERIES))
+                ),
+            )
+            .unwrap()
+            .unwrap();
+        let visible_today = db
+            .save_daily_note(
+                "2026-11-16",
+                &format!(
+                    "- [3pm]({})\n  - Current visible notes\n  - ( ) Current visible task\n",
+                    href("occ-3", Some(SERIES))
+                ),
+            )
+            .unwrap()
+            .unwrap();
+        let secret_today = db
+            .create_note(
+                "Secret current",
+                &format!(
+                    "- [3pm]({})\n  - Current secret notes\n  - ( ) Current secret task\n",
+                    href("occ-3", Some(SERIES))
+                ),
+            )
+            .unwrap();
+        let series_visible = db
+            .create_note(
+                "About the series",
+                &format!(
+                    "- [Weekly]({})\n  - Series visible agenda\n",
+                    href(SERIES, None)
+                ),
+            )
+            .unwrap();
+        let series_secret = db
+            .create_note(
+                "Secret series",
+                &format!(
+                    "- [Weekly]({})\n  - Series secret agenda\n",
+                    href(SERIES, None)
+                ),
+            )
+            .unwrap();
+        let related_visible = db
+            .create_note(
+                "Taylor prep",
+                &format!(
+                    "Ask [Taylor]({}) about the roadmap.",
+                    contact_href("taylor@example.org")
+                ),
+            )
+            .unwrap();
+        let related_secret = db
+            .create_note(
+                "Taylor secret prep",
+                &format!(
+                    "Secret roadmap with [Taylor]({}).",
+                    contact_href("taylor@example.org")
+                ),
+            )
+            .unwrap();
+
+        // A follow-through section saved into the secret note.
+        db.save_meeting_follow_through(
+            &occurrence("occ-3", Some(SERIES)),
+            &FollowThroughDestination {
+                note_id: secret_today.id.clone(),
+            },
+            &secret_today.updated_at,
+            OP,
+            &AcceptedFollowThrough {
+                date: "2026-11-16".into(),
+                meeting: "Weekly".into(),
+                summary: None,
+                items: vec![FollowThroughItem::Decision {
+                    text: "Secret decision shipped".into(),
+                }],
+                recording_id: None,
+                attach_transcript: false,
+                date_format: crate::note_meetings::MeetingNoteDateFormat::Long,
+            },
+        )
+        .unwrap();
+
+        db.add_note_attachment(&visible_today.id, "visible.pdf", "application/pdf", b"v")
+            .unwrap();
+        db.add_note_attachment(&secret_today.id, "secret.pdf", "application/pdf", b"s")
+            .unwrap();
+
+        // Mail: a visible thread and a newer hidden one, a thread task,
+        // and a sent promise to an attendee.
+        db.upsert_thread(
+            ME,
+            &[mail(
+                "m-visible",
+                "t-visible",
+                "2026-11-14T10:00:00Z",
+                "Taylor <taylor@example.org>",
+                &[ME],
+                "Weekly sync",
+            )],
+        )
+        .unwrap();
+        db.upsert_thread(
+            OTHER,
+            &[mail(
+                "m-hidden",
+                "t-hidden",
+                "2026-11-15T10:00:00Z",
+                "Taylor <taylor@example.org>",
+                &[OTHER],
+                "Weekly sync",
+            )],
+        )
+        .unwrap();
+        db.create_task(
+            &serde_json::from_value(serde_json::json!({
+                "accountId": ME,
+                "threadId": format!("{ME}:t-visible"),
+                "subjectSnapshot": "Weekly sync",
+                "title": "Thread task",
+                "kind": "action"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut promise = mail(
+            "m-promise",
+            "t-promise",
+            "2026-11-15T09:00:00Z",
+            ME,
+            &["taylor@example.org"],
+            "Landing page",
+        );
+        promise.body_text = "I will send the numbers before Monday.".into();
+        db.upsert_thread(ME, &[promise]).unwrap();
+
+        for note_id in [
+            &prior_secret.id,
+            &secret_today.id,
+            &series_secret.id,
+            &related_secret.id,
+        ] {
+            db.set_note_exclude_from_ai(note_id, true).unwrap();
+        }
+
+        (
+            db,
+            Seed {
+                visible_today: visible_today.id,
+                secret_today: secret_today.id,
+                prior_visible: prior_visible.id,
+                prior_secret: prior_secret.id,
+                series_visible: series_visible.id,
+                series_secret: series_secret.id,
+                related_visible: related_visible.id,
+                related_secret: related_secret.id,
+            },
+        )
+    }
+
+    fn source_ids(section: &MeetingSection<MeetingNoteSource>) -> Vec<&str> {
+        section.items.iter().map(|s| s.note_id.as_str()).collect()
+    }
+
+    #[test]
+    fn for_ai_strips_excluded_notes_from_every_section_and_scopes_mail() {
+        let (db, seed) = rich_db();
+        let ctx = db
+            .meeting_context_for_ai(
+                &occurrence("occ-3", Some(SERIES)),
+                &[ME.to_string()],
+                &[ME.to_string()],
+                true,
+                now(),
+            )
+            .unwrap();
+
+        // Mail scope is exactly the visible accounts passed in.
+        assert_eq!(ctx.mail_scope, vec![ME.to_string()]);
+        assert!(ctx.conversations.items.iter().all(|c| c.account_id == ME));
+        assert!(ctx
+            .conversations
+            .items
+            .iter()
+            .any(|c| c.thread_id == format!("{ME}:t-visible")));
+        assert!(!ctx
+            .conversations
+            .items
+            .iter()
+            .any(|c| c.thread_id == format!("{OTHER}:t-hidden")));
+
+        // No excluded note's text, title, task, decision, or file leaks.
+        let serialized = serde_json::to_string(&ctx).unwrap();
+        assert!(!serialized.contains("secret"), "{serialized}");
+        assert!(!serialized.contains("Secret"), "{serialized}");
+        assert!(serialized.contains("Current visible notes"));
+
+        assert_eq!(source_ids(&ctx.this_meeting), [seed.visible_today.as_str()]);
+        assert_eq!(
+            source_ids(&ctx.series_notes),
+            [seed.series_visible.as_str()]
+        );
+        assert_eq!(
+            source_ids(&ctx.related_notes),
+            [seed.related_visible.as_str()]
+        );
+        assert!(ctx.follow_through.items.is_empty());
+        // The prior occurrence with only an excluded source is dropped;
+        // the visible one keeps its (filtered) sources.
+        let previous: Vec<&str> = ctx
+            .previous_meetings
+            .items
+            .iter()
+            .map(|o| o.reference.id.as_str())
+            .collect();
+        assert_eq!(previous, ["occ-1"]);
+        assert_eq!(
+            ctx.previous_meetings.items[0]
+                .sources
+                .iter()
+                .map(|s| s.note_id.as_str())
+                .collect::<Vec<_>>(),
+            [seed.prior_visible.as_str()]
+        );
+        assert!(!seed.prior_secret.is_empty());
+
+        let commitment_titles: Vec<&str> = ctx
+            .commitments
+            .items
+            .iter()
+            .map(|c| c.title.as_str())
+            .collect();
+        assert!(
+            commitment_titles.contains(&"Current visible task"),
+            "{commitment_titles:?}"
+        );
+        assert!(
+            commitment_titles.contains(&"Prior visible task"),
+            "{commitment_titles:?}"
+        );
+        assert!(
+            commitment_titles.contains(&"Thread task"),
+            "{commitment_titles:?}"
+        );
+        assert!(!commitment_titles.contains(&"Current secret task"));
+        assert!(!commitment_titles.contains(&"Prior secret task"));
+
+        let filenames: Vec<&str> = ctx
+            .files
+            .items
+            .iter()
+            .map(|f| f.filename.as_str())
+            .collect();
+        assert!(filenames.contains(&"visible.pdf"), "{filenames:?}");
+        assert!(!filenames.contains(&"secret.pdf"), "{filenames:?}");
+        assert!(!seed.secret_today.is_empty());
+        assert!(!seed.series_secret.is_empty());
+        assert!(!seed.related_secret.is_empty());
+
+        assert_eq!(ctx.event.as_ref().unwrap().title, "Weekly");
+    }
+
+    #[test]
+    fn for_ai_with_notes_off_drops_note_sections_and_backed_items_but_keeps_mail() {
+        let (db, seed) = rich_db();
+        let ctx = db
+            .meeting_context_for_ai(
+                &occurrence("occ-3", Some(SERIES)),
+                &[ME.to_string()],
+                &[ME.to_string()],
+                false,
+                now(),
+            )
+            .unwrap();
+
+        for section_message in [
+            ctx.this_meeting.message.as_deref(),
+            ctx.previous_meetings.message.as_deref(),
+            ctx.series_notes.message.as_deref(),
+            ctx.related_notes.message.as_deref(),
+            ctx.follow_through.message.as_deref(),
+        ] {
+            assert!(
+                section_message
+                    .unwrap_or_default()
+                    .contains("notes are turned off"),
+                "{section_message:?}"
+            );
+        }
+        assert_eq!(ctx.this_meeting.status, SectionStatus::Unavailable);
+        assert!(ctx.this_meeting.items.is_empty());
+        assert!(ctx.previous_meetings.items.is_empty());
+        assert!(ctx.series_notes.items.is_empty());
+        assert!(ctx.related_notes.items.is_empty());
+        assert!(ctx.follow_through.items.is_empty());
+
+        // Note-backed commitments and files drop; mail-backed stay.
+        assert!(ctx.commitments.items.iter().all(|c| c.note_id.is_none()));
+        assert!(ctx
+            .commitments
+            .items
+            .iter()
+            .any(|c| c.title == "Thread task"));
+        assert!(ctx.files.items.iter().all(|f| f.source != "note"));
+        assert!(ctx
+            .promises
+            .items
+            .iter()
+            .any(|p| p.thread_id == format!("{ME}:t-promise")));
+        assert!(ctx
+            .conversations
+            .items
+            .iter()
+            .any(|c| c.thread_id == format!("{ME}:t-visible")));
+        assert_eq!(ctx.event.as_ref().unwrap().title, "Weekly");
+
+        let serialized = serde_json::to_string(&ctx).unwrap();
+        assert!(!serialized.contains("Current visible"), "{serialized}");
+        assert!(!serialized.contains("Prior visible task"), "{serialized}");
+        assert!(!seed.visible_today.is_empty());
+    }
+
+    #[test]
+    fn for_ai_with_empty_mail_scope_looks_in_no_account() {
+        let (db, _seed) = rich_db();
+        let ctx = db
+            .meeting_context_for_ai(&occurrence("occ-3", Some(SERIES)), &[], &[], true, now())
+            .unwrap();
+        assert!(ctx.mail_scope.is_empty());
+        assert_eq!(ctx.conversations.status, SectionStatus::Ready);
+        assert!(ctx.conversations.items.is_empty());
+        assert!(ctx.promises.items.is_empty());
+        assert!(ctx.commitments.items.iter().all(|c| c.note_id.is_some()));
+        assert!(ctx.files.items.iter().all(|f| f.source == "note"));
+        assert!(ctx
+            .event
+            .as_ref()
+            .is_none_or(|e| e.source_message_id.is_none()));
+    }
+}
