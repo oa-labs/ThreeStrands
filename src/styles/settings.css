@@ -412,13 +412,31 @@
 .settings-field { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); width: 100%; font-size: var(--text-body); }
 .settings-field > span, .settings-field > label { color: var(--muted); }
 .settings-field input { width: 100%; }
-.sync-conflicts { width: 100%; min-width: 0; }
-.frontier-conflict-editor { min-width: 0; flex-direction: column; }
-.frontier-conflict-editor .settings-field { min-width: 0; align-items: stretch; }
-.frontier-conflict-editor strong, .frontier-conflict-editor label span { overflow-wrap: anywhere; }
-.frontier-conflict-editor label { display: flex; min-width: 0; align-items: flex-start; gap: var(--space-2); }
-.frontier-conflict-editor label span { min-width: 0; }
-.frontier-conflict-editor input[type="radio"] { width: auto; flex: 0 0 auto; margin-top: var(--space-1); padding: 0; }
+.sync-conflicts { display: flex; flex-direction: column; gap: var(--space-3); width: 100%; min-width: 0; margin-top: var(--space-2); }
+.sync-conflicts-header { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); width: 100%; }
+.sync-conflicts-header h3 { margin: 0; }
+.sync-conflicts-count { color: var(--muted); font-size: var(--text-meta); font-variant-numeric: tabular-nums; }
+.sync-conflict-group { display: flex; flex-direction: column; gap: var(--space-2); width: 100%; min-width: 0; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); }
+.sync-conflict-group-header { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); width: 100%; }
+.sync-conflict-group-header h4 { margin: 0; }
+.sync-note-conflict-list { display: flex; flex-direction: column; width: 100%; margin: 0; padding: 0; list-style: none; }
+.sync-note-conflict-title { min-width: 0; color: var(--text); font-size: var(--text-body); font-weight: var(--weight-medium); overflow-wrap: anywhere; }
+.sync-conflict-list { display: flex; flex-direction: column; gap: var(--space-2-5); width: 100%; min-width: 0; }
+.frontier-conflict-editor { display: flex; flex-direction: column; gap: var(--space-2-5); width: 100%; min-width: 0; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); color: var(--text); }
+.sync-conflict-header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-1) var(--space-2); min-width: 0; }
+.sync-conflict-title { margin: 0; color: var(--text); font-size: var(--text-body); font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
+.sync-conflict-field { color: var(--muted); font-size: var(--text-secondary); }
+.sync-conflict-choices { display: flex; flex-direction: column; gap: var(--space-1-5); width: 100%; min-width: 0; margin: 0; padding: 0; border: 0; }
+.sync-conflict-legend { margin: 0 0 var(--space-1-5); padding: 0; color: var(--muted); font-size: var(--text-secondary); }
+.sync-conflict-option { display: flex; align-items: flex-start; gap: var(--space-2); width: 100%; min-width: 0; padding: var(--space-2) var(--space-2-5); border: 1px solid var(--border); border-radius: var(--radius-sm); cursor: pointer; transition: border-color var(--duration-base) ease, background-color var(--duration-base) ease; }
+.sync-conflict-option:hover { border-color: var(--border-strong); }
+.sync-conflict-option.is-selected { border-color: var(--primary-border); background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.sync-conflict-option input[type="radio"] { width: auto; flex: 0 0 auto; margin: var(--space-0-5) 0 0; padding: 0; accent-color: var(--accent); cursor: pointer; }
+.sync-conflict-option-body { display: flex; flex-direction: column; gap: var(--space-0-5); min-width: 0; flex: 1 1 auto; }
+.sync-conflict-value { color: var(--text); font-size: var(--text-body); font-weight: var(--weight-medium); overflow-wrap: anywhere; }
+.sync-conflict-value-mono { font-family: var(--font-mono); font-size: var(--text-secondary); font-weight: var(--weight-regular); }
+.sync-conflict-meta { color: var(--muted); font-size: var(--text-meta); overflow-wrap: anywhere; }
+.sync-conflict-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); }
 .settings-field-inline { flex-direction: row; align-items: center; justify-content: space-between; gap: var(--space-3); }
 /* Each Default Apps role is a wrapper div (field + hint + error). The section
    column uses align-items: flex-start, so without this the wrapper shrinks to

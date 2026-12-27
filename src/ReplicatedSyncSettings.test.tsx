@@ -58,32 +58,69 @@ describe("replicated sync conflicts", () => {
     render(<ReplicatedSyncSettings />);
 
     const heading = await screen.findByRole("heading", { name: "Resolve Conflicts" });
-    expect(heading.parentElement).toHaveClass("sync-conflicts");
-    expect(within(heading.parentElement!).getAllByRole("radio")).toHaveLength(2);
+    const section = heading.closest(".sync-conflicts")!;
+    expect(section).not.toBeNull();
+    expect(within(section as HTMLElement).getAllByRole("radio")).toHaveLength(2);
+    expect(screen.queryByRole("heading", { name: "Setup" })).not.toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "Sync status" }).compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("sends a note's conflicts to the note instead of listing its text", async () => {
+  it("sends a note's conflicts to the note instead of listing its text, with one shared explanation", async () => {
     setUp({ status: { state: "enrolled", deviceCount: 2 } });
-    const note = await mailClient.createNote("Conflict sample", "long text");
+    const noteA = await mailClient.createNote("Conflict sample", "long text");
+    const noteB = await mailClient.createNote("Second conflict", "more text");
     const candidates = [
       { operationId: "a:1", deviceId: "a", value: "long text" },
       { operationId: "b:1", deviceId: "b", value: "other long text" },
     ];
     vi.mocked(sync.replicatedSyncConflicts).mockResolvedValue([
-      { entityType: "note", entityId: note.id, field: "body", candidates },
-      { entityType: "note", entityId: note.id, field: "title", candidates: [{ ...candidates[0]!, value: "Conflict sample" }, { ...candidates[1]!, value: "Renamed" }] },
+      { entityType: "note", entityId: noteA.id, field: "body", candidates },
+      { entityType: "note", entityId: noteA.id, field: "title", candidates: [{ ...candidates[0]!, value: "Conflict sample" }, { ...candidates[1]!, value: "Renamed" }] },
+      { entityType: "note", entityId: noteB.id, field: "body", candidates },
     ]);
     const onOpenNote = vi.fn();
     render(<ReplicatedSyncSettings onOpenNote={onOpenNote} />);
 
-    const section = (await screen.findByRole("heading", { name: "Resolve Conflicts" })).parentElement!;
+    const section = (await screen.findByRole("heading", { name: "Resolve Conflicts" })).closest(".sync-conflicts") as HTMLElement;
+    expect(within(section).getByText("2 items")).toBeInTheDocument();
+    expect(within(section).getAllByText(/Open each note to compare versions/)).toHaveLength(1);
     expect(await within(section).findByText("Conflict sample")).toBeInTheDocument();
+    expect(await within(section).findByText("Second conflict")).toBeInTheDocument();
     expect(within(section).queryByRole("radio")).not.toBeInTheDocument();
     expect(within(section).queryByText(/other long text/)).not.toBeInTheDocument();
     const open = within(section).getAllByRole("button", { name: "Open Note" });
-    expect(open).toHaveLength(1);
+    expect(open).toHaveLength(2);
     fireEvent.click(open[0]!);
-    expect(onOpenNote).toHaveBeenCalledWith(note.id);
+    expect(onOpenNote).toHaveBeenCalledWith(noteA.id);
+  });
+
+  it("shows readable account order conflicts and disambiguates only duplicate device names", async () => {
+    setUp({ status: { state: "enrolled", deviceCount: 3 } });
+    vi.mocked(sync.replicatedSyncDeviceRoster).mockResolvedValue([
+      { deviceId: "aaaa1111-self", status: "active", isSelf: true, label: "Studio" },
+      { deviceId: "bbbb2222-one", status: "active", isSelf: false, label: "Laptop" },
+      { deviceId: "cccc3333-two", status: "active", isSelf: false, label: "Laptop" },
+    ]);
+    vi.mocked(sync.replicatedSyncConflicts).mockResolvedValue([{
+      entityType: "calendar_account",
+      entityId: "work@example.com",
+      field: "sortOrder",
+      candidates: [
+        { operationId: "op-a", deviceId: "aaaa1111-self", value: 2 },
+        { operationId: "op-b", deviceId: "bbbb2222-one", value: 4 },
+        { operationId: "op-c", deviceId: "cccc3333-two", value: 0 },
+      ],
+    }]);
+    render(<ReplicatedSyncSettings />);
+
+    expect(await screen.findByRole("heading", { name: "Calendar Account: work@example.com" })).toBeInTheDocument();
+    expect(screen.getByText("Account Order")).toBeInTheDocument();
+    expect(screen.getByText("Position 3")).toBeInTheDocument();
+    expect(screen.getByText("Position 5")).toBeInTheDocument();
+    expect(screen.getByText("Position 1")).toBeInTheDocument();
+    expect(screen.getByText("Studio · This device")).toBeInTheDocument();
+    expect(screen.getByText("Laptop (bbbb2222)")).toBeInTheDocument();
+    expect(screen.getByText("Laptop (cccc3333)")).toBeInTheDocument();
   });
 });
 
@@ -269,7 +306,7 @@ describe("replicated sync setup steps", () => {
     setUp({ transports: [] });
     render(<ReplicatedSyncSettings />);
 
-    const explanation = (await screen.findByText("How replicated sync works")).closest("details")!;
+    const explanation = (await screen.findByText("How Replicated Sync Works")).closest("details")!;
     expect(explanation).not.toHaveAttribute("open");
     expect(within(explanation).getByText(/never sees the plaintext/)).toBeInTheDocument();
     const advanced = screen.getByText("Advanced", { selector: "summary" }).closest("details")!;
@@ -281,7 +318,7 @@ describe("replicated sync setup steps", () => {
     setUp({ transports: [] });
     render(<ReplicatedSyncSettings />);
 
-    const explanation = (await screen.findByText("How replicated sync works")).closest("details")!;
+    const explanation = (await screen.findByText("How Replicated Sync Works")).closest("details")!;
     const body = explanation.querySelector(":scope > .settings-disclosure-body");
     expect(body).not.toBeNull();
     expect(body).toContainElement(screen.getByText(/never sees the plaintext/));
@@ -341,7 +378,9 @@ describe("enrolled overview", () => {
 
     const summary = await screen.findByRole("status", { name: "Sync status" });
     expect(summary).toHaveTextContent(/Syncing · 2 devices · last synced/);
+    expect(screen.queryByRole("heading", { name: "Setup" })).not.toBeInTheDocument();
     expect(screen.queryByRole("list", { name: "Replicated sync setup" })).not.toBeInTheDocument();
+    expect(screen.getByText("How Replicated Sync Works").closest("details")).not.toHaveAttribute("open");
     expect(screen.getByText("Devices (2)").closest("details")).toHaveAttribute("open");
     expect(screen.getByText("Connectors (1)").closest("details")).not.toHaveAttribute("open");
     expect(screen.getByRole("button", { name: "Add a device" })).toBeEnabled();
@@ -552,14 +591,19 @@ describe("enrolled overview", () => {
     vi.mocked(sync.replicatedSyncResolveConflict).mockResolvedValue(undefined);
     render(<ReplicatedSyncSettings />);
 
-    expect(await screen.findByText("split inbox conflict: name")).toBeInTheDocument();
-    expect(screen.getByRole("radio", { name: 'Office Mac (device-s): "Work"' })).toBeChecked();
-    fireEvent.click(screen.getByRole("radio", { name: 'Device device-o: "Office"' }));
-    fireEvent.click(screen.getByRole("button", { name: "Resolve conflict" }));
+    expect(await screen.findByRole("heading", { name: "Split Inbox — Name" })).toBeInTheDocument();
+    const workRadio = screen.getByRole("radio", { name: /Work Office Mac · This device/ });
+    const officeRadio = screen.getByRole("radio", { name: /Office Device device-o/ });
+    expect(workRadio).not.toBeChecked();
+    expect(officeRadio).not.toBeChecked();
+    const keepButton = screen.getByRole("button", { name: "Keep Selected" });
+    expect(keepButton).toBeDisabled();
+    fireEvent.click(officeRadio);
+    fireEvent.click(keepButton);
 
     await waitFor(() => expect(sync.replicatedSyncResolveConflict).toHaveBeenCalledWith(conflict, conflict.candidates[1]));
     expect(sync.replicatedSyncResolveConflict).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(screen.queryByText("split inbox conflict: name")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Split Inbox — Name" })).not.toBeInTheDocument());
   });
 
   it("keeps an unresolved conflict and shows the failure beside it", async () => {
@@ -577,11 +621,12 @@ describe("enrolled overview", () => {
     vi.mocked(sync.replicatedSyncResolveConflict).mockRejectedValue("The conflict changed.");
     render(<ReplicatedSyncSettings />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Resolve conflict" }));
+    fireEvent.click(await screen.findByRole("radio", { name: /Draft/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Keep Selected" }));
 
     expect(await screen.findByText("The conflict changed.")).toBeInTheDocument();
     expect(sync.replicatedSyncResolveConflict).toHaveBeenCalledWith(conflict, conflict.candidates[0]);
-    expect(screen.getByText("task conflict: title")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Task — Title" })).toBeInTheDocument();
   });
 });
 

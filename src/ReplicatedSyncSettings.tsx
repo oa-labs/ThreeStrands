@@ -4,6 +4,7 @@ import { errorMessage, logBackgroundFailure } from "./errors";
 import { mailClient } from "./data/client";
 import { formatNoteDate } from "./noteDates";
 import { FrontierConflictEditor } from "./FrontierConflictEditor";
+import { createConflictDeviceFormatter } from "./frontierConflictDisplay";
 import { AddDevicePanel, JoinCodeNotices, JoinCodePanel, OutstandingJoinCodes } from "./JoinCodePanels";
 import { holdRecoveryPhrase } from "./RecoveryPhraseDialog";
 import {
@@ -140,11 +141,89 @@ function NoteConflictRow({ noteId, onOpenNote }: { noteId: string; onOpenNote?(n
     return () => { active = false; };
   }, [noteId]);
   return (
-    <div className="sync-note-conflict">
-      <p>The note <strong>{title ?? "Untitled"}</strong> was changed on two devices. Compare the versions and choose one in Notes.</p>
+    <li className="sync-note-conflict">
+      <span className="sync-note-conflict-title">{title ?? "Untitled"}</span>
       {onOpenNote ? <button type="button" className="btn btn-sm" onClick={() => onOpenNote(noteId)}>Open Note</button> : null}
-    </div>
+    </li>
   );
+}
+
+/** Lazily resolves human-readable names for entities present in field conflicts. */
+function useConflictEntityLabels(conflicts: readonly FrontierConflict[]): Map<string, string> {
+  const [labels, setLabels] = useState<Map<string, string>>(() => new Map());
+  const lookupKey = conflicts
+    .map((conflict) => `${conflict.entityType}:${conflict.entityId}`)
+    .sort()
+    .join("\n");
+
+  useEffect(() => {
+    const types = new Set(conflicts.map((conflict) => conflict.entityType));
+    const tasks: Promise<[string, string][]>[] = [];
+    if (types.has("mail_account")) {
+      tasks.push(
+        mailClient.listAccounts().then(
+          (accounts) => accounts.map((account): [string, string] => [
+            `mail_account:${account.email.toLowerCase()}`,
+            account.nickname ? `${account.nickname} (${account.email})` : account.email,
+          ]),
+          (reason) => { logBackgroundFailure("Conflict mail account labels")(reason); return []; },
+        ),
+      );
+    }
+    if (types.has("split_inbox")) {
+      tasks.push(
+        mailClient.listSplitInboxes().then(
+          (splits) => splits.map((split): [string, string] => [`split_inbox:${split.id}`, split.name]),
+          (reason) => { logBackgroundFailure("Conflict split inbox labels")(reason); return []; },
+        ),
+      );
+    }
+    if (types.has("snippet")) {
+      tasks.push(
+        mailClient.listSnippets().then(
+          (snippets) => snippets.map((snippet): [string, string] => [`snippet:${snippet.id}`, snippet.name]),
+          (reason) => { logBackgroundFailure("Conflict snippet labels")(reason); return []; },
+        ),
+      );
+    }
+    if (types.has("task")) {
+      tasks.push(
+        mailClient.listTasks().then(
+          (items) => items.map((task): [string, string] => [`task:${task.id}`, task.title]),
+          (reason) => { logBackgroundFailure("Conflict task labels")(reason); return []; },
+        ),
+      );
+    }
+    if (types.has("goal")) {
+      tasks.push(
+        mailClient.listGoals().then(
+          (goals) => goals.map((goal): [string, string] => [`goal:${goal.id}`, goal.title]),
+          (reason) => { logBackgroundFailure("Conflict goal labels")(reason); return []; },
+        ),
+      );
+    }
+    if (types.has("contact_group")) {
+      tasks.push(
+        mailClient.listContactGroups().then(
+          (groups) => groups.map((group): [string, string] => [`contact_group:${group.id}`, group.name]),
+          (reason) => { logBackgroundFailure("Conflict contact group labels")(reason); return []; },
+        ),
+      );
+    }
+    if (tasks.length === 0) {
+      setLabels(new Map());
+      return;
+    }
+    let active = true;
+    void Promise.all(tasks).then((entries) => {
+      if (!active) return;
+      setLabels(new Map(entries.flat()));
+    });
+    return () => { active = false; };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lookupKey]);
+
+  return labels;
 }
 
 export function ReplicatedSyncSettings({ onOpenNote }: { onOpenNote?(noteId: string): void } = {}) {
@@ -231,6 +310,11 @@ export function ReplicatedSyncSettings({ onOpenNote }: { onOpenNote?(noteId: str
     await refresh();
   });
 
+  const noteIds = [...new Set(conflicts.filter((conflict) => conflict.entityType === "note").map((conflict) => conflict.entityId))];
+  const fieldConflicts = conflicts.filter((conflict) => conflict.entityType !== "note");
+  const totalConflictCount = noteIds.length + fieldConflicts.length;
+  const entityLabels = useConflictEntityLabels(fieldConflicts);
+
   const betaToggle = (
     <>
       <label className="settings-checkbox">
@@ -271,20 +355,82 @@ export function ReplicatedSyncSettings({ onOpenNote }: { onOpenNote?(noteId: str
 
   const connectors = <ConnectorList transports={transports} operation={operation} refresh={refresh} />;
   const enrolled = enrollmentStatus?.state === "enrolled" ? enrollmentStatus : null;
+  const formatDeviceInfo = createConflictDeviceFormatter(deviceRoster, deviceDisplayName);
+
+  const howItWorks = (
+    <Disclosure summary="How Replicated Sync Works">
+      <p className="settings-hint">
+        Replicates tasks, snippets, signatures and their defaults, Split Inboxes, and account metadata as end-to-end encrypted files through
+        connectors you choose: a shared folder or an S3-compatible bucket. There is no Three
+        Strands-operated sync server: ThreeStrands never sees the plaintext, but anyone with access to a connector’s
+        storage can see the encrypted files themselves (their size and timing, not their contents). Deleting a
+        connector’s files here removes this device&apos;s copy of the synchronized data from that storage; it does
+        not erase copies elsewhere (other devices, provider version history, or other connectors).
+      </p>
+    </Disclosure>
+  );
+
+  const conflictsSection = conflicts.length > 0 ? (
+    <div className="sync-conflicts">
+      <div className="sync-conflicts-header">
+        <h3>Resolve Conflicts</h3>
+        <span className="sync-conflicts-count">{plural(totalConflictCount, "item")}</span>
+      </div>
+      {noteIds.length > 0 ? (
+        <div className="sync-conflict-group">
+          <div className="sync-conflict-group-header">
+            <h4>Notes</h4>
+            <span className="sync-conflicts-count">{noteIds.length}</span>
+          </div>
+          <p className="settings-hint">
+            These notes were changed on more than one device. Open each note to compare versions and choose one to keep.
+          </p>
+          <ul className="sync-note-conflict-list" aria-label="Note conflicts">
+            {noteIds.map((noteId) => (
+              <NoteConflictRow key={`note:${noteId}`} noteId={noteId} onOpenNote={onOpenNote} />
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {fieldConflicts.length > 0 ? (
+        <div className="sync-conflict-list">
+          {noteIds.length > 0 ? (
+            <div className="sync-conflict-group-header">
+              <h4>Accounts &amp; Settings</h4>
+              <span className="sync-conflicts-count">{fieldConflicts.length}</span>
+            </div>
+          ) : null}
+          {fieldConflicts.map((conflict) => {
+            const key = `conflict:${conflict.entityType}-${conflict.entityId}-${conflict.field}`;
+            const labelKey = conflict.entityType === "mail_account"
+              ? `mail_account:${conflict.entityId.toLowerCase()}`
+              : `${conflict.entityType}:${conflict.entityId}`;
+            return (
+              <div key={key}>
+                <FrontierConflictEditor
+                  conflict={conflict}
+                  entityLabel={entityLabels.get(labelKey)}
+                  deviceInfo={formatDeviceInfo}
+                  disabled={busy}
+                  onResolve={(chosen) => actFor(key, () => replicatedSyncResolveConflict(conflict, chosen))}
+                />
+                <InlineStatus operation={operation} for={key} />
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+    </div>
+  ) : null;
 
   return (
     <section className="settings-section" aria-label="Replicated Sync">
-      <h3>Setup</h3>
-      <Disclosure summary="How replicated sync works">
-        <p className="settings-hint">
-          Replicates tasks, snippets, signatures and their defaults, Split Inboxes, and account metadata as end-to-end encrypted files through
-          connectors you choose: a shared folder or an S3-compatible bucket. There is no Three
-          Strands-operated sync server: ThreeStrands never sees the plaintext, but anyone with access to a connector’s
-          storage can see the encrypted files themselves (their size and timing, not their contents). Deleting a
-          connector’s files here removes this device&apos;s copy of the synchronized data from that storage; it does
-          not erase copies elsewhere (other devices, provider version history, or other connectors).
-        </p>
-      </Disclosure>
+      {enrolled ? null : (
+        <>
+          <h3>Setup</h3>
+          {howItWorks}
+        </>
+      )}
 
       {protocolResetNotice ? (
         <div className="account-card notice--warning" role="status">
@@ -304,33 +450,6 @@ export function ReplicatedSyncSettings({ onOpenNote }: { onOpenNote?(noteId: str
             </button>
           </div>
           <InlineStatus operation={operation} for="protocol-reset-notice" />
-        </div>
-      ) : null}
-
-      {conflicts.length > 0 ? (
-        <div className="sync-conflicts">
-          <h3>Resolve Conflicts</h3>
-          {[...new Set(conflicts.filter((conflict) => conflict.entityType === "note").map((conflict) => conflict.entityId))].map((noteId) => (
-            <NoteConflictRow key={`note:${noteId}`} noteId={noteId} onOpenNote={onOpenNote} />
-          ))}
-          {conflicts.filter((conflict) => conflict.entityType !== "note").map((conflict) => {
-            const key = `conflict:${conflict.entityType}-${conflict.entityId}-${conflict.field}`;
-            return (
-              <div key={key}>
-                <FrontierConflictEditor
-                  conflict={conflict}
-                  deviceName={(id) => {
-                    const device = deviceRoster.find((entry) => entry.deviceId === id);
-                    const shortId = id.slice(0, 8);
-                    return device ? `${deviceDisplayName(device)} (${shortId})` : `Device ${shortId}`;
-                  }}
-                  disabled={busy}
-                  onResolve={(chosen) => actFor(key, () => replicatedSyncResolveConflict(conflict, chosen))}
-                />
-                <InlineStatus operation={operation} for={key} />
-              </div>
-            );
-          })}
         </div>
       ) : null}
 
@@ -354,22 +473,27 @@ export function ReplicatedSyncSettings({ onOpenNote }: { onOpenNote?(noteId: str
             joinNotices={joinNotices}
             operation={operation}
             refresh={refresh}
+            conflictsSection={conflictsSection}
+            connectors={connectors}
+            betaToggle={betaToggle}
+            howItWorks={howItWorks}
+          />
+        </>
+      ) : (
+        <>
+          {conflictsSection}
+          <SetupScreen
+            step={currentSetupStep(enrollmentStatus, transports.length)}
+            enrollmentStatus={enrollmentStatus}
+            transports={transports}
+            spacePresence={spacePresence}
+            operation={operation}
+            refresh={refresh}
+            beginGenesis={beginGenesis}
             connectors={connectors}
             betaToggle={betaToggle}
           />
         </>
-      ) : (
-        <SetupScreen
-          step={currentSetupStep(enrollmentStatus, transports.length)}
-          enrollmentStatus={enrollmentStatus}
-          transports={transports}
-          spacePresence={spacePresence}
-          operation={operation}
-          refresh={refresh}
-          beginGenesis={beginGenesis}
-          connectors={connectors}
-          betaToggle={betaToggle}
-        />
       )}
     </section>
   );
@@ -865,8 +989,10 @@ function EnrolledOverview({
   joinNotices,
   operation,
   refresh,
+  conflictsSection,
   connectors,
   betaToggle,
+  howItWorks,
 }: {
   deviceCount: number;
   awaitingAdmissionFrom: string | null;
@@ -878,8 +1004,10 @@ function EnrolledOverview({
   joinNotices: JoinCodeNotice[];
   operation: Operation;
   refresh(): Promise<void>;
+  conflictsSection: ReactNode;
   connectors: ReactNode;
   betaToggle: ReactNode;
+  howItWorks: ReactNode;
 }) {
   const { busy, actFor } = operation;
   const [addingDevice, setAddingDevice] = useState(false);
@@ -903,6 +1031,8 @@ function EnrolledOverview({
         </button>
       </div>
       <InlineStatus operation={operation} for="sync-now" />
+
+      {conflictsSection}
 
       {pendingRequests.length > 0 ? (
         <>
@@ -945,6 +1075,7 @@ function EnrolledOverview({
           confirm="Leave sync group"
         />
       </Disclosure>
+      {howItWorks}
     </>
   );
 }

@@ -166,7 +166,8 @@ input.notes-editor-title:focus-visible { outline: none; box-shadow: var(--focus-
 .notes-conflict-excerpt pre { white-space: pre-wrap; }
 .notes-conflict-excerpt table { width: 100%; table-layout: fixed; }
 .sync-note-conflict { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) 0; }
-.sync-note-conflict p { margin: 0; }
+.sync-note-conflict + .sync-note-conflict { border-top: 1px solid var(--border); }
+.sync-note-conflict:last-child { padding-bottom: 0; }
 .notes-save-status { flex: none; margin: 0; color: var(--muted); font-size: var(--text-meta); white-space: nowrap; }
 
 .notes-stale { display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--warning); border-radius: var(--radius-md); background: color-mix(in srgb, var(--warning) 8%, var(--surface)); }

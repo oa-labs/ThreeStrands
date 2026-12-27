@@ -1,5 +1,8 @@
 import { useState } from "react";
-import { isDefaultMeetingSummaryInstructions } from "./meetingSummaryInstructions";
+import {
+  formatConflictHeading,
+  formatConflictValue,
+} from "./frontierConflictDisplay";
 
 export type FrontierCandidate = {
   operationId: string;
@@ -21,45 +24,81 @@ export type FrontierConflict = {
 export function FrontierConflictEditor({
   conflict,
   disabled,
+  entityLabel,
   deviceName = (id) => `Device ${id.slice(0, 8)}`,
+  deviceInfo,
   onResolve,
 }: {
   conflict: FrontierConflict;
   disabled: boolean;
+  entityLabel?: string | null;
   deviceName?(deviceId: string): string;
+  deviceInfo?(deviceId: string): { name: string; isSelf?: boolean };
   onResolve(chosen: FrontierCandidate): void;
 }) {
   const isMeetingSummary = conflict.entityType === "preferences" && conflict.entityId === "portable"
     && conflict.field === "meetingSummaryInstructions";
-  const isClearableText = (conflict.entityType === "contact" && conflict.field === "location")
-    || (conflict.entityType === "mail_account" && conflict.field === "displayName");
   // After a sync the same summary value can be represented by another device.
   const choiceKey = (candidate: FrontierCandidate) => isMeetingSummary ? JSON.stringify(candidate.value) : candidate.operationId;
-  const first = conflict.candidates[0];
-  const [selectedKey, setSelectedKey] = useState(() => first && choiceKey(first));
-  const selected = conflict.candidates.find((candidate) => choiceKey(candidate) === selectedKey);
+  const [selectedKey, setSelectedKey] = useState<string | null>(() => (
+    conflict.candidates.length === 1 ? choiceKey(conflict.candidates[0]!) : null
+  ));
+  const selected = selectedKey === null
+    ? undefined
+    : conflict.candidates.find((candidate) => choiceKey(candidate) === selectedKey);
+  const { title, subtitle } = formatConflictHeading(conflict, entityLabel);
+  const resolveDeviceInfo = (deviceId: string) => deviceInfo
+    ? deviceInfo(deviceId)
+    : { name: deviceName(deviceId), isSelf: false };
+  const versionWord = conflict.candidates.length === 1 ? "version" : "versions";
+
   return (
-    <div className="notice accounts-config-notice frontier-conflict-editor">
-      <strong>{conflict.entityType.replaceAll("_", " ")} conflict: {conflict.field}</strong>
-      <fieldset className="settings-field">
-        <legend>{conflict.candidates.length} concurrent {conflict.candidates.length === 1 ? "value" : "values"}</legend>
-        {conflict.candidates.map((candidate) => (
-          <label key={candidate.operationId}>
-            <input
-              type="radio"
-              name={`${conflict.entityId}-${conflict.field}`}
-              checked={selected === candidate}
-              onChange={() => setSelectedKey(choiceKey(candidate))}
-            />
-            <span>{deviceName(candidate.deviceId)}: {isMeetingSummary && isDefaultMeetingSummaryInstructions(candidate.value)
-              ? "Use default instructions"
-              : isClearableText && candidate.value === "" ? "Cleared by user" : JSON.stringify(candidate.value)}</span>
-          </label>
-        ))}
+    <div className="frontier-conflict-editor">
+      <div className="sync-conflict-header">
+        <h4 className="sync-conflict-title">{title}</h4>
+        {subtitle ? <span className="sync-conflict-field">{subtitle}</span> : null}
+      </div>
+      <fieldset className="sync-conflict-choices">
+        <legend className="sync-conflict-legend">
+          Choose a value to keep ({conflict.candidates.length} {versionWord})
+        </legend>
+        {conflict.candidates.map((candidate) => {
+          const isSelected = selected === candidate;
+          const formatted = formatConflictValue(conflict, candidate.value);
+          const info = resolveDeviceInfo(candidate.deviceId);
+          return (
+            <label
+              key={candidate.operationId}
+              className={isSelected ? "sync-conflict-option is-selected" : "sync-conflict-option"}
+            >
+              <input
+                type="radio"
+                name={`${conflict.entityType}-${conflict.entityId}-${conflict.field}`}
+                checked={isSelected}
+                onChange={() => setSelectedKey(choiceKey(candidate))}
+              />
+              <span className="sync-conflict-option-body">
+                <span className={formatted.mono ? "sync-conflict-value sync-conflict-value-mono" : "sync-conflict-value"}>
+                  {formatted.text}
+                </span>{" "}
+                <span className="sync-conflict-meta">
+                  {info.name}{info.isSelf ? " · This device" : ""}
+                </span>
+              </span>
+            </label>
+          );
+        })}
       </fieldset>
-      <button type="button" className="btn btn-primary" disabled={disabled || !selected} onClick={() => selected && onResolve(selected)}>
-        Resolve conflict
-      </button>
+      <div className="sync-conflict-actions">
+        <button
+          type="button"
+          className="btn"
+          disabled={disabled || !selected}
+          onClick={() => selected && onResolve(selected)}
+        >
+          Keep Selected
+        </button>
+      </div>
     </div>
   );
 }
