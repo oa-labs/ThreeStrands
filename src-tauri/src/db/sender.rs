@@ -480,6 +480,21 @@ impl Database {
         })
     }
 
+    /// The account that owns `message_id`, or None when no stored message
+    /// has that id. Callers gate a message read on this so a message in a
+    /// hidden account answers exactly like a missing one.
+    pub fn message_account_id(&self, message_id: &str) -> DbResult<Option<String>> {
+        self.with_read_connection(|connection| {
+            Ok(connection
+                .query_row(
+                    "SELECT t.account_id FROM messages m JOIN threads t ON t.id = m.thread_id WHERE m.id = ?1",
+                    [message_id],
+                    |row| row.get(0),
+                )
+                .optional()?)
+        })
+    }
+
     /// Trust signals read from the message's stored headers, or None when
     /// its provider payload is not cached (or cannot be read). The
     /// authentication verdicts come from the persisted DKIM verdict when
