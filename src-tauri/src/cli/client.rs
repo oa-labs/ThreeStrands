@@ -34,6 +34,15 @@ const MAX_RESPONSE_LINE_BYTES: usize = 8 * 1024 * 1024;
 const RPC_RESPONSE_TIMEOUT: Duration = Duration::from_secs(180);
 /// How long the events handshake ack may take.
 const EVENTS_ACK_TIMEOUT: Duration = Duration::from_secs(10);
+/// Hard cap on the serialized events filter line (matches host cap).
+const MAX_EVENTS_FILTER_BYTES: usize = 16 * 1024;
+
+fn connection_closed(context: &str) -> CliError {
+    CliError::runtime(
+        "connection_closed",
+        format!("connection closed unexpectedly by ThreeStrands{context}"),
+    )
+}
 
 /// Message for a missing/unreachable daemon. Names both remedies:
 /// the headless daemon and enabling Connected Assistants.
@@ -335,7 +344,9 @@ async fn rpc_once(
         }
     };
     let Some(line) = line else {
-        return Err(CliError::runtime("error", not_running_message("")));
+        return Err(connection_closed(
+            " before responding; verify Connected Assistants is enabled or restart 'threestrands daemon'",
+        ));
     };
     let value: Value = serde_json::from_str(&line).map_err(|_| malformed_response())?;
     data_from_response(&value, token)
@@ -492,8 +503,6 @@ async fn subscribe_events_once(
     json_mode: bool,
     out: &mut dyn StdWrite,
 ) -> Result<i32, CliError> {
-    let (mut reader, mut writer) =
-        connect_with_preamble(endpoint, token, helper_exe, "events").await?;
     let mut filter = serde_json::Map::new();
     if !topics.is_empty() {
         filter.insert(
@@ -504,7 +513,18 @@ async fn subscribe_events_once(
     if let Some(account) = account {
         filter.insert("account".to_string(), Value::String(account.to_string()));
     }
-    write_json_line(&mut writer, &Value::Object(filter)).await?;
+    let filter_value = Value::Object(filter);
+    let filter_bytes = serde_json::to_vec(&filter_value).map_err(|err| {
+        CliError::runtime("error", format!("could not encode event filter: {err}"))
+    })?;
+    if filter_bytes.len() + 1 > MAX_EVENTS_FILTER_BYTES {
+        return Err(CliError::usage(format!(
+            "event filter exceeds maximum size of {MAX_EVENTS_FILTER_BYTES} bytes"
+        )));
+    }
+    let (mut reader, mut writer) =
+        connect_with_preamble(endpoint, token, helper_exe, "events").await?;
+    write_json_line(&mut writer, &filter_value).await?;
 
     let ack_line = match tokio::time::timeout(
         EVENTS_ACK_TIMEOUT,
@@ -521,7 +541,9 @@ async fn subscribe_events_once(
         }
     };
     let Some(ack_line) = ack_line else {
-        return Err(CliError::runtime("error", not_running_message("")));
+        return Err(connection_closed(
+            " before subscribing to events; verify Connected Assistants is enabled or restart 'threestrands daemon'",
+        ));
     };
     let ack: Value = serde_json::from_str(&ack_line).map_err(|_| malformed_response())?;
     let ack_ok = ack
@@ -533,7 +555,14 @@ async fn subscribe_events_once(
         return Err(error_from_response(&ack, token));
     }
 
-    let deadline = timeout_secs.map(|secs| tokio::time::Instant::now() + Duration::from_secs(secs));
+    let deadline = match timeout_secs {
+        Some(secs) => Some(
+            tokio::time::Instant::now()
+                .checked_add(Duration::from_secs(secs))
+                .ok_or_else(|| CliError::usage("timeout value is too large"))?,
+        ),
+        None => None,
+    };
     let mut count: u64 = 0;
     loop {
         if limit.is_some_and(|limit| count >= limit) {
@@ -554,13 +583,11 @@ async fn subscribe_events_once(
             None => read_future.await?,
         };
         let Some(line) = line else {
-            return Ok(0);
+            return Err(connection_closed(" while streaming events"));
         };
         let rendered = if json_mode {
-            match serde_json::from_str::<Value>(&line) {
-                Ok(value) => value.to_string(),
-                Err(_) => line.trim().to_string(),
-            }
+            let value = serde_json::from_str::<Value>(&line).map_err(|_| malformed_response())?;
+            value.to_string()
         } else {
             format::render_event_line(&line)
         };
@@ -733,5 +760,160 @@ mod tests {
             Err(error) => error,
         };
         assert_eq!(error.exit_code, 2, "{}", error.message);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn events_mid_stream_eof_malformed_json_oversize_filter_and_huge_timeout_fail_cleanly() {
+        use tokio::io::AsyncBufReadExt;
+        use tokio::net::UnixListener;
+
+        let path = std::path::PathBuf::from(format!("/tmp/tscli-ev-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+
+        // Spawn a tiny fake server handling 3 connections:
+        // 1) closes before ack
+        // 2) acks then closes mid-stream (EOF before --limit 2)
+        // 3) acks then sends malformed JSON
+        // 4) acks for huge timeout test
+        let server = tokio::spawn(async move {
+            // 1: drop immediately after preamble + filter
+            let (stream, _) = listener.accept().await.unwrap();
+            drop(stream);
+
+            // 2: ack then close before limit reached
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read_half, mut write_half) = tokio::io::split(stream);
+            let mut reader = tokio::io::BufReader::new(read_half);
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line).await;
+            line.clear();
+            let _ = reader.read_line(&mut line).await;
+            write_half
+                .write_all(b"{\"ok\":true,\"subscribed\":true,\"topics\":[]}\n")
+                .await
+                .unwrap();
+            write_half.flush().await.unwrap();
+            drop(reader);
+            drop(write_half);
+
+            // 3: ack then send malformed non-JSON line
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read_half, mut write_half) = tokio::io::split(stream);
+            let mut reader = tokio::io::BufReader::new(read_half);
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line).await;
+            line.clear();
+            let _ = reader.read_line(&mut line).await;
+            write_half
+                .write_all(b"{\"ok\":true,\"subscribed\":true,\"topics\":[]}\nnot-json\n")
+                .await
+                .unwrap();
+            write_half.flush().await.unwrap();
+            drop(reader);
+            drop(write_half);
+
+            // 4: ack then keep open for huge timeout check
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read_half, mut write_half) = tokio::io::split(stream);
+            let mut reader = tokio::io::BufReader::new(read_half);
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line).await;
+            line.clear();
+            let _ = reader.read_line(&mut line).await;
+            write_half
+                .write_all(b"{\"ok\":true,\"subscribed\":true,\"topics\":[]}\n")
+                .await
+                .unwrap();
+            write_half.flush().await.unwrap();
+        });
+
+        let mut out = Vec::new();
+        // Oversize filter fails before sending, exit 2.
+        let big_account = "a".repeat(MAX_EVENTS_FILTER_BYTES + 64);
+        let err = subscribe_events_once(
+            &path,
+            "tok",
+            "test",
+            &[],
+            Some(&big_account),
+            Some(1),
+            Some(1),
+            true,
+            &mut out,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.exit_code, 2, "{err:?}");
+
+        // 1: EOF before ack -> connection_closed (exit 1).
+        let err = subscribe_events_once(
+            &path,
+            "tok",
+            "test",
+            &[],
+            None,
+            Some(1),
+            Some(2),
+            true,
+            &mut out,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "connection_closed", "{err:?}");
+
+        // 2: EOF before --limit 2 -> connection_closed (exit 1).
+        let err = subscribe_events_once(
+            &path,
+            "tok",
+            "test",
+            &[],
+            None,
+            Some(2),
+            Some(2),
+            true,
+            &mut out,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "connection_closed", "{err:?}");
+
+        // 3: non-JSON event line in JSON mode -> malformed response (exit 1), stdout empty.
+        out.clear();
+        let err = subscribe_events_once(
+            &path,
+            "tok",
+            "test",
+            &[],
+            None,
+            Some(1),
+            Some(2),
+            true,
+            &mut out,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.exit_code, 1, "{err:?}");
+        assert!(out.is_empty(), "non-JSON must never pollute JSON stdout");
+
+        // 4: huge u64::MAX timeout -> clean usage error (exit 2), never panic.
+        let err = subscribe_events_once(
+            &path,
+            "tok",
+            "test",
+            &[],
+            None,
+            Some(1),
+            Some(u64::MAX),
+            true,
+            &mut out,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.exit_code, 2, "{err:?}");
+
+        server.await.unwrap();
+        let _ = std::fs::remove_file(&path);
     }
 }
