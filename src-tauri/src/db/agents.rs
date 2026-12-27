@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension};
 use serde::{de::DeserializeOwned, Serialize};
 use uuid::Uuid;
 
@@ -389,6 +389,146 @@ fn enqueue_run_conn(
     Ok(true)
 }
 
+/// The joined proposal/thread columns every proposal read decodes,
+/// in the order [`agent_proposal_row`] returns them.
+const AGENT_PROPOSAL_SELECT: &str =
+    "SELECT p.id, p.agent_id, p.account_id, p.thread_id, p.thread_revision,
+                t.subject, t.participants_json,
+                CASE WHEN p.kind = 'draft_follow_up'
+                     THEN t.last_message_at
+                     ELSE COALESCE(NULLIF(t.last_received_at, ''), t.last_message_at)
+                END,
+                t.snippet, t.unread, t.starred,
+                p.kind, p.state, p.headline, p.reason,
+                p.payload_json, p.evidence_json, p.created_at, p.updated_at,
+                (SELECT m.sender FROM messages m
+                 WHERE m.thread_id = t.id
+                 ORDER BY m.sent_at DESC LIMIT 1) AS latest_sender
+         FROM inbox_agent_proposals p
+         JOIN threads t ON t.id = p.thread_id";
+
+/// One joined row before agent/kind/state parsing: ids and raw
+/// kind/state strings, the sender the row shows, then payload text.
+type AgentProposalTuple = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    bool,
+    bool,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    i64,
+);
+
+fn agent_proposal_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentProposalTuple> {
+    let participants = decode_json(row.get::<_, String>(6)?)?;
+    let latest_sender: Option<String> = row.get(19)?;
+    let sender = latest_sender
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| participants.first().cloned())
+        .unwrap_or_default();
+    Ok((
+        row.get::<_, String>(0)?,
+        row.get::<_, String>(1)?,
+        row.get::<_, String>(2)?,
+        row.get::<_, String>(3)?,
+        row.get::<_, String>(4)?,
+        row.get::<_, String>(5)?,
+        sender,
+        row.get::<_, String>(7)?,
+        row.get::<_, String>(8)?,
+        row.get::<_, i64>(9)? != 0,
+        row.get::<_, i64>(10)? != 0,
+        row.get::<_, String>(11)?,
+        row.get::<_, String>(12)?,
+        row.get::<_, String>(13)?,
+        row.get::<_, String>(14)?,
+        row.get::<_, String>(15)?,
+        row.get::<_, String>(16)?,
+        row.get::<_, i64>(17)?,
+        row.get::<_, i64>(18)?,
+    ))
+}
+
+/// Decodes one joined row into the UI snapshot shape. Rows whose
+/// agent, kind, or state no longer parses are skipped (`Ok(None)`),
+/// exactly as the snapshot has always skipped them.
+fn decode_agent_proposal(raw: AgentProposalTuple) -> DbResult<Option<InboxAgentProposal>> {
+    let (
+        id,
+        raw_agent,
+        account_id,
+        thread_id,
+        thread_revision,
+        thread_subject,
+        thread_sender,
+        thread_last_received_at,
+        thread_snippet,
+        thread_unread,
+        thread_starred,
+        raw_kind,
+        raw_state,
+        headline,
+        reason,
+        payload_json,
+        evidence_json,
+        created_at,
+        updated_at,
+    ) = raw;
+    let Some(agent_id) = AgentId::parse(&raw_agent) else {
+        return Ok(None);
+    };
+    let Some(kind) = ProposalKind::parse(&raw_kind) else {
+        return Ok(None);
+    };
+    let Some(state) = ProposalState::parse(&raw_state) else {
+        return Ok(None);
+    };
+    let payload: ProposalPayload = decode(&payload_json)?;
+    let display_sender = if kind == ProposalKind::DraftFollowUp {
+        payload
+            .recipients
+            .as_ref()
+            .and_then(|list| list.first())
+            .cloned()
+            .unwrap_or(thread_sender)
+    } else {
+        thread_sender
+    };
+    Ok(Some(InboxAgentProposal {
+        id,
+        agent_id,
+        account_id,
+        thread_id,
+        thread_revision,
+        thread_subject,
+        thread_sender: display_sender,
+        thread_last_received_at,
+        thread_snippet,
+        thread_unread,
+        thread_starred,
+        kind,
+        state,
+        headline,
+        reason,
+        payload,
+        evidence: decode(&evidence_json)?,
+        created_at,
+        updated_at,
+    }))
+}
+
 fn list_proposals_conn(
     conn: &Connection,
     account_id: Option<&str>,
@@ -488,131 +628,27 @@ fn list_proposals_conn(
         ],
     )?;
 
-    let mut sql = String::from(
-        "SELECT p.id, p.agent_id, p.account_id, p.thread_id, p.thread_revision,
-                t.subject, t.participants_json,
-                CASE WHEN p.kind = 'draft_follow_up'
-                     THEN t.last_message_at
-                     ELSE COALESCE(NULLIF(t.last_received_at, ''), t.last_message_at)
-                END,
-                t.snippet, t.unread, t.starred,
-                p.kind, p.state, p.headline, p.reason,
-                p.payload_json, p.evidence_json, p.created_at, p.updated_at,
-                (SELECT m.sender FROM messages m
-                 WHERE m.thread_id = t.id
-                 ORDER BY m.sent_at DESC LIMIT 1) AS latest_sender
-         FROM inbox_agent_proposals p
-         JOIN threads t ON t.id = p.thread_id
-         WHERE p.state = 'pending'",
-    );
+    let mut sql = format!("{AGENT_PROPOSAL_SELECT} WHERE p.state = 'pending'");
     if account_id.is_some() {
         sql.push_str(" AND p.account_id = ?1");
     }
     sql.push_str(" ORDER BY p.created_at DESC, t.last_message_at DESC");
 
     let mut stmt = conn.prepare(&sql)?;
-    let map_row = |row: &rusqlite::Row<'_>| {
-        let participants = decode_json(row.get::<_, String>(6)?)?;
-        let latest_sender: Option<String> = row.get(19)?;
-        let sender = latest_sender
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| participants.first().cloned())
-            .unwrap_or_default();
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-            row.get::<_, String>(3)?,
-            row.get::<_, String>(4)?,
-            row.get::<_, String>(5)?,
-            sender,
-            row.get::<_, String>(7)?,
-            row.get::<_, String>(8)?,
-            row.get::<_, i64>(9)? != 0,
-            row.get::<_, i64>(10)? != 0,
-            row.get::<_, String>(11)?,
-            row.get::<_, String>(12)?,
-            row.get::<_, String>(13)?,
-            row.get::<_, String>(14)?,
-            row.get::<_, String>(15)?,
-            row.get::<_, String>(16)?,
-            row.get::<_, i64>(17)?,
-            row.get::<_, i64>(18)?,
-        ))
-    };
 
     let rows = if let Some(account) = account_id {
-        stmt.query_map([account], map_row)?
+        stmt.query_map([account], agent_proposal_row)?
             .collect::<Result<Vec<_>, _>>()?
     } else {
-        stmt.query_map([], map_row)?
+        stmt.query_map([], agent_proposal_row)?
             .collect::<Result<Vec<_>, _>>()?
     };
 
     let mut proposals = Vec::with_capacity(rows.len());
-    for (
-        id,
-        raw_agent,
-        account_id,
-        thread_id,
-        thread_revision,
-        thread_subject,
-        thread_sender,
-        thread_last_received_at,
-        thread_snippet,
-        thread_unread,
-        thread_starred,
-        raw_kind,
-        raw_state,
-        headline,
-        reason,
-        payload_json,
-        evidence_json,
-        created_at,
-        updated_at,
-    ) in rows
-    {
-        let Some(agent_id) = AgentId::parse(&raw_agent) else {
-            continue;
-        };
-        let Some(kind) = ProposalKind::parse(&raw_kind) else {
-            continue;
-        };
-        let Some(state) = ProposalState::parse(&raw_state) else {
-            continue;
-        };
-        let payload: ProposalPayload = decode(&payload_json)?;
-        let display_sender = if kind == ProposalKind::DraftFollowUp {
-            payload
-                .recipients
-                .as_ref()
-                .and_then(|list| list.first())
-                .cloned()
-                .unwrap_or(thread_sender)
-        } else {
-            thread_sender
-        };
-        proposals.push(InboxAgentProposal {
-            id,
-            agent_id,
-            account_id,
-            thread_id,
-            thread_revision,
-            thread_subject,
-            thread_sender: display_sender,
-            thread_last_received_at,
-            thread_snippet,
-            thread_unread,
-            thread_starred,
-            kind,
-            state,
-            headline,
-            reason,
-            payload,
-            evidence: decode(&evidence_json)?,
-            created_at,
-            updated_at,
-        });
+    for raw in rows {
+        if let Some(proposal) = decode_agent_proposal(raw)? {
+            proposals.push(proposal);
+        }
     }
     Ok(proposals)
 }
@@ -1085,6 +1121,97 @@ impl Database {
                 active_runs: list_active_runs_conn(conn)?,
                 proposals: list_proposals_conn(conn, account_id, now)?,
             })
+        })
+    }
+
+    /// Inbox Assistants proposals on the visible accounts, newest
+    /// first, in the same shape the snapshot returns.
+    /// `state_filter` is `"pending"`, `"resolved"` (anything but
+    /// pending), or `"all"`; account (case-insensitive) and state run
+    /// in SQL before `LIMIT`/`OFFSET`. Rows are read as stored:
+    /// unlike the snapshot this never settles or expires them, so
+    /// callers paging the queue see stable pages.
+    #[allow(dead_code)]
+    pub(crate) fn list_inbox_agent_proposals_for_accounts(
+        &self,
+        visible_accounts: &[String],
+        state_filter: &str,
+        limit: usize,
+        offset: usize,
+    ) -> DbResult<Vec<InboxAgentProposal>> {
+        let state_sql = match state_filter {
+            "pending" => " AND p.state = 'pending'",
+            "resolved" => " AND p.state != 'pending'",
+            "all" => "",
+            _ => {
+                return Err(DatabaseError::invalid(
+                    "proposal state must be pending, resolved, or all",
+                ))
+            }
+        };
+        if visible_accounts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let marks = std::iter::repeat_n("?", visible_accounts.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "{AGENT_PROPOSAL_SELECT} WHERE 1 = 1{state_sql} AND lower(p.account_id) IN ({marks}) \
+             ORDER BY p.created_at DESC, p.id DESC LIMIT ? OFFSET ?"
+        );
+        let mut values: Vec<Value> = visible_accounts
+            .iter()
+            .map(|account| Value::Text(account.to_ascii_lowercase()))
+            .collect();
+        values.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
+        values.push(Value::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
+        self.with_connection(|conn| {
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt
+                .query_map(params_from_iter(values), agent_proposal_row)?
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut proposals = Vec::with_capacity(rows.len());
+            for raw in rows {
+                if let Some(proposal) = decode_agent_proposal(raw)? {
+                    proposals.push(proposal);
+                }
+            }
+            Ok(proposals)
+        })
+    }
+
+    /// One Inbox Assistants proposal visible to the caller.
+    /// `Ok(None)` covers a missing id, an empty visible set, and a
+    /// proposal on a hidden account alike.
+    #[allow(dead_code)]
+    pub(crate) fn get_inbox_agent_proposal_for_accounts(
+        &self,
+        id: &str,
+        visible_accounts: &[String],
+    ) -> DbResult<Option<InboxAgentProposal>> {
+        if visible_accounts.is_empty() {
+            return Ok(None);
+        }
+        let marks = std::iter::repeat_n("?", visible_accounts.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql =
+            format!("{AGENT_PROPOSAL_SELECT} WHERE p.id = ?1 AND lower(p.account_id) IN ({marks})");
+        let values: Vec<Value> = std::iter::once(Value::Text(id.to_string()))
+            .chain(
+                visible_accounts
+                    .iter()
+                    .map(|account| Value::Text(account.to_ascii_lowercase())),
+            )
+            .collect();
+        self.with_connection(|conn| {
+            let raw = conn
+                .query_row(&sql, params_from_iter(values), agent_proposal_row)
+                .optional()?;
+            match raw {
+                Some(raw) => decode_agent_proposal(raw),
+                None => Ok(None),
+            }
         })
     }
 }
@@ -3433,5 +3560,135 @@ mod tests {
             .unwrap()
             .proposals;
         assert!(expired.is_empty());
+    }
+
+    fn seed_agent_proposal(db: &Database, thread_id: &str, account_id: &str, now: i64) {
+        seed_thread(
+            db,
+            thread_id,
+            "Subject",
+            "sender@example.com",
+            "2026-11-01T10:00:00Z",
+            "Body",
+            "[]",
+            Some("{}"),
+        );
+        assert!(db
+            .save_inbox_agent_proposal(
+                AgentId::StaleReads,
+                account_id,
+                thread_id,
+                "2026-11-01T10:00:00Z",
+                ProposalKind::ArchiveWithSummary,
+                "Headline",
+                "Reason",
+                &ProposalPayload::default(),
+                &[],
+                now,
+            )
+            .unwrap());
+    }
+
+    #[test]
+    fn inbox_agent_proposals_for_accounts_scopes_states_and_pages() {
+        let db = Database::open_memory();
+        db.adopt_account("me@example.com").unwrap();
+        db.adopt_account("Me@Example.com").unwrap();
+        db.adopt_account("other@example.com").unwrap();
+        seed_agent_proposal(&db, "t-mine-1", "Me@Example.com", 100);
+        seed_agent_proposal(&db, "t-mine-2", "me@example.com", 200);
+        seed_agent_proposal(&db, "t-mine-3", "me@example.com", 300);
+        seed_agent_proposal(&db, "t-other", "other@example.com", 400);
+        let visible = vec!["me@example.com".to_string()];
+
+        // An empty visible set matches nothing; a bad state is refused.
+        assert!(db
+            .list_inbox_agent_proposals_for_accounts(&[], "all", 10, 0)
+            .unwrap()
+            .is_empty());
+        assert!(matches!(
+            db.list_inbox_agent_proposals_for_accounts(&visible, "bogus", 10, 0),
+            Err(DatabaseError::Validation(_))
+        ));
+
+        // Case-insensitive scoping, newest first, exact pages.
+        let page1 = db
+            .list_inbox_agent_proposals_for_accounts(&visible, "pending", 2, 0)
+            .unwrap();
+        assert_eq!(
+            page1
+                .iter()
+                .map(|p| p.thread_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["t-mine-3", "t-mine-2"]
+        );
+        let page2 = db
+            .list_inbox_agent_proposals_for_accounts(&visible, "pending", 2, 2)
+            .unwrap();
+        assert_eq!(page2.len(), 1);
+        assert_eq!(page2[0].thread_id, "t-mine-1");
+
+        // Resolved is anything but pending.
+        let resolved_id = page1[0].id.clone();
+        db.resolve_inbox_agent_proposal(&resolved_id, ProposalState::Accepted, 500)
+            .unwrap();
+        let resolved = db
+            .list_inbox_agent_proposals_for_accounts(&visible, "resolved", 10, 0)
+            .unwrap();
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].id, resolved_id);
+        assert_eq!(
+            db.list_inbox_agent_proposals_for_accounts(&visible, "all", 10, 0)
+                .unwrap()
+                .len(),
+            3
+        );
+        assert_eq!(
+            db.list_inbox_agent_proposals_for_accounts(&visible, "pending", 10, 0)
+                .unwrap()
+                .len(),
+            2
+        );
+
+        // Another account sees only its own proposal.
+        let other = db
+            .list_inbox_agent_proposals_for_accounts(
+                &["other@example.com".to_string()],
+                "all",
+                10,
+                0,
+            )
+            .unwrap();
+        assert_eq!(other.len(), 1);
+        assert_eq!(other[0].thread_id, "t-other");
+    }
+
+    #[test]
+    fn get_inbox_agent_proposal_for_accounts_hides_other_accounts() {
+        let db = Database::open_memory();
+        db.adopt_account("me@example.com").unwrap();
+        seed_agent_proposal(&db, "t-get", "me@example.com", 100);
+        let all = db
+            .list_inbox_agent_proposals_for_accounts(&["me@example.com".to_string()], "all", 10, 0)
+            .unwrap();
+        assert_eq!(all.len(), 1);
+        let id = all[0].id.clone();
+
+        assert!(db
+            .get_inbox_agent_proposal_for_accounts(&id, &["ME@example.com".to_string()])
+            .unwrap()
+            .is_some());
+        assert!(db
+            .get_inbox_agent_proposal_for_accounts(&id, &["other@example.com".to_string()])
+            .unwrap()
+            .is_none());
+        assert!(db
+            .get_inbox_agent_proposal_for_accounts(&id, &[])
+            .unwrap()
+            .is_none());
+        assert!(db
+            .get_inbox_agent_proposal_for_accounts("missing", &["me@example.com".to_string()])
+            .unwrap()
+            .is_none());
     }
 }

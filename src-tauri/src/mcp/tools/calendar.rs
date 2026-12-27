@@ -418,8 +418,83 @@ fn ok_with_count<T: serde::Serialize>(
 
 // ---- decision path --------------------------------------------------------
 
-/// Carries out the sheet's decision on one invitation approval. This is
-/// the only place an approved invitation is written: the waiting
+/// What carrying out one approved invitation produced, shared by the
+/// interactive approval path and the async proposal queue so the two
+/// cannot drift: a created/updated event, a voided write (the
+/// metadata was incomplete, or the event changed under the approval),
+/// or a failed write with the provider's message.
+pub(crate) enum CalendarExecOutcome {
+    Executed {
+        status: &'static str,
+        event: CalendarEventView,
+    },
+    Voided(String),
+    Failed(String),
+}
+
+/// Carries out one approved invitation from its recorded metadata:
+/// creates the event, or re-checks the update snapshot before
+/// replacing the event, exactly as the approval sheet always has.
+/// Emitting change events is the caller's job, so a caller that
+/// records the outcome elsewhere still announces it once.
+pub(crate) async fn execute_calendar_invitation(
+    deps: &CalendarDeps,
+    metadata: &serde_json::Value,
+) -> CalendarExecOutcome {
+    match intent_from_metadata(metadata) {
+        None => CalendarExecOutcome::Voided(
+            "This approval is incomplete; nothing was written.".to_string(),
+        ),
+        Some(CalendarIntent::Create(request)) => {
+            match crate::services::calendar::create_calendar_event_with(
+                &deps.auth_config,
+                &deps.database,
+                deps.recording_ref(),
+                request,
+            )
+            .await
+            {
+                Ok(event) => CalendarExecOutcome::Executed {
+                    status: STATUS_CREATED,
+                    event: CalendarEventView::from(event),
+                },
+                Err(error) => CalendarExecOutcome::Failed(error.to_string()),
+            }
+        }
+        Some(CalendarIntent::Update { request, snapshot }) => match snapshot {
+            None => CalendarExecOutcome::Voided(
+                "This approval is incomplete; nothing was updated.".to_string(),
+            ),
+            Some(snapshot) => match fetch_for_snapshot(deps, &snapshot, &request).await {
+                Ok(true) => {
+                    match crate::services::calendar::update_calendar_event_with(
+                        &deps.auth_config,
+                        &deps.database,
+                        deps.recording_ref(),
+                        request,
+                    )
+                    .await
+                    {
+                        Ok(event) => CalendarExecOutcome::Executed {
+                            status: STATUS_UPDATED,
+                            event: CalendarEventView::from(event),
+                        },
+                        Err(error) => CalendarExecOutcome::Failed(error.to_string()),
+                    }
+                }
+                Ok(false) => CalendarExecOutcome::Voided(
+                    "the event changed after the approval was opened; nothing was updated"
+                        .to_string(),
+                ),
+                Err(error) => CalendarExecOutcome::Failed(error),
+            },
+        },
+    }
+}
+
+/// Carries out the sheet's decision on one invitation approval.
+/// Approved invitations are written by [`execute_calendar_invitation`],
+/// shared with the async proposal queue: the waiting
 /// `create_event`/`update_event` call never writes, it reports what
 /// was recorded here. The approval was taken out of the pending set
 /// first, so a decision runs once, and its waiters are answered only
@@ -463,74 +538,28 @@ pub(crate) async fn resolve_calendar_decision(
         );
     };
     let result = match (decision, intent) {
-        (ApprovalDecision::Approved, Some(CalendarIntent::Create(request))) => {
-            match crate::services::calendar::create_calendar_event_with(
-                &deps.auth_config,
-                &deps.database,
-                deps.recording_ref(),
-                request,
-            )
-            .await
-            {
-                Ok(event) => {
+        (ApprovalDecision::Approved, _) => {
+            match execute_calendar_invitation(deps, &taken.request.metadata).await {
+                CalendarExecOutcome::Executed { status, event } => {
                     let id = event.id.clone();
-                    record(STATUS_CREATED, Some(CalendarEventView::from(event)));
-                    log::info!(target: "mcp", "approved invitation created {id}");
+                    record(status, Some(event));
+                    if status == STATUS_CREATED {
+                        log::info!(target: "mcp", "approved invitation created {id}");
+                    } else {
+                        log::info!(target: "mcp", "approved invitation updated {id}");
+                    }
                     emit_calendar_changed(&deps.events);
                     Ok(())
                 }
-                Err(error) => {
-                    record(STATUS_FAILED, None);
-                    Err(error.to_string())
-                }
-            }
-        }
-        (ApprovalDecision::Approved, Some(CalendarIntent::Update { request, snapshot })) => {
-            match snapshot {
-                None => {
+                CalendarExecOutcome::Voided(message) => {
                     record(STATUS_VOIDED, None);
-                    Err("This approval is incomplete; nothing was updated.".to_string())
+                    Err(message)
                 }
-                Some(snapshot) => match fetch_for_snapshot(deps, &snapshot, &request).await {
-                    Ok(matches) if matches => {
-                        match crate::services::calendar::update_calendar_event_with(
-                            &deps.auth_config,
-                            &deps.database,
-                            deps.recording_ref(),
-                            request,
-                        )
-                        .await
-                        {
-                            Ok(event) => {
-                                let id = event.id.clone();
-                                record(STATUS_UPDATED, Some(CalendarEventView::from(event)));
-                                log::info!(target: "mcp", "approved invitation updated {id}");
-                                emit_calendar_changed(&deps.events);
-                                Ok(())
-                            }
-                            Err(error) => {
-                                record(STATUS_FAILED, None);
-                                Err(error.to_string())
-                            }
-                        }
-                    }
-                    Ok(_) => {
-                        record(STATUS_VOIDED, None);
-                        Err(
-                            "the event changed after the approval was opened; nothing was updated"
-                                .to_string(),
-                        )
-                    }
-                    Err(error) => {
-                        record(STATUS_FAILED, None);
-                        Err(error)
-                    }
-                },
+                CalendarExecOutcome::Failed(message) => {
+                    record(STATUS_FAILED, None);
+                    Err(message)
+                }
             }
-        }
-        (ApprovalDecision::Approved, None) => {
-            record(STATUS_VOIDED, None);
-            Err("This approval is incomplete; nothing was written.".to_string())
         }
         (ApprovalDecision::Declined, _) | (ApprovalDecision::EditInComposer, _) => {
             // Edit in Composer is only offered for sends; a stray edit
