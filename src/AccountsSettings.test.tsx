@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { AccountsSettings } from "./AccountsSettings";
 import { OrganizationsSettings } from "./OrganizationsSettings";
 import { OrganizationSubscription } from "./OrganizationTeamUpdates";
@@ -148,6 +148,8 @@ describe("mail account settings", () => {
   });
 
   it("keeps nickname edits available after a failed save and prevents duplicate saves", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
     let reject!: (reason: Error) => void;
     const onSetNickname = vi.fn(() => new Promise<void>((_resolve, fail) => { reject = fail; }));
     renderAccounts(vi.fn(), { onSetNickname });
@@ -163,6 +165,7 @@ describe("mail account settings", () => {
     fireEvent.blur(input);
     expect(onSetNickname).toHaveBeenCalledTimes(1);
     await act(async () => reject(new Error("Could not save nickname")));
+    expect(warn).toHaveBeenCalledWith("Account name save failed:", expect.any(Error));
     expect(screen.getByRole("alert")).toHaveTextContent("Could not save nickname");
     expect(input).not.toHaveAttribute("readonly");
     expect(input).toHaveValue("Work");
