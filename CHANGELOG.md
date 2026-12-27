@@ -4,6 +4,86 @@ What's new in ThreeStrands, written for the people who use it. Each release's no
 
 ## Unreleased
 
+## 0.220.0 — 2026-12-27
+
+### New
+- Connected Assistants can now check sync status, trigger an on-demand mail sync,
+  and flush pending changes across the accounts visible to them.
+- Connected Assistants can now browse recent and starred notes, read and append to
+  daily notes, create and update notes, and capture email excerpts into notes,
+  while continuing to honor **Exclude from AI** and **Settings → Connected Assistants**.
+- Connected Assistants can now read contact timelines, keep-in-touch reminders,
+  sender history, and cached sender trust verdicts without making any network lookups.
+- Connected Assistants can now list meeting recordings, read transcripts page by page
+  (including when running headless), view AI-filtered meeting context, and save
+  meeting follow-through sections with idempotency protection.
+- Connected MCP assistants can now stage outbound email sends and calendar invitations for asynchronous review without requiring the desktop window to stay open.
+- Review, edit, approve, or decline staged assistant proposals alongside built-in suggestions in **Inbox Assistants**, and inspect or cancel pending proposals from connected assistants.
+- Run ThreeStrands headlessly without a window using `threestrands daemon` for
+  unattended local MCP workflows.
+- Create, list, and revoke scoped local access tokens in
+  **Settings → Connected Assistants** or with `threestrands token create`,
+  `list`, and `revoke`. Tokens authenticate via `THREESTRANDS_MCP_TOKEN`, are
+  capped at Read Only or Read and Organize, and never bypass send or
+  calendar-invitation approval.
+- Drive a running ThreeStrands app or headless daemon from the command line with `status`, `accounts`, `mail`, `drafts`, `tasks`, `notes`, `calendar`, `contacts`, `meetings`, `sync`, `proposals`, and `tool` subcommands, with `--json` and `--compact` output.
+- Subscribe to live account-scoped changes with `threestrands events`, streaming filtered events as newline-delimited JSON.
+- Choose an **Inbox zero** backdrop for each account on this device. Click the dots in the lower-right corner or use the arrow keys to cycle through all eight animated scenes.
+- Attach files from the email when adding a task: tick the files to copy onto it, including ones from earlier messages in the conversation.
+- Tasks can hold their own files: attach a file from **Task Details** or the **Edit Task** dialog, and open, save, or remove it there. Tasks with files show a paperclip on their cards.
+
+### Improved
+- Tightened the **Add Task** and **Edit Task** dialog by pairing **Type** with **Goal** and **Due** with **Due Date**, keeping the header and action buttons visible while scrolling, and shortening **Description** to three rows.
+- Date-only due dates now show a weekday hint and hide the timezone field, saving without a timezone; timed tasks show a compact timezone button that opens a grouped timezone menu.
+- Grouped the email subject, sender, and quoted passage into a single **From the email** block at the top of the dialog, stopped pre-filling raw message text as a quote when adding a task manually, and renamed the **Task** field label to **Title** to match **Task Details**.
+- Connected Assistants can now opt in to searching the mail server for older messages
+  when searching threads on visible accounts, falling back gracefully to local matches
+  when offline.
+- Store AI model prices in the app database so background features such as **Inbox Assistants** always use your saved prices without relying on the settings screen.
+- Automatically refresh listed model prices for your active provider (OpenRouter, Straitly, or a custom endpoint) once a day at startup and after syncing or importing settings, and fetch available models from custom endpoints when a URL is configured.
+- Track prompt-cache read and write tokens separately so usage totals and daily budget costs reflect cached input pricing more accurately.
+- Scope custom endpoint prices to each configured endpoint so two endpoints with the same model name keep separate prices.
+- Show compact per-million-token prices (or **Free**) directly inside the model picker, remember your last selected models per provider, and prefill the active default **Reasoning Model** instead of leaving the field blank.
+- Show an inline warning beside **Daily AI Budget (USD)** naming any active model that still needs prices, and add a **Reset to Provider Price** button when overriding a provider's listed price.
+- In **Alpine Peaks**, eagles glide over the valley as wind lifts snow from the summits and smoke rises from the lodge. Watch for a shooting star at night.
+- Clarified the **Google Calendar** onboarding flow with upfront sign-in guidance, a collapsible **Use Workspace Setup** section with a single primary action, consistent spacing, and Escape/focus keyboard navigation.
+- CLI argument parsing and defaults are now more consistent and forgiving: unknown commands or flags exit with a helpful suggestion instead of launching the app, singular/short command aliases (`cal`, `task`, `note`, `draft`, `contact`, `meeting`, `proposal`, `event`, `account`, `tools`), `help <cmd>`, `--help <cmd>`, `ls` aliases, and bare-group defaults to `list`/`status` all work; leading `--profile`/`--profile-dir` work before `token`, `daemon`, `profiles`, and `mcp`; `-j`, `-n`, `-a`, and `-` stdin shorthands are supported; missing flag values no longer swallow the next `--flag`; and natural dates/times (`today`, `tomorrow`, `yesterday`, local datetimes, relative durations, `--yesterday`, `--duration`, and local timezone defaults) work across calendar, notes, tasks, drafts, snooze, and meetings commands.
+- CLI commands for mail, drafts, tasks, notes, calendar, contacts, and meetings now print concise, scannable human-readable text by default instead of raw JSON. Use `--json` or `--compact` for structured machine output.
+- CLI `list` and date-window commands now work out of the box with sensible defaults: `calendar list` and `calendar availability` default to the next 7 days in your local timezone (with `--today`, `--week`, `--days`, and `YYYY-MM-DD` bounds), `notes daily` defaults to today, `notes list --filter daily_dates` defaults to the last 30 days, and `contacts list` lists contacts without needing a search query.
+- Windows named pipes for MCP are now scoped per profile when using named
+  profiles or `--profile-dir`.
+- On the **Inbox zero** desert landscape, breezes stir the brush and daytime flocks give way to a sky where round stars, diamonds and eight-point sparkles twinkle among faint dots and occasional shooting stars. Motion pauses when the window is inactive and stays off with Reduce Motion on.
+- Polished all ten Inbox Zero backdrop illustrations with cleaner geometry, lighting, and small scene details, and kept daytime birds out of the night sky.
+- Clearing the last message in your inbox now transitions smoothly into the Inbox Zero backdrop instead of playing a flying paper-plane animation.
+- Split Inbox tabs blend into the **Inbox zero** landscape, with an underline marking the selected tab.
+- In **Lake & Canoe**, the canoe glides between paddle strokes as light shimmers on the water. Watch for a jumping fish by day and a shooting star reflected in the lake at night.
+- Watch gulls glide over the waves in **Lighthouse**, look for a whale surfacing offshore, and see the beacon sweep across the water after sunset.
+- **Notes** now shows a **Conflicts** tab whenever notes have sync conflicts, displays queue progress in the conflict banner, automatically advances to the next conflicted note after resolving one, and offers **Back to Replicated Sync** in the confirmation notice when opened from **Settings → Replicated Sync** or when non-note conflicts remain.
+- In **Pine Forest**, breezes ripple through the treetops and leaves flutter down in daylight and twilight. After sunset, fireflies drift through the clearing and occasionally gather beneath twinkling stars.
+- In **Prairie Barn**, the windmill turns steadily while breezes ripple through the wheat and grasses beneath passing birds. Watch the far horizon for an occasional distant weather front, and after sunset look for twinkling stars as the wind calms.
+- **Settings → Replicated Sync** now keeps the sync status summary at the top when conflicts are present, moves **How Replicated Sync Works** out of the **Setup** heading once enrolled, and groups conflicts with an item count.
+- Note conflicts show a single shared explanation with compact note rows, and field conflicts show readable names, labels, positions, and device names (adding short IDs only when names match).
+- Primary workspace buttons now sit at the top of the left rail (below any connected mail accounts) while utility controls stay anchored at the bottom, removing the empty top space when using ThreeStrands with calendar accounts only.
+- Explore five illustrated workflows on the ThreeStrands website, from scheduling
+  a call in Mail to tracking what everyone promised afterward.
+- Added **Next Month** (same day next month at 9:00 AM) and single-key shortcuts in **Snooze Conversation**: press <kbd>l</kbd> for **Later Today**, <kbd>t</kbd> for **Tomorrow**, <kbd>w</kbd> for **Next Week**, <kbd>m</kbd> for **Next Month**, or <kbd>p</kbd> to jump to **Pick Date & Time**.
+- In **Snowy Village**, layered snow drifts across the sky while chimney smoke curls upward from each cabin. After sunset, windows quietly light up and fade on their own rhythms beneath twinkling stars and an occasional night shooting star.
+- Replicated Sync conflict choices show device names alongside short device IDs.
+- Replicated Sync keeps a contact location or mail sender name when another device has no value set. If clearing a field overlaps with an edit on another device, the conflict shows **Cleared by user** as a choice.
+- In **Vineyard Hills**, watch a balloon drift over the valley and birds rise from the vines. As the villa lights come on, fireflies appear among the rows.
+
+### Fixed
+- Fill model price inputs automatically in **Settings → AI Features → Models & Features** when listed catalog prices finish loading after the panel opens.
+- Fix a rendering error that could make the Android home-screen task widget show “Can’t load widget.”
+- Opening an app profile on Windows no longer falsely reports that the profile is already open in another window.
+- Syncing through a local sync folder on Windows now writes and updates sync data reliably instead of failing with a parameter error.
+- Inbox Assistants now send your configured model input and output prices so they run properly when a daily AI budget is set.
+- Opening a long conversation with many expanded messages no longer drifts the view back to earlier messages as their bodies load, and expanded message bodies and attachments load faster.
+- Note version comparisons show section headings above changed passages, even when the headings are the same in both versions.
+- Fixed broken radio group borders inside conflict cards, removed the default pre-selection on multi-value conflicts so a choice is explicit, and replaced stacked primary buttons with standard buttons labeled **Keep Selected**.
+- Reopening a conversation from **Main** or **Starred** returns to the selected email even when you previously scrolled to another message.
+- Updated the desktop framework with upstream stability fixes for a Windows startup crash when many commands are registered, a freeze when checking window focus from the background, and a crash when closing tray icons.
+
 ## 0.219.0 — 2026-12-23
 
 ### New
