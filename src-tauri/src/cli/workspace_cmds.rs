@@ -188,8 +188,9 @@ fn infer_due_kind(due_value: &str) -> String {
 
 /// Normalizes a task due value and reports its inferred kind:
 /// `today`/`tomorrow`/`yesterday` become a `YYYY-MM-DD` date, and a
-/// space-separated `YYYY-MM-DD HH:MM[:SS]` datetime becomes its
-/// `T` form (validated in `tz_name`).
+/// local datetime (`YYYY-MM-DD[T ]HH:MM[:SS]`) or RFC 3339 timestamp
+/// becomes an RFC 3339 string in `tz_name` so backend
+/// `DateTime::parse_from_rfc3339` readers parse it cleanly.
 fn normalize_due_value(raw: &str, tz_name: &str, flag: &str) -> Result<(String, String), CliError> {
     let trimmed = raw.trim();
     match trimmed.to_ascii_lowercase().as_str() {
@@ -200,11 +201,20 @@ fn normalize_due_value(raw: &str, tz_name: &str, flag: &str) -> Result<(String, 
         _ => {}
     }
     let len = trimmed.len();
-    if (len == 16 || len == 19) && trimmed.get(10..11) == Some(" ") {
+    if (len == 16 || len == 19)
+        && (trimmed.get(10..11) == Some(" ")
+            || trimmed.get(10..11) == Some("T")
+            || trimmed.get(10..11) == Some("t"))
+    {
         let mut normalized = trimmed.to_string();
-        normalized.replace_range(10..11, "T");
-        parse_local_or_rfc3339(&normalized, tz_name, flag)?;
-        return Ok((normalized, "datetime".to_string()));
+        if normalized.get(10..11) == Some(" ") || normalized.get(10..11) == Some("t") {
+            normalized.replace_range(10..11, "T");
+        }
+        let (rfc, _) = parse_local_or_rfc3339(&normalized, tz_name, flag)?;
+        return Ok((rfc, "datetime".to_string()));
+    }
+    if chrono::DateTime::parse_from_rfc3339(trimmed).is_ok() {
+        return Ok((trimmed.to_string(), "datetime".to_string()));
     }
     Ok((trimmed.to_string(), infer_due_kind(trimmed)))
 }
@@ -1821,14 +1831,8 @@ fn resolve_event_bound(
                 utc,
             });
         }
-        if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(trimmed) {
-            return Ok(ResolvedBound {
-                text: trimmed.to_string(),
-                utc: parsed.with_timezone(&chrono::Utc),
-            });
-        }
         return Err(usage(format!(
-            "invalid date for {flag}: '{raw}' (expected YYYY-MM-DD, today, tomorrow, yesterday, or RFC 3339)"
+            "invalid date for {flag}: '{raw}' (expected YYYY-MM-DD, today, tomorrow, or yesterday)"
         )));
     }
     let (text, utc) = parse_local_or_rfc3339(trimmed, tz_name, flag)?;
@@ -1865,25 +1869,17 @@ fn insert_event_fields(
             }
         }
         (None, None) if create && all_day => {
-            match range_bound_date(&start_raw, &tz_name, "--start")? {
-                Some(date) => {
-                    let end_date = date + chrono::Duration::days(1);
-                    let rfc = date_start_rfc3339(end_date, &tz_name, "--end")?;
-                    let end_utc = chrono::DateTime::parse_from_rfc3339(&rfc)
-                        .map_err(|_| usage("could not compute default event end"))?
-                        .with_timezone(&chrono::Utc);
-                    ResolvedBound {
-                        text: end_date.format("%Y-%m-%d").to_string(),
-                        utc: end_utc,
-                    }
-                }
-                None => {
-                    let end_utc = start.utc + chrono::Duration::days(1);
-                    ResolvedBound {
-                        text: end_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-                        utc: end_utc,
-                    }
-                }
+            let date = range_bound_date(&start_raw, &tz_name, "--start")?.ok_or_else(|| {
+                usage("invalid date for --start (expected YYYY-MM-DD or keyword)")
+            })?;
+            let end_date = date + chrono::Duration::days(1);
+            let rfc = date_start_rfc3339(end_date, &tz_name, "--end")?;
+            let end_utc = chrono::DateTime::parse_from_rfc3339(&rfc)
+                .map_err(|_| usage("could not compute default event end"))?
+                .with_timezone(&chrono::Utc);
+            ResolvedBound {
+                text: end_date.format("%Y-%m-%d").to_string(),
+                utc: end_utc,
             }
         }
         (None, None) if create => {
@@ -3729,9 +3725,9 @@ mod tests {
                 "--title",
                 "Sync 2",
                 "--start",
-                "2030-01-03T09:00:00Z",
+                "2030-01-03",
                 "--end",
-                "2030-01-03T10:00:00Z",
+                "2030-01-04",
                 "--all-day",
             ]))
             .unwrap(),
@@ -3741,6 +3737,14 @@ mod tests {
         assert_eq!(parsed.event_id, "primary:ev1");
         assert_eq!(parsed.title, "Sync 2");
         assert_eq!(parsed.all_day, Some(true));
+        // RFC 3339 bounds are rejected for --all-day (server requires YYYY-MM-DD).
+        assert_usage(parse_calendar(&s(&[
+            "create",
+            "Offsite",
+            "--start",
+            "2030-01-03T09:00:00Z",
+            "--all-day",
+        ])));
         assert_usage(parse_calendar(&s(&[
             "update",
             "primary:ev1",
@@ -5028,17 +5032,38 @@ mod tests {
             assert_eq!(args["dueKind"], "date", "{raw}");
             assert_eq!(args["timeZone"], "UTC", "{raw}");
         }
-        // Space datetimes normalize to `T`, kind datetime, and the
-        // system zone is filled in when none is given.
+        // Local datetimes (space or T) convert to RFC 3339 in the
+        // resolved zone so backend RFC 3339 readers parse them, and
+        // the system zone is filled in when none is given.
+        let args = call(
+            parse_tasks(&s(&[
+                "create",
+                "x",
+                "--due",
+                "2030-01-01 09:00",
+                "--time-zone",
+                "UTC",
+            ]))
+            .unwrap(),
+            "create_task",
+        );
+        assert_eq!(args["dueValue"], "2030-01-01T09:00:00+00:00");
+        assert_eq!(args["dueKind"], "datetime");
+        assert_eq!(args["timeZone"], "UTC");
+
         let args = call(
             parse_tasks(&s(&["create", "x", "--due", "2030-01-01 09:00"])).unwrap(),
             "create_task",
         );
-        assert_eq!(args["dueValue"], "2030-01-01T09:00");
+        assert!(
+            chrono::DateTime::parse_from_rfc3339(args["dueValue"].as_str().unwrap()).is_ok(),
+            "{args}"
+        );
         assert_eq!(args["dueKind"], "datetime");
         assert_eq!(args["timeZone"], default_time_zone());
 
-        // An explicit zone (here via --due-value + --tz) wins.
+        // An explicit zone (here via --due-value + --tz) wins, and
+        // T-separated naive datetimes convert to RFC 3339 too.
         let args = call(
             parse_tasks(&s(&[
                 "update",
@@ -5051,9 +5076,24 @@ mod tests {
             .unwrap(),
             "update_task",
         );
-        assert_eq!(args["dueValue"], "2030-01-01T09:00:00");
+        assert_eq!(args["dueValue"], "2030-01-01T09:00:00+00:00");
         assert_eq!(args["dueKind"], "datetime");
         assert_eq!(args["timeZone"], "Europe/London");
+
+        let args = call(
+            parse_tasks(&s(&[
+                "update",
+                "t1",
+                "--due-value",
+                "2030-01-01T09:00",
+                "--tz",
+                "UTC",
+            ]))
+            .unwrap(),
+            "update_task",
+        );
+        assert_eq!(args["dueValue"], "2030-01-01T09:00:00+00:00");
+        assert_eq!(args["dueKind"], "datetime");
 
         // Date dues carry no default zone.
         let args = call(

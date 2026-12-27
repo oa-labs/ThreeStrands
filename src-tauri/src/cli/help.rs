@@ -135,7 +135,8 @@ notes - notes and daily notes
             (--body-file P and --body-stdin also work;
              positional TITLE [BODY...] works too)
   notes update <NOTE_ID> --expected-updated-at TS
-            [--title T] [--body T] (title or body required)
+            [--title T] [--body T] (title or body required;
+             --revision aliases --expected-updated-at)
   notes append-daily [DATE] --text T [--expected-updated-at TS]
             (--body/--content spellings feed the same text;
              date defaults to today, keywords work too;
@@ -144,7 +145,8 @@ notes - notes and daily notes
             (--target-note-id N | --new-note-title T)
             [--expected-updated-at TS] [--quote Q]
             [--draft-body T|--draft-body-file P|--draft-body-stdin]
-            [--include-source]";
+            [--include-source]
+            (--revision aliases --expected-updated-at)";
 
 const CALENDAR_HELP: &str = "\
 calendar - events and availability
@@ -171,9 +173,10 @@ calendar list/availability default to the next 7 days in
 the local timezone; --from/--to accept RFC3339, dates,
 today/tomorrow/yesterday, or local datetimes.
 Create defaults end to start + 30m (timed) or +1 day
-(all-day); --duration takes 30m, 1h, 1h30m, or minutes.
-Start must precede end. Timed bounds take RFC3339 or
-local datetimes; all-day bounds take dates or keywords.
+(all-day); --duration (--duration-minutes) takes 30m,
+1h, 1h30m, or minutes. Start must precede end. Timed
+bounds take RFC3339 or local datetimes; all-day bounds
+take dates or keywords.
 calendar update replaces fields in full: omitted
 optional fields clear, and --all-day resets when omitted.";
 
@@ -201,7 +204,8 @@ meetings - recordings and follow-through
             [--operation-id ID] [--date YYYY-MM-DD]
             (date defaults to today and operation-id to a
              fresh UUID; today/tomorrow/yesterday work;
-             --account-id and -a spell --account)
+             --account-id/-a spell --account;
+             --revision aliases --expected-revision)
             [--summary T] [--recording-id ID] [--attach-transcript]
             items: --items-json JSON_ARRAY, or repeatable
             --item JSON, --decision/--task/--checklist/
