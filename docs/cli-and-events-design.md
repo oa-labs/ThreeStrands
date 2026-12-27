@@ -146,8 +146,13 @@ fn subscribe(&self) -> Option<tokio::sync::broadcast::Receiver<RuntimeEvent>> {
   - `drafts list|get|create|update|discard|send|status|cancel|snippets`
   - `tasks list|create|update|promises|today`
   - `notes list|search|get|daily|create|update|append-daily|add`
-  - `calendar list|availability|create|update|respond`
-  - `contacts search|timeline|keep-in-touch`
+  - `calendar list|availability|create|update|respond` (`list`/`availability`
+    default to the next 7 days in the system timezone and support `--today`,
+    `--week`, `--days N`, and `YYYY-MM-DD` bounds)
+  - `contacts list|search|timeline|keep-in-touch`
+  - `notes list|search|get|daily|create|update|append-daily|add` (`daily`
+    defaults to today; `list --filter daily_dates` defaults to the last 30
+    days)
   - `meetings list|transcript|context|save-follow-through`
   - `sync status|now|flush`
   - `proposals list|get|cancel|assistants`

@@ -116,10 +116,10 @@ notes - notes and daily notes
 
   notes list [--filter recent|starred|daily_dates]
             [--from DATE] [--to DATE] [--limit N] [--offset N]
-            (--from/--to require --filter daily_dates, both)
+            (--filter daily_dates defaults to the last 30 days)
   notes search <QUERY> [--limit N] [--offset N]
   notes get <NOTE_ID>
-  notes daily <DATE>
+  notes daily [DATE] (defaults to today)
   notes create --title T --body T
             (--body-file P and --body-stdin also work;
              positional TITLE [BODY...] works too)
@@ -136,9 +136,10 @@ notes - notes and daily notes
 const CALENDAR_HELP: &str = "\
 calendar - events and availability
 
-  calendar list --from RFC3339 --to RFC3339 --time-zone TZ
-  calendar availability --from RFC3339 --to RFC3339
-            --time-zone TZ [--attendee A]...
+  calendar list [--from T] [--to T] [--time-zone TZ]
+            [--today | --week | --days N]
+  calendar availability [--from T] [--to T] [--time-zone TZ]
+            [--today | --week | --days N] [--attendee A]...
             [--duration-minutes N] [--slot-increment-minutes N]
             [--drive-time-buffer-minutes N] [--in-person]
             [--working-window DOW:HH:MM-HH:MM]...
@@ -152,12 +153,15 @@ calendar - events and availability
   calendar respond <EVENT_ID> accepted|declined|tentative
 
 --stage stages attendee-emailing writes for review.
+calendar list/availability default to the next 7 days in
+the local timezone; --from/--to accept RFC3339 or dates.
 calendar update replaces fields in full: omitted
 optional fields clear, and --all-day resets when omitted.";
 
 const CONTACTS_HELP: &str = "\
 contacts - contacts and sender history
 
+  contacts list [--limit N] [--offset N]
   contacts search [QUERY] [--limit N] [--offset N]
   contacts timeline <CONTACT_ID> [--account A]
             [--limit N] [--offset N]

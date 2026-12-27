@@ -1,0 +1,2 @@
+### Improved
+- CLI `list` and date-window commands now work out of the box with sensible defaults: `calendar list` and `calendar availability` default to the next 7 days in your local timezone (with `--today`, `--week`, `--days`, and `YYYY-MM-DD` bounds), `notes daily` defaults to today, `notes list --filter daily_dates` defaults to the last 30 days, and `contacts list` lists contacts without needing a search query.

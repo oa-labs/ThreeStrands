@@ -591,11 +591,43 @@ fn notes_list(rest: &[String]) -> Result<CliAction, CliError> {
         validate_date(value, "--to")?;
     }
     if filter.as_deref() == Some("daily_dates") {
-        if from.is_none() || to.is_none() {
-            return Err(usage(
-                "notes list --filter daily_dates requires both --from and --to",
-            ));
+        let today = chrono::Local::now().date_naive();
+        let (resolved_from, resolved_to) = match (from, to) {
+            (None, None) => (
+                (today - chrono::Duration::days(29))
+                    .format("%Y-%m-%d")
+                    .to_string(),
+                today.format("%Y-%m-%d").to_string(),
+            ),
+            (Some(f), None) => {
+                let parsed = NaiveDate::parse_from_str(&f, "%Y-%m-%d")
+                    .map_err(|_| usage(format!("invalid date for --from: '{f}'")))?;
+                let t = if parsed <= today {
+                    today
+                } else {
+                    parsed + chrono::Duration::days(29)
+                };
+                (f, t.format("%Y-%m-%d").to_string())
+            }
+            (None, Some(t)) => {
+                let parsed = NaiveDate::parse_from_str(&t, "%Y-%m-%d")
+                    .map_err(|_| usage(format!("invalid date for --to: '{t}'")))?;
+                let f = parsed - chrono::Duration::days(29);
+                (f.format("%Y-%m-%d").to_string(), t)
+            }
+            (Some(f), Some(t)) => (f, t),
+        };
+        let from_date = NaiveDate::parse_from_str(&resolved_from, "%Y-%m-%d")
+            .map_err(|_| usage(format!("invalid date for --from: '{resolved_from}'")))?;
+        let to_date = NaiveDate::parse_from_str(&resolved_to, "%Y-%m-%d")
+            .map_err(|_| usage(format!("invalid date for --to: '{resolved_to}'")))?;
+        if from_date > to_date {
+            return Err(usage(format!(
+                "invalid range: --from ({resolved_from}) must be on or before --to ({resolved_to})"
+            )));
         }
+        from = Some(resolved_from);
+        to = Some(resolved_to);
     } else if from.is_some() || to.is_some() {
         return Err(usage("notes list --from/--to require --filter daily_dates"));
     }
@@ -708,7 +740,14 @@ fn notes_daily(rest: &[String]) -> Result<CliAction, CliError> {
         }
         positionals.push(token.to_string());
     }
-    let date = one_positional_or_flag(date_flag, positionals, "date", "notes daily")?;
+    let date = if date_flag.is_none() && positionals.is_empty() {
+        chrono::Local::now()
+            .date_naive()
+            .format("%Y-%m-%d")
+            .to_string()
+    } else {
+        one_positional_or_flag(date_flag, positionals, "date", "notes daily")?
+    };
     validate_date(&date, "<DATE>")?;
     let mut map = Map::new();
     map.insert("date".to_string(), Value::String(date));
@@ -1101,30 +1140,197 @@ fn fill_range_slots(
     fill_positional_slots(&mut slots, positionals, context)
 }
 
-fn require_range(
+/// Returns the system's IANA time zone name when available, falling
+/// back to `"UTC"`.
+fn default_time_zone() -> String {
+    jiff::tz::TimeZone::system()
+        .iana_name()
+        .map(str::to_string)
+        .unwrap_or_else(|| "UTC".to_string())
+}
+
+/// Converts a `YYYY-MM-DD` date at local `00:00:00` in `tz` to an
+/// RFC 3339 timestamp string. Unknown zone names fall back to UTC.
+fn date_start_rfc3339(date: NaiveDate, tz_name: &str, flag: &str) -> Result<String, CliError> {
+    use chrono::Datelike;
+    let tz = jiff::tz::TimeZone::get(tz_name).unwrap_or(jiff::tz::TimeZone::UTC);
+    let civil =
+        jiff::civil::date(date.year() as i16, date.month() as i8, date.day() as i8).at(0, 0, 0, 0);
+    let zoned = civil.to_zoned(tz).map_err(|err| {
+        usage(format!(
+            "invalid date for {flag} in time zone '{tz_name}': {err}"
+        ))
+    })?;
+    Ok(zoned.timestamp().to_string())
+}
+
+/// Today's local date in `tz_name` (or UTC if the zone is unknown).
+fn today_in_zone(tz_name: &str) -> NaiveDate {
+    let tz = jiff::tz::TimeZone::get(tz_name).unwrap_or(jiff::tz::TimeZone::UTC);
+    let now = jiff::Timestamp::now().to_zoned(tz).date();
+    NaiveDate::from_ymd_opt(now.year() as i32, now.month() as u32, now.day() as u32)
+        .unwrap_or_else(|| chrono::Utc::now().date_naive())
+}
+
+/// Presets shared by `calendar list` and `calendar availability`.
+#[derive(Default)]
+struct CalendarRangeOptions {
     from: Option<String>,
     to: Option<String>,
     time_zone: Option<String>,
-    context: &str,
-) -> Result<(String, String, String), CliError> {
-    let from = from
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| usage(format!("{context} requires a range start (--from)")))?;
-    let to = to
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| usage(format!("{context} requires a range end (--to)")))?;
-    let time_zone = time_zone
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| usage(format!("{context} requires --time-zone <TZ>")))?;
-    Ok((from, to, time_zone))
+    today: Option<bool>,
+    week: Option<bool>,
+    days: Option<i64>,
 }
 
-/// `calendar list` -> `list_events` (`ListEventsIn` all required).
+/// Parses `--from`/`--to` as either RFC 3339 or `YYYY-MM-DD`. For
+/// `YYYY-MM-DD`, `is_end` selects the start of the NEXT day so a range
+/// like `--from 2026-12-28 --to 2026-12-28` covers the entire day.
+fn parse_range_bound(
+    raw: &str,
+    tz_name: &str,
+    is_end: bool,
+    flag: &str,
+) -> Result<(String, chrono::DateTime<chrono::Utc>), CliError> {
+    if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(raw) {
+        return Ok((raw.to_string(), parsed.with_timezone(&chrono::Utc)));
+    }
+    if validate_date(raw, flag).is_ok() {
+        let mut date = NaiveDate::parse_from_str(raw, "%Y-%m-%d")
+            .map_err(|_| usage(format!("invalid date for {flag}: '{raw}'")))?;
+        if is_end {
+            date += chrono::Duration::days(1);
+        }
+        let rfc = date_start_rfc3339(date, tz_name, flag)?;
+        let parsed = chrono::DateTime::parse_from_rfc3339(&rfc)
+            .map_err(|_| usage(format!("invalid date for {flag}: '{raw}'")))?
+            .with_timezone(&chrono::Utc);
+        return Ok((rfc, parsed));
+    }
+    Err(usage(format!(
+        "invalid timestamp for {flag}: '{raw}' (expected RFC 3339 or YYYY-MM-DD)"
+    )))
+}
+
+/// Resolves optional `calendar list` / `calendar availability` range
+/// flags with sensible defaults: next 7 days in the system timezone
+/// when omitted, supporting `--today`, `--week`, `--days <N>`, and
+/// `YYYY-MM-DD` bounds.
+fn resolve_calendar_range(
+    opts: CalendarRangeOptions,
+    context: &str,
+) -> Result<(String, String, String), CliError> {
+    let today_set = opts.today == Some(true);
+    let week_set = opts.week == Some(true);
+    let days_set = opts.days.is_some();
+    let presets = usize::from(today_set) + usize::from(week_set) + usize::from(days_set);
+    if presets > 1 {
+        return Err(usage(format!(
+            "{context}: specify at most one of --today, --week, or --days"
+        )));
+    }
+    if let Some(days) = opts.days {
+        if !(1..=365).contains(&days) {
+            return Err(usage(format!(
+                "{context}: --days must be between 1 and 365, got {days}"
+            )));
+        }
+    }
+    if (today_set || week_set) && (opts.from.is_some() || opts.to.is_some()) {
+        return Err(usage(format!(
+            "{context}: --today and --week cannot be combined with --from or --to"
+        )));
+    }
+    if days_set && opts.to.is_some() {
+        return Err(usage(format!(
+            "{context}: --days cannot be combined with --to"
+        )));
+    }
+    let time_zone = match opts.time_zone {
+        Some(tz) if !tz.trim().is_empty() => tz,
+        Some(_) => return Err(usage(format!("{context} requires a non-empty --time-zone"))),
+        None => default_time_zone(),
+    };
+    let span_days = if today_set {
+        1
+    } else if let Some(days) = opts.days {
+        days
+    } else {
+        7
+    };
+    let today = today_in_zone(&time_zone);
+    let today_start = date_start_rfc3339(today, &time_zone, "--from")?;
+    let today_utc = chrono::DateTime::parse_from_rfc3339(&today_start)
+        .map_err(|_| usage("could not compute start of today"))?
+        .with_timezone(&chrono::Utc);
+
+    let (from_str, from_utc, to_str, to_utc) = match (opts.from, opts.to) {
+        (None, None) => {
+            let end_str = date_start_rfc3339(
+                today + chrono::Duration::days(span_days),
+                &time_zone,
+                "--to",
+            )?;
+            let end_utc = chrono::DateTime::parse_from_rfc3339(&end_str)
+                .map_err(|_| usage("could not compute range end"))?
+                .with_timezone(&chrono::Utc);
+            (today_start, today_utc, end_str, end_utc)
+        }
+        (Some(raw_from), Some(raw_to)) => {
+            let (f, f_utc) = parse_range_bound(&raw_from, &time_zone, false, "--from")?;
+            let (t, t_utc) = parse_range_bound(&raw_to, &time_zone, true, "--to")?;
+            (f, f_utc, t, t_utc)
+        }
+        (Some(raw_from), None) => {
+            let (f, f_utc) = parse_range_bound(&raw_from, &time_zone, false, "--from")?;
+            let (t, t_utc) = if validate_date(&raw_from, "--from").is_ok() {
+                let start_date = NaiveDate::parse_from_str(&raw_from, "%Y-%m-%d")
+                    .map_err(|_| usage(format!("invalid date for --from: '{raw_from}'")))?;
+                let t = date_start_rfc3339(
+                    start_date + chrono::Duration::days(span_days),
+                    &time_zone,
+                    "--to",
+                )?;
+                let t_utc = chrono::DateTime::parse_from_rfc3339(&t)
+                    .map_err(|_| usage("could not compute range end"))?
+                    .with_timezone(&chrono::Utc);
+                (t, t_utc)
+            } else {
+                let t_utc = f_utc + chrono::Duration::days(span_days);
+                (
+                    t_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                    t_utc,
+                )
+            };
+            (f, f_utc, t, t_utc)
+        }
+        (None, Some(raw_to)) => {
+            let (t, t_utc) = parse_range_bound(&raw_to, &time_zone, true, "--to")?;
+            let (f, f_utc) = if today_utc < t_utc {
+                (today_start, today_utc)
+            } else {
+                let f_utc = t_utc - chrono::Duration::days(7);
+                (
+                    f_utc.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                    f_utc,
+                )
+            };
+            (f, f_utc, t, t_utc)
+        }
+    };
+    if from_utc >= to_utc {
+        return Err(usage(format!(
+            "{context}: range start ({from_str}) must be before range end ({to_str})"
+        )));
+    }
+    Ok((from_str, to_str, time_zone))
+}
+
+/// `calendar list` -> `list_events` (`ListEventsIn`). Defaults to
+/// the next 7 days in the system timezone when omitted.
 fn calendar_list(rest: &[String]) -> Result<CliAction, CliError> {
     let mut cursor = ArgCursor::new(rest);
-    let mut from: Option<String> = None;
-    let mut to: Option<String> = None;
-    let mut time_zone: Option<String> = None;
+    let mut opts = CalendarRangeOptions::default();
     let mut positionals: Vec<String> = Vec::new();
     let mut after_dashes = false;
     while let Some(token) = cursor.next_arg() {
@@ -1136,12 +1342,24 @@ fn calendar_list(rest: &[String]) -> Result<CliAction, CliError> {
             after_dashes = true;
             continue;
         }
+        if let Some(flag) = take_bool_flag(&mut cursor, token, &["--today"])? {
+            set_once(&mut opts.today, flag, "--today")?;
+            continue;
+        }
+        if let Some(flag) = take_bool_flag(&mut cursor, token, &["--week"])? {
+            set_once(&mut opts.week, flag, "--week")?;
+            continue;
+        }
+        if let Some(value) = take_i64_flag(&mut cursor, token, &["--days"])? {
+            set_once(&mut opts.days, value, "--days")?;
+            continue;
+        }
         if let Some(value) = take_str_flag(
             &mut cursor,
             token,
             &["--from", "--time-min", "--start", "--range-start"],
         )? {
-            set_once(&mut from, value, "--from")?;
+            set_once(&mut opts.from, value, "--from")?;
             continue;
         }
         if let Some(value) = take_str_flag(
@@ -1149,13 +1367,13 @@ fn calendar_list(rest: &[String]) -> Result<CliAction, CliError> {
             token,
             &["--to", "--time-max", "--end", "--range-end"],
         )? {
-            set_once(&mut to, value, "--to")?;
+            set_once(&mut opts.to, value, "--to")?;
             continue;
         }
         if let Some(value) =
             take_str_flag(&mut cursor, token, &["--time-zone", "--timezone", "--tz"])?
         {
-            set_once(&mut time_zone, value, "--time-zone")?;
+            set_once(&mut opts.time_zone, value, "--time-zone")?;
             continue;
         }
         if token.starts_with('-') && token.len() > 1 {
@@ -1164,15 +1382,13 @@ fn calendar_list(rest: &[String]) -> Result<CliAction, CliError> {
         positionals.push(token.to_string());
     }
     fill_range_slots(
-        &mut from,
-        &mut to,
-        &mut time_zone,
+        &mut opts.from,
+        &mut opts.to,
+        &mut opts.time_zone,
         &positionals,
         "calendar list",
     )?;
-    let (from, to, time_zone) = require_range(from, to, time_zone, "calendar list")?;
-    validate_rfc3339(&from, "--from")?;
-    validate_rfc3339(&to, "--to")?;
+    let (from, to, time_zone) = resolve_calendar_range(opts, "calendar list")?;
     let mut map = Map::new();
     map.insert("timeMin".to_string(), Value::String(from));
     map.insert("timeMax".to_string(), Value::String(to));
@@ -1219,12 +1435,11 @@ fn parse_working_window(raw: &str) -> Result<Value, CliError> {
 }
 
 /// `calendar availability` -> `find_availability`
-/// (`FindAvailabilityIn`).
+/// (`FindAvailabilityIn`). Defaults to the next 7 days in the system
+/// timezone when omitted.
 fn calendar_availability(rest: &[String]) -> Result<CliAction, CliError> {
     let mut cursor = ArgCursor::new(rest);
-    let mut from: Option<String> = None;
-    let mut to: Option<String> = None;
-    let mut time_zone: Option<String> = None;
+    let mut opts = CalendarRangeOptions::default();
     let mut attendees_raw: Vec<String> = Vec::new();
     let mut duration: Option<i64> = None;
     let mut slot_increment: Option<i64> = None;
@@ -1240,6 +1455,18 @@ fn calendar_availability(rest: &[String]) -> Result<CliAction, CliError> {
         }
         if token == "--" {
             after_dashes = true;
+            continue;
+        }
+        if let Some(flag) = take_bool_flag(&mut cursor, token, &["--today"])? {
+            set_once(&mut opts.today, flag, "--today")?;
+            continue;
+        }
+        if let Some(flag) = take_bool_flag(&mut cursor, token, &["--week"])? {
+            set_once(&mut opts.week, flag, "--week")?;
+            continue;
+        }
+        if let Some(value) = take_i64_flag(&mut cursor, token, &["--days"])? {
+            set_once(&mut opts.days, value, "--days")?;
             continue;
         }
         if let Some(value) = take_i64_flag(&mut cursor, token, &["--duration-minutes"])? {
@@ -1263,7 +1490,7 @@ fn calendar_availability(rest: &[String]) -> Result<CliAction, CliError> {
             token,
             &["--from", "--range-start", "--start", "--time-min"],
         )? {
-            set_once(&mut from, value, "--from")?;
+            set_once(&mut opts.from, value, "--from")?;
             continue;
         }
         if let Some(value) = take_str_flag(
@@ -1271,13 +1498,13 @@ fn calendar_availability(rest: &[String]) -> Result<CliAction, CliError> {
             token,
             &["--to", "--range-end", "--end", "--time-max"],
         )? {
-            set_once(&mut to, value, "--to")?;
+            set_once(&mut opts.to, value, "--to")?;
             continue;
         }
         if let Some(value) =
             take_str_flag(&mut cursor, token, &["--time-zone", "--timezone", "--tz"])?
         {
-            set_once(&mut time_zone, value, "--time-zone")?;
+            set_once(&mut opts.time_zone, value, "--time-zone")?;
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--attendee", "--attendees"])? {
@@ -1312,15 +1539,13 @@ fn calendar_availability(rest: &[String]) -> Result<CliAction, CliError> {
         positionals.push(token.to_string());
     }
     fill_range_slots(
-        &mut from,
-        &mut to,
-        &mut time_zone,
+        &mut opts.from,
+        &mut opts.to,
+        &mut opts.time_zone,
         &positionals,
         "calendar availability",
     )?;
-    let (from, to, time_zone) = require_range(from, to, time_zone, "calendar availability")?;
-    validate_rfc3339(&from, "--from")?;
-    validate_rfc3339(&to, "--to")?;
+    let (from, to, time_zone) = resolve_calendar_range(opts, "calendar availability")?;
     validate_non_negative(duration, "--duration-minutes")?;
     validate_non_negative(slot_increment, "--slot-increment-minutes")?;
     validate_non_negative(drive_buffer, "--drive-time-buffer-minutes")?;
@@ -2467,17 +2692,48 @@ pub(crate) fn parse_calendar(args: &[String]) -> Result<CliAction, CliError> {
 
 /// Parses `contacts <subcommand> ...`.
 #[allow(dead_code)]
+/// `contacts list [--limit <N>] [--offset <N>]` -> `search_contacts`
+/// with no query (`SearchContactsIn`).
+fn contacts_list(rest: &[String]) -> Result<CliAction, CliError> {
+    let mut cursor = ArgCursor::new(rest);
+    let mut limit: Option<i64> = None;
+    let mut offset: Option<i64> = None;
+    while let Some(token) = cursor.next_arg() {
+        if token == "--" {
+            return Err(usage("contacts list takes no positional arguments"));
+        }
+        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit"])? {
+            set_once(&mut limit, value, "--limit")?;
+            continue;
+        }
+        if let Some(value) = take_i64_flag(&mut cursor, token, &["--offset"])? {
+            set_once(&mut offset, value, "--offset")?;
+            continue;
+        }
+        if token.starts_with('-') && token.len() > 1 {
+            return Err(unknown_flag(token, "contacts list"));
+        }
+        return Err(usage("contacts list takes no positional arguments"));
+    }
+    validate_limit_offset(limit, offset)?;
+    let mut map = Map::new();
+    insert_opt_i64(&mut map, "limit", limit);
+    insert_opt_i64(&mut map, "offset", offset);
+    Ok(tool_call("search_contacts", map))
+}
+
 pub(crate) fn parse_contacts(args: &[String]) -> Result<CliAction, CliError> {
     let args = strip_group(args, "contacts");
     let Some((sub, rest)) = args.split_first() else {
         return Err(usage(
-            "contacts requires a subcommand: search, timeline, or keep-in-touch",
+            "contacts requires a subcommand: list, search, timeline, or keep-in-touch",
         ));
     };
     match sub.as_str() {
         "-h" | "--help" => Ok(CliAction::Help {
             topic: Some("contacts".to_string()),
         }),
+        "list" => contacts_list(rest),
         "search" => contacts_search(rest),
         "timeline" => contacts_timeline(rest),
         "keep-in-touch" => contacts_keep_in_touch(rest),
@@ -2744,7 +3000,17 @@ mod tests {
         );
         let parsed: GetDailyNoteIn = serde_json::from_value(args).unwrap();
         assert_eq!(parsed.date, "2030-01-02");
-        assert_usage(parse_notes(&s(&["daily"])));
+
+        // Bare `notes daily` defaults to today's local date.
+        let default_args = call(parse_notes(&s(&["daily"])).unwrap(), "get_daily_note");
+        let default_parsed: GetDailyNoteIn = serde_json::from_value(default_args).unwrap();
+        assert_eq!(
+            default_parsed.date,
+            chrono::Local::now()
+                .date_naive()
+                .format("%Y-%m-%d")
+                .to_string()
+        );
     }
 
     #[test]
@@ -3667,12 +3933,52 @@ mod tests {
             "--expected-updated-at",
             "2030-01-01T00:00:00Z",
         ])));
-        assert_usage(parse_notes(&s(&["list", "--filter", "daily_dates"])));
+        // `notes list --filter daily_dates` defaults to the last 30 days.
+        let daily_default = call(
+            parse_notes(&s(&["list", "--filter", "daily_dates"])).unwrap(),
+            "list_notes",
+        );
+        let today = chrono::Local::now().date_naive();
+        assert_eq!(daily_default["to"], today.format("%Y-%m-%d").to_string());
+        assert_eq!(
+            daily_default["from"],
+            (today - chrono::Duration::days(29))
+                .format("%Y-%m-%d")
+                .to_string()
+        );
+        let daily_from = call(
+            parse_notes(&s(&[
+                "list",
+                "--filter",
+                "daily_dates",
+                "--from",
+                "2030-01-01",
+            ]))
+            .unwrap(),
+            "list_notes",
+        );
+        assert_eq!(daily_from["from"], "2030-01-01");
+        assert_eq!(daily_from["to"], "2030-01-30");
+        let daily_to = call(
+            parse_notes(&s(&[
+                "list",
+                "--filter",
+                "daily_dates",
+                "--to",
+                "2030-01-30",
+            ]))
+            .unwrap(),
+            "list_notes",
+        );
+        assert_eq!(daily_to["from"], "2030-01-01");
+        assert_eq!(daily_to["to"], "2030-01-30");
         assert_usage(parse_notes(&s(&[
             "list",
             "--filter",
             "daily_dates",
             "--from",
+            "2030-02-01",
+            "--to",
             "2030-01-01",
         ])));
         assert_usage(parse_notes(&s(&[
@@ -3854,5 +4160,129 @@ mod tests {
         ]))
         .unwrap_err();
         assert_eq!(err.exit_code, 2);
+    }
+
+    #[test]
+    fn all_list_subcommands_work_with_no_flags_and_sensible_defaults() {
+        // Calendar list defaults to a 7-day window in a non-empty timezone.
+        let cal_args = call(parse_calendar(&s(&["list"])).unwrap(), "list_events");
+        let cal: ListEventsIn = serde_json::from_value(cal_args).unwrap();
+        assert!(!cal.time_zone.is_empty());
+        let start = chrono::DateTime::parse_from_rfc3339(&cal.time_min).unwrap();
+        let end = chrono::DateTime::parse_from_rfc3339(&cal.time_max).unwrap();
+        let hours = (end - start).num_hours();
+        assert!(
+            (167..=169).contains(&hours),
+            "expected ~7d default window (DST tolerant), got {hours}h"
+        );
+
+        // --today covers 1 day; --week covers 7; --days 3 covers 3.
+        let cal_today = call(
+            parse_calendar(&s(&["list", "--today", "--time-zone", "UTC"])).unwrap(),
+            "list_events",
+        );
+        let parsed: ListEventsIn = serde_json::from_value(cal_today).unwrap();
+        let s_t = chrono::DateTime::parse_from_rfc3339(&parsed.time_min).unwrap();
+        let e_t = chrono::DateTime::parse_from_rfc3339(&parsed.time_max).unwrap();
+        assert_eq!((e_t - s_t).num_hours(), 24);
+
+        let cal_days = call(
+            parse_calendar(&s(&[
+                "list",
+                "--from",
+                "2026-12-28",
+                "--days",
+                "3",
+                "--time-zone",
+                "UTC",
+            ]))
+            .unwrap(),
+            "list_events",
+        );
+        assert_eq!(cal_days["timeMin"], "2026-12-28T00:00:00Z");
+        assert_eq!(cal_days["timeMax"], "2026-12-31T00:00:00Z");
+
+        // Same-day YYYY-MM-DD covers the full day inclusively (exclusive next day).
+        let cal_same = call(
+            parse_calendar(&s(&[
+                "list",
+                "--from",
+                "2026-12-28",
+                "--to",
+                "2026-12-28",
+                "--time-zone",
+                "UTC",
+            ]))
+            .unwrap(),
+            "list_events",
+        );
+        assert_eq!(cal_same["timeMin"], "2026-12-28T00:00:00Z");
+        assert_eq!(cal_same["timeMax"], "2026-12-29T00:00:00Z");
+
+        // --to in the past defaults --from to 7 days earlier.
+        let cal_past = call(
+            parse_calendar(&s(&["list", "--to", "2020-01-10", "--time-zone", "UTC"])).unwrap(),
+            "list_events",
+        );
+        assert_eq!(cal_past["timeMin"], "2020-01-04T00:00:00Z");
+        assert_eq!(cal_past["timeMax"], "2020-01-11T00:00:00Z");
+
+        // Conflicts and invalid bounds exit 2.
+        assert_usage(parse_calendar(&s(&["list", "--today", "--week"])));
+        assert_usage(parse_calendar(&s(&["list", "--today", "--days", "2"])));
+        assert_usage(parse_calendar(&s(&[
+            "list",
+            "--today",
+            "--from",
+            "2026-12-28",
+        ])));
+        assert_usage(parse_calendar(&s(&[
+            "list",
+            "--days",
+            "3",
+            "--to",
+            "2026-12-31",
+        ])));
+        assert_usage(parse_calendar(&s(&["list", "--days", "0"])));
+        assert_usage(parse_calendar(&s(&["list", "--days", "366"])));
+        assert_usage(parse_calendar(&s(&[
+            "list",
+            "--from",
+            "2026-12-29",
+            "--to",
+            "2026-12-28",
+            "--time-zone",
+            "UTC",
+        ])));
+
+        // Calendar availability also works out of the box and with --today/--days.
+        let avail_default = call(
+            parse_calendar(&s(&["availability"])).unwrap(),
+            "find_availability",
+        );
+        let parsed_avail: FindAvailabilityIn = serde_json::from_value(avail_default).unwrap();
+        assert!(!parsed_avail.time_zone.is_empty());
+        let avail_days = call(
+            parse_calendar(&s(&["availability", "--days", "5", "--time-zone", "UTC"])).unwrap(),
+            "find_availability",
+        );
+        let parsed_a: FindAvailabilityIn = serde_json::from_value(avail_days).unwrap();
+        let a_s = chrono::DateTime::parse_from_rfc3339(&parsed_a.range_start).unwrap();
+        let a_e = chrono::DateTime::parse_from_rfc3339(&parsed_a.range_end).unwrap();
+        assert_eq!((a_e - a_s).num_hours(), 120);
+
+        // Domain list subcommands work with zero arguments.
+        let _ = call(parse_tasks(&s(&["list"])).unwrap(), "list_tasks");
+        let _ = call(parse_notes(&s(&["list"])).unwrap(), "list_notes");
+        let _ = call(parse_meetings(&s(&["list"])).unwrap(), "list_recordings");
+        let c_default = call(parse_contacts(&s(&["list"])).unwrap(), "search_contacts");
+        assert_eq!(c_default, serde_json::json!({}));
+        let c_paged = call(
+            parse_contacts(&s(&["list", "--limit", "10", "--offset", "5"])).unwrap(),
+            "search_contacts",
+        );
+        assert_eq!(c_paged, serde_json::json!({ "limit": 10, "offset": 5 }));
+        assert_usage(parse_contacts(&s(&["list", "extra"])));
+        assert_usage(parse_contacts(&s(&["list", "--bogus", "x"])));
     }
 }
