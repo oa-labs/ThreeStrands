@@ -219,6 +219,11 @@ pub(crate) async fn rekey_placeholder_account(accounts: &AccountRegistry, identi
 }
 
 struct AppState {
+    /// The one backend event sink: webview emission plus the
+    /// broadcast channel the CLI event stream subscribes to. Shared
+    /// with the core runtime, MCP host, and tray notifier so every
+    /// surface observes the same events exactly once.
+    events: Arc<dyn runtime_events::AppEventSink>,
     agent_runner: agents::Runner,
     /// Single-execution guard for async MCP proposal resolution.
     proposal_guard: Arc<crate::services::proposals::ProposalExecutionGuard>,
@@ -466,17 +471,22 @@ fn spawn_synced_account_after(
     app: tauri::AppHandle,
 ) -> ConnectedAccount {
     let activity = app.state::<sync::SyncActivity>().inner().clone();
-    let events = app.clone();
-    let label_events = app.clone();
+    // Reuse the shared sink from state so these events reach the
+    // broadcast channel too; before state exists (never on the
+    // add-account paths that call this) fall back to a fresh sink.
+    let events: Arc<dyn runtime_events::AppEventSink> = app
+        .try_state::<AppState>()
+        .map(|state| state.events.clone())
+        .unwrap_or_else(|| Arc::new(runtime_events::TauriEventSink::new(app.clone())));
+    let sync_events = events.clone();
+    let label_events = events.clone();
     let service = SyncService::new(database, auth.clone())
         .with_activity(activity)
         .with_sync_listener(move |change| {
-            use tauri::Emitter;
-            let _ = events.emit("unread-counts-changed", change);
+            runtime_events::emit_event(sync_events.as_ref(), "unread-counts-changed", change);
         })
         .with_labels_listener(move |account_id| {
-            use tauri::Emitter;
-            let _ = label_events.emit("labels-changed", account_id);
+            runtime_events::emit_event(label_events.as_ref(), "labels-changed", &account_id);
         });
     service.set_foreground(
         app.get_webview_window("main")
@@ -801,6 +811,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         &data_dir,
         &core.database,
         app.handle(),
+        events.clone(),
     )?;
     let _recording_sleep_observer = recording::sleep::install(recording.clone());
     let tray_auth = core.auth_config.clone();
@@ -838,6 +849,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         mail_verification::MailVerificationService::production(core.database.clone());
     let core = Arc::new(core);
     app.manage(AppState {
+        events: events.clone(),
         agent_runner: core.agent_runner.clone(),
         proposal_guard: Arc::new(Default::default()),
         database: core.database.clone(),
@@ -890,6 +902,7 @@ fn start_recording_runtime(
     data_dir: &std::path::Path,
     database: &Arc<Database>,
     handle: &tauri::AppHandle,
+    events: Arc<dyn runtime_events::AppEventSink>,
 ) -> std::io::Result<Arc<recording::runtime::RecordingRuntime>> {
     use recording::transcribe::{memory, models, power, worker};
     let audio_root = data_dir.join("recordings");
@@ -917,7 +930,7 @@ fn start_recording_runtime(
         Arc::new(clock::SystemClock),
         Arc::new(recording::VolumeProbe(audio_root.clone())),
         audio_root,
-        Arc::new(tray::AppNotifier::new(handle.clone())),
+        Arc::new(tray::AppNotifier::with_events(handle.clone(), events)),
         transcription,
     ));
     let recovered = runtime.recover();

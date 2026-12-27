@@ -18,14 +18,15 @@ use std::time::Duration;
 use rmcp::{
     model::{
         CallToolRequestMethod, CallToolRequestParams, CallToolResponse, CallToolResult,
-        ContentBlock, GetPromptRequestParams, GetPromptResponse, Implementation, ListPromptsResult,
-        ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig,
+        ContentBlock, GetPromptRequestParams, GetPromptResponse, Implementation, JsonObject,
+        ListPromptsResult, ListToolsResult, PaginatedRequestParams, ServerCapabilities,
+        ServerConfig, Tool,
     },
     service::{RequestContext, RoleServer},
     ErrorData, ServerHandler,
 };
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncBufReadExt;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 
@@ -48,6 +49,14 @@ const PREAMBLE_TIMEOUT: Duration = Duration::from_secs(5);
 /// client's bytes straight through, so a healthy client initializes
 /// immediately; this only bounds a peer that never does.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Bound for one CLI request line (`mode: "cli"`).
+const CLI_MAX_REQUEST_BYTES: usize = 1024 * 1024;
+/// How long the host waits for the single CLI request line.
+const CLI_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Bound for one events filter line (`mode: "events"`).
+const EVENTS_FILTER_MAX_BYTES: usize = 16 * 1024;
+/// How long the host waits for the events filter line.
+const EVENTS_FILTER_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One-line helper preamble, sent before any MCP bytes. The host
 /// records it per session but never forwards it to `rmcp`. The
@@ -60,6 +69,13 @@ pub struct Preamble {
     pub helper_exe: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+    /// Session mode: absent or `"mcp"` is an `rmcp` session, `"cli"`
+    /// a single-request NDJSON RPC, `"events"` an NDJSON event
+    /// stream. Any other value is refused. The CLI and events modes
+    /// additionally require a valid capability token (see
+    /// `handle_cli_connection`/`handle_events_connection`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
 }
 
 impl Preamble {
@@ -87,10 +103,23 @@ impl Preamble {
                 return None;
             }
         }
+        // A present mode must be a bounded string; the host refuses
+        // unknown modes when dispatching, so only the shape is
+        // checked here.
+        let mode = match object.get("mode") {
+            None => None,
+            Some(value) => Some(value.as_str()?.to_string()),
+        };
+        if let Some(mode) = &mode {
+            if mode.len() > 16 {
+                return None;
+            }
+        }
         Some(Preamble {
             protocol_version: protocol_version.to_string(),
             helper_exe: helper_exe.to_string(),
             token,
+            mode,
         })
     }
 }
@@ -1106,6 +1135,40 @@ async fn handle_connection_with_id(
         Err(()) => return, // malformed preamble: refused without panic
     };
     let placeholder = ToolContext::for_session(&base, session_id.clone());
+    // Mode dispatch: `cli` and `events` are single-purpose NDJSON
+    // sessions with their own fail-closed token check (never a GUI
+    // prompt); anything unrecognized is refused without a panic.
+    let mode = preamble.mode.clone();
+    match mode.as_deref() {
+        None | Some("mcp") => {}
+        Some("cli") => {
+            handle_cli_connection(
+                reader,
+                write_half,
+                base,
+                sessions,
+                session_id,
+                placeholder,
+                preamble,
+            )
+            .await;
+            return;
+        }
+        Some("events") => {
+            handle_events_connection(
+                reader,
+                write_half,
+                base,
+                sessions,
+                session_id,
+                placeholder,
+                preamble,
+            )
+            .await;
+            return;
+        }
+        Some(_) => return,
+    }
     // A preamble token authenticates this session headlessly. Consume
     // `preamble.token` immediately so the raw secret drops after this
     // check and never stays alive in the session future across
@@ -1214,6 +1277,525 @@ async fn handle_connection_with_id(
     base.approvals.forget_session(&session_id);
     let mut guard = sessions.lock().await;
     guard.remove(&session_id);
+}
+
+type SessionReader = tokio::io::BufReader<tokio::io::ReadHalf<SessionStream>>;
+type SessionWriter = tokio::io::WriteHalf<SessionStream>;
+
+/// Reads one bounded NDJSON line from a session reader: at most
+/// `max_bytes` (enforced as bytes arrive, like the preamble) within
+/// `timeout`. `None` on timeout, oversize, EOF with nothing read,
+/// or invalid UTF-8 — outside data never panics.
+async fn read_bounded_line(
+    reader: &mut SessionReader,
+    max_bytes: usize,
+    timeout: Duration,
+) -> Option<String> {
+    let read = tokio::time::timeout(timeout, async {
+        let mut buf: Vec<u8> = Vec::new();
+        loop {
+            let available = reader.fill_buf().await.map_err(|_| ())?;
+            if available.is_empty() {
+                break;
+            }
+            match available.iter().position(|byte| *byte == b'\n') {
+                Some(end) => {
+                    let take = end + 1;
+                    if buf.len() + take > max_bytes {
+                        return Err(());
+                    }
+                    buf.extend_from_slice(&available[..take]);
+                    reader.consume(take);
+                    break;
+                }
+                None => {
+                    if buf.len() + available.len() > max_bytes {
+                        return Err(());
+                    }
+                    let len = available.len();
+                    buf.extend_from_slice(available);
+                    reader.consume(len);
+                }
+            }
+        }
+        Ok::<Vec<u8>, ()>(buf)
+    })
+    .await;
+    let mut buf = match read {
+        Ok(Ok(buf)) => buf,
+        _ => return None,
+    };
+    if buf.is_empty() {
+        return None;
+    }
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+        if buf.last() == Some(&b'\r') {
+            buf.pop();
+        }
+    }
+    std::str::from_utf8(&buf).ok().map(str::to_string)
+}
+
+/// Writes one JSON value as a single NDJSON line and flushes.
+async fn write_json_line(
+    writer: &mut SessionWriter,
+    value: &serde_json::Value,
+) -> std::io::Result<()> {
+    let mut line = serde_json::to_string(value)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    line.push('\n');
+    writer.write_all(line.as_bytes()).await?;
+    writer.flush().await
+}
+
+fn error_line(code: &str, message: &str) -> serde_json::Value {
+    serde_json::json!({ "ok": false, "code": code, "error": message })
+}
+
+/// Verifies the preamble's capability token for a `cli`/`events`
+/// session and stamps the session context. Both modes fail closed:
+/// an absent, invalid, or revoked token is `Err` and the caller
+/// answers `unauthorized` and closes — never a GUI prompt, never an
+/// `Interactive` fallback.
+async fn verify_token_session(
+    base: &BaseContext,
+    context: &ToolContext,
+    preamble: &mut Preamble,
+) -> Result<crate::db::mcp::VerifiedMcpToken, ()> {
+    let Some(raw_token) = preamble.token.take() else {
+        set_session_auth(context, SessionAuth::InvalidToken);
+        return Err(());
+    };
+    let database = base.database.clone();
+    match crate::run_database_task(move || database.verify_mcp_token(&raw_token)).await {
+        Ok(Some(grant)) => {
+            set_session_auth(context, SessionAuth::Token(grant.clone()));
+            Ok(grant)
+        }
+        _ => {
+            set_session_auth(context, SessionAuth::InvalidToken);
+            Err(())
+        }
+    }
+}
+
+/// Registers a token session so revocation (`disconnect_token`) and
+/// shutdown terminate it immediately, exactly like an MCP session.
+async fn register_token_session(
+    sessions: &Arc<AsyncMutex<HashMap<String, SessionInfo>>>,
+    session_id: &str,
+    preamble: Preamble,
+    grant: &crate::db::mcp::VerifiedMcpToken,
+) {
+    let mut guard = sessions.lock().await;
+    guard.insert(
+        session_id.to_string(),
+        SessionInfo {
+            _preamble: preamble,
+            _client_name: format!("token:{}", grant.label),
+            token_id: Some(grant.id.clone()),
+        },
+    );
+}
+
+async fn forget_host_session(
+    base: &BaseContext,
+    sessions: &Arc<AsyncMutex<HashMap<String, SessionInfo>>>,
+    session_id: &str,
+) {
+    base.approvals.forget_session(session_id);
+    let mut guard = sessions.lock().await;
+    guard.remove(session_id);
+}
+
+/// The access level a token session effectively has: live settings
+/// intersected with the grant and the `read_organize` cap, as
+/// `require_access` computes it.
+fn effective_access_level(context: &ToolContext) -> McpAccessLevel {
+    let settings_level = context.settings_snapshot().access_level;
+    match context.session_auth_snapshot() {
+        SessionAuth::Token(grant) => {
+            let rank = access_rank(settings_level)
+                .min(access_rank(grant.access_level))
+                .min(access_rank(McpAccessLevel::ReadOrganize));
+            access_level_for_rank(rank)
+        }
+        _ => settings_level,
+    }
+}
+
+/// The tools a session may see: every tool, minus the calendar
+/// family while the calendar feature is off (as `list_tools` does).
+fn visible_tool_definitions(context: &ToolContext) -> Vec<Tool> {
+    let tools = crate::mcp::tools::tool_definitions();
+    if context.settings_snapshot().calendar_enabled {
+        tools
+    } else {
+        tools
+            .into_iter()
+            .filter(|tool| !crate::mcp::tools::calendar::is_known_tool(&tool.name))
+            .collect()
+    }
+}
+
+/// The text of a tool result's text blocks, for CLI error lines.
+fn result_text(result: &CallToolResult) -> String {
+    let parts: Vec<String> = result
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text(text) => Some(text.text.clone()),
+            _ => None,
+        })
+        .collect();
+    if parts.is_empty() {
+        "tool call failed".to_string()
+    } else {
+        parts.join("\n")
+    }
+}
+
+/// How one shared tool execution ended. `MCP call_tool` and the CLI
+/// `call` op both come from here, so semaphore, client gate,
+/// dispatch, response-size bound, and the `mcp_activity` audit row
+/// have exactly one implementation.
+enum ToolCallExecution {
+    UnknownTool,
+    GateRefused {
+        message: String,
+    },
+    QueueTimeout,
+    Completed {
+        result: CallToolResult,
+        outcome: crate::db::mcp::McpActivityOutcome,
+    },
+}
+
+async fn execute_tool_call(
+    context: &ToolContext,
+    name: &str,
+    arguments: Option<JsonObject>,
+) -> ToolCallExecution {
+    if !crate::mcp::tools::is_known_tool(name) {
+        return ToolCallExecution::UnknownTool;
+    }
+    // Client-approval gate, before the permit so a call waiting
+    // for the sheet never holds one. Token sessions (the only CLI
+    // sessions there are) pass straight through.
+    if let Some(refusal) = gate_client_approval(context, name).await {
+        let message = result_text(&refusal);
+        return ToolCallExecution::GateRefused { message };
+    }
+    // `MAX_CONCURRENT_TOOL_CALLS`: extra calls queue for a permit,
+    // up to the approval timeout, rather than failing at once.
+    let permit = match tokio::time::timeout(
+        crate::mcp::policy::APPROVAL_TIMEOUT,
+        context.tool_call_permits.clone().acquire_owned(),
+    )
+    .await
+    {
+        Ok(Ok(permit)) => permit,
+        _ => {
+            crate::mcp::audit::record(
+                context,
+                name,
+                crate::db::mcp::McpActivityOutcome::Error,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await;
+            return ToolCallExecution::QueueTimeout;
+        }
+    };
+    let dispatch = crate::mcp::tools::dispatch(context, name, arguments).await;
+    // `TOOL_RESPONSE_MAX_BYTES`: one place for every tool.
+    let outcome = crate::mcp::tools::enforce_response_size(dispatch);
+    let (audit_outcome, account_id, thread_id, draft_id, result_count) = (
+        outcome.audit_outcome(),
+        outcome.account_id.clone(),
+        outcome.thread_id.clone(),
+        outcome.draft_id.clone(),
+        outcome.result_count,
+    );
+    let result = outcome.result();
+    crate::mcp::audit::record(
+        context,
+        name,
+        audit_outcome,
+        account_id.as_deref(),
+        thread_id.as_deref(),
+        draft_id.as_deref(),
+        result_count,
+    )
+    .await;
+    drop(permit);
+    ToolCallExecution::Completed {
+        result,
+        outcome: audit_outcome,
+    }
+}
+
+fn cli_tool_json(tool: &Tool) -> serde_json::Value {
+    serde_json::json!({
+        "name": tool.name.to_string(),
+        "description": tool.description.as_deref().unwrap_or_default(),
+        "readOnly": tool
+            .annotations
+            .as_ref()
+            .and_then(|annotations| annotations.read_only_hint)
+            .unwrap_or(false),
+        "inputSchema": serde_json::Value::Object((*tool.input_schema).clone()),
+        "outputSchema": tool
+            .output_schema
+            .as_ref()
+            .map(|schema| serde_json::Value::Object((**schema).clone()))
+            .unwrap_or(serde_json::Value::Null),
+    })
+}
+
+/// Runs the one CLI request line and builds its response. Handles
+/// `ping`, `list_tools`, and `call`; anything else is a clean
+/// `bad_request`/`not_found`, never a panic on outside data.
+async fn run_cli_request(
+    reader: &mut SessionReader,
+    context: &ToolContext,
+    grant: &crate::db::mcp::VerifiedMcpToken,
+) -> serde_json::Value {
+    let Some(line) = read_bounded_line(reader, CLI_MAX_REQUEST_BYTES, CLI_REQUEST_TIMEOUT).await
+    else {
+        return error_line("bad_request", "request missing, oversize, or timed out");
+    };
+    let value: serde_json::Value = match serde_json::from_str(&line) {
+        Ok(value) => value,
+        Err(_) => return error_line("bad_request", "invalid JSON request"),
+    };
+    let Some(op) = value.get("op").and_then(serde_json::Value::as_str) else {
+        return error_line("bad_request", "missing op");
+    };
+    match op {
+        "ping" => {
+            let tools = visible_tool_definitions(context);
+            serde_json::json!({
+                "ok": true,
+                "data": {
+                    "ok": true,
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "accessLevel": effective_access_level(context).as_str(),
+                    "tokenLabel": grant.label,
+                    "toolCount": tools.len(),
+                    "eventTopics": crate::mcp::events::CANONICAL_TOPICS,
+                },
+            })
+        }
+        "list_tools" => {
+            let tools: Vec<serde_json::Value> = visible_tool_definitions(context)
+                .iter()
+                .map(cli_tool_json)
+                .collect();
+            serde_json::json!({ "ok": true, "data": { "tools": tools } })
+        }
+        "call" => {
+            let Some(tool_name) = value.get("tool").and_then(serde_json::Value::as_str) else {
+                return error_line("bad_request", "missing tool");
+            };
+            let tool_name = tool_name.to_string();
+            let arguments: JsonObject = match value.get("arguments") {
+                None | Some(serde_json::Value::Null) => serde_json::Map::new(),
+                Some(serde_json::Value::Object(object)) => object.clone(),
+                Some(_) => return error_line("bad_request", "arguments must be an object"),
+            };
+            match execute_tool_call(context, &tool_name, Some(arguments)).await {
+                ToolCallExecution::UnknownTool => {
+                    error_line("not_found", &format!("unknown tool: {tool_name}"))
+                }
+                ToolCallExecution::GateRefused { message } => error_line("refused", &message),
+                ToolCallExecution::QueueTimeout => error_line(
+                    "error",
+                    &format!("{tool_name}: server is busy with concurrent tool calls; try again"),
+                ),
+                ToolCallExecution::Completed { result, outcome } => {
+                    if result.is_error == Some(true) {
+                        let code = if outcome == crate::db::mcp::McpActivityOutcome::Refused {
+                            "refused"
+                        } else {
+                            "error"
+                        };
+                        error_line(code, &result_text(&result))
+                    } else {
+                        serde_json::json!({
+                            "ok": true,
+                            "tool": tool_name,
+                            "data": result
+                                .structured_content
+                                .clone()
+                                .unwrap_or(serde_json::Value::Null),
+                        })
+                    }
+                }
+            }
+        }
+        other => error_line("bad_request", &format!("unknown op: {other}")),
+    }
+}
+
+/// One `mode: "cli"` session: token gate first (fail closed), then
+/// the single request/response line. Registered in the sessions map
+/// with its `token_id` while the request runs, so revocation and
+/// shutdown terminate an in-flight call at once.
+async fn handle_cli_connection(
+    mut reader: SessionReader,
+    mut writer: SessionWriter,
+    base: Arc<BaseContext>,
+    sessions: Arc<AsyncMutex<HashMap<String, SessionInfo>>>,
+    session_id: String,
+    context: ToolContext,
+    mut preamble: Preamble,
+) {
+    let grant = match verify_token_session(&base, &context, &mut preamble).await {
+        Ok(grant) => grant,
+        Err(()) => {
+            let _ = write_json_line(
+                &mut writer,
+                &error_line("unauthorized", "invalid or missing MCP token"),
+            )
+            .await;
+            return;
+        }
+    };
+    register_token_session(&sessions, &session_id, preamble, &grant).await;
+    let response = run_cli_request(&mut reader, &context, &grant).await;
+    let _ = write_json_line(&mut writer, &response).await;
+    forget_host_session(&base, &sessions, &session_id).await;
+}
+
+fn event_envelope(
+    topic: &str,
+    account_id: Option<String>,
+    data: serde_json::Value,
+) -> serde_json::Value {
+    serde_json::json!({
+        "type": topic,
+        "timestamp": chrono::Utc::now().to_rfc3339(),
+        "accountId": account_id,
+        "data": data,
+    })
+}
+
+/// One `mode: "events"` session: token gate, bounded filter line,
+/// handshake ack, then privacy-filtered canonical events until the
+/// client hangs up, the token is revoked, or the host shuts down.
+async fn handle_events_connection(
+    mut reader: SessionReader,
+    mut writer: SessionWriter,
+    base: Arc<BaseContext>,
+    sessions: Arc<AsyncMutex<HashMap<String, SessionInfo>>>,
+    session_id: String,
+    context: ToolContext,
+    mut preamble: Preamble,
+) {
+    let grant = match verify_token_session(&base, &context, &mut preamble).await {
+        Ok(grant) => grant,
+        Err(()) => {
+            let _ = write_json_line(
+                &mut writer,
+                &error_line("unauthorized", "invalid or missing MCP token"),
+            )
+            .await;
+            return;
+        }
+    };
+    // Subscribe before the filter handshake so no event slips the
+    // gap between ack and subscription.
+    let mut receiver = match base.events.as_ref().and_then(|sink| sink.subscribe()) {
+        Some(receiver) => receiver,
+        None => {
+            let _ = write_json_line(
+                &mut writer,
+                &error_line("error", "event stream unavailable"),
+            )
+            .await;
+            return;
+        }
+    };
+    register_token_session(&sessions, &session_id, preamble, &grant).await;
+
+    let line = match read_bounded_line(&mut reader, EVENTS_FILTER_MAX_BYTES, EVENTS_FILTER_TIMEOUT)
+        .await
+    {
+        Some(line) => line,
+        None => {
+            forget_host_session(&base, &sessions, &session_id).await;
+            return;
+        }
+    };
+    let value: serde_json::Value = match serde_json::from_str(&line) {
+        Ok(value) => value,
+        Err(_) => {
+            let _ = write_json_line(
+                &mut writer,
+                &error_line("bad_request", "invalid event filter"),
+            )
+            .await;
+            forget_host_session(&base, &sessions, &session_id).await;
+            return;
+        }
+    };
+    let filter = match crate::mcp::events::parse_filter(&value) {
+        Ok(filter) => filter,
+        Err(error) => {
+            let _ =
+                write_json_line(&mut writer, &error_line("bad_request", &error.message())).await;
+            forget_host_session(&base, &sessions, &session_id).await;
+            return;
+        }
+    };
+    if let Some(account) = &filter.account {
+        if !context.is_account_visible(account).await {
+            let _ =
+                write_json_line(&mut writer, &error_line("refused", "account not visible")).await;
+            forget_host_session(&base, &sessions, &session_id).await;
+            return;
+        }
+    }
+    let ack = serde_json::json!({
+        "ok": true,
+        "subscribed": true,
+        "topics": filter.topics,
+        "account": filter.account,
+    });
+    if write_json_line(&mut writer, &ack).await.is_err() {
+        forget_host_session(&base, &sessions, &session_id).await;
+        return;
+    }
+    loop {
+        match receiver.recv().await {
+            Ok(event) => {
+                let Some(mapped) = crate::mcp::events::map_event(&context, &filter, &event).await
+                else {
+                    continue;
+                };
+                let line = event_envelope(mapped.topic, mapped.account_id, mapped.data);
+                if write_json_line(&mut writer, &line).await.is_err() {
+                    break;
+                }
+            }
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                let line = event_envelope(
+                    "stream.lagged",
+                    None,
+                    serde_json::json!({ "skipped": skipped }),
+                );
+                if write_json_line(&mut writer, &line).await.is_err() {
+                    break;
+                }
+            }
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+        }
+    }
+    forget_host_session(&base, &sessions, &session_id).await;
 }
 
 /// Client-approval gate (design doc: Client approval). Only tool calls
@@ -1567,64 +2149,20 @@ impl ServerHandler for McpPingServer {
     ) -> impl std::future::Future<Output = Result<CallToolResponse, ErrorData>> + Send + '_ {
         let context = self.context.clone();
         async move {
-            if !crate::mcp::tools::is_known_tool(&request.name) {
-                return Err(ErrorData::method_not_found::<CallToolRequestMethod>());
-            }
-            // Client-approval gate, before the permit so a call waiting
-            // for the sheet never holds one. `list_tools` never reaches
-            // here, so initialize and tools/list answer immediately.
-            if let Some(refusal) = gate_client_approval(&context, &request.name).await {
-                return Ok(refusal.into());
-            }
-            // `MAX_CONCURRENT_TOOL_CALLS`: extra calls queue for a permit,
-            // up to the approval timeout, rather than failing at once.
-            let permit = match tokio::time::timeout(
-                crate::mcp::policy::APPROVAL_TIMEOUT,
-                context.tool_call_permits.clone().acquire_owned(),
-            )
-            .await
-            {
-                Ok(Ok(permit)) => permit,
-                _ => {
-                    let result = crate::mcp::tools::queue_timeout(&request.name);
-                    crate::mcp::audit::record(
-                        &context,
-                        &request.name,
-                        crate::db::mcp::McpActivityOutcome::Error,
-                        None,
-                        None,
-                        None,
-                        None,
-                    )
-                    .await;
-                    return Ok(result.into());
+            // One shared execution path with the CLI `call` op:
+            // gate, semaphore, dispatch, size bound, audit.
+            match execute_tool_call(&context, &request.name, request.arguments.clone()).await {
+                ToolCallExecution::UnknownTool => {
+                    Err(ErrorData::method_not_found::<CallToolRequestMethod>())
                 }
-            };
-            let dispatch =
-                crate::mcp::tools::dispatch(&context, &request.name, request.arguments.clone())
-                    .await;
-            // `TOOL_RESPONSE_MAX_BYTES`: one place for every tool.
-            let outcome = crate::mcp::tools::enforce_response_size(dispatch);
-            let (audit_outcome, account_id, thread_id, draft_id, result_count) = (
-                outcome.audit_outcome(),
-                outcome.account_id.clone(),
-                outcome.thread_id.clone(),
-                outcome.draft_id.clone(),
-                outcome.result_count,
-            );
-            let result = outcome.result();
-            crate::mcp::audit::record(
-                &context,
-                &request.name,
-                audit_outcome,
-                account_id.as_deref(),
-                thread_id.as_deref(),
-                draft_id.as_deref(),
-                result_count,
-            )
-            .await;
-            drop(permit);
-            Ok(result.into())
+                ToolCallExecution::GateRefused { message } => {
+                    Ok(CallToolResult::error(vec![ContentBlock::text(message)]).into())
+                }
+                ToolCallExecution::QueueTimeout => {
+                    Ok(crate::mcp::tools::queue_timeout(&request.name).into())
+                }
+                ToolCallExecution::Completed { result, .. } => Ok(result.into()),
+            }
         }
     }
 }

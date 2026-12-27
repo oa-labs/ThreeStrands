@@ -10,6 +10,7 @@ pub mod approval;
 pub mod audit;
 pub mod bridge;
 pub mod bundle;
+pub mod events;
 pub mod host;
 pub mod launch;
 pub mod policy;

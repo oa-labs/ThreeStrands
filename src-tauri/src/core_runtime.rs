@@ -632,6 +632,14 @@ fn spawn_snooze_loop(
                             "unread-counts-changed",
                             &sync::MailChanged::waking_snooze(&account),
                         );
+                        emit_event(
+                            events.as_ref(),
+                            "snooze-woke",
+                            &serde_json::json!({
+                                "accountId": account,
+                                "count": ids.len(),
+                            }),
+                        );
                     }
                     Err(error) => log::warn!("snooze refresh: {error}"),
                     _ => {}

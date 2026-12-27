@@ -52,7 +52,6 @@ fn save_keeping_enabled(
 #[tauri::command]
 pub(crate) async fn mcp_set_enabled(
     enabled: bool,
-    app: AppHandle,
     state: State<'_, AppState>,
     slot: State<'_, Arc<McpHostSlot>>,
 ) -> AppResult<McpSettings> {
@@ -73,9 +72,9 @@ pub(crate) async fn mcp_set_enabled(
         correspondence: state.correspondence.clone(),
         auth_config: state.auth_config.clone(),
         recording: Some(state.recording.clone()),
-        events: Some(Arc::new(crate::runtime_events::TauriEventSink::new(
-            app.clone(),
-        ))),
+        // The shared sink from state: MCP host events reach the
+        // webview and the broadcast channel exactly once.
+        events: Some(state.events.clone()),
         replicated_sync: Some(state.replicated_sync.clone()),
         settings: Arc::new(std::sync::RwLock::new(updated.clone())),
         // The slot adopts its shared registry over this placeholder.
@@ -328,7 +327,6 @@ pub(crate) async fn mcp_list_pending_approvals(
 pub(crate) async fn mcp_resolve_approval(
     id: String,
     decision: ApprovalDecision,
-    app: AppHandle,
     state: State<'_, AppState>,
     slot: State<'_, Arc<McpHostSlot>>,
 ) -> AppResult<bool> {
@@ -370,7 +368,7 @@ pub(crate) async fn mcp_resolve_approval(
                 auth_config: state.auth_config.clone(),
                 database: state.database.clone(),
                 recording: Some(state.recording.clone()),
-                events: Some(Arc::new(crate::runtime_events::TauriEventSink::new(app))),
+                events: Some(state.events.clone()),
             };
             crate::mcp::tools::calendar::resolve_calendar_decision(
                 &deps,
@@ -433,13 +431,10 @@ pub(crate) async fn mcp_list_proposals(
 pub(crate) async fn mcp_resolve_proposal(
     id: String,
     decision: ApprovalDecision,
-    app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<crate::db::mcp_proposals::McpProposal> {
     validate_proposal_id(&id)?;
-    let events: Option<Arc<dyn crate::runtime_events::AppEventSink>> = Some(Arc::new(
-        crate::runtime_events::TauriEventSink::new(app.clone()),
-    ));
+    let events: Option<Arc<dyn crate::runtime_events::AppEventSink>> = Some(state.events.clone());
     let deps = crate::mcp::tools::calendar::CalendarDeps {
         auth_config: state.auth_config.clone(),
         database: state.database.clone(),

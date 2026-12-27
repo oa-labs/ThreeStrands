@@ -19,6 +19,12 @@ pub struct RuntimeEvent {
 /// `Arc<dyn AppEventSink>` instead of a `tauri::AppHandle`.
 pub trait AppEventSink: Send + Sync + 'static {
     fn emit_json(&self, event: &'static str, payload: serde_json::Value);
+    /// A live subscription to every later emitted event, for the
+    /// headless event stream. Sinks without a broadcast channel (a
+    /// test double) return `None` and the stream refuses cleanly.
+    fn subscribe(&self) -> Option<tokio::sync::broadcast::Receiver<RuntimeEvent>> {
+        None
+    }
     fn focus_window(&self) -> bool {
         false
     }
@@ -57,17 +63,22 @@ pub(crate) fn emit_event_opt<T: serde::Serialize>(
     }
 }
 
-/// Desktop sink wrapping the Tauri app handle.
+/// Desktop sink wrapping the Tauri app handle. Every event goes to
+/// the webview through the handle and onto an internal broadcast
+/// channel, so the headless event stream (`mcp/events`) observes the
+/// same events the UI does from the one shared sink.
 #[cfg(desktop)]
 #[derive(Clone)]
 pub struct TauriEventSink {
     handle: tauri::AppHandle,
+    sender: tokio::sync::broadcast::Sender<RuntimeEvent>,
 }
 
 #[cfg(desktop)]
 impl TauriEventSink {
     pub fn new(handle: tauri::AppHandle) -> Self {
-        Self { handle }
+        let (sender, _) = tokio::sync::broadcast::channel(256);
+        Self { handle, sender }
     }
 }
 
@@ -75,7 +86,12 @@ impl TauriEventSink {
 impl AppEventSink for TauriEventSink {
     fn emit_json(&self, event: &'static str, payload: serde_json::Value) {
         use tauri::Emitter;
-        let _ = self.handle.emit(event, payload);
+        let _ = self.handle.emit(event, payload.clone());
+        let _ = self.sender.send(RuntimeEvent { event, payload });
+    }
+
+    fn subscribe(&self) -> Option<tokio::sync::broadcast::Receiver<RuntimeEvent>> {
+        Some(self.sender.subscribe())
     }
 
     fn focus_window(&self) -> bool {
@@ -127,6 +143,10 @@ impl AppEventSink for BroadcastEventSink {
     fn emit_json(&self, event: &'static str, payload: serde_json::Value) {
         let _ = self.sender.send(RuntimeEvent { event, payload });
     }
+
+    fn subscribe(&self) -> Option<tokio::sync::broadcast::Receiver<RuntimeEvent>> {
+        Some(self.sender.subscribe())
+    }
 }
 
 #[cfg(test)]
@@ -172,6 +192,20 @@ mod tests {
         let sink = BroadcastEventSink::new();
         assert!(!sink.focus_window());
         assert!(!sink.supports_interactive_approvals());
+    }
+
+    #[test]
+    fn trait_subscribe_receives_emitted_events() {
+        let sink = BroadcastEventSink::new();
+        let mut receiver = AppEventSink::subscribe(&sink).expect("broadcast sink subscribes");
+        sink.emit_json("snooze-woke", serde_json::json!({ "count": 2 }));
+        assert_eq!(
+            receiver.try_recv().unwrap(),
+            RuntimeEvent {
+                event: "snooze-woke",
+                payload: serde_json::json!({ "count": 2 }),
+            }
+        );
     }
 
     #[test]
