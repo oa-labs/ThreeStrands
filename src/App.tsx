@@ -427,6 +427,7 @@ export function App() {
   };
   const inboxAgents = useInboxAgents(activeAccountId, settingsOpen);
   const mcpApprovals = useMcpApprovals();
+  const editApprovedDraft = (draftId: string) => { draftSelection.open(draftId); correspondence.openDraft({ id: draftId }); };
   const { resolveProposal: resolveInboxProposal } = inboxAgents;
   const { openTaskThreadIds, taskRevision, setTaskRevision, refreshTaskIndicators } = useTaskIndicators(activeAccountId);
   const [contactRevision, setContactRevision] = useState(0);
@@ -1558,6 +1559,7 @@ export function App() {
               onReviewDraft={assistantActions.reviewProposalDraft}
               onOpenAiSettings={() => openSettingsAt("ai")}
               senderHygiene={assistantActions.senderHygiene}
+              onOpenDraft={editApprovedDraft}
             />
           </Suspense>
         </ErrorBoundary>
@@ -1696,7 +1698,7 @@ export function App() {
         notice={notice}
         dismissNotice={() => setNotice(null)}
         approval={mcpApprovals}
-        onEditApprovedDraft={(draftId) => { draftSelection.open(draftId); correspondence.openDraft({ id: draftId }); }}
+        onEditApprovedDraft={editApprovedDraft}
         snooze={snoozeTargets ? {
           targets: snoozeTargets,
           onClose: () => setSnoozeTargets(null),

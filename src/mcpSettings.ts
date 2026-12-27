@@ -342,3 +342,58 @@ export async function mcpResolveApproval(id: string, decision: McpApprovalDecisi
   const value = await invoke<unknown>("mcp_resolve_approval", { id, decision });
   return value === true;
 }
+
+export type McpProposalKind = "send_draft" | "calendar_create" | "calendar_update";
+
+export type McpProposalState =
+  | "pending"
+  | "approved"
+  | "declined"
+  | "edited_by_user"
+  | "voided"
+  | "failed"
+  | "canceled"
+  | "expired";
+
+/** One staged async MCP proposal as the Rust store (`db::mcp_proposals`) serializes it. */
+export type McpProposal = {
+  id: string;
+  kind: McpProposalKind;
+  state: McpProposalState;
+  accountId: string;
+  clientName: string;
+  clientVersion: string;
+  tokenId: string | null;
+  tokenLabel: string | null;
+  title: string;
+  summary: string;
+  reason: string | null;
+  payloadJson: unknown;
+  resultJson: unknown;
+  error: string | null;
+  createdAt: string;
+  updatedAt: string;
+  expiresAt: string;
+  resolvedAt: string | null;
+};
+
+/** Emitted by the native layer whenever the async proposal queue changes. */
+export const MCP_PROPOSALS_CHANGED_EVENT = "mcp-proposals-changed";
+
+export async function listMcpProposals(
+  accountId?: string,
+  stateFilter?: string,
+): Promise<McpProposal[]> {
+  const value = await invoke<unknown>("mcp_list_proposals", {
+    accountId: accountId ?? null,
+    stateFilter: stateFilter ?? null,
+  });
+  return Array.isArray(value) ? (value as McpProposal[]) : [];
+}
+
+export async function resolveMcpProposal(
+  id: string,
+  decision: McpApprovalDecision,
+): Promise<McpProposal> {
+  return invoke<McpProposal>("mcp_resolve_proposal", { id, decision });
+}

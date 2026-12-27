@@ -25,6 +25,8 @@ import {
   type AssistantSortOrder,
 } from "./inboxAssistantCard";
 import { InboxAgentConfigModal } from "./InboxAgentConfigModal";
+import { McpProposalDetail } from "./McpProposalDetail";
+import type { McpProposal } from "./mcpSettings";
 import { PanelResizeHandle, useResizableWidth } from "./PanelResizeHandle";
 import { type SenderHygieneHandlers } from "./SenderHygieneActions";
 import { DIGEST_ENTRY_ID, sortDigestItems, StaleReadsDigestCard, type DigestHandlers } from "./StaleReadsDigestCard";
@@ -33,7 +35,12 @@ import { readCurrentAiRunConfig, type InboxAgentsController } from "./useInboxAg
 import { WorkspaceContextRail } from "./WorkspaceContextRail";
 import { useWorkspaceCommands } from "./workspaceCommands";
 
-type QueueEntry = { id: string; proposal: InboxAgentProposal | null };
+type QueueEntry =
+  | { kind: "inbox"; id: string; proposal: InboxAgentProposal }
+  | { kind: "digest"; id: string; proposal: null }
+  | { kind: "mcp"; id: string; mcpProposal: McpProposal };
+
+type QueueFilter = InboxAgentId | "all" | "connected_assistants";
 
 const SORT_STORAGE_KEY = "threestrands.agentsSortOrder";
 
@@ -62,6 +69,7 @@ export function AgentsWorkspace({
   onReviewDraft,
   onOpenAiSettings,
   senderHygiene,
+  onOpenDraft,
 }: {
   controller: InboxAgentsController;
   accounts: readonly Account[];
@@ -76,10 +84,13 @@ export function AgentsWorkspace({
   onReviewDraft(proposal: InboxAgentProposal, draftText: string): void;
   onOpenAiSettings(): void;
   senderHygiene: SenderHygieneHandlers;
+  onOpenDraft?(draftId: string): void;
 }) {
   const { snapshot, loaded, busy, error } = controller;
+  // Older test mocks have no connected-assistant queue fields.
+  const mcpProposals = controller.mcpProposals ?? [];
   const { effectivePrices: aiPrices } = useAiPrices();
-  const [filterAgent, setFilterAgent] = useState<InboxAgentId | "all">("all");
+  const [filterAgent, setFilterAgent] = useState<QueueFilter>("all");
   const [sortOrder, setSortOrder] = useLocalStorageState<AssistantSortOrder>(
     SORT_STORAGE_KEY,
     () => {
@@ -103,22 +114,33 @@ export function AgentsWorkspace({
     reservedWidth: 58 + 340 + 420,
   });
 
-  const visibleProposals = snapshot.proposals.filter(
-    (p) => filterAgent === "all" || p.agentId === filterAgent,
-  );
+  const isConnectedFilter = filterAgent === "connected_assistants";
+  const visibleProposals = isConnectedFilter
+    ? []
+    : snapshot.proposals.filter(
+        (p) => filterAgent === "all" || p.agentId === filterAgent,
+      );
+  const visibleMcpProposals =
+    filterAgent === "all" || isConnectedFilter ? mcpProposals : [];
   const sortedProposals = sortProposals(visibleProposals, sortOrder);
   const safeBatch = sortedProposals.filter(isSafeForBatchArchive);
   const digestItems = sortedProposals.filter((p) => p.kind === "digest_item");
   const sortedDigestRows = sortDigestItems(digestItems);
 
   // Every digest item shares one entry, placed where its highest-sorted item sits in the queue.
+  // Connected-assistant proposals follow the built-in entries, so j/k and
+  // ArrowUp/ArrowDown move through one seamless queue.
   const entries: QueueEntry[] = [];
   for (const proposal of sortedProposals) {
-    if (proposal.kind !== "digest_item") entries.push({ id: proposal.id, proposal });
-    else if (!entries.some((e) => e.id === DIGEST_ENTRY_ID)) entries.push({ id: DIGEST_ENTRY_ID, proposal: null });
+    if (proposal.kind !== "digest_item") entries.push({ kind: "inbox", id: proposal.id, proposal });
+    else if (!entries.some((e) => e.id === DIGEST_ENTRY_ID)) entries.push({ kind: "digest", id: DIGEST_ENTRY_ID, proposal: null });
+  }
+  for (const mcpProposal of visibleMcpProposals) {
+    entries.push({ kind: "mcp", id: mcpProposal.id, mcpProposal });
   }
   const activeEntry = entries.find((e) => e.id === selectedId) ?? entries[0] ?? null;
-  const activeProposal = activeEntry?.proposal ?? null;
+  const activeProposal = activeEntry?.kind === "inbox" ? activeEntry.proposal : null;
+  const activeMcpProposal = activeEntry?.kind === "mcp" ? activeEntry.mcpProposal : null;
   const entryKey = entries.map((e) => e.id).join("|");
 
   useEffect(() => {
@@ -191,6 +213,16 @@ export function AgentsWorkspace({
             if (e.target instanceof HTMLButtonElement) return;
             e.preventDefault();
             onOpenThread(sortedDigestRows[0].threadId);
+          }
+          return;
+        }
+        if (activeEntry?.kind === "mcp") {
+          // Only x (decline) acts on a connected-assistant proposal.
+          // e and Enter must never approve or send one.
+          if (e.key === "x") {
+            e.preventDefault();
+            if (busy) return;
+            void controller.resolveMcpProposal?.(activeEntry.id, "declined");
           }
           return;
         }
@@ -288,9 +320,16 @@ export function AgentsWorkspace({
               className="assistant-queue-select"
               aria-label="Filter by assistant"
               value={filterAgent}
-              onChange={(e) => setFilterAgent(e.target.value as InboxAgentId | "all")}
+              onChange={(e) => setFilterAgent(e.target.value as QueueFilter)}
             >
-              <option value="all">All Suggestions ({snapshot.proposals.length})</option>
+              <option value="all">
+                All Suggestions ({snapshot.proposals.length + mcpProposals.length})
+              </option>
+              {mcpProposals.length > 0 || isConnectedFilter ? (
+                <option value="connected_assistants">
+                  Connected Assistants ({mcpProposals.length})
+                </option>
+              ) : null}
               {snapshot.agents.map((agent) => {
                 const count = snapshot.proposals.filter((p) => p.agentId === agent.agentId).length;
                 return (
@@ -332,8 +371,8 @@ export function AgentsWorkspace({
             <div className="assistant-queue-list" role="listbox" aria-label="Inbox suggestions">
               {entries.map((entry) => {
                 const isSelected = activeEntry?.id === entry.id;
-                const proposal = entry.proposal;
-                if (!proposal) {
+                const proposal = entry.kind === "inbox" ? entry.proposal : null;
+                if (entry.kind === "digest") {
                   const firstRow = sortedDigestRows[0];
                   const digestCount = digestItems.length;
                   return (
@@ -364,6 +403,47 @@ export function AgentsWorkspace({
                     </button>
                   );
                 }
+
+                if (entry.kind === "mcp") {
+                  const mcpProposal = entry.mcpProposal;
+                  const mcpAge = formatShortAge(mcpProposal.createdAt);
+                  const mcpPreview =
+                    mcpProposal.summary && mcpProposal.summary !== mcpProposal.title
+                      ? mcpProposal.summary
+                      : mcpProposal.reason && mcpProposal.reason !== mcpProposal.title
+                        ? mcpProposal.reason
+                        : null;
+                  return (
+                    <button
+                      key={entry.id}
+                      ref={(el) => {
+                        if (el) rowRefs.current.set(entry.id, el);
+                        else rowRefs.current.delete(entry.id);
+                      }}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      className={`assistant-queue-row${isSelected ? " selected" : ""}`}
+                      onClick={() => selectEntry(entry.id)}
+                    >
+                      <div className="assistant-queue-row-top">
+                        <span className="assistant-kind-badge">
+                          {mcpProposal.kind === "send_draft" ? "Send Draft" : "Calendar Invite"}
+                        </span>
+                        {mcpAge ? <span className="assistant-queue-age">{mcpAge}</span> : null}
+                      </div>
+                      <span className="assistant-queue-subject">{mcpProposal.title}</span>
+                      <span className="assistant-queue-sender">
+                        {mcpProposal.clientName}
+                        {showAccount ? ` · ${mcpProposal.accountId}` : ""}
+                      </span>
+                      {mcpPreview ? (
+                        <span className="assistant-queue-preview">{mcpPreview}</span>
+                      ) : null}
+                    </button>
+                  );
+                }
+                if (!proposal) return null;
 
                 const sender = formatProposalParty(proposal);
                 const shortAge = formatShortAge(proposal.threadLastReceivedAt);
@@ -409,13 +489,25 @@ export function AgentsWorkspace({
         <div className="assistant-detail-pane" role="region" aria-label="Suggestion details">
           {!loaded ? (
             <p className="assistant-empty" role="status">Loading inbox assistants…</p>
-          ) : visibleProposals.length === 0 ? (
+          ) : visibleProposals.length === 0 && visibleMcpProposals.length === 0 ? (
             <div className="agent-empty">
               <h2>No pending suggestions</h2>
               <p>
                 Enable one or more assistants in the <strong>Assistants</strong> panel on the right and choose <strong>Run Now</strong> (or set a schedule) to review aging reads, handled threads, and unanswered emails. Nothing is archived or sent without your review.
               </p>
             </div>
+          ) : activeMcpProposal ? (
+            <McpProposalDetail
+              proposal={activeMcpProposal}
+              busy={busy}
+              showAccount={showAccount}
+              onResolve={async (id, decision) =>
+                controller.resolveMcpProposal
+                  ? controller.resolveMcpProposal(id, decision)
+                  : false
+              }
+              onOpenDraft={onOpenDraft}
+            />
           ) : activeEntry?.id === DIGEST_ENTRY_ID ? (
             <StaleReadsDigestCard
               items={digestItems}

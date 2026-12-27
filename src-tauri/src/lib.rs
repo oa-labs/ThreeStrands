@@ -218,6 +218,8 @@ pub(crate) async fn rekey_placeholder_account(accounts: &AccountRegistry, identi
 
 struct AppState {
     agent_runner: agents::Runner,
+    /// Single-execution guard for async MCP proposal resolution.
+    proposal_guard: Arc<crate::services::proposals::ProposalExecutionGuard>,
     database: Arc<Database>,
     /// The pluggable replicated-sync engine (see `replicated_sync.rs`).
     /// Inert unless the beta toggle or `THREESTRANDS_REPLICATED_SYNC` turns
@@ -827,6 +829,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let core = Arc::new(core);
     app.manage(AppState {
         agent_runner: core.agent_runner.clone(),
+        proposal_guard: Arc::new(Default::default()),
         database: core.database.clone(),
         mail_verification,
         replicated_sync: core.replicated_sync.clone(),

@@ -463,6 +463,8 @@ pub(crate) fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + S
         commands::mcp::mcp_add_to_claude_desktop,
         commands::mcp::mcp_list_pending_approvals,
         commands::mcp::mcp_resolve_approval,
+        commands::mcp::mcp_list_proposals,
+        commands::mcp::mcp_resolve_proposal,
         commands::mcp::mcp_list_tokens,
         commands::mcp::mcp_create_token,
         commands::mcp::mcp_revoke_token,
