@@ -264,8 +264,8 @@ fn promise_line(promise: &Value) -> Option<String> {
         return None;
     }
     let thread = promise.get("thread");
-    let subject = thread
-        .and_then(|t| field_str(t, "subject"))
+    let subject = field_str(promise, "subject")
+        .or_else(|| thread.and_then(|t| field_str(t, "subject")))
         .map(|s| one_line(s, 120));
     let excerpt = field_str(promise, "excerpt").map(|e| one_line(e, 120));
     let sent_at = field_str(promise, "sentAt").map(compact_datetime);
@@ -384,7 +384,20 @@ fn event_line(event: &Value) -> Option<String> {
 
 /// Detail lines for one event (single-event tools).
 fn event_detail_lines(event: &Value) -> Option<Vec<String>> {
-    let first = event_line(event)?;
+    if !event.is_object() {
+        return None;
+    }
+    let title = field_str(event, "title").map(|t| one_line(t, 160));
+    let when = event_when(event);
+    if title.is_none() && when.is_empty() && field_str(event, "id").is_none() {
+        return None;
+    }
+    let title = title.unwrap_or_else(|| "(untitled event)".to_string());
+    let first = if when.is_empty() {
+        title
+    } else {
+        format!("{when} {title}")
+    };
     let mut lines = vec![first];
     for (label, key) in [
         ("Location", "location"),
@@ -622,8 +635,21 @@ fn render_get_message_text(data: &Value) -> Option<String> {
 }
 
 fn render_attachment_text(data: &Value) -> Option<String> {
+    if !data.is_object() {
+        return None;
+    }
     if data.get("text").is_none() && data.get("filename").is_none() {
         return None;
+    }
+    if let Some(raw) = data.get("text") {
+        if !raw.is_string() {
+            return None;
+        }
+    }
+    if let Some(raw) = data.get("filename") {
+        if !raw.is_string() && !raw.is_null() {
+            return None;
+        }
     }
     let mut lines: Vec<String> = Vec::new();
     let filename = value_str(data, "filename").unwrap_or_default();
@@ -775,12 +801,25 @@ fn render_id_list_text(data: &Value, key: &str, verb: &str, empty: &str) -> Opti
 }
 
 fn render_message_trust_text(data: &Value) -> Option<String> {
+    if !data.is_object() {
+        return None;
+    }
     let has_available = data.get("available").is_some();
     let trust = data.get("trust");
     if !has_available && trust.is_none() {
         return None;
     }
-    if value_bool(data, "available") == Some(false) {
+    let available = match data.get("available") {
+        Some(Value::Bool(flag)) => Some(*flag),
+        Some(_) => return None,
+        None => None,
+    };
+    if let Some(raw) = trust {
+        if !raw.is_object() && !raw.is_null() {
+            return None;
+        }
+    }
+    if available == Some(false) {
         return Some("No trust information available.".to_string());
     }
     let Some(trust) = trust.filter(|value| value.is_object()) else {
@@ -1259,6 +1298,18 @@ fn render_get_today_text(data: &Value) -> Option<String> {
         || data.get("date").is_some();
     if !has_section || !data.is_object() {
         return None;
+    }
+    for key in ["today", "openPromises", "dueTasks"] {
+        if let Some(raw) = data.get(key) {
+            if !raw.is_array() && !raw.is_null() {
+                return None;
+            }
+        }
+    }
+    if let Some(raw) = data.get("date") {
+        if !raw.is_string() && !raw.is_null() {
+            return None;
+        }
     }
     let mut lines: Vec<String> = Vec::new();
     match field_str(data, "date") {
@@ -1963,7 +2014,7 @@ fn render_transcript_text(data: &Value) -> Option<String> {
     Some(lines.join("\n"))
 }
 
-/// One meeting-context note-source line.
+/// One meeting-context note-source line (title, metadata, and excerpt).
 fn note_source_line(source: &Value) -> Option<String> {
     if !source.is_object() {
         return None;
@@ -1984,6 +2035,15 @@ fn note_source_line(source: &Value) -> Option<String> {
     }
     if !details.is_empty() {
         line.push_str(&format!(" ({})", details.join(", ")));
+    }
+    if let Some(text) = field_str(source, "text") {
+        let excerpt = one_line(text, 200);
+        if !excerpt.is_empty() {
+            line.push_str(&format!(": {excerpt}"));
+            if value_bool(source, "truncated") == Some(true) {
+                line.push_str(" (truncated)");
+            }
+        }
     }
     Some(line)
 }
@@ -2025,13 +2085,24 @@ fn push_meeting_section(
                         format!("- {label}")
                     };
                     if let Some(sources) = value_array(item, "sources") {
-                        let titles: Vec<String> = sources
+                        let snippets: Vec<String> = sources
                             .iter()
-                            .filter_map(|s| field_str(s, "title"))
-                            .map(|t| one_line(t, 80))
+                            .filter_map(|s| {
+                                let title = field_str(s, "title").map(|t| one_line(t, 80))?;
+                                let text = field_str(s, "text")
+                                    .map(|t| one_line(t, 120))
+                                    .unwrap_or_default();
+                                if text.is_empty() {
+                                    Some(title)
+                                } else if value_bool(s, "truncated") == Some(true) {
+                                    Some(format!("{title}: {text} (truncated)"))
+                                } else {
+                                    Some(format!("{title}: {text}"))
+                                }
+                            })
                             .collect();
-                        if !titles.is_empty() {
-                            line.push_str(&format!(": {}", titles.join(", ")));
+                        if !snippets.is_empty() {
+                            line.push_str(&format!(": {}", snippets.join("; ")));
                         }
                     }
                     Some(line)
@@ -2878,6 +2949,9 @@ mod tests {
 
         let responded = render("respond_to_event", &json!({"event": event_json()}));
         assert!(responded.contains("Response: accepted"), "{responded}");
+        assert_eq!(responded.matches("accepted").count(), 1, "{responded}");
+        assert_eq!(responded.matches("cal:ev1").count(), 1, "{responded}");
+        assert_eq!(responded.matches("Room 4").count(), 1, "{responded}");
         assert!(responded.contains("Attendees (2)"), "{responded}");
         assert!(responded.contains("Review the plan."), "{responded}");
     }
@@ -3024,8 +3098,15 @@ mod tests {
                 "thisMeeting": section(json!([{"noteId": "n1", "title": "Sync notes",
                                           "dailyDate": null, "revision": "1",
                                           "kind": "daily", "text": "Discussed roadmap.",
-                                          "truncated": false, "start": 0, "end": 10}])),
-                "previousMeetings": section(json!([])),
+                                          "truncated": true, "start": 0, "end": 10}])),
+                "previousMeetings": section(json!([{"reference": {"account": "you@example.com",
+                                                                   "calendar": "primary",
+                                                                   "eventId": "ev0", "series": null},
+                                                    "start": "2025-12-26T09:00:00Z", "date": null,
+                                                    "sources": [{"noteId": "n0", "title": "Prev notes",
+                                                                 "dailyDate": null, "revision": "1",
+                                                                 "kind": "daily", "text": "Agreed scope.",
+                                                                 "truncated": false, "start": 0, "end": 10}]}])),
                 "seriesNotes": section(json!([])),
                 "relatedNotes": section(json!([])),
                 "conversations": section(json!([{"threadId": "t1", "accountId": "you@example.com",
@@ -3038,7 +3119,12 @@ mod tests {
                                           "kind": "action", "noteId": null, "threadId": null,
                                           "accountId": null, "origin": "meeting",
                                           "candidate": false}])),
-                "promises": section(json!([])),
+                "promises": section(json!([{"messageId": "m9", "threadId": "t9",
+                                            "accountId": "you@example.com",
+                                            "subject": "Send slides",
+                                            "recipients": ["alice@example.com"],
+                                            "excerpt": "I will send the deck Friday.",
+                                            "sentAt": "2026-01-01T12:00:00Z"}])),
                 "files": section(json!([{"source": "mail", "accountId": null, "threadId": "t1",
                                     "messageId": "m1", "noteId": null, "attachmentId": "a1",
                                     "filename": "plan.pdf", "mimeType": "application/pdf",
@@ -3050,9 +3136,17 @@ mod tests {
         assert!(context.contains("Design review"), "{context}");
         assert!(context.contains("This meeting:"), "{context}");
         assert!(context.contains("Sync notes"), "{context}");
+        assert!(context.contains("Discussed roadmap."), "{context}");
+        assert!(context.contains("(truncated)"), "{context}");
+        assert!(context.contains("Prev notes: Agreed scope."), "{context}");
         assert!(context.contains("Roadmap thread"), "{context}");
         assert!(context.contains("[U]"), "{context}");
         assert!(context.contains("Ship plan"), "{context}");
+        assert!(context.contains("Send slides"), "{context}");
+        assert!(
+            context.contains("I will send the deck Friday."),
+            "{context}"
+        );
         assert!(context.contains("Files:"), "{context}");
         assert!(context.contains("plan.pdf"), "{context}");
 
@@ -3126,6 +3220,19 @@ mod tests {
             ("list_threads", Value::Null),
             ("list_events", json!([1, 2, 3])),
             ("get_today", json!("just a string")),
+            (
+                "get_today",
+                json!({"today": "oops", "openPromises": 5, "dueTasks": {}}),
+            ),
+            (
+                "get_message_trust",
+                json!({"available": "yes", "trust": {}}),
+            ),
+            (
+                "get_message_trust",
+                json!({"available": true, "trust": "bad"}),
+            ),
+            ("get_attachment_text", json!({"text": 123})),
             ("list_tasks", json!(42)),
         ];
         for (tool, data) in cases {
