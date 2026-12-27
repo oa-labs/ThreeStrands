@@ -39,6 +39,31 @@ fn mcp_tokens_never_enter_the_settings_export() {
     assert!(!exported.contains("mcp_token") && !exported.contains("mcpToken"));
 }
 
+#[cfg(desktop)]
+#[test]
+fn mcp_proposals_never_enter_the_settings_export() {
+    let db = Database::open_memory();
+    let proposal = db
+        .create_mcp_proposal(&crate::db::mcp_proposals::NewMcpProposal {
+            kind: crate::db::mcp_proposals::McpProposalKind::SendDraft,
+            account_id: "you@example.com".into(),
+            client_name: "Export sentinel client".into(),
+            client_version: "1.0".into(),
+            token_id: None,
+            token_label: None,
+            title: "Export sentinel title z7k3".into(),
+            summary: "Export sentinel summary".into(),
+            reason: Some("Export sentinel reason".into()),
+            payload_json: serde_json::json!({ "draftId": "sentinel-draft" }),
+        })
+        .unwrap();
+    let exported =
+        serde_json::to_string(&build_export_payload(&db, payload().preferences).unwrap()).unwrap();
+    assert!(!exported.contains("Export sentinel"));
+    assert!(!exported.contains(&proposal.id));
+    assert!(!exported.contains("mcp_proposal") && !exported.contains("mcpProposal"));
+}
+
 #[test]
 fn export_size_validation_matches_the_import_limit() {
     assert!(validate_export_size(0).is_ok());
