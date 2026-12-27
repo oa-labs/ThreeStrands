@@ -8,11 +8,15 @@
 //! archive-on-send, and reconciliation behave as for a user send. No
 //! outbox row exists until **Send** is pressed.
 
-use super::{check_id, fail, input_schema, ok, output_schema, parse, send_access_ok, ToolReturn};
+use super::{
+    check_id, fail, input_schema, map_db_error, ok, organize_access_ok, output_schema, parse,
+    send_access_ok, ToolReturn,
+};
 use crate::correspondence::{Correspondence, Draft, OutboxItem, Request};
 use crate::db::mcp::McpActivityOutcome;
+use crate::db::mcp_proposals::{McpProposalKind, McpProposalState, NewMcpProposal};
 use crate::mcp::approval::{ApprovalKind, ApprovalRequest, SendCompletion};
-use crate::mcp::host::ToolContext;
+use crate::mcp::host::{SessionAuth, ToolContext};
 use crate::mcp::policy;
 use crate::mcp::schema::{
     CancelSendIn, CancelSendOut, GetSendStatusIn, GetSendStatusOut, ScheduleSelection, SendDraftIn,
@@ -22,6 +26,7 @@ use rmcp::model::{JsonObject, Tool, ToolAnnotations};
 
 /// Status vocabulary shared by `send_draft` and `get_send_status`.
 const STATUS_AWAITING: &str = "awaiting_approval";
+const STATUS_STAGED: &str = "staged_for_review";
 const STATUS_DECLINED: &str = "declined";
 const STATUS_EDITED: &str = "edited_by_user";
 const STATUS_VOIDED: &str = "voided";
@@ -46,7 +51,7 @@ pub fn is_known_tool(name: &str) -> bool {
 fn define_send_draft() -> Tool {
     Tool::new(
         "send_draft",
-        "Request a send of a draft, optionally scheduled or with archive-on-send. Nothing is queued until the user presses Send in ThreeStrands' approval sheet; a decline, an edit in the composer, or a timeout leaves the outbox empty. On timeout the sheet stays open and the result is `awaiting_approval` with an approval id for `get_send_status`.",
+        "Request a send of a draft, optionally scheduled or with archive-on-send. Nothing is queued until the user presses Send in ThreeStrands' approval sheet; a decline, an edit in the composer, or a timeout leaves the outbox empty. On timeout the sheet stays open and the result is `awaiting_approval` with an approval id for `get_send_status`. With `stageForReview: true` (organize level suffices) the send is instead staged as a pending proposal for later review in Inbox Assistants, returning `staged_for_review` with a `proposalId`; nothing is queued until a human approves it there. `get_send_status` and `cancel_send` accept that proposal id too.",
         std::sync::Arc::new(input_schema::<SendDraftIn>()),
     )
     .with_raw_output_schema(std::sync::Arc::new(output_schema::<SendDraftOut>()))
@@ -510,7 +515,19 @@ async fn thread_participants(context: &ToolContext, draft: &Draft) -> Vec<String
 // ---- send_draft ------------------------------------------------------------
 
 async fn send_draft(context: &ToolContext, arguments: Option<JsonObject>) -> ToolReturn {
-    if let Err(ret) = send_access_ok(context) {
+    // Staging asks only for the organize level, so peek at the raw
+    // arguments to pick the gate before parsing; every other send
+    // keeps the send-level gate (and the interactive sheet).
+    let staged_peek = arguments
+        .as_ref()
+        .and_then(|args| args.get("stageForReview"))
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false);
+    if staged_peek {
+        if let Err(ret) = organize_access_ok(context) {
+            return ret;
+        }
+    } else if let Err(ret) = send_access_ok(context) {
         return ret;
     }
     let input: SendDraftIn = match parse(arguments) {
@@ -584,11 +601,15 @@ async fn send_draft(context: &ToolContext, arguments: Option<JsonObject>) -> Too
             Some(&draft.id),
         );
     }
+    if input.stage_for_review == Some(true) {
+        return stage_send_for_review(context, &input, &draft, archive_on_send).await;
+    }
     // Headless there is no sheet to approve a send: refuse at once
     // instead of enrolling an approval nobody can decide.
     if !crate::mcp::host::allows_interactive_approvals(&context.events) {
         return fail(
-            "send_draft requires interactive approval in the ThreeStrands desktop app",
+            "send_draft requires interactive approval in the ThreeStrands desktop app, \
+             or pass stageForReview: true to stage it for later review in Inbox Assistants",
             McpActivityOutcome::Refused,
             Some(&draft.account),
             None,
@@ -647,6 +668,7 @@ async fn send_draft(context: &ToolContext, arguments: Option<JsonObject>) -> Too
                     SendDraftOut {
                         status: completion.status,
                         approval_id: Some(shown.id),
+                        proposal_id: None,
                         outbox_id: completion.outbox_id,
                         draft_id: completion.draft_id,
                     },
@@ -684,6 +706,7 @@ async fn send_draft(context: &ToolContext, arguments: Option<JsonObject>) -> Too
                 SendDraftOut {
                     status: STATUS_DECLINED.to_string(),
                     approval_id: Some(shown.id),
+                    proposal_id: None,
                     outbox_id: None,
                     draft_id,
                 },
@@ -706,6 +729,7 @@ async fn send_draft(context: &ToolContext, arguments: Option<JsonObject>) -> Too
                 SendDraftOut {
                     status: STATUS_EDITED.to_string(),
                     approval_id: Some(shown.id),
+                    proposal_id: None,
                     outbox_id: None,
                     draft_id,
                 },
@@ -719,12 +743,246 @@ async fn send_draft(context: &ToolContext, arguments: Option<JsonObject>) -> Too
                 SendDraftOut {
                     status: STATUS_AWAITING.to_string(),
                     approval_id: Some(shown.id),
+                    proposal_id: None,
                     outbox_id: None,
                     draft_id,
                 },
                 McpActivityOutcome::TimedOut,
                 Some(&draft.id),
             )
+        }
+    }
+}
+
+/// The capability-token attribution a staged proposal records:
+/// the grant's id and label for token sessions, nothing for
+/// interactive ones (approval there is desktop-only anyway).
+fn token_attribution(context: &ToolContext) -> (Option<String>, Option<String>) {
+    match context.session_auth_snapshot() {
+        SessionAuth::Token(grant) => (Some(grant.id), Some(grant.label)),
+        SessionAuth::Interactive | SessionAuth::InvalidToken => (None, None),
+    }
+}
+
+/// Stages one validated send as a durable proposal instead of opening
+/// the approval sheet. The payload is the exact metadata the sheet
+/// path builds, so desktop approval replays it through `execute_send`
+/// unchanged; nothing reaches the outbox here.
+async fn stage_send_for_review(
+    context: &ToolContext,
+    input: &SendDraftIn,
+    draft: &Draft,
+    archive_on_send: bool,
+) -> ToolReturn {
+    if let Some(reason) = &input.reason {
+        if let Err(error) = policy::check_proposal_reason(reason) {
+            return fail(
+                error,
+                McpActivityOutcome::Refused,
+                Some(&draft.account),
+                None,
+                Some(&draft.id),
+            );
+        }
+    }
+    let participants = thread_participants(context, draft).await;
+    let fresh = new_recipients(draft, &participants);
+    let client_name = context.client_name_snapshot();
+    let client_version = context
+        .client_version
+        .read()
+        .map(|version| version.clone())
+        .unwrap_or_else(|_| "unknown".to_string());
+    let request = match send_request(
+        &client_name,
+        &client_version,
+        &context.session_id,
+        Some("send_draft"),
+        draft,
+        archive_on_send,
+        &input.schedule,
+        &fresh,
+    ) {
+        Ok(request) => request,
+        Err(error) => {
+            return fail(
+                error,
+                McpActivityOutcome::Refused,
+                Some(&draft.account),
+                None,
+                Some(&draft.id),
+            );
+        }
+    };
+    let (token_id, token_label) = token_attribution(context);
+    let new = NewMcpProposal {
+        kind: McpProposalKind::SendDraft,
+        account_id: draft.account.clone(),
+        client_name: request.client_name.clone(),
+        client_version: request.client_version.clone(),
+        token_id,
+        token_label,
+        title: request.title.clone(),
+        summary: request.description.clone(),
+        reason: input.reason.clone(),
+        payload_json: request.metadata.clone(),
+    };
+    let database = context.database.clone();
+    match crate::run_database_task(move || database.create_mcp_proposal(&new)).await {
+        Ok(created) => {
+            crate::services::proposals::emit_proposals_changed(&context.events);
+            let id = created.id;
+            ok_with_outcome(
+                SendDraftOut {
+                    status: STATUS_STAGED.to_string(),
+                    approval_id: Some(id.clone()),
+                    proposal_id: Some(id),
+                    outbox_id: None,
+                    draft_id: draft.id.clone(),
+                },
+                McpActivityOutcome::Ok,
+                Some(&draft.id),
+            )
+        }
+        Err(error) => {
+            let (message, outcome) = map_db_error(error);
+            fail(
+                message,
+                outcome,
+                Some(&draft.account),
+                None,
+                Some(&draft.id),
+            )
+        }
+    }
+}
+
+/// The staged-proposal fallback for `get_send_status`: an approval id
+/// that is not in the live registry may be a durable send proposal.
+/// Only `send_draft` proposals on visible accounts answer; anything
+/// else stays indistinguishable from unknown (`None`).
+async fn staged_send_status(context: &ToolContext, approval_id: &str) -> Option<ToolReturn> {
+    let database = context.database.clone();
+    let id = approval_id.to_string();
+    let proposal = match crate::run_database_task(move || database.get_mcp_proposal(&id)).await {
+        Ok(Some(proposal)) => proposal,
+        _ => return None,
+    };
+    if proposal.kind != McpProposalKind::SendDraft {
+        return None;
+    }
+    if !context.is_account_visible(&proposal.account_id).await {
+        return None;
+    }
+    let draft_id = proposal
+        .payload_json
+        .get("draftId")
+        .and_then(|value| value.as_str())
+        .map(str::to_string);
+    let recorded_outbox = proposal
+        .result_json
+        .as_ref()
+        .and_then(|result| result.get("outboxId"))
+        .and_then(|value| value.as_str())
+        .map(str::to_string);
+    if proposal.state == McpProposalState::Approved {
+        if let Some(outbox_id) = &recorded_outbox {
+            if let Ok(item) = outbox_item(context, outbox_id).await {
+                return Some(ok(
+                    GetSendStatusOut {
+                        status: send_status_for_outbox(&item.state).to_string(),
+                        approval_id: Some(approval_id.to_string()),
+                        outbox_id: Some(item.id.clone()),
+                        draft_id: Some(item.draft.id.clone()),
+                        detail: item.error.clone(),
+                    },
+                    Some(&item.draft.account),
+                    None,
+                    Some(&item.draft.id),
+                    None,
+                ));
+            }
+        }
+    }
+    let status = match proposal.state {
+        McpProposalState::Pending => STATUS_AWAITING,
+        McpProposalState::Declined => STATUS_DECLINED,
+        McpProposalState::EditedByUser => STATUS_EDITED,
+        McpProposalState::Voided => STATUS_VOIDED,
+        McpProposalState::Failed => STATUS_FAILED,
+        McpProposalState::Canceled => "canceled",
+        McpProposalState::Expired => "expired",
+        McpProposalState::Approved => proposal
+            .result_json
+            .as_ref()
+            .and_then(|result| result.get("status"))
+            .and_then(|value| value.as_str())
+            .unwrap_or("undo_pending"),
+    };
+    Some(ok(
+        GetSendStatusOut {
+            status: status.to_string(),
+            approval_id: Some(approval_id.to_string()),
+            outbox_id: recorded_outbox,
+            draft_id: draft_id.clone(),
+            detail: proposal.error.clone(),
+        },
+        Some(&proposal.account_id),
+        None,
+        draft_id.as_deref(),
+        None,
+    ))
+}
+
+/// The staged-proposal fallback for `cancel_send`. The kind and
+/// visibility checks run on the loaded row before anything is
+/// canceled, so a calendar proposal id can never be canceled here.
+async fn cancel_staged_send(context: &ToolContext, approval_id: &str) -> Option<ToolReturn> {
+    let database = context.database.clone();
+    let id = approval_id.to_string();
+    let proposal = match crate::run_database_task(move || database.get_mcp_proposal(&id)).await {
+        Ok(Some(proposal)) => proposal,
+        _ => return None,
+    };
+    if proposal.kind != McpProposalKind::SendDraft {
+        return None;
+    }
+    if !context.is_account_visible(&proposal.account_id).await {
+        return None;
+    }
+    let draft_id = proposal
+        .payload_json
+        .get("draftId")
+        .and_then(|value| value.as_str())
+        .map(str::to_string);
+    let visible = vec![proposal.account_id.clone()];
+    let database = context.database.clone();
+    let id = approval_id.to_string();
+    match crate::run_database_task(move || database.cancel_mcp_proposal(&id, &visible)).await {
+        Ok(Some(_canceled)) => {
+            crate::services::proposals::emit_proposals_changed(&context.events);
+            Some(ok(
+                CancelSendOut {
+                    status: "canceled".to_string(),
+                    outbox_id: None,
+                    draft_id: draft_id.clone(),
+                },
+                Some(&proposal.account_id),
+                None,
+                draft_id.as_deref(),
+                None,
+            ))
+        }
+        Ok(None) => None,
+        Err(error) => {
+            let (message, outcome) = map_db_error(error);
+            Some(fail(
+                message,
+                outcome,
+                Some(&proposal.account_id),
+                None,
+                draft_id.as_deref(),
+            ))
         }
     }
 }
@@ -892,6 +1150,10 @@ async fn get_send_status(context: &ToolContext, arguments: Option<JsonObject>) -
             Some(&completion.draft_id),
             None,
         );
+    }
+    // Not a live approval: it may be a durable staged proposal.
+    if let Some(ret) = staged_send_status(context, approval_id).await {
+        return ret;
     }
     fail(
         "approval not found; send_draft may have been restarted or never started",
@@ -1063,6 +1325,10 @@ async fn cancel_send(context: &ToolContext, arguments: Option<JsonObject>) -> To
             }
         }
     }
+    // Not a live approval: it may be a durable staged proposal.
+    if let Some(ret) = cancel_staged_send(context, approval_id).await {
+        return ret;
+    }
     fail(
         "send not found",
         McpActivityOutcome::Refused,
@@ -1191,5 +1457,478 @@ mod tests {
         assert_eq!(request.kind, crate::mcp::approval::ApprovalKind::Send);
         assert_eq!(request.title, "Send approval");
         assert!(request.description.contains("jane@example.com"));
+    }
+
+    // ---- staged send_for_review dispatch ------------------------------------
+
+    use super::ToolReturn;
+    use crate::db::mcp::{McpAccessLevel, McpActivityOutcome, McpSettings, VerifiedMcpToken};
+    use crate::db::mcp_proposals::{
+        ListMcpProposalsFilter, McpProposalKind, McpProposalState, NewMcpProposal,
+    };
+    use crate::db::Database;
+    use crate::mcp::host::{SessionAuth, ToolContext};
+    use crate::runtime_events::BroadcastEventSink;
+    use rmcp::model::ContentBlock;
+    use std::collections::BTreeSet;
+    use std::sync::{Arc, RwLock};
+
+    const YOU: &str = "you@example.com";
+    const HIDDEN_ACCOUNT: &str = "hidden@example.com";
+
+    struct Harness {
+        database: Arc<Database>,
+        context: ToolContext,
+        receiver: tokio::sync::broadcast::Receiver<crate::runtime_events::RuntimeEvent>,
+    }
+
+    fn token_auth(access: McpAccessLevel) -> SessionAuth {
+        SessionAuth::Token(VerifiedMcpToken {
+            id: "tok-1".into(),
+            label: "worker".into(),
+            access_level: access,
+            visible_accounts: None,
+        })
+    }
+
+    fn harness(
+        access: McpAccessLevel,
+        auth: SessionAuth,
+        visible: Option<BTreeSet<String>>,
+    ) -> Harness {
+        let database = Arc::new(Database::open_memory());
+        database.adopt_account(YOU).unwrap();
+        database.adopt_account(HIDDEN_ACCOUNT).unwrap();
+        let sink = Arc::new(BroadcastEventSink::new());
+        let receiver = sink.subscribe();
+        let correspondence = crate::correspondence::Correspondence {
+            sending_identity: Arc::new(|_| Ok(YOU.to_string())),
+            database: database.clone(),
+            accounts: Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
+            root: std::env::temp_dir(),
+            gate: Arc::new(tokio::sync::RwLock::new(())),
+            edits: Arc::new(tokio::sync::Mutex::new(())),
+            scheduling: Arc::new(tokio::sync::Mutex::new(())),
+            draft_pushes: Arc::new(tokio::sync::Mutex::new(())),
+            draft_events: Arc::new(|_| {}),
+            draft_pull_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        let settings = McpSettings {
+            enabled: true,
+            access_level: access,
+            visible_accounts: visible,
+            ..Default::default()
+        };
+        let context = ToolContext {
+            database: database.clone(),
+            correspondence,
+            auth_config: crate::auth::AuthConfig::default(),
+            recording: None,
+            events: Some(sink),
+            replicated_sync: None,
+            settings: Arc::new(RwLock::new(settings)),
+            client_name: Arc::new(RwLock::new("Test Client".to_string())),
+            client_version: Arc::new(RwLock::new("1.0".to_string())),
+            session_id: "send-test-session".to_string(),
+            approvals: Arc::new(crate::mcp::approval::ApprovalRegistry::new()),
+            tool_call_permits: Arc::new(tokio::sync::Semaphore::new(
+                crate::mcp::policy::MAX_CONCURRENT_TOOL_CALLS,
+            )),
+            session_auth: Arc::new(RwLock::new(auth)),
+        };
+        Harness {
+            database,
+            context,
+            receiver,
+        }
+    }
+
+    fn seed_draft(database: &Database, id: &str, account: &str, to: &str) -> i64 {
+        let mut seeded = Draft {
+            id: id.into(),
+            revision: 1,
+            account: account.into(),
+            from: None,
+            sign: None,
+            mode: "new".into(),
+            source_id: None,
+            thread_id: None,
+            reply_id: None,
+            references: vec![],
+            to: to.into(),
+            cc: String::new(),
+            bcc: String::new(),
+            subject: "Hi".into(),
+            body: "hello".into(),
+            body_html: String::new(),
+            signature: None,
+            forwarded_content: None,
+            forwarded_edit: None,
+            follow_up_task_id: None,
+            completes_task_id: None,
+            offered_times: vec![],
+            attachments: vec![],
+            updated_at: 1,
+            server_draft: None,
+        };
+        database.insert_draft(&mut seeded).unwrap();
+        seeded.revision
+    }
+
+    async fn call(context: &ToolContext, name: &str, args: serde_json::Value) -> ToolReturn {
+        let object = args.as_object().cloned().expect("args object");
+        super::dispatch(context, name, Some(object)).await
+    }
+
+    fn structured<T: serde::de::DeserializeOwned>(ret: &ToolReturn) -> T {
+        let value = ret
+            .result
+            .structured_content
+            .clone()
+            .expect("structured content");
+        serde_json::from_value(value).expect("decode structured content")
+    }
+
+    fn error_text(ret: &ToolReturn) -> String {
+        ret.result
+            .content
+            .iter()
+            .next()
+            .map(|block| match block {
+                ContentBlock::Text(text) => text.text.clone(),
+                other => format!("{other:?}"),
+            })
+            .unwrap_or_default()
+    }
+
+    fn pending_proposals(database: &Database) -> Vec<crate::db::mcp_proposals::McpProposal> {
+        database
+            .list_mcp_proposals(&ListMcpProposalsFilter {
+                state: "pending".into(),
+                account_ids: None,
+                limit: 50,
+                offset: 0,
+            })
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn headless_token_stages_send_for_review() {
+        let mut harness = harness(
+            McpAccessLevel::ReadOrganizeSend,
+            token_auth(McpAccessLevel::ReadOrganize),
+            None,
+        );
+        let revision = seed_draft(&harness.database, "d-stage", YOU, "friend@example.com");
+
+        let ret = call(
+            &harness.context,
+            "send_draft",
+            serde_json::json!({
+                "draftId": "d-stage",
+                "expectedRevision": revision,
+                "stageForReview": true,
+                "reason": "please review",
+            }),
+        )
+        .await;
+        assert_eq!(ret.result.is_error, Some(false), "{}", error_text(&ret));
+        assert_eq!(ret.outcome, McpActivityOutcome::Ok);
+        let out: crate::mcp::schema::SendDraftOut = structured(&ret);
+        assert_eq!(out.status, "staged_for_review");
+        assert!(out.proposal_id.is_some());
+        assert_eq!(out.approval_id, out.proposal_id);
+        assert!(out.outbox_id.is_none());
+        assert_eq!(out.draft_id, "d-stage");
+        assert!(
+            harness.database.outbox().unwrap().is_empty(),
+            "staging queues nothing"
+        );
+        assert!(harness.context.approvals.pending().is_empty());
+
+        let proposal_id = out.proposal_id.clone().expect("proposal id");
+        let stored = harness
+            .database
+            .get_mcp_proposal(&proposal_id)
+            .unwrap()
+            .expect("stored proposal");
+        assert_eq!(stored.kind, McpProposalKind::SendDraft);
+        assert_eq!(stored.state, McpProposalState::Pending);
+        assert_eq!(stored.account_id, YOU);
+        assert_eq!(stored.token_id.as_deref(), Some("tok-1"));
+        assert_eq!(stored.token_label.as_deref(), Some("worker"));
+        assert_eq!(stored.reason.as_deref(), Some("please review"));
+        assert_eq!(stored.payload_json["draftId"], "d-stage");
+        assert_eq!(stored.payload_json["revision"], revision);
+        assert_eq!(stored.title, "Send approval");
+
+        match harness.receiver.try_recv() {
+            Ok(event) => assert_eq!(event.event, "mcp-proposals-changed"),
+            Err(error) => panic!("expected a proposals-changed event: {error}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn staging_validates_revision_and_reason() {
+        let harness = harness(
+            McpAccessLevel::ReadOrganizeSend,
+            token_auth(McpAccessLevel::ReadOrganize),
+            None,
+        );
+        let revision = seed_draft(&harness.database, "d-check", YOU, "friend@example.com");
+
+        let stale = call(
+            &harness.context,
+            "send_draft",
+            serde_json::json!({
+                "draftId": "d-check",
+                "expectedRevision": revision + 1,
+                "stageForReview": true,
+            }),
+        )
+        .await;
+        assert_eq!(stale.result.is_error, Some(true));
+        assert_eq!(stale.outcome, McpActivityOutcome::Refused);
+
+        let long_reason = "r".repeat(crate::mcp::policy::MAX_PROPOSAL_REASON_CHARS + 1);
+        let refused = call(
+            &harness.context,
+            "send_draft",
+            serde_json::json!({
+                "draftId": "d-check",
+                "expectedRevision": revision,
+                "stageForReview": true,
+                "reason": long_reason,
+            }),
+        )
+        .await;
+        assert_eq!(refused.result.is_error, Some(true));
+        assert!(error_text(&refused).contains("reason is over"));
+        assert!(
+            pending_proposals(&harness.database).is_empty(),
+            "refused staging stores nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn read_only_token_cannot_stage_send() {
+        let harness = harness(
+            McpAccessLevel::ReadOnly,
+            token_auth(McpAccessLevel::ReadOnly),
+            None,
+        );
+        let revision = seed_draft(&harness.database, "d-ro", YOU, "friend@example.com");
+        let ret = call(
+            &harness.context,
+            "send_draft",
+            serde_json::json!({
+                "draftId": "d-ro",
+                "expectedRevision": revision,
+                "stageForReview": true,
+            }),
+        )
+        .await;
+        assert_eq!(ret.result.is_error, Some(true));
+        assert_eq!(ret.outcome, McpActivityOutcome::Refused);
+        assert!(pending_proposals(&harness.database).is_empty());
+    }
+
+    #[tokio::test]
+    async fn unstaged_headless_send_keeps_refusal_with_stage_hint() {
+        let harness = harness(
+            McpAccessLevel::ReadOrganizeSend,
+            SessionAuth::Interactive,
+            None,
+        );
+        let revision = seed_draft(&harness.database, "d-live", YOU, "friend@example.com");
+        for args in [
+            serde_json::json!({ "draftId": "d-live", "expectedRevision": revision }),
+            serde_json::json!({
+                "draftId": "d-live",
+                "expectedRevision": revision,
+                "stageForReview": false,
+            }),
+        ] {
+            let ret = call(&harness.context, "send_draft", args).await;
+            assert_eq!(ret.result.is_error, Some(true));
+            let text = error_text(&ret);
+            assert!(
+                text.contains("requires interactive approval in the ThreeStrands desktop app"),
+                "{text}"
+            );
+            assert!(text.contains("stageForReview: true"), "{text}");
+            assert_eq!(ret.outcome, McpActivityOutcome::Refused);
+        }
+        assert!(pending_proposals(&harness.database).is_empty());
+        assert!(harness.context.approvals.pending().is_empty());
+        assert!(harness.database.outbox().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn staged_send_status_and_cancel_fall_back_to_the_proposal() {
+        let mut harness = harness(
+            McpAccessLevel::ReadOrganizeSend,
+            SessionAuth::Interactive,
+            None,
+        );
+        let revision = seed_draft(&harness.database, "d-fallback", YOU, "friend@example.com");
+        let staged: crate::mcp::schema::SendDraftOut = structured(
+            &call(
+                &harness.context,
+                "send_draft",
+                serde_json::json!({
+                    "draftId": "d-fallback",
+                    "expectedRevision": revision,
+                    "stageForReview": true,
+                }),
+            )
+            .await,
+        );
+        let proposal_id = staged.proposal_id.clone().expect("proposal id");
+
+        let status: crate::mcp::schema::GetSendStatusOut = structured(
+            &call(
+                &harness.context,
+                "get_send_status",
+                serde_json::json!({ "approvalId": proposal_id }),
+            )
+            .await,
+        );
+        assert_eq!(status.status, "awaiting_approval");
+        assert_eq!(status.draft_id.as_deref(), Some("d-fallback"));
+        assert!(status.outbox_id.is_none());
+
+        let canceled: crate::mcp::schema::CancelSendOut = structured(
+            &call(
+                &harness.context,
+                "cancel_send",
+                serde_json::json!({ "approvalId": proposal_id }),
+            )
+            .await,
+        );
+        assert_eq!(canceled.status, "canceled");
+        assert_eq!(canceled.draft_id.as_deref(), Some("d-fallback"));
+        // The staging event arrives first; drain it, then the cancel.
+        let mut saw_cancel_event = false;
+        for _ in 0..4 {
+            match harness.receiver.try_recv() {
+                Ok(_event) => saw_cancel_event = true,
+                Err(_) => break,
+            }
+        }
+        assert!(saw_cancel_event, "cancel emits proposals-changed");
+        assert_eq!(
+            harness
+                .database
+                .get_mcp_proposal(&proposal_id)
+                .unwrap()
+                .unwrap()
+                .state,
+            McpProposalState::Canceled
+        );
+
+        let after: crate::mcp::schema::GetSendStatusOut = structured(
+            &call(
+                &harness.context,
+                "get_send_status",
+                serde_json::json!({ "approvalId": proposal_id }),
+            )
+            .await,
+        );
+        assert_eq!(after.status, "canceled");
+    }
+
+    #[tokio::test]
+    async fn staged_fallback_hides_other_kinds_and_hidden_accounts() {
+        let visible: BTreeSet<String> = [YOU.to_string()].into_iter().collect();
+        let harness = harness(
+            McpAccessLevel::ReadOrganizeSend,
+            SessionAuth::Interactive,
+            Some(visible),
+        );
+        let seed_payload = serde_json::json!({ "draftId": "d-x", "revision": 1 });
+        let calendar = harness
+            .database
+            .create_mcp_proposal(&NewMcpProposal {
+                kind: McpProposalKind::CalendarCreate,
+                account_id: YOU.into(),
+                client_name: "Test Client".into(),
+                client_version: "1.0".into(),
+                token_id: None,
+                token_label: None,
+                title: "Invite".into(),
+                summary: "A staged invitation".into(),
+                reason: None,
+                payload_json: seed_payload.clone(),
+            })
+            .unwrap();
+        let hidden_send = harness
+            .database
+            .create_mcp_proposal(&NewMcpProposal {
+                kind: McpProposalKind::SendDraft,
+                account_id: HIDDEN_ACCOUNT.into(),
+                client_name: "Test Client".into(),
+                client_version: "1.0".into(),
+                token_id: None,
+                token_label: None,
+                title: "Send approval".into(),
+                summary: "A staged send".into(),
+                reason: None,
+                payload_json: seed_payload,
+            })
+            .unwrap();
+
+        let missing_status = call(
+            &harness.context,
+            "get_send_status",
+            serde_json::json!({ "approvalId": "does-not-exist" }),
+        )
+        .await;
+        for id in [&calendar.id, &hidden_send.id] {
+            let ret = call(
+                &harness.context,
+                "get_send_status",
+                serde_json::json!({ "approvalId": id }),
+            )
+            .await;
+            assert_eq!(ret.result.is_error, Some(true));
+            assert_eq!(error_text(&ret), error_text(&missing_status));
+        }
+
+        let missing_cancel = call(
+            &harness.context,
+            "cancel_send",
+            serde_json::json!({ "approvalId": "does-not-exist" }),
+        )
+        .await;
+        for id in [&calendar.id, &hidden_send.id] {
+            let ret = call(
+                &harness.context,
+                "cancel_send",
+                serde_json::json!({ "approvalId": id }),
+            )
+            .await;
+            assert_eq!(ret.result.is_error, Some(true));
+            assert_eq!(error_text(&ret), error_text(&missing_cancel));
+        }
+        // Neither fallback attempt touched the stored rows.
+        assert_eq!(
+            harness
+                .database
+                .get_mcp_proposal(&calendar.id)
+                .unwrap()
+                .unwrap()
+                .state,
+            McpProposalState::Pending
+        );
+        assert_eq!(
+            harness
+                .database
+                .get_mcp_proposal(&hidden_send.id)
+                .unwrap()
+                .unwrap()
+                .state,
+            McpProposalState::Pending
+        );
     }
 }

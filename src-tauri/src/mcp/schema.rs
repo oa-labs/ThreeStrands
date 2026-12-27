@@ -530,16 +530,27 @@ pub struct SendDraftIn {
     pub expected_revision: i64,
     pub archive_on_send: Option<bool>,
     pub schedule: Option<ScheduleSelection>,
+    /// Stage the send as a pending proposal for later review in Inbox
+    /// Assistants instead of opening the approval sheet. Needs only the
+    /// organize level; nothing is queued until a human approves it.
+    #[serde(default)]
+    pub stage_for_review: Option<bool>,
+    /// Why this send is being staged, shown to the reviewer (bounded).
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SendDraftOut {
-    /// `undo_pending`, `scheduled`, `declined`, `edited_by_user`, or
+    /// `undo_pending`, `scheduled`, `declined`, `edited_by_user`,
     /// `awaiting_approval` (the sheet is still open; poll with
-    /// `get_send_status`).
+    /// `get_send_status`), or `staged_for_review` (a pending proposal
+    /// waits in Inbox Assistants; its id is `proposalId`, mirrored in
+    /// `approvalId` so existing polling keeps working).
     pub status: String,
     pub approval_id: Option<String>,
+    pub proposal_id: Option<String>,
     pub outbox_id: Option<String>,
     pub draft_id: String,
 }
@@ -999,15 +1010,28 @@ pub struct CreateEventIn {
     /// Inviting anyone opens the approval sheet; an empty list is a
     /// private event that is created at once.
     pub attendees: Option<Vec<String>>,
+    /// With attendees, stage the invitation as a pending proposal for
+    /// later review in Inbox Assistants instead of opening the approval
+    /// sheet. Needs only the organize level; no invitation is sent
+    /// until a human approves it.
+    #[serde(default)]
+    pub stage_for_review: Option<bool>,
+    /// Why this invitation is being staged, shown to the reviewer
+    /// (bounded).
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CalendarWriteOut {
-    /// `created`, `updated`, `declined`, or `awaiting_approval`. A pending
-    /// approval can still be resolved later through the app.
+    /// `created`, `updated`, `declined`, `awaiting_approval`, or
+    /// `staged_for_review` (a pending proposal waits in Inbox
+    /// Assistants; its id is `proposalId`, mirrored in `approvalId`).
+    /// A pending approval can still be resolved later through the app.
     pub status: String,
     pub approval_id: Option<String>,
+    pub proposal_id: Option<String>,
     pub event: Option<CalendarEventView>,
 }
 
@@ -1029,6 +1053,15 @@ pub struct UpdateEventIn {
     pub location: Option<String>,
     pub description: Option<String>,
     pub attendees: Option<Vec<String>>,
+    /// When the change emails guests, stage it as a pending proposal
+    /// for later review in Inbox Assistants instead of opening the
+    /// approval sheet. Needs only the organize level; no invitation is
+    /// sent until a human approves it.
+    #[serde(default)]
+    pub stage_for_review: Option<bool>,
+    /// Why this change is being staged, shown to the reviewer (bounded).
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
