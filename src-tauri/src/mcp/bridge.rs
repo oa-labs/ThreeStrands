@@ -81,11 +81,34 @@ pub fn write_initialize_error<W: Write>(
     writeln!(out, "{}", payload.to_string())
 }
 
+/// Index of the `mcp` word in `args` (program first), allowing
+/// leading `--profile`/`--profile-dir` flags (either form) before
+/// it, so `--profile Work mcp` reaches the helper like `mcp` does.
+/// `None` when the invocation is not an MCP helper launch.
+fn mcp_token_index(args: &[String]) -> Option<usize> {
+    let mut index = 1;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        if arg == "--profile" || arg == "--profile-dir" {
+            index += 2;
+        } else if arg.starts_with("--profile=") || arg.starts_with("--profile-dir=") {
+            index += 1;
+        } else {
+            break;
+        }
+    }
+    match args.get(index).map(String::as_str) {
+        Some("mcp") => Some(index),
+        _ => None,
+    }
+}
+
 /// True when the process was started as `threestrands mcp`.
 pub fn is_mcp_invocation() -> bool {
-    let mut args = std::env::args_os();
-    let _exe = args.next();
-    matches!(args.next().as_deref(), Some(s) if s == "mcp")
+    let args: Vec<String> = std::env::args_os()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    mcp_token_index(&args).is_some()
 }
 
 pub fn wants_launch() -> bool {
@@ -183,11 +206,16 @@ async fn async_main() -> i32 {
     }
 
     // `--launch`: start at most once, then wait to the limit.
+    // The launched app keeps the profile flags (leading or not);
+    // only the program, the `mcp` word itself, and `--launch` drop.
+    let mcp_index = mcp_token_index(&args);
     let extra_args: Vec<String> = args
         .iter()
-        .skip(2)
-        .filter(|arg| *arg != "--launch")
-        .cloned()
+        .enumerate()
+        .filter(|(index, arg)| {
+            *index != 0 && Some(*index) != mcp_index && arg.as_str() != "--launch"
+        })
+        .map(|(_, arg)| arg.clone())
         .collect();
     let launcher = SystemLauncher::with_args(extra_args);
     match launch_and_wait_for_socket(&endpoint, &launcher, LAUNCH_TIMEOUT).await {
@@ -398,6 +426,43 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("turned off"));
+    }
+
+    #[test]
+    fn leading_profile_flags_precede_mcp() {
+        let argv = |rest: &[&str]| -> Vec<String> {
+            std::iter::once("threestrands")
+                .chain(rest.iter().copied())
+                .map(String::from)
+                .collect()
+        };
+        assert_eq!(mcp_token_index(&argv(&["mcp"])), Some(1));
+        assert_eq!(mcp_token_index(&argv(&["mcp", "--launch"])), Some(1));
+        assert_eq!(
+            mcp_token_index(&argv(&["--profile", "Work", "mcp"])),
+            Some(3)
+        );
+        assert_eq!(
+            mcp_token_index(&argv(&["--profile=Work", "mcp", "--launch"])),
+            Some(2)
+        );
+        assert_eq!(
+            mcp_token_index(&argv(&["--profile-dir", "/tmp/p", "mcp"])),
+            Some(3)
+        );
+        assert_eq!(
+            mcp_token_index(&argv(&["--profile-dir=/tmp/p", "mcp"])),
+            Some(2)
+        );
+        assert_eq!(mcp_token_index(&argv(&["--profile", "Work"])), None);
+        assert_eq!(
+            mcp_token_index(&argv(&["--profile", "Work", "daemon"])),
+            None
+        );
+        assert_eq!(mcp_token_index(&argv(&["daemon"])), None);
+        assert_eq!(mcp_token_index(&argv(&[])), None);
+        // A profile value that happens to read `mcp` is not the word.
+        assert_eq!(mcp_token_index(&argv(&["--profile", "mcp"])), None);
     }
 
     #[test]

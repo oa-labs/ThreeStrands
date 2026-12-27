@@ -20,30 +20,39 @@ enum Request {
 
 /// Whether the arguments ask for help or the version. Only arguments before
 /// a `--` count, as with the profile options, and help wins when both are
-/// given. The first argument is the program itself. When a CLI command
-/// (`mail`, `drafts`, `tasks`, etc.) precedes `--help`, carry it so we
-/// print that command's own help without touching the socket or token.
+/// given. The first argument is the program itself. All arguments are
+/// scanned, so either `threestrands mail --help` or
+/// `threestrands --help mail` carries the (canonicalized) CLI command
+/// as the help topic and we print that command's own help without
+/// touching the socket or token. `--profile` values are skipped, so a
+/// profile named after a command is not mistaken for one.
 fn request(args: &[String]) -> Option<Request> {
     let mut version = false;
+    let mut help = false;
     let mut cli_cmd: Option<String> = None;
     let mut i = 1;
     while i < args.len() {
         let arg = args[i].as_str();
         match arg {
             "--" => break,
-            "-h" | "--help" => return Some(Request::Help(cli_cmd)),
+            "-h" | "--help" => help = true,
             "-V" | "--version" => version = true,
             "--profile" | "--profile-dir" => {
                 i += 1; // skip value
             }
             other if other.starts_with('-') => {}
             other => {
-                if cli_cmd.is_none() && crate::cli::args::is_cli_command(other) {
-                    cli_cmd = Some(other.to_string());
+                if cli_cmd.is_none() {
+                    if let Some(canonical) = crate::cli::args::canonical_cli_command(other) {
+                        cli_cmd = Some(canonical.to_string());
+                    }
                 }
             }
         }
         i += 1;
+    }
+    if help {
+        return Some(Request::Help(cli_cmd));
     }
     version.then_some(Request::Version)
 }
@@ -242,6 +251,36 @@ mod tests {
         assert!(mail_help.contains("mail"), "{mail_help}");
         assert_ne!(mail_help, help_text());
         assert_eq!(rendered_help(None), help_text());
+    }
+
+    #[test]
+    fn finds_help_topic_after_the_help_flag() {
+        assert_eq!(
+            request(&args(&["--help", "mail"])),
+            Some(Request::Help(Some("mail".to_string())))
+        );
+        // Aliases canonicalize to the command's own name.
+        assert_eq!(
+            request(&args(&["--help", "cal"])),
+            Some(Request::Help(Some("calendar".to_string())))
+        );
+        assert_eq!(
+            request(&args(&["--help", "task"])),
+            Some(Request::Help(Some("tasks".to_string())))
+        );
+        assert_eq!(
+            request(&args(&["-h", "mail", "list"])),
+            Some(Request::Help(Some("mail".to_string())))
+        );
+        assert_eq!(
+            request(&args(&["--profile=Work", "--help", "mail"])),
+            Some(Request::Help(Some("mail".to_string())))
+        );
+        assert_eq!(
+            request(&args(&["--help", "bogus"])),
+            Some(Request::Help(None)),
+            "an unknown topic falls back to top-level help"
+        );
     }
 
     #[test]

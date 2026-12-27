@@ -25,7 +25,8 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::cli::args::{
-    extract_global_options, is_cli_command, CliAction, CliError, GlobalOptions, EXIT_OK,
+    canonical_cli_command, extract_global_options, suggest_word, CliAction, CliError,
+    GlobalOptions, CLI_COMMANDS, EXIT_OK,
 };
 
 /// Brief fallback usage lines, used when the per-command help text
@@ -48,6 +49,57 @@ fn brief_usage(cmd: &str) -> String {
         }
         other => format!("Usage: threestrands {other} ..."),
     }
+}
+
+/// Whether one argument opens a mail composer or a calendar file,
+/// mirroring the check in `launch_args` (Windows/Linux launch
+/// arguments): a `mailto:` link, or an `.ics` path/`file:` URL.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+fn is_mailto_or_calendar_arg(arg: &str) -> bool {
+    if crate::mail_links::is_mailto(arg) {
+        return true;
+    }
+    // A one-letter scheme is a Windows drive, not a URL.
+    let path = match url::Url::parse(arg) {
+        Ok(url) if url.scheme() == "file" => match url.to_file_path() {
+            Ok(path) => path,
+            Err(()) => return false,
+        },
+        Ok(url) if url.scheme().len() > 1 => return false,
+        _ => Path::new(arg).to_path_buf(),
+    };
+    crate::calendar_files::is_calendar_file(&path)
+}
+
+/// Runs `threestrands help [topic]`: prints top-level or per-command
+/// help without a token or socket (exit 0). An unknown topic is a
+/// usage error (exit 2) with a `did you mean` suggestion drawn from
+/// the words `help::command_help` accepts.
+fn run_help_command(
+    rest: &[String],
+    globals: &GlobalOptions,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    if rest.is_empty() {
+        return print_help(out, None, "");
+    }
+    let topic = rest.join(" ");
+    if help::command_help(Some(&topic)).is_some() {
+        return print_help(out, Some(&topic), &topic);
+    }
+    let mut candidates: Vec<&str> = CLI_COMMANDS.to_vec();
+    candidates.extend([
+        "account", "draft", "task", "note", "cal", "contact", "meeting", "proposal", "event",
+        "tools", "help",
+    ]);
+    let mut message = format!("unknown help topic '{topic}'");
+    if let Some(suggestion) = suggest_word(&rest[0], &candidates) {
+        message.push_str(&format!(" (did you mean '{suggestion}'?)"));
+    }
+    let error = CliError::usage(message);
+    format::write_error(err, &error, globals);
+    error.exit_code
 }
 
 /// Writes help for `topic` (per-command text when available, else
@@ -242,7 +294,7 @@ fn run_cli_request_with_token(
             // recover just the output-mode flags so a `--json`
             // caller still gets a structured error.
             let fallback = GlobalOptions {
-                json: args.iter().any(|arg| arg == "--json"),
+                json: args.iter().any(|arg| arg == "--json" || arg == "-j"),
                 compact: args.iter().any(|arg| arg == "--compact"),
                 help: args.iter().any(|arg| arg == "-h" || arg == "--help"),
                 ..Default::default()
@@ -251,14 +303,58 @@ fn run_cli_request_with_token(
             return Some(error.exit_code);
         }
     };
-    let cmd = rest.first()?.clone();
-    if !is_cli_command(&cmd) {
+    if rest.is_empty() {
+        // No command word: a plain launch (the `--help`/`--version`
+        // forms are handled by `cli_help` before this runs).
+        // `--json`/`--compact` without a command is a usage error
+        // instead of silently opening the GUI.
+        if globals.json || globals.compact {
+            let error = CliError::usage("--json/--compact require a command");
+            format::write_error(err, &error, &globals);
+            return Some(error.exit_code);
+        }
         return None;
     }
-    if globals.help {
-        return Some(print_help(out, Some(&cmd), &cmd));
+    let first = rest[0].clone();
+    // The non-socket entry points own these invocations (they run
+    // before the CLI router in `main`, but may also follow global
+    // flags like `--profile Work`), as do macOS `-psn_*` bundle
+    // launch arguments.
+    if matches!(first.as_str(), "daemon" | "token" | "mcp" | "profiles")
+        || first.starts_with("-psn_")
+    {
+        return None;
     }
-    let action = match parse_command(&cmd, &rest[1..]) {
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    if rest.iter().all(|arg| is_mailto_or_calendar_arg(arg)) {
+        return None;
+    }
+    let Some(cmd) = canonical_cli_command(&first) else {
+        // Unknown word: refuse with a usage error instead of
+        // silently launching the GUI.
+        let mut candidates: Vec<&str> = CLI_COMMANDS.to_vec();
+        candidates.extend(["daemon", "token", "mcp", "profiles", "help"]);
+        let noun = if first.starts_with('-') {
+            "flag"
+        } else {
+            "command"
+        };
+        let mut message = format!("unknown {noun} '{first}'");
+        if let Some(suggestion) = suggest_word(&first, &candidates) {
+            message.push_str(&format!(" (did you mean '{suggestion}'?)"));
+        }
+        message.push_str("\nRun 'threestrands --help' for usage.");
+        let error = CliError::usage(message);
+        format::write_error(err, &error, &globals);
+        return Some(error.exit_code);
+    };
+    if cmd == "help" {
+        return Some(run_help_command(&rest[1..], &globals, out, err));
+    }
+    if globals.help {
+        return Some(print_help(out, Some(cmd), cmd));
+    }
+    let action = match parse_command(cmd, &rest[1..]) {
         Ok(action) => action,
         Err(error) => {
             format::write_error(err, &error, &globals);
@@ -344,6 +440,88 @@ mod tests {
         }
         let (code, _, _) = run(&[], base, None);
         assert_eq!(code, None);
+        // Non-socket entry points and macOS bundle arguments pass
+        // through even behind global flags.
+        for args in [
+            s(&["threestrands", "--profile", "Work", "token", "list"]),
+            s(&["threestrands", "--profile=Work", "daemon"]),
+            s(&["threestrands", "-psn_0_12345"]),
+        ] {
+            let (code, out, err) = run(&args, base, None);
+            assert_eq!(code, None, "{args:?}");
+            assert!(out.is_empty() && err.is_empty(), "{args:?}: {out} {err}");
+        }
+    }
+
+    #[test]
+    fn unknown_commands_and_flags_exit_2_with_a_suggestion() {
+        let base = Path::new("/tmp/tscli-router-unknown");
+        let (code, out, err) = run(&s(&["threestrands", "statsu"]), base, None);
+        assert_eq!(code, Some(2));
+        assert!(out.is_empty());
+        assert!(err.contains("unknown command 'statsu'"), "{err}");
+        assert!(err.contains("did you mean 'status'?"), "{err}");
+        assert!(err.contains("threestrands --help"), "{err}");
+
+        let (code, _, err) = run(&s(&["threestrands", "--bogus"]), base, None);
+        assert_eq!(code, Some(2));
+        assert!(err.contains("unknown flag '--bogus'"), "{err}");
+
+        // The error honors the JSON envelope (via `--json` and `-j`).
+        for flag in ["--json", "-j", "--compact"] {
+            let (code, out, err) = run(&s(&["threestrands", flag, "bogus"]), base, None);
+            assert_eq!(code, Some(2), "{flag}: {err}");
+            assert!(out.is_empty(), "{flag}");
+            let parsed: Value = serde_json::from_str(&err).unwrap();
+            assert_eq!(parsed["ok"], Value::Bool(false), "{flag}: {err}");
+            assert_eq!(parsed["code"], "bad_request", "{flag}: {err}");
+        }
+    }
+
+    #[test]
+    fn json_or_compact_without_a_command_is_a_usage_error() {
+        let base = Path::new("/tmp/tscli-router-empty");
+        for flag in ["--json", "-j", "--compact"] {
+            let (code, out, err) = run(&s(&["threestrands", flag]), base, None);
+            assert_eq!(code, Some(2), "{flag}: {err}");
+            assert!(out.is_empty(), "{flag}");
+            assert!(err.contains("require a command"), "{flag}: {err}");
+        }
+        let (code, _, err) = run(&s(&["threestrands", "--json"]), base, None);
+        assert_eq!(code, Some(2));
+        let parsed: Value = serde_json::from_str(&err).unwrap();
+        assert_eq!(parsed["code"], "bad_request", "{err}");
+    }
+
+    #[test]
+    fn help_command_prints_topic_help_without_a_token() {
+        let base = Path::new("/tmp/tscli-router-help-cmd");
+        let (code, out, err) = run(&s(&["threestrands", "help"]), base, None);
+        assert_eq!(code, Some(0), "{err}");
+        assert!(out.contains("Commands:"), "{out}");
+        assert!(err.is_empty(), "{err}");
+
+        for (args, needle) in [
+            (s(&["threestrands", "help", "mail"]), "mail list"),
+            (s(&["threestrands", "help", "cal"]), "calendar list"),
+            (s(&["threestrands", "help", "task"]), "tasks list"),
+            (s(&["threestrands", "--help", "cal"]), "calendar list"),
+            (s(&["threestrands", "cal", "--help"]), "calendar list"),
+        ] {
+            let (code, out, err) = run(&args, base, None);
+            assert_eq!(code, Some(0), "{args:?}: {err}");
+            assert!(out.contains(needle), "{args:?}: {out}");
+            assert!(err.is_empty(), "{args:?}: {err}");
+        }
+
+        let (code, out, err) = run(&s(&["threestrands", "help", "bogus"]), base, None);
+        assert_eq!(code, Some(2));
+        assert!(out.is_empty());
+        assert!(err.contains("unknown help topic 'bogus'"), "{err}");
+
+        let (code, _, err) = run(&s(&["threestrands", "help", "statsu"]), base, None);
+        assert_eq!(code, Some(2));
+        assert!(err.contains("did you mean 'status'?"), "{err}");
     }
 
     #[test]

@@ -21,7 +21,8 @@ use crate::core_runtime::{CoreRuntime, CoreRuntimeOptions, RuntimeMode};
 use crate::profiles::{default_base_data_dir, resolve_existing_profile, ActiveProfile};
 use crate::runtime_events::{AppEventSink, BroadcastEventSink};
 
-const USAGE: &str = "Usage: threestrands daemon [--profile <NAME> | --profile-dir <DIR>]";
+const USAGE: &str = "Usage: threestrands [--profile <NAME> | --profile-dir <DIR>] daemon \
+                      [--profile <NAME> | --profile-dir <DIR>]";
 
 /// The exact warning printed when the profile has no active tokens.
 const NO_TOKENS_WARNING: &str =
@@ -88,27 +89,32 @@ async fn wait_for_signal() {
 }
 
 /// Parses a `threestrands daemon …` invocation: only the profile
-/// selection flags may follow `daemon`. `None` when the first argument
-/// is not `daemon`; `Err(message)` for anything else (the caller
-/// prints it with [`USAGE`] and exits 2). Help and version flags
-/// never reach here: `cli_help` handles them first.
+/// selection flags may appear, before or after `daemon`. `None` when
+/// no `daemon` word follows the leading profile flags; `Err(message)`
+/// for anything else (the caller prints it with [`USAGE`] and exits
+/// 2). Help and version flags never reach here: `cli_help` handles
+/// them first.
 fn parse_daemon_request(args: &[String]) -> Option<Result<(), String>> {
-    if args.get(1).map(String::as_str) != Some("daemon") {
-        return None;
-    }
     let mut seen_named = false;
     let mut seen_dir = false;
-    let mut index = 2;
+    let mut found = false;
+    let mut index = 1;
     while index < args.len() {
-        let arg = &args[index];
+        let arg = args[index].clone();
         let (inline_value, is_dir, flag) = if let Some(value) = arg.strip_prefix("--profile-dir=") {
             (Some(value.to_string()), true, "--profile-dir")
         } else if let Some(value) = arg.strip_prefix("--profile=") {
             (Some(value.to_string()), false, "--profile")
-        } else if arg.as_str() == "--profile-dir" {
+        } else if arg == "--profile-dir" {
             (None, true, "--profile-dir")
-        } else if arg.as_str() == "--profile" {
+        } else if arg == "--profile" {
             (None, false, "--profile")
+        } else if arg == "daemon" && !found {
+            found = true;
+            index += 1;
+            continue;
+        } else if !found {
+            return None;
         } else {
             return Some(Err(format!(
                 "unknown argument '{arg}' for 'threestrands daemon'"
@@ -146,7 +152,7 @@ fn parse_daemon_request(args: &[String]) -> Option<Result<(), String>> {
             seen_named = true;
         }
     }
-    Some(Ok(()))
+    found.then_some(Ok(()))
 }
 
 /// The MCP endpoint a client connects to for `data_dir`: the socket
@@ -301,6 +307,11 @@ mod tests {
             args(&["daemon", "--profile=Work"]),
             args(&["daemon", "--profile-dir", "/tmp/p"]),
             args(&["daemon", "--profile-dir=/tmp/p"]),
+            // Leading profile flags before `daemon` parse the same.
+            args(&["--profile", "Work", "daemon"]),
+            args(&["--profile=Work", "daemon"]),
+            args(&["--profile-dir", "/tmp/p", "daemon"]),
+            args(&["--profile-dir=/tmp/p", "daemon"]),
         ] {
             assert_eq!(
                 parse_daemon_request(&invocation),
@@ -321,6 +332,9 @@ mod tests {
             args(&["daemon", "--profile="]),
             args(&["daemon", "--profile", "A", "--profile-dir", "B"]),
             args(&["daemon", "--profile-dir", "B", "--profile", "A"]),
+            args(&["--profile", "A", "daemon", "--profile-dir", "B"]),
+            args(&["--profile-dir", "B", "daemon", "--profile", "A"]),
+            args(&["--profile"]),
             args(&["daemon", "--profile", "A", "extra"]),
         ] {
             let result = parse_daemon_request(&invocation).unwrap();

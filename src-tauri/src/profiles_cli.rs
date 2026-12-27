@@ -43,21 +43,80 @@ enum Request {
     Error(String),
 }
 
-/// Whether the arguments ask to list profiles. Only a first argument of
-/// `profiles` counts; `--json` is the only accepted option after it
-/// (`-h`/`--help` are handled earlier by `cli_help`). The first argument
-/// is the program itself.
+/// Whether the arguments ask to list profiles. The `profiles` word
+/// counts after any leading `--profile`/`--profile-dir` (either form)
+/// and `--json`/`-j` globals, so `--json profiles` works like
+/// `profiles --json`; after the word only `--json`/`-j` is accepted
+/// (`-h`/`--help` are handled earlier by `cli_help`). The listing
+/// always covers the default registry, so a leading profile selection
+/// is accepted and validated but does not change what is listed. The
+/// first argument is the program itself.
 fn request(args: &[String]) -> Option<Request> {
-    let mut rest = args.iter().skip(1);
-    if rest.next().map(String::as_str) != Some("profiles") {
+    let mut json = false;
+    let mut named = false;
+    let mut dir = false;
+    let mut index = 1;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        let (inline, is_dir) = match arg {
+            "--profile" => (None, false),
+            "--profile-dir" => (None, true),
+            other if other.starts_with("--profile-dir=") => {
+                (Some(&other["--profile-dir=".len()..]), true)
+            }
+            other if other.starts_with("--profile=") => (Some(&other["--profile=".len()..]), false),
+            "--json" | "-j" => {
+                json = true;
+                index += 1;
+                continue;
+            }
+            _ => break,
+        };
+        let flag = if is_dir { "--profile-dir" } else { "--profile" };
+        let value = match inline {
+            Some(value) => value.to_string(),
+            None => {
+                let Some(next) = args.get(index + 1) else {
+                    return Some(Request::Error(format!("missing value after {flag}")));
+                };
+                index += 1;
+                next.clone()
+            }
+        };
+        if value.trim().is_empty() {
+            return Some(Request::Error(format!("missing value for {flag}")));
+        }
+        if is_dir {
+            if named {
+                return Some(Request::Error(
+                    "specify either --profile or --profile-dir, not both".to_string(),
+                ));
+            }
+            dir = true;
+        } else {
+            if dir {
+                return Some(Request::Error(
+                    "specify either --profile or --profile-dir, not both".to_string(),
+                ));
+            }
+            named = true;
+        }
+        index += 1;
+    }
+    if args.get(index).map(String::as_str) != Some("profiles") {
         return None;
     }
-    let mut json = false;
-    for arg in rest {
-        match arg.as_str() {
-            "--json" => json = true,
-            other => return Some(Request::Error(other.to_string())),
+    index += 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--json" | "-j" => json = true,
+            other => {
+                return Some(Request::Error(format!(
+                    "unknown argument '{other}' for 'threestrands profiles'"
+                )));
+            }
         }
+        index += 1;
     }
     Some(if json { Request::Json } else { Request::Text })
 }
@@ -209,10 +268,7 @@ pub fn print_and_exit_if_requested() {
     };
     if let Request::Error(arg) = &request {
         let mut stderr = std::io::stderr().lock();
-        let _ = writeln!(
-            stderr,
-            "error: unknown argument '{arg}' for 'threestrands profiles'"
-        );
+        let _ = writeln!(stderr, "error: {arg}");
         let _ = writeln!(stderr, "Usage: threestrands profiles [--json]");
         let _ = stderr.flush();
         std::process::exit(2);
@@ -279,16 +335,61 @@ mod tests {
         assert_eq!(request(&args(&["profiles", "--json"])), Some(Request::Json));
         assert_eq!(
             request(&args(&["profiles", "--bogus"])),
-            Some(Request::Error("--bogus".to_string()))
+            Some(Request::Error(
+                "unknown argument '--bogus' for 'threestrands profiles'".to_string()
+            ))
         );
         assert_eq!(
             request(&args(&["profiles", "extra"])),
-            Some(Request::Error("extra".to_string()))
+            Some(Request::Error(
+                "unknown argument 'extra' for 'threestrands profiles'".to_string()
+            ))
         );
         assert_eq!(
             request(&args(&["profiles", "--json", "extra"])),
-            Some(Request::Error("extra".to_string()))
+            Some(Request::Error(
+                "unknown argument 'extra' for 'threestrands profiles'".to_string()
+            ))
         );
+    }
+
+    #[test]
+    fn leading_profile_and_json_globals_precede_profiles() {
+        assert_eq!(request(&args(&["--json", "profiles"])), Some(Request::Json));
+        assert_eq!(
+            request(&args(&["-j", "profiles", "--json"])),
+            Some(Request::Json)
+        );
+        for invocation in [
+            args(&["--profile", "Work", "profiles"]),
+            args(&["--profile=Work", "profiles", "--json"]),
+            args(&["--profile-dir", "/tmp/p", "profiles"]),
+            args(&["--profile-dir=/tmp/p", "profiles"]),
+            args(&["--profile", "Work", "--json", "profiles"]),
+        ] {
+            let expected = if invocation.iter().any(|arg| arg == "--json") {
+                Some(Request::Json)
+            } else {
+                Some(Request::Text)
+            };
+            assert_eq!(request(&invocation), expected, "{invocation:?}");
+        }
+        // Leading profile flags never turn another command into a
+        // profiles request.
+        assert_eq!(request(&args(&["--profile", "Work", "mcp"])), None);
+        assert_eq!(request(&args(&["--json", "daemon"])), None);
+        // Conflicting or valueless selections are errors.
+        for invocation in [
+            args(&["--profile", "A", "--profile-dir", "B", "profiles"]),
+            args(&["--profile-dir=B", "--profile", "A", "profiles"]),
+            args(&["--profile"]),
+            args(&["--profile=", "profiles"]),
+        ] {
+            assert!(
+                matches!(request(&invocation), Some(Request::Error(_))),
+                "{invocation:?}"
+            );
+        }
     }
 
     #[test]

@@ -116,15 +116,28 @@ fn consume_profile_flag(
     Ok(Some(consumed))
 }
 
-/// Parses a `threestrands token …` invocation. `None` when the first
-/// argument is not `token`; `Err(message)` for a malformed one (the
-/// caller prints the message with [`USAGE`] and exits 2). Help and
-/// version flags never reach here: `cli_help` handles them first.
+/// Parses a `threestrands token …` invocation. `None` when no
+/// `token` word follows any leading profile flags; `Err(message)`
+/// for a malformed one (the caller prints the message with
+/// [`USAGE`] and exits 2). Help and version flags never reach here:
+/// `cli_help` handles them first.
 fn parse_token_command(args: &[String]) -> Option<Result<TokenCommand, String>> {
-    if args.get(1).map(String::as_str) != Some("token") {
+    let mut flags = ProfileFlags::default();
+    let mut index = 1;
+    // Leading `--profile`/`--profile-dir` flags may precede `token`
+    // (e.g. `--profile Work token list`); they share validation
+    // with any trailing profile flags.
+    while index < args.len() {
+        match consume_profile_flag(args, index, &mut flags) {
+            Ok(Some(last)) => index = last + 1,
+            Ok(None) => break,
+            Err(message) => return Some(Err(message)),
+        }
+    }
+    if args.get(index).map(String::as_str) != Some("token") {
         return None;
     }
-    let subcommand = match args.get(2).map(String::as_str) {
+    let subcommand = match args.get(index + 1).map(String::as_str) {
         Some("create") => "create",
         Some("list") => "list",
         Some("revoke") => "revoke",
@@ -140,18 +153,23 @@ fn parse_token_command(args: &[String]) -> Option<Result<TokenCommand, String>> 
         }
     };
 
-    Some(parse_token_subcommand(args, subcommand))
+    Some(parse_token_subcommand(args, index + 2, subcommand, flags))
 }
 
-/// Parses the arguments after `threestrands token <subcommand>`.
-fn parse_token_subcommand(args: &[String], subcommand: &str) -> Result<TokenCommand, String> {
-    let mut flags = ProfileFlags::default();
+/// Parses the arguments after `threestrands token <subcommand>`,
+/// carrying any profile flags already consumed before `token`.
+fn parse_token_subcommand(
+    args: &[String],
+    start: usize,
+    subcommand: &str,
+    mut flags: ProfileFlags,
+) -> Result<TokenCommand, String> {
     let mut json = false;
     let mut label: Option<String> = None;
     let mut access = McpAccessLevel::ReadOnly;
     let mut id: Option<String> = None;
 
-    let mut index = 3;
+    let mut index = start;
     while index < args.len() {
         let arg = &args[index];
         if let Some(last) = consume_profile_flag(args, index, &mut flags)? {
@@ -515,6 +533,59 @@ mod tests {
         assert!(parse_token_command(&args(&["token", "bogus"]))
             .unwrap()
             .is_err());
+    }
+
+    #[test]
+    fn leading_profile_flags_precede_token() {
+        assert_eq!(
+            parse_token_command(&args(&["--profile", "Work", "token", "list"]))
+                .unwrap()
+                .unwrap(),
+            TokenCommand::List { json: false }
+        );
+        assert_eq!(
+            parse_token_command(&args(&[
+                "--profile-dir=/tmp/p",
+                "token",
+                "create",
+                "--name",
+                "worker",
+                "--json",
+            ]))
+            .unwrap()
+            .unwrap(),
+            TokenCommand::Create {
+                label: "worker".to_string(),
+                access: McpAccessLevel::ReadOnly,
+                json: true,
+            }
+        );
+        assert_eq!(
+            parse_token_command(&args(&["--profile", "Work", "token", "revoke", "abc-123"]))
+                .unwrap()
+                .unwrap(),
+            TokenCommand::Revoke {
+                id: "abc-123".to_string(),
+                json: false,
+            }
+        );
+        // A leading selection conflicts with a trailing one, and a
+        // leading profile alone is still not a token request.
+        assert!(parse_token_command(&args(&[
+            "--profile",
+            "A",
+            "token",
+            "list",
+            "--profile-dir",
+            "B",
+        ]))
+        .unwrap()
+        .is_err());
+        assert_eq!(parse_token_command(&args(&["--profile", "Work"])), None);
+        assert_eq!(
+            parse_token_command(&args(&["--profile", "Work", "daemon"])),
+            None
+        );
     }
 
     #[test]
