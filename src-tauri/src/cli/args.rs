@@ -524,19 +524,17 @@ pub(crate) fn take_bool_flag(
 /// the system zone has no IANA name.
 #[allow(dead_code)]
 pub(crate) fn default_time_zone() -> String {
-    jiff::tz::TimeZone::system()
-        .iana_name()
-        .map(str::to_string)
+    iana_time_zone::get_timezone()
+        .ok()
+        .filter(|name| name.parse::<chrono_tz::Tz>().is_ok())
         .unwrap_or_else(|| "UTC".to_string())
 }
 
 /// Today's local date in `tz_name` (UTC when the zone is unknown).
 #[allow(dead_code)]
 pub(crate) fn today_in_zone(tz_name: &str) -> chrono::NaiveDate {
-    let tz = jiff::tz::TimeZone::get(tz_name).unwrap_or(jiff::tz::TimeZone::UTC);
-    let now = jiff::Timestamp::now().to_zoned(tz).date();
-    chrono::NaiveDate::from_ymd_opt(now.year() as i32, now.month() as u32, now.day() as u32)
-        .unwrap_or_else(|| chrono::Utc::now().date_naive())
+    let tz: chrono_tz::Tz = tz_name.parse().unwrap_or(chrono_tz::Tz::UTC);
+    chrono::Utc::now().with_timezone(&tz).date_naive()
 }
 
 /// Resolves a date flag value: the case-insensitive keywords
@@ -589,8 +587,7 @@ pub(crate) fn parse_local_or_rfc3339(
     // Only accept exact YYYY-MM-DD[T ]HH:MM[:SS] (length 16 or 19,
     // ASCII digits and fixed separators) so trailing offsets like
     // `+05:00` without seconds, short offsets, zone brackets like
-    // `[Asia/Kolkata]`, or leap second `:60` are rejected instead of
-    // silently stripped/clamped by jiff's civil parser.
+    // `[Asia/Kolkata]`, or leap second `:60` are rejected.
     let mut normalized = raw.to_string();
     let len = normalized.len();
     if len != 16 && len != 19 {
@@ -604,7 +601,7 @@ pub(crate) fn parse_local_or_rfc3339(
     } else {
         "%Y-%m-%dT%H:%M"
     };
-    use chrono::{Datelike, Timelike};
+    use chrono::Timelike;
     let naive = chrono::NaiveDateTime::parse_from_str(&normalized, fmt).map_err(|_| invalid())?;
     // Verify canonical zero-padded layout with no extra junk or leap second (:60).
     if naive.format(fmt).to_string() != normalized || naive.nanosecond() != 0 {
@@ -619,28 +616,18 @@ pub(crate) fn parse_local_or_rfc3339(
             return Err(invalid());
         }
     }
-    let civil = jiff::civil::date(naive.year() as i16, naive.month() as i8, naive.day() as i8).at(
-        naive.hour() as i8,
-        naive.minute() as i8,
-        naive.second() as i8,
-        0,
-    );
-    let tz = jiff::tz::TimeZone::get(tz_name).unwrap_or(jiff::tz::TimeZone::UTC);
-    let zoned = tz.to_ambiguous_zoned(civil).unambiguous().map_err(|err| {
-        CliError::usage(format!(
-            "ambiguous or nonexistent local time for {flag}: '{raw}': {err}"
-        ))
-    })?;
-    // jiff prints the zone in brackets (`...-05:00[America/New_York]`);
-    // the returned string is plain RFC 3339 without it.
-    let full = zoned.to_string();
-    let text = match full.split('[').next() {
-        Some(prefix) => prefix.to_string(),
-        None => full.clone(),
+    use chrono::TimeZone as _;
+    let tz: chrono_tz::Tz = tz_name.parse().unwrap_or(chrono_tz::Tz::UTC);
+    let zoned = match tz.from_local_datetime(&naive) {
+        chrono::LocalResult::Single(dt) => dt,
+        chrono::LocalResult::Ambiguous(_, _) | chrono::LocalResult::None => {
+            return Err(CliError::usage(format!(
+                "ambiguous or nonexistent local time for {flag}: '{raw}'"
+            )));
+        }
     };
-    let utc = chrono::DateTime::parse_from_rfc3339(&text)
-        .map_err(|_| invalid())?
-        .with_timezone(&chrono::Utc);
+    let text = zoned.to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+    let utc = zoned.with_timezone(&chrono::Utc);
     Ok((text, utc))
 }
 

@@ -44,7 +44,9 @@ png = "=0.17.16"
 gethostname = "1.1"
 hex = "0.4.3"
 hmac = "0.13"
-jiff = "0.2"
+# Already compiled unconditionally on all targets via `chrono`; declaring it
+# adds no crate to Cargo.lock.
+iana-time-zone = "0.1"
 log = "0.4"
 mail-builder = "1.0"
 mail-parser = "0.11"
@@ -63,8 +65,6 @@ reqwest = { version = "0.13", default-features = false, features = ["brotli", "d
 # `http_client::builder` installs ring, matching tauri-plugin-updater.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rusqlite = { version = "0.41", features = ["bundled", "functions"] }
-# Bucket URLs and ListObjectsV2 parsing for the S3 sync connector.
-rusty-s3 = { version = "0.10", default-features = false, features = ["rustcrypto", "xml"] }
 # Model Context Protocol server for local AI assistants (docs/mcp-server-design.md).
 rmcp = { version = "3.12.0", default-features = false, features = ["server", "macros"] }
 schemars = "=1.2.2"
@@ -96,9 +96,8 @@ csv = "1"
 cms = { version = "=0.3.0-rc.2", default-features = false, features = ["std"] }
 x509-cert = { version = "0.3", default-features = false, features = ["std"] }
 rsa = { version = "0.10", default-features = false, features = ["std", "encoding", "pkcs1v15"] }
-# Already locked in the tree (via multihash-codetable); declared directly
-# because S/MIME verification must still verify SHA-1-signed mail (and flag
-# it weak) rather than refuse it unread.
+# S/MIME verification must still verify SHA-1-signed mail (and flag it weak)
+# rather than refuse it unread.
 sha1 = "0.11"
 # X.509 path validation for S/MIME signer trust on Linux
 # (smime/trust/pathval.rs), compiled on every target so its tests run on all
@@ -178,8 +177,8 @@ rustls-native-certs = "0.8"
 # file, since Linux has no system certificate store with private keys.
 # Developer-approved 2026-12-22: pkcs12 for the PFX/SafeBag types and the
 # PKCS#12 MAC key derivation, pkcs5 for the PBES2 parameter types only, and
-# pbkdf2. We decrypt PBES2 (AES-CBC) ourselves with aes/cbc, already compiled
-# into the Linux build through keyring's Secret Service store. No des: files
+# pbkdf2. We decrypt PBES2 (AES-CBC) ourselves with aes/cbc, also used by
+# dbus-secret-service's Secret Service session encryption on Linux. No des: files
 # with legacy 3DES/RC2 encryption are refused with a re-export hint.
 # Repeated under [dev-dependencies] so the parser's tests run everywhere.
 pkcs12 = { version = "=0.2.0-rc.0", default-features = false, features = ["kdf"] }
@@ -214,8 +213,8 @@ objc2-core-audio-types = { version = "0.3", default-features = false, features =
 # sets whisper.cpp's build options (GGML_NATIVE=OFF, the deployment target).
 whisper-rs = { version = "0.16", default-features = false, features = ["metal"] }
 # S/MIME signer trust (smime/trust/macos.rs) through Security.framework.
-# Already in the tree through keyring and rustls-platform-verifier with these
-# features; declaring them adds no crate to Cargo.lock.
+# Already in the tree through apple-native-keyring-store and rustls-platform-verifier
+# with these features; declaring them adds no crate to Cargo.lock.
 security-framework = "3"
 security-framework-sys = "2"
 core-foundation = "0.10"

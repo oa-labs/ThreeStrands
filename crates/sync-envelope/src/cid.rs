@@ -2,16 +2,20 @@
 //!
 //! Uses CIDv1 with the "raw" multicodec (0x55) and a sha2-256 multihash.
 
+use cid::multihash::Multihash;
 use cid::Cid;
-use multihash_codetable::{Code, MultihashDigest};
+use sha2::{Digest, Sha256};
 
 const RAW_MULTICODEC: u64 = 0x55;
+const SHA2_256_MULTIHASH: u64 = 0x12;
 
 /// Computes the CIDv1 string for the exact bytes given. The same bytes
 /// always produce the same CID; different bytes (even by one bit) never
 /// collide in practice.
 pub fn compute_cid(bytes: &[u8]) -> String {
-    let hash = Code::Sha2_256.digest(bytes);
+    let digest = Sha256::digest(bytes);
+    let hash = Multihash::<64>::wrap(SHA2_256_MULTIHASH, &digest)
+        .expect("32-byte SHA-256 digest always fits in a 64-byte Multihash");
     Cid::new_v1(RAW_MULTICODEC, hash).to_string()
 }
 
