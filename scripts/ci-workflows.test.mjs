@@ -128,11 +128,11 @@ describe("push-to-master CI triggers", () => {
 });
 
 describe("push-safe build gating", () => {
-  it("linux-build.yml keeps secrets behind the release input and cancels superseded runs", async () => {
+  it("linux-build.yml keeps secrets behind the release input and cancels only superseded push runs", async () => {
     const text = await readWorkflow("linux-build.yml");
     const concurrency = topLevelBlock(text, "concurrency").join("\n");
-    assert.equal(value(concurrency, "group"), "linux-build-${{ github.ref }}");
-    assert.equal(value(concurrency, "cancel-in-progress"), "true");
+    assert.equal(value(concurrency, "group"), "linux-build-${{ github.ref }}-${{ github.event_name }}");
+    assert.equal(value(concurrency, "cancel-in-progress"), "${{ github.event_name != 'workflow_dispatch' }}");
 
     const buildStep = findStep(
       jobSteps(job(text, "linux-amd64") ?? ""),
@@ -157,8 +157,12 @@ describe("push-safe build gating", () => {
     }
   });
 
-  it("android-build.yml keeps the signed Play bundle on manual runs only", async () => {
-    const androidSteps = jobSteps(job(await readWorkflow("android-build.yml"), "build") ?? "");
+  it("android-build.yml never cancels in-progress manual Play bundle builds", async () => {
+    const text = await readWorkflow("android-build.yml");
+    const concurrency = topLevelBlock(text, "concurrency").join("\n");
+    assert.notEqual(value(concurrency, "cancel-in-progress"), "true", "push runs must not cancel manual Play bundle builds");
+
+    const androidSteps = jobSteps(job(text, "build") ?? "");
     const signed = findStep(androidSteps, "Build signed Play bundle");
     assert.ok(signed, "Missing signed Play bundle step");
     assert.match(value(signed, "if") ?? "", /github\.event_name == 'workflow_dispatch'/);
