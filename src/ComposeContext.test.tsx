@@ -224,15 +224,18 @@ describe("ComposeContext", () => {
   });
 
   it("finds open times on request and inserts the chosen ones into the draft", async () => {
-    // Inside the coming week that is searched.
-    const soonAt = (days: number, minutes = 0) => new Date(Math.floor(Date.now() / 1000) * 1000 + days * 86_400_000 + minutes * 60_000).toISOString();
+    // Inside the coming week that is searched, pinned to one instant so later calls can't cross a second boundary.
+    const base = Math.floor(Date.now() / 1000) * 1000;
+    const soonAt = (days: number, minutes = 0) => new Date(base + days * 86_400_000 + minutes * 60_000).toISOString();
 
     const first = soonAt(1);
+    const firstEnd = soonAt(1, 30);
     const second = soonAt(2);
+    const secondEnd = soonAt(2, 30);
     vi.mocked(mailClient.findAvailability).mockResolvedValue({
       candidates: [
-        { start: first, end: soonAt(1, 30), status: "verified" },
-        { start: second, end: soonAt(2, 30), status: "verified" },
+        { start: first, end: firstEnd, status: "verified" },
+        { start: second, end: secondEnd, status: "verified" },
       ],
       checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [],
     });
@@ -254,8 +257,8 @@ describe("ComposeContext", () => {
     fireEvent.click(await within(section).findByRole("button", { name: /^Insert \d+ Windows$/ }));
     expect(props.onInsertTimes).toHaveBeenCalledWith([
       // Each window carries the meeting length, so one no longer than it reads as a plain time.
-      expect.objectContaining({ start: first, end: soonAt(1, 30), window: "zoned", meetingMinutes: 30 }),
-      expect.objectContaining({ start: second, end: soonAt(2, 30), window: "zoned", meetingMinutes: 30 }),
+      expect.objectContaining({ start: first, end: firstEnd, window: "zoned", meetingMinutes: 30 }),
+      expect.objectContaining({ start: second, end: secondEnd, window: "zoned", meetingMinutes: 30 }),
     ]);
     expect(within(section).queryByRole("button", { name: /Draft Reply/ })).not.toBeInTheDocument();
     // Open times are only offered; booking waits for the recipient to pick one.
