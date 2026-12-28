@@ -343,9 +343,9 @@ export function ReplicatedSyncSettings({ onOpenNote }: { onOpenNote?(noteId: str
       <section className="settings-section" aria-label="Replicated Sync">
         <h3>Setup</h3>
         <p className="settings-hint">
-          An end-to-end encrypted alternative to Three Strands Account sync, with no Three
-          Strands-operated server: it replicates directly through a shared folder or S3-compatible storage
-          you choose. Turn it on to set it up on this device.
+          End-to-end encrypted sync with no ThreeStrands-operated server. Replicates
+          workflow data through a shared folder or S3-compatible storage you choose.
+          Turn it on to set up sync or join with a code from another device.
         </p>
         {betaToggle}
         {sectionStatus}
@@ -691,7 +691,7 @@ function SetupChoice({
   if (legacy) {
     return (
       <p className="settings-hint" role="status">
-        This connector holds a sync group from an earlier test version of Three Strands, which this version can’t use
+        This connector holds a sync group from an earlier test version of ThreeStrands, which this version can’t use
         — or a shared folder hasn’t finished syncing yet. If you just set up sync on another device, wait for your sync
         app to finish, then reopen this page. Otherwise update every device, delete this connector’s files (Delete files and
         disconnect, under its settings), add it again, and create a new sync group.

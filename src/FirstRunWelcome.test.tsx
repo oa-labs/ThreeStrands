@@ -264,4 +264,33 @@ describe("FirstRunWelcome", () => {
     expect(screen.getByRole("group", { name: "Account Providers" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Google Calendar/ })).toHaveFocus();
   });
+
+  it("lets a personal Gmail user switch straight from Work Gmail setup to Personal Gmail", () => {
+    const oauthClients = {
+      clients: [],
+      refresh: vi.fn().mockResolvedValue([]),
+      pickFile: vi.fn().mockResolvedValue(null),
+      stageOrgCode: vi.fn(),
+      saveStaged: vi.fn(),
+      cancelStaged: vi.fn().mockResolvedValue(undefined),
+      rename: vi.fn(),
+      remove: vi.fn().mockResolvedValue(undefined),
+      exportOrgCode: vi.fn(),
+    };
+    renderWelcome({
+      authStatus: {
+        configured: false,
+        connected: false,
+        gmailConfigured: false,
+        calendarConfigured: false,
+        bundledCalendar: false,
+        envOverride: false,
+      },
+      oauthClients,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Work Gmail/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Use Personal Gmail" }));
+    expect(screen.getByRole("heading", { name: "Gmail with an App Password" })).toBeInTheDocument();
+  });
 });

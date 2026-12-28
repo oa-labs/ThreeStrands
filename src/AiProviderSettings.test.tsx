@@ -67,10 +67,38 @@ describe("AI Providers settings tab", () => {
     fireEvent.click(within(openRouterItem).getByRole("button", { name: "Save Key" }));
     await waitFor(() => expect(within(openRouterItem).getByRole("status")).toHaveTextContent("API key saved"));
 
-    // Both stay saved simultaneously
+    // Both stay saved simultaneously; the first saved provider is activated automatically.
     expect(within(straitlyItem).getByRole("status")).toHaveTextContent("API key saved");
     expect(within(openRouterItem).getByRole("status")).toHaveTextContent("API key saved");
+    expect(readAiProvider()).toBe("straitly");
     expect(onChange).toHaveBeenCalledTimes(2);
+  });
+
+  it("activates the first saved custom endpoint without an API key and preserves an active provider", async () => {
+    const savedKeys = new Set<string>();
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "ai_migrate_legacy_api_key") return false;
+      if (command === "set_ai_api_key") {
+        const { provider, customEndpointId, key } = args as { provider: string; customEndpointId?: string | null; key: string };
+        const slot = customEndpointId ? `${provider}:${customEndpointId}` : provider;
+        if (key) savedKeys.add(slot);
+        else savedKeys.delete(slot);
+        return undefined;
+      }
+      if (command === "ai_configured_providers") return [...savedKeys];
+      return undefined;
+    });
+
+    render(<AiProvidersSettings />);
+    fireEvent.click(screen.getByRole("button", { name: "Add Custom Endpoint" }));
+    const form = screen.getByRole("region", { name: "Add custom endpoint" });
+    fireEvent.change(within(form).getByLabelText("Name"), { target: { value: "Local Ollama" } });
+    fireEvent.change(within(form).getByLabelText("Endpoint URL"), { target: { value: "http://localhost:11434/v1" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Save Endpoint" }));
+
+    await waitFor(() => expect(readAiProvider()).toBe("custom"));
+    expect(readAiCustomEndpointId()).toBe("local-ollama");
+    expect(readAiEndpoint()).toBe("http://localhost:11434/v1");
   });
 
   it("reflects connection test failures and successes in the provider header status", async () => {

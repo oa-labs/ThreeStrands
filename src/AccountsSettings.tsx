@@ -134,15 +134,15 @@ export function AccountsSettings({
             <span>Choose an account type:</span>
             <button type="button" className="btn" disabled={busyEmail !== null}
               onClick={() => setAccountSetup("gmail-oauth")}>
-              Gmail
+              Work Gmail
             </button>
             <button type="button" className="btn" disabled={busyEmail !== null}
               onClick={() => setAccountSetup("gmail-app-password")}>
-              Gmail with an app password
+              Personal Gmail
             </button>
             <button type="button" className="btn" disabled={busyEmail !== null}
               onClick={() => setAccountSetup("imap")}>
-              IMAP
+              IMAP Account
             </button>
           </div>
         )}
@@ -159,6 +159,7 @@ export function AccountsSettings({
             onStageOrgCode={oauthClients.stageOrgCode}
             onSaveStaged={oauthClients.saveStaged}
             onCancelStaged={oauthClients.cancelStaged}
+            onChoosePersonalGmail={() => setAccountSetup("gmail-app-password")}
             onCancel={() => {
               setAccountSetup(null);
               addButton.current?.focus();
@@ -218,7 +219,7 @@ export function AccountsSettings({
         <div className="accounts-empty">
           <span className="accounts-empty-icon"><Mail size={ICON_SIZE.lg} /></span>
           <strong>No accounts connected</strong>
-          <p>Add a Gmail or IMAP account to start syncing mail.</p>
+          <p>Add a Work Gmail, Personal Gmail, or IMAP account to start syncing mail.</p>
         </div>
       ) : (
         <ul className="accounts-list">

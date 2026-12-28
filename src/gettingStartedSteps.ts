@@ -67,7 +67,7 @@ export const GETTING_STARTED_STEPS: GettingStartedStep[] = [
   {
     id: "setUpAi",
     title: "Set up AI assistance",
-    description: "Connect your own AI account (OpenAI, Claude, Gemini, or local) for summaries, thread chat, and reply drafts.",
+    description: "Connect your own AI account (OpenAI, Anthropic, OpenRouter, or a custom endpoint) for summaries, thread chat, and reply drafts.",
     actionLabel: "Set Up AI",
     docSlug: "ai",
     fact: "aiReady",

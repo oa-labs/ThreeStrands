@@ -45,6 +45,7 @@ export function useTodaySources({
   const tasks = loadedTasks ?? [];
   const [announcement, setAnnouncement] = useState("");
   const [reconnect, setReconnect] = useState<ContactProfile[]>([]);
+  const [hasKeepInTouchContacts, setHasKeepInTouchContacts] = useState<boolean | null>(null);
   const [promises, setPromises] = useState<OpenPromise[]>([]);
   /** Every completed task with a completion time; the Done card keeps the ones finished on the shown day. */
   const [completedTasks, setCompletedTasks] = useState<ThreadTask[]>([]);
@@ -83,8 +84,11 @@ export function useTodaySources({
       setTasks(taskResult.value.filter((task) => isActiveTaskStatus(task.status)).sort(compareTasksForDisplay));
       setCompletedTasks(taskResult.value.filter((task) => task.status === "completed" && task.completedAt));
     }
-    if (contactResult.status === "fulfilled") setReconnect(contactResult.value.filter((profile) => isKeepInTouchDue(profile))
-      .sort((left, right) => (left.keepInTouchDueAt ?? "").localeCompare(right.keepInTouchDueAt ?? "")));
+    if (contactResult.status === "fulfilled") {
+      setHasKeepInTouchContacts(contactResult.value.length > 0);
+      setReconnect(contactResult.value.filter((profile) => isKeepInTouchDue(profile))
+        .sort((left, right) => (left.keepInTouchDueAt ?? "").localeCompare(right.keepInTouchDueAt ?? "")));
+    }
     if (promiseResult.status === "fulfilled") setPromises(promiseResult.value);
     const failed = results.find((result) => result.status === "rejected");
     if (failed?.status === "rejected") throw failed.reason;
@@ -170,7 +174,7 @@ export function useTodaySources({
   }, [applyTaskUpdate, onTasksChanged, reloadPlan]);
 
   return {
-    mail, tasks, loadedTasks, completedTasks, reconnect, promises, openPromises,
+    mail, tasks, loadedTasks, completedTasks, reconnect, hasKeepInTouchContacts, promises, openPromises,
     dismissed, setDismissed, loadingSources, sourceErrors, announcement, setAnnouncement,
     inboxRevision, bumpInboxRevision, inboxRefreshKey, currentReplies,
     refreshToday, trackPromise, applyTaskUpdate, toggleDone,

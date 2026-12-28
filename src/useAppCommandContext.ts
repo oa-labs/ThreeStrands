@@ -84,6 +84,7 @@ type Options = {
     openThreadChat: () => void;
     refreshMail: () => void;
     closeSearch: () => void;
+    checkForUpdates?: () => void;
   };
 };
 
@@ -303,6 +304,7 @@ export function useAppCommandContext({
     openShortcutHelp: () => setShortcutHelpOpen(true),
     openGettingStarted: () => setGettingStartedOpen(true),
     openSettings: () => openSettingsAt(),
+    checkForUpdates: ui.checkForUpdates,
     toggleSchedule,
     openTasks,
     openMailView,
@@ -349,7 +351,7 @@ export function useAppCommandContext({
     recordTriageEvent, includeArchived, toggleChecked, setMessageExpansionOverrides,
     messageStackRef, activeMessageIdRef, runBrief, isTabbedMailbox, searchOpen, setSearchOpen, closeSearch, setMailbox, activeAccountId,
     setActiveSplitInboxId, setLabelTargetIds, setPaletteOpen, setShortcutHelpOpen, setGettingStartedOpen, openSettingsAt,
-    adjustFontScale, toggleTheme, undoLastAction, workspaces.openAgentsView,
+    adjustFontScale, toggleTheme, undoLastAction, workspaces.openAgentsView, ui.checkForUpdates,
   ]);
 
   return context;

@@ -38,6 +38,54 @@ export const endpointKey = (host: string, port: number, security: ImapSecurityMo
 
 export const GMAIL_APP_PASSWORD_HELP = "https://support.google.com/accounts/answer/185833";
 
+type ImapPreset = {
+  id: string;
+  label: string;
+  imapHost: string;
+  imapPort: number;
+  imapSecurity: ImapSecurityMode;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecurity: ImapSecurityMode;
+  hint: string;
+};
+
+const IMAP_PRESETS: readonly ImapPreset[] = [
+  {
+    id: "fastmail",
+    label: "Fastmail",
+    imapHost: "imap.fastmail.com",
+    imapPort: 993,
+    imapSecurity: "implicit_tls",
+    smtpHost: "smtp.fastmail.com",
+    smtpPort: 465,
+    smtpSecurity: "implicit_tls",
+    hint: "Fastmail requires an app password generated in Fastmail Settings → Privacy & Security → Integrations.",
+  },
+  {
+    id: "icloud",
+    label: "iCloud",
+    imapHost: "imap.mail.me.com",
+    imapPort: 993,
+    imapSecurity: "implicit_tls",
+    smtpHost: "smtp.mail.me.com",
+    smtpPort: 587,
+    smtpSecurity: "start_tls",
+    hint: "iCloud Mail requires an Apple Account app-specific password from account.apple.com.",
+  },
+  {
+    id: "proton-bridge",
+    label: "Proton Mail Bridge",
+    imapHost: "127.0.0.1",
+    imapPort: 1143,
+    imapSecurity: "start_tls",
+    smtpHost: "127.0.0.1",
+    smtpPort: 1025,
+    smtpSecurity: "start_tls",
+    hint: "Keep Proton Mail Bridge running locally, use the Bridge password, and check the local IMAP/SMTP certificates below.",
+  },
+];
+
 export function ImapAccountSetup({ onConnected, onCancel, initialEmail, gmailAppPassword = false }: {
   onConnected: (account: Account) => void | Promise<void>;
   onCancel?(): void;
@@ -73,6 +121,21 @@ export function ImapAccountSetup({ onConnected, onCancel, initialEmail, gmailApp
   const [mapping, setMapping] = useState<ImapMailboxMapping | null>(null);
   const [serverSettingsOpen, setServerSettingsOpen] = useState(false);
   const connectionPassword = gmailAppPassword ? password.replace(/\s/g, "") : password;
+  const missingServerSettings = !gmailAppPassword && (!imapHost.trim() || !smtpHost.trim());
+
+  function applyPreset(preset: ImapPreset) {
+    setError(null);
+    setImapHost(preset.imapHost);
+    setImapPort(preset.imapPort);
+    setImapSecurity(preset.imapSecurity);
+    setSmtpHost(preset.smtpHost);
+    setSmtpPort(preset.smtpPort);
+    setSmtpSecurity(preset.smtpSecurity);
+    setImapCertificate(null);
+    setSmtpCertificate(null);
+    setServerSettingsOpen(true);
+    setStatus(preset.hint);
+  }
   const imapEndpoint = endpointKey(imapHost, imapPort, imapSecurity);
   const smtpEndpoint = endpointKey(smtpHost, smtpPort, smtpSecurity);
   // A trust decision belongs to exactly the endpoint that was probed. Editing
@@ -257,7 +320,14 @@ export function ImapAccountSetup({ onConnected, onCancel, initialEmail, gmailApp
             <li>Enter your Gmail address and paste the password below.</li>
           </ol>
         </div>
-      ) : <p>Connect your server and choose which mailboxes to sync.</p>}
+      ) : (
+        <>
+          <p>Connect your server and choose which mailboxes to sync.</p>
+          <p className="settings-hint">
+            Outlook.com and most Microsoft 365 accounts block password IMAP sign-in and aren’t supported yet.
+          </p>
+        </>
+      )}
       <fieldset className="imap-setup-fields" disabled={busy}>
         <label className="settings-field settings-field-row">
           <span>Email Address</span>
@@ -272,9 +342,22 @@ export function ImapAccountSetup({ onConnected, onCancel, initialEmail, gmailApp
           />
         </label>
         {!gmailAppPassword && (
-          <button type="button" className="btn settings-field-offset" onClick={() => void runDiscovery()} disabled={busy || !email.trim()}>
-            Find Settings Automatically
-          </button>
+          <div className="account-provider-picker settings-field-offset" role="group" aria-label="Quick presets">
+            <button type="button" className="btn" onClick={() => void runDiscovery()} disabled={busy || !email.trim()}>
+              Find Settings Automatically
+            </button>
+            {IMAP_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                className="btn btn-sm"
+                disabled={busy}
+                onClick={() => applyPreset(preset)}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
         )}
 
         <label className="settings-field settings-field-row">
@@ -409,6 +492,12 @@ export function ImapAccountSetup({ onConnected, onCancel, initialEmail, gmailApp
               </fieldset>
             </div>
           </details>
+        )}
+
+        {missingServerSettings && (
+          <p className="settings-hint settings-field-detail">
+            Click Find Settings Automatically, pick a preset above, or open Server Settings to enter your server details.
+          </p>
         )}
 
         <div className="imap-setup-actions settings-field-detail">

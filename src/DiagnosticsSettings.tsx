@@ -2,7 +2,15 @@ import { formatDiagnosticDateTime } from "./dateFormatting";
 import { AiDiagnosticsSettings } from "./AiDiagnosticsSettings";
 import { CircleAlert, CircleCheck } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { clearLocalCrashReports, crashReportingEnabled, localCrashReports, setCrashReportingEnabled } from "./crashReporting";
+import {
+  appVersionString,
+  clearLocalCrashReports,
+  crashReportingEnabled,
+  formatLocalCrashReports,
+  localCrashReports,
+  setCrashReportingEnabled,
+} from "./crashReporting";
+import { openDocs } from "./helpDocs";
 import type { RecoveryStatus, SyncStatus } from "./domain";
 import { useSettingsOperation } from "./settingsOperations";
 import { plural } from "./plural";
@@ -88,14 +96,17 @@ export function DiagnosticsSettings({
   recovery,
   accountCount,
   actions,
+  onCheckForUpdates,
 }: {
   status: SyncStatus | null;
   recovery?: RecoveryStatus | null;
   accountCount: number;
   actions?: SyncDiagnosticsActions;
+  onCheckForUpdates?(): void;
 }) {
   const [reporting, setReporting] = useState(crashReportingEnabled);
   const [reportCount, setReportCount] = useState(() => localCrashReports().length);
+  const [copyStatus, setCopyStatus] = useState<string | null>(null);
   const { pending, error, runFor } = useSettingsOperation();
   const failed = status?.failedMutations ?? [];
   const quarantined = status?.quarantinedMessages ?? [];
@@ -208,7 +219,7 @@ export function DiagnosticsSettings({
 
       <h3>Crash Reports</h3>
       <label className="settings-switch">
-        <span>Share Sanitized Crash Reports</span>
+        <span>Save Local Crash Reports</span>
         <input
           type="checkbox"
           checked={reporting}
@@ -219,19 +230,57 @@ export function DiagnosticsSettings({
         />
       </label>
       <span className="settings-hint">
-        Disabled by default. A report holds the error message, stack trace, app
+        Disabled by default. Reports stay saved on this computer so you can
+        review or copy them when reporting an issue — nothing is sent
+        automatically. A report holds the error message, stack trace, app
         version, and browser engine. Email addresses, URLs, quoted text, and
         message headers are redacted, and nothing from your mail is included.
       </span>
-      <button className="btn"
-        disabled={reportCount === 0}
-        onClick={() => {
-          clearLocalCrashReports();
-          setReportCount(0);
-        }}
-      >
-        Clear {plural(reportCount, "local report")}
-      </button>
+      <div className="settings-section-heading-actions">
+        <button
+          type="button"
+          className="btn"
+          disabled={reportCount === 0}
+          onClick={() => {
+            void navigator.clipboard.writeText(formatLocalCrashReports()).then(
+              () => setCopyStatus("Copied"),
+              () => setCopyStatus("Could not copy reports."),
+            );
+          }}
+        >
+          Copy Reports
+        </button>
+        <button
+          type="button"
+          className="btn"
+          disabled={reportCount === 0}
+          onClick={() => {
+            clearLocalCrashReports();
+            setReportCount(0);
+            setCopyStatus(null);
+          }}
+        >
+          Clear {plural(reportCount, "local report")}
+        </button>
+        {copyStatus ? <span className="settings-hint" role="status">{copyStatus}</span> : null}
+      </div>
+
+      <h3>About &amp; Support</h3>
+      <p className="settings-hint">ThreeStrands {appVersionString()}</p>
+      <div className="settings-section-heading-actions">
+        {onCheckForUpdates ? (
+          <button type="button" className="btn" onClick={onCheckForUpdates}>
+            Check for Updates…
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className="btn"
+          onClick={() => { void openDocs("get-help"); }}
+        >
+          Get Help or Report a Problem
+        </button>
+      </div>
     </section>
   );
 }

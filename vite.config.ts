@@ -1,5 +1,10 @@
+import { readFileSync } from "node:fs";
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
+
+const { version: appVersion } = JSON.parse(
+  readFileSync(new URL("./package.json", import.meta.url), "utf8"),
+) as { version: string };
 
 if (process.env.VITEST) {
   // Date and Intl code must not pass or fail depending on the machine. Set
@@ -16,6 +21,7 @@ export default defineConfig(({ command }) => ({
     // The demo client ships only in the dev server, tests, and builds made with
     // DEMO_CLIENT=1; release builds leave it out.
     __DEMO_CLIENT__: JSON.stringify(command === "serve" || process.env.DEMO_CLIENT === "1"),
+    __APP_VERSION__: JSON.stringify(appVersion),
   },
   clearScreen: false,
   server: {

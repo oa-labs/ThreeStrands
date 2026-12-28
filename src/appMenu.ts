@@ -75,7 +75,13 @@ export const MENU_LAYOUT: MenuSection[] = [
   {
     title: "Help",
     role: "help",
-    entries: [command("help.open"), command("gettingStarted.open"), command("shortcuts.open")],
+    entries: [
+      command("help.open"),
+      command("gettingStarted.open"),
+      command("shortcuts.open"),
+      separator,
+      command("help.reportProblem"),
+    ],
   },
 ];
 

@@ -11,6 +11,7 @@ import { AccountMark } from "./AccountMark";
 import { MoreActionsMenu, type MoreAction } from "./MoreActionsMenu";
 import { moveItem, useSettingsOperation } from "./settingsOperations";
 import { ICON_SIZE } from "./iconSizes";
+import { formatShortcut } from "./shortcutLabels";
 import { AccountStatusBadge, AccountDisconnectConfirm, useActiveAccountSyncGroup } from "./accountSettingsParts";
 
 type FocusReturnTarget =
@@ -215,7 +216,7 @@ export function CalendarAccountsSettings({
         <div className="accounts-empty">
           <span className="accounts-empty-icon"><CalendarDays size={ICON_SIZE.lg} /></span>
           <strong>No calendars connected</strong>
-          <p>Connect Google Calendar to use the T shortcut and see your live schedule.</p>
+          <p>Connect Google Calendar to use the {formatShortcut("t")} shortcut and see your live schedule.</p>
         </div>
       ) : (
         <ul className="accounts-list">

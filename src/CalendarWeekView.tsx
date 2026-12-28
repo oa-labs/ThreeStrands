@@ -547,6 +547,12 @@ export function CalendarWeekView({
       </header>
       <div className="calendar-week-body">
         <div className="calendar-week-main">
+        {!loading && !error && accounts.length === 0 ? (
+          <div className="notice" role="status">
+            <span>No calendar accounts connected.</span>
+            <button type="button" className="btn btn-sm btn-primary" onClick={onOpenSettings}>Connect Google Calendar</button>
+          </div>
+        ) : null}
         {error ? (
           <div className="calendar-error-notice" role="alert">
             <p>Calendar couldn’t be loaded. Try again or reconnect in Calendar Accounts.</p>

@@ -222,6 +222,7 @@ export function App() {
   useEffect(() => {
     if (accounts.length > 0 || calendar.accounts.length > 0) setExploringSample(false);
   }, [accounts.length, calendar.accounts.length]);
+  const startupLoading = !accountsLoaded || !calendar.accountsLoaded;
   const showWelcomeCanvas = accountsLoaded && calendar.accountsLoaded
     && accounts.length === 0 && calendar.accounts.length === 0 && !exploringSample;
   const showSampleInbox = accountsLoaded && calendar.accountsLoaded
@@ -569,8 +570,8 @@ export function App() {
   }, [correspondence.sentCount, loadThreadsRef, queryRef]);
 
   useEffect(() => {
-    if (rightWorkspace === null && searchOpen && isTabbedMailbox) searchRef.current?.focus();
-  }, [rightWorkspace, isTabbedMailbox, searchOpen]);
+    if (!startupLoading && rightWorkspace === null && searchOpen && isTabbedMailbox) searchRef.current?.focus();
+  }, [startupLoading, rightWorkspace, isTabbedMailbox, searchOpen]);
 
   const { triageSessionRef, recordTriageEvent } = useTriageSession({ visibleDetail, mailbox, includeArchived, messageStackRef });
   const mutateIds = useThreadMutations({
@@ -880,6 +881,14 @@ export function App() {
     else setGettingStartedForcedOpen(false);
   }, [openGettingStartedPanel]);
 
+  const checkForUpdates = useCallback(() => {
+    checkForAppUpdate()
+      .then((found) => {
+        if (found && typeof found.version === "string") announceAppUpdate(found);
+        else setNotice({ message: "ThreeStrands is up to date." });
+      })
+      .catch((reason: unknown) => setNotice({ message: `Update check failed: ${errorMessage(reason)}` }));
+  }, [setNotice]);
   const context = useAppCommandContext({
     correspondence, reader, workspaces, navigation, selection, newTask, undo, mailboxThreads,
     sampleInbox: showSampleInbox && rightWorkspace === null,
@@ -896,20 +905,13 @@ export function App() {
     view: { mailbox, setMailbox, setActiveSplitInboxId, activeAccountId, selectedId, setSelectedId, isTabbedMailbox },
     ui: { interactionScope, canUnsubscribe, latestMessage, aiSummaryAvailable,
       aiBriefEnabled: aiSummaryFeatureEnabled || aiActionFeatureEnabled, aiChatEnabled: aiChatFeatureEnabled, aiDraftEnabled: aiDraftFeatureEnabled,
-      labelTargetIds, setLabelTargetIds, setUnsubscribeMessageId, setPaletteOpen, setShortcutHelpOpen, setGettingStartedOpen, openSettingsAt, adjustFontScale, toggleTheme, toggleContextPanelFocus, selectAdjacentMessage, getSuggestions, openThreadChat, refreshMail, closeSearch },
+      labelTargetIds, setLabelTargetIds, setUnsubscribeMessageId, setPaletteOpen, setShortcutHelpOpen, setGettingStartedOpen, openSettingsAt, adjustFontScale, toggleTheme, toggleContextPanelFocus, selectAdjacentMessage, getSuggestions, openThreadChat, refreshMail, closeSearch, checkForUpdates },
   });
 
   const {
     executeCommand, executeById, paletteExtraCommands, runOnSelection,
   } = useCommandExecution({ context, accounts, accountSplitInboxes, checkedIds, mutateIds, rememberUndo, setNotice });
-  useAppMenu(context, executeCommand, useCallback(() => {
-    checkForAppUpdate()
-      .then((found) => {
-        if (found && typeof found.version === "string") announceAppUpdate(found);
-        else setNotice({ message: "ThreeStrands is up to date." });
-      })
-      .catch((reason: unknown) => setNotice({ message: `Update check failed: ${errorMessage(reason)}` }));
-  }, [setNotice]));
+  useAppMenu(context, executeCommand, checkForUpdates);
   const senderActions = useMemo<SenderActions>(() => ({
     splits: splitInboxCatalog.splitInboxes,
     onUnsubscribe: canUnsubscribe ? () => executeById("thread.unsubscribe") : undefined,
@@ -1153,7 +1155,9 @@ export function App() {
     <AccountScopeProvider accounts={accounts} activeAccountId={activeAccountId}>
     <RecordingContext.Provider value={recording}>
     <>
-    {showWelcomeCanvas ? (
+    {startupLoading ? (
+      <main className="app-loading" aria-busy="true" aria-label="Loading ThreeStrands" />
+    ) : showWelcomeCanvas ? (
       <FirstRunWelcome
         authStatus={mailAccounts.authStatus}
         oauthClients={googleOAuthClients}
@@ -1258,7 +1262,7 @@ export function App() {
               <CommandIcon size={ICON_SIZE.lg} />
             </button>
           </HoverTooltip>
-          {gettingStarted.visible && !gettingStartedInlineInContext && !gettingStartedInlineInToday && !showSampleInbox ? (
+          {gettingStarted.visible && !gettingStartedInlineInContext && !gettingStartedInlineInToday && (!showSampleInbox || !mailInView) ? (
             <HoverTooltip title={`Getting started · ${gettingStarted.remaining} left`}>
               <button className="nav-button" aria-label={`Getting Started, ${gettingStarted.remaining} Steps Left`} onClick={openGettingStartedPanel}>
                 <ListChecks size={ICON_SIZE.lg} />
@@ -1538,6 +1542,7 @@ export function App() {
         onEditTask={(task) => setTaskEditor({ kind: "edit", task })}
         onTasksChanged={() => { setTaskRevision((current) => current + 1); void refreshTaskIndicators(); }}
         onOpenCalendar={(day) => openCalendarView(day)}
+        onOpenCalendarSettings={() => openSettingsAt("calendarAccounts")}
         onEventCreated={() => void refreshCalendarOptions().catch(logBackgroundFailure("Calendar listing"))}
         onOpenContact={contactCardActions.onOpenContact}
         onboarding={gettingStartedInlineInToday ? renderGettingStartedPanel(false, gettingStartedCollapsed) : null}
@@ -1677,6 +1682,7 @@ export function App() {
           recoveryStatus,
           syncDiagnostics,
           onAiConfigChange: refreshAiAvailability,
+          onCheckForUpdates: checkForUpdates,
           onSettingsImported: async (result) => { await applyImportedSettings(result); await signatureLibrary.refresh(); },
           onOpenNote: (noteId) => { setSettingsOpen(false); workspaces.openConflictNote(noteId); },
         } : null}

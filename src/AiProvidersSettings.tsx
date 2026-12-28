@@ -135,6 +135,12 @@ export function AiProvidersSettings({
     setSlotConnectionStatus(slot, null);
     try {
       await setAiApiKey(value, provider, customEndpointId);
+      if (readAiProvider() === "none") {
+        saveAiProvider(provider);
+        if (provider === "custom" && customEndpointId) {
+          saveAiCustomEndpointId(customEndpointId);
+        }
+      }
       setKeyInputs((current) => ({ ...current, [slot]: "" }));
       await refreshConfigured(customEndpoints);
       onChange?.();
@@ -204,6 +210,11 @@ export function AiProvidersSettings({
       } catch (reason) {
         setAddError(errorMessage(reason));
       }
+    }
+    if (readAiProvider() === "none") {
+      saveAiProvider("custom");
+      saveAiCustomEndpointId(id);
+      saveAiEndpoint(endpoint);
     }
     setNewName("");
     setNewEndpoint("");
@@ -554,7 +565,7 @@ export function AiProvidersSettings({
 
       {onOpenModelsSettings ? (
         <p className="settings-hint">
-          Choose which connected provider and models power email, chat, and recaps in{" "}
+          Your first configured provider is activated automatically. Switch providers or models anytime in{" "}
           <button type="button" className="btn-link" onClick={onOpenModelsSettings}>
             Settings &amp; Models
           </button>.

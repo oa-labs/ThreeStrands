@@ -193,6 +193,11 @@ export function GoalDialog({
           void commit();
         }
       }}>
+        {!editing && !defaultAccountId && accountOptions.length === 0 ? (
+          <p className="settings-hint" role="status">
+            Connect a mail or calendar account in Settings before adding a goal.
+          </p>
+        ) : null}
         {!editing && !defaultAccountId && accountOptions.length > 1 ? <label>
           <span>Account</span>
           <select value={drafts.accountId} onChange={(event) => change({ accountId: event.target.value, parentGoalId: "" })} required>

@@ -807,7 +807,7 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
             <button type="button" className="segment" aria-pressed={layout === "list"} onClick={() => changeLayout("list")}><List size={ICON_SIZE.md} />List</button>
             <button type="button" className="segment" aria-pressed={layout === "board"} onClick={() => changeLayout("board")}><Columns3 size={ICON_SIZE.md} />Board</button>
           </div>
-          {onCreateTask ? <button type="button" className="btn task-add-button" onClick={startNew}><Plus size={ICON_SIZE.md} />Add Task…</button> : null}
+          {onCreateTask && (Boolean(accountId) || accountOptions.length > 0) ? <button type="button" className="btn task-add-button" onClick={startNew}><Plus size={ICON_SIZE.md} />Add Task…</button> : null}
         </div>
       </header>
       {noteWarnings.map(([id, title, warning]) => <p key={id} className="form-error" role="alert">{title}: {warning}. Tasks from this note are unavailable. <button className="btn-link" onClick={() => onOpenNote?.(id)}>Open Note</button></p>)}
@@ -823,7 +823,13 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
         </div>
       ) : null}
       {loading ? <p className="tasks-status">Loading tasks…</p> : null}
-      {!loading && tasks.length === 0 ? <p className="tasks-status">No tasks yet. Press d to add one.</p> : null}
+      {!loading && tasks.length === 0 ? (
+        <p className="tasks-status">
+          {!accountId && accountOptions.length === 0
+            ? "Connect a mail or calendar account in Settings to add tasks."
+            : "No tasks yet. Press d to add one."}
+        </p>
+      ) : null}
       <div className={`tasks-workspace-body${board ? " tasks-board-layout" : ""}`}>
         <div className={board ? "tasks-board-pane" : "tasks-list-pane"}>
           <div className="task-toolbar">

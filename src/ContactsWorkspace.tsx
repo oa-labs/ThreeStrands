@@ -411,7 +411,7 @@ export function ContactsWorkspace({onOpenThread,onOpenNote,onCompose,onSaved,onO
             {profile?<ContactFilesSection key={`${profile.id}:${profileRevision}`} contactId={profile.id} onShowMessage={threadId=>onOpenThread(threadId)}/>:null}
             {timeline.length?<RecentEmailsSection items={timeline} limit={CONTACT_RECENT_EMAIL_ROWS} onOpenThread={onOpenThread} onLoadOlder={timelineHasMore?()=>void loadOlder():undefined}/>:null}
           </aside>:null}
-        </div>:<div className="contacts-empty-state"><ContactRound size={ICON_SIZE.display}/><p>Select a contact to see their details</p></div>}
+        </div>:<div className="contacts-empty-state"><ContactRound size={ICON_SIZE.display}/><p>{profiles.length===0&&!needle?"No contacts yet. Add a contact to get started.":"Select a contact to see their details"}</p></div>}
       </section>
     </div>
     {creating?<NewContactModal onClose={()=>setCreating(false)} onCreated={onNewContactCreated}/>:null}

@@ -491,9 +491,11 @@ export function AgentsWorkspace({
             <p className="assistant-empty" role="status">Loading inbox assistants…</p>
           ) : visibleProposals.length === 0 && visibleMcpProposals.length === 0 ? (
             <div className="agent-empty">
-              <h2>No pending suggestions</h2>
+              <h2>{accounts.length === 0 ? "No mail account connected" : "No pending suggestions"}</h2>
               <p>
-                Enable one or more assistants in the <strong>Assistants</strong> panel on the right and choose <strong>Run Now</strong> (or set a schedule) to review aging reads, handled threads, and unanswered emails. Nothing is archived or sent without your review.
+                {accounts.length === 0
+                  ? "Connect a mail account to run Inbox Assistants."
+                  : <>Enable one or more assistants in the <strong>Assistants</strong> panel on the right and choose <strong>Run Now</strong> (or set a schedule) to review aging reads, handled threads, and unanswered emails. Nothing is archived or sent without your review.</>}
               </p>
             </div>
           ) : activeMcpProposal ? (

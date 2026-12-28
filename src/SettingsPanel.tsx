@@ -148,6 +148,7 @@ export function Settings({
   recoveryStatus,
   syncDiagnostics,
   onAiConfigChange,
+  onCheckForUpdates,
   onSettingsImported,
   onOpenNote,
 }: {
@@ -169,6 +170,7 @@ export function Settings({
   recoveryStatus: RecoveryStatus | null;
   syncDiagnostics?: SyncDiagnosticsActions;
   onAiConfigChange(): void;
+  onCheckForUpdates?(): void;
   onSettingsImported(result: SettingsImportResult): Promise<void>;
   /** Closes Settings and opens a note in Notes. */
   onOpenNote?(noteId: string): void;
@@ -506,6 +508,7 @@ export function Settings({
               recovery={recoveryStatus}
               accountCount={mailAccounts.accounts.length}
               actions={syncDiagnostics}
+              onCheckForUpdates={onCheckForUpdates}
             />
           ) : null}
           {section === "appProfiles" ? <ProfilesSettings /> : null}

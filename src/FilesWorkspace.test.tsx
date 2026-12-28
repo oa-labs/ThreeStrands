@@ -157,7 +157,7 @@ describe("Files workspace", () => {
     const props={accountId:report.accountId,accountIds:[report.accountId],onOpenThread:vi.fn()};
     const view=render(<FilesWorkspace {...props} />);
     expect(await screen.findByText(/3 calendar invitations hidden/)).toBeInTheDocument();
-    expect(screen.getByText("No files match these filters.")).toBeInTheDocument();
+    expect(screen.getByText("No files yet.")).toBeInTheDocument();
     expect(query).toHaveBeenLastCalledWith(expect.objectContaining({excludeCalendar:true}));
     fireEvent.click(screen.getByRole("button",{name:"Show invitations"}));
     await waitFor(() => expect(query).toHaveBeenLastCalledWith(expect.not.objectContaining({excludeCalendar:true})));

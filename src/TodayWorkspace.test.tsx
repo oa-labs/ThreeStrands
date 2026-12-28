@@ -1536,6 +1536,9 @@ describe("TodayWorkspace", () => {
       expect(inbox().queryByText("Ada Lovelace")).not.toBeInTheDocument();
       chooseSource("Contacts"); expect(inbox().getByText("Ada Lovelace")).toBeInTheDocument();
       cleanup(); vi.mocked(mailClient.listKeepInTouch).mockResolvedValue([]); renderToday();
+      await inbox().findByText("No contacts with Keep in Touch reminders yet.");
+      expect(inbox().queryByRole("article")).not.toBeInTheDocument();
+      cleanup(); vi.mocked(mailClient.listKeepInTouch).mockResolvedValue([contact("grace", "Grace Hopper", daysFromNow(14))]); renderToday();
       await inbox().findByText("You're up to date with all keep in touch contact goals");
       expect(inbox().queryByRole("article")).not.toBeInTheDocument();
     });
