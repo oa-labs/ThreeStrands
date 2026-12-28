@@ -293,7 +293,25 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
     && (allView ? showOlderDone || !isStaleCompleted(task) : taskMatchesView(task, view, now)),
   ) })), [allView, now, showOlderDone, boardSortedTasks, view]);
   // A date or Waiting filter narrows open work, so the board drops the Done column rather than show it permanently empty.
-  const visibleBoardColumns = allView ? boardColumns : boardColumns.filter((column) => column.name !== "Done");
+  const visibleBoardColumns = useMemo(() => allView ? boardColumns : boardColumns.filter((column) => column.name !== "Done"), [allView, boardColumns]);
+  const previousBoardColumns = useRef(new Map<string, number>());
+  useLayoutEffect(() => {
+    const next = new Map<string, number>();
+    if (board) {
+      for (const { name, tasks } of visibleBoardColumns) {
+        const index = TASK_BOARD_COLUMNS.indexOf(name);
+        for (const task of tasks) {
+          next.set(task.id, index);
+          const previous = previousBoardColumns.current.get(task.id);
+          if (previous !== undefined && previous !== index) {
+            const card = taskCards.current.get(task.id);
+            if (card) card.dataset.columnArrival = previous < index ? "right" : "left";
+          }
+        }
+      }
+    }
+    previousBoardColumns.current = next;
+  }, [board, visibleBoardColumns]);
   const [cardDrag, setCardDrag] = useState<CardDrag | null>(null);
   const [statusMenuTaskId, setStatusMenuTaskId] = useState<string | null>(null);
   const suppressCardClick = useRef(false);
@@ -637,12 +655,11 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
     const StatusIcon = STATUS_ICONS[task.status];
     const statusMenu = board ? <MoreActionsMenu
       className="task-status-menu"
-      triggerClassName={`task-board-status task-board-status-${task.status}`}
+      triggerClassName="task-board-status"
       compact
       label={`Change status of ${task.title}`}
       description={`Status: ${STATUS_NAMES[task.status]}`}
       disabled={task.noteSource?.conflicted}
-      icon={<StatusIcon size={ICON_SIZE.md} aria-hidden="true" />}
       open={statusMenuTaskId === task.id}
       onOpenChange={(open) => setStatusMenuTaskId((current) => open ? task.id : current === task.id ? null : current)}
       onBeforeOpen={() => setSelectedTaskId(task.id)}
@@ -717,8 +734,20 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
       } : undefined}
     >
       {board ? <div className="task-card-head">
-        {statusMenu}
+        <button type="button"
+          className={`btn-icon btn-icon-sm task-board-status task-board-status-${task.status}`}
+          disabled={task.noteSource?.conflicted}
+          aria-label={active ? `Complete ${task.title}` : `Reopen ${task.title}`}
+          aria-description={`Status: ${STATUS_NAMES[task.status]}`}
+          onClick={() => {
+            setSelectedTaskId(task.id);
+            void setStatus(task, active ? "completed" : "open");
+          }}
+        >
+          <StatusIcon size={ICON_SIZE.sm} aria-hidden="true" />
+        </button>
         <div className="task-card-body">{main}{noteLink}</div>
+        {statusMenu}
       </div> : <>{main}{noteLink}</>}
       {board ? followUp ? <div className="task-board-footer">{followUp}</div> : null : <>
         <button type="button" disabled={task.noteSource?.conflicted} className="btn-icon btn-icon-sm task-status-button" aria-label={active ? `Complete ${task.title}` : `Reopen ${task.title}`} onClick={() => void setStatus(task, active ? "completed" : "open")}>

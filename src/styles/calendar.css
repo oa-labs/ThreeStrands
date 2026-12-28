@@ -499,7 +499,6 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .task-goal-filter-chip { display: inline-flex; align-items: center; gap: var(--space-1); max-width: 100%; padding: var(--space-1) var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-pill); background: color-mix(in srgb, var(--accent) 10%, var(--surface)); color: var(--text); font: inherit; font-size: var(--text-meta); cursor: pointer; }
 .task-goal-filter-chip span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-quick-add-goal { display: flex; align-items: center; gap: var(--space-1); margin: 0; color: var(--secondary); font-size: var(--text-meta); }
-.task-card-main small.task-card-goal { max-width: 100%; overflow: hidden; color: var(--secondary); text-overflow: ellipsis; white-space: nowrap; }
 .goal-dialog-footer { align-items: center; }
 .goal-delete-confirm { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1-5); }
 .goal-stale { color: var(--warning); font-weight: var(--weight-semibold); }
@@ -529,7 +528,6 @@ body.task-block-dragging, body.task-block-dragging * { cursor: grabbing !importa
 .tasks-workspace .tasks-list section + section { margin-top: var(--space-6); }
 .tasks-workspace .task-card { min-height: 66px; margin: var(--space-2) 0; border-radius: var(--radius-md); }
 .tasks-workspace .task-card-main { padding: var(--space-3) var(--space-4); }
-.tasks-workspace .task-card-main strong { font-size: var(--text-body); }
 .task-detail-modal { width: min(var(--dialog-w-md), calc(100vw - var(--dialog-edge))); max-height: calc(100vh - 80px); }
 .task-detail-form:focus { outline: none; }
 .task-detail-title-field input { font-weight: var(--weight-semibold); }
