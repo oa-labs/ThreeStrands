@@ -208,6 +208,10 @@ export function FirstRunWelcome({
                   onStageOrgCode={oauthClients.stageOrgCode}
                   onSaveStaged={oauthClients.saveStaged}
                   onCancelStaged={oauthClients.cancelStaged}
+                  onChoosePersonalGmail={() => {
+                    setProvider("gmail-app-password");
+                    setError(null);
+                  }}
                   onCancel={() => {
                     setProvider(null);
                     setError(null);

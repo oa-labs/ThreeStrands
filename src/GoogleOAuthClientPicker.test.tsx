@@ -48,7 +48,7 @@ describe("Google sign-in setup picker", () => {
     expect(screen.getByRole("button", { name: "Import Setup File…" })).not.toHaveClass("btn-primary");
 
     fireEvent.click(screen.getByRole("button", { name: "Learn How Google Setup Works" }));
-    expect(openUrl).toHaveBeenCalledWith("https://www.threestrands.app/docs/getting-started.html");
+    expect(openUrl).toHaveBeenCalledWith("https://www.threestrands.app/docs/getting-started.html#google-workspace-gmail");
 
     rerender(
       <GoogleOAuthClientPicker

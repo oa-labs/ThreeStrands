@@ -198,12 +198,12 @@ describe("mail account settings", () => {
     renderAccounts(vi.fn(), { onAdd });
     const add = screen.getByRole("button", { name: "Add Account" });
     expect(add).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByRole("button", { name: "Gmail" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Work Gmail" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Add IMAP/ })).not.toBeInTheDocument();
     fireEvent.click(add);
     expect(add).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByRole("button", { name: "Gmail" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "IMAP" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Work Gmail" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "IMAP Account" })).toBeInTheDocument();
     expect(onAdd).not.toHaveBeenCalled();
     fireEvent.click(add);
     expect(add).toHaveAttribute("aria-expanded", "false");
@@ -215,7 +215,7 @@ describe("mail account settings", () => {
     const onAdd = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
     renderAccounts(vi.fn(), { onAdd });
     fireEvent.click(screen.getByRole("button", { name: "Add Account" }));
-    fireEvent.click(screen.getByRole("button", { name: "Gmail" }));
+    fireEvent.click(screen.getByRole("button", { name: "Work Gmail" }));
     const signIn = screen.getByRole("button", { name: "Sign in with Google" });
     fireEvent.click(signIn);
     expect(screen.getAllByRole("button", { name: "Waiting for Google…" })[0]).toBeDisabled();
@@ -232,7 +232,7 @@ describe("mail account settings", () => {
     const onAdd = vi.fn().mockRejectedValue(new Error("Sign-in cancelled"));
     renderAccounts(vi.fn(), { onAdd });
     fireEvent.click(screen.getByRole("button", { name: "Add Account" }));
-    fireEvent.click(screen.getByRole("button", { name: "Gmail" }));
+    fireEvent.click(screen.getByRole("button", { name: "Work Gmail" }));
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Sign in with Google" })); });
     expect(screen.getByRole("alert")).toHaveTextContent("Sign-in cancelled");
     expect(screen.getByRole("button", { name: "Sign in with Google" })).toBeEnabled();
@@ -243,7 +243,7 @@ describe("mail account settings", () => {
     renderAccounts(vi.fn(), { onAdd });
     const add = screen.getByRole("button", { name: "Add Account" });
     fireEvent.click(add);
-    fireEvent.click(screen.getByRole("button", { name: "IMAP" }));
+    fireEvent.click(screen.getByRole("button", { name: "IMAP Account" }));
     expect(screen.getByLabelText("Email Address")).toHaveFocus();
     expect(onAdd).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
@@ -610,7 +610,7 @@ describe("switching Gmail to IMAP", () => {
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Add Account" }));
-    fireEvent.click(screen.getByRole("button", { name: "Gmail" }));
+    fireEvent.click(screen.getByRole("button", { name: "Work Gmail" }));
     expect(screen.queryByRole("button", { name: "Sign in with Google" })).not.toBeInTheDocument();
     expect(within(screen.getByRole("region", { name: "Mail Accounts" }).querySelector(".account-setup-panel")!).getByRole("button", { name: "Use a Join Code…" })).toHaveClass("btn-primary");
 
@@ -893,7 +893,7 @@ describe("switching Gmail to IMAP", () => {
     unmount();
     renderAccounts(vi.fn(), { accounts: [], oauthClients: googleSetup });
     fireEvent.click(screen.getByRole("button", { name: "Add Account" }));
-    fireEvent.click(screen.getByRole("button", { name: "Gmail" }));
+    fireEvent.click(screen.getByRole("button", { name: "Work Gmail" }));
     const picker = screen.getByRole("region", { name: "Mail Accounts" }).querySelector(".account-setup-panel")!;
     fireEvent.click(within(picker as HTMLElement).getByRole("button", { name: "Use a Join Code…" }));
     fireEvent.change(within(picker as HTMLElement).getByLabelText("Organization Join Code"), {

@@ -117,6 +117,7 @@ export type CommandContext = {
   openShortcutHelp(): void;
   openGettingStarted(): void;
   openSettings(): void;
+  checkForUpdates?(): void;
   toggleSchedule(): void;
   /** Reopens the last draft left without sending; absent when there is none. */
   resumeParkedDraft?(): void;
@@ -574,6 +575,24 @@ export const commands: Command[] = [
     group: "Application",
     enabled: () => true,
     run: () => complete(() => { void openDocs(); }),
+  },
+  {
+    id: "help.reportProblem",
+    title: "Get Help or Report a Problem",
+    keywords: ["bug", "issue", "feedback", "support", "help", "github"],
+    keys: [],
+    group: "Application",
+    enabled: () => true,
+    run: () => complete(() => { void openDocs("get-help"); }),
+  },
+  {
+    id: "app.checkForUpdates",
+    title: "Check for Updates…",
+    keywords: ["update", "version", "release", "upgrade"],
+    keys: [],
+    group: "Application",
+    enabled: () => true,
+    run: (context) => complete(() => context.checkForUpdates?.()),
   },
   {
     id: "gettingStarted.open",

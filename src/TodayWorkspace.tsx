@@ -84,6 +84,8 @@ export type TodayWorkspaceProps = {
   workingHours?: WorkingHours | null;
   /** Opens the task editor for a new task, resolving with the task once saved, or null when cancelled. */
   onCreateTask?(request: TaskFormRequest): Promise<ThreadTask | null>;
+  /** Opens Settings → Calendar Accounts so the user can connect a calendar. */
+  onOpenCalendarSettings?(): void;
   mailAccounts?: readonly Account[];
   /** The Getting Started card, shown above the planning inbox for a calendar-only user. */
   onboarding?: ReactNode;
@@ -132,7 +134,7 @@ function TodayLayout({
   accountId, mailAccountCount = 1, refreshKey, taskRefreshKey, calendars, calendarAccounts = [], now, schedule,
   displaySchedule = schedule, scheduleDay, onChangeDay,
   onOpenThread, onOpenMessage, onDraftCommitmentReply, onDraftCommitmentFollowUp, onWriteEmail, cachedCommitmentAi = false,
-  onOpenEvent, onAddNote, onEditTask, onTasksChanged, onOpenCalendar, onEventCreated, onOpenContact,
+  onOpenEvent, onAddNote, onEditTask, onTasksChanged, onOpenCalendar, onOpenCalendarSettings, onEventCreated, onOpenContact,
   onOpenNote, onOpenEntity, onNotice, workingHours = null, onCreateTask, mailAccounts, onboarding,
 }: TodayWorkspaceProps & {
   now: Date;
@@ -180,7 +182,7 @@ function TodayLayout({
   const reloadSchedule = schedule?.refresh;
   const reloadShownSchedule = showingToday ? undefined : displaySchedule?.refresh;
   const {
-    mail, tasks, loadedTasks, completedTasks, reconnect, openPromises, promises, dismissed, setDismissed,
+    mail, tasks, loadedTasks, completedTasks, reconnect, hasKeepInTouchContacts, openPromises, promises, dismissed, setDismissed,
     loadingSources, sourceErrors, announcement, setAnnouncement, currentReplies, inboxRefreshKey,
     refreshToday, trackPromise, applyTaskUpdate, toggleDone, bumpInboxRevision,
   } = useTodaySources({
@@ -338,7 +340,7 @@ function TodayLayout({
       <div className="today-column today-stack">
       {onboarding}
       <div className="today-work">
-        <PlanningInbox ref={inboxRef} onSelectionChange={setInboxSelected} onAddTask={taskAccounts.length ? async (title) => {
+        <PlanningInbox ref={inboxRef} hasContacts={hasKeepInTouchContacts ?? true} onSelectionChange={setInboxSelected} onAddTask={taskAccounts.length ? async (title) => {
           if (!defaultTaskAccount) { setAddingTask(title); return; }
           await createStandaloneTask({ title, kind: "action", dueKind: "none", dueValue: null }, defaultTaskAccount);
           setAnnouncement(`Task added: ${title}`);
@@ -389,7 +391,7 @@ function TodayLayout({
           </div>
         </>
           : <ContextSection id="calendar-agenda" title="Today's agenda" rows={[]}
-            footer={<p className="context-status">Connect a calendar in Settings to see today's agenda here.</p>} />}
+            footer={<p className="context-status">Connect a calendar in Settings to see today's agenda here.{onOpenCalendarSettings ? <> <button type="button" className="btn-link" onClick={onOpenCalendarSettings}>Connect Google Calendar</button></> : null}</p>} />}
         </div>
         <div ref={notePanel} role="region" aria-label="Daily Note" data-mailbox-tab-shortcut className="today-panel-content" hidden={panel !== "note"} tabIndex={-1}>
           {noteVisited ? <TodayDailyNote key={dateInputValue(shownDay)} ref={dailyNote} date={dateInputValue(shownDay)} active={panel === "note"} statusSlot={noteStatusSlot} refreshKey={refreshKey}

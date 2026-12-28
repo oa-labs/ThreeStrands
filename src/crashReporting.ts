@@ -2,6 +2,8 @@ import { error as nativeLogError, warn as nativeLogWarn } from "@tauri-apps/plug
 import { getStorageItem, removeStorageItem, setStorageItem } from "./clientStorage";
 import type { CrashReport } from "./domain";
 
+declare const __APP_VERSION__: string;
+
 const CONSENT_KEY = "threestrands.crash-reporting.enabled";
 const REPORTS_KEY = "threestrands.crash-reports";
 const MAX_LOCAL_REPORTS = 20;
@@ -94,9 +96,18 @@ function persist(report: CrashReport): void {
   setStorageItem(REPORTS_KEY, JSON.stringify(reports));
 }
 
+export function appVersionString(): string {
+  return import.meta.env.VITE_APP_VERSION
+    ?? (typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "development");
+}
+
+export function formatLocalCrashReports(): string {
+  return JSON.stringify(localCrashReports(), null, 2);
+}
+
 export function installCrashReporter({
   endpoint = import.meta.env.VITE_CRASH_REPORT_ENDPOINT,
-  appVersion = import.meta.env.VITE_APP_VERSION ?? "development",
+  appVersion = appVersionString(),
 }: ReporterOptions = {}): () => void {
   const report: Reporter = (kind, reason) => {
     if (!crashReportingEnabled()) return;

@@ -172,11 +172,49 @@ mod platform {
         Ok(())
     });
 
+    #[cfg(test)]
+    pub(super) fn friendly_error_for_test(error: Error) -> String {
+        friendly_error(error)
+    }
+
+    fn friendly_error(error: Error) -> String {
+        match error {
+            Error::NoDefaultStore | Error::NoStorageAccess(_) => {
+                #[cfg(target_os = "linux")]
+                {
+                    format!(
+                        "Could not access your system keyring. Make sure a Secret Service keyring (such as GNOME Keyring or KWallet) is installed, running, and unlocked. ({})",
+                        display(error)
+                    )
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    format!(
+                        "Could not access the macOS Keychain. Unlock your login keychain and choose Allow or Always Allow when macOS prompts for access. ({})",
+                        display(error)
+                    )
+                }
+                #[cfg(target_os = "windows")]
+                {
+                    format!(
+                        "Could not access Windows Credential Manager. ({})",
+                        display(error)
+                    )
+                }
+                #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+                {
+                    display(error)
+                }
+            }
+            other => display(other),
+        }
+    }
+
     fn entry(service: &str, account: &str) -> Result<Entry, String> {
         if STORE.is_err() {
-            return Err(display(Error::NoDefaultStore));
+            return Err(friendly_error(Error::NoDefaultStore));
         }
-        Entry::new(service, account).map_err(display)
+        Entry::new(service, account).map_err(friendly_error)
     }
 
     pub(super) fn get_distinguishing_missing(
@@ -189,20 +227,20 @@ mod platform {
         })?;
         entry.get_password().map_err(|error| KeychainReadError {
             missing: matches!(error, Error::NoEntry),
-            message: display(error),
+            message: friendly_error(error),
         })
     }
 
     pub(super) fn set(service: &str, account: &str, value: &str) -> Result<(), String> {
         entry(service, account)?
             .set_password(value)
-            .map_err(display)
+            .map_err(friendly_error)
     }
 
     pub(super) fn delete(service: &str, account: &str) -> Result<(), String> {
         match entry(service, account)?.delete_credential() {
             Ok(()) | Err(Error::NoEntry) => Ok(()),
-            Err(error) => Err(display(error)),
+            Err(error) => Err(friendly_error(error)),
         }
     }
 }
@@ -416,6 +454,18 @@ mod tests {
                 out.push(path);
             }
         }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn friendly_error_explains_missing_default_store() {
+        let message = platform::friendly_error_for_test(keyring_core::Error::NoDefaultStore);
+        assert!(
+            message.contains("keyring")
+                || message.contains("Keychain")
+                || message.contains("Credential Manager"),
+            "expected actionable store error, got: {message}"
+        );
     }
 
     #[test]

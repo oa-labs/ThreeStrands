@@ -80,6 +80,32 @@ describe("IMAP account setup", () => {
     expect(mailClient.testAndSaveImapAccount).not.toHaveBeenCalled();
   });
 
+  it("fills server details and explains disabled submit for IMAP quick presets", () => {
+    render(<ImapAccountSetup onConnected={vi.fn()} onCancel={vi.fn()} />);
+    expect(screen.getByText(/Find Settings Automatically, pick a preset above, or open Server Settings/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Test and Save" })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Fastmail" }));
+    expect(screen.getByText("Server Settings").closest("details")).toHaveAttribute("open");
+    expect(incoming().getByLabelText("Host")).toHaveValue("imap.fastmail.com");
+    expect(incoming().getByLabelText("Port")).toHaveValue(993);
+    expect(incoming().getByLabelText("Security")).toHaveValue("implicit_tls");
+    expect(outgoing().getByLabelText("Host")).toHaveValue("smtp.fastmail.com");
+    expect(outgoing().getByLabelText("Port")).toHaveValue(465);
+    expect(screen.queryByText(/Find Settings Automatically, pick a preset above/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "iCloud" }));
+    expect(incoming().getByLabelText("Host")).toHaveValue("imap.mail.me.com");
+    expect(outgoing().getByLabelText("Host")).toHaveValue("smtp.mail.me.com");
+    expect(outgoing().getByLabelText("Port")).toHaveValue(587);
+
+    fireEvent.click(screen.getByRole("button", { name: "Proton Mail Bridge" }));
+    expect(incoming().getByLabelText("Host")).toHaveValue("127.0.0.1");
+    expect(incoming().getByLabelText("Port")).toHaveValue(1143);
+    expect(outgoing().getByLabelText("Host")).toHaveValue("127.0.0.1");
+    expect(outgoing().getByLabelText("Port")).toHaveValue(1025);
+  });
+
   it("connects Gmail with an app password and auto-confirms clean special-use mailboxes", async () => {
     const refresh = vi.fn();
     const onAdd = vi.fn();
@@ -87,7 +113,7 @@ describe("IMAP account setup", () => {
       onRemove={vi.fn()} onRemoveEverywhere={vi.fn()} onReconnect={vi.fn()}
       onSetDisplayName={vi.fn()} onSetNickname={vi.fn()} onSetColor={vi.fn()} onReorder={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: "Add Account" }));
-    fireEvent.click(screen.getByRole("button", { name: "Gmail with an app password" }));
+    fireEvent.click(screen.getByRole("button", { name: "Personal Gmail" }));
     const address = screen.getByLabelText("Email Address");
     expect(address).toHaveFocus();
     expect(screen.getByText("ThreeStrands connects directly to Gmail.")).toBeInTheDocument();
@@ -154,11 +180,11 @@ describe("IMAP account setup", () => {
       onSetDisplayName={vi.fn()} onSetNickname={vi.fn()} onSetColor={vi.fn()} onReorder={vi.fn()} />);
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Add Account" })); });
     expect(onAdd).not.toHaveBeenCalled();
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Gmail" })); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Work Gmail" })); });
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Sign in with Google" })); });
     expect(onAdd).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: "Add Account" }));
-    fireEvent.click(screen.getByRole("button", { name: "IMAP" }));
+    fireEvent.click(screen.getByRole("button", { name: "IMAP Account" }));
     expect(screen.getByRole("heading", { name: "Add an IMAP Account" })).toBeInTheDocument();
     fillManualSettings();
     await save();

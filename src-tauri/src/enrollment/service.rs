@@ -143,7 +143,7 @@ pub const EXISTING_SPACE_REFUSAL: &str =
     "A sync group already exists in this connector. Join it with a join code, its recovery phrase, or approval from another device, or confirm that you want a separate new group.";
 
 pub const LEGACY_SPACE_REFUSAL: &str =
-    "This connector holds a sync group this version of Three Strands can't use: either it was created by an earlier test version, or a shared folder hasn't finished syncing yet. If you just set up sync on another device, wait for your sync app to finish, then try again. Otherwise update every device, delete this connector's files (Connectors → Delete files and disconnect), add it again, and create a new sync group.";
+    "This connector holds a sync group this version of ThreeStrands can't use: either it was created by an earlier test version, or a shared folder hasn't finished syncing yet. If you just set up sync on another device, wait for your sync app to finish, then try again. Otherwise update every device, delete this connector's files (Connectors → Delete files and disconnect), add it again, and create a new sync group.";
 
 /// What one transport holds, as far as a scan can tell.
 enum TransportSpace {

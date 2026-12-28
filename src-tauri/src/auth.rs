@@ -646,7 +646,7 @@ impl AuthConfig {
                     return Ok(app.clone());
                 }
                 Err(format!(
-                    "Google OAuth client `{id}` is not configured on this device. Re-import its Desktop OAuth JSON or switch OAuth clients in Settings → Google Calendar."
+                    "Google OAuth client `{id}` is not configured on this device. Re-import its Desktop OAuth JSON or switch OAuth clients in Settings → Calendar Accounts."
                 ))
             }
             None => self

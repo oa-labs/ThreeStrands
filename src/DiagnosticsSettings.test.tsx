@@ -81,10 +81,41 @@ describe("DiagnosticsSettings", () => {
     expect(screen.getByRole("heading", { name: "AI Diagnostics" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Open Logs Folder" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Crash Reports" })).toBeInTheDocument();
-    expect(screen.getByRole("checkbox", { name: "Share Sanitized Crash Reports" })).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "Save Local Crash Reports" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy Reports" })).toBeDisabled();
+    expect(screen.getByRole("heading", { name: "About & Support" })).toBeInTheDocument();
+    expect(screen.getByText(/ThreeStrands (\d+\.\d+\.\d+|development)/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Get Help or Report a Problem" })).toBeInTheDocument();
     // The policy is described in plain language, not as a repository path.
     expect(screen.getByText(/nothing from your mail is included/)).toBeInTheDocument();
     expect(screen.queryByText(/docs\//)).not.toBeInTheDocument();
+  });
+
+  it("copies saved local crash reports to the clipboard", async () => {
+    localStorage.setItem("threestrands.crash-reports", JSON.stringify([{
+      id: "r1",
+      occurredAt: "2026-01-02T03:04:05Z",
+      kind: "error",
+      message: "boom",
+      stack: null,
+      appVersion: "0.220.4",
+      userAgent: "test",
+    }]));
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const onCheckForUpdates = vi.fn();
+
+    render(<DiagnosticsSettings status={null} accountCount={1} onCheckForUpdates={onCheckForUpdates} />);
+
+    const copyButton = screen.getByRole("button", { name: "Copy Reports" });
+    expect(copyButton).toBeEnabled();
+    fireEvent.click(copyButton);
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining('"message": "boom"')));
+    expect(await screen.findByText("Copied")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Check for Updates…" }));
+    expect(onCheckForUpdates).toHaveBeenCalledTimes(1);
+    localStorage.clear();
   });
 
   it("reports a healthy sync without any issue cards", () => {

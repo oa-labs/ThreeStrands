@@ -22,6 +22,7 @@ export function GoogleOAuthClientPicker({
   onStageOrgCode,
   onSaveStaged,
   onCancelStaged,
+  onChoosePersonalGmail,
   onSubmit,
   onCancel,
 }: {
@@ -39,6 +40,7 @@ export function GoogleOAuthClientPicker({
   onStageOrgCode?(code: string): Promise<ParsedGoogleOAuthFile>;
   onSaveStaged(displayName: string): Promise<GoogleOAuthClientSummary | null>;
   onCancelStaged(): Promise<void>;
+  onChoosePersonalGmail?(): void;
   onSubmit(choice: { oauthClientId?: string; useDefaultClient?: boolean }): Promise<void>;
   onCancel(): void;
 }) {
@@ -310,18 +312,28 @@ export function GoogleOAuthClientPicker({
       {needsSetup ? (
         <>
           <p className="settings-hint">
-            {mode === "mail"
-              ? "Work Gmail uses a join code or setup file from your organization’s administrator to connect directly to Gmail. For a personal @gmail.com address, go back and choose Personal Gmail."
-              : authStatus?.bundledCalendar
-                ? "Only needed if your organization requires its own Google Calendar setup. Use a join code or setup file from your administrator for a Google Workspace account."
-                : authStatus !== null && !authStatus.bundledCalendar && !authStatus.envOverride
-                  ? "Use a join code or Google setup file from your administrator to connect a Google Workspace calendar. Personal @gmail.com calendars require ThreeStrands’ default Google Calendar sign-in."
-                  : "Use a join code or Google setup file from your administrator to connect Google Calendar."}
+            {mode === "mail" ? (
+              <>
+                Work Gmail uses a join code or setup file from your organization’s administrator to connect directly to Gmail.
+                {onChoosePersonalGmail ? (
+                  <>
+                    {" "}Using a personal @gmail.com address?{" "}
+                    <button type="button" className="btn-link" onClick={onChoosePersonalGmail}>
+                      Use Personal Gmail
+                    </button>
+                  </>
+                ) : null}
+              </>
+            ) : authStatus?.bundledCalendar
+              ? "Only needed if your organization requires its own Google Calendar setup. Use a join code or setup file from your administrator for a Google Workspace account."
+              : authStatus !== null && !authStatus.bundledCalendar && !authStatus.envOverride
+                ? "Use a join code or Google setup file from your administrator to connect a Google Workspace calendar. Personal @gmail.com calendars require ThreeStrands’ default Google Calendar sign-in."
+                : "Use a join code or Google setup file from your administrator to connect Google Calendar."}
           </p>
           <button
             type="button"
             className="btn-link oauth-client-help-link"
-            onClick={() => void openDocs("getting-started").catch(logBackgroundFailure("Opening help"))}
+            onClick={() => void openDocs("getting-started", "google-workspace-gmail").catch(logBackgroundFailure("Opening help"))}
           >
             Learn How Google Setup Works
           </button>

@@ -70,10 +70,12 @@ export function readInboxFilter(): InboxFilter {
   return readLocalStorage(INBOX_FILTER_KEY, (raw) => FILTERS.some((filter) => filter.id === raw) ? raw as InboxFilter : fallback, fallback);
 }
 
-export function PlanningInbox({ ref, entries, commitments = [], onFilterChange, onSelectionChange, scope, onAddTask, status, unavailable = () => false, loading, hasMore, onLoadMore, drag }: {
+export function PlanningInbox({ ref, entries, commitments = [], hasContacts = true, onFilterChange, onSelectionChange, scope, onAddTask, status, unavailable = () => false, loading, hasMore, onLoadMore, drag }: {
   ref?: Ref<PlanningInboxHandle>;
   entries: InboxEntry[];
   commitments?: InboxEntry[];
+  /** False when no contacts have Keep in Touch reminders configured yet. */
+  hasContacts?: boolean;
   onFilterChange?(filter: InboxFilter): void;
   onSelectionChange?(hasSelection: boolean): void;
   scope?: string;
@@ -299,7 +301,9 @@ export function PlanningInbox({ ref, entries, commitments = [], onFilterChange, 
       {actionError ? <p className="form-error" role="alert">{actionError}</p> : null}
       {!items.length && !unavailable(filter) && (busy || !more) && (
         filter === "contacts" && !busy
-          ? <ContextRow className="today-inbox-card today-inbox-card-caught-up" wrapTitle title="You're up to date with all keep in touch contact goals" />
+          ? hasContacts
+            ? <ContextRow className="today-inbox-card today-inbox-card-caught-up" wrapTitle title="You're up to date with all keep in touch contact goals" />
+            : <p className="context-status">No contacts with Keep in Touch reminders yet.</p>
           : <p className="context-status">{busy ? "Reading planning items…" : filter === "commitments" ? "No commitments to review." : "Nothing to schedule here."}</p>
       )}
       {items.slice(0, count).map((entry, index) => {

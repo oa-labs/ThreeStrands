@@ -235,7 +235,19 @@ export function FilesWorkspace({ accountId, accountIds, onOpenThread, onOpenNote
             <FileStarButton accountId={item.accountId} messageId={item.messageId} attachmentId={item.attachment.id} filename={item.attachment.filename} starred={item.starred} note={Boolean(item.note)} />
           </div>)}
         </div>
-        {loading ? <p className="context-status" role="status">Loading files…</p> : !files.length ? <p className="context-status">{starred ? "No starred files yet." : "No files match these filters."}</p> : null}
+        {loading ? (
+          <p className="context-status" role="status">Loading files…</p>
+        ) : !files.length ? (
+          <p className="context-status">
+            {starred
+              ? "No starred files yet."
+              : search.trim() || filterChips.length > 0
+                ? "No files match these filters."
+                : accountIds.length === 0
+                  ? "Connect a mail account or attach files to a note to see them here."
+                  : "No files yet."}
+          </p>
+        ) : null}
         {!loading && excludeCalendar && hiddenCalendar ? <p className="context-status">{hiddenCalendar} calendar {hiddenCalendar===1 ? "invitation" : "invitations"} hidden. <button type="button" className="btn-link" onClick={() => setShowInvitations(true)}>Show invitations</button></p> : null}
         {files.length<total ? <button type="button" className="btn" disabled={loading} onClick={() => setLoad((current) => ({ offset: files.length, count: PAGE_SIZE, attempt: current.attempt+1 }))}>Load more files</button> : null}
       </div>

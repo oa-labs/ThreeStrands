@@ -704,7 +704,7 @@ describe("steady reader header while the next conversation loads", () => {
 
     const { container } = render(<App />);
     await findOpenConversation("Welcome to ThreeStrands");
-    const panel = screen.getByRole("complementary", { name: "Conversation context" });
+    const panel = await screen.findByRole("complementary", { name: "Conversation context" });
     await waitFor(() => expect(panel.querySelector(".context-ai-row")).not.toBeNull());
     const headerNode = container.querySelector(".reader-header");
     expect(headerNode).not.toBeNull();
@@ -721,7 +721,7 @@ describe("steady reader header while the next conversation loads", () => {
     expect(panel.querySelector(".context-panel-sky-cap")).not.toBeNull();
     expect(panel.querySelector(".context-ai-row")).toBeNull();
     // The body is quietly empty until the loading delay passes.
-    const reader = screen.getByRole("region", { name: "Conversation" });
+    const reader = await screen.findByRole("region", { name: "Conversation" });
     expect(within(reader).getByRole("status").textContent).toBe("");
     expect(screen.queryByText("Loading conversation…")).not.toBeInTheDocument();
 
@@ -746,7 +746,7 @@ describe("steady reader header while the next conversation loads", () => {
 
     fireEvent.click(screen.getByRole("option", { name: /Phase 1: read and triage/ }));
     await findOpenConversation(/Phase 1: read and triage/);
-    const panel = screen.getByRole("complementary", { name: "Conversation context" });
+    const panel = await screen.findByRole("complementary", { name: "Conversation context" });
     await waitFor(() => expect(panel.querySelector(".context-ai-row")).not.toBeNull());
 
     const disabledButton = screen.getByRole("button", { name: "Unsubscribe (Ctrl+U)" });
@@ -772,7 +772,7 @@ describe("bulk sender decisions in the context panel", () => {
     const mutateThreads = vi.spyOn(mailClient, "mutateThreads").mockResolvedValue();
     render(<App />);
     await findOpenConversation("Welcome to ThreeStrands");
-    const panel = screen.getByRole("complementary", { name: "Conversation context" });
+    const panel = await screen.findByRole("complementary", { name: "Conversation context" });
     const sender = await within(panel).findByRole("region", { name: "Recent emails" });
     expect(within(panel).getByRole("region", { name: "Sender checks" })).toBeInTheDocument();
 
@@ -927,7 +927,7 @@ describe("keyboard-first task and action workspaces", () => {
     const { container } = render(<App />);
     await screen.findByRole("button", { name: "Archive (e)" });
     const shell = container.querySelector("main.app-shell")!;
-    const panel = screen.getByRole("complementary", { name: "Conversation context" });
+    const panel = await screen.findByRole("complementary", { name: "Conversation context" });
     expect(screen.getByRole("separator", { name: "Resize Context" })).toHaveAttribute("aria-controls", panel.id);
     fireEvent.keyDown(window, { key: "\\" });
     expect(shell).toHaveClass("side-panel-collapsed");
@@ -2439,7 +2439,7 @@ describe("calendar-only shell", () => {
     const list = await screen.findByRole("listbox", { name: "Inbox" });
     expect(list).not.toHaveTextContent(/No conversations|No mail account is configured|Connect a mail account/);
 
-    const reader = screen.getByRole("region", { name: "Conversation" });
+    const reader = await screen.findByRole("region", { name: "Conversation" });
     expect(within(reader).getByText("Connect a mail account to see your mail here.")).toBeInTheDocument();
 
     fireEvent.click(within(reader).getByRole("button", { name: "Add Mail Account" }));
@@ -2535,7 +2535,7 @@ describe("empty mail states", () => {
     mockSyncStatus();
     render(<App />);
 
-    const reader = screen.getByRole("region", { name: "Conversation" });
+    const reader = await screen.findByRole("region", { name: "Conversation" });
     expect(await within(reader).findByText("Inbox zero")).toBeInTheDocument();
     expect(reader.querySelector(".inbox-landscape")).toBeInTheDocument();
     expect(reader.querySelector(".inbox-plane")).not.toBeInTheDocument();
@@ -2556,7 +2556,7 @@ describe("empty mail states", () => {
     vi.spyOn(mailClient, "listKeepInTouch").mockResolvedValue([dueContact]);
     const listPage = vi.spyOn(mailClient, "listThreadsPage").mockResolvedValue({ threads: [], hasMore: false });
     const first = render(<App />);
-    const panel = screen.getByRole("complementary", { name: "Conversation context" });
+    const panel = await screen.findByRole("complementary", { name: "Conversation context" });
     const next = await within(panel).findByRole("region", { name: "What's next" });
     // The sections themselves live in Today, not beside the empty inbox.
     expect(within(panel).queryByRole("region", { name: "Keep in touch" })).not.toBeInTheDocument();
@@ -2580,7 +2580,7 @@ describe("empty mail states", () => {
     mockSyncStatus();
     render(<App />);
 
-    const reader = screen.getByRole("region", { name: "Conversation" });
+    const reader = await screen.findByRole("region", { name: "Conversation" });
     expect(await within(reader).findByText(/^Reconnect .* to check for new mail$/)).toBeInTheDocument();
     fireEvent.click(within(reader).getByRole("button", { name: "Open Mail Accounts" }));
     expect(await screen.findByRole("heading", { name: "Mail Accounts" })).toBeInTheDocument();

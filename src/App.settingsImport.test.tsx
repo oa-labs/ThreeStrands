@@ -204,7 +204,7 @@ describe("settings section keyboard navigation", () => {
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Mail Accounts" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Add Account" }));
-    fireEvent.click(within(dialog).getByRole("button", { name: "IMAP" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "IMAP Account" }));
     const email = within(dialog).getByLabelText("Email Address");
     expect(email).toHaveFocus();
     expect(dialog).toHaveAttribute("data-shortcut-scope", "modal");
