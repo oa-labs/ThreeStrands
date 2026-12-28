@@ -2,7 +2,7 @@
 title: Calendar
 nav: Calendar
 summary: Connect Google Calendar to see your day beside your mail, plan the week, create events, take meeting notes, answer invitations, and share free times.
-reviewed: 0.218.0
+reviewed: next
 ---
 
 ## Connect Google Calendar {#connect-google-calendar}
@@ -18,7 +18,7 @@ With two or more calendar accounts, use the **Reorder accounts** arrows to move 
 
 ### Connect a Workspace calendar with your organization’s app {#connect-workspace-calendar}
 
-Organization setups are optional for Google Workspace accounts. If your organization requires its own OAuth app, ask your administrator for a client with the Google Calendar API enabled. Choose **Use Workspace Setup…** to select an existing organization client or import the OAuth JSON or organization join code from your administrator. Personal `@gmail.com` and `@googlemail.com` calendars cannot use an organization setup. If your build lacks ThreeStrands’ default client, **Connect Calendar** opens the Workspace setup picker, and personal `@gmail.com` calendars report that ThreeStrands Calendar sign-in is unavailable in that build. Sign in with your Workspace account, even if you already use it for mail. See [Google Workspace setup](google-workspace.html#enable-google-calendar).
+Organization setups are optional for Google Workspace accounts. If your organization requires its own OAuth app, ask your administrator for a client with the Google Calendar API enabled. Choose **Use Workspace Setup…** to select an existing organization client or import the OAuth JSON or organization join code from your administrator. Personal `@gmail.com` and `@googlemail.com` calendars cannot use an organization setup. Official GitHub Releases include ThreeStrands’ default client; only self-built development builds lack it unless configured. If a build lacks ThreeStrands’ default client, **Connect Calendar** opens the Workspace setup picker, and personal `@gmail.com` calendars report that ThreeStrands Calendar sign-in is unavailable in that build. Sign in with your Workspace account, even if you already use it for mail. See [Google Workspace setup](google-workspace.html#enable-google-calendar).
 
 For an existing Google Workspace calendar, open **More actions (`⋯`) → Change Google Sign-in Setup…** in **Settings → Calendar Accounts** and sign in again with the same Google account. **ThreeStrands (default)** is pre-selected when available.
 

@@ -5,6 +5,9 @@ const SYNONYMS: Record<string, string[]> = {
   backup: ["export"], backups: ["export"], delayed: ["schedule"], scheduled: ["schedule"],
   attachments: ["attachment"], attachment: ["files"], syncing: ["sync"],
   migrate: ["replace"], migration: ["replace"], offline: ["cache"],
+  outlook: ["microsoft"], office365: ["microsoft"], exchange: ["microsoft"], hotmail: ["microsoft"],
+  keychain: ["keyring"], keyring: ["keychain"], smartscreen: ["windows"], fuse: ["appimage"],
+  notification: ["notifications"], notifications: ["notification"], logs: ["diagnostics"],
 };
 
 export function searchTerms(query: string): string[][] {

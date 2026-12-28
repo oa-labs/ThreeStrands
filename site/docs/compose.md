@@ -2,7 +2,7 @@
 title: Writing Mail
 nav: Writing Mail
 summary: Write with rich text and snippets, keep context beside your draft, catch mistakes before you send, and undo or schedule delivery.
-reviewed: 0.218.0
+reviewed: next
 ---
 
 ## Start a Message {#start-a-message}
@@ -37,7 +37,7 @@ Formatting uses keyboard shortcuts:
 | --- | --- |
 | Bold, italics, underline | <kbd>⌘/Ctrl + b</kbd>, <kbd>⌘/Ctrl + i</kbd>, <kbd>⌘/Ctrl + u</kbd> |
 | Link | <kbd>⌘/Ctrl + k</kbd> |
-| Text color | <kbd>⌘/Ctrl + Shift + c</kbd> |
+| Text color (inside message body; jumps to Cc in header) | <kbd>⌘/Ctrl + Shift + c</kbd> |
 | Strikethrough | <kbd>⌘/Ctrl + Shift + x</kbd> |
 | Fixed-width | <kbd>⌘/Ctrl + Shift + m</kbd> |
 | Numbered or bulleted list | <kbd>⌘/Ctrl + Shift + 7</kbd>, <kbd>⌘/Ctrl + Shift + 8</kbd> |

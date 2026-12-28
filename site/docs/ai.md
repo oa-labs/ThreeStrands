@@ -2,7 +2,7 @@
 title: AI Assistance
 nav: AI Assistance
 summary: Optional summaries, suggestions, thread chat, reply drafts, draft review, meeting agendas, and Inbox Assistants, using your own provider and API key. Requests need your action unless you opt into Automatic Briefs or scheduled assistants.
-reviewed: 0.215.0
+reviewed: next
 ---
 
 ## How It Works {#how-it-works}
@@ -20,7 +20,7 @@ ThreeStrands’ built-in AI features use the provider you configure. ThreeStrand
 
 Once a provider is chosen, AI shows up in reading, writing, and contacts; **Meetings** starts off until you enable it. In **Settings & Models**, under **Show AI In**, switch off or on **Reading**, **Writing**, **Contacts**, and **Meetings**. Under **Automatic Briefs**, choose whether to prepare briefs as you read: **Never** (the default), only for **People I've Emailed**, or for **All Conversations**.
 
-ThreeStrands keeps one API key at a time, so enter a new key when you switch providers. Switching providers also clears the old provider's model names, so the new provider's default model is used until you choose another.
+Each built-in provider and named custom endpoint stores its own API key independently in your operating system's credential store, and saving your first provider activates it automatically. You can configure multiple providers at once—for example, one for mail and chat and another for Cloud Transcription—and switch the active provider or models in **Settings → AI Features → Settings & Models**.
 
 ## Features {#features}
 
@@ -77,6 +77,8 @@ You can cancel running AI work from its feature panel or under **Active Requests
 | Enhance With AI | Requested contact enrichment from correspondence | Accept suggested profile changes yourself |
 | Suggest Formatting with AI | On request from **Cleanup formatting** in Notes; the open note’s text | Preview suggested headings, bullets, numbered lists, and quotes before applying. **Exclude from AI** keeps a note local. |
 | Meeting Preparation | On request (**Prepare Agenda…**); checked invitation, notes, conversations, promises, commitments, and file metadata | Review and uncheck sources before **Generate Agenda**; **Exclude from AI** blocks private notes |
+| Cloud Transcription (macOS) | Opt-in; microphone and system audio tracks plus your Custom Vocabulary when enabled | Off by default; stays on-device when using Whisper or Apple On-Device |
+| Meeting Summaries (macOS) | On request (**Summarize** / **Summarize with AI**); the meeting transcript, plus your notes only when you check **Include My Notes** | Review the summary before saving or sharing |
 | Inbox Assistants | Manual or scheduled (**Daily** / **Weekly**); candidate emails (plus related threads and calendar events for Sweeper); Sender Hygiene Advisor sends nothing; Stale Reads Digest sends batches of up to 15 emails (about 1,500 characters each) only when a provider is set | Enable, configure, pause, or run manually; review every suggestion before acting |
 
 Draft Review excludes recipient fields, separately stored quoted history, and attachments. Text you put inside the authored draft itself is part of what it reviews. **Settings → AI Features → Activity** records which provider, model, and message count each request used; a brief can be limited to recent messages rather than the entire history.
@@ -91,10 +93,10 @@ Requests go directly to the provider you choose. Its API billing, model access, 
 
 ## Inbox Assistants {#inbox-assistants}
 
-Open **Agents** (<kbd>7</kbd>) to enable, configure, or pause **Stale Reads Summarizer**, **Expired & Already-Handled Sweeper**, **Aging Reply Drafter**, **Sender Hygiene Advisor**, and **Stale Reads Digest**. Assistants use the provider chosen in **Settings → AI Features → Settings & Models** (completed-task checks in the sweeper, all of Sender Hygiene, and the digest's preview-text mode run locally without AI) and prepare proposals for your review without archiving or sending automatically. See [Inbox Assistants](inbox-assistants.html) for full controls and actions.
+Open **Agents** (<kbd>7</kbd>) to enable, configure, or pause **Stale Reads Summarizer**, **Expired & Already-Handled Sweeper**, **Aging Reply Drafter**, **Unanswered Sent Follow-Up**, **Sender Hygiene Advisor**, and **Stale Reads Digest**. Assistants use the provider chosen in **Settings → AI Features → Settings & Models** (completed-task checks in the sweeper, all of Sender Hygiene, and the digest's preview-text mode run locally without AI) and prepare proposals for your review without archiving or sending automatically. See [Inbox Assistants](inbox-assistants.html) for full controls and actions.
 
 ## Connected Assistants {#connected-assistants}
 
-Connect an assistant on this computer, such as Claude Desktop, Claude Code, Cursor, or VS Code, in **Settings → Connected Assistants**. Turn on **Allow AI assistants on this computer to use ThreeStrands**. The setting is off by default. Under **Set Up a Client**, choose **Add to Claude Desktop** if available, or copy the configuration for your assistant. When the assistant first connects, review its request in ThreeStrands before granting access.
+Connect an assistant on this computer, such as Claude Desktop, Claude Code, Cursor, or VS Code, in **Settings → AI Features → Connected Assistants**. Turn on **Allow AI assistants on this computer to use ThreeStrands**. The setting is off by default. Under **Set Up a Client**, choose **Add to Claude Desktop** if available, or copy the configuration for your assistant. When the assistant first connects, review its request in ThreeStrands before granting access.
 
 Use **Access Level** to choose what assistants can do, **Mail Accounts** to choose which accounts they can see, and **What Assistants Can See** to control access to Calendar, Tasks, Notes, and Contacts. Notes marked **Exclude from AI** stay hidden. ThreeStrands asks you to approve each email or invitation an assistant wants to send. In **Connected Clients**, use **Disconnect** to close an assistant’s current sessions or **Forget** to require a fresh approval the next time it connects.

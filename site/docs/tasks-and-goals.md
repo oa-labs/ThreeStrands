@@ -2,7 +2,7 @@
 title: Tasks and Goals
 nav: Tasks and Goals
 summary: Turn conversations into actions, follow-ups, and waiting-fors, then link them to the quarterly or yearly goals they move forward.
-reviewed: 0.218.0
+reviewed: next
 ---
 
 ## Create a Task {#create-a-task}
@@ -36,24 +36,17 @@ Use a card's status button or right-click menu to move it between statuses or de
 
 | Key | Action |
 | --- | --- |
-| <kbd>↓</kbd> / <kbd>↑</kbd> | Move selection |
-| <kbd>←</kbd> / <kbd>→</kbd> | Move across board columns |
+| <kbd>j</kbd> / <kbd>k</kbd> or <kbd>↓</kbd> / <kbd>↑</kbd> | Next or previous task |
+| <kbd>←</kbd> / <kbd>→</kbd> or <kbd>[</kbd> / <kbd>]</kbd> | Move across board columns |
 | <kbd>Shift + ←</kbd> / <kbd>Shift + →</kbd> | Move selected card to adjacent column |
 | <kbd>Option + ↑</kbd> / <kbd>↓</kbd> (<kbd>Alt + ↑</kbd> / <kbd>↓</kbd>) | Reorder selected card |
+| <kbd>Enter</kbd> | Open details |
+| <kbd>o</kbd> | Open the linked conversation |
+| <kbd>e</kbd> / <kbd>Shift + e</kbd> | Complete or reopen |
 | <kbd>Tab</kbd> / <kbd>Shift + Tab</kbd> | Next or previous filter |
 | <kbd>d</kbd> | Add task |
 | <kbd>v</kbd> | Switch between List and Board |
 | <kbd>\\</kbd> | Toggle detail pane |
-
-| Action | Shortcut |
-| --- | --- |
-| Next or previous task | <kbd>j</kbd> / <kbd>k</kbd> |
-| Open details | <kbd>Enter</kbd> |
-| Open the linked conversation | <kbd>o</kbd> |
-| Complete or reopen | <kbd>e</kbd> / <kbd>Shift + e</kbd> |
-| Move between board columns | <kbd>]</kbd> / <kbd>[</kbd> |
-
-Task details save automatically as you edit them. Pull down on the list to refresh it.
 
 To set aside time for a task, drag it from **Open tasks** in **Calendar** onto the week. See [Book Time for Tasks](calendar.html#book-time-for-tasks).
 
@@ -61,7 +54,7 @@ To set aside time for a task, drag it from **Open tasks** in **Calendar** onto t
 
 <ts-shot scene="goals" alt="Goals for the quarter, each with open and done task counts."></ts-shot>
 
-Goals give your tasks a reason. Open them with **Goals** or <kbd>g</kbd> then <kbd>k</kbd>, filter by **All tasks** or **No goal**, press <kbd>Escape</kbd> or click outside to close the picker, and click **Add goal**:
+Goals give your tasks a reason. Open them with **Goals** or <kbd>g</kbd> then <kbd>g</kbd>, filter by **All tasks** or **No goal**, press <kbd>Escape</kbd> or click outside to close the picker, and click **Add goal**:
 
 - **Horizon** — Quarter, Half, or Year.
 - **Period** — such as Q4 2026, H2 2026, or 2026.

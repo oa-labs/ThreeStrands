@@ -2,7 +2,7 @@
 title: Contacts
 nav: Contacts
 summary: Keep profiles, groups, and Keep in Touch reminders for the people you write to, and bring your address book in or out with CSV or vCard.
-reviewed: 0.218.0
+reviewed: next
 ---
 
 ## The Address Book {#the-address-book}
@@ -17,7 +17,7 @@ A profile reads as plain text until you edit it, so typing a shortcut while brow
 
 On a contact profile, **Enhance With AI** (when AI is enabled) can summarize recent mail with that person into contact details and notes. In a conversation's side panel, **Upcoming meetings** shows scheduled events with the people on the thread alongside recent emails and shared files.
 
-While composing or inviting, once someone is added, suggestions put people you email together first, marked **Often emailed with**, ahead of pinned contacts. Use **Select** to pick several contacts for bulk **Keep in Touch…**, **Add to Group…**, or **Merge…** actions. Contacts supports keyboard shortcuts including <kbd>j</kbd>/<kbd>k</kbd> or arrow keys to move through the list, <kbd>Tab</kbd>/<kbd>Shift + Tab</kbd> across tabs, <kbd>/</kbd> to search, <kbd>n</kbd> for a new contact, <kbd>e</kbd> to email, <kbd>f</kbd> to toggle favorite, <kbd>\\</kbd> to toggle the detail pane, and <kbd>Escape</kbd> to return to the previous item.
+While composing or inviting, once someone is added, suggestions put people you email together first, marked **Often emailed with**, ahead of pinned contacts. Use **Select** to pick several contacts for bulk **Keep in Touch…**, **Add to Group…**, or **Merge…** actions. Contacts supports keyboard shortcuts including <kbd>j</kbd>/<kbd>k</kbd> or arrow keys to move through the list, <kbd>Tab</kbd>/<kbd>Shift + Tab</kbd> across tabs, <kbd>/</kbd> to search, <kbd>Shift + n</kbd> for a new contact, <kbd>Shift + g</kbd> for a new group, <kbd>Enter</kbd> to edit the selected contact, <kbd>⌘/Ctrl + Enter</kbd> to save, <kbd>\\</kbd> to toggle the detail pane, and <kbd>Escape</kbd> to return to the previous item.
 
 The conversation side panel's recent emails and shared files follow the message you are reading or the recipients you are writing to.
 

@@ -2,7 +2,7 @@
 title: Plan Your Day with Today
 nav: Today
 summary: Plan from an inbox of tasks, emails, contacts, commitments, and meetings beside the day's agenda or daily note, and prepare for meetings alongside their notes.
-reviewed: 0.218.0
+reviewed: next
 ---
 
 ## Open Today {#open-today}
@@ -13,7 +13,7 @@ Click **Today** in the sidebar or press <kbd>0</kbd>. To start there every time,
 
 Today has two columns: the **Planning Inbox** on the left, with a **Done Today** card below it on today and past days, and a larger **Agenda** on the right. Press <kbd>Tab</kbd> or <kbd>Shift + Tab</kbd>, or click the hint beside the date controls, to switch the right column between the **Agenda** and that day's **Daily Note** (or click **Open in Notes** to jump into the full note editor). While you're writing in the note, press <kbd>Escape</kbd> first. Pull down on Today to refresh it; your filter, selection, and unfinished edits stay as they were.
 
-Today shortcuts include <kbd>←</kbd> and <kbd>→</kbd> (or <kbd>[</kbd> and <kbd>]</kbd>) to move between filters, <kbd>j</kbd> and <kbd>k</kbd> to move through items, <kbd>Enter</kbd> or <kbd>o</kbd> to open, <kbd>e</kbd> to mark done or dismiss, <kbd>s</kbd> to schedule, <kbd>a</kbd> to add to or remove from today's plan, <kbd>#</kbd> to set a goal, <kbd>d</kbd> to create a task, <kbd>t</kbd> to return to today, <kbd>b</kbd> or <kbd>Shift + n</kbd> to create an event, and <kbd>Escape</kbd> to clear focus or step out of editing.
+Today shortcuts include <kbd>←</kbd> and <kbd>→</kbd> (or <kbd>[</kbd> and <kbd>]</kbd>) to move between filters, <kbd>j</kbd> and <kbd>k</kbd> to move through items, <kbd>Enter</kbd> or <kbd>o</kbd> to open, <kbd>e</kbd> to mark done or dismiss, <kbd>s</kbd> to schedule, <kbd>a</kbd> to add to or remove from today's plan, <kbd>#</kbd> to remove from today's plan or dismiss, <kbd>d</kbd> to create a task, <kbd>t</kbd> to return to today, <kbd>b</kbd> or <kbd>Shift + n</kbd> to create an event, and <kbd>Escape</kbd> to clear focus or step out of editing.
 
 ## Read Your Day {#read-your-day}
 

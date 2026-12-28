@@ -2,7 +2,7 @@
 title: ThreeStrands Docs
 nav: Overview
 summary: Guides for setup, daily work, privacy, data transfer, and troubleshooting in ThreeStrands.
-reviewed: 0.213.0
+reviewed: next
 ---
 
 ThreeStrands is a keyboard-first desktop email client (with an [Android companion app](android.html)) that keeps your follow-ups, notes, and schedule beside your mail. Everything runs on your computer or phone: there is no ThreeStrands account or server.
@@ -16,7 +16,7 @@ ThreeStrands is a keyboard-first desktop email client (with an [Android companio
 - [Learn the basics in ten minutes](first-steps.html).
 - [Automate repetitive triage with Inbox Assistants](inbox-assistants.html).
 - [Record and transcribe meetings on macOS](meeting-recording.html).
-- [Sync mail rules, notes, and contacts to Android](android.html).
+- [Sync Daily Notes, Notes, and Tasks with Android](android.html).
 - [Find a missing message](troubleshooting.html#a-message-is-missing) or [attachment](files.html).
 - [Schedule an email](compose.html#send-undo-and-send-later).
 - [Share free meeting times](calendar.html#find-times-beside-a-conversation).
@@ -32,7 +32,7 @@ Use the grouped navigation to browse daily work, setup and data, or reference pa
 
 ## Compatibility at a Glance {#compatibility-at-a-glance}
 
-Mail supports Workspace Gmail with your organization’s OAuth app, personal Gmail with a Google app password, and IMAP/SMTP. Proton Mail connects through Bridge. Google Calendar has its own connection. Contacts support CSV/vCard transfer plus read-only Apple **Mac Contacts** on macOS, with no ongoing Google Contacts or CardDAV connection. macOS is regularly tested. Android covers ARM64 devices running Android 9 and later. Windows and Linux builds are experimental. See [Compatibility and Limitations](compatibility.html).
+Mail supports Workspace Gmail with your organization’s OAuth app, personal Gmail with a Google app password, and IMAP/SMTP (such as Fastmail, iCloud, and Proton Mail through Bridge). Outlook.com and most Microsoft 365 accounts block basic password IMAP/SMTP and are not yet supported. Google Calendar has its own connection. Contacts support CSV/vCard transfer plus read-only Apple **Mac Contacts** on macOS, with no ongoing Google Contacts or CardDAV connection. macOS is regularly tested. Windows and Linux desktop builds are experimental on GitHub Releases; ThreeStrands for Android (ARM64, Android 9+) is currently built from source. See [Compatibility and Limitations](compatibility.html).
 
 ## Getting Help {#getting-help}
 

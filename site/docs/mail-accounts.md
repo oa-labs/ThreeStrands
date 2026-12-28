@@ -2,7 +2,7 @@
 title: Manage Mail Accounts
 nav: Mail Accounts
 summary: Connect, recognize, reconnect, and remove accounts without confusing local setup with other devices.
-reviewed: 0.218.0
+reviewed: next
 ---
 
 ## Connect an Account {#connect-an-account}
@@ -39,7 +39,7 @@ On macOS and Windows, ThreeStrands uses the certificates in your Keychain or Win
 
 ## Switch and Recognize Accounts {#switch-and-recognize-accounts}
 
-In **Settings → Mail Accounts**, set an **Account Nickname**, **Sender Name**, and avatar color, or open **More actions (`⋯`)** for **Edit…**, **Aliases…**, **Sending Addresses…**, **Repair Gmail Threading** (on Gmail accounts when threads appear split), **Switch to Gmail via IMAP…**, **IMAP Editing Device…**, and **Disconnect…**. Use the **Reorder accounts** arrows to move an account up or down. Choosing an account in the sidebar switches to that account while keeping your current view open (click the selected account again to open Mail); the combined view shows all accounts. <kbd>⌘/Ctrl + 1</kbd> through <kbd>⌘/Ctrl + 9</kbd> follow this order, and <kbd>⌘/Ctrl + 0</kbd> shows all accounts.
+In **Settings → Mail Accounts**, set an **Account Nickname**, **Sender Name**, and avatar color, or open **More actions (`⋯`)** for **Signature Defaults…**, **Aliases…** (on Workspace Gmail), **Sending Addresses…** (on IMAP), **Change Google Sign-in Setup…**, **Switch to Gmail via IMAP…**, **IMAP Editing Device…** (with Replicated Sync), and **Disconnect…**. Use the **Reorder accounts** arrows to move an account up or down. Choosing an account in the sidebar switches to that account while keeping your current view open (click the selected account again to open Mail); the combined view shows all accounts. <kbd>⌘/Ctrl + 1</kbd> through <kbd>⌘/Ctrl + 9</kbd> follow this order, and <kbd>⌘/Ctrl + 0</kbd> shows all accounts.
 
 ## Organizations {#organizations}
 
@@ -53,7 +53,7 @@ If an account needs attention, open **Settings → Mail Accounts** and click **R
 
 ### Change a Gmail OAuth client {#change-a-gmail-oauth-client}
 
-If you originally connected Workspace Gmail through ThreeStrands’ public Gmail sign-in or your administrator gave you a replacement client, open **Settings → Mail Accounts → ⋯ → Change OAuth client…** for the existing account. Import or select the organization’s client, click **Sign in with Google**, and choose the same mailbox in the browser. This updates the connection in place and keeps the account’s local mail, drafts, and queued sends. Repeat on each computer that uses the account.
+If you originally connected Workspace Gmail through ThreeStrands’ public Gmail sign-in or your administrator gave you a replacement client, open **Settings → Mail Accounts → ⋯ → Change Google Sign-in Setup…** for the existing account. Import or select the organization’s client, click **Sign in with Google**, and choose the same mailbox in the browser. This updates the connection in place and keeps the account’s local mail, drafts, and queued sends. Repeat on each computer that uses the account.
 
 ### Switch an existing Gmail account to IMAP {#switch-gmail-to-imap}
 

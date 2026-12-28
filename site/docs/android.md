@@ -2,8 +2,12 @@
 title: ThreeStrands for Android
 nav: Android
 summary: Capture Daily Notes, Notes, and Tasks offline on Android, and keep them in step with desktop through an encrypted HTTPS S3 connector.
-reviewed: 0.215.0
+reviewed: next
 ---
+
+## Install {#install}
+
+Prebuilt Android packages (`.apk`) are not yet published on GitHub Releases. ThreeStrands for Android (ARM64, Android 9 / API 28 and later) can currently be built from source using the repository's [Android build guide](https://github.com/oa-labs/ThreeStrands/blob/master/docs/android.md).
 
 ## What Android Includes {#what-android-includes}
 

@@ -2,14 +2,14 @@
 
 ThreeStrands is a keyboard-first, local-first desktop email client for people
 who spend much of their day in email. It brings three strands of work together
-in one app (mail, tasks, and your calendar) so follow-ups and scheduling stay
-beside the conversation instead of slipping between apps.
+in one app (**Mail**, **Schedule**, and **Notes**) tied together by **Tasks**
+and **Today**, so follow-ups, decisions, and scheduling stay beside the
+conversation instead of slipping between apps.
 
-ThreeStrands works with Gmail and IMAP/SMTP accounts on macOS and Linux,
-including Proton Mail through Proton Mail Bridge. It connects directly to your
-providers: there is no ThreeStrands account or server, sign-in credentials stay
-in your operating system's keychain, and your messages and search index stay on
-your computer.
+ThreeStrands is free to download and use for personal and internal business use.
+It connects directly to your providers: there is no ThreeStrands account or
+server, sign-in credentials stay in your operating system's credential store, and
+your messages and search index stay on your computer.
 
 **Website and docs:** [www.threestrands.app](https://www.threestrands.app)
 
@@ -19,47 +19,75 @@ your computer.
 </picture>
 
 > **Early release.** Only the macOS app is used and tested regularly right now.
+> Windows and Linux builds are experimental.
 
-## Mail, tasks, and calendar in one place
+## Mail, schedule, and notes — tied together by tasks
 
 - **Mail.** Every common action has a shortcut, and a command palette (⌘K) has
   the rest. Triage in batches with undo, split newsletters and other high-volume
-  mail into their own tabs, and search all your mail locally, even offline.
-  Actions you take offline sync when you reconnect.
-- **Tasks.** Turn a conversation into an action, a follow-up, or a
-  waiting-for, and link it to a quarterly or yearly goal. A linked follow-up
-  completes on its own when the reply arrives.
-- **Calendar.** See your day or week from Google Calendar next to your mail,
-  answer invitations, and use Find Times to put open slots, based on your
-  working hours, into a reply.
+  mail into their own tabs, schedule messages with **Send Later**, and search
+  all your mail locally, even offline. Actions you take offline sync when you
+  reconnect.
+- **Schedule (Calendar).** See your day or week from Google Calendar next to
+  your mail, answer invitations, and use Find Times to put open slots based on
+  your working hours into a reply. You can even start with only Google Calendar
+  and add mail later.
+- **Notes.** Take Markdown notes linked to conversations, meetings, tasks, and
+  contacts, with a Daily Note right beside your schedule in **Today**.
+- **Tasks & Today.** Turn a conversation, promise, or meeting note into an
+  action, a follow-up, or a waiting-for, and link it to a quarterly or yearly
+  goal. A linked waiting-for task completes on its own when the reply arrives.
 
-Around those three, ThreeStrands also includes:
+Around those core workflows, ThreeStrands also includes:
 
-- **Contacts** with groups, birthdays, and Keep in Touch reminders for people
-  you don't want to lose touch with.
-- **Files** for browsing every attachment you've sent or received.
-- **Trust checks**, run on your computer, that explain suspicious senders,
-  links, and attachments.
-- **Optional AI** for summaries, reply drafts, thread chat, and draft review.
-  It's off until you turn it on, and then it uses your own provider and API key
-  with no ThreeStrands server in between.
+- **Meeting Recording (macOS)** for recording microphone and system audio,
+  on-device or optional cloud transcription, and summaries into notes.
+- **Inbox Assistants** for reviewing aging reads, handled threads, and
+  unanswered sent mail (proposals only; nothing archives or sends automatically).
+- **Contacts** with groups, birthdays, Keep in Touch reminders, CSV/vCard
+  import and export, and optional read-only Mac Contacts on macOS.
+- **Files** for browsing every attachment you've sent or received or attached to
+  a note.
+- **Trust checks & S/MIME**, run on your computer, to explain suspicious
+  senders, links, and attachments, verify DKIM/S/MIME signatures, and sign
+  outgoing mail.
+- **App Profiles** to keep work and personal accounts, calendars, local
+  databases, and AI settings isolated on the same computer.
+- **Optional AI & Connected Assistants (MCP)** for briefs, reply drafts, thread
+  chat, draft review, and local AI assistant integrations. AI starts off until
+  you add your own provider and API key, with no ThreeStrands server in between.
 
 See the [help guides](https://www.threestrands.app/docs/index.html) and
 [compatibility and limitations](https://www.threestrands.app/docs/compatibility.html)
 for current behavior and setup instructions.
 
+## Supported accounts
+
+- **Work Gmail:** via your organization's Google Workspace OAuth setup.
+- **Personal Gmail:** with a Google App Password (requires 2-Step Verification).
+- **IMAP/SMTP:** including Fastmail and iCloud (with app passwords), Proton Mail
+  through Proton Mail Bridge, and custom servers.
+- **Google Calendar:** connects separately using ThreeStrands' built-in Google
+  sign-in (personal or work) or an optional Workspace setup.
+- **Outlook.com / Microsoft 365 / Exchange:** not yet supported (Microsoft
+  blocks basic password IMAP/SMTP sign-in).
+
 ## Install
 
-Download the latest installer from
+Download the latest desktop installer from
 [GitHub Releases](https://github.com/oa-labs/ThreeStrands/releases/latest):
 
-- **macOS:** the `.dmg` for Apple Silicon (`aarch64`) or Intel (`x64`).
-- **Linux (x86-64):** a `.deb`, `.rpm`, or `.AppImage` package.
+- **macOS (10.15+):** signed and notarized `.dmg` for Apple Silicon (`aarch64`)
+  or Intel (`x64`).
+- **Windows (experimental, x86-64):** `.exe` installer (when included in a
+  release).
+- **Linux (experimental, x86-64):** `.deb`, `.rpm`, or `.AppImage` package.
+- **Android (Notes & Tasks companion, Android 9+ ARM64):** currently built from
+  source; prebuilt releases are not yet published on GitHub Releases. See
+  [`docs/android.md`](docs/android.md) and [`DEVELOPERS.md`](DEVELOPERS.md).
 
-In **Settings → Mail Accounts**, connect work Gmail through your organization’s
-Google Workspace setup, personal Gmail with a Google app password, or another
-IMAP/SMTP account. Google Calendar connects separately. See the
-[account setup guide](https://www.threestrands.app/docs/getting-started.html#connect-gmail).
+See the [account setup guide](https://www.threestrands.app/docs/getting-started.html#connect-gmail)
+for first-time setup instructions.
 
 ## Product principles
 
@@ -88,7 +116,8 @@ email category without copying proprietary code, assets, or trademarks.
 
 ## License
 
-Copyright © 2026 OpenArc LLC. ThreeStrands is source available under the
+Copyright © 2026 OpenArc LLC. ThreeStrands is free to download and use for
+personal and internal business use, and source available under the
 [PolyForm Perimeter License 1.0.1](LICENSE).
 
 You can inspect, build, use, and modify the software for permitted purposes,

@@ -2,7 +2,7 @@
 title: Set Up Google Workspace for ThreeStrands
 nav: Google Workspace Setup
 summary: Create an internal Desktop OAuth app for Workspace Gmail and distribute it to your team, with optional Workspace Calendar access.
-reviewed: 0.213.0
+reviewed: next
 ---
 
 Set this up once for your Google Workspace organization. Each teammate uses your organization’s OAuth client and signs in to their own mailbox in Google. If your administrator already gave you a file or join code, [connect your mailbox in Getting Started](getting-started.html#google-workspace-gmail).
@@ -13,7 +13,9 @@ Set this up once for your Google Workspace organization. Each teammate uses your
 2. In **Google Auth Platform**, configure **Branding** with your app name and support information. Under **Audience**, choose **Internal**. If **Internal** is unavailable, check that the project belongs to the intended Workspace organization. [Google’s consent setup guide](https://developers.google.com/workspace/guides/configure-oauth-consent).
 3. Under **Clients**, choose **Create client**, select **Desktop app**, and download the resulting JSON. [Google’s desktop client instructions](https://developers.google.com/workspace/guides/create-credentials#desktop-app).
 4. Review **Security → Access and data control → API controls** in the Google Admin console if your organization restricts app access. Use the new OAuth client ID to find the app and apply the access policy for the users who should connect. [Google Workspace app access controls](https://knowledge.workspace.google.com/admin/apps/control-which-apps-access-google-workspace-data).
-5. Test with a Workspace mailbox before distributing the client. Open **Settings → Mail Accounts → Add Account → Gmail**, import the JSON, and sign in with that mailbox. Confirm that mail syncs and that you can send and apply a label.
+5. Test with a Workspace mailbox before distributing the client. Open **Settings → Mail Accounts → Add Account → Work Gmail**, import the JSON, and sign in with that mailbox. Confirm that mail syncs and that you can send and apply a label.
+
+Avoid choosing **External** as the audience: an unverified External app triggers Google’s “App is not verified” warning and expires refresh tokens every 7 days in Testing mode. If sign-in hangs in the browser, ensure firewalls or VPNs allow the local loopback callback (`http://127.0.0.1`).
 
 ThreeStrands requests `openid` and `email` to identify the account, and `https://www.googleapis.com/auth/gmail.modify` to read, send, archive, and label mail. Each user authorizes their own mailbox. [Gmail API scopes](https://developers.google.com/workspace/gmail/api/auth/scopes).
 

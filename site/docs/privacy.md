@@ -2,7 +2,7 @@
 title: Privacy and Local Storage
 nav: Privacy and Local Storage
 summary: Understand cached mail, remote images, meeting recordings, Mac Contacts, credentials, and what leaves your computer.
-reviewed: 0.213.0
+reviewed: next
 ---
 
 ## Keep Mail on This Device {#keep-mail-on-this-device}
@@ -30,7 +30,7 @@ On macOS, **Record Meetings** (**Settings → Meeting Recording → Recording & 
 
 Mail cache and search data live on this computer. ThreeStrands saves sign-in tokens, imported Google OAuth client secrets, mail passwords, and AI API keys in the operating system’s credential store. Protect your computer with your operating system’s device protection. Keep any Google OAuth JSON files and organization join codes private, including QR images of the codes.
 
-Mail and calendar connections contact their providers. Optional [AI](ai.html#what-is-shared) sends selected context to your chosen AI provider (including reviewed sources for **Prepare Agenda…**, respecting each note's **Exclude from AI** setting, and candidate emails for **Inbox Assistants**). On macOS, optional read-only **Mac Contacts** reads selected Apple Contacts address books (names, email addresses, phone numbers, companies, and job titles; managed in **System Settings → Privacy & Security → Contacts**); ThreeStrands never edits Apple Contacts, and the connection and downloaded entries stay on that Mac while saved profiles follow your sync and export choices. [Encrypted sync](sync.html) uses storage you choose, and [settings export](settings-and-sync.html) creates a password-encrypted file. Contact CSV and vCard exports are unencrypted.
+Mail and calendar connections contact their providers. The desktop app also checks GitHub Releases periodically for newer versions (without sending account or mail data), and on macOS optional on-device speech models download from Hugging Face when you choose to install them. Optional [AI](ai.html#what-is-shared) sends selected context to your chosen AI provider (including reviewed sources for **Prepare Agenda…**, respecting each note's **Exclude from AI** setting, and candidate emails for **Inbox Assistants**). On macOS, optional read-only **Mac Contacts** reads selected Apple Contacts address books (names, email addresses, phone numbers, companies, and job titles; managed in **System Settings → Privacy & Security → Contacts**); ThreeStrands never edits Apple Contacts, and the connection and downloaded entries stay on that Mac while saved profiles follow your sync and export choices. [Encrypted sync](sync.html) uses storage you choose, and [settings export](settings-and-sync.html) creates a password-encrypted file. Contact CSV and vCard exports are unencrypted.
 
 ## Remove Everything From This Computer {#remove-everything}
 
@@ -84,4 +84,4 @@ ThreeStrands keeps the S/MIME certificates of senders whose signed mail was trus
 
 ## Diagnostics and Reports {#diagnostics-and-reports}
 
-**Settings → Diagnostics** shows sync health and local crash-report controls. **Share Sanitized Crash Reports** is **off by default**; when enabled, reports include the error message, stack trace, app version, and browser engine, with email addresses, URLs, quoted strings, and message headers (`Subject`, `To`, `Cc`, `Bcc`, `From`) redacted automatically (up to 20 reports kept locally, cleared via **Clear N local reports**). Review any error or report before sharing it publicly: account details and message identifiers may still identify private activity. See [Get Help](get-help.html) and the [Privacy Policy](../privacy.html) for more detail.
+**Settings → Diagnostics** shows sync health and local crash-report controls. **Save Local Crash Reports** is **off by default**; when enabled, reports stay saved on this computer (nothing is sent automatically) and include the error message, stack trace, app version, and browser engine, with email addresses, URLs, quoted strings, and message headers (`Subject`, `To`, `Cc`, `Bcc`, `From`) redacted automatically (up to 20 reports kept locally). Use **Copy Reports** to inspect or paste them when reporting an issue, or **Clear N local reports** to remove them. Review any error or report before sharing it publicly: account details and message identifiers may still identify private activity. See [Get Help](get-help.html) and the [Privacy Policy](../privacy.html) for more detail.

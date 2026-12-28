@@ -52,7 +52,17 @@ describe("docs", () => {
 
   test("search indexes article bodies and headings with useful synonym matches", () => {
     const entries = searchEntries();
-    for (const [query, target] of [["backup", "settings-and-sync.html"], ["attachment", "files.html"], ["delayed send", "compose.html"], ["availability unknown", "calendar.html"], ["recovery phrase", "sync.html"]]) {
+    for (const [query, target] of [
+      ["backup", "settings-and-sync.html"],
+      ["attachment", "files.html"],
+      ["delayed send", "compose.html"],
+      ["availability unknown", "calendar.html"],
+      ["recovery phrase", "sync.html"],
+      ["outlook", "getting-started.html"],
+      ["icloud", "getting-started.html"],
+      ["keychain", "troubleshooting.html"],
+      ["Connected Assistant proposal", "keyboard-shortcuts.html"],
+    ]) {
       expect(searchDocs(entries, query).some((match) => match.href.startsWith(target!)), query).toBe(true);
     }
     expect(searchDocs(entries, "")).toEqual([]);

@@ -9,6 +9,7 @@
     <meta name="color-scheme" content="light dark" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="canonical" href="%SITE_URL%privacy.html" />
     <meta property="og:type" content="website" />
     <meta property="og:title" content="ThreeStrands Privacy Policy" />
     <meta property="og:description" content="Mail stays on your computer. There are no ThreeStrands servers, accounts, or analytics." />
@@ -56,7 +57,7 @@
             ThreeStrands is built so that your mail never passes through us. This policy explains what the
             app keeps on your computer, which services it talks to on your behalf, and how to remove it all.
           </p>
-          <p class="fine-print">Effective <time datetime="2026-12-22">December 22, 2026</time></p>
+          <p class="fine-print">Effective <time datetime="2026-12-28">December 28, 2026</time></p>
         </div>
       </section>
 
@@ -159,8 +160,18 @@
                 <dd>When you choose Unsubscribe, the app sends the sender's standard one-click unsubscribe request, or opens your mail app or browser to complete it.</dd>
                 <dt>Your sync storage</dt>
                 <dd>Only if you enable encrypted sync. See <a href="#sync">Export and Sync</a>.</dd>
+                <dt>GitHub Releases (update checks)</dt>
+                <dd>To notify you when a newer version is available, the desktop app requests <code>latest.json</code> from GitHub Releases on startup and every six hours. The request carries no account or personal data, and updates install only when you choose to install them. Installer downloads are served by GitHub Releases.</dd>
+                <dt>IMAP autodiscovery</dt>
+                <dd>When you choose <strong>Find Settings Automatically</strong> during IMAP setup, the app queries standard autoconfig endpoints for your email domain and Mozilla’s ISPDB to locate server settings.</dd>
+                <dt>Hugging Face (optional speech models)</dt>
+                <dd>On macOS, if you choose to download a Whisper or voice-activity model for on-device meeting transcription, your Mac downloads those model files directly from Hugging Face.</dd>
+                <dt>Organization Team Updates (optional)</dt>
+                <dd>If your organization configures a live update channel (an HTTPS URL, S3-compatible bucket, or shared folder), the app periodically checks that location for updated organization settings and logos.</dd>
+                <dt>Public note publishing and attachment share links (optional)</dt>
+                <dd>If you publish a note or create a shareable attachment link using your own S3-compatible storage, an unencrypted copy of that note or attachment is uploaded to the bucket you configured.</dd>
               </dl>
-              <p>Links you open in an email open in your default browser. The app does not fetch link previews, avatars, or favicons, and it does not check for updates in the background.</p>
+              <p>Links you open in an email open in your default browser. The app does not fetch link previews, avatars, or favicons.</p>
             </section>
 
             <section id="google" aria-labelledby="google-title">
@@ -204,7 +215,14 @@
                 <li>Candidate emails (and related threads or calendar events for Expired &amp; Already-Handled Sweeper) evaluated when you run Inbox Assistants manually or on a configured daily or weekly schedule.</li>
                 <li>Up to a dozen recent emails with a person, when you ask to enrich their contact profile.</li>
                 <li>The draft subject, written text, and optional goal shown in the preview you approve for draft review. Recipient fields, separately stored quoted history, and attachments are excluded from that review request.</li>
+                <li>On macOS, microphone and system audio tracks plus your Custom Vocabulary when you turn on Cloud Transcription (off by default), and the meeting transcript (plus your notes only if you check Include My Notes) when you ask to summarize a recording.</li>
               </ul>
+              <p>
+                When using OpenRouter, Straitly, or a custom endpoint with a public model catalog, the app refreshes published model prices once daily to estimate usage costs; no account or mail data is sent.
+              </p>
+              <p>
+                <strong>Connected Assistants (local MCP server)</strong> are off by default. When enabled, AI tools running on your computer can connect locally to ThreeStrands under the accounts, data scopes, and per-send approvals you configure.
+              </p>
               <p>
                 Proactive briefs are a separate opt-in. When enabled, qualifying conversations are sent to your
                 provider after you stay on them. Suggested tasks, events, contact changes, and drafts are never applied
@@ -224,7 +242,7 @@
                 <strong>Encrypted sync</strong> is off by default. When you enable it, tasks, manual task board order, goals, notes and note attachments, Exclude from AI flags, saved contacts,
                 contact groups, signatures, snippets, muted and blocked senders, snooze schedules, Split Inboxes, portable preferences, account and calendar display details and selections, device names, and scheduled-send summaries are encrypted
                 on your device before being stored in a location you choose: a shared folder or S3-compatible storage (including for the ThreeStrands for Android companion over HTTPS).
-                That provider stores only encrypted data, but can see file sizes and timing. Meeting recordings, Inbox Assistants, and Mac Contacts cache stay on your device, and Mail,
+                That provider stores only encrypted data, but can see file sizes and timing. Meeting recordings, device-level recording settings (except Summary Instructions, which sync), Inbox Assistants, and Mac Contacts cache stay on your device, and Mail,
                 drafts, queued send payloads, and credentials never sync. Keep your recovery phrase safe — we cannot recover it.
               </p>
               <p>Scheduled-send summaries include the sending account, subject, chosen time and timezone, owning computer, and last reported delivery status. Message bodies, recipients (including Bcc), and attachments are excluded. Only the computer where a message was scheduled can send, reschedule, or cancel it; other computers show a read-only summary. A stale summary does not establish whether delivery succeeded or failed.</p>

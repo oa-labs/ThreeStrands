@@ -9,6 +9,7 @@
     <meta name="color-scheme" content="light dark" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="canonical" href="%SITE_URL%" />
     <meta property="og:type" content="website" />
     <meta property="og:title" content="ThreeStrands — From Inbox to Done." />
     <meta property="og:description" content="A source-available desktop email client for Gmail and IMAP with an Android companion for notes and tasks. Mail, your calendar, and your notes in one app, tied together by tasks, with everything kept on your own devices and no ThreeStrands account." />
@@ -78,7 +79,7 @@
             </a>
             <a class="button button-ghost" href="workflows.html">Explore Workflows<ts-icon name="arrow-right"></ts-icon></a>
           </div>
-          <p class="fine-print"><a href="https://github.com/oa-labs/ThreeStrands" rel="noopener">Source available</a> · Gmail + IMAP · macOS · Windows + Linux experimental builds · Android companion for Notes &amp; Tasks · <a href="docs/getting-started.html#connect-gmail">See account setup options</a></p>
+          <p class="fine-print">Free for personal &amp; internal business use · <a href="https://github.com/oa-labs/ThreeStrands" rel="noopener">Source available</a> · Gmail + IMAP · macOS · Windows + Linux experimental builds · Android companion available from source · <a href="docs/getting-started.html#connect-gmail">See account setup options</a></p>
         </div>
 
         <div class="hero-stage container">
@@ -249,7 +250,7 @@
           <header class="section-head">
             <p class="eyebrow">A Closer Look</p>
             <h2 id="tour-title" class="display-2">Everything Where You Need It</h2>
-            <p class="section-lead">Connect work Gmail through your organization’s Google Workspace setup, or connect personal Gmail with a Google app password. ThreeStrands also works with IMAP/SMTP accounts, including Proton Mail through Proton Mail Bridge. Google Calendar connects separately, so you can use it with any supported mail account or on its own — start with only Google Calendar, open in Today, and add mail later. CalDAV and CardDAV connections are not yet available.</p>
+            <p class="section-lead">Connect work Gmail through your organization’s Google Workspace setup, or connect personal Gmail with a Google app password. ThreeStrands also works with IMAP/SMTP accounts such as Fastmail and iCloud (using an app password), and Proton Mail through Proton Mail Bridge. Outlook.com and most Microsoft 365 accounts block password IMAP sign-in and aren’t supported yet. Google Calendar connects separately, so you can use it with any supported mail account or on its own — start with only Google Calendar, open in Today, and add mail later. CalDAV and CardDAV connections are not yet available.</p>
           </header>
           <div class="tour-grid">
             <ol class="tour-steps" data-tour-steps>
@@ -411,7 +412,7 @@
             </p>
             <p class="section-lead">
               <a href="https://github.com/oa-labs/ThreeStrands" rel="noopener">Inspect the source</a> to see how the app
-              handles your mail and credentials. You can build, use, and modify it for personal or internal business
+              handles your mail and credentials. ThreeStrands is free to download, build, use, and modify for personal or internal business
               use under the <a href="https://github.com/oa-labs/ThreeStrands/blob/master/LICENSE" rel="noopener">PolyForm Perimeter License 1.0.1</a>.
               The license prohibits providing others with a competing product built from this software, even for free.
             </p>
@@ -554,7 +555,7 @@
               <summary>Take Notes and Tasks with You</summary>
               <figure>
                 <div class="window window-flat"><div class="window-body"><ts-shot scene="android" sizes="(min-width: 900px) 46vw, 92vw" alt="Android Notes and Tasks views beside an illustration of the home-screen task widget."></ts-shot></div></div>
-                <figcaption>Work offline on Android 9+ and sync over HTTPS S3. The home-screen widget shown here is an illustration. <a href="docs/android.html">Read the guide</a></figcaption>
+                <figcaption>Work offline on Android 9+ and sync over HTTPS S3 (currently built from source). The home-screen widget shown here is an illustration. <a href="docs/android.html">Read the guide</a></figcaption>
               </figure>
             </details>
             <details>
@@ -593,7 +594,7 @@
             <li><ts-icon name="file-pen-line"></ts-icon><h3>Drafts That Follow You</h3><p>Drafts save to your Gmail or IMAP server and come back from it, attachments included. Discard by mistake? Undo brings them back.</p></li>
             <li><ts-icon name="scroll-text"></ts-icon><h3>Snippets</h3><p>Reusable replies, a keystroke away.</p></li>
             <li><ts-icon name="mail-x"></ts-icon><h3>Newsletter &amp; Spam Control</h3><p>Unsubscribe with confirmation, even from mail without an unsubscribe header, archive a sender’s inbox mail, or give it a Split Inbox. Mute marks new mail read and archives it as it arrives, and Mark Spam blocks future messages from that sender automatically; manage both in Settings → Muted Senders.</p></li>
-            <li><ts-icon name="smartphone"></ts-icon><h3>Android Companion</h3><p>Write Daily Notes, search and edit Notes, and manage Tasks offline on Android 9+, synced over HTTPS S3 with the desktop’s accent colors and backdrop. A home-screen widget keeps your open tasks a tap away.</p></li>
+            <li><ts-icon name="smartphone"></ts-icon><h3>Android Companion</h3><p>Write Daily Notes, search and edit Notes, and manage Tasks offline on Android 9+, synced over HTTPS S3 with the desktop’s accent colors and backdrop. A home-screen widget keeps your open tasks a tap away. Currently built from source.</p></li>
             <li><ts-icon name="mic"></ts-icon><h3>Meeting Recording</h3><p>On macOS, Join &amp; Record a call in one click, or record your microphone and Mac system audio from the menu bar, Today, or Calendar details, kept strictly on your Mac with configurable retention.</p></li>
             <li><ts-icon name="fold-vertical"></ts-icon><h3>Clean Threads</h3><p>Repeated quoted replies fold away, and search skips them too.</p></li>
             <li><ts-icon name="at-sign"></ts-icon><h3>Sent to You, or Cc'd?</h3><p>Message headers read “to David Martinez, cc me,” so you can tell at a glance.</p></li>
@@ -629,7 +630,7 @@
           <header class="section-head centered">
             <p class="eyebrow">Inbox Zero</p>
             <h2 id="inbox-zero-title" class="display-2">A Quiet Finish</h2>
-            <p class="section-lead">Clear the last conversation and a paper airplane flies across one of ten landscapes. See how much mail you handled today on this device.</p>
+            <p class="section-lead">Clear the last conversation and your inbox transitions smoothly into one of ten illustrated landscapes, alongside today’s triage recap on this device.</p>
           </header>
           <div class="window window-flat"><div class="window-body"><ts-shot scene="inbox-zero" alt="An empty inbox with an illustrated landscape and today’s triage recap."></ts-shot></div></div>
         </div>
@@ -655,7 +656,7 @@
             </a>
             <a class="button button-ghost" href="privacy.html">Read the Privacy Policy<ts-icon name="arrow-right"></ts-icon></a>
           </div>
-          <p class="fine-print">Gmail and IMAP/SMTP · macOS, with experimental Windows and Linux builds, plus an Android companion for Notes &amp; Tasks · Builds on GitHub Releases. Google Calendar connects separately.</p>
+          <p class="fine-print">Free for personal and internal business use · Gmail and IMAP/SMTP · macOS, with experimental Windows and Linux installers on GitHub Releases (Android companion available from source). Google Calendar connects separately.</p>
         </div>
       </section>
     </main>

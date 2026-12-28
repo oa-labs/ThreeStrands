@@ -137,7 +137,7 @@ function sidebar(current: RenderedDoc, pages: RenderedDoc[]): string {
 
 const RELATED: Partial<Record<DocSlug, DocSlug[]>> = {
   index: ["getting-started", "first-steps", "troubleshooting"],
-  "getting-started": ["first-steps", "proton-bridge", "mail-accounts"],
+  "getting-started": ["first-steps", "mail-accounts", "troubleshooting"],
   "first-steps": ["triage", "compose", "today"],
   today: ["calendar", "tasks-and-goals", "contacts"],
   triage: ["search", "files", "privacy"],
@@ -176,7 +176,10 @@ function plain(html: string): string {
 /** Search is built from published article sections, never fetched from a service. */
 export function searchEntries(pages = DOC_SLUGS.map((slug) => renderDoc(slug))): SearchEntry[] {
   return pages.flatMap((page) => {
-    const entries: SearchEntry[] = [{ title: page.title, section: "Overview", href: `${page.slug}.html`, text: page.summary }];
+    const firstHeading = page.html.search(/<h[23] id="/);
+    const leadIn = firstHeading === -1 ? page.html : page.html.slice(0, firstHeading);
+    const overviewText = [page.summary, plain(leadIn)].filter(Boolean).join(" ");
+    const entries: SearchEntry[] = [{ title: page.title, section: "Overview", href: `${page.slug}.html`, text: overviewText }];
     for (const match of page.html.matchAll(/<h[23] id="([^"]+)">(.*?)<\/h[23]>([\s\S]*?)(?=<h[23] |$)/g)) {
       entries.push({ title: page.title, section: plain(match[2]!), href: `${page.slug}.html#${match[1]}`, text: plain(match[3]!) });
     }
