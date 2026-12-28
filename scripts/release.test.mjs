@@ -140,7 +140,7 @@ else if (["df", "free", "du"].includes(name)) {
 
   // build-linux.sh relies on bash 4 (mapfile); it only ever runs inside the Linux devcontainer.
   const bashHasMapfile = spawnSync("bash", ["-c", "type mapfile"]).status === 0;
-  it("keeps the copied AppImage executable so it can be extract-verified", { skip: !bashHasMapfile && "bash lacks mapfile" }, async (t) => {
+  it("stages only the signed application AppImage and keeps it executable", { skip: !bashHasMapfile && "bash lacks mapfile" }, async (t) => {
     const directory = await mkdtemp(join(tmpdir(), "threestrands linux test "));
     t.after(() => rm(directory, { recursive: true, force: true }));
     for (const folder of ["scripts", "bin"]) {
@@ -149,7 +149,7 @@ else if (["df", "free", "du"].includes(name)) {
     await writeFile(join(directory, "scripts/build-linux.sh"), await readFile(new URL("./build-linux.sh", import.meta.url)));
     const fakeTool = join(directory, "bin/tool");
     await writeFile(fakeTool, `#!${process.execPath}
-const { chmodSync, mkdirSync, writeFileSync } = require("node:fs");
+const { chmodSync, copyFileSync, mkdirSync, writeFileSync } = require("node:fs");
 const { basename, join } = require("node:path");
 const name = basename(process.argv[1]);
 const args = process.argv.slice(2);
@@ -161,6 +161,12 @@ else if (name === "pnpm" && args[0] === "tauri" && args[1] === "build") {
     const path = join(bundle, folder, file);
     writeFileSync(path, folder === "appimage" ? "#!/bin/sh\\nmkdir -p squashfs-root && touch squashfs-root/AppRun\\n" : "package");
     chmodSync(path, folder === "appimage" ? 0o755 : 0o644);
+  }
+  writeFileSync(join(bundle, "appimage/app.AppImage.sig"), "test signature");
+  const tools = join(bundle, "appimage/tools");
+  mkdirSync(tools);
+  for (const file of ["linuxdeploy-x86_64.AppImage", "linuxdeploy-plugin-appimage.AppImage"]) {
+    copyFileSync(join(bundle, "appimage/app.AppImage"), join(tools, file));
   }
   mkdirSync(join(process.cwd(), "src-tauri/target/release"), { recursive: true });
 } else if (name === "dpkg-deb" && args[0] === "-f") console.log("amd64");
@@ -176,12 +182,14 @@ else console.log("test tool " + name);
       cwd: directory, encoding: "utf8",
       env: {
         ...process.env, PATH: `${join(directory, "bin")}${delimiter}${process.env.PATH}`,
-        THREESTRANDS_RELEASE_BUILD: "0", THREESTRANDS_LINUX_BUNDLES: "deb,rpm,appimage",
+        THREESTRANDS_RELEASE_BUILD: "1", TAURI_SIGNING_PRIVATE_KEY: "fixture", THREESTRANDS_LINUX_BUNDLES: "deb,rpm,appimage",
       },
     });
     assert.equal(result.status, 0, result.stderr);
     const artifacts = join(directory, "artifacts/linux-amd64");
     const mode = async (file) => (await stat(join(artifacts, file))).mode & 0o777;
+    assert.deepEqual((await readdir(artifacts)).filter((file) => file.endsWith(".AppImage")), ["app.AppImage"]);
+    assert.equal(await readFile(join(artifacts, "app.AppImage.sig"), "utf8"), "test signature");
     assert.equal(await mode("app.AppImage"), 0o755);
     assert.equal(await mode("app.deb"), 0o644);
     assert.equal(await mode("app.rpm"), 0o644);

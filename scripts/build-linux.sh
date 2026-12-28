@@ -96,52 +96,43 @@ artifact_dir="$project_root/artifacts/linux-amd64"
 mkdir -p "$artifact_dir"
 find "$artifact_dir" -mindepth 1 -maxdepth 1 -type f -delete
 
-mapfile -d '' packages < <(
-  find "$bundle_root" -type f -newer "$build_marker" \
-    \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) -print0
-)
-
-expected_extensions=(deb rpm)
+package_formats=(deb rpm)
 if [[ "$bundle_selection" == "deb,rpm,appimage" ]]; then
-  expected_extensions+=(AppImage)
+  package_formats+=(appimage)
 fi
 
-for extension in "${expected_extensions[@]}"; do
-  found=0
-  for package in "${packages[@]}"; do
-    if [[ "$package" == *."$extension" ]]; then
-      found=1
-      break
-    fi
-  done
-  if [[ "$found" != "1" ]]; then
-    echo "error: Tauri did not produce a .$extension package" >&2
-    exit 1
+# Tauri stages linuxdeploy tools below bundle/appimage/tools, where they
+# also have .AppImage extensions. Collect only direct package outputs.
+deb_package=""
+rpm_package=""
+appimage_package=""
+for format in "${package_formats[@]}"; do
+  extension="$format"
+  mode=0644
+  if [[ "$format" == appimage ]]; then
+    extension=AppImage
+    mode=0755
   fi
-done
-
-for package in "${packages[@]}"; do
-  if [[ "$package" == *.AppImage ]]; then
-    install -m 0755 "$package" "$artifact_dir/"
-  else
-    install -m 0644 "$package" "$artifact_dir/"
-  fi
-done
-
-if [[ "$release_build" == "1" ]]; then
-  mapfile -d '' update_signatures < <(
-    find "$bundle_root" -type f -newer "$build_marker" -name '*.AppImage.sig' -print0
+  mapfile -d '' packages < <(
+    find "$bundle_root/$format" -maxdepth 1 -type f -newer "$build_marker" -name "*.$extension" -print0
   )
-  if [[ "${#update_signatures[@]}" != "1" ]]; then
-    echo "error: expected exactly one signed AppImage update; found ${#update_signatures[@]}" >&2
+  if [[ "${#packages[@]}" != "1" ]]; then
+    echo "error: expected exactly one .$extension package; found ${#packages[@]}" >&2
     exit 1
   fi
-  install -m 0644 "${update_signatures[0]}" "$artifact_dir/"
-fi
+  package="${packages[0]}"
+  artifact="$artifact_dir/${package##*/}"
+  install -m "$mode" "$package" "$artifact"
+  printf -v "${format}_package" '%s' "$artifact"
+  if [[ "$format" == appimage && "$release_build" == "1" ]]; then
+    if [[ ! -f "$package.sig" || ! "$package.sig" -nt "$build_marker" ]]; then
+      echo "error: missing current AppImage signature for ${package##*/}" >&2
+      exit 1
+    fi
+    install -m 0644 "$package.sig" "$artifact.sig"
+  fi
+done
 
-deb_package="$(find "$artifact_dir" -maxdepth 1 -type f -name '*.deb' -print -quit)"
-rpm_package="$(find "$artifact_dir" -maxdepth 1 -type f -name '*.rpm' -print -quit)"
-appimage_package="$(find "$artifact_dir" -maxdepth 1 -type f -name '*.AppImage' -print -quit)"
 native_binary="$project_root/src-tauri/target/release/threestrands"
 
 if [[ "$(dpkg-deb -f "$deb_package" Architecture)" != "amd64" ]]; then
