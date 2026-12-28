@@ -17,6 +17,10 @@
 # Signing and notarization credentials stay on the host; nothing APPLE_* is
 # sent to the VM. Notarizing uses the notarytool keychain profile named by
 # APPLE_KEYCHAIN_PROFILE (create one with `xcrun notarytool store-credentials`).
+#
+# `build` keeps a persistent VM worktree (GUEST_BUILD, THREESTRANDS_VM_BUILD
+# or <clone>-build) and its Cargo target (src-tauri/target) that it shares
+# with `scripts/release.sh preflight` under a shared worktree lock.
 set -Eeuo pipefail
 
 TART_VM="${TART_VM:-tart-vm}"
@@ -211,14 +215,48 @@ set -Eeuo pipefail
 export PATH="/opt/homebrew/bin:$PATH"
 [[ -e "$clone/.git" ]] || { echo "error: no clone at $clone; add a 'threestrands' project and run tart-vm mac sync" >&2; exit 1; }
 git -C "$clone" fetch --quiet --prune origin
-if [[ -e "$build/.git" ]]; then
-  # Ignored build output (node_modules, target) stays for incremental builds.
+# Serialize with release.sh preflight on the shared build worktree; reclaim
+# stale locks from killed sessions via atomic rename.
+lock_dir="$build.lock"
+lock_owned=0
+release_worktree_lock() {
+  if [[ "$lock_owned" == 1 ]]; then rm -rf "$lock_dir"; lock_owned=0; fi
+}
+acquire_worktree_lock() {
+  local pid stale="$lock_dir.stale.$$"
+  for _ in 1 2 3; do
+    if mkdir "$lock_dir" 2>/dev/null; then
+      printf '%s\n' "$$" > "$lock_dir/pid"
+      lock_owned=1
+      trap release_worktree_lock EXIT
+      trap 'exit 130' INT TERM HUP
+      return 0
+    fi
+    pid="$(cat "$lock_dir/pid" 2>/dev/null || true)"
+    if [[ "$pid" =~ ^[0-9]+$ ]] && ! ps -p "$pid" >/dev/null 2>&1; then
+      if mv "$lock_dir" "$stale" 2>/dev/null; then rm -rf "$stale"; continue; fi
+    fi
+    echo "error: shared build worktree is busy (lock $lock_dir, pid ${pid:-starting}); another build or preflight is using it" >&2
+    return 1
+  done
+  echo "error: could not acquire shared build worktree lock $lock_dir" >&2
+  return 1
+}
+acquire_worktree_lock
+if [[ -f "$build/.git" ]]; then
+  # Ignored build output (node_modules, src-tauri/target) stays warm for local
+  # builds and release preflight.
   git -C "$build" checkout --quiet --force --detach "origin/$branch"
   git -C "$build" clean --quiet -fd
+elif [[ -e "$build" ]]; then
+  echo "error: $build exists and is not a git worktree; move it aside or set THREESTRANDS_VM_BUILD" >&2
+  exit 1
 else
   git -C "$clone" worktree add --quiet --detach "$build" "origin/$branch"
 fi
 cd "$build"
+export CARGO_TARGET_DIR="$build/src-tauri/target"
+export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
 echo "Commit: $(git log -1 --format='%h %s')"
 pnpm install --frozen-lockfile
 pnpm tauri build "${build_args[@]}"

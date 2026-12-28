@@ -23,9 +23,9 @@
 #   VERSION    release exactly this version; the current version re-cuts it
 #
 # A normal release (and --dry-run, by default) first runs
-# scripts/preflight-release.sh in the macOS VM on committed HEAD, in a
-# persistent worktree next to the VM clone so Cargo and pnpm caches stay
-# warm between runs; bump still uses a throwaway worktree. If any check
+# scripts/preflight-release.sh in the macOS VM on committed HEAD, reusing
+# vm-build.sh's persistent build worktree (and its Cargo and pnpm caches)
+# under a shared lock; bump still uses a throwaway worktree. If any check
 # fails, the release aborts before any file, commit, tag, or push.
 set -Eeuo pipefail
 
@@ -33,7 +33,8 @@ TART_VM="${TART_VM:-tart-vm}"
 REMOTE="${THREESTRANDS_RELEASE_REMOTE:-origin}"
 GUEST_CLONE="${THREESTRANDS_VM_CLONE:-/Users/admin/Source/threestrands}"
 GUEST_WORK="$GUEST_CLONE-release"
-GUEST_PREFLIGHT_WORK="${THREESTRANDS_VM_PREFLIGHT_WORK:-$GUEST_CLONE-preflight}"
+GUEST_BUILD="${THREESTRANDS_VM_BUILD:-$GUEST_CLONE-build}"
+GUEST_PREFLIGHT_WORK="${THREESTRANDS_VM_PREFLIGHT_WORK:-$GUEST_BUILD}"
 
 die() { echo "error: $*" >&2; exit 1; }
 git() { command git -C "$repo_root" "$@"; }
@@ -76,6 +77,34 @@ git -C "$clone" fetch --quiet origin
 git -C "$clone" cat-file -e "$commit^{commit}" 2>/dev/null ||
   { echo "error: the VM cannot see commit $commit after syncing" >&2; exit 1; }
 if [[ "${args[0]}" == preflight ]]; then
+  # Serialize with vm-build.sh on the shared build worktree; reclaim stale
+  # locks from killed sessions via atomic rename.
+  lock_dir="$preflight_work.lock"
+  lock_owned=0
+  release_worktree_lock() {
+    if [[ "$lock_owned" == 1 ]]; then rm -rf "$lock_dir"; lock_owned=0; fi
+  }
+  acquire_worktree_lock() {
+    local pid stale="$lock_dir.stale.$$"
+    for _ in 1 2 3; do
+      if mkdir "$lock_dir" 2>/dev/null; then
+        printf '%s\n' "$$" > "$lock_dir/pid"
+        lock_owned=1
+        trap release_worktree_lock EXIT
+        trap 'exit 130' INT TERM HUP
+        return 0
+      fi
+      pid="$(cat "$lock_dir/pid" 2>/dev/null || true)"
+      if [[ "$pid" =~ ^[0-9]+$ ]] && ! ps -p "$pid" >/dev/null 2>&1; then
+        if mv "$lock_dir" "$stale" 2>/dev/null; then rm -rf "$stale"; continue; fi
+      fi
+      echo "error: shared build worktree is busy (lock $lock_dir, pid ${pid:-starting}); another build or preflight is using it" >&2
+      return 1
+    done
+    echo "error: could not acquire shared build worktree lock $lock_dir" >&2
+    return 1
+  }
+  acquire_worktree_lock
   # git worktree list prints canonical paths (e.g. /var resolves to
   # /private/var), so match registration against the physical path.
   preflight_real="$preflight_work"
@@ -83,16 +112,21 @@ if [[ "${args[0]}" == preflight ]]; then
     preflight_real="$(cd "$preflight_work" && pwd -P)"
   fi
   worktree_list="$(git -C "$clone" worktree list --porcelain)"
-  if [[ -e "$preflight_work/.git" ]] && [[ $'\n'"$worktree_list"$'\n' == *$'\n'"worktree $preflight_real"$'\n'* ]]; then
+  if [[ -f "$preflight_work/.git" ]] && [[ $'\n'"$worktree_list"$'\n' == *$'\n'"worktree $preflight_real"$'\n'* ]]; then
     git -C "$preflight_work" checkout --quiet --force --detach "$commit"
     git -C "$preflight_work" clean --quiet -fd
   else
-    git -C "$clone" worktree remove --force "$preflight_work" >/dev/null 2>&1 || rm -rf "$preflight_work"
+    if [[ -e "$preflight_work" && ! -f "$preflight_work/.git" ]]; then
+      echo "error: $preflight_work exists and is not a git worktree of $clone; move it aside or set THREESTRANDS_VM_PREFLIGHT_WORK" >&2
+      exit 1
+    fi
+    git -C "$clone" worktree remove --force "$preflight_work" >/dev/null 2>&1 || true
     git -C "$clone" worktree prune
+    rm -rf "$preflight_work"
     git -C "$clone" worktree add --quiet --detach "$preflight_work" "$commit"
   fi
   cd "$preflight_work"
-  export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/Source/.cargo-target-preflight}"
+  export CARGO_TARGET_DIR="$preflight_work/src-tauri/target"
   export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
   export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER="${CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER:-env}"
   bash scripts/preflight-release.sh

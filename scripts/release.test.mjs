@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
-import { chmod, mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { describe, it } from "node:test";
@@ -1468,17 +1468,18 @@ describe("scripts/release.sh preflight in the VM", () => {
     const tartLog = join(directory, "tart.log");
     const envLog = join(directory, "cargo-env.jsonl");
     return {
-      directory, host, vmClone, bare, bin, git, preflightWork: `${vmClone}-preflight`,
+      directory, host, vmClone, bare, bin, git, preflightWork: `${vmClone}-build`,
       head: () => git(host, "rev-parse", "HEAD"),
       hostTags: () => git(host, "tag", "--list"),
       bareTags: () => git(directory, `--git-dir=${bare}`, "tag", "--list"),
       bareRef: (ref) => git(directory, `--git-dir=${bare}`, "rev-parse", ref),
-      run: (args = []) => {
+      run: (args = [], extraEnv = {}) => {
         const env = {
           ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}`,
           TART_VM: join(bin, "tart-vm"), THREESTRANDS_VM_CLONE: vmClone, THREESTRANDS_RELEASE_REMOTE: bare,
           RELEASE_SCRIPT_TEST_LOG: log, RELEASE_SCRIPT_TEST_TART_LOG: tartLog, RELEASE_SCRIPT_TEST_ENV_LOG: envLog,
           RELEASE_SCRIPT_TEST_FAIL: failCommand, RELEASE_SCRIPT_TEST_FAIL_CODE: String(failCode),
+          ...extraEnv,
         };
         for (const key of ["CARGO_TARGET_DIR", "CARGO_INCREMENTAL", "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER"]) delete env[key];
         return spawnSync("bash", [join(host, "scripts/release.sh"), ...args], { cwd: host, encoding: "utf8", env });
@@ -1495,7 +1496,7 @@ describe("scripts/release.sh preflight in the VM", () => {
       },
       vmWorktree: async () => ({
         exists: await stat(`${vmClone}-release`).then(() => true, () => false),
-        preflightExists: await stat(`${vmClone}-preflight`).then(() => true, () => false),
+        preflightExists: await stat(`${vmClone}-build`).then(() => true, () => false),
         list: git(vmClone, "worktree", "list", "--porcelain"),
         metadata: await readdir(join(vmClone, ".git", "worktrees")).catch((error) => {
           if (error.code === "ENOENT") return [];
@@ -1513,23 +1514,26 @@ describe("scripts/release.sh preflight in the VM", () => {
   async function assertPreflightWorktreePresent(release) {
     const worktree = await release.vmWorktree();
     assert.equal(worktree.preflightExists, true, "preflight worktree must persist");
-    assert.ok(worktree.list.split("\n").some((line) => line.startsWith("worktree ") && line.endsWith("-preflight")), worktree.list);
+    assert.ok(worktree.list.split("\n").includes(`worktree ${await realpath(release.preflightWork)}`), worktree.list);
     assert.equal(worktree.metadata.length, 1, "only the preflight worktree may stay registered");
     assert.equal(release.git(release.preflightWork, "status", "--porcelain"), "", "preflight worktree must be clean");
   }
 
   const bumpIndex = (commands) => commands.findIndex(([name, script]) => name === "node" && script === "scripts/release.mjs");
 
-  it("wires the VM preflight exports and robust worktree cleanup through release.sh", async () => {
+  it("wires the shared build worktree, target dir, and lock through release.sh", async () => {
     const script = await readFile(new URL("./release.sh", import.meta.url), "utf8");
-    assert.match(script, /export CARGO_TARGET_DIR="\$\{CARGO_TARGET_DIR:-\$HOME\/Source\/\.cargo-target-preflight\}"/);
+    assert.match(script, /export CARGO_TARGET_DIR="\$preflight_work\/src-tauri\/target"/);
     assert.match(script, /export CARGO_INCREMENTAL="\$\{CARGO_INCREMENTAL:-0\}"/);
     assert.match(script, /export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER="\$\{CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER:-env\}"/);
     assert.match(script, /bash scripts\/preflight-release\.sh/);
     assert.match(script, /bash scripts\/preflight-release\.sh\s+exit 0/);
     assert.match(script, /git -C "\$preflight_work" clean --quiet -fd/);
     assert.doesNotMatch(script, /clean --quiet -fdx\b/, "preflight clean must keep ignored caches (no -x)");
-    assert.match(script, /GUEST_PREFLIGHT_WORK="\$\{THREESTRANDS_VM_PREFLIGHT_WORK:-\$GUEST_CLONE-preflight\}"/);
+    assert.match(script, /GUEST_BUILD="\$\{THREESTRANDS_VM_BUILD:-\$GUEST_CLONE-build\}"/);
+    assert.match(script, /GUEST_PREFLIGHT_WORK="\$\{THREESTRANDS_VM_PREFLIGHT_WORK:-\$GUEST_BUILD\}"/);
+    assert.match(script, /lock_dir="\$preflight_work\.lock"/);
+    assert.match(script, /ps -p "\$pid"/);
     assert.match(script, /preflight_work=%q/);
     assert.match(script, /trap 'git -C "\$clone" worktree remove --force "\$work"[^']*\|\| \{ rm -rf "\$work"; git -C "\$clone" worktree prune; \}' EXIT/);
     assert.ok(script.lastIndexOf('in_vm "$head" preflight') < script.indexOf('in_vm "$head" bump'), "preflight must run before bump");
@@ -1566,8 +1570,7 @@ describe("scripts/release.sh preflight in the VM", () => {
     const cargoEnv = await release.cargoEnv();
     assert.ok(cargoEnv.length > 0, "preflight cargo steps must see the VM cargo environment");
     for (const entry of cargoEnv) {
-      assert.ok(entry.CARGO_TARGET_DIR.endsWith("/Source/.cargo-target-preflight"), entry.CARGO_TARGET_DIR);
-      assert.ok(!entry.CARGO_TARGET_DIR.endsWith("/Source/.cargo-target"), entry.CARGO_TARGET_DIR);
+      assert.equal(entry.CARGO_TARGET_DIR, join(release.preflightWork, "src-tauri", "target"), entry.CARGO_TARGET_DIR);
       assert.equal(entry.CARGO_INCREMENTAL, "0");
       assert.equal(entry.CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER, "env");
     }
@@ -1657,5 +1660,146 @@ describe("scripts/release.sh preflight in the VM", () => {
     assert.equal(await readFile(join(release.preflightWork, "node_modules/.warm-cache"), "utf8"), "keep-me\n", "ignored cache must survive the reset");
     assert.equal(await stat(join(release.preflightWork, "stale-untracked.txt")).then(() => true, () => false), false, "stale untracked file must be removed");
     assert.equal(release.git(release.preflightWork, "status", "--porcelain"), "", "tracked modifications must be reset");
+  });
+
+  it("defaults preflight to THREESTRANDS_VM_BUILD when THREESTRANDS_VM_PREFLIGHT_WORK is unset", async (t) => {
+    const release = await fixture(t);
+    const customBuild = join(release.directory, "custom-vm-build");
+    const result = release.run(["preflight"], { THREESTRANDS_VM_BUILD: customBuild });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(await stat(customBuild).then(() => true, () => false), true);
+    assert.equal(release.git(customBuild, "rev-parse", "HEAD"), release.head());
+  });
+
+  it("refuses to run preflight while another build or preflight holds a live lock", async (t) => {
+    const release = await fixture(t);
+    const lockDir = `${release.preflightWork}.lock`;
+    await mkdir(lockDir, { recursive: true });
+    await writeFile(join(lockDir, "pid"), `${process.pid}\n`);
+    const result = release.run(["preflight"]);
+    assert.notEqual(result.status, 0, "busy lock must fail preflight");
+    assert.match(result.stderr, /shared build worktree is busy/);
+    assert.deepEqual(await release.commands(), [], "no preflight or bump commands may run while locked");
+    assert.equal(await readFile(join(lockDir, "pid"), "utf8"), `${process.pid}\n`, "another process's lock must not be removed");
+    assert.equal(release.hostTags(), "");
+  });
+
+  it("reclaims a stale preflight lock left by a dead process and releases it on exit", async (t) => {
+    const release = await fixture(t);
+    const child = spawnSync(process.execPath, ["-e", "process.exit(0)"], { encoding: "utf8" });
+    const deadPid = child.pid;
+    assert.throws(() => process.kill(deadPid, 0), "reaped child pid must be dead");
+    const lockDir = `${release.preflightWork}.lock`;
+    await mkdir(lockDir, { recursive: true });
+    await writeFile(join(lockDir, "pid"), `${deadPid}\n`);
+    const result = release.run(["preflight"]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(await release.commands(), PREFLIGHT_COMMANDS);
+    assert.equal(await stat(lockDir).then(() => true, () => false), false, "lock must be released after preflight");
+  });
+
+  it("refuses to delete a standalone non-worktree repository at the preflight path", async (t) => {
+    const release = await fixture(t);
+    await mkdir(release.preflightWork, { recursive: true });
+    release.git(release.preflightWork, "init", "--quiet");
+    await writeFile(join(release.preflightWork, "user-data.txt"), "do not delete\n");
+    const result = release.run(["preflight"]);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /not a git worktree/);
+    assert.equal(await readFile(join(release.preflightWork, "user-data.txt"), "utf8"), "do not delete\n");
+    assert.equal(await stat(`${release.preflightWork}.lock`).then(() => true, () => false), false, "lock still released after refusal");
+  });
+
+  describe("sharing the build worktree with scripts/vm-build.sh", () => {
+    async function vmBuildFixture(t) {
+      const release = await fixture(t);
+      await writeFile(join(release.host, "scripts/vm-build.sh"), await readFile(new URL("./vm-build.sh", import.meta.url)));
+      // Define pnpm as a bash function via BASH_ENV so it is not shadowed when
+      // vm-build.sh prepends /opt/homebrew/bin (real Homebrew pnpm on dev Macs) to PATH.
+      const pnpmScript = join(release.directory, "fake-pnpm.cjs");
+      await writeFile(pnpmScript, [
+        'const { appendFileSync } = require("node:fs");',
+        "const args = process.argv.slice(2);",
+        'appendFileSync(process.env.RELEASE_SCRIPT_TEST_LOG, JSON.stringify(["pnpm", ...args]) + "\\n");',
+        'appendFileSync(process.env.RELEASE_SCRIPT_TEST_ENV_LOG, JSON.stringify({ tool: "pnpm", args, CARGO_TARGET_DIR: process.env.CARGO_TARGET_DIR ?? null, CARGO_INCREMENTAL: process.env.CARGO_INCREMENTAL ?? null }) + "\\n");',
+        "",
+      ].join("\n"));
+      const bashEnv = join(release.directory, "bash-env.sh");
+      await writeFile(bashEnv, `pnpm() { ${process.execPath} ${pnpmScript} "$@"; }\n`);
+      // Prebuild a tiny app tar that pull_app_from unpacks from fake `tart-vm mac ssh "tar ..."`.
+      const staging = join(release.directory, "app-staging");
+      await mkdir(join(staging, "ThreeStrands.app"), { recursive: true });
+      await writeFile(join(staging, "ThreeStrands.app/marker.txt"), "built by vm-build\n");
+      const tarFile = join(release.directory, "app.tar");
+      assert.equal(spawnSync("tar", ["-cf", tarFile, "-C", staging, "ThreeStrands.app"]).status, 0);
+      await writeFile(join(release.bin, "tart-vm"), [
+        "#!/bin/sh",
+        'case "$1 $2" in',
+        '  "mac start") exit 0 ;;',
+        '  "mac sync") exit 0 ;;',
+        '  "mac ssh")',
+        '    if [ "$3" = "bash -s" ]; then exec bash -s; fi',
+        '    cat "$VM_BUILD_TEST_TAR"; exit 0 ;;',
+        "esac",
+        "exit 1",
+        "",
+      ].join("\n"));
+      await chmod(join(release.bin, "tart-vm"), 0o755);
+      return {
+        release,
+        buildWork: `${release.vmClone}-build`,
+        runBuild: () => spawnSync("bash", [join(release.host, "scripts/vm-build.sh"), "build", "--branch", "master"], {
+          cwd: release.host, encoding: "utf8",
+          env: {
+            ...process.env, PATH: `${release.bin}${delimiter}${process.env.PATH}`,
+            TART_VM: join(release.bin, "tart-vm"), THREESTRANDS_VM_CLONE: release.vmClone,
+            RELEASE_SCRIPT_TEST_LOG: join(release.directory, "commands.jsonl"),
+            RELEASE_SCRIPT_TEST_ENV_LOG: join(release.directory, "cargo-env.jsonl"),
+            VM_BUILD_TEST_TAR: tarFile,
+            BASH_ENV: bashEnv,
+          },
+        }),
+      };
+    }
+
+    it("shares vm-build.sh's persistent worktree, node_modules, and Cargo target between local builds and preflight", async (t) => {
+      const { release, buildWork, runBuild } = await vmBuildFixture(t);
+      const built = runBuild();
+      assert.equal(built.status, 0, built.stderr);
+      assert.equal(await readFile(join(release.host, "artifacts/macos-vm/ThreeStrands.app/marker.txt"), "utf8"), "built by vm-build\n");
+      const buildIno = (await stat(buildWork)).ino;
+      // Seed a warm cache inside the shared worktree's node_modules as a local build would.
+      await mkdir(join(buildWork, "node_modules"), { recursive: true });
+      await writeFile(join(buildWork, "node_modules/.from-vm-build"), "warm\n");
+
+      const preflight = release.run(["preflight"]);
+      assert.equal(preflight.status, 0, preflight.stderr);
+      assert.equal((await stat(buildWork)).ino, buildIno, "preflight must reuse vm-build.sh's worktree, not create another");
+      assert.equal(await readFile(join(buildWork, "node_modules/.from-vm-build"), "utf8"), "warm\n");
+      await assertThrowawayWorktreeRemoved(release);
+      const worktrees = await release.vmWorktree();
+      assert.equal(worktrees.metadata.length, 1, "only the shared build worktree is registered");
+      assert.equal(await stat(`${buildWork}.lock`).then(() => true, () => false), false, "lock released");
+
+      // Both local builds and preflight must point Cargo at the same target dir.
+      const envLog = (await readFile(join(release.directory, "cargo-env.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+      const targetDirs = new Set(envLog.map((entry) => entry.CARGO_TARGET_DIR));
+      assert.deepEqual([...targetDirs], [join(buildWork, "src-tauri", "target")], "vm-build.sh and preflight must share one Cargo target dir");
+    });
+
+    it("refuses both vm-build.sh and preflight when the shared worktree lock is held", async (t) => {
+      const { release, buildWork, runBuild } = await vmBuildFixture(t);
+      const lockDir = `${buildWork}.lock`;
+      await mkdir(lockDir, { recursive: true });
+      await writeFile(join(lockDir, "pid"), `${process.pid}\n`);
+      const built = runBuild();
+      assert.notEqual(built.status, 0);
+      assert.match(built.stderr, /shared build worktree is busy/);
+      const preflight = release.run(["preflight"]);
+      assert.notEqual(preflight.status, 0);
+      assert.match(preflight.stderr, /shared build worktree is busy/);
+      assert.equal((await release.commands()).some(([name, script]) => name === "pnpm" && (script === "tauri" || script === "lint")), false, "no builds or lint may run under a held lock");
+      assert.equal(await readFile(join(lockDir, "pid"), "utf8"), `${process.pid}\n`);
+    });
   });
 });

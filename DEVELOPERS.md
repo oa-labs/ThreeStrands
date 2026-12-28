@@ -176,9 +176,18 @@ scripts/vm-build.sh build --branch master --release --dmg   # installer for othe
 ```
 
 `build` starts the VM headless if it is stopped, checks the branch out in a
-separate VM worktree (`~/Source/threestrands-build`), builds with ad hoc
-signing, and copies the app to `artifacts/macos-vm/`. The VM sees only
-commits, so uncommitted changes are not built. `--release` needs the Gmail
+persistent VM worktree (`~/Source/threestrands-build`, or
+`THREESTRANDS_VM_BUILD`), builds with ad hoc signing and Cargo's target at
+`src-tauri/target`, and copies the app to `artifacts/macos-vm/`. Release
+preflight (`scripts/release.sh preflight` and the check before a release
+bumps) reuses this same worktree and Cargo target so their caches stay warm
+for each other; both scripts take a lock (`<worktree>.lock`) so they never
+check out over each other, and a busy worktree fails fast rather than
+waiting (stale locks from killed runs are reclaimed automatically).
+`pull-app` after a preflight still copies whatever `.app` bundle an earlier
+`vm-build.sh` build left on disk, so run `build` again before `pull-app` if
+you want a fresh app. The VM sees only commits, so uncommitted changes are
+not built. `--release` needs the Gmail
 OAuth credentials set in your host shell; they reach the VM over SSH stdin, not
 a command line. `scripts/vm-build.sh pull-app` copies a build made by hand in
 `~/Source/threestrands`.
@@ -370,17 +379,16 @@ question. `scripts/release.sh docs` lists names missing from the docs, like
 
 Before bumping the version, a normal release runs
 `scripts/preflight-release.sh` in the macOS VM on the committed HEAD.
-Preflight runs in a persistent worktree next to the VM clone (`<VM
-clone>-preflight`, by default `~/Source/threestrands-preflight`) with its
-own Cargo target directory (`~/Source/.cargo-target-preflight`), both kept
-between runs so the Cargo and `pnpm` caches stay warm; a forced checkout
-and `git clean -fd` reset the worktree each run without deleting ignored
-caches like `node_modules`. The version bump still runs in a throwaway
-worktree, and nothing is deleted when preflight fails, so a failed run
-leaves the worktree ready to fix and rerun. To reclaim the disk, remove
-the worktree (`git -C <VM clone> worktree remove --force <VM
-clone>-preflight`) and delete `~/Source/.cargo-target-preflight`. The
-preflight runs, in order and stopping at the first failure: `pnpm install
+Preflight reuses `vm-build.sh`'s persistent VM build worktree (by default
+`~/Source/threestrands-build`, `THREESTRANDS_VM_BUILD` for `vm-build.sh` or
+`THREESTRANDS_VM_PREFLIGHT_WORK` for preflight only) and its `src-tauri/target`
+and `node_modules`, so local builds and preflights share warm Cargo and `pnpm`
+caches. A forced checkout and `git clean -fd` reset tracked and untracked
+files each run without deleting ignored caches; preflight serializes with
+`vm-build.sh` through `<worktree>.lock` (failing fast when another run is
+active, and reclaiming stale locks from killed runs). The version bump still
+runs in a throwaway worktree. The preflight runs, in order and stopping at
+the first failure: `pnpm install
 --frozen-lockfile`, `pnpm lint`, `pnpm exec tsc --noEmit` (app and site),
 `pnpm test`, `pnpm supply-chain`, the release/changelog/license/supply-chain
 script tests (`node --test`), `cargo fmt --all --check` (workspace and
