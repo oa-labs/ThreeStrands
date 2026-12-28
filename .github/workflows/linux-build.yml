@@ -2,6 +2,9 @@ name: Linux build
 
 on:
   pull_request:
+  push:
+    branches:
+      - master
   workflow_dispatch:
     inputs:
       release:
@@ -12,6 +15,11 @@ on:
 
 permissions:
   contents: read
+
+# Push runs cancel superseded push runs; manual release-mode dispatches never get cancelled.
+concurrency:
+  group: linux-build-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   linux-amd64:

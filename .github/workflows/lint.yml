@@ -2,6 +2,9 @@ name: Lint and type check
 
 on:
   pull_request:
+  push:
+    branches:
+      - master
   workflow_dispatch:
 
 permissions:
@@ -32,6 +35,9 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Test CI workflow triggers
+        run: node --test scripts/ci-workflows.test.mjs
 
       - name: Lint
         run: pnpm lint

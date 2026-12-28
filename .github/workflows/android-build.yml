@@ -14,6 +14,21 @@ on:
       - 'scripts/tauri.mjs'
       - 'scripts/android-crate-types*.mjs'
       - '.github/workflows/android-build.yml'
+  push:
+    branches:
+      - master
+    paths:
+      - 'apps/mobile/**'
+      - 'src/**'
+      - 'src-tauri/**'
+      - 'crates/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'bunfig.toml'
+      - 'scripts/test-frontend.mjs'
+      - 'scripts/tauri.mjs'
+      - 'scripts/android-crate-types*.mjs'
+      - '.github/workflows/android-build.yml'
   workflow_dispatch:
     inputs:
       version_code:
