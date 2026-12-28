@@ -101,3 +101,5 @@
 @media (hover: none) {
   .contact-sidebar-email-copy { opacity:1; }
 }
+.task-card-main small.task-card-goal { max-width: 100%; overflow: hidden; color: var(--secondary); text-overflow: ellipsis; white-space: nowrap; }
+.tasks-workspace .task-card-main strong { font-size: var(--text-body); }
