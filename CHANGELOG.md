@@ -4,6 +4,11 @@ What's new in ThreeStrands, written for the people who use it. Each release's no
 
 ## Unreleased
 
+## 0.220.7 — 2026-12-28
+
+### Fixed
+- Archiving a conversation after its snooze ends no longer causes it to reappear in the Inbox when syncing across devices.
+
 ## 0.220.5 — 2026-12-28
 
 ### Improved
