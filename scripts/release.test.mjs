@@ -508,8 +508,9 @@ describe("Intel Mac builds", () => {
 
   it("are left out the same way by scripts/release.sh --no-intel", async () => {
     const script = await readFile(new URL("./release.sh", import.meta.url), "utf8");
-    assert.match(script, /^mode=release yes=0 dry_run=0 intel=1 choice=\(\)$/m);
+    assert.match(script, /^mode=release yes=0 dry_run=0 intel=1 skip_preflight=0 choice=\(\)$/m);
     assert.match(script, /^ {4}--no-intel\) intel=0; shift ;;$/m);
+    assert.match(script, /^ {4}--skip-preflight\) skip_preflight=1; shift ;;$/m);
     assert.ok(script.includes(`tag_message+=(-m "${INTEL_SKIP_LINE}")`), "release.sh must write the same tag line");
     assert.match(script, /^git tag -s "\$tag" "\$\{tag_message\[@\]\}"$/m);
   });
@@ -1304,3 +1305,315 @@ describe("workflow YAML helper", () => {
     });
   }
 });
+
+const PREFLIGHT_COMMANDS = [
+  ["pnpm", "install", "--frozen-lockfile"],
+  ["pnpm", "lint"],
+  ["pnpm", "exec", "tsc", "--noEmit"],
+  ["pnpm", "exec", "tsc", "--noEmit", "-p", "site"],
+  ["pnpm", "test"],
+  ["pnpm", "supply-chain"],
+  ["node", "--test", "scripts/release.test.mjs", "scripts/changelog.test.mjs", "scripts/license-rtf.test.mjs", "scripts/supply-chain.test.mjs"],
+  ["cargo", "fmt", "--all", "--check"],
+  ["cargo", "fmt", "--all", "--check", "--manifest-path", "src-tauri/Cargo.toml"],
+  ["cargo", "test", "--locked", "--manifest-path", "src-tauri/Cargo.toml"],
+  ["cargo", "test", "--locked", "--workspace"],
+];
+
+async function writeFakeTools(bin) {
+  for (const name of ["pnpm", "node", "cargo"]) {
+    const script = [
+      `#!${process.execPath}`,
+      'const { spawnSync } = require("node:child_process");',
+      'const { appendFileSync, mkdirSync } = require("node:fs");',
+      `const name = ${JSON.stringify(name)};`,
+      "const args = process.argv.slice(2);",
+      'if (process.env.RELEASE_SCRIPT_TEST_LOG) appendFileSync(process.env.RELEASE_SCRIPT_TEST_LOG, JSON.stringify([name, ...args]) + "\\n");',
+      'if (process.env.RELEASE_SCRIPT_TEST_ENV_LOG && name === "cargo") appendFileSync(process.env.RELEASE_SCRIPT_TEST_ENV_LOG, JSON.stringify({ CARGO_TARGET_DIR: process.env.CARGO_TARGET_DIR ?? null, CARGO_INCREMENTAL: process.env.CARGO_INCREMENTAL ?? null, CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER: process.env.CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER ?? null }) + "\\n");',
+      'if (name === "pnpm" && args[0] === "install") { try { mkdirSync("node_modules", { recursive: true }); } catch { /* best effort */ } }',
+      'if (name === "node" && args[0] === "scripts/release.mjs") { const result = spawnSync(process.execPath, args, { stdio: "inherit" }); process.exit(result.status ?? 1); }',
+      'if (process.env.RELEASE_SCRIPT_TEST_FAIL && name + " " + args.join(" ") === process.env.RELEASE_SCRIPT_TEST_FAIL) process.exit(Number(process.env.RELEASE_SCRIPT_TEST_FAIL_CODE || "42"));',
+      "",
+    ].join("\n");
+    await writeFile(join(bin, name), script);
+    await chmod(join(bin, name), 0o755);
+  }
+}
+
+async function readCommandLog(log) {
+  try {
+    const text = (await readFile(log, "utf8")).trim();
+    return text ? text.split("\n").map((line) => JSON.parse(line)) : [];
+  } catch (error) {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+describe("release preflight script", () => {
+  async function fixture(t, { failCommand = "", failCode = 42 } = {}) {
+    const directory = await mkdtemp(join(tmpdir(), "threestrands preflight test "));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    await mkdir(join(directory, "scripts"), { recursive: true });
+    await mkdir(join(directory, "bin"));
+    await writeFile(join(directory, "scripts/preflight-release.sh"), await readFile(new URL("./preflight-release.sh", import.meta.url)));
+    await writeFakeTools(join(directory, "bin"));
+    const log = join(directory, "commands.jsonl");
+    return {
+      directory,
+      run: () => spawnSync("bash", ["scripts/preflight-release.sh"], {
+        cwd: directory, encoding: "utf8",
+        env: {
+          ...process.env, PATH: `${join(directory, "bin")}${delimiter}${process.env.PATH}`,
+          RELEASE_SCRIPT_TEST_LOG: log, RELEASE_SCRIPT_TEST_FAIL: failCommand, RELEASE_SCRIPT_TEST_FAIL_CODE: String(failCode),
+        },
+      }),
+      commands: () => readCommandLog(log),
+    };
+  }
+
+  it("runs every release check in order, with a banner before each step", async (t) => {
+    const preflight = await fixture(t);
+    const result = preflight.run();
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(await preflight.commands(), PREFLIGHT_COMMANDS);
+    let at = -1;
+    for (const command of PREFLIGHT_COMMANDS) {
+      const banner = `==> ${command.join(" ")}`;
+      const found = result.stdout.indexOf(banner, at + 1);
+      assert.ok(found > at, `missing or out-of-order banner: ${banner}`);
+      at = found;
+    }
+    assert.match(result.stdout, /Release preflight passed/);
+  });
+
+  it("fails fast: a failing tsc stops the run, preserves its exit code, and runs nothing later", async (t) => {
+    const preflight = await fixture(t, { failCommand: "pnpm exec tsc --noEmit", failCode: 42 });
+    const result = preflight.run();
+    assert.equal(result.status, 42, result.stderr);
+    assert.deepEqual(await preflight.commands(), PREFLIGHT_COMMANDS.slice(0, 3));
+    assert.match(result.stdout, /==> pnpm exec tsc --noEmit\n/);
+    assert.doesNotMatch(result.stdout, /==> pnpm test/, "no later step may run after tsc fails");
+    assert.doesNotMatch(result.stdout, /Release preflight passed/);
+  });
+});
+
+describe("scripts/release.sh preflight in the VM", () => {
+  async function fixture(t, { failCommand = "", failCode = 42 } = {}) {
+    const directory = await mkdtemp(join(tmpdir(), "threestrands-release-script-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const host = join(directory, "host");
+    const vmClone = join(directory, "vm-clone");
+    const bare = join(directory, "bare.git");
+    const bin = join(directory, "bin");
+    for (const folder of ["scripts", "src-tauri", "site/docs", "changes", "bin"]) {
+      await mkdir(join(folder === "bin" ? directory : host, folder), { recursive: true });
+    }
+    const fixtureSources = sources("0.55.0");
+    for (const [path, content] of [
+      ["package.json", fixtureSources.packageJson], ["src-tauri/tauri.conf.json", fixtureSources.tauriConfig],
+      ["src-tauri/Cargo.toml", fixtureSources.cargoToml], ["src-tauri/Cargo.lock", fixtureSources.cargoLock],
+      ["CHANGELOG.md", EMPTY_CHANGELOG], ["site/docs/compose.md", "Choose **Documented Name**."], ["site/index.html", "<p>Home Page Name</p>"],
+      ["changes/README.md", "How to add an entry."],
+      ["site/docs/search.md", "---\ntitle: Search\nreviewed: next\n---\n\nFind **Home Page Name**.\n"],
+      ["site/docs/files.md", "---\ntitle: Files\nreviewed: 0.50.0\n---\n\nFiles.\n"],
+      ["changes/clearer-fix.md", "### Fixed\n- A clearer fix.\n"],
+    ]) await writeFile(join(host, path), content);
+    for (const script of ["release.mjs", "changelog.mjs", "release.sh", "preflight-release.sh"]) {
+      await writeFile(join(host, "scripts", script), await readFile(new URL(`./${script}`, import.meta.url)));
+    }
+    await writeFile(join(host, "scripts/supply-chain.mjs"), "process.exit(0);\n");
+    await writeFakeTools(bin);
+    await writeFile(join(bin, "tart-vm"), [
+      "#!/bin/sh",
+      'if [ -n "${RELEASE_SCRIPT_TEST_TART_LOG:-}" ]; then printf \'%s %s %s\\n\' "$1" "$2" "$3" >> "$RELEASE_SCRIPT_TEST_TART_LOG"; fi',
+      'case "$1 $2" in',
+      '  "mac start") exit 0 ;;',
+      '  "mac sync") exit 0 ;;',
+      '  "mac ssh") exec bash -s ;;',
+      '  *) echo "fake tart-vm: unexpected arguments: $*" >&2; exit 1 ;;',
+      "esac",
+      "",
+    ].join("\n"));
+    await chmod(join(bin, "tart-vm"), 0o755);
+    const fakeGpg = join(bin, "fake-gpg");
+    await writeFile(fakeGpg, [
+      "#!/bin/sh",
+      "cat >/dev/null",
+      "echo '[GNUPG:] SIG_CREATED D 1 8 00 1234567890ABCDEF' >&2",
+      "printf '%s\\n' '-----BEGIN PGP SIGNATURE-----' '' 'ZmFrZQ==' '-----END PGP SIGNATURE-----'",
+      "",
+    ].join("\n"));
+    await chmod(fakeGpg, 0o755);
+    const git = (cwd, ...args) => {
+      const result = spawnSync("git", args, { cwd, encoding: "utf8" });
+      assert.equal(result.status, 0, `git ${args.join(" ")} failed: ${result.stderr}`);
+      return result.stdout.trim();
+    };
+    git(directory, "init", "--quiet", "--bare", "-b", "master", bare);
+    git(host, "init", "--quiet");
+    git(host, "symbolic-ref", "HEAD", "refs/heads/master");
+    git(host, "config", "user.name", "Release Test");
+    git(host, "config", "user.email", "release@example.invalid");
+    git(host, "config", "commit.gpgsign", "false");
+    git(host, "config", "gpg.program", fakeGpg);
+    git(host, "config", "user.signingkey", "TESTKEY");
+    git(host, "add", "-A");
+    git(host, "commit", "--quiet", "-m", "Initial release fixture");
+    git(host, "remote", "add", "origin", bare);
+    git(host, "push", "--quiet", "origin", "master");
+    git(directory, "clone", "--quiet", bare, vmClone);
+    const log = join(directory, "commands.jsonl");
+    const tartLog = join(directory, "tart.log");
+    const envLog = join(directory, "cargo-env.jsonl");
+    return {
+      directory, host, vmClone, bare, bin, git,
+      head: () => git(host, "rev-parse", "HEAD"),
+      hostTags: () => git(host, "tag", "--list"),
+      bareTags: () => git(directory, `--git-dir=${bare}`, "tag", "--list"),
+      bareRef: (ref) => git(directory, `--git-dir=${bare}`, "rev-parse", ref),
+      run: (args = []) => {
+        const env = {
+          ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}`,
+          TART_VM: join(bin, "tart-vm"), THREESTRANDS_VM_CLONE: vmClone, THREESTRANDS_RELEASE_REMOTE: bare,
+          RELEASE_SCRIPT_TEST_LOG: log, RELEASE_SCRIPT_TEST_TART_LOG: tartLog, RELEASE_SCRIPT_TEST_ENV_LOG: envLog,
+          RELEASE_SCRIPT_TEST_FAIL: failCommand, RELEASE_SCRIPT_TEST_FAIL_CODE: String(failCode),
+        };
+        for (const key of ["CARGO_TARGET_DIR", "CARGO_INCREMENTAL", "CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER"]) delete env[key];
+        return spawnSync("bash", [join(host, "scripts/release.sh"), ...args], { cwd: host, encoding: "utf8", env });
+      },
+      commands: () => readCommandLog(log),
+      cargoEnv: async () => {
+        try {
+          const text = (await readFile(envLog, "utf8")).trim();
+          return text ? text.split("\n").map((line) => JSON.parse(line)) : [];
+        } catch (error) {
+          if (error.code === "ENOENT") return [];
+          throw error;
+        }
+      },
+      vmWorktree: async () => ({
+        exists: await stat(`${vmClone}-release`).then(() => true, () => false),
+        list: git(vmClone, "worktree", "list", "--porcelain"),
+        metadata: await readdir(join(vmClone, ".git", "worktrees")).catch((error) => {
+          if (error.code === "ENOENT") return [];
+          throw error;
+        }),
+      }),
+    };
+  }
+
+  async function assertVmWorktreeRemoved(release) {
+    const worktree = await release.vmWorktree();
+    assert.equal(worktree.exists, false, "VM temp worktree must be removed");
+    assert.deepEqual(worktree.metadata, [], "no leftover VM worktree metadata");
+    assert.equal(worktree.list.trim().split("\n").filter((line) => line.startsWith("worktree ")).length, 1, worktree.list);
+  }
+
+  const bumpIndex = (commands) => commands.findIndex(([name, script]) => name === "node" && script === "scripts/release.mjs");
+
+  it("wires the VM preflight exports and robust worktree cleanup through release.sh", async () => {
+    const script = await readFile(new URL("./release.sh", import.meta.url), "utf8");
+    assert.match(script, /export CARGO_TARGET_DIR="\$\{CARGO_TARGET_DIR:-\$HOME\/Source\/\.cargo-target\}"/);
+    assert.match(script, /export CARGO_INCREMENTAL="\$\{CARGO_INCREMENTAL:-0\}"/);
+    assert.match(script, /export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER="\$\{CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER:-env\}"/);
+    assert.match(script, /bash scripts\/preflight-release\.sh/);
+    assert.match(script, /trap 'git -C "\$clone" worktree remove --force "\$work"[^']*\|\| \{ rm -rf "\$work"; git -C "\$clone" worktree prune; \}' EXIT/);
+    assert.ok(script.lastIndexOf('in_vm "$head" preflight') < script.indexOf('in_vm "$head" bump'), "preflight must run before bump");
+    assert.match(script, /^ {4}preflight\) mode=preflight; shift ;;$/m);
+  });
+
+  it("aborts before bump, commit, tag, or push when preflight fails", async (t) => {
+    const release = await fixture(t, { failCommand: "pnpm exec tsc --noEmit", failCode: 42 });
+    const headBefore = release.head();
+    const result = release.run();
+    assert.equal(result.status, 42, result.stderr);
+    const commands = await release.commands();
+    assert.deepEqual(commands, PREFLIGHT_COMMANDS.slice(0, 3));
+    assert.equal(bumpIndex(commands), -1, "bump must not run after a preflight failure");
+    assert.match(result.stdout, /Running release preflight checks in the VM/);
+    assert.match(result.stdout, /==> pnpm exec tsc --noEmit/);
+    assert.equal(release.head(), headBefore, "host HEAD must be unchanged");
+    assert.equal(release.hostTags(), "");
+    assert.equal(release.bareTags(), "");
+    await assertVmWorktreeRemoved(release);
+  });
+
+  it("runs preflight alone on committed HEAD with uncommitted changes on a non-master branch", async (t) => {
+    const release = await fixture(t);
+    release.git(release.host, "switch", "--quiet", "-c", "feature-work");
+    await writeFile(join(release.host, "notes.txt"), "uncommitted\n");
+    const headBefore = release.head();
+    const result = release.run(["preflight"]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /warning: uncommitted changes are not checked; the VM sees only commits/);
+    assert.match(result.stdout, /Release preflight passed/);
+    assert.deepEqual(await release.commands(), PREFLIGHT_COMMANDS);
+    const cargoEnv = await release.cargoEnv();
+    assert.ok(cargoEnv.length > 0, "preflight cargo steps must see the VM cargo environment");
+    for (const entry of cargoEnv) {
+      assert.ok(entry.CARGO_TARGET_DIR.endsWith("/Source/.cargo-target"), entry.CARGO_TARGET_DIR);
+      assert.equal(entry.CARGO_INCREMENTAL, "0");
+      assert.equal(entry.CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER, "env");
+    }
+    assert.equal(bumpIndex(await release.commands()), -1, "the preflight subcommand must not bump");
+    assert.equal(release.head(), headBefore);
+    assert.equal(release.hostTags(), "");
+    assert.equal(release.bareTags(), "");
+    assert.equal(release.git(release.host, "branch", "--show-current"), "feature-work");
+    await assertVmWorktreeRemoved(release);
+  });
+
+  it("runs preflight before bump on --dry-run and changes nothing", async (t) => {
+    const release = await fixture(t);
+    const headBefore = release.head();
+    const result = release.run(["--dry-run"]);
+    assert.equal(result.status, 0, result.stderr);
+    const commands = await release.commands();
+    const bump = bumpIndex(commands);
+    assert.ok(bump > 0, "bump must run on a dry run");
+    assert.deepEqual(commands.slice(0, bump), PREFLIGHT_COMMANDS, "preflight must complete before bump");
+    assert.match(result.stdout, /Dry run: nothing committed, pushed, or tagged\./);
+    assert.equal(release.head(), headBefore);
+    assert.equal(release.hostTags(), "");
+    assert.equal(release.bareTags(), "");
+    assert.match(await readFile(join(release.host, "package.json"), "utf8"), /"version": "0\.55\.0"/);
+    assert.equal(await stat(join(release.host, "changes/clearer-fix.md")).then(() => true, () => false), true);
+    await assertVmWorktreeRemoved(release);
+  });
+
+  it("runs preflight before bump on --yes and pushes master and the signed tag", async (t) => {
+    const release = await fixture(t);
+    const headBefore = release.head();
+    const result = release.run(["--yes"]);
+    assert.equal(result.status, 0, result.stderr);
+    const commands = await release.commands();
+    const bump = bumpIndex(commands);
+    assert.ok(bump > 0, "bump must run");
+    assert.deepEqual(commands.slice(0, bump), PREFLIGHT_COMMANDS, "preflight must complete before bump");
+    assert.match(result.stdout, /Released v0\.55\.1/);
+    assert.notEqual(release.head(), headBefore);
+    assert.equal(release.hostTags(), "v0.55.1");
+    assert.equal(release.bareTags(), "v0.55.1");
+    assert.equal(release.bareRef("refs/heads/master"), release.head());
+    assert.match(await readFile(join(release.host, "package.json"), "utf8"), /"version": "0\.55\.1"/);
+    assert.equal(await stat(join(release.host, "changes/clearer-fix.md")).then(() => true, () => false), false);
+    await assertVmWorktreeRemoved(release);
+  });
+
+  it("skips preflight with --skip-preflight and still bumps", async (t) => {
+    const release = await fixture(t);
+    const headBefore = release.head();
+    const result = release.run(["--dry-run", "--skip-preflight"]);
+    assert.equal(result.status, 0, result.stderr);
+    const commands = await release.commands();
+    assert.ok(!commands.some(([name]) => name === "pnpm" || name === "cargo"), "no preflight command may run");
+    assert.ok(bumpIndex(commands) >= 0, "bump must still run");
+    assert.match(result.stdout, /Release changes for v0\.55\.1/);
+    assert.equal(release.head(), headBefore);
+    assert.equal(release.hostTags(), "");
+    assert.equal(release.bareTags(), "");
+    await assertVmWorktreeRemoved(release);
+  });
+});
+

@@ -9,15 +9,22 @@
 # signing key, and credentials. `pnpm release` still does the same in one step
 # where Node is available.
 #
-# Usage: scripts/release.sh [--yes] [--dry-run] [--no-intel] [--major | VERSION]
+# Usage: scripts/release.sh [--yes] [--dry-run] [--no-intel] [--skip-preflight] [--major | VERSION]
 #                                         release the next version: minor when
 #                                         a pending entry is New, otherwise patch
+#        scripts/release.sh preflight     run preflight checks in the VM on committed HEAD
 #        scripts/release.sh docs          list unreleased names missing from the docs
 #   --yes      skip the confirmation prompt
 #   --dry-run  stop after showing the release changes; changes nothing
 #   --no-intel build for Apple Silicon Macs only, leaving Intel Macs out
+#   --skip-preflight  skip the preflight checks before bumping (normal and
+#                     --dry-run releases only; for re-cuts or quick previews)
 #   --major    release the next major version
 #   VERSION    release exactly this version; the current version re-cuts it
+#
+# A normal release (and --dry-run, by default) first runs
+# scripts/preflight-release.sh in the macOS VM on committed HEAD: if any
+# check fails, the release aborts before any file, commit, tag, or push.
 set -Eeuo pipefail
 
 TART_VM="${TART_VM:-tart-vm}"
@@ -31,13 +38,15 @@ git() { command git -C "$repo_root" "$@"; }
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(command git -C "$script_dir" rev-parse --show-toplevel)"
 
-mode=release yes=0 dry_run=0 intel=1 choice=()
+mode=release yes=0 dry_run=0 intel=1 skip_preflight=0 choice=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    preflight) mode=preflight; shift ;;
     docs) mode=docs; shift ;;
     --yes) yes=1; shift ;;
     --dry-run) dry_run=1; shift ;;
     --no-intel) intel=0; shift ;;
+    --skip-preflight) skip_preflight=1; shift ;;
     --major) choice+=(--major); shift ;;
     [0-9]*.*) choice+=("$1"); shift ;;
     *) sed -n '/^# Usage/,/^set /p' "$0" | grep '^#' | sed 's/^# \{0,1\}//'; exit 1 ;;
@@ -66,8 +75,15 @@ git -C "$clone" cat-file -e "$commit^{commit}" 2>/dev/null ||
 git -C "$clone" worktree remove --force "$work" >/dev/null 2>&1 || rm -rf "$work"
 git -C "$clone" worktree prune
 git -C "$clone" worktree add --quiet --detach "$work" "$commit"
-trap 'git -C "$clone" worktree remove --force "$work" >/dev/null 2>&1 || true' EXIT
+trap 'git -C "$clone" worktree remove --force "$work" >/dev/null 2>&1 || { rm -rf "$work"; git -C "$clone" worktree prune; }' EXIT
 cd "$work"
+if [[ "${args[0]}" == preflight ]]; then
+  export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/Source/.cargo-target}"
+  export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
+  export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER="${CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER:-env}"
+  bash scripts/preflight-release.sh
+  exit 0
+fi
 node scripts/release.mjs "${args[@]}"
 # bump changes the worktree; send those changes back after its tag line.
 if [[ "${args[0]}" == bump ]]; then
@@ -87,6 +103,13 @@ if [[ "$mode" == docs ]]; then
   exit 0
 fi
 
+if [[ "$mode" == preflight ]]; then
+  [[ -z "$(git status --porcelain)" ]] ||
+    echo "warning: uncommitted changes are not checked; the VM sees only commits" >&2
+  in_vm "$head" preflight
+  exit 0
+fi
+
 branch="$(git branch --show-current)"
 if [[ "$branch" != master ]]; then
   [[ "$dry_run" == 1 ]] || die "switch to master before releasing; the release tag must point to the branch being pushed"
@@ -99,6 +122,11 @@ git fetch --quiet "$REMOTE"
 if [[ "$branch" == master ]] && git rev-parse -q --verify "refs/remotes/$REMOTE/master" >/dev/null &&
   ! git merge-base --is-ancestor "$REMOTE/master" HEAD; then
   die "master is behind or has diverged from $REMOTE/master; pull first"
+fi
+
+if [[ "$skip_preflight" != 1 ]]; then
+  echo "Running release preflight checks in the VM (commit ${head:0:8})"
+  in_vm "$head" preflight
 fi
 
 echo "Checking and preparing the release in the VM (commit ${head:0:8})"
