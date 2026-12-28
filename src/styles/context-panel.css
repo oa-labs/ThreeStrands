@@ -312,9 +312,12 @@
   grid-column: 1;
   grid-row: 1;
   /* Below the header padding, the eyebrow plus the title margin puts the
-     avatar+name row on the list title and reader subject line. */
+     avatar+name row on the list title and reader subject line. Pulling left
+     by --space-1 from --side-pane-inset (12px) centers the 28px avatar at
+     26px, above the 12px chevrons and bullets starting at 20px. */
   margin-top: calc(var(--mail-header-eyebrow-height) + var(--space-1));
-  padding: 0 0 0 var(--context-row-inset);
+  margin-left: calc(var(--space-1) * -1);
+  padding: 0;
 }
 .mail-context-panel > .context-ai-row > .context-person .context-person-header {
   height: calc(var(--text-page-title) * var(--leading-tight));
@@ -322,7 +325,7 @@
 }
 .mail-context-panel > .context-ai-row:not(:has(> .context-ai-launcher)) > .context-person {
   grid-column: 1 / -1;
-  padding: 0 var(--context-row-inset);
+  padding: 0 var(--context-row-inset) 0 0;
 }
 .mail-context-panel > .context-ai-row:has(> .context-ai-launcher ~ .context-ai-launcher) > .context-person {
   grid-row: 1 / span 2;
@@ -371,7 +374,7 @@
 .mail-context-panel > :is(.context-ai-row, .compose-context-header) > .context-person .context-person-notes {
   -webkit-line-clamp: 1;
 }
-.mail-context-panel > .compose-context-header > .context-person { padding: 0 var(--context-row-inset); border-bottom: 0; }
+.mail-context-panel > .compose-context-header > .context-person { margin-left: calc(var(--space-1) * -1); padding: 0 var(--context-row-inset) 0 0; border-bottom: 0; }
 .mail-context-panel > .compose-context-header > .compose-context-empty { margin: 0; padding: 0 var(--context-row-inset); }
 .mail-context-panel > .context-ai-row:has(> :is(.context-section, .assistant-context-section)) {
   padding-bottom: 0;
