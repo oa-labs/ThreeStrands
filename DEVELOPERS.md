@@ -369,7 +369,17 @@ question. `scripts/release.sh docs` lists names missing from the docs, like
 `primary/master`.
 
 Before bumping the version, a normal release runs
-`scripts/preflight-release.sh` in the macOS VM on the committed HEAD. The
+`scripts/preflight-release.sh` in the macOS VM on the committed HEAD.
+Preflight runs in a persistent worktree next to the VM clone (`<VM
+clone>-preflight`, by default `~/Source/threestrands-preflight`) with its
+own Cargo target directory (`~/Source/.cargo-target-preflight`), both kept
+between runs so the Cargo and `pnpm` caches stay warm; a forced checkout
+and `git clean -fd` reset the worktree each run without deleting ignored
+caches like `node_modules`. The version bump still runs in a throwaway
+worktree, and nothing is deleted when preflight fails, so a failed run
+leaves the worktree ready to fix and rerun. To reclaim the disk, remove
+the worktree (`git -C <VM clone> worktree remove --force <VM
+clone>-preflight`) and delete `~/Source/.cargo-target-preflight`. The
 preflight runs, in order and stopping at the first failure: `pnpm install
 --frozen-lockfile`, `pnpm lint`, `pnpm exec tsc --noEmit` (app and site),
 `pnpm test`, `pnpm supply-chain`, the release/changelog/license/supply-chain
