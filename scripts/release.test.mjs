@@ -1616,4 +1616,3 @@ describe("scripts/release.sh preflight in the VM", () => {
     await assertVmWorktreeRemoved(release);
   });
 });
-
