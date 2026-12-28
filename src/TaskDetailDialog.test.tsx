@@ -1,8 +1,10 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { createRoot } from "react-dom/client";
+import { flushSync } from "react-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mailClient } from "./data/client";
 import type { TaskAttachment, ThreadTask } from "./domain";
-import { TaskDetailDialog, taskDetailChanges, taskDetailDrafts } from "./TaskDetailDialog";
+import { TaskDetailDialog, taskDetailChanges, taskDetailDrafts, type TaskDetailDrafts } from "./TaskDetailDialog";
 import { TASK_ATTACHMENTS_CHANGED } from "./taskAttachments";
 
 const task: ThreadTask = {
@@ -239,5 +241,40 @@ describe("TaskDetailDialog attachments", () => {
     add.mockRejectedValue(new Error("This file is larger than 20 MB, the most a task can hold."));
     fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [new File(["x"], "huge.pdf")] } });
     expect(await screen.findByRole("alert")).toHaveTextContent("larger than 20 MB");
+  });
+});
+
+describe("TaskDetailDialog task switching", () => {
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+  it("keeps the new task's own drafts when passive effects flush during a synchronous task switch", async () => {
+    const first: ThreadTask = { ...task, id: "first", title: "First" };
+    const second: ThreadTask = { ...task, id: "second", title: "Second" };
+    const draftStore = new Map<string, TaskDetailDrafts>();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const props = (value: ThreadTask) => ({
+      embedded: true, draftStore, task: value,
+      onUpdate: vi.fn(async () => {}), onSetStatus: vi.fn(), onNavigate: vi.fn(), onOpenThread: vi.fn(), onClose: vi.fn(),
+    });
+
+    try {
+      // Mount without flushing passive effects, then switch tasks in a synchronous render
+      // that flushes them before rendering at a higher priority.
+      flushSync(() => { root.render(<TaskDetailDialog {...props(first)} />); });
+      flushSync(() => { root.render(<TaskDetailDialog {...props(second)} />); });
+      await act(async () => {});
+
+      const form = within(container);
+      expect(form.getByRole("textbox", { name: "Title" })).toHaveValue("Second");
+
+      fireEvent.change(form.getByRole("textbox", { name: "Description" }), { target: { value: "Notes for second" } });
+      expect(draftStore.get("second")).toMatchObject({ title: "Second", notes: "Notes for second" });
+      expect(draftStore.has("first")).toBe(false);
+    } finally {
+      act(() => { root.unmount(); });
+      container.remove();
+    }
   });
 });

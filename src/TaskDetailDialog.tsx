@@ -211,7 +211,16 @@ export function TaskDetailDialog({
   onOpenThread(threadId: string): void;
   onClose(): void;
 }) {
-  const [drafts, setDrafts] = useState(() => draftStore?.get(task.id) ?? taskDetailDrafts(task));
+  // Key drafts by task id in one state entry and derive the current task's
+  // drafts in render. A separate draftTaskId flag with its own setDrafts reset
+  // can diverge when a DefaultLane update queued by an effect skips a SyncLane
+  // task switch and replays later from a stale baseState.
+  const [draftEntry, setDraftEntry] = useState(() => ({
+    taskId: task.id,
+    drafts: draftStore?.get(task.id) ?? taskDetailDrafts(task),
+  }));
+  const drafts = draftEntry.taskId === task.id ? draftEntry.drafts : draftStore?.get(task.id) ?? taskDetailDrafts(task);
+  const setDrafts = (next: TaskDetailDrafts) => setDraftEntry({ taskId: task.id, drafts: next });
   const [errors, setErrors] = useState<string[]>([]);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<TaskAttachment[]>([]);
@@ -230,11 +239,11 @@ export function TaskDetailDialog({
   if (baseline.current.id!==task.id || pendingWrites.current===0) baseline.current=task;
   const timeZones = useMemo(() => listSupportedTimeZones(), []);
 
-  // Reset in the render that changes tasks so the old task's drafts never diff against the new one.
+  // Reset per-task view state in the render that changes tasks so the old task's
+  // errors and attachments never carry into the new one.
   const [draftTaskId, setDraftTaskId] = useState(task.id);
   if (draftTaskId !== task.id) {
     setDraftTaskId(task.id);
-    setDrafts(draftStore?.get(task.id) ?? taskDetailDrafts(task));
     setErrors([]);
     setSaveError(null);
     setAttachments([]);
@@ -263,18 +272,20 @@ export function TaskDetailDialog({
   useEffect(() => {
     const previousTask = observedTask.current;
     observedTask.current = task;
-    if (previousTask.id !== task.id) return;
+    if (previousTask === task || previousTask.id !== task.id) return;
     const previous = taskDetailDrafts(previousTask);
     const incoming = taskDetailDrafts(task);
-    setDrafts((current) => {
-      const next = { ...current };
-      for (const field of Object.keys(current) as (keyof TaskDetailDrafts)[]) {
-        if (current[field] === previous[field]) Object.assign(next, { [field]: incoming[field] });
+    setDraftEntry((current) => {
+      const base = current.taskId === task.id ? current.drafts : (draftStore?.get(task.id) ?? taskDetailDrafts(task));
+      const next = { ...base };
+      for (const field of Object.keys(base) as (keyof TaskDetailDrafts)[]) {
+        if (base[field] === previous[field]) Object.assign(next, { [field]: incoming[field] });
       }
       if (JSON.stringify(next) === JSON.stringify(incoming)) draftStore?.delete(task.id);
       else draftStore?.set(task.id, next);
+      if (current.taskId === task.id && JSON.stringify(next) === JSON.stringify(base)) return current;
       draftsRef.current = next;
-      return JSON.stringify(next) === JSON.stringify(current) ? current : next;
+      return { taskId: task.id, drafts: next };
     });
   }, [task, draftStore]);
 

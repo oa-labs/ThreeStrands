@@ -1713,12 +1713,14 @@ describe("TodayWorkspace", () => {
     });
 
     it("says when today's schedule can't be read and offers Try Again", async () => {
+      const diagnostics = vi.spyOn(console, "error").mockImplementation(() => {});
       vi.spyOn(mailClient, "listScheduleEvents").mockRejectedValue(new Error("offline"));
       vi.spyOn(console, "warn").mockImplementation(() => {});
       renderToday({ calendarConnected: true });
       const day = within(await screen.findByRole("group", { name: "Day view" }));
       expect(await day.findByRole("alert")).toHaveTextContent("free time is unknown");
       expect(day.getByRole("button", { name: "Try Again" })).toBeInTheDocument();
+      expect(diagnostics).toHaveBeenCalledWith("Calendar schedule load failed:", expect.objectContaining({ message: "offline" }));
     });
   });
 
