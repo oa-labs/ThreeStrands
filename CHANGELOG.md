@@ -4,6 +4,11 @@ What's new in ThreeStrands, written for the people who use it. Each release's no
 
 ## Unreleased
 
+## 0.220.1 — 2026-12-27
+
+### Fixed
+- On Linux, `threestrands` commands now report `connection_closed` with recovery guidance when the daemon drops the connection without a clean close, instead of a raw "Connection reset by peer" error.
+
 ## 0.220.0 — 2026-12-27
 
 ### New
