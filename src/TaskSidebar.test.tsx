@@ -99,10 +99,13 @@ describe("TaskSidebar", () => {
     expect(await screen.findByText("Send proposal", { selector: "strong" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Note · 2026-11-10" }));
     expect(open).toHaveBeenCalledWith(record.noteId, record.markerId);
-    fireEvent.click(screen.getByRole("button", { name: "List" }));
     fireEvent.click(screen.getByRole("button", { name: "Complete Send proposal" }));
-    await waitFor(() => expect(patch).toHaveBeenCalledWith(record.noteId, "marker", "v1", true, undefined));
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    const reopened = await within(screen.getByRole("region", { name: "Done" })).findByRole("button", { name: "Reopen Send proposal" });
+    expect(reopened.closest("article")).toHaveAttribute("data-column-arrival", "right");
+    expect(patch).toHaveBeenCalledWith(record.noteId, "marker", "v1", true, undefined);
     expect(ordinary).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "List" }));
     fireEvent.click(screen.getByRole("button", { name: /^Completed/ }));
     expect(await screen.findByRole("button", { name: "Reopen Send proposal" })).toBeInTheDocument();
     expect(screen.queryByRole("textbox", { name: "Due date" })).not.toBeInTheDocument();
@@ -2016,7 +2019,27 @@ describe("TaskSidebar board status menu", () => {
     localStorage.clear();
   });
 
-  it("replaces the move buttons, offers every column from the status button, and selects the card", async () => {
+  it("completes and reopens directly from the status circle and marks the arriving card", async () => {
+    const task = workspaceTask("plan", { title: "Plan launch" });
+    vi.spyOn(mailClient, "listTasks").mockResolvedValue([task]);
+    const setTaskStatus = vi.spyOn(mailClient, "setTaskStatus").mockImplementation(async (_id, status) => ({ ...task, status }));
+    render(<TaskSidebar accountId="you@example.com" onOpenThread={vi.fn()} />);
+
+    const complete = await screen.findByRole("button", { name: "Complete Plan launch" });
+    expect(complete.closest("article")).not.toHaveAttribute("data-column-arrival");
+    fireEvent.click(complete);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    const reopen = await within(screen.getByRole("region", { name: "Done" })).findByRole("button", { name: "Reopen Plan launch" });
+    expect(setTaskStatus).toHaveBeenCalledWith("plan", "completed");
+    expect(reopen.closest("article")).toHaveAttribute("data-column-arrival", "right");
+
+    fireEvent.click(reopen);
+    const reopened = await within(screen.getByRole("region", { name: "To Do" })).findByRole("button", { name: "Complete Plan launch" });
+    expect(setTaskStatus).toHaveBeenCalledWith("plan", "open");
+    expect(reopened.closest("article")).toHaveAttribute("data-column-arrival", "left");
+  });
+
+  it("offers every column from the three-dot menu and selects the card", async () => {
     let current = workspaceTask("plan", { title: "Plan launch", status: "in_progress" });
     vi.spyOn(mailClient, "listTasks").mockResolvedValue([current, workspaceTask("other", { title: "Other" })]);
     const setTaskStatus = vi.spyOn(mailClient, "setTaskStatus").mockImplementation(async (_id, status) => {
@@ -2047,7 +2070,7 @@ describe("TaskSidebar board status menu", () => {
     expect(await within(screen.getByRole("region", { name: "Done" })).findByText("Plan launch")).toBeInTheDocument();
   });
 
-  it("moves with the arrow keys and Enter, and Escape closes the menu and returns focus to the status button", async () => {
+  it("moves with the arrow keys and Enter, and Escape returns focus to the menu button", async () => {
     vi.spyOn(mailClient, "listTasks").mockResolvedValue([workspaceTask("plan", { title: "Plan launch" })]);
     const setTaskStatus = vi.spyOn(mailClient, "setTaskStatus").mockImplementation(async (_id, status) => workspaceTask("plan", { title: "Plan launch", status }));
     render(<TaskSidebar accountId="you@example.com" onOpenThread={vi.fn()} />);
@@ -2077,11 +2100,11 @@ describe("TaskSidebar board status menu", () => {
     expect(screen.getByRole("menu", { name: "Change status of Plan launch" })).toBeInTheDocument();
   });
 
-  it("starts no drag from the status button", async () => {
+  it("starts no drag from the status circle", async () => {
     vi.spyOn(mailClient, "listTasks").mockResolvedValue([workspaceTask("plan", { title: "Plan launch" })]);
     const { container } = render(<TaskSidebar accountId="you@example.com" onOpenThread={vi.fn()} />);
 
-    const trigger = await screen.findByRole("button", { name: "Change status of Plan launch" });
+    const trigger = await screen.findByRole("button", { name: "Complete Plan launch" });
     fireEvent.pointerDown(trigger, { button: 0, clientX: 10, clientY: 10, pointerId: 1 });
     fireEvent.pointerMove(trigger, { clientX: 80, clientY: 10, pointerId: 1 });
     expect(container.querySelector(".task-card.dragging")).toBeNull();
@@ -2099,6 +2122,7 @@ describe("TaskSidebar board status menu", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Change status of Inside a note" }));
     expect(within(screen.getByRole("menu")).getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual(["To Do", "Done"]);
     expect(screen.getByRole("button", { name: "Change status of Conflicted note task" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Complete Conflicted note task" })).toBeDisabled();
     fireEvent.contextMenu(screen.getByText("Conflicted note task", { selector: "strong" }).closest("article")!);
     expect(screen.queryByRole("menu", { name: "Change status of Conflicted note task" })).not.toBeInTheDocument();
   });
