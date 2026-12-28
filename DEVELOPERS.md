@@ -364,6 +364,20 @@ question. `scripts/release.sh docs` lists names missing from the docs, like
 `pnpm release:docs`. It also refuses to release when `master` is behind
 `primary/master`.
 
+Before bumping the version, a normal release runs
+`scripts/preflight-release.sh` in the macOS VM on the committed HEAD. The
+preflight runs, in order and stopping at the first failure: `pnpm install
+--frozen-lockfile`, `pnpm lint`, `pnpm exec tsc --noEmit` (app and site),
+`pnpm test`, `pnpm supply-chain`, the release/changelog/license/supply-chain
+script tests (`node --test`), `cargo fmt --all --check` (workspace and
+`src-tauri`), and `cargo test --locked` (`src-tauri` and the workspace). If
+any check fails, the release aborts before any file, commit, tag, or push
+changes. `--dry-run` runs the preflight by default too; pass
+`--skip-preflight` to skip it for a re-cut or a quick diff preview. To run
+the checks on their own, without bumping, committing, tagging, or pushing,
+run `scripts/release.sh preflight` (it warns that uncommitted changes are
+not checked, because the VM sees only commits).
+
 Before stamping, it warns about bold UI names in the unreleased **New** and
 **Improved** entries that appear nowhere in `site/docs` or `site/index.html`,
 then releases anyway. Run `pnpm release:docs` (or `scripts/release.sh docs`)
