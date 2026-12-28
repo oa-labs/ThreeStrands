@@ -1,5 +1,5 @@
 {
-  "format": "dispatch-settings",
+  "format": "threestrands-settings",
   "version": 4,
   "kdf": "argon2id",
   "cipher": "xchacha20poly1305",

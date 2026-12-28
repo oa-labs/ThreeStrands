@@ -371,7 +371,7 @@ fn current_envelope_uses_v5() {
     let encoded = encrypt(&payload(), "correct horse").unwrap();
     let envelope: EncryptedEnvelope = serde_json::from_slice(&encoded).unwrap();
 
-    assert_eq!(envelope.format, "dispatch-settings");
+    assert_eq!(envelope.format, "threestrands-settings");
     assert_eq!(envelope.version, 5);
     assert_eq!(envelope.version, VERSION);
     assert_eq!(
@@ -1030,29 +1030,29 @@ fn transfer_still_rejects_unrecognized_fields() {
 mod fixtures {
     pub(super) const PASSWORD: &str = "correct horse battery staple";
     pub(super) const V1_INITIAL: &[u8] =
-        include_bytes!("../../tests/fixtures/settings-transfer/v1-initial.dispatch-settings");
+        include_bytes!("../../tests/fixtures/settings-transfer/v1-initial.threestrands-settings");
     pub(super) const V1_FINAL: &[u8] =
-        include_bytes!("../../tests/fixtures/settings-transfer/v1-final.dispatch-settings");
+        include_bytes!("../../tests/fixtures/settings-transfer/v1-final.threestrands-settings");
     pub(super) const V2_INITIAL: &[u8] =
-        include_bytes!("../../tests/fixtures/settings-transfer/v2-initial.dispatch-settings");
+        include_bytes!("../../tests/fixtures/settings-transfer/v2-initial.threestrands-settings");
     pub(super) const V2_FINAL: &[u8] =
-        include_bytes!("../../tests/fixtures/settings-transfer/v2-final.dispatch-settings");
+        include_bytes!("../../tests/fixtures/settings-transfer/v2-final.threestrands-settings");
     pub(super) const V3_INITIAL: &[u8] =
-        include_bytes!("../../tests/fixtures/settings-transfer/v3-initial.dispatch-settings");
+        include_bytes!("../../tests/fixtures/settings-transfer/v3-initial.threestrands-settings");
     pub(super) const V3_0_52: &[u8] =
-        include_bytes!("../../tests/fixtures/settings-transfer/v3-0.52.dispatch-settings");
+        include_bytes!("../../tests/fixtures/settings-transfer/v3-0.52.threestrands-settings");
     /// The last complete version-3 export, frozen at the version 3->4
     /// bump. Its bytes are the pre-bump `v3-current` fixture verbatim.
     pub(super) const V3_FINAL: &[u8] =
-        include_bytes!("../../tests/fixtures/settings-transfer/v3-final.dispatch-settings");
+        include_bytes!("../../tests/fixtures/settings-transfer/v3-final.threestrands-settings");
     /// The last complete version-4 export, frozen at the version 4->5
     /// bump. Its bytes are the pre-bump `v4-current` fixture verbatim, so
     /// a build that reads version 5 must still import a real version-4
     /// file (AGENTS.md's settings-transfer compatibility rule).
     pub(super) const V4_FINAL: &[u8] =
-        include_bytes!("../../tests/fixtures/settings-transfer/v4-final.dispatch-settings");
+        include_bytes!("../../tests/fixtures/settings-transfer/v4-final.threestrands-settings");
     pub(super) const V4_CURRENT: &[u8] =
-        include_bytes!("../../tests/fixtures/settings-transfer/v4-current.dispatch-settings");
+        include_bytes!("../../tests/fixtures/settings-transfer/v4-current.threestrands-settings");
     pub(super) const V4_CURRENT_SALT: [u8; super::SALT_LEN] = [0x60; super::SALT_LEN];
     pub(super) const V4_CURRENT_NONCE: [u8; super::NONCE_LEN] = [0xe0; super::NONCE_LEN];
     /// What this build exports (format version 5): adds an IMAP account
@@ -1061,23 +1061,23 @@ mod fixtures {
     /// end. The only fixture with a regenerate helper
     /// (`regenerate_current_settings_transfer_fixture`).
     pub(super) const V5_0_170: &[u8] =
-        include_bytes!("../../tests/fixtures/settings-transfer/v5-0.170.dispatch-settings");
+        include_bytes!("../../tests/fixtures/settings-transfer/v5-0.170.threestrands-settings");
     pub(super) const V5_0_181: &[u8] =
-        include_bytes!("../../tests/fixtures/settings-transfer/v5-0.181.dispatch-settings");
+        include_bytes!("../../tests/fixtures/settings-transfer/v5-0.181.threestrands-settings");
     pub(super) const V5_0_211: &[u8] =
-        include_bytes!("../../tests/fixtures/settings-transfer/v5-0.211.dispatch-settings");
+        include_bytes!("../../tests/fixtures/settings-transfer/v5-0.211.threestrands-settings");
     pub(super) const V5_0_214: &[u8] =
-        include_bytes!("../../tests/fixtures/settings-transfer/v5-0.214.dispatch-settings");
+        include_bytes!("../../tests/fixtures/settings-transfer/v5-0.214.threestrands-settings");
     pub(super) const V5_0_215: &[u8] =
-        include_bytes!("../../tests/fixtures/settings-transfer/v5-0.215.dispatch-settings");
+        include_bytes!("../../tests/fixtures/settings-transfer/v5-0.215.threestrands-settings");
     pub(super) const V5_0_132: &[u8] =
-        include_bytes!("../../tests/fixtures/settings-transfer/v5-0.132.dispatch-settings");
+        include_bytes!("../../tests/fixtures/settings-transfer/v5-0.132.threestrands-settings");
     pub(super) const V5_0_216: &[u8] =
-        include_bytes!("../../tests/fixtures/settings-transfer/v5-0.216.dispatch-settings");
+        include_bytes!("../../tests/fixtures/settings-transfer/v5-0.216.threestrands-settings");
     pub(super) const V5_CURRENT: &[u8] =
-        include_bytes!("../../tests/fixtures/settings-transfer/v5-current.dispatch-settings");
+        include_bytes!("../../tests/fixtures/settings-transfer/v5-current.threestrands-settings");
     pub(super) const V5_CURRENT_PATH: &str =
-        "tests/fixtures/settings-transfer/v5-current.dispatch-settings";
+        "tests/fixtures/settings-transfer/v5-current.threestrands-settings";
     pub(super) const V5_CURRENT_SALT: [u8; super::SALT_LEN] = [0x55; super::SALT_LEN];
     pub(super) const V5_CURRENT_NONCE: [u8; super::NONCE_LEN] = [0xd5; super::NONCE_LEN];
     /// The webview's `readExportablePreferences()` shape, shared with
@@ -1135,7 +1135,8 @@ fn assert_default_availability(preferences: &TransferPreferences) {
 
 #[test]
 fn frozen_v3_0_55_export_defaults_minimum_email_font_size_to_off() {
-    let bytes = include_bytes!("../../tests/fixtures/settings-transfer/v3-0.55.dispatch-settings");
+    let bytes =
+        include_bytes!("../../tests/fixtures/settings-transfer/v3-0.55.threestrands-settings");
     let (_, result) = import_fixture(bytes);
     assert_eq!(result.preferences.email_minimum_font_size, 0);
     assert_eq!(result.preferences.font_family, "Iowan Old Style");
@@ -1896,7 +1897,8 @@ fn seal_current_fixture() -> Vec<u8> {
 
 #[test]
 fn frozen_v5_0_140_export_defaults_drive_time_to_none_and_preserves_availability() {
-    let bytes = include_bytes!("../../tests/fixtures/settings-transfer/v5-0.140.dispatch-settings");
+    let bytes =
+        include_bytes!("../../tests/fixtures/settings-transfer/v5-0.140.threestrands-settings");
     let (_, result) = import_fixture(bytes);
     let availability = result.preferences.availability_preferences;
     assert_eq!(availability.drive_time_buffer_minutes, 0);
@@ -2467,7 +2469,8 @@ fn frozen_v3_final_export_still_imports_in_full_under_version_4() {
 
 #[test]
 fn frozen_v3_0_66_export_imports_contacts_without_birthday_or_keep_in_touch() {
-    let bytes = include_bytes!("../../tests/fixtures/settings-transfer/v3-0.66.dispatch-settings");
+    let bytes =
+        include_bytes!("../../tests/fixtures/settings-transfer/v3-0.66.threestrands-settings");
     assert_eq!(envelope_version(bytes), 3);
     let (database, result) = import_fixture(bytes);
     assert_eq!(result.contact_count, 1);
@@ -2485,7 +2488,8 @@ fn frozen_v3_0_66_export_imports_contacts_without_birthday_or_keep_in_touch() {
 
 #[test]
 fn frozen_v3_0_72_export_imports_without_calendar_colors() {
-    let bytes = include_bytes!("../../tests/fixtures/settings-transfer/v3-0.72.dispatch-settings");
+    let bytes =
+        include_bytes!("../../tests/fixtures/settings-transfer/v3-0.72.threestrands-settings");
     assert_eq!(envelope_version(bytes), 3);
     let (_, result) = import_fixture(bytes);
     result.preferences.validate().unwrap();
@@ -2500,7 +2504,8 @@ fn frozen_v3_0_72_export_imports_without_calendar_colors() {
 
 #[test]
 fn frozen_v3_0_78_export_imports_without_contact_groups_and_keeps_local_ones() {
-    let bytes = include_bytes!("../../tests/fixtures/settings-transfer/v3-0.78.dispatch-settings");
+    let bytes =
+        include_bytes!("../../tests/fixtures/settings-transfer/v3-0.78.threestrands-settings");
     assert_eq!(envelope_version(bytes), 3);
     let database = Database::open_memory();
     database
@@ -3216,7 +3221,8 @@ fn frozen_v3_0_52_export_imports_without_a_fast_model() {
 
 #[test]
 fn frozen_v5_0_121_export_imports_without_sender_rules_and_keeps_local_ones() {
-    let bytes = include_bytes!("../../tests/fixtures/settings-transfer/v5-0.121.dispatch-settings");
+    let bytes =
+        include_bytes!("../../tests/fixtures/settings-transfer/v5-0.121.threestrands-settings");
     assert_eq!(envelope_version(bytes), VERSION);
     let database = Database::open_memory();
     database.adopt_account("current@example.com").unwrap();
@@ -3758,7 +3764,8 @@ fn transfer_rejects_invalid_sender_rules() {
 
 #[test]
 fn frozen_pre_nickname_v5_export_imports_with_no_nicknames() {
-    let bytes = include_bytes!("../../tests/fixtures/settings-transfer/v5-0.101.dispatch-settings");
+    let bytes =
+        include_bytes!("../../tests/fixtures/settings-transfer/v5-0.101.threestrands-settings");
     assert_eq!(envelope_version(bytes), VERSION);
     let (database, result) = import_fixture(bytes);
     assert_eq!(result.account_count, 3);
@@ -3816,8 +3823,8 @@ fn account_nicknames_round_trip_and_reject_invalid_transfer_values() {
 /// Fails whenever this build's export bytes drift from the checked-in
 /// current fixture. That is intended: any change to the export shape
 /// must be deliberate. Before regenerating, copy the existing
-/// `v5-current.dispatch-settings` to a new frozen file (for example
-/// `v5-<release>.dispatch-settings`) with its own import test, so the
+/// `v5-current.threestrands-settings` to a new frozen file (for example
+/// `v5-<release>.threestrands-settings`) with its own import test, so the
 /// preceding schema keeps regression coverage as AGENTS.md requires.
 #[test]
 fn this_build_still_exports_the_current_fixture_bytes() {

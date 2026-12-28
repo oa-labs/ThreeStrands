@@ -296,7 +296,7 @@ describe("exportable preferences", () => {
       "Keep\n\tlines\r\nand\u0000stray\u007f\u0085controls",
     );
     resetMeetingSummaryInstructionsForTests();
-    vi.mocked(invoke).mockResolvedValueOnce("/tmp/threestrands-settings.dispatch-settings");
+    vi.mocked(invoke).mockResolvedValueOnce("/tmp/settings.threestrands-settings");
 
     await exportSettings("correct horse battery staple");
 
@@ -365,10 +365,10 @@ describe("settings transfer commands", () => {
 
   it("exports the allowlisted preferences with the password and returns the saved path", async () => {
     applyExportablePreferences(nativeContractFixture);
-    vi.mocked(invoke).mockResolvedValueOnce("/tmp/threestrands-settings.dispatch-settings");
+    vi.mocked(invoke).mockResolvedValueOnce("/tmp/settings.threestrands-settings");
 
     await expect(exportSettings("correct horse battery staple")).resolves.toBe(
-      "/tmp/threestrands-settings.dispatch-settings",
+      "/tmp/settings.threestrands-settings",
     );
 
     expect(invoke).toHaveBeenCalledTimes(1);

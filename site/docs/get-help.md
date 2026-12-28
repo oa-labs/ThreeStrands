@@ -23,10 +23,14 @@ In the app, open the command palette with <kbd>⌘/Ctrl + k</kbd> and choose **H
 
 Review everything before posting: issues are public. Remove private message text, subjects, addresses, attachments, access tokens, API keys, passwords, storage credentials, join codes, and recovery phrases. A screenshot can expose unrelated mail; crop and redact it yourself before sharing.
 
+## Report a Security Issue {#report-a-security-issue}
+
+Do not open a public GitHub issue for security vulnerabilities. Email [info@threestrands.app](mailto:info@threestrands.app) privately with the app version, OS/architecture, affected component, minimal reproduction steps using synthetic data, and potential impact. Do not send real credentials or private mail content.
+
 ## Report a Docs Issue {#report-a-docs-issue}
 
 Use **Report a docs issue** at the bottom of any article. The link includes the page URL; describe the unclear step, missing answer, or wording that did not match your app. If your app version differs from the page's reviewed version, include that too.
 
 ## Data and Privacy Questions {#data-and-privacy-questions}
 
-Read [Privacy and Local Storage](privacy.html), [Settings Transfer](settings-and-sync.html), and the [Privacy Policy](../privacy.html). No support process should need your password, API key, or sync recovery phrase.
+Read [Privacy and Local Storage](privacy.html), [Settings Transfer](settings-and-sync.html), and the [Privacy Policy](../privacy.html). For private privacy or licensing inquiries, email [info@threestrands.app](mailto:info@threestrands.app). No support process should need your password, API key, or sync recovery phrase.

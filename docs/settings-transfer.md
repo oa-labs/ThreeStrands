@@ -93,10 +93,10 @@ or writes the keychain during transfer.
 ## Format and compatibility
 
 Current exports use version **5**, with the JSON envelope marker
-`dispatch-settings` and base64-encoded salt, nonce, and ciphertext. Imports
+`threestrands-settings` and base64-encoded salt, nonce, and ciphertext. Imports
 continue to accept versions 1–4 with compatibility defaults and migrations.
-The `.dispatch-settings` extension retains the former product name; new
-exports default to `threestrands-settings.dispatch-settings`.
+New exports use the `.threestrands-settings` extension and default to
+`settings.threestrands-settings`.
 
 XChaCha20-Poly1305 encrypts the payload. Argon2id derives the 256-bit key from
 the password and a random 128-bit salt. Authentication failure is reported as

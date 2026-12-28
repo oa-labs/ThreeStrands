@@ -108,6 +108,11 @@ mail, provider credentials, or AI keys.
 
 To build ThreeStrands yourself or contribute, see [`DEVELOPERS.md`](DEVELOPERS.md).
 
+## Security
+
+To report a security vulnerability privately, email **info@threestrands.app**
+instead of opening a public GitHub issue. See [`SECURITY.md`](SECURITY.md).
+
 ## Independent implementation
 
 ThreeStrands uses its own name, visual identity, product language, and
@@ -130,4 +135,5 @@ The source is available so you can inspect how ThreeStrands handles your mail
 and credentials. This is a source-available license with a noncompete restriction,
 rather than an open-source license. The full text in [LICENSE](LICENSE) controls;
 third-party dependencies remain subject to their own licenses. OpenArc LLC may
-offer separate licenses for uses outside these terms.
+offer separate licenses for uses outside these terms — contact
+[info@threestrands.app](mailto:info@threestrands.app).

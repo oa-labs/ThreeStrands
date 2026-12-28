@@ -243,7 +243,7 @@ jobs:
       - name: Run shared crate tests
         run: cargo test --locked --workspace
       # Authenticode signing is wired for Azure Trusted Signing but stays OFF
-      # until the four AZURE_SIGNING_* secrets are present. With them, this
+      # until all six AZURE_SIGNING_* secrets are present. With them, this
       # step installs the signer and rewrites the signed-config fragment with
       # the account's endpoint so `tauri build` signs each bundled binary; a
       # released build with no secrets ships unsigned and SmartScreen warns.
@@ -255,8 +255,10 @@ jobs:
           AZURE_TENANT_ID: ${{ secrets.AZURE_SIGNING_TENANT_ID }}
           AZURE_CLIENT_ID: ${{ secrets.AZURE_SIGNING_CLIENT_ID }}
           AZURE_CLIENT_SECRET: ${{ secrets.AZURE_SIGNING_CLIENT_SECRET }}
+          AZURE_ARTIFACT_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE: ${{ secrets.AZURE_SIGNING_CERT_PROFILE }}
         run: |
-          $required = 'AZURE_SIGNING_ENDPOINT', 'AZURE_TENANT_ID', 'AZURE_CLIENT_ID', 'AZURE_CLIENT_SECRET'
+          $required = 'AZURE_SIGNING_ENDPOINT', 'AZURE_TENANT_ID', 'AZURE_CLIENT_ID', 'AZURE_CLIENT_SECRET', 'AZURE_ARTIFACT_SIGNING_ACCOUNT', 'AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE'
           $present = @($required | Where-Object { [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($_)) }).Count -eq 0
           if ($present) {
             cargo install artifact-signing-cli --version '>=0.5, <0.6' --locked

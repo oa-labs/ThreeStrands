@@ -26,9 +26,9 @@ use crate::{
     },
 };
 
-const FORMAT: &str = "dispatch-settings";
+const FORMAT: &str = "threestrands-settings";
 const VERSION: u32 = 5;
-const EXTENSION: &str = "dispatch-settings";
+const EXTENSION: &str = "threestrands-settings";
 const ARGON_MEMORY_KIB: u32 = 19_456;
 const ARGON_ITERATIONS: u32 = 2;
 const ARGON_PARALLELISM: u32 = 1;
@@ -1533,9 +1533,7 @@ pub fn export(
     let Some(path) = rfd::FileDialog::new()
         .set_title("Export ThreeStrands settings")
         .add_filter("ThreeStrands settings", &[EXTENSION])
-        // Keep the legacy extension and envelope marker so settings exported
-        // by Dispatch remain directly importable after the rename.
-        .set_file_name("threestrands-settings.dispatch-settings")
+        .set_file_name("settings.threestrands-settings")
         .save_file()
     else {
         return Ok(None);
