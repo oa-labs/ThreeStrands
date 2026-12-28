@@ -2,7 +2,7 @@
 title: ThreeStrands for Android
 nav: Android
 summary: Capture Daily Notes, Notes, and Tasks offline on Android, and keep them in step with desktop through an encrypted HTTPS S3 connector.
-reviewed: next
+reviewed: 0.220.5
 ---
 
 ## Install {#install}
