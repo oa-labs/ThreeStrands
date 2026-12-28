@@ -1,4 +1,6 @@
 {
   "minimumReleaseAgeDays": 7,
-  "exclude": []
+  "exclude": [
+    { "crate": "field-offset", "version": "0.3.8", "reason": "0.3.2-0.3.7 yanked for variance soundness fix; remove after 2027-01-03" }
+  ]
 }
