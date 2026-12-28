@@ -55,6 +55,10 @@ const IMAP_FOLDER_MAX_FAILURE_DELAY: Duration = Duration::from_secs(15 * 60);
 const IMAP_FOLDER_BATCH_TIMEOUT: Duration = Duration::from_secs(30);
 /// Yield through an Inbox burst before resuming folder maintenance.
 const IMAP_FOLDER_RESUME_DELAY: Duration = Duration::from_secs(2);
+/// Upper bound on pulling peer state before waking a due snooze, so a stalled
+/// connector never wedges mail sync.
+pub(crate) const SNOOZE_REPLICATED_SYNC_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Accounts that may run background backfill (IMAP folder history, the sent
 /// mail scan, periodic reconciliation) at once. One at a time protects the
 /// shared mail cache and leaves the rest of the machine to the account the
@@ -408,6 +412,7 @@ pub struct SyncService {
     start_promoted: Arc<Notify>,
     on_synced: Option<MailChangedListener>,
     on_labels_changed: Option<LabelsChangedListener>,
+    replicated_sync: Option<crate::replicated_sync::ReplicatedSync>,
 }
 
 /// Returned by a sync attempt on an account that is being removed.
@@ -442,7 +447,18 @@ impl SyncService {
             start_promoted: Arc::new(Notify::new()),
             on_synced: None,
             on_labels_changed: None,
+            replicated_sync: None,
         }
+    }
+
+    /// Supplies the replicated-sync engine so due snooze wakes pull peer
+    /// state before unarchiving and push returned states promptly.
+    pub fn with_replicated_sync(
+        mut self,
+        replicated_sync: crate::replicated_sync::ReplicatedSync,
+    ) -> Self {
+        self.replicated_sync = Some(replicated_sync);
+        self
     }
 
     /// Reports this account's syncs to the app-wide `activity` registry.
@@ -705,7 +721,13 @@ impl SyncService {
             let provider = self.auth.provider(&self.database)?;
             let _activity = self.activity.begin(&account_id);
             let hints_before = self.inbox_hints.load(Ordering::Relaxed);
-            let work = sync_inbox_with(&self.database, &account_id, provider.as_ref());
+            let work = sync_with_scope(
+                &self.database,
+                &account_id,
+                provider.as_ref(),
+                SyncScope::Inbox,
+                self.replicated_sync.as_ref(),
+            );
             let trace = matches!(self.auth, AccountAuth::Imap(_))
                 .then(|| imap_diagnostics::Run::new(account_id.clone(), "inbox"));
             let result = match &trace {
@@ -1538,15 +1560,16 @@ pub(crate) async fn sync_with(
     account_id: &str,
     provider: &(impl MailSync + MailMutate + MailFetch + ?Sized),
 ) -> ProviderResult<bool> {
-    sync_with_scope(database, account_id, provider, SyncScope::All).await
+    sync_with_scope(database, account_id, provider, SyncScope::All, None).await
 }
 
+#[cfg(test)]
 pub(crate) async fn sync_inbox_with(
     database: &Arc<Database>,
     account: &str,
     provider: &(impl MailSync + MailMutate + MailFetch + ?Sized),
 ) -> ProviderResult<bool> {
-    sync_with_scope(database, account, provider, SyncScope::Inbox).await
+    sync_with_scope(database, account, provider, SyncScope::Inbox, None).await
 }
 
 pub(crate) async fn sync_folders_with(
@@ -1591,6 +1614,7 @@ async fn sync_with_scope(
     account_id: &str,
     provider: &(impl MailSync + MailMutate + MailFetch + ?Sized),
     scope: SyncScope,
+    replicated_sync: Option<&crate::replicated_sync::ReplicatedSync>,
 ) -> ProviderResult<bool> {
     imap_diagnostics::phase("prepare");
     let (needs_reauth, refresh_identities) = sync_database(database, account_id, |db, account| {
@@ -1629,7 +1653,7 @@ async fn sync_with_scope(
             }
         }
     }
-    let result = sync_active_with(database, account_id, provider, scope)
+    let result = sync_active_with(database, account_id, provider, scope, replicated_sync)
         .await
         .map(|changed| changed || identities_changed);
     pause_for_permanent_auth_failure(database, account_id, result).await
@@ -1640,6 +1664,7 @@ async fn sync_active_with(
     account_id: &str,
     provider: &(impl MailSync + MailMutate + MailFetch + ?Sized),
     scope: SyncScope,
+    replicated_sync: Option<&crate::replicated_sync::ReplicatedSync>,
 ) -> ProviderResult<bool> {
     imap_diagnostics::phase("mutations");
     deliver_mutations(database, account_id, provider).await?;
@@ -1664,6 +1689,24 @@ async fn sync_active_with(
         None => full_sync(database, account_id, provider, scope).await,
     }?;
     imap_diagnostics::phase("snoozes");
+    if let Some(replicated) = replicated_sync {
+        let has_due = sync_database(database, account_id, |db, account| {
+            db.has_due_snoozes(account, chrono::Utc::now())
+        })
+        .await?;
+        if has_due {
+            match tokio::time::timeout(SNOOZE_REPLICATED_SYNC_TIMEOUT, replicated.sync_once()).await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    log::warn!(target: "replicated_sync", "sync before waking snoozes failed: {error}");
+                }
+                Err(_) => {
+                    log::warn!(target: "replicated_sync", "sync before waking snoozes timed out");
+                }
+            }
+        }
+    }
     let refresh = sync_database(database, account_id, |db, account| {
         db.snooze_refresh_ids(account, chrono::Utc::now())
     })
@@ -1692,6 +1735,9 @@ async fn sync_active_with(
     .await?;
     if refreshed || woke {
         deliver_mutations(database, account_id, provider).await?;
+    }
+    if woke {
+        crate::services::kick_if_active(database, replicated_sync);
     }
     Ok(changed || refreshed || woke)
 }

@@ -388,7 +388,7 @@ fn changes_made_while_sync_is_disabled_are_published_when_it_resumes() {
 }
 
 #[test]
-fn imported_return_waits_for_hydration_and_preserves_server_trash() {
+fn imported_return_does_not_reapply_to_provider_and_clears_legacy_pending_apply() {
     for trashed in [false, true] {
         let source = setup();
         let mut item = snooze(&source);
@@ -396,10 +396,10 @@ fn imported_return_waits_for_hydration_and_preserves_server_trash() {
         let peer = database();
         peer.adopt_account(ACCOUNT).unwrap();
         peer.upsert_synced_snooze(&item).unwrap();
-        assert_eq!(
-            peer.snooze_refresh_ids(ACCOUNT, Utc::now()).unwrap(),
-            vec!["conversation"]
-        );
+        assert!(peer
+            .snooze_refresh_ids(ACCOUNT, Utc::now())
+            .unwrap()
+            .is_empty());
         let mut mail = message("first", "conversation", "2026-01-01T09:00:00Z", "hello");
         mail.from = "other@example.com".into();
         mail.labels = if trashed {
@@ -407,13 +407,325 @@ fn imported_return_waits_for_hydration_and_preserves_server_trash() {
         } else {
             vec![]
         };
-        peer.upsert_thread(ACCOUNT, &[mail]).unwrap();
-        assert_eq!(archived(&peer), trashed);
+        peer.upsert_thread(ACCOUNT, &[mail.clone()]).unwrap();
+        assert!(archived(&peer));
+        assert!(peer.claim_mutations(ACCOUNT, 10).unwrap().is_empty());
+
+        // Legacy pre-upgrade row with state='returned' and pending_apply=1
+        // must neither trigger a refresh nor unarchive the thread on ingest.
+        peer.with_connection(|conn| {
+            conn.execute(
+                "UPDATE conversation_snoozes SET pending_apply=1 WHERE id=?1",
+                [&item.id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
         assert!(peer
             .snooze_refresh_ids(ACCOUNT, Utc::now())
             .unwrap()
             .is_empty());
+        peer.upsert_thread(ACCOUNT, &[mail]).unwrap();
+        let pending_after: bool = peer
+            .with_connection(|conn| {
+                Ok(conn.query_row(
+                    "SELECT pending_apply FROM conversation_snoozes WHERE id=?1",
+                    [&item.id],
+                    |row| row.get(0),
+                )?)
+            })
+            .unwrap();
+        assert!(!pending_after);
+        assert!(archived(&peer));
+        assert!(peer.claim_mutations(ACCOUNT, 10).unwrap().is_empty());
     }
+
+    // Importing an active snooze still waits for hydration and archives on ingest.
+    let source = setup();
+    let item = snooze(&source);
+    let peer = database();
+    peer.adopt_account(ACCOUNT).unwrap();
+    peer.upsert_synced_snooze(&item).unwrap();
+    assert_eq!(
+        peer.snooze_refresh_ids(ACCOUNT, Utc::now()).unwrap(),
+        vec!["conversation"]
+    );
+    let mut mail = message("first", "conversation", "2026-01-01T09:00:00Z", "hello");
+    mail.from = "other@example.com".into();
+    mail.labels = vec!["INBOX".into()];
+    peer.upsert_thread(ACCOUNT, &[mail]).unwrap();
+    assert!(archived(&peer));
+}
+
+#[test]
+fn peer_ingesting_archived_thread_after_return_before_cancel_keeps_it_archived() {
+    let device_a = setup();
+    device_a.set_beta_features_enabled(true).unwrap();
+    let device_b = setup();
+    device_b.set_beta_features_enabled(true).unwrap();
+    let mut item = snooze(&device_a);
+    sync_into(&device_b, &device_a);
+    // Device A wakes the snooze and pushes "returned".
+    item.until = "2020-01-01T09:00:00Z".into();
+    device_a
+        .with_transaction(|tx| store(tx, &item, true))
+        .unwrap();
+    assert!(device_a.wake_due_snoozes(ACCOUNT, Utc::now()).unwrap());
+    assert_eq!(state(&device_a), "returned");
+    sync_into(&device_b, &device_a);
+    assert_eq!(state(&device_b), "returned");
+    // User archives on Device A; Device B sees archived mail before "cancelled" replicates.
+    device_a
+        .apply_user_mutations(
+            &[ThreadMutation::Archive {
+                thread_id: id(),
+                value: true,
+            }],
+            None,
+        )
+        .unwrap();
+    assert_eq!(state(&device_a), "cancelled");
+    let mut mail = message("first", "conversation", "2026-01-01T09:00:00Z", "hello");
+    mail.from = "other@example.com".into();
+    mail.labels = vec![];
+    device_b.upsert_thread(ACCOUNT, &[mail]).unwrap();
+    assert!(archived(&device_b));
+    assert!(device_b.claim_mutations(ACCOUNT, 10).unwrap().is_empty());
+}
+
+#[test]
+fn concurrent_wake_and_archive_for_same_schedule_resolve_to_cancelled_without_conflict() {
+    let device_a = setup();
+    device_a.set_beta_features_enabled(true).unwrap();
+    let device_b = setup();
+    device_b.set_beta_features_enabled(true).unwrap();
+    let base = snooze(&device_a);
+    sync_into(&device_b, &device_a);
+
+    // Device A wakes and archives with lower lamport (using Z format).
+    let mut cancelled = base.clone();
+    cancelled.until = "2099-01-01T09:00:00Z".into();
+    cancelled.state = "cancelled".into();
+    device_a
+        .with_transaction(|tx| store(tx, &cancelled, true))
+        .unwrap();
+
+    // Device B independently wakes with higher lamport (using +00:00 format).
+    let mut returned = base;
+    returned.until = "2099-01-01T09:00:00+00:00".into();
+    returned.state = "returned".into();
+    // Advance lamport on device B so returned would win under plain LWW.
+    device_b
+        .with_transaction(|tx| {
+            tx.execute(
+                "UPDATE sync_spaces SET lamport = lamport + 100 WHERE id = ?1",
+                [crate::replicated_sync::SPACE_ID],
+            )?;
+            store(tx, &returned, true)
+        })
+        .unwrap();
+
+    sync_into(&device_a, &device_b);
+    sync_into(&device_b, &device_a);
+
+    assert_eq!(state(&device_a), "cancelled");
+    assert_eq!(state(&device_b), "cancelled");
+    assert!(device_a.list_frontier_conflicts().unwrap().is_empty());
+    assert!(device_b.list_frontier_conflicts().unwrap().is_empty());
+    for db in [&device_a, &device_b] {
+        let pending: bool = db
+            .with_connection(|conn| {
+                Ok(conn.query_row(
+                    "SELECT pending_apply FROM conversation_snoozes WHERE id=?1",
+                    [id()],
+                    |row| row.get(0),
+                )?)
+            })
+            .unwrap();
+        assert!(!pending);
+    }
+}
+
+#[test]
+fn concurrent_active_and_returned_for_same_schedule_resolve_to_returned_without_conflict() {
+    let device_a = setup();
+    device_a.set_beta_features_enabled(true).unwrap();
+    let device_b = setup();
+    device_b.set_beta_features_enabled(true).unwrap();
+    let base = snooze(&device_a);
+    sync_into(&device_b, &device_a);
+
+    // Device A writes "returned" with lower lamport.
+    let mut returned = base.clone();
+    returned.state = "returned".into();
+    device_a
+        .with_transaction(|tx| store(tx, &returned, true))
+        .unwrap();
+
+    // Device B writes "active" with higher lamport (same until).
+    device_b
+        .with_transaction(|tx| {
+            tx.execute(
+                "UPDATE sync_spaces SET lamport = lamport + 100 WHERE id = ?1",
+                [crate::replicated_sync::SPACE_ID],
+            )?;
+            store(tx, &base, true)
+        })
+        .unwrap();
+
+    sync_into(&device_a, &device_b);
+    sync_into(&device_b, &device_a);
+
+    assert_eq!(state(&device_a), "returned");
+    assert_eq!(state(&device_b), "returned");
+    assert!(device_a.list_frontier_conflicts().unwrap().is_empty());
+    assert!(device_b.list_frontier_conflicts().unwrap().is_empty());
+}
+
+#[test]
+fn concurrent_reschedule_to_different_until_still_reports_frontier_conflict() {
+    let device_a = setup();
+    device_a.set_beta_features_enabled(true).unwrap();
+    let device_b = setup();
+    device_b.set_beta_features_enabled(true).unwrap();
+    snooze(&device_a);
+    sync_into(&device_b, &device_a);
+
+    device_a
+        .snooze_threads(&[id()], "2099-02-01T09:00:00Z")
+        .unwrap();
+    device_b
+        .snooze_threads(&[id()], "2099-03-01T09:00:00Z")
+        .unwrap();
+
+    sync_into(&device_a, &device_b);
+    sync_into(&device_b, &device_a);
+
+    assert_eq!(device_a.list_frontier_conflicts().unwrap().len(), 1);
+    assert_eq!(device_b.list_frontier_conflicts().unwrap().len(), 1);
+}
+
+#[test]
+fn has_due_snoozes_filters_by_state_time_and_account_compatibility() {
+    let db = setup();
+    assert!(!db.has_due_snoozes(ACCOUNT, due()).unwrap());
+    snooze(&db);
+    assert!(!db
+        .has_due_snoozes(ACCOUNT, due() - chrono::Duration::milliseconds(1))
+        .unwrap());
+    assert!(db.has_due_snoozes(ACCOUNT, due()).unwrap());
+
+    // Returned and cancelled snoozes are not due.
+    assert!(db.wake_due_snoozes(ACCOUNT, due()).unwrap());
+    assert!(!db.has_due_snoozes(ACCOUNT, due()).unwrap());
+
+    // Gmail ignores missing or present imap:* thread references.
+    let imap_snooze = ConversationSnooze {
+        id: format!("{ACCOUNT}:imap:t:1"),
+        account_id: ACCOUNT.into(),
+        provider_thread_id: "imap:t:1".into(),
+        until: "2020-01-01T09:00:00Z".into(),
+        state: "active".into(),
+        message_ids: vec![],
+        references: vec![],
+    };
+    db.with_connection(|conn| {
+        conn.execute(
+            "UPDATE accounts SET provider='gmail' WHERE email=?1",
+            [ACCOUNT],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    db.with_transaction(|tx| store(tx, &imap_snooze, false))
+        .unwrap();
+    assert!(!db.has_due_snoozes(ACCOUNT, Utc::now()).unwrap());
+
+    // Converted Gmail-to-IMAP accounts ignore non-canonical missing IDs.
+    let legacy = ConversationSnooze {
+        id: format!("{ACCOUNT}:legacy-non-hex"),
+        account_id: ACCOUNT.into(),
+        provider_thread_id: "legacy-non-hex".into(),
+        until: "2020-01-01T09:00:00Z".into(),
+        state: "active".into(),
+        message_ids: vec![],
+        references: vec![],
+    };
+    db.with_connection(|conn| {
+        conn.execute(
+            "UPDATE accounts SET provider='imap', gmail_imap_converted=1 WHERE email=?1",
+            [ACCOUNT],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    db.with_transaction(|tx| store(tx, &legacy, false)).unwrap();
+    assert!(!db.has_due_snoozes(ACCOUNT, Utc::now()).unwrap());
+}
+
+#[test]
+fn apply_user_mutations_reports_snooze_cancellation_separately_from_blocks() {
+    let db = setup();
+    let other = message("other", "plain", "2026-01-01T09:00:00Z", "plain");
+    db.upsert_thread(ACCOUNT, &[other]).unwrap();
+
+    // Archiving a plain thread sets neither blocks nor snooze_cancelled.
+    let plain_changes = db
+        .apply_user_mutations(
+            &[ThreadMutation::Archive {
+                thread_id: format!("{ACCOUNT}:plain"),
+                value: true,
+            }],
+            None,
+        )
+        .unwrap();
+    assert!(plain_changes.is_empty());
+    assert!(!plain_changes.snooze_cancelled);
+
+    // Archiving an active snooze cancels it without marking blocks changed.
+    snooze(&db);
+    let active_changes = db
+        .apply_user_mutations(
+            &[ThreadMutation::Archive {
+                thread_id: id(),
+                value: true,
+            }],
+            None,
+        )
+        .unwrap();
+    assert!(active_changes.is_empty());
+    assert!(active_changes.snooze_cancelled);
+    assert_eq!(state(&db), "cancelled");
+
+    // Archiving a returned snooze also reports snooze_cancelled.
+    snooze(&db);
+    assert!(db.wake_due_snoozes(ACCOUNT, due()).unwrap());
+    assert_eq!(state(&db), "returned");
+    let returned_changes = db
+        .apply_user_mutations(
+            &[ThreadMutation::Archive {
+                thread_id: id(),
+                value: true,
+            }],
+            None,
+        )
+        .unwrap();
+    assert!(returned_changes.is_empty());
+    assert!(returned_changes.snooze_cancelled);
+    assert_eq!(state(&db), "cancelled");
+
+    // Archiving an already-cancelled snooze does not report a transition again.
+    let repeat_changes = db
+        .apply_user_mutations(
+            &[ThreadMutation::Archive {
+                thread_id: id(),
+                value: true,
+            }],
+            None,
+        )
+        .unwrap();
+    assert!(repeat_changes.is_empty());
+    assert!(!repeat_changes.snooze_cancelled);
 }
 
 #[test]

@@ -94,7 +94,13 @@ pub(crate) async fn snooze_threads(
     until: String,
     state: State<'_, AppState>,
 ) -> AppResult<Vec<crate::db::snoozes::ConversationSnooze>> {
-    crate::services::snooze_threads(state.database.clone(), ids, until).await
+    crate::services::snooze_threads(
+        state.database.clone(),
+        Some(state.replicated_sync.clone()),
+        ids,
+        until,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -102,7 +108,12 @@ pub(crate) async fn return_snoozed_threads(
     ids: Vec<String>,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    crate::services::return_snoozed_threads(state.database.clone(), ids).await
+    crate::services::return_snoozed_threads(
+        state.database.clone(),
+        Some(state.replicated_sync.clone()),
+        ids,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -111,8 +122,13 @@ pub(crate) async fn restore_snoozes(
     archived_ids: Vec<String>,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    let database = state.database.clone();
-    run_database_task(move || database.restore_snoozes(&records, &archived_ids)).await
+    crate::services::restore_snoozes(
+        state.database.clone(),
+        Some(state.replicated_sync.clone()),
+        records,
+        archived_ids,
+    )
+    .await
 }
 
 #[tauri::command]

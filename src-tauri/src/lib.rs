@@ -487,7 +487,10 @@ fn spawn_synced_account_after(
         .unwrap_or_else(|| Arc::new(runtime_events::TauriEventSink::new(app.clone())));
     let sync_events = events.clone();
     let label_events = events.clone();
-    let service = SyncService::new(database, auth.clone())
+    let replicated_sync = app
+        .try_state::<AppState>()
+        .map(|state| state.replicated_sync.clone());
+    let mut service = SyncService::new(database, auth.clone())
         .with_activity(activity)
         .with_sync_listener(move |change| {
             runtime_events::emit_event(sync_events.as_ref(), "unread-counts-changed", change);
@@ -495,6 +498,9 @@ fn spawn_synced_account_after(
         .with_labels_listener(move |account_id| {
             runtime_events::emit_event(label_events.as_ref(), "labels-changed", &account_id);
         });
+    if let Some(replicated_sync) = replicated_sync {
+        service = service.with_replicated_sync(replicated_sync);
+    }
     service.set_foreground(
         app.get_webview_window("main")
             .is_some_and(|window| window.is_focused().unwrap_or(false)),
