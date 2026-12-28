@@ -1010,6 +1010,18 @@ async fn cli_call_ok_unknown_refused_and_readonly_cap_audited() {
             && row.outcome == crate::db::mcp::McpActivityOutcome::Refused),
         "refused call audited: {mine:?}"
     );
+    // Wait for the one-shot CLI tasks to finish tearing down: the client
+    // reads the response line before the server task runs
+    // `forget_host_session` and drops its `ActiveSessionGuard`.
+    let mut ended = false;
+    for _ in 0..200 {
+        if host.active_session_count() == 0 {
+            ended = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(ended, "CLI sessions must release their active slots");
     assert_eq!(host.disconnect_token(&token_id).await, 0, "sessions ended");
 
     host.shutdown().await;
