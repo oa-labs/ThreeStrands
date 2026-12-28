@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import postcss from "postcss";
 import { describe, expect, it } from "vitest";
+import { ICON_SIZE } from "./iconSizes";
 import { readStylesheet } from "./test/readStylesheet";
 
 const css = postcss.parse(readStylesheet("src/styles.css"));
@@ -218,6 +219,21 @@ describe("primary workspace headers", () => {
     const offset = tokenPx(lastDeclaration(":root", "--mail-header-eyebrow-height")) + tokenPx("var(--space-1)");
     const lineBox = tokenPx(lastDeclaration(":root", "--text-page-title")) * tokenPx(lastDeclaration(":root", "--leading-tight"));
     expect(tokenPx(railPadding[0]) + offset + lineBox + tokenPx(railPadding[2])).toBeLessThanOrEqual(90);
+  });
+
+  it("centers the mail rail contact avatar over the section chevron and bullet column", () => {
+    const person = ".mail-context-panel > .context-ai-row > .context-person";
+    expect(lastDeclaration(person, "margin-left")).toBe("calc(var(--space-1) * -1)");
+    expect(lastDeclaration(person, "padding")).toBe("0");
+    expect(lastDeclaration(".mail-context-panel > .context-ai-row:not(:has(> .context-ai-launcher)) > .context-person", "padding")).toBe("0 var(--context-row-inset) 0 0");
+    const composePerson = ".mail-context-panel > .compose-context-header > .context-person";
+    expect(lastDeclaration(composePerson, "margin-left")).toBe("calc(var(--space-1) * -1)");
+    expect(lastDeclaration(composePerson, "padding")).toBe("0 var(--context-row-inset) 0 0");
+
+    const avatarCenter = tokenPx("var(--side-pane-inset)") - tokenPx("var(--space-1)")
+      + tokenPx(lastDeclaration(".contact-avatar.context-person-avatar", "--avatar-size")) / 2;
+    const glyphCenter = tokenPx("var(--side-pane-inset)") + tokenPx("var(--context-row-inset)") + ICON_SIZE.xs / 2;
+    expect(avatarCenter).toBe(glyphCenter);
   });
 
   it("keeps every Mail header layout rule ungated by the backdrop, so paint alone changes with the sky", () => {
