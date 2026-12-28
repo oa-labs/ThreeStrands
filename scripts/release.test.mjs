@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { chmod, mkdtemp, mkdir, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1532,8 +1533,8 @@ describe("scripts/release.sh preflight in the VM", () => {
     assert.doesNotMatch(script, /clean --quiet -fdx\b/, "preflight clean must keep ignored caches (no -x)");
     assert.match(script, /GUEST_BUILD="\$\{THREESTRANDS_VM_BUILD:-\$GUEST_CLONE-build\}"/);
     assert.match(script, /GUEST_PREFLIGHT_WORK="\$\{THREESTRANDS_VM_PREFLIGHT_WORK:-\$GUEST_BUILD\}"/);
-    assert.match(script, /lock_dir="\$preflight_work\.lock"/);
-    assert.match(script, /ps -p "\$pid"/);
+    assert.match(script, /exec 9>>"\$preflight_work\.lock"/);
+    assert.match(script, /fcntl\.flock\(9, fcntl\.LOCK_EX \| fcntl\.LOCK_NB\)/);
     assert.match(script, /preflight_work=%q/);
     assert.match(script, /trap 'git -C "\$clone" worktree remove --force "\$work"[^']*\|\| \{ rm -rf "\$work"; git -C "\$clone" worktree prune; \}' EXIT/);
     assert.ok(script.lastIndexOf('in_vm "$head" preflight') < script.indexOf('in_vm "$head" bump'), "preflight must run before bump");
@@ -1671,43 +1672,74 @@ describe("scripts/release.sh preflight in the VM", () => {
     assert.equal(release.git(customBuild, "rev-parse", "HEAD"), release.head());
   });
 
-  it("refuses to run preflight while another build or preflight holds a live lock", async (t) => {
+  async function holdWorktreeLock(lockFile, t) {
+    // Holds flock via a sleep child that inherits fd 9, then can be SIGKILLed to
+    // prove the kernel releases the lock without any cleanup trap.
+    const child = spawn("bash", [
+      "-c", 'exec 9>>"$1"\npython3 -c \'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)\'\necho locked\nexec sleep 60',
+      "_", lockFile,
+    ], { stdio: ["ignore", "pipe", "pipe"] });
+    t.after(() => { child.kill("SIGKILL"); });
+    await new Promise((resolve, reject) => {
+      let out = "";
+      child.stdout.on("data", (chunk) => { out += chunk; if (out.includes("locked")) resolve(); });
+      child.on("exit", (code) => { if (!out.includes("locked")) reject(new Error(`lock holder exited early (${code})`)); });
+    });
+    return async () => {
+      child.kill("SIGKILL");
+      await once(child, "exit");
+    };
+  }
+
+  it("refuses preflight while another build holds the kernel lock and proceeds once that holder is killed", async (t) => {
     const release = await fixture(t);
-    const lockDir = `${release.preflightWork}.lock`;
-    await mkdir(lockDir, { recursive: true });
-    await writeFile(join(lockDir, "pid"), `${process.pid}\n`);
-    const result = release.run(["preflight"]);
-    assert.notEqual(result.status, 0, "busy lock must fail preflight");
-    assert.match(result.stderr, /shared build worktree is busy/);
+    const releaseLock = await holdWorktreeLock(`${release.preflightWork}.lock`, t);
+    const busy = release.run(["preflight"]);
+    assert.notEqual(busy.status, 0, "busy lock must fail preflight");
+    assert.match(busy.stderr, /shared build worktree is busy/);
     assert.deepEqual(await release.commands(), [], "no preflight or bump commands may run while locked");
-    assert.equal(await readFile(join(lockDir, "pid"), "utf8"), `${process.pid}\n`, "another process's lock must not be removed");
     assert.equal(release.hostTags(), "");
-  });
 
-  it("reclaims a stale preflight lock left by a dead process and releases it on exit", async (t) => {
-    const release = await fixture(t);
-    const child = spawnSync(process.execPath, ["-e", "process.exit(0)"], { encoding: "utf8" });
-    const deadPid = child.pid;
-    assert.throws(() => process.kill(deadPid, 0), "reaped child pid must be dead");
-    const lockDir = `${release.preflightWork}.lock`;
-    await mkdir(lockDir, { recursive: true });
-    await writeFile(join(lockDir, "pid"), `${deadPid}\n`);
-    const result = release.run(["preflight"]);
-    assert.equal(result.status, 0, result.stderr);
+    // Killing the lock holder releases the kernel lock immediately, even though
+    // the empty lock file stays on disk.
+    await releaseLock();
+    const after = release.run(["preflight"]);
+    assert.equal(after.status, 0, after.stderr);
     assert.deepEqual(await release.commands(), PREFLIGHT_COMMANDS);
-    assert.equal(await stat(lockDir).then(() => true, () => false), false, "lock must be released after preflight");
   });
 
-  it("refuses to delete a standalone non-worktree repository at the preflight path", async (t) => {
+  it("refuses to touch a standalone git repository or non-git directory at the preflight path", async (t) => {
+    for (const kind of ["repo", "plain"]) {
+      const release = await fixture(t);
+      await mkdir(release.preflightWork, { recursive: true });
+      if (kind === "repo") release.git(release.preflightWork, "init", "--quiet");
+      await writeFile(join(release.preflightWork, "user-data.txt"), "do not delete\n");
+      const result = release.run(["preflight"]);
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, /not a registered worktree/);
+      assert.equal(await readFile(join(release.preflightWork, "user-data.txt"), "utf8"), "do not delete\n");
+    }
+  });
+
+  it("refuses to touch an existing git worktree belonging to a different repository", async (t) => {
     const release = await fixture(t);
-    await mkdir(release.preflightWork, { recursive: true });
-    release.git(release.preflightWork, "init", "--quiet");
-    await writeFile(join(release.preflightWork, "user-data.txt"), "do not delete\n");
+    const otherRepo = join(release.directory, "other-repo");
+    await mkdir(otherRepo);
+    release.git(otherRepo, "init", "--quiet");
+    release.git(otherRepo, "config", "user.name", "Other");
+    release.git(otherRepo, "config", "user.email", "other@example.invalid");
+    await writeFile(join(otherRepo, "a.txt"), "other repo\n");
+    release.git(otherRepo, "add", "-A");
+    release.git(otherRepo, "commit", "--quiet", "-m", "other");
+    // Creates preflightWork as a worktree of otherRepo, so .git is a gitfile, NOT a worktree of vmClone.
+    release.git(otherRepo, "worktree", "add", "--quiet", "--detach", release.preflightWork, "HEAD");
+    assert.equal(await stat(join(release.preflightWork, ".git")).then((s) => s.isFile()), true);
+
     const result = release.run(["preflight"]);
     assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /not a git worktree/);
-    assert.equal(await readFile(join(release.preflightWork, "user-data.txt"), "utf8"), "do not delete\n");
-    assert.equal(await stat(`${release.preflightWork}.lock`).then(() => true, () => false), false, "lock still released after refusal");
+    assert.match(result.stderr, /not a registered worktree/);
+    assert.equal(await readFile(join(otherRepo, "a.txt"), "utf8"), "other repo\n");
+    assert.equal(release.git(otherRepo, "worktree", "list", "--porcelain").includes(`worktree ${await realpath(release.preflightWork)}`), true, "worktree must still belong to its original repository");
   });
 
   describe("sharing the build worktree with scripts/vm-build.sh", () => {
@@ -1779,7 +1811,8 @@ describe("scripts/release.sh preflight in the VM", () => {
       await assertThrowawayWorktreeRemoved(release);
       const worktrees = await release.vmWorktree();
       assert.equal(worktrees.metadata.length, 1, "only the shared build worktree is registered");
-      assert.equal(await stat(`${buildWork}.lock`).then(() => true, () => false), false, "lock released");
+      // Prove no lock is still held by reacquiring immediately (a busy lock fails fast).
+      assert.equal(release.run(["preflight"]).status, 0, "lock must be released after preflight exits");
 
       // Both local builds and preflight must point Cargo at the same target dir.
       const envLog = (await readFile(join(release.directory, "cargo-env.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line));
@@ -1787,19 +1820,32 @@ describe("scripts/release.sh preflight in the VM", () => {
       assert.deepEqual([...targetDirs], [join(buildWork, "src-tauri", "target")], "vm-build.sh and preflight must share one Cargo target dir");
     });
 
-    it("refuses both vm-build.sh and preflight when the shared worktree lock is held", async (t) => {
+    it("refuses both vm-build.sh and preflight while the kernel lock is held by another process", async (t) => {
       const { release, buildWork, runBuild } = await vmBuildFixture(t);
-      const lockDir = `${buildWork}.lock`;
-      await mkdir(lockDir, { recursive: true });
-      await writeFile(join(lockDir, "pid"), `${process.pid}\n`);
+      const releaseLock = await holdWorktreeLock(`${buildWork}.lock`, t);
       const built = runBuild();
       assert.notEqual(built.status, 0);
       assert.match(built.stderr, /shared build worktree is busy/);
       const preflight = release.run(["preflight"]);
       assert.notEqual(preflight.status, 0);
       assert.match(preflight.stderr, /shared build worktree is busy/);
-      assert.equal((await release.commands()).some(([name, script]) => name === "pnpm" && (script === "tauri" || script === "lint")), false, "no builds or lint may run under a held lock");
-      assert.equal(await readFile(join(lockDir, "pid"), "utf8"), `${process.pid}\n`);
+      assert.deepEqual(await release.commands(), [], "no builds, pnpm, or lint may run under a held lock");
+      await releaseLock();
+      assert.equal(release.run(["preflight"]).status, 0, "lock released after holder is killed");
+    });
+
+    it("vm-build.sh refuses an unregistered directory at its worktree path and releases its lock on error", async (t) => {
+      const { release, buildWork, runBuild } = await vmBuildFixture(t);
+      await mkdir(buildWork, { recursive: true });
+      await writeFile(join(buildWork, "user-data.txt"), "keep me\n");
+      const built = runBuild();
+      assert.notEqual(built.status, 0);
+      assert.match(built.stderr, /not a registered worktree/);
+      assert.equal(await readFile(join(buildWork, "user-data.txt"), "utf8"), "keep me\n");
+      // A following preflight must fail on the directory guard, NOT on a stuck busy lock.
+      const preflight = release.run(["preflight"]);
+      assert.match(preflight.stderr, /not a registered worktree/, "vm-build.sh must release its flock when it exits early");
+      assert.doesNotMatch(preflight.stderr, /busy/);
     });
   });
 });

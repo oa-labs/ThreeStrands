@@ -77,34 +77,20 @@ git -C "$clone" fetch --quiet origin
 git -C "$clone" cat-file -e "$commit^{commit}" 2>/dev/null ||
   { echo "error: the VM cannot see commit $commit after syncing" >&2; exit 1; }
 if [[ "${args[0]}" == preflight ]]; then
-  # Serialize with vm-build.sh on the shared build worktree; reclaim stale
-  # locks from killed sessions via atomic rename.
-  lock_dir="$preflight_work.lock"
-  lock_owned=0
-  release_worktree_lock() {
-    if [[ "$lock_owned" == 1 ]]; then rm -rf "$lock_dir"; lock_owned=0; fi
-  }
-  acquire_worktree_lock() {
-    local pid stale="$lock_dir.stale.$$"
-    for _ in 1 2 3; do
-      if mkdir "$lock_dir" 2>/dev/null; then
-        printf '%s\n' "$$" > "$lock_dir/pid"
-        lock_owned=1
-        trap release_worktree_lock EXIT
-        trap 'exit 130' INT TERM HUP
-        return 0
-      fi
-      pid="$(cat "$lock_dir/pid" 2>/dev/null || true)"
-      if [[ "$pid" =~ ^[0-9]+$ ]] && ! ps -p "$pid" >/dev/null 2>&1; then
-        if mv "$lock_dir" "$stale" 2>/dev/null; then rm -rf "$stale"; continue; fi
-      fi
-      echo "error: shared build worktree is busy (lock $lock_dir, pid ${pid:-starting}); another build or preflight is using it" >&2
-      return 1
-    done
-    echo "error: could not acquire shared build worktree lock $lock_dir" >&2
-    return 1
-  }
-  acquire_worktree_lock
+  # Kernel flock serializes with vm-build.sh on the shared build worktree
+  # and is released by the kernel when this shell's holders exit, even on
+  # SIGKILL. Keep fd 9 open and leave the empty lock file on disk so every
+  # run locks the same inode (deleting a locked file breaks flock).
+  exec 9>>"$preflight_work.lock"
+  if ! python3 -c 'import fcntl, sys
+try:
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
+    sys.exit(1)
+'; then
+    echo "error: shared build worktree is busy (lock $preflight_work.lock); another build or preflight is using it" >&2
+    exit 1
+  fi
   # git worktree list prints canonical paths (e.g. /var resolves to
   # /private/var), so match registration against the physical path.
   preflight_real="$preflight_work"
@@ -116,13 +102,11 @@ if [[ "${args[0]}" == preflight ]]; then
     git -C "$preflight_work" checkout --quiet --force --detach "$commit"
     git -C "$preflight_work" clean --quiet -fd
   else
-    if [[ -e "$preflight_work" && ! -f "$preflight_work/.git" ]]; then
-      echo "error: $preflight_work exists and is not a git worktree of $clone; move it aside or set THREESTRANDS_VM_PREFLIGHT_WORK" >&2
+    if [[ -e "$preflight_work" || -L "$preflight_work" ]]; then
+      echo "error: $preflight_work exists but is not a registered worktree of $clone; move it aside or set THREESTRANDS_VM_PREFLIGHT_WORK" >&2
       exit 1
     fi
-    git -C "$clone" worktree remove --force "$preflight_work" >/dev/null 2>&1 || true
     git -C "$clone" worktree prune
-    rm -rf "$preflight_work"
     git -C "$clone" worktree add --quiet --detach "$preflight_work" "$commit"
   fi
   cd "$preflight_work"

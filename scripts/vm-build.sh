@@ -215,43 +215,35 @@ set -Eeuo pipefail
 export PATH="/opt/homebrew/bin:$PATH"
 [[ -e "$clone/.git" ]] || { echo "error: no clone at $clone; add a 'threestrands' project and run tart-vm mac sync" >&2; exit 1; }
 git -C "$clone" fetch --quiet --prune origin
-# Serialize with release.sh preflight on the shared build worktree; reclaim
-# stale locks from killed sessions via atomic rename.
-lock_dir="$build.lock"
-lock_owned=0
-release_worktree_lock() {
-  if [[ "$lock_owned" == 1 ]]; then rm -rf "$lock_dir"; lock_owned=0; fi
-}
-acquire_worktree_lock() {
-  local pid stale="$lock_dir.stale.$$"
-  for _ in 1 2 3; do
-    if mkdir "$lock_dir" 2>/dev/null; then
-      printf '%s\n' "$$" > "$lock_dir/pid"
-      lock_owned=1
-      trap release_worktree_lock EXIT
-      trap 'exit 130' INT TERM HUP
-      return 0
-    fi
-    pid="$(cat "$lock_dir/pid" 2>/dev/null || true)"
-    if [[ "$pid" =~ ^[0-9]+$ ]] && ! ps -p "$pid" >/dev/null 2>&1; then
-      if mv "$lock_dir" "$stale" 2>/dev/null; then rm -rf "$stale"; continue; fi
-    fi
-    echo "error: shared build worktree is busy (lock $lock_dir, pid ${pid:-starting}); another build or preflight is using it" >&2
-    return 1
-  done
-  echo "error: could not acquire shared build worktree lock $lock_dir" >&2
-  return 1
-}
-acquire_worktree_lock
-if [[ -f "$build/.git" ]]; then
+# Kernel flock serializes with release.sh preflight on the shared build
+# worktree and is released by the kernel when this shell's holders exit,
+# even on SIGKILL. Keep fd 9 open and leave the lock file on disk.
+exec 9>>"$build.lock"
+if ! python3 -c 'import fcntl, sys
+try:
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
+    sys.exit(1)
+'; then
+  echo "error: shared build worktree is busy (lock $build.lock); another build or preflight is using it" >&2
+  exit 1
+fi
+build_real="$build"
+if [[ -d "$build" ]]; then
+  build_real="$(cd "$build" && pwd -P)"
+fi
+worktree_list="$(git -C "$clone" worktree list --porcelain)"
+if [[ -f "$build/.git" ]] && [[ $'\n'"$worktree_list"$'\n' == *$'\n'"worktree $build_real"$'\n'* ]]; then
   # Ignored build output (node_modules, src-tauri/target) stays warm for local
   # builds and release preflight.
   git -C "$build" checkout --quiet --force --detach "origin/$branch"
   git -C "$build" clean --quiet -fd
-elif [[ -e "$build" ]]; then
-  echo "error: $build exists and is not a git worktree; move it aside or set THREESTRANDS_VM_BUILD" >&2
-  exit 1
 else
+  if [[ -e "$build" || -L "$build" ]]; then
+    echo "error: $build exists but is not a registered worktree of $clone; move it aside or set THREESTRANDS_VM_BUILD" >&2
+    exit 1
+  fi
+  git -C "$clone" worktree prune
   git -C "$clone" worktree add --quiet --detach "$build" "origin/$branch"
 fi
 cd "$build"
