@@ -113,6 +113,7 @@ impl CoreRuntime {
                 &crate::MailSyncActivityEvent { account_id, active },
             );
         });
+        let replicated_sync = crate::replicated_sync::ReplicatedSync::new(database.clone());
         // Built before the registry is shared so it is never observed
         // empty by work racing startup.
         let registry = startup_account_registry(
@@ -122,6 +123,7 @@ impl CoreRuntime {
             &sync_activity,
             &events,
             options.initial_foreground,
+            &replicated_sync,
         );
         let accounts: AccountRegistry = Arc::new(tokio::sync::Mutex::new(registry));
         let draft_events_sink = events.clone();
@@ -167,6 +169,7 @@ impl CoreRuntime {
         background_tasks.push(spawn_snooze_loop(
             database.clone(),
             accounts.clone(),
+            replicated_sync.clone(),
             events.clone(),
             shutdown_token.clone(),
         ));
@@ -174,7 +177,6 @@ impl CoreRuntime {
             database.clone(),
             sync_activity.clone(),
         ));
-        let replicated_sync = crate::replicated_sync::ReplicatedSync::new(database.clone());
         let reconcile_database = database.clone();
         let reconcile_accounts = accounts.clone();
         background_tasks.push(replicated_sync.clone().spawn(events.clone(), move || {
@@ -531,11 +533,13 @@ fn spawn_synced_account_after(
     activity: sync::SyncActivity,
     events: &Arc<dyn AppEventSink>,
     initial_foreground: bool,
+    replicated_sync: &crate::replicated_sync::ReplicatedSync,
 ) -> ConnectedAccount {
     let sync_events = events.clone();
     let label_events = events.clone();
     let service = SyncService::new(database, auth.clone())
         .with_activity(activity)
+        .with_replicated_sync(replicated_sync.clone())
         .with_sync_listener(move |change| {
             emit_event(sync_events.as_ref(), "unread-counts-changed", change);
         })
@@ -568,6 +572,7 @@ fn startup_account_registry(
     activity: &sync::SyncActivity,
     events: &Arc<dyn AppEventSink>,
     initial_foreground: bool,
+    replicated_sync: &crate::replicated_sync::ReplicatedSync,
 ) -> HashMap<String, ConnectedAccount> {
     let mut registry = HashMap::new();
     let primary = database.primary_account_id();
@@ -587,6 +592,7 @@ fn startup_account_registry(
                 activity.clone(),
                 events,
                 initial_foreground,
+                replicated_sync,
             ),
         );
     }
@@ -598,6 +604,7 @@ fn startup_account_registry(
 fn spawn_snooze_loop(
     database: Arc<Database>,
     accounts: AccountRegistry,
+    replicated_sync: crate::replicated_sync::ReplicatedSync,
     events: Arc<dyn AppEventSink>,
     shutdown_token: CancellationToken,
 ) -> tokio::task::JoinHandle<()> {
@@ -625,7 +632,43 @@ fn spawn_snooze_loop(
                 })
                 .await;
                 match refresh {
-                    Ok(ids) if !ids.is_empty() => {
+                    Ok(mut ids) if !ids.is_empty() => {
+                        let due_database = database.clone();
+                        let due_account = account.clone();
+                        let has_due = crate::run_database_task(move || {
+                            due_database.has_due_snoozes(&due_account, chrono::Utc::now())
+                        })
+                        .await
+                        .unwrap_or(false);
+                        if has_due {
+                            match tokio::time::timeout(
+                                sync::SNOOZE_REPLICATED_SYNC_TIMEOUT,
+                                replicated_sync.sync_once(),
+                            )
+                            .await
+                            {
+                                Ok(Ok(())) => {}
+                                Ok(Err(error)) => {
+                                    log::warn!(target: "replicated_sync", "sync before waking snoozes failed: {error}");
+                                }
+                                Err(_) => {
+                                    log::warn!(target: "replicated_sync", "sync before waking snoozes timed out");
+                                }
+                            }
+                            let recheck_database = database.clone();
+                            let recheck_account = account.clone();
+                            if let Ok(rechecked) = crate::run_database_task(move || {
+                                recheck_database
+                                    .snooze_refresh_ids(&recheck_account, chrono::Utc::now())
+                            })
+                            .await
+                            {
+                                ids = rechecked;
+                            }
+                        }
+                        if ids.is_empty() {
+                            continue;
+                        }
                         log_failure("conversation snooze", service.sync().await);
                         emit_event(
                             events.as_ref(),

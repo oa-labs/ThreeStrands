@@ -482,6 +482,10 @@ impl Database {
         if is_portable_meeting_summary_field(entity_type.as_str(), entity_id, field) {
             return self.with_connection(meeting_summary_winner);
         }
+        if entity_type == EntityType::ConversationSnooze && field == "schedule" {
+            return self
+                .with_connection(|connection| conversation_snooze_winner(connection, entity_id));
+        }
         let winner: Option<Option<String>> = self.with_connection(|connection| {
             Ok(connection
                 .query_row(
@@ -665,6 +669,71 @@ fn is_portable_meeting_summary_field(entity_type: &str, entity_id: &str, field: 
         && field == MEETING_SUMMARY_INSTRUCTIONS
 }
 
+fn snooze_schedule_until(value: &Value) -> Option<chrono::DateTime<chrono::Utc>> {
+    let until = value.get("until")?.as_str()?;
+    chrono::DateTime::parse_from_rfc3339(until)
+        .ok()
+        .map(|date| date.with_timezone(&chrono::Utc))
+}
+
+fn snooze_state_rank(value: &Value) -> Option<u8> {
+    match value.get("state")?.as_str()? {
+        "active" => Some(0),
+        "returned" => Some(1),
+        "cancelled" => Some(2),
+        _ => None,
+    }
+}
+
+fn conversation_snooze_winner(
+    connection: &rusqlite::Connection,
+    entity_id: &str,
+) -> DbResult<Option<Value>> {
+    let mut statement = connection.prepare(
+        "SELECT value FROM sync_values
+         WHERE entity_type='conversation_snooze' AND entity_id=?1 AND field='schedule'
+         ORDER BY lamport DESC, device_id DESC, counter DESC",
+    )?;
+    let rows = statement
+        .query_map([entity_id], |row| row.get::<_, Option<String>>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let parsed: Vec<Option<Value>> = rows
+        .into_iter()
+        .map(|raw| {
+            raw.map(|json| serde_json::from_str(&json))
+                .transpose()
+                .map_err(serialization_error)
+        })
+        .collect::<DbResult<_>>()?;
+    let first = &parsed[0];
+    let first_until = first.as_ref().and_then(snooze_schedule_until);
+    if let Some(target_until) = first_until {
+        let same_schedule = parsed.iter().all(|value| {
+            value.as_ref().is_some_and(|v| {
+                snooze_schedule_until(v) == Some(target_until) && snooze_state_rank(v).is_some()
+            })
+        });
+        if same_schedule {
+            let mut best = first.as_ref();
+            let mut best_rank = best.and_then(snooze_state_rank).unwrap_or(0);
+            for candidate in parsed.iter().skip(1) {
+                if let Some(val) = candidate.as_ref() {
+                    let rank = snooze_state_rank(val).unwrap_or(0);
+                    if rank > best_rank {
+                        best_rank = rank;
+                        best = Some(val);
+                    }
+                }
+            }
+            return Ok(best.cloned());
+        }
+    }
+    Ok(first.clone())
+}
+
 /// Both `None` (from older/partial writes or CBOR-decoded null on the wire)
 /// and `Some(Value::Null)` (from local JSON writes) represent an unset/null
 /// field value and render identically as `null` in the UI, so two concurrent
@@ -686,6 +755,20 @@ fn same_frontier_value(
         || (entity_type == EntityType::Note.as_str() && field == "createdAt")
     {
         return true;
+    }
+    if entity_type == EntityType::ConversationSnooze.as_str() && field == "schedule" {
+        if let (Some(l), Some(r)) = (left.as_ref(), right.as_ref()) {
+            if let (Some(until_l), Some(until_r), Some(_), Some(_)) = (
+                snooze_schedule_until(l),
+                snooze_schedule_until(r),
+                snooze_state_rank(l),
+                snooze_state_rank(r),
+            ) {
+                if until_l == until_r {
+                    return true;
+                }
+            }
+        }
     }
     if left.as_ref().is_none_or(Value::is_null) && right.as_ref().is_none_or(Value::is_null) {
         return true;

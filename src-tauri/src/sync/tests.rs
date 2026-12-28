@@ -3862,3 +3862,157 @@ async fn imap_list_labels_rejects_retired_account() {
     let error = service.list_labels().await.unwrap_err();
     assert!(error.contains(ACCOUNT_REMOVED), "{error}");
 }
+
+#[tokio::test]
+async fn due_snooze_pulls_peer_cancellation_before_waking() {
+    use crate::replicated_sync::{
+        pull_from_transports, push_local_state, LocalKeys, ReplicatedSync,
+    };
+    use std::collections::BTreeMap;
+    use threestrands_sync_envelope::{os_rng, DeviceId as EnvelopeDeviceId, SigningKey};
+    use threestrands_sync_transport::{fake::FakeTransport, SyncTransport};
+
+    let make_keys = |db: &Database| {
+        let device_id = {
+            let mut connection = db.test_connection().unwrap();
+            let tx = connection.transaction().unwrap();
+            let id = crate::db::replicated_sync::ensure_space_and_device(&tx).unwrap();
+            tx.commit().unwrap();
+            id
+        };
+        let signing_key = SigningKey::generate(&mut os_rng());
+        db.trust_device_public_key(&device_id, &signing_key.verifying_key())
+            .unwrap();
+        LocalKeys {
+            signing_key,
+            k_epoch: [9u8; 32],
+            key_epoch: 0,
+            earlier_epoch_keys: BTreeMap::new(),
+            device_id: EnvelopeDeviceId::from_bytes(device_id),
+            sync_space_id: crate::replicated_sync::SPACE_ID.as_bytes().to_vec(),
+        }
+    };
+
+    let transport: Arc<dyn SyncTransport> = Arc::new(FakeTransport::new("shared-snooze-test"));
+    let transports = vec![transport];
+
+    let peer_a = Arc::new(Database::open_memory());
+    peer_a.adopt_account("work@example.com").unwrap();
+    peer_a.set_beta_features_enabled(true).unwrap();
+    let peer_b = Arc::new(Database::open_memory());
+    peer_b.adopt_account("work@example.com").unwrap();
+    peer_b.set_beta_features_enabled(true).unwrap();
+
+    let keys_a = make_keys(&peer_a);
+    let keys_b = make_keys(&peer_b);
+    peer_a
+        .trust_device_public_key(
+            keys_b.device_id.as_bytes(),
+            &keys_b.signing_key.verifying_key(),
+        )
+        .unwrap();
+    peer_b
+        .trust_device_public_key(
+            keys_a.device_id.as_bytes(),
+            &keys_a.signing_key.verifying_key(),
+        )
+        .unwrap();
+
+    let id = "work@example.com:gmail-thread".to_string();
+    let initial = ContractProvider::normal();
+    sync_with(&peer_a, "work@example.com", &initial)
+        .await
+        .unwrap();
+    sync_with(&peer_b, "work@example.com", &initial)
+        .await
+        .unwrap();
+
+    // Peer B originally ingested the archived thread while the snooze was
+    // active, then went offline before Peer A woke and cancelled it.
+    let mut archived_msg = ContractProvider::message();
+    archived_msg.label_ids = vec![];
+    let archived_provider = ContractProvider {
+        thread_messages: Some(vec![archived_msg.clone()]),
+        ..ContractProvider::normal()
+    };
+    ingest_threads(
+        &peer_b,
+        "work@example.com",
+        &archived_provider,
+        vec!["gmail-thread".into()],
+    )
+    .await
+    .unwrap();
+    assert!(peer_b.get_thread(&id).unwrap().thread.archived);
+
+    // Snooze on Peer A and replicate to Peer B, then mark overdue locally on Peer B.
+    let mut record = peer_a
+        .snooze_threads(&[id.clone()], "2099-01-01T09:00:00Z")
+        .unwrap()
+        .remove(0);
+    record.until = "2000-01-01T09:00:00Z".into();
+    peer_b.upsert_synced_snooze(&record).unwrap();
+    // Drain Peer A's initial archive mutation so we measure only wake behavior.
+    let _ = peer_a.claim_mutations("work@example.com", 10).unwrap();
+    let _ = peer_b.claim_mutations("work@example.com", 10).unwrap();
+    assert!(peer_b
+        .has_due_snoozes("work@example.com", chrono::Utc::now())
+        .unwrap());
+
+    // Peer A archives (cancels) and pushes its snapshot to the shared transport.
+    peer_a
+        .apply_user_mutations(
+            &[ThreadMutation::Archive {
+                thread_id: id.clone(),
+                value: true,
+            }],
+            None,
+        )
+        .unwrap();
+    push_local_state(&peer_a, &keys_a, &transports)
+        .await
+        .unwrap();
+
+    // Peer B runs sync_active_with with a ReplicatedSync hook that pulls from
+    // the shared transport before waking due snoozes.
+    let pull_db = peer_b.clone();
+    let pull_transports = transports.clone();
+    let replicated = ReplicatedSync::new(peer_b.clone()).with_test_sync_once(Arc::new(move || {
+        let db = pull_db.clone();
+        let keys = LocalKeys {
+            signing_key: SigningKey::from_bytes(&keys_b.signing_key.to_bytes()),
+            k_epoch: keys_b.k_epoch,
+            key_epoch: keys_b.key_epoch,
+            earlier_epoch_keys: keys_b.earlier_epoch_keys.clone(),
+            device_id: keys_b.device_id,
+            sync_space_id: keys_b.sync_space_id.clone(),
+        };
+        let transports = pull_transports.clone();
+        Box::pin(async move {
+            pull_from_transports(&db, &keys, &transports).await?;
+            Ok(())
+        })
+    }));
+
+    let provider = ContractProvider {
+        thread_messages: Some(vec![archived_msg]),
+        ..ContractProvider::normal()
+    };
+    sync_active_with(
+        &peer_b,
+        "work@example.com",
+        &provider,
+        SyncScope::Inbox,
+        Some(&replicated),
+    )
+    .await
+    .unwrap();
+
+    let saved = peer_b
+        .list_snooze_records(Some("work@example.com"))
+        .unwrap()
+        .remove(0);
+    assert_eq!(saved.state, "cancelled");
+    assert!(peer_b.get_thread(&id).unwrap().thread.archived);
+    assert_eq!(provider.modifies.load(Ordering::SeqCst), 0);
+}

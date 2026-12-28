@@ -45,8 +45,16 @@ include snoozes. Update every device before sharing this new entity type; older
 apps cannot read snapshots containing it.
 
 An imported schedule can precede cached mail. Pending application is persisted
-and waits for provider hydration; it is not discarded because the cache is empty.
-Active snoozes pin cached mail against retention and hold IMAP locations outside
+for active schedules and waits for provider hydration; it is not discarded
+because the cache is empty. Replicated `returned` records are never re-applied
+to the mail provider on peers because the waking device already returned the
+conversation and the user may have archived it since. Before waking a due
+snooze, a device pulls replicated state (bounded by a timeout) so it does not
+unarchive mail another device already returned and cancelled, and snooze
+lifecycle writes kick replicated sync promptly. Concurrent updates for the same
+schedule (`until` timestamp) converge silently by lifecycle precedence
+(`cancelled` > `returned` > `active`); concurrent reschedules to different
+times still surface as frontier conflicts. Active snoozes pin cached mail against retention and hold IMAP locations outside
 the normal archive window, independently of expiring search pins. Server expunges
 still remove locations. IMAP recovery uses bounded existing search acquisition,
 UIDVALIDITY checks, quoted Message-ID searches, and the normal server-search

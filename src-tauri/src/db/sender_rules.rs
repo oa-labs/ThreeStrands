@@ -138,6 +138,9 @@ pub struct SenderBlockChanges {
     /// The full rows Not spam removed, so the caller can name the unblocked
     /// addresses and Undo can put the same rows back.
     pub unblocked: Vec<SenderRule>,
+    /// True when any mutation transitioned an active or returned snooze to
+    /// cancelled. Excluded from [`Self::is_empty`], which tracks sender blocks.
+    pub snooze_cancelled: bool,
 }
 
 /// How a call to [`Database::apply_user_mutations_with`] relates to blocks.
@@ -621,7 +624,8 @@ impl Database {
             let mut changes = SenderBlockChanges::default();
             let mut blocked_accounts = BTreeSet::new();
             for mutation in mutations {
-                Self::cancel_snooze_for_mutation(transaction, mutation)?;
+                changes.snooze_cancelled |=
+                    Self::cancel_snooze_for_mutation(transaction, mutation)?;
                 Self::apply_mutation(transaction, mutation)?;
                 let ThreadMutation::Spam { thread_id, value } = mutation else {
                     continue;

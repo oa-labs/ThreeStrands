@@ -289,7 +289,7 @@ impl Database {
     #[cfg(test)]
     pub fn mutate_thread(&self, mutation: &ThreadMutation) -> DbResult<()> {
         self.with_transaction(|transaction| {
-            Self::cancel_snooze_for_mutation(transaction, mutation)?;
+            let _ = Self::cancel_snooze_for_mutation(transaction, mutation)?;
             Self::apply_mutation(transaction, mutation)?;
             Ok(())
         })
@@ -303,7 +303,7 @@ impl Database {
         }
         self.with_transaction(|transaction| {
             for mutation in mutations {
-                Self::cancel_snooze_for_mutation(transaction, mutation)?;
+                let _ = Self::cancel_snooze_for_mutation(transaction, mutation)?;
                 Self::apply_mutation(transaction, mutation)?;
             }
             Ok(())

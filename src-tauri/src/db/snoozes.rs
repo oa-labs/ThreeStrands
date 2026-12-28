@@ -290,7 +290,7 @@ impl Database {
     pub(super) fn cancel_snooze_for_mutation(
         tx: &Transaction<'_>,
         mutation: &ThreadMutation,
-    ) -> DbResult<()> {
+    ) -> DbResult<bool> {
         let cancels = matches!(
             mutation,
             ThreadMutation::Archive { .. }
@@ -306,10 +306,11 @@ impl Database {
                         "UPDATE conversation_snoozes SET pending_apply=0 WHERE id=?1",
                         [&item.id],
                     )?;
+                    return Ok(true);
                 }
             }
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Called on provider evidence, before replaying local optimistic changes.
@@ -331,19 +332,6 @@ impl Database {
             "UPDATE conversation_snoozes SET pending_apply=0 WHERE id=?1",
             [id],
         )?;
-        if item.state == "returned" {
-            if pending
-                && !messages.iter().any(|message| {
-                    message
-                        .labels
-                        .iter()
-                        .any(|label| label == "TRASH" || label == "SPAM")
-                })
-            {
-                return_to_inbox(tx, &item)?;
-            }
-            return Ok(());
-        }
         if item.state != "active" {
             return Ok(());
         }
@@ -423,51 +411,57 @@ impl Database {
     ) -> DbResult<Vec<String>> {
         let records = self.list_snooze_records(Some(account))?;
         self.with_connection(|connection| {
-            let provider: Option<String> = connection
-                .query_row(
-                    "SELECT provider FROM accounts WHERE email=?1",
-                    [account],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let converted = super::accounts::gmail_imap_converted_on(connection, account)?;
+            let context = SnoozeAccountContext::load(connection, account)?;
             let mut ids = Vec::new();
             for item in records {
-                // An older provider-local reference can still be acted on
-                // where it was created. Leave it alone on a different
-                // connection so it cannot block that device's mail sync.
-                if provider.as_deref() == Some("gmail")
-                    && item.provider_thread_id.starts_with("imap:")
-                {
+                if item.state != "active" {
                     continue;
                 }
-
-                let pending: bool = connection.query_row(
-                    "SELECT pending_apply FROM conversation_snoozes WHERE id=?1",
-                    [&item.id],
-                    |row| row.get(0),
-                )?;
                 let exists: bool = connection.query_row(
                     "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1)",
                     [&item.id],
                     |row| row.get(0),
                 )?;
-                if converted
-                    && !exists
-                    && super::accounts::canonical_gmail_id(&item.provider_thread_id).is_none()
-                {
+                if !context.tracks_snooze(&item, exists) {
                     continue;
                 }
-                if (pending && item.state != "cancelled")
-                    || (item.state == "active"
-                        && (!exists
-                            || DateTime::parse_from_rfc3339(&item.until)
-                                .is_ok_and(|due| due <= at)))
+                let pending: bool = connection.query_row(
+                    "SELECT pending_apply FROM conversation_snoozes WHERE id=?1",
+                    [&item.id],
+                    |row| row.get(0),
+                )?;
+                if pending
+                    || !exists
+                    || DateTime::parse_from_rfc3339(&item.until).is_ok_and(|due| due <= at)
                 {
                     ids.push(item.provider_thread_id);
                 }
             }
             Ok(ids)
+        })
+    }
+
+    pub(crate) fn has_due_snoozes(&self, account: &str, at: DateTime<Utc>) -> DbResult<bool> {
+        let records = self.list_snooze_records(Some(account))?;
+        self.with_connection(|connection| {
+            let context = SnoozeAccountContext::load(connection, account)?;
+            for item in records {
+                if item.state != "active" {
+                    continue;
+                }
+                let exists: bool = connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1)",
+                    [&item.id],
+                    |row| row.get(0),
+                )?;
+                if !context.tracks_snooze(&item, exists) {
+                    continue;
+                }
+                if DateTime::parse_from_rfc3339(&item.until).is_ok_and(|due| due <= at) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
         })
     }
 
@@ -478,9 +472,13 @@ impl Database {
                 return Ok(());
             }
             store(tx, item, false)?;
+            // The returning device already returned the conversation on the
+            // mail provider; peers must never re-execute return_to_inbox from
+            // a replicated "returned" record because the user may have already
+            // archived it.
             tx.execute(
                 "UPDATE conversation_snoozes SET pending_apply=?2 WHERE id=?1",
-                params![item.id, item.state != "cancelled"],
+                params![item.id, item.state == "active"],
             )?;
             Ok(())
         })
@@ -505,6 +503,45 @@ impl Database {
             connection.execute("DELETE FROM conversation_snoozes WHERE id=?1", [id])?;
             Ok(())
         })
+    }
+}
+
+struct SnoozeAccountContext {
+    provider: Option<String>,
+    converted: bool,
+}
+
+impl SnoozeAccountContext {
+    fn load(connection: &rusqlite::Connection, account: &str) -> DbResult<Self> {
+        let provider = connection
+            .query_row(
+                "SELECT provider FROM accounts WHERE email=?1",
+                [account],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let converted = super::accounts::gmail_imap_converted_on(connection, account)?;
+        Ok(Self {
+            provider,
+            converted,
+        })
+    }
+
+    fn tracks_snooze(&self, item: &ConversationSnooze, exists: bool) -> bool {
+        // An older provider-local reference can still be acted on where it was
+        // created. Leave it alone on a different connection so it cannot block
+        // that device's mail sync.
+        if self.provider.as_deref() == Some("gmail") && item.provider_thread_id.starts_with("imap:")
+        {
+            return false;
+        }
+        if self.converted
+            && !exists
+            && super::accounts::canonical_gmail_id(&item.provider_thread_id).is_none()
+        {
+            return false;
+        }
+        true
     }
 }
 

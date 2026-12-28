@@ -81,7 +81,7 @@ pub(crate) async fn mutate_threads(
         Ok::<_, DatabaseError>(changes)
     })
     .await?;
-    if !changes.is_empty() {
+    if !changes.is_empty() || changes.snooze_cancelled {
         kick_if_active(&db, replicated.as_ref());
     }
     Ok(ThreadMutationsResult {
@@ -95,15 +95,39 @@ pub(crate) async fn mutate_threads(
 /// transaction so MCP and Tauri share the same validation and replica write.
 pub(crate) async fn snooze_threads(
     db: Arc<Database>,
+    replicated: Option<ReplicatedSync>,
     ids: Vec<String>,
     until: String,
 ) -> AppResult<Vec<ConversationSnooze>> {
-    crate::run_database_task(move || db.snooze_threads(&ids, &until)).await
+    let database = db.clone();
+    let result = crate::run_database_task(move || database.snooze_threads(&ids, &until)).await?;
+    kick_if_active(&db, replicated.as_ref());
+    Ok(result)
 }
 
 /// Returns snoozed threads to the inbox.
-pub(crate) async fn return_snoozed_threads(db: Arc<Database>, ids: Vec<String>) -> AppResult<()> {
-    crate::run_database_task(move || db.return_snoozed_threads(&ids)).await
+pub(crate) async fn return_snoozed_threads(
+    db: Arc<Database>,
+    replicated: Option<ReplicatedSync>,
+    ids: Vec<String>,
+) -> AppResult<()> {
+    let database = db.clone();
+    crate::run_database_task(move || database.return_snoozed_threads(&ids)).await?;
+    kick_if_active(&db, replicated.as_ref());
+    Ok(())
+}
+
+/// Restores prior snooze schedules and original archive states (for Undo).
+pub(crate) async fn restore_snoozes(
+    db: Arc<Database>,
+    replicated: Option<ReplicatedSync>,
+    records: Vec<ConversationSnooze>,
+    archived_ids: Vec<String>,
+) -> AppResult<()> {
+    let database = db.clone();
+    crate::run_database_task(move || database.restore_snoozes(&records, &archived_ids)).await?;
+    kick_if_active(&db, replicated.as_ref());
+    Ok(())
 }
 
 /// Creates a task, optionally already completed, and kicks replicated sync.
@@ -342,13 +366,13 @@ mod tests {
         let db = db_memory();
         let (_, id) = seed_snooze_thread(&db);
         let until = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
-        let records = snooze_threads(db.clone(), vec![id.clone()], until)
+        let records = snooze_threads(db.clone(), None, vec![id.clone()], until)
             .await
             .unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].id, id);
         // Returning restores the thread.
-        return_snoozed_threads(db.clone(), vec![id.clone()])
+        return_snoozed_threads(db.clone(), None, vec![id.clone()])
             .await
             .unwrap();
         let thread = db.get_thread(&id).unwrap();
@@ -358,7 +382,7 @@ mod tests {
     #[tokio::test]
     async fn return_snoozed_threads_is_idempotent_for_unknown() {
         let db = db_memory();
-        return_snoozed_threads(db.clone(), vec!["missing".into()])
+        return_snoozed_threads(db.clone(), None, vec!["missing".into()])
             .await
             .unwrap();
     }

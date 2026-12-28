@@ -274,7 +274,9 @@ async fn snooze_threads(context: &ToolContext, arguments: Option<JsonObject>) ->
     let database = context.database.clone();
     let ids = input.thread_ids.clone();
     let until = input.until.clone();
-    let result = crate::services::snooze_threads(database, ids, until).await;
+    let result =
+        crate::services::snooze_threads(database, context.replicated_sync.clone(), ids, until)
+            .await;
     if let Err(error) = result {
         let (message, outcome) = map_db_error(error);
         return fail(message, outcome, None, None, None);
@@ -312,7 +314,9 @@ async fn unsnooze_threads(context: &ToolContext, arguments: Option<JsonObject>) 
     };
     let database = context.database.clone();
     let ids = input.thread_ids.clone();
-    let result = crate::services::return_snoozed_threads(database, ids).await;
+    let result =
+        crate::services::return_snoozed_threads(database, context.replicated_sync.clone(), ids)
+            .await;
     if let Err(error) = result {
         let (message, outcome) = map_db_error(error);
         return fail(message, outcome, None, None, None);

@@ -1770,6 +1770,13 @@ pub struct S3ConnectionTest {
     pub space_presence: Option<crate::enrollment::SyncSpacePresence>,
 }
 
+#[cfg(test)]
+type TestSyncOnceHook = Arc<
+    dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>
+        + Send
+        + Sync,
+>;
+
 /// Owns the replicated-sync background cycle: a cheaply `Clone`-able handle
 /// held directly in `AppState`, constructed once, cloned into commands and
 /// the background task.
@@ -1778,6 +1785,8 @@ pub struct ReplicatedSync {
     database: Arc<Database>,
     gate: Arc<tokio::sync::Mutex<()>>,
     runtime: Arc<std::sync::OnceLock<tokio::runtime::Handle>>,
+    #[cfg(test)]
+    test_sync_once: Option<TestSyncOnceHook>,
 }
 
 impl ReplicatedSync {
@@ -1786,7 +1795,15 @@ impl ReplicatedSync {
             database,
             gate: Arc::new(tokio::sync::Mutex::new(())),
             runtime: Arc::new(std::sync::OnceLock::new()),
+            #[cfg(test)]
+            test_sync_once: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_sync_once(mut self, hook: TestSyncOnceHook) -> Self {
+        self.test_sync_once = Some(hook);
+        self
     }
 
     /// Runtime handle captured when `spawn` started, so synchronous
@@ -1919,6 +1936,10 @@ impl ReplicatedSync {
     /// concurrent calls (the periodic loop and a manual "sync now" click)
     /// by `gate`.
     pub async fn sync_once(&self) -> Result<(), String> {
+        #[cfg(test)]
+        if let Some(hook) = &self.test_sync_once {
+            return hook().await;
+        }
         if !self.database.replicated_sync_active()? {
             return Ok(());
         }
