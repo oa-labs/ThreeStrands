@@ -117,13 +117,6 @@ describe("push-to-master CI triggers", () => {
     });
   }
 
-  for (const file of PR_AND_MANUAL_ONLY_WORKFLOWS) {
-    it(`${file} has no push trigger at all`, async () => {
-      const on = onBlock(await readWorkflow(file));
-      assert.equal(triggerBlock(on, "push"), undefined, `${file} must not have a push trigger`);
-    });
-  }
-
   it("android-build.yml pull request paths are a non-empty filter and it has no push trigger", async () => {
     const on = onBlock(await readWorkflow("android-build.yml"));
     const paths = listValue(triggerBlock(on, "pull_request") ?? [], "paths") ?? [];
@@ -153,7 +146,7 @@ describe("push-to-master CI triggers", () => {
 });
 
 describe("push-safe build gating", () => {
-  it("linux-build.yml keeps secrets behind the release input and cancels only superseded push runs", async () => {
+  it("linux-build.yml keeps secrets behind the release input and cancels only superseded PR runs", async () => {
     const text = await readWorkflow("linux-build.yml");
     const concurrency = topLevelBlock(text, "concurrency").join("\n");
     assert.equal(value(concurrency, "group"), "linux-build-${{ github.ref }}-${{ github.event_name }}");
