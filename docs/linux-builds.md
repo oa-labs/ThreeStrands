@@ -97,7 +97,9 @@ dependencies beside the packages.
 ## Continuous integration
 
 `.github/workflows/linux-build.yml` runs an unconfigured build for pull
-requests and supports manual builds. `.github/workflows/release.yml` builds
+requests and pushes to master (unsigned, `THREESTRANDS_RELEASE_BUILD=0`) and
+supports manual release-mode builds via the `workflow_dispatch` `release`
+input. `.github/workflows/release.yml` builds
 the Linux packages in release mode for version tags matching `v*`. Release
 creation requires `validate` and `macos` to succeed; Linux and Windows packages
 are attached to the draft GitHub Release when present, or omitted with a note
