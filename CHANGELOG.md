@@ -4,6 +4,11 @@ What's new in ThreeStrands, written for the people who use it. Each release's no
 
 ## Unreleased
 
+## 0.220.2 — 2026-12-27
+
+### Fixed
+- Moving to another task in **Tasks** right after opening one no longer shows the previous task's title or saves notes with it.
+
 ## 0.220.1 — 2026-12-27
 
 ### Fixed
