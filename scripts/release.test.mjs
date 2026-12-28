@@ -1411,6 +1411,7 @@ describe("scripts/release.sh preflight in the VM", () => {
     }
     const fixtureSources = sources("0.55.0");
     for (const [path, content] of [
+      [".gitignore", "node_modules/\n"],
       ["package.json", fixtureSources.packageJson], ["src-tauri/tauri.conf.json", fixtureSources.tauriConfig],
       ["src-tauri/Cargo.toml", fixtureSources.cargoToml], ["src-tauri/Cargo.lock", fixtureSources.cargoLock],
       ["CHANGELOG.md", EMPTY_CHANGELOG], ["site/docs/compose.md", "Choose **Documented Name**."], ["site/index.html", "<p>Home Page Name</p>"],
@@ -1467,7 +1468,7 @@ describe("scripts/release.sh preflight in the VM", () => {
     const tartLog = join(directory, "tart.log");
     const envLog = join(directory, "cargo-env.jsonl");
     return {
-      directory, host, vmClone, bare, bin, git,
+      directory, host, vmClone, bare, bin, git, preflightWork: `${vmClone}-preflight`,
       head: () => git(host, "rev-parse", "HEAD"),
       hostTags: () => git(host, "tag", "--list"),
       bareTags: () => git(directory, `--git-dir=${bare}`, "tag", "--list"),
@@ -1494,6 +1495,7 @@ describe("scripts/release.sh preflight in the VM", () => {
       },
       vmWorktree: async () => ({
         exists: await stat(`${vmClone}-release`).then(() => true, () => false),
+        preflightExists: await stat(`${vmClone}-preflight`).then(() => true, () => false),
         list: git(vmClone, "worktree", "list", "--porcelain"),
         metadata: await readdir(join(vmClone, ".git", "worktrees")).catch((error) => {
           if (error.code === "ENOENT") return [];
@@ -1503,21 +1505,32 @@ describe("scripts/release.sh preflight in the VM", () => {
     };
   }
 
-  async function assertVmWorktreeRemoved(release) {
+  async function assertThrowawayWorktreeRemoved(release) {
     const worktree = await release.vmWorktree();
     assert.equal(worktree.exists, false, "VM temp worktree must be removed");
-    assert.deepEqual(worktree.metadata, [], "no leftover VM worktree metadata");
-    assert.equal(worktree.list.trim().split("\n").filter((line) => line.startsWith("worktree ")).length, 1, worktree.list);
+  }
+
+  async function assertPreflightWorktreePresent(release) {
+    const worktree = await release.vmWorktree();
+    assert.equal(worktree.preflightExists, true, "preflight worktree must persist");
+    assert.ok(worktree.list.split("\n").some((line) => line.startsWith("worktree ") && line.endsWith("-preflight")), worktree.list);
+    assert.equal(worktree.metadata.length, 1, "only the preflight worktree may stay registered");
+    assert.equal(release.git(release.preflightWork, "status", "--porcelain"), "", "preflight worktree must be clean");
   }
 
   const bumpIndex = (commands) => commands.findIndex(([name, script]) => name === "node" && script === "scripts/release.mjs");
 
   it("wires the VM preflight exports and robust worktree cleanup through release.sh", async () => {
     const script = await readFile(new URL("./release.sh", import.meta.url), "utf8");
-    assert.match(script, /export CARGO_TARGET_DIR="\$\{CARGO_TARGET_DIR:-\$HOME\/Source\/\.cargo-target\}"/);
+    assert.match(script, /export CARGO_TARGET_DIR="\$\{CARGO_TARGET_DIR:-\$HOME\/Source\/\.cargo-target-preflight\}"/);
     assert.match(script, /export CARGO_INCREMENTAL="\$\{CARGO_INCREMENTAL:-0\}"/);
     assert.match(script, /export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER="\$\{CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER:-env\}"/);
     assert.match(script, /bash scripts\/preflight-release\.sh/);
+    assert.match(script, /bash scripts\/preflight-release\.sh\s+exit 0/);
+    assert.match(script, /git -C "\$preflight_work" clean --quiet -fd/);
+    assert.doesNotMatch(script, /clean --quiet -fdx\b/, "preflight clean must keep ignored caches (no -x)");
+    assert.match(script, /GUEST_PREFLIGHT_WORK="\$\{THREESTRANDS_VM_PREFLIGHT_WORK:-\$GUEST_CLONE-preflight\}"/);
+    assert.match(script, /preflight_work=%q/);
     assert.match(script, /trap 'git -C "\$clone" worktree remove --force "\$work"[^']*\|\| \{ rm -rf "\$work"; git -C "\$clone" worktree prune; \}' EXIT/);
     assert.ok(script.lastIndexOf('in_vm "$head" preflight') < script.indexOf('in_vm "$head" bump'), "preflight must run before bump");
     assert.match(script, /^ {4}preflight\) mode=preflight; shift ;;$/m);
@@ -1536,7 +1549,8 @@ describe("scripts/release.sh preflight in the VM", () => {
     assert.equal(release.head(), headBefore, "host HEAD must be unchanged");
     assert.equal(release.hostTags(), "");
     assert.equal(release.bareTags(), "");
-    await assertVmWorktreeRemoved(release);
+    await assertThrowawayWorktreeRemoved(release);
+    await assertPreflightWorktreePresent(release);
   });
 
   it("runs preflight alone on committed HEAD with uncommitted changes on a non-master branch", async (t) => {
@@ -1552,7 +1566,8 @@ describe("scripts/release.sh preflight in the VM", () => {
     const cargoEnv = await release.cargoEnv();
     assert.ok(cargoEnv.length > 0, "preflight cargo steps must see the VM cargo environment");
     for (const entry of cargoEnv) {
-      assert.ok(entry.CARGO_TARGET_DIR.endsWith("/Source/.cargo-target"), entry.CARGO_TARGET_DIR);
+      assert.ok(entry.CARGO_TARGET_DIR.endsWith("/Source/.cargo-target-preflight"), entry.CARGO_TARGET_DIR);
+      assert.ok(!entry.CARGO_TARGET_DIR.endsWith("/Source/.cargo-target"), entry.CARGO_TARGET_DIR);
       assert.equal(entry.CARGO_INCREMENTAL, "0");
       assert.equal(entry.CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER, "env");
     }
@@ -1561,7 +1576,8 @@ describe("scripts/release.sh preflight in the VM", () => {
     assert.equal(release.hostTags(), "");
     assert.equal(release.bareTags(), "");
     assert.equal(release.git(release.host, "branch", "--show-current"), "feature-work");
-    await assertVmWorktreeRemoved(release);
+    await assertThrowawayWorktreeRemoved(release);
+    await assertPreflightWorktreePresent(release);
   });
 
   it("runs preflight before bump on --dry-run and changes nothing", async (t) => {
@@ -1579,7 +1595,8 @@ describe("scripts/release.sh preflight in the VM", () => {
     assert.equal(release.bareTags(), "");
     assert.match(await readFile(join(release.host, "package.json"), "utf8"), /"version": "0\.55\.0"/);
     assert.equal(await stat(join(release.host, "changes/clearer-fix.md")).then(() => true, () => false), true);
-    await assertVmWorktreeRemoved(release);
+    await assertThrowawayWorktreeRemoved(release);
+    await assertPreflightWorktreePresent(release);
   });
 
   it("runs preflight before bump on --yes and pushes master and the signed tag", async (t) => {
@@ -1598,7 +1615,8 @@ describe("scripts/release.sh preflight in the VM", () => {
     assert.equal(release.bareRef("refs/heads/master"), release.head());
     assert.match(await readFile(join(release.host, "package.json"), "utf8"), /"version": "0\.55\.1"/);
     assert.equal(await stat(join(release.host, "changes/clearer-fix.md")).then(() => true, () => false), false);
-    await assertVmWorktreeRemoved(release);
+    await assertThrowawayWorktreeRemoved(release);
+    await assertPreflightWorktreePresent(release);
   });
 
   it("skips preflight with --skip-preflight and still bumps", async (t) => {
@@ -1613,6 +1631,31 @@ describe("scripts/release.sh preflight in the VM", () => {
     assert.equal(release.head(), headBefore);
     assert.equal(release.hostTags(), "");
     assert.equal(release.bareTags(), "");
-    await assertVmWorktreeRemoved(release);
+    await assertThrowawayWorktreeRemoved(release);
+    const worktrees = await release.vmWorktree();
+    assert.equal(worktrees.preflightExists, false, "preflight worktree must not be created when preflight is skipped");
+    assert.deepEqual(worktrees.metadata, [], "no leftover VM worktree metadata");
+    assert.equal(worktrees.list.trim().split("\n").filter((line) => line.startsWith("worktree ")).length, 1, worktrees.list);
+  });
+
+  it("reuses the persistent preflight worktree across runs, keeping ignored caches and dropping stale files", async (t) => {
+    const release = await fixture(t);
+    const first = release.run(["preflight"]);
+    assert.equal(first.status, 0, first.stderr);
+    const inodeBefore = (await stat(release.preflightWork)).ino;
+    const metadataBefore = (await release.vmWorktree()).metadata.length;
+    await mkdir(join(release.preflightWork, "node_modules"), { recursive: true });
+    await writeFile(join(release.preflightWork, "node_modules/.warm-cache"), "keep-me\n");
+    await writeFile(join(release.preflightWork, "package.json"), "{}\n");
+    await writeFile(join(release.preflightWork, "stale-untracked.txt"), "stale\n");
+    const second = release.run(["preflight"]);
+    assert.equal(second.status, 0, second.stderr);
+    assert.equal((await stat(release.preflightWork)).ino, inodeBefore, "the same worktree directory must be reused");
+    const after = await release.vmWorktree();
+    assert.equal(after.metadata.length, metadataBefore, "no duplicate worktree registrations");
+    assert.equal(after.list.trim().split("\n").filter((line) => line.startsWith("worktree ")).length, 2, after.list);
+    assert.equal(await readFile(join(release.preflightWork, "node_modules/.warm-cache"), "utf8"), "keep-me\n", "ignored cache must survive the reset");
+    assert.equal(await stat(join(release.preflightWork, "stale-untracked.txt")).then(() => true, () => false), false, "stale untracked file must be removed");
+    assert.equal(release.git(release.preflightWork, "status", "--porcelain"), "", "tracked modifications must be reset");
   });
 });
