@@ -17,6 +17,10 @@
 # Signing and notarization credentials stay on the host; nothing APPLE_* is
 # sent to the VM. Notarizing uses the notarytool keychain profile named by
 # APPLE_KEYCHAIN_PROFILE (create one with `xcrun notarytool store-credentials`).
+#
+# `build` keeps a persistent VM worktree (GUEST_BUILD, THREESTRANDS_VM_BUILD
+# or <clone>-build) and its Cargo target (src-tauri/target) that it shares
+# with `scripts/release.sh preflight` under a shared worktree lock.
 set -Eeuo pipefail
 
 TART_VM="${TART_VM:-tart-vm}"
@@ -211,14 +215,40 @@ set -Eeuo pipefail
 export PATH="/opt/homebrew/bin:$PATH"
 [[ -e "$clone/.git" ]] || { echo "error: no clone at $clone; add a 'threestrands' project and run tart-vm mac sync" >&2; exit 1; }
 git -C "$clone" fetch --quiet --prune origin
-if [[ -e "$build/.git" ]]; then
-  # Ignored build output (node_modules, target) stays for incremental builds.
+# Kernel flock serializes with release.sh preflight on the shared build
+# worktree and is released by the kernel when this shell's holders exit,
+# even on SIGKILL. Keep fd 9 open and leave the lock file on disk.
+exec 9>>"$build.lock"
+if ! python3 -c 'import fcntl, sys
+try:
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
+    sys.exit(1)
+'; then
+  echo "error: shared build worktree is busy (lock $build.lock); another build or preflight is using it" >&2
+  exit 1
+fi
+build_real="$build"
+if [[ -d "$build" ]]; then
+  build_real="$(cd "$build" && pwd -P)"
+fi
+worktree_list="$(git -C "$clone" worktree list --porcelain)"
+if [[ -f "$build/.git" ]] && [[ $'\n'"$worktree_list"$'\n' == *$'\n'"worktree $build_real"$'\n'* ]]; then
+  # Ignored build output (node_modules, src-tauri/target) stays warm for local
+  # builds and release preflight.
   git -C "$build" checkout --quiet --force --detach "origin/$branch"
   git -C "$build" clean --quiet -fd
 else
+  if [[ -e "$build" || -L "$build" ]]; then
+    echo "error: $build exists but is not a registered worktree of $clone; move it aside or set THREESTRANDS_VM_BUILD" >&2
+    exit 1
+  fi
+  git -C "$clone" worktree prune
   git -C "$clone" worktree add --quiet --detach "$build" "origin/$branch"
 fi
 cd "$build"
+export CARGO_TARGET_DIR="$build/src-tauri/target"
+export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
 echo "Commit: $(git log -1 --format='%h %s')"
 pnpm install --frozen-lockfile
 pnpm tauri build "${build_args[@]}"

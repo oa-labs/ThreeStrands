@@ -23,14 +23,18 @@
 #   VERSION    release exactly this version; the current version re-cuts it
 #
 # A normal release (and --dry-run, by default) first runs
-# scripts/preflight-release.sh in the macOS VM on committed HEAD: if any
-# check fails, the release aborts before any file, commit, tag, or push.
+# scripts/preflight-release.sh in the macOS VM on committed HEAD, reusing
+# vm-build.sh's persistent build worktree (and its Cargo and pnpm caches)
+# under a shared lock; bump still uses a throwaway worktree. If any check
+# fails, the release aborts before any file, commit, tag, or push.
 set -Eeuo pipefail
 
 TART_VM="${TART_VM:-tart-vm}"
 REMOTE="${THREESTRANDS_RELEASE_REMOTE:-origin}"
 GUEST_CLONE="${THREESTRANDS_VM_CLONE:-/Users/admin/Source/threestrands}"
 GUEST_WORK="$GUEST_CLONE-release"
+GUEST_BUILD="${THREESTRANDS_VM_BUILD:-$GUEST_CLONE-build}"
+GUEST_PREFLIGHT_WORK="${THREESTRANDS_VM_PREFLIGHT_WORK:-$GUEST_BUILD}"
 
 die() { echo "error: $*" >&2; exit 1; }
 git() { command git -C "$repo_root" "$@"; }
@@ -64,7 +68,7 @@ in_vm() {
   "$TART_VM" mac start --no-graphics >/dev/null
   "$TART_VM" mac sync --quiet threestrands >&2
   {
-    printf 'clone=%q work=%q commit=%q\n' "$GUEST_CLONE" "$GUEST_WORK" "$commit"
+    printf 'clone=%q work=%q preflight_work=%q commit=%q\n' "$GUEST_CLONE" "$GUEST_WORK" "$GUEST_PREFLIGHT_WORK" "$commit"
     printf 'args=(%s)\n' "$(printf '%q ' "$@")"
     cat <<'REMOTE'
 set -Eeuo pipefail
@@ -72,18 +76,51 @@ set -Eeuo pipefail
 git -C "$clone" fetch --quiet origin
 git -C "$clone" cat-file -e "$commit^{commit}" 2>/dev/null ||
   { echo "error: the VM cannot see commit $commit after syncing" >&2; exit 1; }
-git -C "$clone" worktree remove --force "$work" >/dev/null 2>&1 || rm -rf "$work"
-git -C "$clone" worktree prune
-git -C "$clone" worktree add --quiet --detach "$work" "$commit"
-trap 'git -C "$clone" worktree remove --force "$work" >/dev/null 2>&1 || { rm -rf "$work"; git -C "$clone" worktree prune; }' EXIT
-cd "$work"
 if [[ "${args[0]}" == preflight ]]; then
-  export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/Source/.cargo-target}"
+  # Kernel flock serializes with vm-build.sh on the shared build worktree
+  # and is released by the kernel when this shell's holders exit, even on
+  # SIGKILL. Keep fd 9 open and leave the empty lock file on disk so every
+  # run locks the same inode (deleting a locked file breaks flock).
+  exec 9>>"$preflight_work.lock"
+  if ! python3 -c 'import fcntl, sys
+try:
+    fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
+    sys.exit(1)
+'; then
+    echo "error: shared build worktree is busy (lock $preflight_work.lock); another build or preflight is using it" >&2
+    exit 1
+  fi
+  # git worktree list prints canonical paths (e.g. /var resolves to
+  # /private/var), so match registration against the physical path.
+  preflight_real="$preflight_work"
+  if [[ -d "$preflight_work" ]]; then
+    preflight_real="$(cd "$preflight_work" && pwd -P)"
+  fi
+  worktree_list="$(git -C "$clone" worktree list --porcelain)"
+  if [[ -f "$preflight_work/.git" ]] && [[ $'\n'"$worktree_list"$'\n' == *$'\n'"worktree $preflight_real"$'\n'* ]]; then
+    git -C "$preflight_work" checkout --quiet --force --detach "$commit"
+    git -C "$preflight_work" clean --quiet -fd
+  else
+    if [[ -e "$preflight_work" || -L "$preflight_work" ]]; then
+      echo "error: $preflight_work exists but is not a registered worktree of $clone; move it aside or set THREESTRANDS_VM_PREFLIGHT_WORK" >&2
+      exit 1
+    fi
+    git -C "$clone" worktree prune
+    git -C "$clone" worktree add --quiet --detach "$preflight_work" "$commit"
+  fi
+  cd "$preflight_work"
+  export CARGO_TARGET_DIR="$preflight_work/src-tauri/target"
   export CARGO_INCREMENTAL="${CARGO_INCREMENTAL:-0}"
   export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER="${CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER:-env}"
   bash scripts/preflight-release.sh
   exit 0
 fi
+git -C "$clone" worktree remove --force "$work" >/dev/null 2>&1 || rm -rf "$work"
+git -C "$clone" worktree prune
+git -C "$clone" worktree add --quiet --detach "$work" "$commit"
+trap 'git -C "$clone" worktree remove --force "$work" >/dev/null 2>&1 || { rm -rf "$work"; git -C "$clone" worktree prune; }' EXIT
+cd "$work"
 node scripts/release.mjs "${args[@]}"
 # bump changes the worktree; send those changes back after its tag line.
 if [[ "${args[0]}" == bump ]]; then

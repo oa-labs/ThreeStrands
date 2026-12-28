@@ -67,18 +67,26 @@ function onBlock(text) {
   return topLevelBlock(text, "on");
 }
 
-const PULL_REQUEST_WORKFLOWS = [
+// linux-build.yml and android-build.yml stay off pushes to master: the full
+// Linux container packaging and Android NDK builds on every master land are
+// heavy and duplicate the tag/release builds. Run them manually on a branch
+// (`gh workflow run linux-build.yml --ref <branch>`) before landing, or via
+// pull requests and tags.
+const PUSH_TO_MASTER_WORKFLOWS = [
   "lint.yml",
   "windows-build.yml",
-  "linux-build.yml",
-  "android-build.yml",
   "rust-format.yml",
   "supply-chain.yml",
   "site.yml",
 ];
 
+const PR_AND_MANUAL_ONLY_WORKFLOWS = [
+  "linux-build.yml",
+  "android-build.yml",
+];
+
 describe("push-to-master CI triggers", () => {
-  for (const file of PULL_REQUEST_WORKFLOWS) {
+  for (const file of PUSH_TO_MASTER_WORKFLOWS) {
     it(`${file} also runs on push to master`, async () => {
       const on = onBlock(await readWorkflow(file));
       assert.ok(triggerBlock(on, "pull_request"), `${file} must run on pull requests`);
@@ -91,7 +99,16 @@ describe("push-to-master CI triggers", () => {
     });
   }
 
-  for (const file of ["lint.yml", "linux-build.yml"]) {
+  for (const file of PR_AND_MANUAL_ONLY_WORKFLOWS) {
+    it(`${file} runs on pull requests and manual dispatch only, not on push to master`, async () => {
+      const on = onBlock(await readWorkflow(file));
+      assert.ok(triggerBlock(on, "pull_request"), `${file} must run on pull requests`);
+      assert.notEqual(triggerBlock(on, "workflow_dispatch"), undefined, `${file} must run on manual workflow_dispatch`);
+      assert.equal(triggerBlock(on, "push"), undefined, `${file} must not run on push to master`);
+    });
+  }
+
+  for (const file of ["lint.yml", "windows-build.yml"]) {
     it(`${file} push trigger is unfiltered`, async () => {
       const push = triggerBlock(onBlock(await readWorkflow(file)), "push");
       assert.ok(push, `${file} must have a push trigger`);
@@ -100,12 +117,13 @@ describe("push-to-master CI triggers", () => {
     });
   }
 
-  it("android-build.yml uses the same paths on push as on pull requests", async () => {
+  it("android-build.yml pull request paths are a non-empty filter and it has no push trigger", async () => {
     const on = onBlock(await readWorkflow("android-build.yml"));
-    assert.deepEqual(
-      listValue(triggerBlock(on, "push") ?? [], "paths"),
-      listValue(triggerBlock(on, "pull_request") ?? [], "paths"),
-    );
+    const paths = listValue(triggerBlock(on, "pull_request") ?? [], "paths") ?? [];
+    assert.ok(paths.length > 0, "android-build.yml pull request paths must be a non-empty list");
+    assert.ok(paths.includes("src/**"), "android-build.yml pull request paths must include src/**");
+    assert.ok(paths.includes("apps/mobile/**"), "android-build.yml pull request paths must include apps/mobile/**");
+    assert.equal(triggerBlock(on, "push"), undefined, "android-build.yml must not have a push trigger");
   });
 
   it("site.yml push paths omit only the changelog inputs", async () => {
@@ -128,7 +146,7 @@ describe("push-to-master CI triggers", () => {
 });
 
 describe("push-safe build gating", () => {
-  it("linux-build.yml keeps secrets behind the release input and cancels only superseded push runs", async () => {
+  it("linux-build.yml keeps secrets behind the release input and cancels only superseded PR runs", async () => {
     const text = await readWorkflow("linux-build.yml");
     const concurrency = topLevelBlock(text, "concurrency").join("\n");
     assert.equal(value(concurrency, "group"), "linux-build-${{ github.ref }}-${{ github.event_name }}");

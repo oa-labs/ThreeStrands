@@ -43,11 +43,15 @@ dependencies. To run a subset, pass a file path or name filter, for example
 `pnpm test apps/mobile`. Use `pnpm test:watch` for watch mode and
 `pnpm test:coverage` for the Vitest coverage reports.
 
-CI runs `pnpm lint` and the TypeScript checks (`lint.yml`) on pull requests
-and pushes to master, along with the unit and Rust tests (`windows-build.yml`
-on Windows and `linux-build.yml` in the Linux x86-64 container; macOS-only
-tests still run only in the `release.yml` macOS job). It does not run
-`pnpm test:e2e`: the Playwright suite is a local check. See
+CI runs `pnpm lint` and the TypeScript checks (`lint.yml`) and the Windows
+unit and Rust tests and NSIS build (`windows-build.yml`) on pull requests
+and pushes to master. `linux-build.yml` (Linux container tests and
+packages) and `android-build.yml` run on pull requests and manual
+`workflow_dispatch` (including `gh workflow run linux-build.yml --ref
+<branch>` on a branch before merging) rather than on pushes to master;
+`release.yml` builds Linux and Windows release packages on version tags,
+and macOS-only tests run in release preflight and `release.yml`'s macOS job.
+It does not run `pnpm test:e2e`: the Playwright suite is a local check. See
 [Running browser tests](#running-browser-tests) for coverage and commands.
 
 Rust code is formatted with `rustfmt`, and CI rejects unformatted code. The
@@ -172,8 +176,19 @@ scripts/vm-build.sh build --branch master --release --dmg   # installer for othe
 ```
 
 `build` starts the VM headless if it is stopped, checks the branch out in a
-separate VM worktree (`~/Source/threestrands-build`), builds with ad hoc
-signing, and copies the app to `artifacts/macos-vm/`. The VM sees only
+persistent VM worktree (`~/Source/threestrands-build`, or
+`THREESTRANDS_VM_BUILD`), builds with ad hoc signing and Cargo's target at
+`src-tauri/target`, and copies the app to `artifacts/macos-vm/`. Release
+preflight (`scripts/release.sh preflight` and the check before a release
+bumps) reuses this same worktree and Cargo target so their caches stay warm
+for each other; both scripts hold a kernel file lock (`<worktree>.lock`, an
+empty file that stays on disk) while checking out and building so they never
+check out over each other. A busy worktree fails fast rather than waiting;
+the kernel releases the lock automatically once the holding run's processes
+exit, even if a run is killed, so stale locks never block later runs.
+`build` copies its app bundle right after building; `pull-app` only copies a
+build you ran by hand in the main VM checkout (`~/Source/threestrands`), and
+preflight builds test binaries rather than `.app` bundles. The VM sees only
 commits, so uncommitted changes are not built. `--release` needs the Gmail
 OAuth credentials set in your host shell; they reach the VM over SSH stdin, not
 a command line. `scripts/vm-build.sh pull-app` copies a build made by hand in
@@ -365,8 +380,21 @@ question. `scripts/release.sh docs` lists names missing from the docs, like
 `primary/master`.
 
 Before bumping the version, a normal release runs
-`scripts/preflight-release.sh` in the macOS VM on the committed HEAD. The
-preflight runs, in order and stopping at the first failure: `pnpm install
+`scripts/preflight-release.sh` in the macOS VM on the committed HEAD.
+Preflight reuses `vm-build.sh`'s persistent VM build worktree (by default
+`~/Source/threestrands-build`; `THREESTRANDS_VM_BUILD` sets the shared
+worktree for both scripts and `THREESTRANDS_VM_PREFLIGHT_WORK` overrides it
+for preflight only) and its `src-tauri/target` and `node_modules`, so local
+builds and preflights share warm Cargo and `pnpm` caches. A forced checkout
+and `git clean -fd` reset tracked and untracked files each run without
+deleting ignored caches; preflight and `vm-build.sh` serialize through a
+kernel file lock on `<worktree>.lock` (failing fast when another run is
+active, and released automatically by the kernel once the holding
+processes exit, even on kill). Only a registered worktree of the VM clone
+is ever reset; if another directory or non-worktree sits at that path, the
+run refuses and leaves it untouched. The version bump still
+runs in a throwaway worktree. The preflight runs, in order and stopping at
+the first failure: `pnpm install
 --frozen-lockfile`, `pnpm lint`, `pnpm exec tsc --noEmit` (app and site),
 `pnpm test`, `pnpm supply-chain`, the release/changelog/license/supply-chain
 script tests (`node --test`), `cargo fmt --all --check` (workspace and

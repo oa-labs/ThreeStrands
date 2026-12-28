@@ -76,13 +76,14 @@ its wording. Finding elements by role and accessible name is still preferred.
 Before handoff, run every `validate` command in `agents.toml`: the frontend
 tests, lint, both type checks, and the Rust tests in `src-tauri` and at the
 repository root (mail parsing lives in `crates/mail-mime`). CI runs
-lint/typechecks (`lint.yml`) and JS/Rust tests on both pull requests and
-pushes to master (`windows-build.yml` on Windows, `linux-build.yml` in the
-Linux x86-64 container; Android on path-filtered pushes), so direct
-`tart-vm mac land` merges still get post-push CI — but it runs after landing
-and does not replace running `validate` before handoff (and macOS-only
-`cfg(target_os = "macos")` tests still run in CI only in `release.yml`'s
-macOS job).
+lint/typechecks (`lint.yml`) and Windows JS/Rust tests (`windows-build.yml`)
+on pushes to master, so direct `tart-vm mac land` merges still get post-push
+CI — but it runs after landing and does not replace running `validate` before
+handoff. Linux container tests/builds (`linux-build.yml`) and Android
+(`android-build.yml`) run on pull requests and manual `workflow_dispatch`
+(which can target any branch before landing, no PR needed) rather than on
+master pushes. macOS-only `cfg(target_os = "macos")` tests run in CI only in
+`release.yml`'s macOS job (and locally in release preflight).
 
 The pnpm commands and the cargo commands don't depend on each other: run them
 as two chains at once (in the VM this took a full run from about 4½ minutes to
