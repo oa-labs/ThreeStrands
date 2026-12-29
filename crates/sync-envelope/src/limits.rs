@@ -1,8 +1,10 @@
 //! Hard protocol limits for the sync envelope format.
 //!
-//! Every numeric limit that guards the wire format lives here so a single
-//! file answers "what is the largest X we accept" for the whole crate. Do
-//! not duplicate or silently re-derive these bounds elsewhere.
+//! Every numeric limit that guards the wire format lives here (or in
+//! `threestrands_sync_protocol` when shared with payload validation, and
+//! re-exported here) so a single module answers "what is the largest X we
+//! accept" for the whole crate. Do not duplicate or silently re-derive
+//! these bounds elsewhere.
 
 /// Largest zstd-compressed body accepted for one logical message, before
 /// chunking. Bounds both the encoder's output and the decoder's expectation.
@@ -38,14 +40,11 @@ pub const MAX_SNAPSHOT_FIELDS: usize = 250_000;
 /// still in conflict with it.
 pub const MAX_VALUES_PER_FIELD: usize = 64;
 
-/// Maximum byte length of an entity id.
-pub const MAX_ENTITY_ID_BYTES: usize = 320;
-
-/// Maximum byte length of a field name.
-pub const MAX_FIELD_NAME_BYTES: usize = 200;
-
-/// Maximum serialized byte length of a single field value.
-pub const MAX_VALUE_BYTES: usize = 96 * 1024;
+/// Maximum byte length of an entity id, field name, and serialized single
+/// field value. Defined once in `threestrands_sync_protocol` (the base crate
+/// shared by protocol validation and this envelope format) and re-exported
+/// here so both crates share one definition without duplicating literals.
+pub use threestrands_sync_protocol::{MAX_ENTITY_ID_BYTES, MAX_FIELD_NAME_BYTES, MAX_VALUE_BYTES};
 
 /// Maximum number of chunks a single logical message may be split into.
 pub const MAX_CHUNKS_PER_MESSAGE: usize = 4_096;

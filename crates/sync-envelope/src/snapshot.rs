@@ -124,10 +124,7 @@ pub fn validate_snapshot(snapshot: &ReplicaSnapshot) -> Result<(), EnvelopeError
                 return Err(EnvelopeError::LimitExceeded("value outside context"));
             }
             if let Some(json) = &value.value {
-                let size = serde_json::to_vec(json)
-                    .map(|bytes| bytes.len())
-                    .unwrap_or(usize::MAX);
-                if size > limits::MAX_VALUE_BYTES {
+                if threestrands_sync_protocol::json_value_bytes(json) > limits::MAX_VALUE_BYTES {
                     return Err(EnvelopeError::LimitExceeded("value size"));
                 }
             }

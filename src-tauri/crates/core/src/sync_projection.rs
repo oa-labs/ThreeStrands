@@ -211,9 +211,17 @@ impl Database {
                     self.store_signature_defaults(&item)?;
                 }
                 EntityType::Draft => {}
-                EntityType::Snippet => self.upsert_synced_snippet(
-                    serde_json::from_value(payload.clone()).map_err(serialization_error)?,
-                )?,
+                EntityType::Snippet => {
+                    entity_type
+                        .validate_payload(payload)
+                        .map_err(DatabaseError::invalid)?;
+                    let item: crate::models::Snippet =
+                        serde_json::from_value(payload.clone()).map_err(serialization_error)?;
+                    if item.id != entity_id {
+                        return Err(DatabaseError::invalid("Snippet identity mismatch"));
+                    }
+                    self.upsert_synced_snippet(item)?
+                }
                 EntityType::Note => self.upsert_synced_note(entity_id, payload)?,
                 EntityType::NoteAttachment => {
                     self.upsert_synced_note_attachment(entity_id, payload)?
