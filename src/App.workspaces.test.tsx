@@ -1,4 +1,5 @@
 import { markdownEntityLink } from "./noteEntities";
+import { NOTE_SCROLL_POSITIONS_KEY } from "./noteScrollPositions";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { App } from "./App";
@@ -315,6 +316,36 @@ describe("keyboard-first task and action workspaces", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Open Today's Note/ }));
     const reopened = await screen.findByRole("region", { name: "Notes" });
     await waitFor(() => expect(within(reopened).getByRole("button", { name: /^Today/ })).toHaveAttribute("aria-current", "true"));
+  });
+
+  it("restores a note's scroll position after switching to Mail and back", async () => {
+    const note = await mailClient.createNote("Long scroll note", "Paragraph\n".repeat(120));
+    localStorage.setItem("threestrands.notes.last", note.id);
+    onTestFinished(() => {
+      localStorage.removeItem("threestrands.notes.last");
+      localStorage.removeItem(NOTE_SCROLL_POSITIONS_KEY);
+    });
+    const { container } = render(<App />);
+    await screen.findByRole("region", { name: "Inbox" });
+    fireEvent.keyDown(window, { key: "4" });
+    const notes = await screen.findByRole("region", { name: "Notes" });
+    await waitFor(() => expect(within(notes).getByRole("textbox", { name: "Title" })).toHaveValue("Long scroll note"));
+    const pane = container.querySelector<HTMLElement>(".notes-editor-pane")!;
+    Object.defineProperty(pane, "clientHeight", { configurable: true, value: 600 });
+    Object.defineProperty(pane, "scrollHeight", { configurable: true, value: 4000 });
+    pane.scrollTop = 1200;
+    fireEvent.wheel(window);
+    fireEvent.scroll(pane);
+
+    fireEvent.keyDown(window, { key: "1" });
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Notes" })).not.toBeInTheDocument());
+
+    fireEvent.keyDown(window, { key: "4" });
+    const reopened = await screen.findByRole("region", { name: "Notes" });
+    await waitFor(() => expect(within(reopened).getByRole("textbox", { name: "Title" })).toHaveValue("Long scroll note"));
+    const restoredPane = container.querySelector<HTMLElement>(".notes-editor-pane")!;
+    expect(restoredPane).not.toBe(pane);
+    await waitFor(() => expect(restoredPane.scrollTop).toBe(1200));
   });
 
 

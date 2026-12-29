@@ -372,3 +372,42 @@ test("the note link aligns with a wrapping title on the Tasks board", async ({ p
   expect(layout.linkBelowTitle).toBe(true);
   expect(layout.linkInsideCard).toBe(true);
 });
+
+test("returns to the saved scroll position in a long note after switching views", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Welcome to ThreeStrands" })).toBeVisible();
+  await page.evaluate(async () => {
+    const clientPath = "/src/data/client.ts";
+    const { mailClient } = await import(clientPath);
+    const body = Array.from({ length: 120 }, (_, index) => `Paragraph ${index + 1}: Long note content for scroll memory.`).join("\n\n");
+    await mailClient.createNote("Long scroll note", body);
+  });
+
+  await page.keyboard.press("4");
+  const notes = page.getByRole("region", { name: "Notes", exact: true });
+  await notes.getByRole("list", { name: "Notes" }).getByRole("button", { name: /^Long scroll note/ }).click();
+  await expect(notes.getByRole("textbox", { name: "Title" })).toHaveValue("Long scroll note");
+  const pane = notes.locator(".notes-editor-pane");
+  await expect.poll(() => pane.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(1500);
+
+  await pane.evaluate((el) => {
+    el.scrollTop = 1200;
+    el.dispatchEvent(new Event("scroll"));
+  });
+  await expect.poll(() => pane.evaluate((el) => el.scrollTop)).toBeCloseTo(1200, -1);
+
+  await page.keyboard.press("1");
+  await expect(page.getByRole("region", { name: "Inbox" })).toBeVisible();
+
+  await page.keyboard.press("4");
+  await expect(notes.getByRole("textbox", { name: "Title" })).toHaveValue("Long scroll note");
+  await expect.poll(() => pane.evaluate((el) => Math.abs(el.scrollTop - 1200))).toBeLessThanOrEqual(2);
+
+  await notes.getByRole("button", { name: /^Today/ }).click();
+  await expect(notes.getByRole("button", { name: /^Today/ })).toHaveAttribute("aria-current", "true");
+  await expect.poll(() => pane.evaluate((el) => el.scrollTop)).toBe(0);
+
+  await notes.getByRole("list", { name: "Notes" }).getByRole("button", { name: /^Long scroll note/ }).click();
+  await expect(notes.getByRole("textbox", { name: "Title" })).toHaveValue("Long scroll note");
+  await expect.poll(() => pane.evaluate((el) => Math.abs(el.scrollTop - 1200))).toBeLessThanOrEqual(2);
+});

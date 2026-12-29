@@ -60,10 +60,14 @@ describe("useNoteEditor", () => {
     const first = await mailClient.createNote(uniqueTitle("First"), "");
     const second = await mailClient.createNote(uniqueTitle("Second"), "");
     const { result, rerender, unmount } = open({ kind: "note", id: first.id });
+    expect(result.current.loadedKey).toBeNull();
     await settle();
+    expect(result.current.loadedKey).toBe(first.id);
     act(() => result.current.edit({ body: "switching" }));
     rerender({ current: { kind: "note", id: second.id } });
+    expect(result.current.loadedKey).toBeNull();
     await settle();
+    expect(result.current.loadedKey).toBe(second.id);
     expect((await mailClient.getNote(first.id))?.body).toBe("switching");
     expect(result.current.text.body).toBe("");
 

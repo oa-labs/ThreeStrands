@@ -9,6 +9,7 @@ import { lastEditorProps } from "./test/NoteEditorStub";
 import { formatDateTime, formatTimeOrDate } from "./dateFormatting";
 import type { ScheduleEvent } from "./domain";
 import { todayTarget, writeLastNoteTarget } from "./noteDrafts";
+import { readNoteScrollPositions, saveNoteScrollPosition } from "./noteScrollPositions";
 import { markdownEntityLink } from "./noteEntities";
 import { replicatedSyncConflicts } from "./replicatedSync";
 import { noteList, restoreClipboard, searchInput, shortcuts, uniqueTitle } from "./test/notesWorkspaceHarness";
@@ -633,5 +634,58 @@ describe("Notes workspace", () => {
     await waitFor(async () => expect(await mailClient.getNote(note.id)).toMatchObject({ trashed: false, body: "mine" }));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(body).not.toHaveAttribute("readonly");
+  });
+
+  it("restores a note's scroll position after remounting and switching notes, and forgets it at the top", async () => {
+    const first = await mailClient.createNote(uniqueTitle("Long first"), "first body");
+    const second = await mailClient.createNote(uniqueTitle("Short second"), "second body");
+    writeLastNoteTarget({ kind: "note", id: first.id });
+    const configurePane = (pane: HTMLElement) => {
+      Object.defineProperty(pane, "clientHeight", { configurable: true, value: 600 });
+      Object.defineProperty(pane, "scrollHeight", { configurable: true, value: 4000 });
+    };
+
+    const view = render(<NotesWorkspace />);
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue(first.title));
+    const pane = view.container.querySelector<HTMLElement>(".notes-editor-pane")!;
+    configurePane(pane);
+
+    pane.scrollTop = 1350;
+    fireEvent.scroll(pane);
+
+    // Switching to another note saves the first note and resets the unscrolled second note to top.
+    fireEvent.click(await noteList().findByRole("button", { name: new RegExp(second.title) }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue(second.title));
+    await waitFor(() => expect(pane.scrollTop).toBe(0));
+    expect(readNoteScrollPositions()).toEqual([expect.objectContaining({ noteKey: first.id, scrollTop: 1350 })]);
+
+    // Switching back restores the first note's scroll offset.
+    fireEvent.click(await noteList().findByRole("button", { name: new RegExp(first.title) }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue(first.title));
+    await waitFor(() => expect(pane.scrollTop).toBe(1350));
+
+    // Unmounting and remounting restores the last note's saved position.
+    view.unmount();
+    const remounted = render(<NotesWorkspace />);
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue(first.title));
+    const restoredPane = remounted.container.querySelector<HTMLElement>(".notes-editor-pane")!;
+    configurePane(restoredPane);
+    await waitFor(() => expect(restoredPane.scrollTop).toBe(1350));
+
+    // Scrolling back to the top forgets the saved position.
+    fireEvent.wheel(window);
+    restoredPane.scrollTop = 0;
+    fireEvent.scroll(restoredPane);
+    remounted.unmount();
+    expect(readNoteScrollPositions()).toEqual([]);
+  });
+
+  it("does not restore a saved scroll position when revealing a task or reference", async () => {
+    const note = await mailClient.createNote(uniqueTitle("Linked target"), "body");
+    saveNoteScrollPosition(note.id, 1400);
+    const { container } = render(<NotesWorkspace request={{ kind: "note", id: 1, noteId: note.id, markerId: "task-1" }} />);
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue(note.title));
+    const pane = container.querySelector<HTMLElement>(".notes-editor-pane")!;
+    expect(pane.scrollTop).toBe(0);
   });
 });

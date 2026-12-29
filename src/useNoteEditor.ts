@@ -43,6 +43,7 @@ export function useNoteEditor(target: NoteTarget | null, { onSaved, onReplaced, 
   const [text, setText] = useState<NoteText>({ title: "", body: "" });
   const [dirty, setDirty] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [missing, setMissing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saveState, setSaveState] = useState<NoteSaveState>({ kind: "idle" });
@@ -135,6 +136,7 @@ export function useNoteEditor(target: NoteTarget | null, { onSaved, onReplaced, 
     clearTimer();
     pausedRef.current = false;
     markDirty(false);
+    setLoadedKey(null);
     setMissing(false);
     setLoadError(null);
     setSaveState({ kind: "idle" });
@@ -156,12 +158,16 @@ export function useNoteEditor(target: NoteTarget | null, { onSaved, onReplaced, 
         // A note in Trash can't take the typing until the user chooses, even when its text hasn't changed.
         if (draft.base === (loaded?.updatedAt ?? null) && !loaded?.trashed) timerRef.current = window.setTimeout(() => void save(), NOTE_SAVE_DELAY_MS);
         else { pausedRef.current = true; setSaveState({ kind: "stale", current: loaded }); }
+        setLoadedKey(targetKey);
+        setLoading(false);
         return;
       }
       if (draft) clearNoteDraft(targetKey);
       showText(stored);
       if (target.kind === "note" && !loaded) setMissing(true);
-    }, (reason) => { if (active) setLoadError(errorMessage(reason)); }).finally(() => { if (active) setLoading(false); });
+      else setLoadedKey(targetKey);
+      setLoading(false);
+    }, (reason) => { if (active) { setLoadError(errorMessage(reason)); setLoading(false); } });
     return () => {
       active = false;
       // Saves what the previous note had waiting; refs still name it here.
@@ -272,5 +278,5 @@ export function useNoteEditor(target: NoteTarget | null, { onSaved, onReplaced, 
   useEffect(() => targetKey ? registerNoteOwner(targetKey, { flush: save, unsaved, refresh, version: () => noteRef.current?.updatedAt ?? null }) : undefined, [targetKey, save, unsaved, refresh]);
   useEffect(() => { const changed = () => { void refresh(); }; window.addEventListener(NOTES_CHANGED, changed); return () => window.removeEventListener(NOTES_CHANGED, changed); }, [refresh]);
 
-  return { note, text, dirty, loading, missing, loadError, saveState, edit, flush: save, unsaved, refresh, keepMine, takeTheirs };
+  return { note, text, dirty, loading, loadedKey, missing, loadError, saveState, edit, flush: save, unsaved, refresh, keepMine, takeTheirs };
 }

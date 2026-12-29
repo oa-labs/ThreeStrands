@@ -36,11 +36,13 @@ import { NoteConflictBanner } from "./NoteConflictBanner";
 import { NoteStarConflict } from "./NoteStarConflict";
 import { noteConflictsById } from "./noteConflicts";
 import { noteTargetKey, parseNoteTargetKey, readLastNoteTarget, todayTarget, writeLastNoteTarget, type NoteTarget } from "./noteDrafts";
+import { forgetNoteScrollPosition } from "./noteScrollPositions";
 import { readNotesSearchState, writeNotesSearchState, type NotesListView } from "./noteSearchState";
 import { formatNoteDate } from "./noteDates";
 import { NoteMatchSnippet, noteLabel } from "./NoteMatchSnippet";
 import { useNoteSyntaxMode } from "./noteSyntaxMode";
 import { useNoteEditor } from "./useNoteEditor";
+import { useNoteScrollPosition } from "./useNoteScrollPosition";
 import { useWorkspaceDataChanged } from "./useWorkspaceDataChanged";
 import { replicatedSyncConflicts, replicatedSyncDeviceRoster, type DeviceRosterEntry, type FrontierConflict } from "./replicatedSync";
 import { plural } from "./plural";
@@ -203,6 +205,11 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   }, [lastSave]);
   const rows = useRef(new Map<string, HTMLButtonElement>());
   const editorPane = useRef<HTMLDivElement>(null);
+  const [editorPaneNode, setEditorPaneNode] = useState<HTMLDivElement | null>(null);
+  const attachEditorPane = useCallback((node: HTMLDivElement | null) => {
+    editorPane.current = node;
+    setEditorPaneNode(node);
+  }, []);
   const listPane = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const focusSearchOnOpen = useRef(false);
@@ -406,6 +413,16 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   }, [query, scope, searchRevision]);
 
   const editorReady = !editor.loading && !editor.missing && !editor.loadError;
+  const revealTarget = Boolean(
+    (request?.kind === "note" && request.noteId === selectedKey && (request.markerId || request.referenceHref))
+    || (pendingFocus.current?.noteId === selectedKey && (pendingFocus.current.markerId || pendingFocus.current.referenceHref)),
+  );
+  useNoteScrollPosition({
+    pane: editorPaneNode,
+    noteKey: selectedKey,
+    ready: editorReady && editor.loadedKey === selectedKey,
+    suppressRestore: revealTarget,
+  });
   useEffect(() => {
     if (!focusEditor || !editorReady) return;
     setFocusEditor(false);
@@ -689,6 +706,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
     const note = editor.note;
     if (!note) return;
     await mailClient.deleteNote(note.id);
+    forgetNoteScrollPosition(note.id);
     setSearchRevision((value) => value + 1);
     setConfirmingDelete(false);
     setTrashed((current) => current.filter((item) => item.id !== note.id));
@@ -914,7 +932,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
         </div>
       </div>
       <div className="notes-editor-column">
-      <div ref={editorPane} className="notes-editor-pane" data-shortcut-scope="compose" onBlur={(event) => {
+      <div ref={attachEditorPane} className="notes-editor-pane" data-shortcut-scope="compose" onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) void editor.flush();
       }}>
         {editor.loadError ? <p className="form-error" role="alert">{editor.loadError}</p>
