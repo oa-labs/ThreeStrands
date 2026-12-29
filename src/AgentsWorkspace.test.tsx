@@ -248,6 +248,37 @@ describe("AgentsWorkspace", () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
+  it("retries AI config sync and refreshes when clicking Try Again on the error banner", () => {
+    const retryAiConfigSync = vi.fn();
+    const controller = makeController(makeSnapshot(), {
+      error: "Could not update AI settings for Inbox Assistants: db locked",
+      retryAiConfigSync,
+    });
+    render(
+      <AgentsWorkspace
+        controller={controller}
+        accounts={ACCOUNTS}
+        accountId={null}
+        onOpenThread={vi.fn()}
+        onOpenTask={vi.fn()}
+        onArchiveProposal={vi.fn()}
+        onArchiveBatch={vi.fn()}
+        onSaveToNoteAndArchive={vi.fn()}
+        onCreateTask={vi.fn()}
+        onReopenTask={vi.fn()}
+        onReviewDraft={vi.fn()}
+        onOpenAiSettings={vi.fn()}
+        senderHygiene={hygieneHandlers()}
+      />,
+    );
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Inbox Assistants");
+    fireEvent.click(within(alert).getByRole("button", { name: "Try Again" }));
+    expect(retryAiConfigSync).toHaveBeenCalledTimes(1);
+    expect(controller.refresh).toHaveBeenCalledTimes(1);
+  });
+
   it("renders assistants, validates configuration modal, and supports batch safe archive & keyboard shortcuts", async () => {
     const controller = makeController(makeSnapshot());
     const onArchiveProposal = vi.fn();
