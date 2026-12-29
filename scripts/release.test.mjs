@@ -1315,19 +1315,51 @@ describe("workflow YAML helper", () => {
   }
 });
 
-const PREFLIGHT_COMMANDS = [
+const PREFLIGHT_FAST_COMMANDS = [
   ["pnpm", "install", "--frozen-lockfile"],
   ["pnpm", "lint"],
   ["pnpm", "exec", "tsc", "--noEmit"],
   ["pnpm", "exec", "tsc", "--noEmit", "-p", "site"],
-  ["pnpm", "test"],
   ["pnpm", "supply-chain"],
-  ["node", "--test", "scripts/release.test.mjs", "scripts/changelog.test.mjs", "scripts/license-rtf.test.mjs", "scripts/supply-chain.test.mjs"],
   ["cargo", "fmt", "--all", "--check"],
   ["cargo", "fmt", "--all", "--check", "--manifest-path", "src-tauri/Cargo.toml"],
+];
+
+const PREFLIGHT_JS_TEST_COMMANDS = [
+  ["pnpm", "test"],
+  ["node", "--test", "scripts/release.test.mjs", "scripts/changelog.test.mjs", "scripts/license-rtf.test.mjs", "scripts/supply-chain.test.mjs"],
+];
+
+const PREFLIGHT_RUST_TEST_COMMANDS = [
   ["cargo", "test", "--locked", "--manifest-path", "src-tauri/Cargo.toml"],
   ["cargo", "test", "--locked", "--workspace"],
 ];
+
+const PREFLIGHT_COMMAND_COUNT =
+  PREFLIGHT_FAST_COMMANDS.length + PREFLIGHT_JS_TEST_COMMANDS.length + PREFLIGHT_RUST_TEST_COMMANDS.length;
+
+const commandKey = (command) => JSON.stringify(command);
+
+function assertPreflightCommands(actual) {
+  assert.deepEqual(actual.slice(0, PREFLIGHT_FAST_COMMANDS.length), PREFLIGHT_FAST_COMMANDS);
+  const parallel = actual.slice(PREFLIGHT_FAST_COMMANDS.length);
+  assert.equal(parallel.length, PREFLIGHT_JS_TEST_COMMANDS.length + PREFLIGHT_RUST_TEST_COMMANDS.length);
+  const jsKeys = new Set(PREFLIGHT_JS_TEST_COMMANDS.map(commandKey));
+  const rustKeys = new Set(PREFLIGHT_RUST_TEST_COMMANDS.map(commandKey));
+  assert.deepEqual(parallel.filter((command) => jsKeys.has(commandKey(command))), PREFLIGHT_JS_TEST_COMMANDS);
+  assert.deepEqual(parallel.filter((command) => rustKeys.has(commandKey(command))), PREFLIGHT_RUST_TEST_COMMANDS);
+}
+
+function assertBannersInOrder(output, commands, startAt = -1) {
+  let at = startAt;
+  for (const command of commands) {
+    const banner = `==> ${command.join(" ")}`;
+    const found = output.indexOf(banner, at + 1);
+    assert.ok(found > at, `missing or out-of-order banner: ${banner}`);
+    at = found;
+  }
+  return at;
+}
 
 async function writeFakeTools(bin) {
   for (const name of ["pnpm", "node", "cargo"]) {
@@ -1381,18 +1413,14 @@ describe("release preflight script", () => {
     };
   }
 
-  it("runs every release check in order, with a banner before each step", async (t) => {
+  it("runs fast checks in order, then frontend and Rust test chains in parallel, with a banner before each step", async (t) => {
     const preflight = await fixture(t);
     const result = preflight.run();
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(await preflight.commands(), PREFLIGHT_COMMANDS);
-    let at = -1;
-    for (const command of PREFLIGHT_COMMANDS) {
-      const banner = `==> ${command.join(" ")}`;
-      const found = result.stdout.indexOf(banner, at + 1);
-      assert.ok(found > at, `missing or out-of-order banner: ${banner}`);
-      at = found;
-    }
+    assertPreflightCommands(await preflight.commands());
+    const afterFast = assertBannersInOrder(result.stdout, PREFLIGHT_FAST_COMMANDS);
+    assertBannersInOrder(result.stdout, PREFLIGHT_JS_TEST_COMMANDS, afterFast);
+    assertBannersInOrder(result.stdout, PREFLIGHT_RUST_TEST_COMMANDS, afterFast);
     assert.match(result.stdout, /Release preflight passed/);
   });
 
@@ -1400,9 +1428,29 @@ describe("release preflight script", () => {
     const preflight = await fixture(t, { failCommand: "pnpm exec tsc --noEmit", failCode: 42 });
     const result = preflight.run();
     assert.equal(result.status, 42, result.stderr);
-    assert.deepEqual(await preflight.commands(), PREFLIGHT_COMMANDS.slice(0, 3));
+    assert.deepEqual(await preflight.commands(), PREFLIGHT_FAST_COMMANDS.slice(0, 3));
     assert.match(result.stdout, /==> pnpm exec tsc --noEmit\n/);
     assert.doesNotMatch(result.stdout, /==> pnpm test/, "no later step may run after tsc fails");
+    assert.doesNotMatch(result.stdout, /Release preflight passed/);
+  });
+
+  it("stops the JS test chain and preserves its exit code when pnpm test fails", async (t) => {
+    const preflight = await fixture(t, { failCommand: "pnpm test", failCode: 29 });
+    const result = preflight.run();
+    assert.equal(result.status, 29, result.stderr);
+    const commands = await preflight.commands();
+    assert.deepEqual(commands.slice(0, PREFLIGHT_FAST_COMMANDS.length), PREFLIGHT_FAST_COMMANDS);
+    assert.ok(!commands.some((command) => commandKey(command) === commandKey(PREFLIGHT_JS_TEST_COMMANDS[1])), "script tests must not run after pnpm test fails");
+    assert.doesNotMatch(result.stdout, /Release preflight passed/);
+  });
+
+  it("stops the Rust test chain and preserves its exit code when src-tauri tests fail", async (t) => {
+    const preflight = await fixture(t, { failCommand: "cargo test --locked --manifest-path src-tauri/Cargo.toml", failCode: 37 });
+    const result = preflight.run();
+    assert.equal(result.status, 37, result.stderr);
+    const commands = await preflight.commands();
+    assert.deepEqual(commands.slice(0, PREFLIGHT_FAST_COMMANDS.length), PREFLIGHT_FAST_COMMANDS);
+    assert.ok(!commands.some((command) => commandKey(command) === commandKey(PREFLIGHT_RUST_TEST_COMMANDS[1])), "workspace tests must not run after src-tauri tests fail");
     assert.doesNotMatch(result.stdout, /Release preflight passed/);
   });
 });
@@ -1555,7 +1603,7 @@ describe("scripts/release.sh preflight in the VM", () => {
     const result = release.run();
     assert.equal(result.status, 42, result.stderr);
     const commands = await release.commands();
-    assert.deepEqual(commands, PREFLIGHT_COMMANDS.slice(0, 3));
+    assert.deepEqual(commands, PREFLIGHT_FAST_COMMANDS.slice(0, 3));
     assert.equal(bumpIndex(commands), -1, "bump must not run after a preflight failure");
     assert.match(result.stdout, /Running release preflight checks in the VM/);
     assert.match(result.stdout, /==> pnpm exec tsc --noEmit/);
@@ -1575,7 +1623,7 @@ describe("scripts/release.sh preflight in the VM", () => {
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stderr, /warning: uncommitted changes are not checked; the VM sees only commits/);
     assert.match(result.stdout, /Release preflight passed/);
-    assert.deepEqual(await release.commands(), PREFLIGHT_COMMANDS);
+    assertPreflightCommands(await release.commands());
     const cargoEnv = await release.cargoEnv();
     assert.ok(cargoEnv.length > 0, "preflight cargo steps must see the VM cargo environment");
     for (const entry of cargoEnv) {
@@ -1599,8 +1647,8 @@ describe("scripts/release.sh preflight in the VM", () => {
     assert.equal(result.status, 0, result.stderr);
     const commands = await release.commands();
     const bump = bumpIndex(commands);
-    assert.ok(bump > 0, "bump must run on a dry run");
-    assert.deepEqual(commands.slice(0, bump), PREFLIGHT_COMMANDS, "preflight must complete before bump");
+    assert.equal(bump, PREFLIGHT_COMMAND_COUNT, "bump must run after all preflight checks");
+    assertPreflightCommands(commands.slice(0, bump));
     assert.match(result.stdout, /Dry run: nothing committed, pushed, or tagged\./);
     assert.equal(release.head(), headBefore);
     assert.equal(release.hostTags(), "");
@@ -1618,8 +1666,8 @@ describe("scripts/release.sh preflight in the VM", () => {
     assert.equal(result.status, 0, result.stderr);
     const commands = await release.commands();
     const bump = bumpIndex(commands);
-    assert.ok(bump > 0, "bump must run");
-    assert.deepEqual(commands.slice(0, bump), PREFLIGHT_COMMANDS, "preflight must complete before bump");
+    assert.equal(bump, PREFLIGHT_COMMAND_COUNT, "bump must run after all preflight checks");
+    assertPreflightCommands(commands.slice(0, bump));
     assert.match(result.stdout, /Released v0\.55\.1/);
     assert.notEqual(release.head(), headBefore);
     assert.equal(release.hostTags(), "v0.55.1");
@@ -1713,7 +1761,7 @@ describe("scripts/release.sh preflight in the VM", () => {
     await releaseLock();
     const after = release.run(["preflight"]);
     assert.equal(after.status, 0, after.stderr);
-    assert.deepEqual(await release.commands(), PREFLIGHT_COMMANDS);
+    assertPreflightCommands(await release.commands());
   });
 
   it("refuses to touch a standalone git repository or non-git directory at the preflight path", async (t) => {

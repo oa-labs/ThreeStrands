@@ -12,6 +12,14 @@ default-run = "threestrands"
 [features]
 ai-eval = []
 
+# src/main.rs is a 16-line entry shim with no unit tests; disabling its
+# unit-test harness skips linking a redundant ~198 MB test binary while
+# keeping the normal executable built for integration tests.
+[[bin]]
+name = "threestrands"
+path = "src/main.rs"
+test = false
+
 [[bin]]
 name = "ai-eval"
 path = "src/bin/ai-eval.rs"
@@ -283,3 +291,48 @@ split-debuginfo = "packed"
 # cargo build's.
 [profile.test]
 debug = false
+
+# Optimize CPU-bound crypto, compression, and SQLite dependencies in test
+# builds without slowing clean CI compiles of the rest of the dependency tree.
+[profile.test.package.argon2]
+opt-level = 2
+[profile.test.package.blake2]
+opt-level = 2
+[profile.test.package.pbkdf2]
+opt-level = 2
+[profile.test.package.rsa]
+opt-level = 2
+[profile.test.package.crypto-bigint]
+opt-level = 2
+[profile.test.package.p256]
+opt-level = 2
+[profile.test.package.p384]
+opt-level = 2
+[profile.test.package.ed25519-dalek]
+opt-level = 2
+[profile.test.package.curve25519-dalek]
+opt-level = 2
+[profile.test.package.chacha20poly1305]
+opt-level = 2
+[profile.test.package.poly1305]
+opt-level = 2
+[profile.test.package.ml-kem]
+opt-level = 2
+[profile.test.package.sha2]
+opt-level = 2
+[profile.test.package.sha1]
+opt-level = 2
+[profile.test.package.sha3]
+opt-level = 2
+[profile.test.package.aes]
+opt-level = 2
+[profile.test.package.libsqlite3-sys]
+opt-level = 2
+[profile.test.package.zstd-sys]
+opt-level = 2
+[profile.test.package.flate2]
+opt-level = 2
+[profile.test.package.zlib-rs]
+opt-level = 2
+[profile.test.package.ring]
+opt-level = 2

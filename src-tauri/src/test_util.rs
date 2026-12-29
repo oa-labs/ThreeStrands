@@ -129,3 +129,35 @@ pub(crate) fn self_signed_acceptor(
     let cert = self_signed(host);
     (cert.acceptor, cert.fingerprint)
 }
+
+/// Deterministic test-only RSA-2048 private key in PKCS#8 DER, generated once
+/// per test binary from a fixed seed.
+pub(crate) fn shared_rsa_pkcs8_der() -> &'static [u8] {
+    use rand::SeedableRng as _;
+    use rsa::pkcs8::EncodePrivateKey as _;
+    static KEY_DER: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    KEY_DER
+        .get_or_init(|| {
+            let mut rng = rand::rngs::StdRng::seed_from_u64(0x5eed_5eed);
+            let private = rsa::PrivateKey::new(&mut rng, 2048).expect("test RSA 2048 key");
+            private
+                .to_pkcs8_der()
+                .expect("test RSA PKCS#8")
+                .as_bytes()
+                .to_vec()
+        })
+        .as_slice()
+}
+
+/// Owned `rcgen::KeyPair` built from [`shared_rsa_pkcs8_der`].
+pub(crate) fn shared_rsa_keypair() -> rcgen::KeyPair {
+    let pkcs8 = rustls::pki_types::PrivatePkcs8KeyDer::from(shared_rsa_pkcs8_der());
+    rcgen::KeyPair::from_pkcs8_der_and_sign_algo(&pkcs8, &rcgen::PKCS_RSA_SHA256)
+        .expect("rcgen accepts the test RSA key")
+}
+
+/// Shared `&'static rcgen::KeyPair` built once from [`shared_rsa_keypair`].
+pub(crate) fn shared_rsa_keypair_ref() -> &'static rcgen::KeyPair {
+    static KEYPAIR: std::sync::OnceLock<rcgen::KeyPair> = std::sync::OnceLock::new();
+    KEYPAIR.get_or_init(shared_rsa_keypair)
+}

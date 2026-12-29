@@ -1085,15 +1085,41 @@ mod tests {
         let now = chrono::DateTime::parse_from_rfc3339("2026-12-04T10:00:00Z")
             .unwrap()
             .with_timezone(&chrono::Utc);
+        // Seed the first rows in one transaction so the test exercises the
+        // below/at/above pruning boundaries without 4,999 separate table scans.
+        database
+            .with_transaction(|transaction| {
+                let mut statement = transaction.prepare(
+                    "INSERT INTO mcp_activity(
+                         at, session_id, client_name, tool_name, account_id,
+                         thread_id, draft_id, task_id, outcome, result_count)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                )?;
+                for index in 0..ACTIVITY_MAX_ROWS - 2 {
+                    let entry = test_entry(&format!("tool_{index:05}"));
+                    statement.execute(params![
+                        (now + chrono::Duration::seconds(index)).to_rfc3339(),
+                        entry.session_id,
+                        entry.client_name,
+                        entry.tool_name,
+                        entry.account_id,
+                        entry.thread_id,
+                        entry.draft_id,
+                        entry.task_id,
+                        entry.outcome.as_str(),
+                        entry.result_count,
+                    ])?;
+                }
+                Ok(())
+            })
+            .unwrap();
         // One below the limit keeps everything.
-        for index in 0..ACTIVITY_MAX_ROWS - 1 {
-            database
-                .record_mcp_activity_at(
-                    &test_entry(&format!("tool_{index:05}")),
-                    now + chrono::Duration::seconds(index),
-                )
-                .unwrap();
-        }
+        database
+            .record_mcp_activity_at(
+                &test_entry(&format!("tool_{:05}", ACTIVITY_MAX_ROWS - 2)),
+                now + chrono::Duration::seconds(ACTIVITY_MAX_ROWS - 2),
+            )
+            .unwrap();
         assert_eq!(activity_count(&database), ACTIVITY_MAX_ROWS - 1);
         // At the limit everything is kept; the next record drops the oldest.
         database

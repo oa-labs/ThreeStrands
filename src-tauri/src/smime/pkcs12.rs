@@ -1044,21 +1044,7 @@ pub(crate) mod test_support {
     /// One shared RSA-2048 key from a fixed seed (rcgen cannot
     /// generate RSA keys), as in the `sign.rs` tests.
     pub(crate) fn rsa_key() -> rcgen::KeyPair {
-        use rand::SeedableRng as _;
-        use rsa::pkcs8::EncodePrivateKey as _;
-        static KEY: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-        let der = KEY.get_or_init(|| {
-            let mut rng = rand::rngs::StdRng::seed_from_u64(0x5eed_5eed);
-            let private = rsa::PrivateKey::new(&mut rng, 2048).expect("test RSA 2048 key");
-            private
-                .to_pkcs8_der()
-                .expect("test RSA PKCS#8")
-                .as_bytes()
-                .to_vec()
-        });
-        let pkcs8 = <_>::from(der.as_slice());
-        rcgen::KeyPair::from_pkcs8_der_and_sign_algo(&pkcs8, &rcgen::PKCS_RSA_SHA256)
-            .expect("rcgen accepts the test RSA key")
+        crate::test_util::shared_rsa_keypair()
     }
 
     pub(crate) fn ec256_key() -> rcgen::KeyPair {

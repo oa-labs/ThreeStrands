@@ -393,14 +393,15 @@ active, and released automatically by the kernel once the holding
 processes exit, even on kill). Only a registered worktree of the VM clone
 is ever reset; if another directory or non-worktree sits at that path, the
 run refuses and leaves it untouched. The version bump still
-runs in a throwaway worktree. The preflight runs, in order and stopping at
-the first failure: `pnpm install
---frozen-lockfile`, `pnpm lint`, `pnpm exec tsc --noEmit` (app and site),
-`pnpm test`, `pnpm supply-chain`, the release/changelog/license/supply-chain
-script tests (`node --test`), `cargo fmt --all --check` (workspace and
-`src-tauri`), and `cargo test --locked` (`src-tauri` and the workspace). If
-any check fails, the release aborts before any file, commit, tag, or push
-changes. `--dry-run` runs the preflight by default too; pass
+runs in a throwaway worktree. The preflight runs fast checks first, in order and stopping at the first
+failure: `pnpm install --frozen-lockfile`, `pnpm lint`,
+`pnpm exec tsc --noEmit` (app and site), `pnpm supply-chain`, and
+`cargo fmt --all --check` (workspace and `src-tauri`). It then runs the
+frontend/script test chain (`pnpm test`, followed by the
+release/changelog/license/supply-chain `node --test` scripts) in parallel with
+the Rust test chain (`cargo test --locked` for `src-tauri`, followed by the
+workspace). If any check fails, the release aborts before any file, commit, tag,
+or push changes. `--dry-run` runs the preflight by default too; pass
 `--skip-preflight` to skip it for a re-cut or a quick diff preview. To run
 the checks on their own, without bumping, committing, tagging, or pushing,
 run `scripts/release.sh preflight` (it warns that uncommitted changes are

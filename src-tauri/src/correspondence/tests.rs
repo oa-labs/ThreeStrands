@@ -565,15 +565,8 @@ impl crate::smime::sign::SmimeSigner for QueueTestSigner {
 }
 
 fn queue_test_signer(email: &str) -> QueueTestSigner {
-    use rand::SeedableRng as _;
     use rcgen::{DnType, ExtendedKeyUsagePurpose, KeyUsagePurpose, SanType};
-    use rsa::pkcs8::EncodePrivateKey as _;
-    let mut rng = rand::rngs::StdRng::seed_from_u64(0x5eed_5eed);
-    let private = rsa::PrivateKey::new(&mut rng, 2048).expect("test RSA key");
-    let der = private.to_pkcs8_der().expect("test RSA PKCS#8");
-    let pkcs8 = <_>::from(der.as_bytes());
-    let key = rcgen::KeyPair::from_pkcs8_der_and_sign_algo(&pkcs8, &rcgen::PKCS_RSA_SHA256)
-        .expect("rcgen accepts the test RSA key");
+    let key = crate::test_util::shared_rsa_keypair();
     let epoch = |secs: u64| std::time::UNIX_EPOCH + Duration::from_secs(secs);
     let mut params = rcgen::CertificateParams::new(vec![]).expect("rcgen params");
     params.not_before = epoch(1_700_000_000).into();

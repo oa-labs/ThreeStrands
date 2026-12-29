@@ -681,13 +681,31 @@ impl McpHost {
         #[cfg(windows)]
         {
             let listener = transport::Listener::bind_for_data_dir(&data_dir)?;
-            Ok(Self::spawn(listener, base, None))
+            Ok(Self::spawn(listener, base, None, HANDSHAKE_TIMEOUT))
         }
     }
 
     /// Starts at an explicit socket path. Tests use a temp dir here.
     #[cfg(unix)]
     pub fn start_at(socket_path: PathBuf, base: BaseContext) -> std::io::Result<Self> {
+        Self::start_at_inner(socket_path, base, HANDSHAKE_TIMEOUT)
+    }
+
+    #[cfg(all(test, unix))]
+    fn start_at_with_handshake_timeout(
+        socket_path: PathBuf,
+        base: BaseContext,
+        handshake_timeout: Duration,
+    ) -> std::io::Result<Self> {
+        Self::start_at_inner(socket_path, base, handshake_timeout)
+    }
+
+    #[cfg(unix)]
+    fn start_at_inner(
+        socket_path: PathBuf,
+        base: BaseContext,
+        handshake_timeout: Duration,
+    ) -> std::io::Result<Self> {
         ensure_parent_dir(&socket_path)?;
         // Stale socket: an existing file is only stale when nothing
         // accepts connections on it. A connectable socket means a
@@ -710,10 +728,20 @@ impl McpHost {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600));
         }
-        Ok(Self::spawn(listener, base, Some(socket_path)))
+        Ok(Self::spawn(
+            listener,
+            base,
+            Some(socket_path),
+            handshake_timeout,
+        ))
     }
 
-    fn spawn(listener: transport::Listener, base: BaseContext, unix_path: Option<PathBuf>) -> Self {
+    fn spawn(
+        listener: transport::Listener,
+        base: BaseContext,
+        unix_path: Option<PathBuf>,
+        handshake_timeout: Duration,
+    ) -> Self {
         let sessions = Arc::new(AsyncMutex::new(HashMap::new()));
         let active_sessions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let shutdown = CancellationToken::new();
@@ -761,6 +789,7 @@ impl McpHost {
                                         base_task,
                                         sessions_task,
                                         session_id_task,
+                                        handshake_timeout,
                                     )
                                     .await;
                                 });
@@ -1116,6 +1145,7 @@ async fn handle_connection_with_id(
     base: Arc<BaseContext>,
     sessions: Arc<AsyncMutex<HashMap<String, SessionInfo>>>,
     session_id: String,
+    handshake_timeout: Duration,
 ) {
     // If the setting was turned off after the host started, refuse
     // before doing anything else.
@@ -1219,7 +1249,7 @@ async fn handle_connection_with_id(
     // the active count) forever. On timeout the future is dropped,
     // which drops the transport and closes the connection.
     let mut running = match tokio::time::timeout(
-        HANDSHAKE_TIMEOUT,
+        handshake_timeout,
         rmcp::serve_server(server, transport),
     )
     .await

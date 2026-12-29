@@ -3,8 +3,7 @@ use crate::runtime_events::AppEventSink as _;
 use std::sync::Arc;
 
 fn test_base(data_dir: &Path) -> BaseContext {
-    let db_path = data_dir.join("test.sqlite");
-    let database = Arc::new(crate::db::Database::open(&db_path).unwrap());
+    let database = Arc::new(crate::db::Database::open_memory());
     // Correspondence needs a root; use the temp dir.
     let root = data_dir.join("attachments");
     std::fs::create_dir_all(&root).unwrap();
@@ -278,7 +277,10 @@ async fn handshake_that_never_arrives_is_bounded() {
     let socket_path = dir.join(SOCKET_NAME);
     let base = test_base(&dir);
     base.settings.write().unwrap().enabled = true;
-    let host = McpHost::start_at(socket_path.clone(), base).unwrap();
+    let handshake_timeout = Duration::from_millis(100);
+    let host =
+        McpHost::start_at_with_handshake_timeout(socket_path.clone(), base, handshake_timeout)
+            .unwrap();
     let mut stream = tokio::net::UnixStream::connect(&socket_path).await.unwrap();
     // Valid preamble, then silence: no `initialize` ever arrives.
     stream
@@ -288,7 +290,7 @@ async fn handshake_that_never_arrives_is_bounded() {
     stream.flush().await.unwrap();
     let mut buf = [0u8; 1];
     let read = tokio::time::timeout(
-        HANDSHAKE_TIMEOUT + Duration::from_secs(5),
+        handshake_timeout + Duration::from_secs(2),
         stream.read(&mut buf),
     )
     .await;

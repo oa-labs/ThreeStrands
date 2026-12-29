@@ -32,3 +32,22 @@ split-debuginfo = "packed"
 # cargo build's.
 [profile.test]
 debug = false
+
+[profile.test.package.ed25519-dalek]
+opt-level = 2
+[profile.test.package.curve25519-dalek]
+opt-level = 2
+[profile.test.package.chacha20poly1305]
+opt-level = 2
+[profile.test.package.poly1305]
+opt-level = 2
+[profile.test.package.ml-kem]
+opt-level = 2
+[profile.test.package.sha2]
+opt-level = 2
+[profile.test.package.sha3]
+opt-level = 2
+[profile.test.package.zstd-sys]
+opt-level = 2
+[profile.test.package.proptest]
+opt-level = 2

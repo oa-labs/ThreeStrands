@@ -766,37 +766,90 @@ async fn run_seed(seed: u64, rounds: usize) {
     crate::sync_policy::set_test_clock(None);
 }
 
-/// 24 seeds by default. Set `THREESTRANDS_SYNC_SIM_SEEDS` to run more (for
-/// example `THREESTRANDS_SYNC_SIM_SEEDS=500 cargo test --lib sync_sim`), or
-/// `THREESTRANDS_SYNC_SIM_SEED` to run just one.
+fn single_seed_override() -> Option<u64> {
+    std::env::var("THREESTRANDS_SYNC_SIM_SEED")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+}
+
+const DEFAULT_SEED_COUNT: u64 = 24;
+
+macro_rules! sync_sim_seed_tests {
+    ($($name:ident => $seed:expr),* $(,)?) => {
+        $(
+            #[tokio::test]
+            async fn $name() {
+                if single_seed_override().is_some() {
+                    return;
+                }
+                run_seed($seed, 18).await;
+            }
+        )*
+    };
+}
+
+// Default 24 seeds run as separate tests so Cargo distributes them across cores.
+sync_sim_seed_tests! {
+    seed_00 => 0,
+    seed_01 => 1,
+    seed_02 => 2,
+    seed_03 => 3,
+    seed_04 => 4,
+    seed_05 => 5,
+    seed_06 => 6,
+    seed_07 => 7,
+    seed_08 => 8,
+    seed_09 => 9,
+    seed_10 => 10,
+    seed_11 => 11,
+    seed_12 => 12,
+    seed_13 => 13,
+    seed_14 => 14,
+    seed_15 => 15,
+    seed_16 => 16,
+    seed_17 => 17,
+    seed_18 => 18,
+    seed_19 => 19,
+    seed_20 => 20,
+    seed_21 => 21,
+    seed_22 => 22,
+    seed_23 => 23,
+}
+
+/// Handles `THREESTRANDS_SYNC_SIM_SEED` (runs just that seed) and
+/// `THREESTRANDS_SYNC_SIM_SEEDS` beyond the default 24 (for example
+/// `THREESTRANDS_SYNC_SIM_SEEDS=500 cargo test --lib sync_sim`). Default
+/// seeds 0..24 run in parallel via `seed_00`..`seed_23`.
 #[tokio::test]
 async fn seeded_schedules_converge_to_the_oracle() {
-    let env = |name: &str| {
-        std::env::var(name)
-            .ok()
-            .and_then(|value| value.parse::<u64>().ok())
-    };
-    let seeds = match env("THREESTRANDS_SYNC_SIM_SEED") {
-        Some(seed) => seed..seed + 1,
-        None => 0..env("THREESTRANDS_SYNC_SIM_SEEDS").unwrap_or(24),
-    };
-    for seed in seeds {
+    if let Some(seed) = single_seed_override() {
+        run_seed(seed, 18).await;
+        return;
+    }
+    let count = std::env::var("THREESTRANDS_SYNC_SIM_SEEDS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(DEFAULT_SEED_COUNT);
+    for seed in DEFAULT_SEED_COUNT..count {
         run_seed(seed, 18).await;
     }
 }
 
-/// Seeds that once failed, kept as regression cases. Operation ids are
-/// random, so a seed replays its schedule but not always the exact object
-/// order that exposed the bug; each still exercises that scenario.
-/// - 5, 10: a rotation scanned before its initiator's announcement.
-/// - 15, 30, 33: joins refused or interrupted while objects were delayed.
-/// - 81: a recovery join while a rotation was still on its way.
-/// - 136: a device that joined without an epoch's key, which only key
-///   catch-up from a peer can repair.
-/// - 278: a rotation published during an outage.
-#[tokio::test]
-async fn pinned_seeds_stay_green() {
-    for seed in [5, 10, 15, 30, 33, 81, 136, 278] {
-        run_seed(seed, 18).await;
-    }
+// Seeds that once failed, kept as regression cases. Operation ids are
+// random, so a seed replays its schedule but not always the exact object
+// order that exposed the bug; each still exercises that scenario.
+// - 5, 10: a rotation scanned before its initiator's announcement
+//   (covered by `seed_05` and `seed_10`).
+// - 15, 30, 33: joins refused or interrupted while objects were delayed
+//   (seed 15 is covered by `seed_15`).
+// - 81: a recovery join while a rotation was still on its way.
+// - 136: a device that joined without an epoch's key, which only key
+//   catch-up from a peer can repair.
+// - 278: a rotation published during an outage.
+sync_sim_seed_tests! {
+    pinned_seed_30 => 30,
+    pinned_seed_33 => 33,
+    pinned_seed_81 => 81,
+    pinned_seed_136 => 136,
+    pinned_seed_278 => 278,
 }
