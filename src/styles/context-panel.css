@@ -209,9 +209,11 @@
 .context-trust-details-toggle:hover { color:var(--text); background:var(--hover); }
 .context-trust-details-label { flex:0 0 auto; margin-right:var(--space-2); color:var(--text); font-weight:var(--weight-medium); }
 .context-trust-details-summary { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.context-sender-feedback { padding:var(--space-1) var(--context-row-inset); font-size:var(--text-meta); color:var(--muted); overflow-wrap:anywhere; }
-.context-sender-feedback .context-sender-actions { margin-left:0; align-items:center; }
-.context-sender-feedback-scope { margin:var(--space-1) 0; }
+.context-sender-feedback { margin-top:var(--space-3); padding:0 var(--context-row-inset) 0 calc(var(--context-row-inset) + var(--context-glyph-column)); font-size:var(--text-meta); line-height:var(--leading-normal); color:var(--muted); overflow-wrap:anywhere; }
+.context-sender-feedback > .context-sender-actions { margin:0; align-items:center; }
+.context-sender-feedback details .context-sender-actions { margin-left:0; align-items:center; }
+.context-sender-feedback-scope { margin:var(--space-1-5) 0 0; }
+.context-sender-feedback > .context-sender-feedback-scope:first-child { margin-top:0; }
 .context-sender-feedback > details { margin-top:var(--space-2); }
 .message-trust-banner .context-sender-feedback > details { margin-top:0; }
 .compose-check { display:grid; gap:var(--space-1); padding:var(--space-1-5) 0 var(--space-1-5) var(--space-2-5); border-left:2px solid var(--border); color:var(--muted); font-size:var(--text-meta); line-height:var(--leading-normal); }
@@ -312,16 +314,21 @@
   grid-column: 1;
   grid-row: 1;
   /* Below the header padding, the eyebrow plus the title margin puts the
-     avatar+name row on the list title and reader subject line. Pulling left
-     by --space-1 from --side-pane-inset (12px) centers the 28px avatar at
-     26px, above the 12px chevrons and bullets starting at 20px. */
+     avatar+name row beside the reader icons and title row. Matching
+     --control-h centers the contact row on the same midline as the toolbar
+     icons and subject. Pulling left by --space-1 from --side-pane-inset
+     (12px) centers the 28px avatar at 26px, above the 12px chevrons and
+     bullets starting at 20px. */
   margin-top: calc(var(--mail-header-eyebrow-height) + var(--space-1));
   margin-left: calc(var(--space-1) * -1);
   padding: 0;
 }
 .mail-context-panel > .context-ai-row > .context-person .context-person-header {
-  height: calc(var(--text-page-title) * var(--leading-tight));
+  height: var(--control-h);
   align-items: center;
+}
+.mail-context-panel > .context-ai-row:has(> .context-ai-launcher ~ .context-ai-launcher) {
+  grid-template-rows: max-content 1fr;
 }
 .mail-context-panel > .context-ai-row:not(:has(> .context-ai-launcher)) > .context-person {
   grid-column: 1 / -1;
@@ -347,7 +354,7 @@
   align-self: start;
   display: flex;
   align-items: center;
-  height: calc(var(--text-page-title) * var(--leading-tight));
+  height: var(--control-h);
   margin-top: calc(var(--mail-header-eyebrow-height) + var(--space-1));
 }
 .mail-context-panel > .context-ai-row:has(> .context-ai-launcher ~ .context-ai-launcher) > .context-ai-launcher {
