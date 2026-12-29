@@ -947,21 +947,20 @@ fn parse_list_urls(value: &str) -> Vec<Url> {
         let Some(end) = after_start.find('>') else {
             break;
         };
+        rest = &after_start[end + 1..];
         let candidate: String = after_start[..end]
             .chars()
             .filter(|character| !character.is_ascii_whitespace())
             .collect();
         let Ok(url) = Url::parse(&candidate) else {
-            break;
+            continue;
         };
-        if !matches!(
+        if matches!(
             url.scheme().to_ascii_lowercase().as_str(),
             "https" | "mailto"
         ) {
-            break;
+            urls.push(url);
         }
-        urls.push(url);
-        rest = &after_start[end + 1..];
     }
     urls
 }
@@ -2063,13 +2062,84 @@ mod tests {
     #[test]
     fn never_offers_a_plain_http_unsubscribe_url() {
         assert!(unsubscribe_of("<http://list.example/one>", "dkim=pass").is_none());
-        // Parsing stops at the first unsupported scheme rather than
-        // skipping past it to later entries.
-        assert!(unsubscribe_of(
-            "<http://list.example/one>, <https://list.example/two>",
-            "dkim=pass"
+        // The plain http entry is skipped and never offered, and it does
+        // not hide later https entries.
+        let metadata = unsubscribe_of(
+            "<http://list.example/one>, <https://list.example/two>, <https://list.example/three>",
+            "dkim=pass",
         )
-        .is_none());
+        .unwrap();
+        assert_eq!(
+            metadata.web_url.as_deref(),
+            Some("https://list.example/three")
+        );
+        assert_eq!(metadata.mailto_url, None);
+    }
+
+    #[test]
+    fn list_urls_skip_malformed_and_unsupported_entries() {
+        let urls = parse_list_urls(
+            "<not a uri>, <>, <  >, <http://list.example/one>, <ftp://list.example/two>, \
+             <mailto:first@example.com>, <https://list.example/three>, <unclosed",
+        );
+        assert_eq!(
+            urls.iter().map(Url::as_str).collect::<Vec<_>>(),
+            vec!["mailto:first@example.com", "https://list.example/three"]
+        );
+    }
+
+    #[test]
+    fn malformed_or_unsupported_first_uri_keeps_later_mailto_and_https_options() {
+        let value = "<http://list.example/plain>, <not-a-uri>, <ftp://list.example/ftp>, \
+                     <mailto:list@example.com?subject=unsubscribe>, <https://list.example/one>, \
+                     <https://list.example/preferences>";
+
+        let mut manual_part = part("text/plain", "ok");
+        manual_part.headers = vec![MimeHeader {
+            name: "List-Unsubscribe".into(),
+            value: value.into(),
+        }];
+        let manual = unsubscribe_metadata(&manual_part).unwrap();
+        assert_eq!(
+            manual.mailto_url.as_deref(),
+            Some("mailto:list@example.com?subject=unsubscribe")
+        );
+        assert_eq!(manual.web_url.as_deref(), Some("https://list.example/one"));
+
+        assert_eq!(
+            one_click_of(&[
+                ("List-Unsubscribe", value),
+                ("List-Unsubscribe-Post", "List-Unsubscribe=One-Click"),
+            ])
+            .as_deref(),
+            Some("https://list.example/one")
+        );
+        let metadata = unsubscribe_of(value, "dkim=pass").unwrap();
+        assert_eq!(
+            metadata.mailto_url.as_deref(),
+            Some("mailto:list@example.com?subject=unsubscribe")
+        );
+        assert_eq!(
+            metadata.web_url.as_deref(),
+            Some("https://list.example/preferences")
+        );
+    }
+
+    #[test]
+    fn invalid_first_list_unsubscribe_uri_does_not_fall_back_to_a_body_link() {
+        let message = html_message(
+            r#"<a href="https://lists.example.com/body">Unsubscribe</a>"#,
+            vec![MimeHeader {
+                name: "List-Unsubscribe".into(),
+                value: "<http://list.example/plain>, <mailto:list@example.com>".into(),
+            }],
+        );
+        let metadata = normalize(&message).unwrap().unsubscribe.unwrap();
+        assert_eq!(
+            metadata.mailto_url.as_deref(),
+            Some("mailto:list@example.com")
+        );
+        assert_eq!(metadata.body_url, None);
     }
 
     #[test]
