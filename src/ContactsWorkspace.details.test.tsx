@@ -1,3 +1,5 @@
+import { todayThread } from "./test/todayMail";
+import { threadTask } from "./test/appHarness";
 import { installTestShortcuts } from "./test/commandContext";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -8,12 +10,14 @@ import { mailClient } from "./data/client";
 import { clearAiApiKey, setAiApiKey } from "./aiSettings";
 import { favoriteContact, field, jane, newerContact, resetContactsMailClientMocks } from "./test/contactsWorkspaceHarness";
 
-vi.mock("./data/client",()=>({mailClient:{rankContactGroupCandidates:vi.fn().mockResolvedValue([]),searchEventLocations:vi.fn().mockResolvedValue([]),listContactProfiles:vi.fn(),getContactProfile:vi.fn(),saveContactProfile:vi.fn(),deleteContactProfile:vi.fn(),contactTimeline:vi.fn(),contactGroupTimeline:vi.fn(),enrichContact:vi.fn(),listKeepInTouch:vi.fn(),setKeepInTouch:vi.fn(),snoozeKeepInTouch:vi.fn(),markContacted:vi.fn(),contactFiles:vi.fn(),fileStars:vi.fn().mockResolvedValue([]),setFileStar:vi.fn().mockResolvedValue(undefined),openAttachment:vi.fn(),resolveContactIds:vi.fn(),listContactGroups:vi.fn(),createContactGroup:vi.fn(),updateContactGroup:vi.fn(),addContactGroupMembers:vi.fn(),removeContactGroupMembers:vi.fn(),deleteContactGroup:vi.fn(),mergeContacts:vi.fn(),noteBacklinks:vi.fn()}}));
+vi.mock("./data/client",()=>({mailClient:{rankContactGroupCandidates:vi.fn().mockResolvedValue([]),searchEventLocations:vi.fn().mockResolvedValue([]),listContactProfiles:vi.fn(),getContactProfile:vi.fn(),saveContactProfile:vi.fn(),deleteContactProfile:vi.fn(),contactTimeline:vi.fn(),contactGroupTimeline:vi.fn(),enrichContact:vi.fn(),listKeepInTouch:vi.fn(),setKeepInTouch:vi.fn(),snoozeKeepInTouch:vi.fn(),markContacted:vi.fn(),contactFiles:vi.fn(),fileStars:vi.fn().mockResolvedValue([]),setFileStar:vi.fn().mockResolvedValue(undefined),openAttachment:vi.fn(),resolveContactIds:vi.fn(),listContactGroups:vi.fn(),createContactGroup:vi.fn(),updateContactGroup:vi.fn(),addContactGroupMembers:vi.fn(),removeContactGroupMembers:vi.fn(),deleteContactGroup:vi.fn(),mergeContacts:vi.fn(),listContactTasks:vi.fn().mockResolvedValue([]),listOpenPromises:vi.fn().mockResolvedValue([]),noteBacklinks:vi.fn()}}));
 
 describe("ContactsWorkspace",()=>{
   beforeEach(()=>{
     localStorage.clear();
     resetContactsMailClientMocks();
+    vi.mocked(mailClient.listContactTasks).mockResolvedValue([]);
+    vi.mocked(mailClient.listOpenPromises).mockResolvedValue([]);
   });
   // Enhance With AI needs a key as well as the switch; tests that turn the switch on get one.
   beforeEach(async()=>{await setAiApiKey("test-key");});
@@ -85,6 +89,38 @@ describe("ContactsWorkspace",()=>{
     await waitFor(()=>expect(within(recent).getAllByRole("button",{name:/^Subject/})).toHaveLength(22));
     expect(mailClient.contactTimeline).toHaveBeenLastCalledWith(jane.id,20,20,undefined);
     expect(within(recent).queryByRole("button",{name:"Load older emails"})).not.toBeInTheDocument();
+  });
+
+  it("shows only open commitments for the selected contact and opens their sources", async () => {
+    const onOpenTask = vi.fn();
+    const onOpenThread = vi.fn();
+    vi.mocked(mailClient.listContactTasks).mockResolvedValue([
+      threadTask({ id: "waiting", title: "Confirm delivery", kind: "waiting_for", sourceMessageId: "tracked" }),
+      threadTask({ id: "completed", title: "File paperwork", status: "completed" }),
+    ]);
+    const promise = { thread: todayThread("promise-thread"), messageId: "promise", sentAt: "", recipients: ["Jane <jane@example.com>"], excerpt: "I will bring samples." };
+    vi.mocked(mailClient.listOpenPromises).mockResolvedValue([
+      promise,
+      { ...promise, messageId: "tracked", excerpt: "Already tracked" },
+      { ...promise, messageId: "unrelated", recipients: ["other@example.com"], excerpt: "Another person's promise" },
+    ]);
+    render(<ContactsWorkspace onOpenThread={onOpenThread} onOpenTask={onOpenTask} onSaved={vi.fn()}/>);
+    const card = await screen.findByRole("region", { name: "Open Commitments" });
+    const promiseRow = await within(card).findByRole("button", { name: /I will bring samples/ });
+    expect(within(card).getByText("Waiting on them")).toBeInTheDocument();
+    expect(within(card).queryByText(/File paperwork|Already tracked|Another person's promise/)).not.toBeInTheDocument();
+    fireEvent.click(within(card).getByRole("button", { name: /Confirm delivery/ }));
+    fireEvent.click(promiseRow);
+    expect(onOpenTask).toHaveBeenCalledWith("waiting");
+    expect(onOpenThread).toHaveBeenCalledWith("promise-thread");
+  });
+
+  it("omits Open Commitments when the selected contact has none", async () => {
+    vi.mocked(mailClient.listContactTasks).mockResolvedValue([]);
+    vi.mocked(mailClient.listOpenPromises).mockResolvedValue([]);
+    render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+    await waitFor(() => expect(mailClient.listContactTasks).toHaveBeenCalledWith(jane.id));
+    expect(screen.queryByRole("region", { name: "Open Commitments" })).not.toBeInTheDocument();
   });
 
   it("lists notes that mention any of the person's addresses and opens one at its mention",async()=>{

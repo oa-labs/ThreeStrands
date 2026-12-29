@@ -1,3 +1,4 @@
+import { ContactCommitments, useContactCommitments } from "./ContactCommitments";
 import { useWorkspaceBackdrop } from "./TodayBackdrop";
 import { AccountScopeChip } from "./AccountScope";
 import { AiCancelButton } from "./AiRequestControls";
@@ -85,7 +86,7 @@ async function encodePhoto(file:File):Promise<string>{
   if(data.length>87_000)throw new Error("Photo is too large to save after resizing"); return data;
 }
 
-export function ContactsWorkspace({onOpenThread,onOpenNote,onCompose,onSaved,onOpenAiSettings,initialContactId=null,accountId=null,initialView="all",view:controlledView,onViewChange,onKeepInTouchChanged}:{onOpenThread(id:string):void;/** Opens a note from the contact's Notes section. */onOpenNote?(id:string,markerId?:string,referenceHref?:string):void;onCompose?(to:string):void;onOpenAiSettings?():void;onSaved():void;initialContactId?:string|null;accountId?:string|null;initialView?:ContactsView;view?:ContactsView;onViewChange?(view:ContactsView):void;onKeepInTouchChanged?():void}){
+export function ContactsWorkspace({onOpenThread,onOpenNote,onOpenTask,commitmentsRefreshKey,onCompose,onSaved,onOpenAiSettings,initialContactId=null,accountId=null,initialView="all",view:controlledView,onViewChange,onKeepInTouchChanged}:{onOpenThread(id:string):void;onOpenTask?(id:string):void;commitmentsRefreshKey?:string;/** Opens a note from the contact's Notes section. */onOpenNote?(id:string,markerId?:string,referenceHref?:string):void;onCompose?(to:string):void;onOpenAiSettings?():void;onSaved():void;initialContactId?:string|null;accountId?:string|null;initialView?:ContactsView;view?:ContactsView;onViewChange?(view:ContactsView):void;onKeepInTouchChanged?():void}){
   const expectedViewRef=useRef<ContactsView|null>(null);
   // The view is controlled when the app owns it (so Tab can switch it and it
   // is remembered); standalone renders fall back to local state.
@@ -287,7 +288,9 @@ export function ContactsWorkspace({onOpenThread,onOpenNote,onCompose,onSaved,onO
   // context panel beside an open email.
   const sidePanel=useSidePanel({view:"Contacts",panel:contactsSidePanel});
   const railStyle={"--side-panel-width":`${sidePanel.size.width}px`} as CSSProperties;
-  const showRail=!!profile&&(aiEnabled||timeline.length>0||noteMentions.rows.length>0||!!noteMentions.error);
+  const commitments = useContactCommitments(profile?.id === selectedId && view !== "groups" ? selectedId : null, accountId, profile?.addresses ?? [], commitmentsRefreshKey);
+  const commitmentCard = profile && commitments ? <ContactCommitments {...commitments} onOpenTask={onOpenTask} onOpenThread={onOpenThread}/> : null;
+  const showRail=!!profile&&(aiEnabled||timeline.length>0||commitmentCard||noteMentions.rows.length>0||!!noteMentions.error);
   // A suggestion disappears the moment its field is filled in, so one can
   // never overwrite typing the user did while enrichment was running.
   const visibleSuggestions=suggestions.filter(item=>enrichFieldIsEmpty(draft,item.field));
@@ -406,6 +409,7 @@ export function ContactsWorkspace({onOpenThread,onOpenNote,onCompose,onSaved,onO
           </div></div>
           {showRail?<SidePanelControls panel={sidePanel} label="Contact context" controlsId={CONTACTS_SIDE_PANEL_ID}/>:null}
           {showRail?<aside id={CONTACTS_SIDE_PANEL_ID} hidden={sidePanel.collapsed} className="contact-context-rail" aria-label="Contact context">
+            {commitmentCard}
             {aiEnabled?<ContactEnrichmentCard contactId={selectedId} ready={aiReady} onOpenSettings={onOpenAiSettings} suggestions={visibleSuggestions} notice={enrichNotice} enriching={enriching} emailsReviewed={emailsReviewed} moreAvailable={moreEmailsAvailable} onEnrich={searchMore=>void enrich(searchMore)} onApply={applySuggestion} onOpenThread={onOpenThread}/>:null}
             {profile?<NoteBacklinkSection rows={noteMentions.rows} error={noteMentions.error} onOpenNote={onOpenNote}/>:null}
             {profile?<ContactFilesSection key={`${profile.id}:${profileRevision}`} contactId={profile.id} onShowMessage={threadId=>onOpenThread(threadId)}/>:null}
