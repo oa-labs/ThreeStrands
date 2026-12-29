@@ -84,7 +84,9 @@ pub struct GetDailyNoteOut {
 #[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateNoteIn {
+    /// Note title, displayed separately above the note body.
     pub title: String,
+    /// Markdown note body. Do not repeat the title as a leading `# ` heading; ThreeStrands displays `title` separately.
     pub body: String,
 }
 
@@ -99,7 +101,9 @@ pub struct CreateNoteOut {
 pub struct UpdateNoteIn {
     pub note_id: String,
     pub expected_updated_at: String,
+    /// Replacement note title, displayed separately above the note body.
     pub title: Option<String>,
+    /// Replacement Markdown note body. Do not repeat the title as a leading `# ` heading; ThreeStrands displays `title` separately.
     pub body: Option<String>,
 }
 
@@ -163,14 +167,14 @@ pub fn tool_definitions() -> Vec<Tool> {
         ),
         define_write(
             "create_note",
-            "Create a note. It appears in the app without a window switch.",
+            "Create a note. The title is displayed separately above the body, so do not repeat it as a leading H1 (# ...) heading in body. It appears in the app without a window switch.",
             input_schema::<CreateNoteIn>(),
             output_schema::<CreateNoteOut>(),
             false,
         ),
         define_write(
             "update_note",
-            "Change a note's title and/or body. expectedUpdatedAt must match the version last read; daily notes are changed with append_daily_note.",
+            "Change a note's title and/or body. expectedUpdatedAt must match the version last read; daily notes are changed with append_daily_note. The title is displayed separately, so do not repeat it as a leading H1 (# ...) heading in body.",
             input_schema::<UpdateNoteIn>(),
             output_schema::<UpdateNoteOut>(),
             true,
@@ -1590,5 +1594,44 @@ mod tests {
             db.get_daily_note("2026-04-04").unwrap().unwrap().body,
             "secret day"
         );
+    }
+
+    #[test]
+    fn create_and_update_note_schemas_warn_against_repeating_title_in_body() {
+        let defs = tool_definitions();
+        for name in ["create_note", "update_note"] {
+            let tool = defs
+                .iter()
+                .find(|t| t.name.as_ref() == name)
+                .unwrap_or_else(|| panic!("missing tool definition for {name}"));
+            let description = tool.description.as_deref().unwrap_or_default();
+            assert!(
+                description.contains("separately") && description.contains("body"),
+                "{name} description should explain title is shown separately from body: {description}"
+            );
+            let props = tool
+                .input_schema
+                .get("properties")
+                .and_then(|v| v.as_object())
+                .unwrap_or_else(|| panic!("{name} input schema missing properties"));
+            let title_desc = props
+                .get("title")
+                .and_then(|v| v.get("description"))
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            assert!(
+                title_desc.contains("separately"),
+                "{name} title schema description should mention displayed separately: {title_desc}"
+            );
+            let body_desc = props
+                .get("body")
+                .and_then(|v| v.get("description"))
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            assert!(
+                body_desc.contains("Do not repeat the title") && body_desc.contains("# "),
+                "{name} body schema description should warn against leading # heading: {body_desc}"
+            );
+        }
     }
 }

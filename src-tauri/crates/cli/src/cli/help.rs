@@ -134,7 +134,8 @@ notes - notes and daily notes
             today/tomorrow/yesterday also work)
   notes create --title T --body T
             (--body-file P and --body-stdin also work;
-             positional TITLE [BODY...] works too)
+             positional TITLE [BODY...] works too;
+             title is shown separately — omit a leading # title in body)
   notes update <NOTE_ID> --expected-updated-at TS
             [--title T] [--body T] (title or body required;
              --revision aliases --expected-updated-at)

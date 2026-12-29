@@ -33,6 +33,8 @@ fn skill_doc_has_frontmatter_and_matches_cli_and_event_contracts() {
         "get_meeting_context",
         "includeServer",
         "contacts sender-history",
+        "create_note",
+        "update_note",
     ] {
         assert!(skill.contains(entry), "SKILL.md is missing '{entry}'");
     }

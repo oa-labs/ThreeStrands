@@ -153,8 +153,13 @@ and `-a` is `--account`.
 - Save reviewed decisions, tasks, checklist items, and waiting-for items with
   `meetings save-follow-through`.
 
-### Daily notes
+### Notes and daily notes
 
+- ThreeStrands displays a note's `title` separately above the editor body. When
+  creating or updating a note (`notes create`/`update`, MCP
+  `create_note`/`update_note`), do **not** repeat the title as a leading
+  `# Heading` at the top of `body` — start `body` directly with content or
+  subheadings (`## ...`).
 - Read today's note with `notes daily --json` (dates accept `today`,
   `tomorrow`, `yesterday`, or `YYYY-MM-DD`).
 - Append with `notes append-daily --text "..." --expected-updated-at <TS>`.
