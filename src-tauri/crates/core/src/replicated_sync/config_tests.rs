@@ -67,6 +67,58 @@ fn remove_transport_clears_config_and_deliveries() {
     assert_eq!(remaining, 0);
 }
 
+#[test]
+fn remove_transport_rolls_back_when_final_delete_fails() {
+    let database = Database::open_memory();
+    let folder = TempDir::new();
+    database
+        .add_folder_transport("folder-1", folder.path())
+        .unwrap();
+    database
+        .test_connection()
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO sync_deliveries(cid, transport_instance_id) VALUES ('c1', 'folder-1');
+             INSERT INTO sync_head_publications(transport_instance_id, head_content, published_at_ms)
+                 VALUES ('folder-1', '{}', 1);
+             INSERT INTO sync_retired_objects(cid, transport_instance_id, state_sequence)
+                 VALUES ('c2', 'folder-1', 1);
+             CREATE TRIGGER fail_retired_delete BEFORE DELETE ON sync_retired_objects
+                 BEGIN SELECT RAISE(ABORT, 'retired object deletion failed'); END;",
+        )
+        .unwrap();
+    let assert_row_counts = |expected: i64| {
+        let connection = database.test_connection().unwrap();
+        for table in [
+            "sync_transports",
+            "sync_deliveries",
+            "sync_head_publications",
+            "sync_retired_objects",
+        ] {
+            let count: i64 = connection
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, expected, "{table}");
+        }
+    };
+
+    assert!(database
+        .remove_transport("folder-1")
+        .unwrap_err()
+        .contains("retired object deletion failed"));
+    assert_row_counts(1);
+
+    database
+        .test_connection()
+        .unwrap()
+        .execute_batch("DROP TRIGGER fail_retired_delete")
+        .unwrap();
+    database.remove_transport("folder-1").unwrap();
+    assert_row_counts(0);
+}
+
 #[tokio::test]
 async fn build_configured_transports_skips_a_disabled_or_unopenable_row() {
     let database = Database::open_memory();

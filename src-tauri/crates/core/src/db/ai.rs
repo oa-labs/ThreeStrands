@@ -186,8 +186,8 @@ impl Database {
             .to_string();
         let cost = cost_usd.filter(|cost| cost.is_finite() && *cost >= 0.0);
         let to_i64 = |value: u64| i64::try_from(value).unwrap_or(i64::MAX);
-        self.with_connection(|connection| {
-            connection.execute(
+        self.with_transaction(|transaction| {
+            transaction.execute(
                 "INSERT INTO ai_usage(day, provider, model, requests, input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, reported_cost_requests, reported_cost_usd)
                  VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT(day, provider, model) DO UPDATE SET
@@ -210,7 +210,7 @@ impl Database {
                     cost.unwrap_or(0.0),
                 ],
             )?;
-            connection.execute("DELETE FROM ai_usage WHERE day <= ?1", [cutoff])?;
+            transaction.execute("DELETE FROM ai_usage WHERE day <= ?1", [cutoff])?;
             Ok(())
         })
     }
@@ -224,8 +224,8 @@ impl Database {
             .checked_sub_days(Days::new(AI_USAGE_RETENTION_DAYS))
             .map(|cutoff| cutoff.to_rfc3339())
             .unwrap_or_default();
-        self.with_connection(|connection| {
-            connection.execute(
+        self.with_transaction(|transaction| {
+            transaction.execute(
                 "INSERT INTO ai_activity(at, feature, provider, model, subject, message_count, input_tokens, output_tokens)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
@@ -239,7 +239,7 @@ impl Database {
                     entry.output_tokens,
                 ],
             )?;
-            connection.execute(
+            transaction.execute(
                 "DELETE FROM ai_activity WHERE at < ?1 OR id NOT IN
                     (SELECT id FROM ai_activity ORDER BY at DESC, id DESC LIMIT ?2)",
                 params![cutoff, MAX_AI_ACTIVITY_ENTRIES],
@@ -941,6 +941,46 @@ mod tests {
             .is_err());
     }
 
+    #[test]
+    fn ai_usage_rolls_back_when_pruning_fails() {
+        let database = Database::open_memory();
+        let day = "2026-10-01";
+        let record =
+            || database.record_ai_usage(day, "provider", "model", 10, 2, 3, 4, Some(0.125));
+        record().unwrap();
+        let older = "2026-01-01";
+        database
+            .record_ai_usage(older, "provider", "model", 1, 1, 0, 0, None)
+            .unwrap();
+        let before = database.ai_usage_since(older).unwrap();
+        assert_eq!(before.len(), 2);
+        database
+            .connection()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER fail_usage_pruning BEFORE DELETE ON ai_usage
+                 BEGIN SELECT RAISE(ABORT, 'usage pruning failed'); END;",
+            )
+            .unwrap();
+
+        assert!(record()
+            .unwrap_err()
+            .to_string()
+            .contains("usage pruning failed"));
+        assert_eq!(database.ai_usage_since(older).unwrap(), before);
+
+        database
+            .connection()
+            .unwrap()
+            .execute_batch("DROP TRIGGER fail_usage_pruning")
+            .unwrap();
+        record().unwrap();
+        let rows = database.ai_usage_since(older).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].requests, 2);
+        assert_eq!(rows[0].reported_cost_usd, 0.25);
+    }
+
     fn activity(at: &str, feature: &str) -> crate::models::AiActivity {
         crate::models::AiActivity {
             at: at.into(),
@@ -952,6 +992,37 @@ mod tests {
             input_tokens: 1_200,
             output_tokens: 80,
         }
+    }
+
+    #[test]
+    fn ai_activity_rolls_back_when_pruning_fails() {
+        let database = Database::open_memory();
+        let older = activity("2026-01-01T09:00:00+00:00", "brief");
+        let current = activity("2026-10-01T09:00:00+00:00", "chat");
+        database.record_ai_activity(&older).unwrap();
+        database
+            .connection()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER fail_activity_pruning BEFORE DELETE ON ai_activity
+                 BEGIN SELECT RAISE(ABORT, 'activity pruning failed'); END;",
+            )
+            .unwrap();
+
+        assert!(database
+            .record_ai_activity(&current)
+            .unwrap_err()
+            .to_string()
+            .contains("activity pruning failed"));
+        assert_eq!(database.ai_activity(10).unwrap(), vec![older]);
+
+        database
+            .connection()
+            .unwrap()
+            .execute_batch("DROP TRIGGER fail_activity_pruning")
+            .unwrap();
+        database.record_ai_activity(&current).unwrap();
+        assert_eq!(database.ai_activity(10).unwrap(), vec![current]);
     }
 
     #[test]

@@ -757,20 +757,20 @@ impl Database {
 
     /// Forgets a connector's row and every ledger row that names it.
     pub fn delete_transport_rows(&self, instance_id: &str) -> DbResult<()> {
-        self.with_connection(|connection| {
-            connection.execute(
+        self.with_transaction(|transaction| {
+            transaction.execute(
                 "DELETE FROM sync_transports WHERE instance_id=?1",
                 params![instance_id],
             )?;
-            connection.execute(
+            transaction.execute(
                 "DELETE FROM sync_deliveries WHERE transport_instance_id=?1",
                 params![instance_id],
             )?;
-            connection.execute(
+            transaction.execute(
                 "DELETE FROM sync_head_publications WHERE transport_instance_id=?1",
                 params![instance_id],
             )?;
-            connection.execute(
+            transaction.execute(
                 "DELETE FROM sync_retired_objects WHERE transport_instance_id=?1",
                 params![instance_id],
             )?;
