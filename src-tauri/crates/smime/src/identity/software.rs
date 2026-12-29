@@ -1,7 +1,7 @@
 //! A software [`SmimeSigner`] over an imported PKCS#8 private key.
 //!
 //! Linux has no OS store holding private keys, so a PKCS#12 import
-//! (see [`crate::smime::pkcs12`]) keeps the decrypted PKCS#8 key in
+//! (see [`crate::pkcs12`]) keeps the decrypted PKCS#8 key in
 //! the secret store and this signer uses it directly: RSA PKCS#1
 //! v1.5 + SHA-256, ECDSA P-256 + SHA-256, and ECDSA P-384 + SHA-384,
 //! returning CMS-format signature bytes (raw RSA signature; DER
@@ -13,7 +13,7 @@ use cms::der::asn1::ObjectIdentifier;
 use cms::der::Decode;
 use sha2::{Digest, Sha256};
 
-use crate::smime::sign::{SignError, SigningKeyKind, SmimeSigner};
+use crate::sign::{SignError, SigningKeyKind, SmimeSigner};
 
 const OID_RSA_ENCRYPTION: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1");
 const OID_EC_PUBLIC_KEY: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");

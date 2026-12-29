@@ -27,7 +27,7 @@ use std::time::SystemTime;
 use ed25519_dalek::{Signature as EdSignature, Verifier, VerifyingKey};
 use sha2::{Digest, Sha256};
 
-use crate::dns::{DnsName, TxtAnswer, TxtResolver};
+use threestrands_dns::{DnsName, TxtAnswer, TxtResolver};
 
 use canon::{canonicalize_body, signed_headers_data, CanonKind};
 use key::{
@@ -744,7 +744,7 @@ fn header_signature_domain(headers: &[HeaderField], index: usize) -> Option<Stri
 /// verification in the "people you know" mode runs only then, so a
 /// spoofed known address cannot direct a DNS lookup at an unrelated
 /// domain.
-pub(crate) fn has_aligned_signature(raw: &[u8]) -> bool {
+pub fn has_aligned_signature(raw: &[u8]) -> bool {
     let parsed = parse_message(raw);
     let Some(from_domain) = parse::from_domain(&parsed.headers) else {
         return false;
@@ -787,7 +787,7 @@ pub async fn verify_dkim(
 /// querying. Callers gate on [`has_aligned_signature`] first, so an
 /// all-unaligned message never reaches here; if it does, the result
 /// reads as no signature rather than a pass or failure.
-pub(crate) async fn verify_dkim_aligned_only(
+pub async fn verify_dkim_aligned_only(
     raw: &[u8],
     now: SystemTime,
     resolver: &dyn TxtResolver,

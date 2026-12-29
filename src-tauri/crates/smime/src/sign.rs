@@ -253,13 +253,11 @@ pub trait SigningIdentityStore: Send + Sync {
     }
 }
 
-/// This platform's signing identity store, or `None` where no
-/// backend exists yet. Delegates to the identity module (Windows
-/// `MY` store in threestrands-9b9.3, macOS Keychain in
-/// threestrands-9b9.2); signing is simply not offered where this
-/// returns `None`.
-pub fn platform_store() -> Option<Box<dyn SigningIdentityStore>> {
-    super::identity::platform_store()
+/// This platform's OS-provided signing identity store (macOS Keychain
+/// or Windows `MY` store), or `None` elsewhere. The app crate layers
+/// Linux's keychain-backed store on top.
+pub fn os_platform_store() -> Option<Box<dyn SigningIdentityStore>> {
+    super::identity::os_platform_store()
 }
 
 /// Why signing one outgoing message failed. The send path maps each
@@ -1244,9 +1242,9 @@ mod tests {
     use base64::Engine as _;
 
     use super::*;
-    use crate::smime::cms;
-    use crate::smime::trust::MockTrustVerifier;
-    use crate::smime::{verify, SmimeKind, SmimeOutcome};
+    use crate::cms;
+    use crate::trust::MockTrustVerifier;
+    use crate::{verify, SmimeKind, SmimeOutcome};
 
     fn at(secs: u64) -> SystemTime {
         UNIX_EPOCH + Duration::from_secs(secs)
@@ -1343,7 +1341,7 @@ mod tests {
     /// generated once with the `rsa` crate from a fixed seed, as in
     /// `tests.rs`. Test-only material, generated in-process.
     fn shared_rsa_key() -> &'static rcgen::KeyPair {
-        crate::test_util::shared_rsa_keypair_ref()
+        crate::test_rsa::shared_rsa_keypair_ref()
     }
 
     fn owned_rsa_key() -> rcgen::KeyPair {
@@ -1476,7 +1474,7 @@ Content-Transfer-Encoding: 7bit\r\n\r\n\
 Hello signed world.\r\n\
 Second line.\r\n";
 
-    fn assert_trusted(wrapped: &[u8], now: SystemTime) -> crate::smime::VerificationReport {
+    fn assert_trusted(wrapped: &[u8], now: SystemTime) -> crate::VerificationReport {
         let report = verify(wrapped, &MockTrustVerifier::trusted(), now, true);
         assert_eq!(report.kind, SmimeKind::DetachedSigned, "{report:?}");
         assert_eq!(report.outcome, SmimeOutcome::Trusted, "{report:?}");
@@ -2222,13 +2220,12 @@ From the archive\r\nplain line\r\n";
 
     #[test]
     fn identity_store_trait_round_trips_and_platform_store_matches_platform() {
-        // macOS (Keychain), Windows (MY store), and Linux (imported
-        // PKCS#12 identities) have backends; other platforms report
-        // absence rather than an empty store.
-        #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
-        assert!(platform_store().is_some());
-        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-        assert!(platform_store().is_none());
+        // macOS (Keychain) and Windows (MY store) have OS backends;
+        // Linux's keychain-backed store is wired in the app crate.
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        assert!(os_platform_store().is_some());
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        assert!(os_platform_store().is_none());
 
         let signer = rsa_signer("alice@example.com");
         let leaf = signer.certificate_chain()[0].clone();

@@ -25,6 +25,11 @@ use super::trust::{MockTrustVerifier, TrustResult};
 use super::*;
 
 const DETACHED_RSA: &[u8] = include_bytes!("fixtures/detached-rsa.eml");
+const TEST_MAX_RAW_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
+
+fn unwrap_opaque(raw: &[u8]) -> Result<Vec<u8>, SmimeError> {
+    unwrap_opaque_with_limit(raw, TEST_MAX_RAW_MESSAGE_BYTES)
+}
 const DETACHED_EC: &[u8] = include_bytes!("fixtures/detached-ec-p256.eml");
 const DETACHED_TLS: &[u8] = include_bytes!("fixtures/detached-tls-eku.eml");
 const DETACHED_RSA1024: &[u8] = include_bytes!("fixtures/detached-rsa1024.eml");
@@ -130,42 +135,11 @@ fn opaque_fixture_is_trusted_and_unwraps() {
     assert!(inner_text.contains("Opaque plain body."), "{inner_text}");
     assert!(inner_text.contains("text/html"), "{inner_text}");
 
-    let raw = opaque_to_raw_message(OPAQUE_RSA, "fixture-opaque", vec!["INBOX".into()])
-        .expect("inner converts to RawMessage");
-    let normalized = crate::mime::normalize(&raw).expect("inner normalizes");
-    assert_eq!(normalized.subject, "Opaque S/MIME fixture");
-    assert!(normalized.body_text.contains("Opaque plain body."));
-    assert!(normalized.body_html.contains("<p>Opaque"));
-}
-
-#[test]
-fn ingest_helper_unwraps_opaque_and_marks_it() {
-    let raw = to_raw_message_for_ingest(OPAQUE_RSA, "ingest-opaque", vec!["INBOX".into()])
-        .expect("opaque fixture ingests");
-    assert!(raw.smime_unwrapped);
-    let normalized = crate::mime::normalize(&raw).expect("inner normalizes");
-    assert_eq!(normalized.subject, "Opaque S/MIME fixture");
-    assert!(normalized.body_text.contains("Opaque plain body."));
-}
-
-#[test]
-fn ingest_helper_falls_back_to_the_plain_parse_when_unwrap_fails() {
-    // Declared opaque-signed, but the body is not a CMS blob: the plain
-    // parse shows the message exactly as before this stage.
-    let broken: &[u8] = b"From: Alice Example <alice@example.com>\r\n\
-To: Bob <bob@example.com>\r\nSubject: Broken opaque\r\n\
-Content-Type: application/pkcs7-mime; smime-type=signed-data\r\n\
-Content-Transfer-Encoding: base64\r\n\r\n!!!not-a-cms-blob!!!\r\n";
-    assert_eq!(detect::detect(broken), SmimeKind::OpaqueSigned);
-    let raw = to_raw_message_for_ingest(broken, "ingest-broken", vec![])
-        .expect("plain parse still succeeds");
-    assert!(!raw.smime_unwrapped);
-    assert_eq!(raw.payload.mime_type, "application/pkcs7-mime");
-
-    // Ordinary mail is never marked.
-    let plain: &[u8] = b"From: Alice <alice@example.com>\r\nSubject: Hi\r\n\r\nbody\r\n";
-    let raw = to_raw_message_for_ingest(plain, "ingest-plain", vec![]).expect("plain ingests");
-    assert!(!raw.smime_unwrapped);
+    let effective = prepare_opaque_inner_rfc822(OPAQUE_RSA, TEST_MAX_RAW_MESSAGE_BYTES)
+        .expect("inner merges carried outer headers");
+    let effective_text = String::from_utf8_lossy(&effective);
+    assert!(effective_text.contains("Subject: Opaque S/MIME fixture"));
+    assert!(effective_text.contains("Opaque plain body."));
 }
 
 #[test]
@@ -641,7 +615,7 @@ fn test_now() -> SystemTime {
 /// key is generated once with the `rsa` crate from a fixed seed and
 /// handed to rcgen as PKCS#8. Test-only material, generated in-process.
 fn shared_rsa_key() -> &'static rcgen::KeyPair {
-    crate::test_util::shared_rsa_keypair_ref()
+    crate::test_rsa::shared_rsa_keypair_ref()
 }
 
 fn rsa_private_key(key: &rcgen::KeyPair) -> rsa::PrivateKey {
@@ -1061,23 +1035,30 @@ Content-Type: multipart/alternative; boundary=\"inner-b\"\r\n\r\n\
     let report = verify_with(&raw, &trusted(), test_now());
     assert_eq!(report.outcome, SmimeOutcome::Trusted, "{report:?}");
 
-    let raw_message = opaque_to_raw_message(&raw, "test-opaque-inner", vec!["INBOX".into()])
-        .expect("opaque unwraps to RawMessage");
-    let from = raw_message
-        .payload
-        .headers
+    let effective = prepare_opaque_inner_rfc822(&raw, TEST_MAX_RAW_MESSAGE_BYTES)
+        .expect("opaque merges outer identity headers");
+    let headers = detect::root_headers(&effective);
+    let from = headers
+        .list
         .iter()
-        .find(|h| h.name.eq_ignore_ascii_case("From"))
+        .find(|(name, _)| name.eq_ignore_ascii_case("From"))
         .expect("carried From header")
-        .value
+        .1
         .clone();
     assert!(from.contains("alice@example.com"), "{from}");
     assert!(!from.contains("mallory"), "{from}");
-
-    let normalized = crate::mime::normalize(&raw_message).expect("normalizes");
-    assert_eq!(normalized.subject, "Test opaque");
-    assert!(normalized.body_text.contains("Inner plain body."));
-    assert!(normalized.body_html.contains("<p>Inner html.</p>"));
+    let subject = headers
+        .list
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("Subject"))
+        .expect("carried Subject header")
+        .1
+        .clone();
+    assert_eq!(subject, "Test opaque");
+    let text = String::from_utf8_lossy(&effective);
+    assert!(!text.contains("mallory@evil.example"), "{text}");
+    assert!(text.contains("Inner plain body."));
+    assert!(text.contains("<p>Inner html.</p>"));
 }
 
 fn deep_entity(depth: usize) -> Vec<u8> {
@@ -1107,11 +1088,14 @@ fn opaque_overdeep_inner_is_refused_by_limits() {
     );
     let raw = build_opaque("alice@example.com", &inner, &cms_der);
 
-    // Unwrapping the bytes works; converting within MIME limits refuses.
+    // Unwrapping the bytes works; a failing parser surfaces as Malformed,
+    // and enforcing a tighter raw-size limit refuses the content directly.
     assert!(unwrap_opaque(&raw).expect("unwrap").len() > 100);
-    let err = opaque_to_raw_message(&raw, "test-deep", vec![])
-        .expect_err("over-deep inner must be refused");
+    let err = opaque_to_raw_message_with(&raw, TEST_MAX_RAW_MESSAGE_BYTES, |_| Err::<(), _>(()))
+        .expect_err("parser refusal must surface as Malformed");
     assert!(matches!(err, SmimeError::Malformed(_)), "{err:?}");
+    let size_err = unwrap_opaque_with_limit(&raw, 100).expect_err("size limit enforced");
+    assert!(matches!(size_err, SmimeError::Malformed(_)), "{size_err:?}");
 }
 
 #[test]

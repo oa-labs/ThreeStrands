@@ -24,7 +24,7 @@ use sha1::Sha1;
 use sha2::{Sha256, Sha384, Sha512};
 use x509_cert::Certificate;
 
-use crate::smime::sign::SigningKeyKind;
+use crate::sign::SigningKeyKind;
 
 const OID_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.1");
 const OID_ENCRYPTED_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.6");
@@ -1044,7 +1044,7 @@ pub(crate) mod test_support {
     /// One shared RSA-2048 key from a fixed seed (rcgen cannot
     /// generate RSA keys), as in the `sign.rs` tests.
     pub(crate) fn rsa_key() -> rcgen::KeyPair {
-        crate::test_util::shared_rsa_keypair()
+        crate::test_rsa::shared_rsa_keypair()
     }
 
     pub(crate) fn ec256_key() -> rcgen::KeyPair {
@@ -1065,10 +1065,10 @@ pub(crate) mod test_support {
 mod tests {
     use super::test_support::*;
     use super::*;
-    use crate::smime::identity::software::SoftwareSigner;
-    use crate::smime::sign::{wrap_signed, SmimeSigner as _};
-    use crate::smime::trust::MockTrustVerifier;
-    use crate::smime::{verify, SmimeKind, SmimeOutcome};
+    use crate::identity::software::SoftwareSigner;
+    use crate::sign::{wrap_signed, SmimeSigner as _};
+    use crate::trust::MockTrustVerifier;
+    use crate::{verify, SmimeKind, SmimeOutcome};
 
     const PASSWORD: &str = "test-password";
     const SIMPLE: &[u8] = b"From: Alice Example <alice@example.com>\r\n\

@@ -1279,8 +1279,8 @@ mod tests {
         assert_eq!(target.url, "mailto:leave@launch.example");
     }
 
-    const DETACHED_RSA: &[u8] = include_bytes!("smime/fixtures/detached-rsa.eml");
-    const ENVELOPED: &[u8] = include_bytes!("smime/fixtures/enveloped.eml");
+    const DETACHED_RSA: &[u8] = include_bytes!("../crates/smime/src/fixtures/detached-rsa.eml");
+    const ENVELOPED: &[u8] = include_bytes!("../crates/smime/src/fixtures/enveloped.eml");
 
     /// A database holding one message whose stored payload is the
     /// provider parse of `wire` (the shape ingest stores). `body_size`

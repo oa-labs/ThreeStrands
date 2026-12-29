@@ -1793,7 +1793,7 @@ async fn unsent_drafts_never_become_conversation_messages() {
     assert!(conversation(&database).is_none());
 }
 
-const OPAQUE_RSA: &[u8] = include_bytes!("../smime/fixtures/opaque-rsa.eml");
+const OPAQUE_RSA: &[u8] = include_bytes!("../../crates/smime/src/fixtures/opaque-rsa.eml");
 
 /// A Gmail `format=full` copy of an opaque-signed message: the root is
 /// the `.p7m` blob and the readable content only exists inside it.

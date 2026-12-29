@@ -12,7 +12,6 @@
 //! the queried name.
 
 use std::collections::HashMap;
-#[cfg(test)]
 use std::collections::VecDeque;
 use std::fmt;
 use std::str::FromStr;
@@ -389,13 +388,11 @@ impl<R: TxtResolver> TxtResolver for CachingResolver<R> {
 /// Scriptable resolver for tests: answers queued per name are returned in
 /// order (the last one repeats), and every lookup is counted so tests can
 /// assert that no DNS traffic happened (e.g. DKIM body-hash failures).
-#[cfg(test)]
 #[derive(Clone, Default)]
 pub struct MockResolver {
     state: Arc<Mutex<MockState>>,
 }
 
-#[cfg(test)]
 #[derive(Default)]
 struct MockState {
     scripts: HashMap<DnsName, VecDeque<Result<TxtAnswer, DnsError>>>,
@@ -403,7 +400,6 @@ struct MockState {
     calls_by_name: HashMap<DnsName, usize>,
 }
 
-#[cfg(test)]
 impl MockResolver {
     pub fn new() -> Self {
         Self::default()
@@ -443,7 +439,6 @@ impl MockResolver {
     }
 }
 
-#[cfg(test)]
 #[async_trait::async_trait]
 impl TxtResolver for MockResolver {
     async fn lookup_txt(&self, name: &DnsName) -> Result<TxtAnswer, DnsError> {

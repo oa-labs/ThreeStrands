@@ -78,7 +78,10 @@ export function isSourceFile(filePath) {
     if (path.includes(".test.")) return false;
     return true;
   }
-  if (path.endsWith(".rs") && (path.startsWith("src-tauri/src/") || path.startsWith("crates/"))) {
+  if (
+    path.endsWith(".rs")
+    && (path.startsWith("src-tauri/src/") || path.startsWith("src-tauri/crates/") || path.startsWith("crates/"))
+  ) {
     if (path.split("/").includes("tests")) return false;
     return true;
   }

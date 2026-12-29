@@ -359,7 +359,7 @@ impl Correspondence {
             let root = self.root.clone();
             let id = id.to_string();
             return tokio::task::spawn_blocking(move || {
-                let store = crate::smime::sign::platform_store();
+                let store = crate::smime::platform_store();
                 database.queue_with_signing(
                     &id,
                     revision,
@@ -444,7 +444,7 @@ impl Correspondence {
             let id = id.to_string();
             let selection = selection.clone();
             return tokio::task::spawn_blocking(move || {
-                let store = crate::smime::sign::platform_store();
+                let store = crate::smime::platform_store();
                 database.schedule_draft_with_signing(
                     &id,
                     revision,

@@ -12,7 +12,7 @@
 pub mod cms;
 pub mod detect;
 pub mod identity;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", test, feature = "pkcs12-import"))]
 pub mod pkcs12;
 pub mod policy;
 pub mod sign;
@@ -273,12 +273,9 @@ fn opaque_signed_data(raw: &[u8]) -> Result<(SignedData, Vec<u8>), SmimeError> {
     Ok((sd, content))
 }
 
-/// Unwrap an opaque-signed message to its inner MIME entity bytes.
-///
-/// The inner bytes are the encapsulated content exactly as signed;
-/// turning them into a renderable message is
-/// [`opaque_to_raw_message`]'s job.
-pub fn unwrap_opaque(raw: &[u8]) -> Result<Vec<u8>, SmimeError> {
+/// Unwrap an opaque-signed message to its inner MIME entity bytes,
+/// enforcing `max_raw_bytes` on the encapsulated content.
+pub fn unwrap_opaque_with_limit(raw: &[u8], max_raw_bytes: usize) -> Result<Vec<u8>, SmimeError> {
     match detect::detect(raw) {
         SmimeKind::OpaqueSigned => {}
         SmimeKind::Encrypted => return Err(SmimeError::Encrypted),
@@ -290,7 +287,7 @@ pub fn unwrap_opaque(raw: &[u8]) -> Result<Vec<u8>, SmimeError> {
         SmimeKind::NotSmime => return Err(SmimeError::NotSmime),
     }
     let (_, content) = opaque_signed_data(raw)?;
-    if content.len() > crate::provider::imap::policy::MAX_RAW_MESSAGE_BYTES {
+    if content.len() > max_raw_bytes {
         return Err(SmimeError::Malformed(
             "inner message exceeds the raw-size limit",
         ));
@@ -302,21 +299,15 @@ pub fn unwrap_opaque(raw: &[u8]) -> Result<Vec<u8>, SmimeError> {
 /// entity, per the Stage 3a design.
 const CARRIED_HEADERS: [&str; 6] = ["From", "To", "Cc", "Date", "Subject", "Message-ID"];
 
-/// Unwrap an opaque-signed message into a `RawMessage` through the
-/// existing `provider::imap::rfc822::to_raw_message` path, so the
-/// IMAP policy limits (raw size, MIME depth, part count) apply to the
-/// inner tree exactly as they do to ordinary mail.
-///
-/// The outer `From`/`To`/`Cc`/`Date`/`Subject`/`Message-ID` headers
-/// are carried over when present; same-named headers inside the
-/// signed content are dropped so nothing inside can override the
-/// outer identity headers. Rendering wiring is Stage 4.
-pub fn opaque_to_raw_message(
+/// Unwrap an opaque-signed message and merge the outer identity headers
+/// (`From`/`To`/`Cc`/`Date`/`Subject`/`Message-ID`) onto the inner
+/// RFC 5322 bytes, dropping same-named headers inside the signed
+/// content so nothing inside can override the outer identity headers.
+pub fn prepare_opaque_inner_rfc822(
     raw: &[u8],
-    id: &str,
-    label_ids: Vec<String>,
-) -> Result<crate::mime::RawMessage, SmimeError> {
-    let inner = unwrap_opaque(raw)?;
+    max_raw_bytes: usize,
+) -> Result<Vec<u8>, SmimeError> {
+    let inner = unwrap_opaque_with_limit(raw, max_raw_bytes)?;
     let outer = detect::root_headers(raw);
     let carried: Vec<&(String, String)> = outer
         .list
@@ -327,54 +318,79 @@ pub fn opaque_to_raw_message(
                 .any(|want| name.eq_ignore_ascii_case(want))
         })
         .collect();
-    let effective = if carried.is_empty() {
-        inner
-    } else {
-        let strip: Vec<String> = carried
-            .iter()
-            .map(|(name, _)| name.to_ascii_lowercase())
-            .collect();
-        let filtered = detect::without_headers(&inner, &strip);
-        let mut effective = Vec::with_capacity(filtered.len() + 512);
-        for (name, value) in &carried {
-            effective.extend_from_slice(name.as_bytes());
-            effective.extend_from_slice(b": ");
-            effective.extend_from_slice(value.as_bytes());
-            effective.extend_from_slice(b"\r\n");
-        }
-        // When the inner entity has its own header block, the carried
-        // headers merge into it; otherwise they need the blank-line
-        // separator that ends the header block before the body.
-        if !detect::starts_with_headers(&filtered) {
-            effective.extend_from_slice(b"\r\n");
-        }
-        effective.extend_from_slice(&filtered);
-        effective
-    };
-    crate::provider::imap::rfc822::to_raw_message(&effective, id, label_ids).map_err(|_| {
+    if carried.is_empty() {
+        return Ok(inner);
+    }
+    let strip: Vec<String> = carried
+        .iter()
+        .map(|(name, _)| name.to_ascii_lowercase())
+        .collect();
+    let filtered = detect::without_headers(&inner, &strip);
+    let mut effective = Vec::with_capacity(filtered.len() + 512);
+    for (name, value) in &carried {
+        effective.extend_from_slice(name.as_bytes());
+        effective.extend_from_slice(b": ");
+        effective.extend_from_slice(value.as_bytes());
+        effective.extend_from_slice(b"\r\n");
+    }
+    // When the inner entity has its own header block, the carried
+    // headers merge into it; otherwise they need the blank-line
+    // separator that ends the header block before the body.
+    if !detect::starts_with_headers(&filtered) {
+        effective.extend_from_slice(b"\r\n");
+    }
+    effective.extend_from_slice(&filtered);
+    Ok(effective)
+}
+
+/// Unwrap an opaque-signed message and hand the merged inner RFC 5322
+/// bytes to `parse`, mapping any parse error to a malformed S/MIME error.
+pub fn opaque_to_raw_message_with<T, E>(
+    raw: &[u8],
+    max_raw_bytes: usize,
+    parse: impl FnOnce(&[u8]) -> Result<T, E>,
+) -> Result<T, SmimeError> {
+    let effective = prepare_opaque_inner_rfc822(raw, max_raw_bytes)?;
+    parse(&effective).map_err(|_| {
         SmimeError::Malformed("unwrapped inner message exceeds MIME limits or cannot be parsed")
     })
 }
 
-/// The ingest conversion for raw bytes that become a stored,
-/// displayed [`crate::mime::RawMessage`]: an outermost opaque-signed
-/// message is unwrapped (outer identity headers win) and marked
-/// `smime_unwrapped`; anything else — including an opaque message
-/// whose unwrapping fails — takes the plain `rfc822` path unchanged,
-/// so the message shows its `.p7m` attachment exactly as before this
-/// stage. Encrypted messages are never unwrapped (Phase 3).
-pub fn to_raw_message_for_ingest(
-    raw: &[u8],
-    id: &str,
-    label_ids: Vec<String>,
-) -> Result<crate::mime::RawMessage, crate::provider::ProviderError> {
-    if detect::detect(raw) == SmimeKind::OpaqueSigned {
-        if let Ok(mut message) = opaque_to_raw_message(raw, id, label_ids.clone()) {
-            message.smime_unwrapped = true;
-            return Ok(message);
-        }
+#[cfg(test)]
+pub(crate) mod test_rsa {
+    use std::sync::OnceLock;
+
+    /// Deterministic test-only RSA-2048 private key in PKCS#8 DER,
+    /// generated once per test binary from a fixed seed.
+    pub(crate) fn shared_rsa_pkcs8_der() -> &'static [u8] {
+        use rand::SeedableRng as _;
+        use rsa::pkcs8::EncodePrivateKey as _;
+        static KEY_DER: OnceLock<Vec<u8>> = OnceLock::new();
+        KEY_DER
+            .get_or_init(|| {
+                let mut rng = rand::rngs::StdRng::seed_from_u64(0x5eed_5eed);
+                let private = rsa::PrivateKey::new(&mut rng, 2048).expect("test RSA 2048 key");
+                private
+                    .to_pkcs8_der()
+                    .expect("test RSA PKCS#8")
+                    .as_bytes()
+                    .to_vec()
+            })
+            .as_slice()
     }
-    crate::provider::imap::rfc822::to_raw_message(raw, id, label_ids)
+
+    /// Owned `rcgen::KeyPair` built from [`shared_rsa_pkcs8_der`].
+    pub(crate) fn shared_rsa_keypair() -> rcgen::KeyPair {
+        let pkcs8 = rustls_pki_types::PrivatePkcs8KeyDer::from(shared_rsa_pkcs8_der());
+        rcgen::KeyPair::from_pkcs8_der_and_sign_algo(&pkcs8, &rcgen::PKCS_RSA_SHA256)
+            .expect("rcgen accepts the test RSA key")
+    }
+
+    /// Shared `&'static rcgen::KeyPair` built once from [`shared_rsa_keypair`].
+    pub(crate) fn shared_rsa_keypair_ref() -> &'static rcgen::KeyPair {
+        static KEYPAIR: OnceLock<rcgen::KeyPair> = OnceLock::new();
+        KEYPAIR.get_or_init(shared_rsa_keypair)
+    }
 }
 
 #[cfg(test)]

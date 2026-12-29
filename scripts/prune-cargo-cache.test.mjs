@@ -39,6 +39,12 @@ describe("discoverLocalTargets", () => {
       "transcription-worker",
       "threestrands_mail_mime",
       "threestrands-mail-mime",
+      "threestrands_dns",
+      "threestrands-dns",
+      "threestrands_dkim",
+      "threestrands-dkim",
+      "threestrands_smime",
+      "threestrands-smime",
     ]) {
       assert.ok(targets.has(expected), `expected local target ${expected}`);
     }

@@ -175,7 +175,7 @@ mod tests {
     use x509_cert::Certificate;
 
     use super::{trust_result_for_os_status, MacosTrustVerifier};
-    use crate::smime::trust::{SmimeTrustVerifier, TrustResult};
+    use crate::trust::{SmimeTrustVerifier, TrustResult};
 
     const ROOT_CA_PEM: &[u8] = include_bytes!("../fixtures/test-root-ca.pem");
     const INTERMEDIATE_CA_PEM: &[u8] = include_bytes!("../fixtures/test-intermediate-ca.pem");

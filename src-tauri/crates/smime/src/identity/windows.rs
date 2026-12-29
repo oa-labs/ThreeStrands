@@ -29,10 +29,10 @@ use cms::der::Decode;
 use sha2::{Digest, Sha256, Sha384};
 use x509_cert::Certificate;
 
-use crate::smime::sign::SigningKeyKind;
+use crate::sign::SigningKeyKind;
 
 #[cfg(target_os = "windows")]
-use crate::smime::sign::SigningIdentityStore;
+use crate::sign::SigningIdentityStore;
 
 const OID_RSA_ENCRYPTION: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1");
 const OID_EC_PUBLIC_KEY: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");
@@ -260,7 +260,7 @@ mod imp {
     use super::{
         digest_for, ec_coord_len, ecdsa_raw_to_der, fingerprint_matches, key_kind_of_leaf,
     };
-    use crate::smime::sign::{
+    use crate::sign::{
         signing_candidate, SignError, SigningCandidate, SigningIdentityStore, SigningKeyKind,
         SmimeSigner, StoreError,
     };
@@ -772,7 +772,7 @@ mod tests {
     use super::{
         digest_for, ec_coord_len, ecdsa_raw_to_der, fingerprint_matches, key_kind_of_leaf,
     };
-    use crate::smime::sign::SigningKeyKind;
+    use crate::sign::SigningKeyKind;
 
     const LEAF_PEM: &[u8] = include_bytes!("../fixtures/test-leaf.pem");
     const LEAF_EC_PEM: &[u8] = include_bytes!("../fixtures/test-leaf-ec.pem");

@@ -73,7 +73,7 @@ pub(crate) async fn signing_identities(address: String) -> AppResult<SigningIden
     // Enumerating the OS key store can block on a system prompt, so
     // it runs on a blocking thread, never on the async runtime.
     tokio::task::spawn_blocking(move || {
-        let store = crate::smime::sign::platform_store();
+        let store = crate::smime::platform_store();
         let manages_identities = store.as_ref().is_some_and(|s| s.manages_identities());
         crate::smime::sign::signing_identities(store.as_deref(), &address, SystemTime::now())
             .map(|(store_available, candidates)| SigningIdentities {
@@ -268,7 +268,7 @@ fn import_pending_identity(token: &str, password: &str) -> AppResult<ImportedSig
             None => return Err(AppError::message("Choose the certificate file again.")),
         }
     };
-    let store = crate::smime::identity::app_store::AppIdentityStore::keychain();
+    let store = crate::smime::app_identity_store();
     let imported = store
         .import(&der, password, SystemTime::now())
         .map_err(|error| AppError::message(error.to_string()))?;
@@ -329,7 +329,7 @@ pub(crate) async fn remove_signing_identity(
     {
         let stored_fingerprint = fingerprint.clone();
         tokio::task::spawn_blocking(move || {
-            crate::smime::identity::app_store::AppIdentityStore::keychain()
+            crate::smime::app_identity_store()
                 .remove(&stored_fingerprint)
                 .map_err(|error| AppError::message(error.to_string()))
         })

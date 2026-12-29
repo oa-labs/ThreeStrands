@@ -2,7 +2,7 @@
 //! the OS secret store.
 //!
 //! Linux has no system store holding private keys, so the user
-//! imports a `.p12`/`.pfx` file once (see [`crate::smime::pkcs12`])
+//! imports a `.p12`/`.pfx` file once (see [`crate::pkcs12`])
 //! and this store keeps the certificate chain plus the decrypted
 //! PKCS#8 private key as one JSON value in a single secret-slot
 //! entry (`KeychainDomain::SmimeSigning`, account `identities`):
@@ -20,10 +20,9 @@ use std::time::SystemTime;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
-use crate::keychain::KeychainDomain;
-use crate::smime::pkcs12::{parse_pkcs12, Pkcs12Error};
-use crate::smime::policy;
-use crate::smime::sign::{
+use crate::pkcs12::{parse_pkcs12, Pkcs12Error};
+use crate::policy;
+use crate::sign::{
     fingerprint_hex, signing_candidate, NotSignable, SigningCandidate, SigningIdentityStore,
     SmimeSigner, StoreError,
 };
@@ -32,15 +31,11 @@ use x509_cert::Certificate;
 
 use super::software::SoftwareSigner;
 
-/// Account name of the single secret-store entry holding every
-/// imported identity.
-const ACCOUNT: &str = "identities";
 /// Stored JSON schema version; anything else is refused.
 const STORE_VERSION: u32 = 1;
 /// Most imported signing identities kept at once.
 const MAX_IDENTITIES: usize = 16;
 const CORRUPT_MESSAGE: &str = "stored signing identities are unreadable";
-const NO_SECRET_STORE_MESSAGE: &str = "No secret store is available to hold the signing key";
 
 /// One string-valued secret entry: the seam between
 /// [`AppIdentityStore`] and the OS secret store, so tests can use
@@ -49,28 +44,6 @@ pub trait SecretSlot: Send + Sync {
     fn get(&self) -> Result<Option<String>, StoreError>;
     fn set(&self, value: &str) -> Result<(), StoreError>;
     fn delete(&self) -> Result<(), StoreError>;
-}
-
-/// The production slot: `keychain.rs` under
-/// [`KeychainDomain::SmimeSigning`]. A missing or unavailable
-/// Secret Service surfaces as one clear [`StoreError`].
-pub(crate) struct KeychainSlot;
-
-impl SecretSlot for KeychainSlot {
-    fn get(&self) -> Result<Option<String>, StoreError> {
-        crate::keychain::get(KeychainDomain::SmimeSigning, ACCOUNT)
-            .map_err(|_| StoreError::Backend(NO_SECRET_STORE_MESSAGE))
-    }
-
-    fn set(&self, value: &str) -> Result<(), StoreError> {
-        crate::keychain::set(KeychainDomain::SmimeSigning, ACCOUNT, value)
-            .map_err(|_| StoreError::Backend(NO_SECRET_STORE_MESSAGE))
-    }
-
-    fn delete(&self) -> Result<(), StoreError> {
-        crate::keychain::delete(KeychainDomain::SmimeSigning, ACCOUNT)
-            .map_err(|_| StoreError::Backend(NO_SECRET_STORE_MESSAGE))
-    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -131,17 +104,6 @@ pub enum ImportError {
 pub struct AppIdentityStore<S: SecretSlot> {
     slot: S,
     lock: Mutex<()>,
-}
-
-impl AppIdentityStore<KeychainSlot> {
-    /// The store backed by the OS secret store (Secret Service on
-    /// Linux, through `keychain.rs`).
-    pub fn keychain() -> Self {
-        Self {
-            slot: KeychainSlot,
-            lock: Mutex::new(()),
-        }
-    }
 }
 
 impl<S: SecretSlot> AppIdentityStore<S> {
@@ -335,11 +297,11 @@ impl<S: SecretSlot> SigningIdentityStore for AppIdentityStore<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::smime::pkcs12::test_support::*;
-    use crate::smime::pkcs12::Pkcs12Error;
-    use crate::smime::sign::{sign_for_send, NotSignable};
-    use crate::smime::trust::MockTrustVerifier;
-    use crate::smime::{verify, SmimeOutcome};
+    use crate::pkcs12::test_support::*;
+    use crate::pkcs12::Pkcs12Error;
+    use crate::sign::{sign_for_send, NotSignable};
+    use crate::trust::MockTrustVerifier;
+    use crate::{verify, SmimeOutcome};
 
     const PASSWORD: &str = "test-password";
     const SIMPLE: &[u8] = b"From: Alice Example <alice@example.com>\r\n\
@@ -406,7 +368,7 @@ Hello signed world.\r\n";
         assert_eq!(imported.addresses, vec!["alice@example.com".to_string()]);
         assert_eq!(
             imported.candidate.key_kind,
-            crate::smime::sign::SigningKeyKind::Rsa
+            crate::sign::SigningKeyKind::Rsa
         );
 
         let for_alice = store

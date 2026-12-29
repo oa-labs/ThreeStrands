@@ -143,7 +143,7 @@ mod tests {
     use x509_cert::Certificate;
 
     use super::{validate, Anchors};
-    use crate::smime::TrustResult;
+    use crate::TrustResult;
 
     const ROOT_PEM: &[u8] = include_bytes!("../fixtures/test-root-ca.pem");
     const INTERMEDIATE_PEM: &[u8] = include_bytes!("../fixtures/test-intermediate-ca.pem");
@@ -156,7 +156,7 @@ mod tests {
     /// rather than from hard-coded dates.
     fn validity_of(der: &[u8]) -> (SystemTime, SystemTime) {
         let cert = Certificate::from_der(der).expect("test certificate parses");
-        let meta = crate::smime::policy::certificate_metadata(&cert, der);
+        let meta = crate::policy::certificate_metadata(&cert, der);
         (meta.not_before, meta.not_after)
     }
 

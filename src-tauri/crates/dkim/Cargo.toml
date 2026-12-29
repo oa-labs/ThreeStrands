@@ -1,0 +1,16 @@
+[package]
+name = "threestrands-dkim"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../../LICENSE"
+
+[dependencies]
+base64 = "0.22"
+ed25519-dalek = "3"
+rsa = { version = "0.10", default-features = false, features = ["std", "encoding", "pkcs1v15"] }
+sha2 = "0.11"
+threestrands-dns = { path = "../dns" }
+
+[dev-dependencies]
+rand = "0.10"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

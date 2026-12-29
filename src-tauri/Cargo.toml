@@ -7,6 +7,21 @@ license-file = "../LICENSE"
 edition = "2021"
 default-run = "threestrands"
 
+[workspace]
+resolver = "2"
+members = [
+    ".",
+    "crates/dns",
+    "crates/dkim",
+    "crates/smime",
+]
+default-members = [
+    ".",
+    "crates/dns",
+    "crates/dkim",
+    "crates/smime",
+]
+
 # Tauri discovers Cargo binaries when assembling installers. Keep the
 # developer evaluator out of ordinary builds and distributed app bundles.
 [features]
@@ -95,23 +110,18 @@ threestrands-sync-core = { path = "../crates/sync-core" }
 threestrands-sync-envelope = { path = "../crates/sync-envelope" }
 threestrands-sync-protocol = { path = "../crates/sync-protocol" }
 threestrands-sync-transport = { path = "../crates/sync-transport" }
+threestrands-dns = { path = "crates/dns" }
+threestrands-dkim = { path = "crates/dkim" }
+threestrands-smime = { path = "crates/smime" }
 csv = "1"
 # --- Mail Verification (docs/mail-verification-plan.md) -------------------
-# Phase 1 verifies inbound S/MIME signatures and DKIM; nothing here signs,
-# decrypts, or generates keys, so builder/encryption features stay off.
-# `cms` has no stable release on the der 0.8 stack yet: keep the exact
-# pre-release pinned and re-vet on every bump.
-cms = { version = "=0.3.0-rc.2", default-features = false, features = ["std"] }
+# `x509-cert` is used by `provider::imap::signing_route`; the rest of S/MIME
+# verification and signing lives in `threestrands-smime`.
 x509-cert = { version = "0.3", default-features = false, features = ["std"] }
 rsa = { version = "0.10", default-features = false, features = ["std", "encoding", "pkcs1v15"] }
 # S/MIME verification must still verify SHA-1-signed mail (and flag it weak)
 # rather than refuse it unread.
 sha1 = "0.11"
-# X.509 path validation for S/MIME signer trust on Linux
-# (smime/trust/pathval.rs), compiled on every target so its tests run on all
-# of them. Already compiled everywhere through rustls with these features;
-# declaring them adds no crate to Cargo.lock.
-rustls-webpki = { version = "0.103", default-features = false, features = ["std", "ring"] }
 rustls-pki-types = { version = "1", features = ["std"] }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
 p384 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
@@ -169,9 +179,6 @@ libc = "0.2"
 # launch_args.rs) is built in so it needs no zbus dependency. macOS delivers
 # second launches to the running app itself.
 
-# S/MIME signer trust on Linux (smime/trust/linux.rs) loads the system roots.
-# Already compiled into the Linux build through rustls-platform-verifier;
-# declaring it adds no crate to Cargo.lock.
 [target.'cfg(target_os = "linux")'.dependencies]
 # Secret Service over libdbus instead of zbus (RUSTSEC-2026-0724); links the
 # system libdbus already used by tao, with pure-Rust session encryption and
@@ -180,20 +187,6 @@ libc = "0.2"
 # dbus-secret-service --precise 4.1.0`); 4.2 requires libc >=0.2.191, which
 # would bump `libc` out of its vetted version. Re-vet `libc` before relaxing.
 dbus-secret-service-keyring-store = { version = "=1.0.1", default-features = false, features = ["crypto-rust"] }
-rustls-native-certs = "0.8"
-# S/MIME signing on Linux (smime/pkcs12.rs) imports a PKCS#12 (.p12/.pfx)
-# file, since Linux has no system certificate store with private keys.
-# Developer-approved 2026-12-22: pkcs12 for the PFX/SafeBag types and the
-# PKCS#12 MAC key derivation, pkcs5 for the PBES2 parameter types only, and
-# pbkdf2. We decrypt PBES2 (AES-CBC) ourselves with aes/cbc, also used by
-# dbus-secret-service's Secret Service session encryption on Linux. No des: files
-# with legacy 3DES/RC2 encryption are refused with a re-export hint.
-# Repeated under [dev-dependencies] so the parser's tests run everywhere.
-pkcs12 = { version = "=0.2.0-rc.0", default-features = false, features = ["kdf"] }
-pkcs5 = { version = "0.8.1", default-features = false, features = ["alloc"] }
-pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac"] }
-aes = "0.9"
-cbc = { version = "0.2", features = ["alloc"] }
 
 # Default-app registration (Settings → Default Apps) and relaunching after an
 # update, both through NSWorkspace; Files previews through Quick Look; the
@@ -220,12 +213,6 @@ objc2-core-audio-types = { version = "0.3", default-features = false, features =
 # Linux, and Android builds need no cmake or libclang. `.cargo/config.toml`
 # sets whisper.cpp's build options (GGML_NATIVE=OFF, the deployment target).
 whisper-rs = { version = "0.16", default-features = false, features = ["metal"] }
-# S/MIME signer trust (smime/trust/macos.rs) through Security.framework.
-# Already in the tree through apple-native-keyring-store and rustls-platform-verifier
-# with these features; declaring them adds no crate to Cargo.lock.
-security-framework = "3"
-security-framework-sys = "2"
-core-foundation = "0.10"
 
 # Files previews on Windows: the Shell thumbnail provider (IShellItemImageFactory,
 # the Explorer thumbnail pipeline — the same IThumbnailProvider extensions Quick
@@ -267,13 +254,8 @@ tokio = { version = "1", features = ["test-util"] }
 # verifier's reject/accept tests run against real DER bytes rather than a
 # hand-rolled fixture (src/provider/imap/tls.rs).
 rcgen = "0.14"
-# Test-only copies of the Linux PKCS#12 import dependencies (see the Linux
-# target section), so smime/pkcs12.rs is tested on every platform.
-pkcs12 = { version = "=0.2.0-rc.0", default-features = false, features = ["kdf"] }
-pkcs5 = { version = "0.8.1", default-features = false, features = ["alloc"] }
-pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac"] }
-aes = "0.9"
-cbc = { version = "0.2", features = ["alloc"] }
+# Enables PKCS#12 import and AppIdentityStore on non-Linux targets for tests.
+threestrands-smime = { path = "crates/smime", features = ["pkcs12-import"] }
 
 # Line tables keep file/line backtraces while making debug builds far
 # smaller than full debug info.

@@ -6068,7 +6068,6 @@ dependencies = [
 name = "threestrands"
 version = "0.220.7"
 dependencies = [
- "aes 0.9.3",
  "apple-native-keyring-store",
  "argon2",
  "async-imap",
@@ -6077,12 +6076,9 @@ dependencies = [
  "base64 0.22.1",
  "block2",
  "calcard",
- "cbc 0.2.1",
  "chacha20poly1305",
  "chrono",
  "chrono-tz",
- "cms",
- "core-foundation 0.10.1",
  "csv",
  "dbus-secret-service-keyring-store",
  "ed25519-dalek",
@@ -6114,11 +6110,8 @@ dependencies = [
  "open",
  "p256",
  "p384",
- "pbkdf2",
  "pdf-extract",
  "percent-encoding",
- "pkcs12",
- "pkcs5",
  "png 0.17.16",
  "quick-xml 0.42.0",
  "rand 0.10.3",
@@ -6129,13 +6122,9 @@ dependencies = [
  "rsa",
  "rusqlite",
  "rustls",
- "rustls-native-certs",
  "rustls-pki-types",
  "rustls-platform-verifier",
- "rustls-webpki",
  "schemars 1.2.2",
- "security-framework",
- "security-framework-sys",
  "serde",
  "serde_bytes",
  "serde_json",
@@ -6149,8 +6138,11 @@ dependencies = [
  "tauri-plugin-window-state",
  "tempfile",
  "thiserror 2.0.21",
+ "threestrands-dkim",
+ "threestrands-dns",
  "threestrands-mail-mime",
  "threestrands-mail-text",
+ "threestrands-smime",
  "threestrands-sync-core",
  "threestrands-sync-envelope",
  "threestrands-sync-protocol",
@@ -6167,6 +6159,30 @@ dependencies = [
  "xattr",
  "zip",
  "zstd",
+]
+
+[[package]]
+name = "threestrands-dkim"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "rand 0.10.3",
+ "rsa",
+ "sha2 0.11.0",
+ "threestrands-dns",
+ "tokio",
+]
+
+[[package]]
+name = "threestrands-dns"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "libc",
+ "thiserror 2.0.21",
+ "tokio",
+ "windows",
 ]
 
 [[package]]
@@ -6191,6 +6207,43 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "mail-parser",
+]
+
+[[package]]
+name = "threestrands-smime"
+version = "0.1.0"
+dependencies = [
+ "aes 0.9.3",
+ "base64 0.22.1",
+ "cbc 0.2.1",
+ "chrono",
+ "cms",
+ "core-foundation 0.10.1",
+ "ed25519-dalek",
+ "hex",
+ "mail-builder",
+ "md-5 0.11.0",
+ "p256",
+ "p384",
+ "pbkdf2",
+ "pkcs12",
+ "pkcs5",
+ "rand 0.10.3",
+ "rcgen",
+ "rsa",
+ "rustls-native-certs",
+ "rustls-pki-types",
+ "rustls-webpki",
+ "security-framework",
+ "security-framework-sys",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2 0.11.0",
+ "thiserror 2.0.21",
+ "uuid",
+ "windows",
+ "x509-cert",
 ]
 
 [[package]]

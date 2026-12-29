@@ -78,9 +78,11 @@ async function collectPackageDirTargets(packageDir, targets) {
 export async function discoverLocalTargets(repoRoot) {
   const targets = new Set();
   await collectPackageDirTargets(join(repoRoot, "src-tauri"), targets);
-  for (const entry of await listDirIfExists(join(repoRoot, "crates"))) {
-    if (entry.isDirectory()) {
-      await collectPackageDirTargets(join(repoRoot, "crates", entry.name), targets);
+  for (const cratesDir of [join(repoRoot, "crates"), join(repoRoot, "src-tauri", "crates")]) {
+    for (const entry of await listDirIfExists(cratesDir)) {
+      if (entry.isDirectory()) {
+        await collectPackageDirTargets(join(cratesDir, entry.name), targets);
+      }
     }
   }
   return targets;

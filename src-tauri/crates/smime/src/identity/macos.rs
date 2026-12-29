@@ -50,12 +50,12 @@ use security_framework_sys::certificate::kSecPolicyAppleSMIME;
 use sha2::{Digest, Sha256};
 use x509_cert::Certificate;
 
-use crate::smime::policy;
-use crate::smime::sign::{
+use crate::policy;
+use crate::sign::{
     signing_candidate, NotSignable, SignError, SigningCandidate, SigningIdentityStore,
     SigningKeyKind, SmimeSigner, StoreError,
 };
-use crate::smime::MAX_CERTIFICATES;
+use crate::MAX_CERTIFICATES;
 
 /// `errSecItemNotFound`: a Keychain search with no matches reports
 /// this instead of an empty result.
@@ -413,7 +413,7 @@ mod tests {
         algorithm_for, chain_without_root, cms_ecdsa_signature, fingerprint_matches,
         MacosIdentityStore,
     };
-    use crate::smime::sign::{SigningIdentityStore, SigningKeyKind};
+    use crate::sign::{SigningIdentityStore, SigningKeyKind};
 
     const ROOT_CA_PEM: &[u8] = include_bytes!("../fixtures/test-root-ca.pem");
     const INTERMEDIATE_CA_PEM: &[u8] = include_bytes!("../fixtures/test-intermediate-ca.pem");

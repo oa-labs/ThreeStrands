@@ -112,13 +112,11 @@ pub fn platform_verifier() -> Box<dyn SmimeTrustVerifier> {
 }
 
 /// Scriptable verifier for tests: always returns the configured result.
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MockTrustVerifier {
     pub result: TrustResult,
 }
 
-#[cfg(test)]
 impl MockTrustVerifier {
     pub fn new(result: TrustResult) -> Self {
         Self { result }
@@ -129,7 +127,6 @@ impl MockTrustVerifier {
     }
 }
 
-#[cfg(test)]
 impl SmimeTrustVerifier for MockTrustVerifier {
     fn evaluate(
         &self,

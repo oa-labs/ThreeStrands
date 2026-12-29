@@ -5,7 +5,6 @@
 //! correctness weight.
 
 use super::*;
-use crate::dns::{DnsError, DnsName, MockResolver, TxtAnswer, TxtRecord};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use ed25519_dalek::{Signer, SigningKey};
 use rsa::pkcs1::EncodeRsaPublicKey;
@@ -14,6 +13,7 @@ use rsa::pkcs8::spki::EncodePublicKey;
 use rsa::sha2::Sha256 as RsaSha256;
 use std::sync::OnceLock;
 use std::time::Duration;
+use threestrands_dns::{DnsError, DnsName, MockResolver, TxtAnswer, TxtRecord};
 
 const NOW_SECS: u64 = 1_800_000_000;
 
