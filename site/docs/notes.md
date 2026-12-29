@@ -50,13 +50,19 @@ To copy a whole note, use **Copy Note** in the note's header or **Copy Note** in
 
 Pasting formatted text, such as from Google Docs, an email, or a web page, keeps its headings, paragraphs, lists, bold, and italics. Press <kbd>⌘/Ctrl + Shift + v</kbd> to paste as plain text instead.
 
-Use `/Checklist` for a square checklist or `/Task` for a round task. Round tasks also appear in **Tasks**, and checking one off in either place checks it off in both. Square checklists stay in their note.
+You can also [create tasks and checklists while you write](#note-tasks-and-checklists).
 
 Paste or drag a picture or file into a note to add it. Pictures show in the note, and other files show as a small label with their size; click either to open it in its usual app. **Files** lists them too, beside your mail attachments. A note can hold files up to 20 MB each. A file stays with its note until you delete the note from Trash, even if you remove it from the text.
 
 To make a note of your own, press <kbd>Shift</kbd>+<kbd>N</kbd> or click **New Note** and give it a title. Each title can be used once.
 
 ThreeStrands saves a note a moment after you stop typing, and again when you leave it or close the app. Text you haven't saved yet stays on this device, so it's still there if the app closes unexpectedly.
+
+## Create Tasks and Checklists {#note-tasks-and-checklists}
+
+To create a task from a note, type `- ( ) Sample todo in a note` on its own line, or type `/` and choose **Task**. The task has a round checkbox in the note and appears in **Tasks** after the note saves. Checking it off in either place checks it off in both. In Markdown, `- (x) Sample todo in a note` marks it complete.
+
+For a checklist that stays in the note, type `- [ ] Pack lunch` on its own line, or type `/` and choose **Checklist**. To send an existing checklist item to Tasks, open its menu under **Checklists and tasks** in the note's side panel and choose **Convert to Task**.
 
 ## Link Notes {#link-notes}
 
@@ -68,7 +74,7 @@ When you rename a note, ThreeStrands changes the links to it in your other notes
 
 Type `@` at the start of a word to find a contact, an email conversation, or a task by name, address, subject, or participant, and link it. A contact link opens the contact's record, a conversation link opens the email, and a task link opens the task. An email address you type stays plain text. After opening a contact from a note, press <kbd>Escape</kbd> to return to the note with your search kept.
 
-To start a note about a task, click **Add Note** in the task's details. To link a calendar event too, click the **+** beside **Links** in the side panel, or **Add link** when the note has no links yet. **Link to…** lets you choose a contact, conversation, task, or event and scroll or search through the list.
+To start a note about a task, click **Add Note** in the task's details. You can also [create a task directly in a note](#note-tasks-and-checklists). To link a calendar event too, click the **+** beside **Links** in the side panel, or **Add link** when the note has no links yet. **Link to…** lets you choose a contact, conversation, task, or event and scroll or search through the list.
 
 While reading a conversation in **Mail**, press <kbd>w</kbd> or choose **Add to Note…** from the conversation's **⋯** menu to add part of an email to a note. Select a passage first to quote it; otherwise the note gets a link to the conversation, and you can include the message's text. Choose the note (an upcoming meeting's note, today's note, a recent note, or a new one), tick any attachments or images to copy in, and press **Add to Note**. The notice offers **Open Note** and **Undo**. Images that an email loads from the web are not copied. A conversation, task, event, or contact that a note links to lists that note under **Notes** in its side panel, and a contact's details list the notes that mention them.
 

@@ -10,7 +10,7 @@ reviewed: 0.220.5
 - **From a conversation** — press <kbd>d</kbd>, or click **+ Add Task…** in the conversation's Tasks section. The task stays linked to the conversation.
 - **On its own** — press <kbd>3</kbd> for Tasks and click **Add Task…** (or press <kbd>d</kbd>).
 - **From a promise** — **Today** lists things you said you would do in your sent mail under **Emails** and **Commitments**; turn one into a task from there.
-- **In a note** — type `/Task` in a [note](notes.html#write) for a round task. It appears in **Tasks**, and checking it off in either place checks it off in both. **Open Note** in its details opens the note.
+- **In a note** — type `- ( ) Sample task` on its own line, or type `/` and choose **Task**. The [note task](notes.html#note-tasks-and-checklists) appears in **Tasks** after the note saves. **Open Note** in its details opens the source note.
 - **On Today** — type into **Add a task** at the end of the [Planning Inbox](today.html#plan-your-day).
 - **From a meeting recap** — tasks suggested by meeting recaps gather under the **From Meetings** filter in the [Planning Inbox](today.html#plan-your-day), separate from tasks you wrote yourself.
 
