@@ -144,8 +144,19 @@ impl Database {
             .as_object()
             .map(|object| object.keys().cloned().collect())
             .unwrap_or_default();
-        self.record_replicated_write(entity_type, entity_id, &fields, &payload)?;
-        Ok(true)
+        match self.record_replicated_write(entity_type, entity_id, &fields, &payload) {
+            Ok(()) => Ok(true),
+            Err(crate::db::DatabaseError::Validation(reason)) => {
+                log::warn!(
+                    target: "replicated_sync",
+                    "skipping backlog reconciliation for {} {}: {reason}",
+                    entity_type.as_str(),
+                    entity_id
+                );
+                Ok(false)
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Repairs the one durability gap `record_replicated_write` leaves open:
@@ -213,11 +224,16 @@ impl Database {
             }
         }
         for snippet in self.list_snippets()? {
-            if self.reconcile_one_entity(
-                EntityType::Snippet,
-                &snippet.id,
-                serde_json::to_value(&snippet).map_err(display)?,
-            )? {
+            let payload = serde_json::to_value(&snippet).map_err(display)?;
+            if let Err(reason) = EntityType::Snippet.validate_payload(&payload) {
+                log::warn!(
+                    target: "replicated_sync",
+                    "skipping legacy snippet {} during backlog reconciliation: {reason}",
+                    snippet.id
+                );
+                continue;
+            }
+            if self.reconcile_one_entity(EntityType::Snippet, &snippet.id, payload)? {
                 repaired += 1;
             }
         }

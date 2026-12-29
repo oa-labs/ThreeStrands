@@ -1366,6 +1366,56 @@ async fn a_note_at_its_size_limit_seals_and_reaches_a_peer() {
 }
 
 #[tokio::test]
+async fn a_snippet_at_its_size_limit_seals_and_reaches_a_peer() {
+    let (a, b) = (Database::open_memory(), Database::open_memory());
+    let transports = fake("shared");
+    let (ka, kb) = (test_keys(&a), test_keys(&b));
+    trust(&a, &kb);
+    trust(&b, &ka);
+    for database in [&a, &b] {
+        database.set_beta_features_enabled(true).unwrap();
+    }
+    assert_eq!(
+        threestrands_sync_protocol::MAX_SNIPPET_BODY_BYTES,
+        threestrands_sync_envelope::limits::MAX_VALUE_BYTES
+    );
+
+    // Oversized 30,000-char 4-byte UTF-8 snippet (120 KB) is refused locally
+    // and never poisons snapshot sealing for the device.
+    let emoji_over = "😀".repeat(30_000);
+    assert!(a.create_snippet("Too big", &emoji_over).is_err());
+
+    let limit = threestrands_sync_protocol::MAX_SNIPPET_BODY_BYTES;
+    let prefix = "Hi \n\"é ";
+    let suffix = "!";
+    let base = threestrands_sync_protocol::snippet_body_bytes(&format!("{prefix}{suffix}"));
+    let remaining = limit - base;
+    let repeats = remaining / 4;
+    let padding = remaining - repeats * 4;
+    let body = format!(
+        "{prefix}{}{}{suffix}",
+        "😀".repeat(repeats),
+        "a".repeat(padding)
+    );
+    assert_eq!(threestrands_sync_protocol::snippet_body_bytes(&body), limit);
+    assert!(body.chars().count() <= threestrands_sync_protocol::MAX_SNIPPET_BODY_CHARS);
+
+    let snippet = a.create_snippet("Big snippet", &body).unwrap();
+    a.record_local_entity_write(
+        EntityType::Snippet,
+        &snippet.id,
+        serde_json::to_value(&snippet).unwrap(),
+        None,
+    )
+    .unwrap();
+    push_local_state(&a, &ka, &transports).await.unwrap();
+    pull_from_transports(&b, &kb, &transports).await.unwrap();
+    let synced = b.list_snippets().unwrap();
+    assert_eq!(synced.len(), 1);
+    assert_eq!(synced[0].body, body);
+}
+
+#[tokio::test]
 async fn concurrent_edits_stay_a_visible_conflict_until_one_device_resolves_it() {
     let (database_a, database_b) = (Database::open_memory(), Database::open_memory());
     let transports = fake("shared");

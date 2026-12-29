@@ -23,8 +23,8 @@ use threestrands_sync_core::{
     Dot, EntityType, FieldKey, ReplicaState, StateValue, ENTITY_EXISTENCE_FIELD,
 };
 use threestrands_sync_envelope::{
-    DeviceId as EnvelopeDeviceId, ReplicaSnapshot, SequenceEntry, SnapshotField, SnapshotValue,
-    PROTOCOL_VERSION,
+    limits, DeviceId as EnvelopeDeviceId, ReplicaSnapshot, SequenceEntry, SnapshotField,
+    SnapshotValue, PROTOCOL_VERSION,
 };
 
 use super::replicated_sync::ensure_space_and_device;
@@ -205,6 +205,29 @@ pub fn record_replicated_write_in_transaction(
     fields: &BTreeSet<String>,
     payload: &Value,
 ) -> DbResult<()> {
+    if entity_id.is_empty() || entity_id.len() > limits::MAX_ENTITY_ID_BYTES {
+        return Err(DatabaseError::invalid(
+            "Synchronized record id exceeds the snapshot limit",
+        ));
+    }
+    let mut pending_fields: Vec<(String, Option<Value>)> = Vec::new();
+    for field in fields.iter().filter(|field| *field != "*") {
+        if field.is_empty() || field.len() > limits::MAX_FIELD_NAME_BYTES {
+            return Err(DatabaseError::invalid(format!(
+                "Synchronized field name '{field}' exceeds the snapshot limit"
+            )));
+        }
+        let value = payload.get(field).cloned().unwrap_or(Value::Null);
+        if is_clearable_text_field(entity_type.as_str(), field) && value.is_null() {
+            continue;
+        }
+        if threestrands_sync_protocol::json_value_bytes(&value) > limits::MAX_VALUE_BYTES {
+            return Err(DatabaseError::invalid(format!(
+                "Synchronized field '{field}' exceeds the snapshot limit"
+            )));
+        }
+        pending_fields.push((field.clone(), Some(value)));
+    }
     let device_id = ensure_space_and_device(tx)?;
     let device_hex = encode_id(&device_id);
     let creating = !entity_has_values(tx, entity_type, entity_id)?;
@@ -226,17 +249,11 @@ pub fn record_replicated_write_in_transaction(
         device_id,
         counter: counter as u64,
     };
-    let mut values: Vec<(String, Option<Value>)> = Vec::new();
+    let mut values: Vec<(String, Option<Value>)> = Vec::with_capacity(pending_fields.len() + 1);
     if creating {
         values.push((ENTITY_EXISTENCE_FIELD.to_string(), Some(Value::Bool(true))));
     }
-    for field in fields.iter().filter(|field| *field != "*") {
-        let value = payload.get(field).cloned().unwrap_or(Value::Null);
-        if is_clearable_text_field(entity_type.as_str(), field) && value.is_null() {
-            continue;
-        }
-        values.push((field.clone(), Some(value)));
-    }
+    values.extend(pending_fields);
     for (field, value) in values {
         let key = FieldKey {
             entity_type,
@@ -766,4 +783,84 @@ fn same_frontier_value(
         return true;
     }
     left == right
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn record_replicated_write_rejects_oversized_ids_fields_and_values_without_mutating_state() {
+        let db = Database::open_memory();
+        db.set_beta_features_enabled(true).unwrap();
+
+        let bad_id = "i".repeat(limits::MAX_ENTITY_ID_BYTES + 1);
+        assert!(matches!(
+            db.record_replicated_write(
+                EntityType::Snippet,
+                "",
+                &BTreeSet::from(["name".to_string()]),
+                &json!({"name": "ok"}),
+            ),
+            Err(DatabaseError::Validation(_))
+        ));
+        assert!(matches!(
+            db.record_replicated_write(
+                EntityType::Snippet,
+                &bad_id,
+                &BTreeSet::from(["name".to_string()]),
+                &json!({"name": "ok"}),
+            ),
+            Err(DatabaseError::Validation(_))
+        ));
+
+        let bad_field = "f".repeat(limits::MAX_FIELD_NAME_BYTES + 1);
+        assert!(matches!(
+            db.record_replicated_write(
+                EntityType::Snippet,
+                "s1",
+                &BTreeSet::from([bad_field.clone()]),
+                &json!({ (bad_field): "ok" }),
+            ),
+            Err(DatabaseError::Validation(_))
+        ));
+
+        let emoji_over = "😀".repeat(30_000);
+        assert!(matches!(
+            db.record_replicated_write(
+                EntityType::Snippet,
+                "s1",
+                &BTreeSet::from(["name".to_string(), "body".to_string()]),
+                &json!({"name": "big", "body": emoji_over}),
+            ),
+            Err(DatabaseError::Validation(_))
+        ));
+
+        let state = db.load_replica_state().unwrap();
+        assert!(state.fields().is_empty());
+        assert!(state.context().is_empty());
+        let local_state_rows: i64 = db
+            .test_connection()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM sync_local_state", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(local_state_rows, 0);
+
+        // A valid write still records cleanly afterward.
+        db.record_replicated_write(
+            EntityType::Snippet,
+            "s1",
+            &BTreeSet::from(["name".to_string(), "body".to_string()]),
+            &json!({"name": "ok", "body": "hello"}),
+        )
+        .unwrap();
+        assert_eq!(
+            db.resolve_field_winner(EntityType::Snippet, "s1", "body")
+                .unwrap(),
+            Some(json!("hello"))
+        );
+    }
 }

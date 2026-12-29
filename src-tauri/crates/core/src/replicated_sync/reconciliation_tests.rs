@@ -279,3 +279,51 @@ fn seeds_an_explicit_retention_choice() {
             .unwrap();
     assert_eq!(days, "365");
 }
+
+#[test]
+fn skips_legacy_oversized_snippet_without_blocking_reconciliation_or_sealing() {
+    let database = Database::open_memory();
+    database.set_beta_features_enabled(true).unwrap();
+    let oversized_body = "😀".repeat(30_000);
+    database
+        .test_connection()
+        .unwrap()
+        .execute(
+            "INSERT INTO snippets(id, name, body, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                "legacy-oversized",
+                "Huge",
+                oversized_body,
+                "2026-01-01T00:00:00Z"
+            ],
+        )
+        .unwrap();
+    let valid = database.create_snippet("Small", "Hello").unwrap();
+
+    let repaired = database.reconcile_replicated_sync_backlog().unwrap();
+    assert!(repaired >= 1);
+    assert!(!database
+        .entity_recorded(EntityType::Snippet, "legacy-oversized")
+        .unwrap());
+    assert!(database
+        .entity_recorded(EntityType::Snippet, &valid.id)
+        .unwrap());
+
+    let device_id = {
+        let mut connection = database.test_connection().unwrap();
+        let tx = connection.transaction().unwrap();
+        let device_id = ensure_space_and_device(&tx).unwrap();
+        tx.commit().unwrap();
+        device_id
+    };
+    let signing_key = SigningKey::generate(&mut os_rng());
+    let keys = LocalKeys {
+        signing_key,
+        k_epoch: [7u8; 32],
+        key_epoch: 0,
+        earlier_epoch_keys: BTreeMap::new(),
+        device_id: EnvelopeDeviceId::from_bytes(device_id),
+        sync_space_id: b"test-space".to_vec(),
+    };
+    assert!(database.seal_local_state(&keys, &[]).unwrap());
+}

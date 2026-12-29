@@ -21,12 +21,7 @@ impl Database {
     pub fn create_snippet(&self, name: &str, body: &str) -> DbResult<Snippet> {
         let name = name.trim();
         let body = body.trim();
-        if name.is_empty() {
-            return Err(DatabaseError::invalid("Snippet name cannot be empty"));
-        }
-        if body.is_empty() {
-            return Err(DatabaseError::invalid("Snippet body cannot be empty"));
-        }
+        validate_snippet_fields(name, body)?;
         let id = Uuid::new_v4().to_string();
         let created_at = Utc::now().to_rfc3339();
         self.with_connection(|connection| {
@@ -43,12 +38,7 @@ impl Database {
     pub fn update_snippet(&self, id: &str, name: &str, body: &str) -> DbResult<Snippet> {
         let name = name.trim();
         let body = body.trim();
-        if name.is_empty() {
-            return Err(DatabaseError::invalid("Snippet name cannot be empty"));
-        }
-        if body.is_empty() {
-            return Err(DatabaseError::invalid("Snippet body cannot be empty"));
-        }
+        validate_snippet_fields(name, body)?;
         self.with_connection(|connection| {
             let changed = connection.execute(
                 "UPDATE snippets SET name = ?1, body = ?2 WHERE id = ?3",
@@ -71,6 +61,27 @@ impl Database {
             Ok(())
         })
     }
+}
+
+fn validate_snippet_fields(name: &str, body: &str) -> DbResult<()> {
+    if name.is_empty() {
+        return Err(DatabaseError::invalid("Snippet name cannot be empty"));
+    }
+    if body.is_empty() {
+        return Err(DatabaseError::invalid("Snippet body cannot be empty"));
+    }
+    threestrands_sync_protocol::EntityType::Snippet
+        .validate_payload(&serde_json::json!({ "name": name, "body": body }))
+        .map_err(|error| match error.as_str() {
+            "name is invalid" => DatabaseError::invalid(format!(
+                "Snippet name is too long (at most {} characters).",
+                threestrands_sync_protocol::MAX_SNIPPET_NAME_CHARS
+            )),
+            "body is invalid" | "The snippet body is too long to sync" => DatabaseError::invalid(
+                "This snippet is too long to sync. Shorten it to save your changes.",
+            ),
+            _ => DatabaseError::invalid(error),
+        })
 }
 
 fn snippet_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Snippet> {
@@ -123,4 +134,57 @@ pub(super) fn insert_snippet_row(
 pub(super) fn delete_all_snippets(connection: &rusqlite::Connection) -> DbResult<()> {
     connection.execute("DELETE FROM snippets", [])?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use threestrands_sync_protocol::{
+        snippet_body_bytes, MAX_SNIPPET_BODY_BYTES, MAX_SNIPPET_BODY_CHARS, MAX_SNIPPET_NAME_CHARS,
+    };
+
+    #[test]
+    fn create_and_update_snippet_enforce_empty_char_and_byte_limits() {
+        let db = Database::open_memory();
+        assert_eq!(
+            db.create_snippet("   ", "body").unwrap_err().to_string(),
+            "Snippet name cannot be empty"
+        );
+        assert_eq!(
+            db.create_snippet("name", "   ").unwrap_err().to_string(),
+            "Snippet body cannot be empty"
+        );
+
+        let long_name = "n".repeat(MAX_SNIPPET_NAME_CHARS + 1);
+        assert!(db.create_snippet(&long_name, "body").is_err());
+
+        let ascii_over = "a".repeat(MAX_SNIPPET_BODY_CHARS + 1);
+        assert!(db.create_snippet("ascii", &ascii_over).is_err());
+
+        let emoji_over = "😀".repeat(30_000);
+        assert!(db.create_snippet("emoji", &emoji_over).is_err());
+        assert!(db.list_snippets().unwrap().is_empty());
+
+        let ascii_at_limit = "a".repeat(MAX_SNIPPET_BODY_CHARS);
+        let created = db.create_snippet("ok", &ascii_at_limit).unwrap();
+        assert_eq!(created.body.len(), MAX_SNIPPET_BODY_CHARS);
+
+        // Exact MAX_SNIPPET_BODY_BYTES JSON encoding (2 quotes + 24,575 * 4 + 2).
+        let emoji_at_limit = format!("{}aa", "😀".repeat(24_575));
+        assert_eq!(snippet_body_bytes(&emoji_at_limit), MAX_SNIPPET_BODY_BYTES);
+        let updated = db
+            .update_snippet(&created.id, "updated", &emoji_at_limit)
+            .unwrap();
+        assert_eq!(updated.body, emoji_at_limit);
+
+        // Failed update leaves existing row unchanged.
+        assert!(db
+            .update_snippet(&created.id, "broken", &emoji_over)
+            .is_err());
+        assert!(db.update_snippet(&created.id, &long_name, "short").is_err());
+        let stored = db.list_snippets().unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].name, "updated");
+        assert_eq!(stored[0].body, emoji_at_limit);
+    }
 }

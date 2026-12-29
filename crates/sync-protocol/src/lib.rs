@@ -19,11 +19,28 @@ pub const MAX_SYNCED_DRAFT_BYTES: usize = 512 * 1024;
 /// drafts leave room for everything else in one snapshot.
 pub const MAX_SYNCED_DRAFTS_TOTAL_BYTES: usize = 8 * 1024 * 1024;
 
+/// Maximum byte length of an entity id in a replica snapshot.
+/// Re-exported by `threestrands_sync_envelope::limits`.
+pub const MAX_ENTITY_ID_BYTES: usize = 320;
+/// Maximum byte length of a field name in a replica snapshot.
+/// Re-exported by `threestrands_sync_envelope::limits`.
+pub const MAX_FIELD_NAME_BYTES: usize = 200;
+/// Maximum serialized JSON byte length of a single field value in a replica
+/// snapshot. Re-exported by `threestrands_sync_envelope::limits` so protocol
+/// validation, replica writes, and snapshot sealing enforce one bound.
+pub const MAX_VALUE_BYTES: usize = 96 * 1024;
+
+pub const MAX_SNIPPET_NAME_CHARS: usize = 200;
+pub const MAX_SNIPPET_BODY_CHARS: usize = 32_000;
+/// Most bytes one snippet's body may take in a snapshot, measured as its
+/// JSON encoding (quotes and escapes included). Equal to `MAX_VALUE_BYTES`.
+pub const MAX_SNIPPET_BODY_BYTES: usize = MAX_VALUE_BYTES;
+
 /// Most bytes one note's body may take in a snapshot, measured as its JSON
 /// encoding (quotes and escapes included), which is how the envelope
-/// measures a field value. Equal to the envelope's `MAX_VALUE_BYTES`: the
-/// body is one field, so this is the most a snapshot can carry for it.
-pub const MAX_NOTE_BODY_BYTES: usize = 96 * 1024;
+/// measures a field value. Equal to `MAX_VALUE_BYTES`: the body is one
+/// field, so this is the most a snapshot can carry for it.
+pub const MAX_NOTE_BODY_BYTES: usize = MAX_VALUE_BYTES;
 /// Most characters in a note's title.
 pub const MAX_NOTE_TITLE_CHARS: usize = 200;
 /// Local indexes refuse partial results above these bounds.
@@ -168,10 +185,7 @@ impl EntityType {
             Self::Note => validate_note(object)?,
             Self::NoteAttachment => validate_note_attachment(object)?,
             Self::TaskAttachment => validate_task_attachment(object)?,
-            Self::Snippet => {
-                required_string(object, "name", 200)?;
-                required_string(object, "body", 32_000)?;
-            }
+            Self::Snippet => validate_snippet(object)?,
             Self::Signature => {
                 // Signature IDs also have a UTF-8 byte limit.
                 if required_string(object, "id", 128)?.len() > 128 {
@@ -242,6 +256,23 @@ impl EntityType {
             Self::Goal => validate_goal(object)?,
             Self::ContactGroup => validate_contact_group(object)?,
             Self::Contact => validate_contact(object)?,
+        }
+        for (key, value) in object {
+            // Portable signatures carry unchunked `html` / `text` up to
+            // `MAX_SIGNATURE_HTML_BYTES` / `MAX_SIGNATURE_TEXT_BYTES`; replication
+            // splits both into bounded `<kind>:<hash>:<index>` fields first.
+            if self == Self::Signature
+                && object.contains_key("html")
+                && matches!(key.as_str(), "html" | "text")
+            {
+                continue;
+            }
+            if key.is_empty() || key.len() > MAX_FIELD_NAME_BYTES {
+                return Err(format!("{key} field name is too large to sync"));
+            }
+            if json_value_bytes(value) > MAX_VALUE_BYTES {
+                return Err(format!("{key} is too large to sync"));
+            }
         }
         Ok(())
     }
@@ -456,6 +487,26 @@ fn validate_preferences(object: &Map<String, Value>) -> Result<(), String> {
         {
             return Err("A synchronized device name is invalid".to_string());
         }
+    }
+    Ok(())
+}
+
+/// Serialized JSON byte length of a field value, matching how the sync
+/// envelope measures a snapshot value.
+pub fn json_value_bytes(value: &Value) -> usize {
+    serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
+}
+
+/// The bytes a snippet body takes as a snapshot field value: its JSON encoding.
+pub fn snippet_body_bytes(body: &str) -> usize {
+    serde_json::to_vec(body).map_or(usize::MAX, |bytes| bytes.len())
+}
+
+fn validate_snippet(object: &Map<String, Value>) -> Result<(), String> {
+    required_string(object, "name", MAX_SNIPPET_NAME_CHARS)?;
+    let body = required_string(object, "body", MAX_SNIPPET_BODY_CHARS)?;
+    if snippet_body_bytes(body) > MAX_SNIPPET_BODY_BYTES {
+        return Err("The snippet body is too long to sync".into());
     }
     Ok(())
 }
@@ -2127,5 +2178,101 @@ mod offered_time_hold_tests {
         let newer = r#"{"id":"draft-1","subject":"Lunch","offeredTimes":[{"start":"2099-12-03T18:00:00Z","end":"2099-12-03T19:00:00Z"}]}"#;
         assert!(EntityType::Draft.validate_payload(&draft(older)).is_ok());
         assert!(EntityType::Draft.validate_payload(&draft(newer)).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod snippet_and_field_limit_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn snippet_payloads_enforce_char_and_json_byte_limits() {
+        let name_at_limit = "n".repeat(MAX_SNIPPET_NAME_CHARS);
+        let name_over = "n".repeat(MAX_SNIPPET_NAME_CHARS + 1);
+        assert!(EntityType::Snippet
+            .validate_payload(&json!({"name": name_at_limit, "body": "ok"}))
+            .is_ok());
+        assert!(EntityType::Snippet
+            .validate_payload(&json!({"name": name_over, "body": "ok"}))
+            .is_err());
+
+        let ascii_at_limit = "a".repeat(MAX_SNIPPET_BODY_CHARS);
+        let ascii_over = "a".repeat(MAX_SNIPPET_BODY_CHARS + 1);
+        assert!(EntityType::Snippet
+            .validate_payload(&json!({"name": "ok", "body": ascii_at_limit}))
+            .is_ok());
+        assert!(EntityType::Snippet
+            .validate_payload(&json!({"name": "ok", "body": ascii_over}))
+            .is_err());
+
+        // 30,000 4-byte UTF-8 characters fit under 32,000 chars but exceed 96 KB JSON bytes.
+        let emoji_over = "😀".repeat(30_000);
+        assert!(emoji_over.chars().count() < MAX_SNIPPET_BODY_CHARS);
+        assert!(snippet_body_bytes(&emoji_over) > MAX_SNIPPET_BODY_BYTES);
+        assert_eq!(
+            EntityType::Snippet
+                .validate_payload(&json!({"name": "ok", "body": emoji_over}))
+                .unwrap_err(),
+            "The snippet body is too long to sync"
+        );
+
+        // Exact MAX_VALUE_BYTES JSON encoding (2 quote bytes + 24,575 * 4 + 2 = 98,304).
+        let emoji_at_limit = format!("{}aa", "😀".repeat(24_575));
+        assert_eq!(snippet_body_bytes(&emoji_at_limit), MAX_SNIPPET_BODY_BYTES);
+        assert!(EntityType::Snippet
+            .validate_payload(&json!({"name": "ok", "body": emoji_at_limit}))
+            .is_ok());
+        let emoji_one_over = format!("{emoji_at_limit}a");
+        assert!(EntityType::Snippet
+            .validate_payload(&json!({"name": "ok", "body": emoji_one_over}))
+            .is_err());
+
+        // Control characters expand to 6-byte \uXXXX JSON escapes.
+        let escaped_over = "\x01".repeat(20_000);
+        assert!(escaped_over.chars().count() < MAX_SNIPPET_BODY_CHARS);
+        assert!(snippet_body_bytes(&escaped_over) > MAX_SNIPPET_BODY_BYTES);
+        assert!(EntityType::Snippet
+            .validate_payload(&json!({"name": "ok", "body": escaped_over}))
+            .is_err());
+    }
+
+    #[test]
+    fn validate_payload_enforces_envelope_per_field_limits_except_portable_signature_content() {
+        let oversized_extra = "x".repeat(MAX_VALUE_BYTES);
+        let task_with_oversized_field = json!({
+            "title": "Follow up",
+            "kind": "action",
+            "dueKind": "none",
+            "status": "open",
+            "extra": oversized_extra,
+        });
+        assert!(EntityType::Task
+            .validate_payload(&task_with_oversized_field)
+            .is_err());
+
+        let long_field_name = "f".repeat(MAX_FIELD_NAME_BYTES + 1);
+        let task_with_long_key = json!({
+            "title": "Follow up",
+            "kind": "action",
+            "dueKind": "none",
+            "status": "open",
+            (long_field_name): "ok",
+        });
+        assert!(EntityType::Task
+            .validate_payload(&task_with_long_key)
+            .is_err());
+
+        // Portable signatures may hold unchunked html/text larger than MAX_VALUE_BYTES;
+        // replication chunks them before writing to the replica.
+        let large_html = format!("<p>{}</p>", "a".repeat(MAX_VALUE_BYTES + 100));
+        assert!(EntityType::Signature
+            .validate_payload(&json!({
+                "id": "work",
+                "name": "Work",
+                "html": large_html,
+                "text": "hello",
+            }))
+            .is_ok());
     }
 }
