@@ -32,8 +32,7 @@ A profile reads as plain text until you edit it, so typing a shortcut while brow
 - If you leave Contacts, your edit waits for you to come back.
 - **New Contact** and **New Group** are unavailable until you save or discard the edit.
 
-- On a contact profile, **Enhance With AI** (when AI is enabled) can summarize recent mail with that person into contact details and notes.
-- In a conversation's side panel, **Upcoming meetings** shows scheduled events with the people on the thread alongside recent emails and shared files.
+Use **Enhance With AI** on a profile to summarize recent mail with that person into contact details and notes when AI is enabled. For upcoming events with the people in a conversation, check **Upcoming meetings** in the side panel beside recent emails and shared files.
 
 While composing or inviting, once someone is added, suggestions put people you email together first, marked **Often emailed with**, ahead of pinned contacts.
 
