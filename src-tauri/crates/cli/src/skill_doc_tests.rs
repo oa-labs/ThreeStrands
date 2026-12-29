@@ -4,7 +4,9 @@
 
 #[test]
 fn skill_doc_has_frontmatter_and_matches_cli_and_event_contracts() {
-    let skill = crate::skill_cli::SKILL_MD;
+    // Windows checkouts with core.autocrlf=true embed SKILL.md with CRLF.
+    let skill = crate::skill_cli::SKILL_MD.replace("\r\n", "\n");
+    let skill = skill.as_str();
 
     assert!(
         skill.starts_with("---\nname: threestrands\ndescription: "),
