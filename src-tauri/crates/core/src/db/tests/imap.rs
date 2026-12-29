@@ -1171,3 +1171,216 @@ fn gmail_thread_probe_plan_looks_up_locations_per_candidate_and_never_rescans_ca
         .iter()
         .all(|probe| probe.mailbox == "[Gmail]/All Mail"));
 }
+
+#[test]
+fn read_methods_preserve_absent_defaults_and_propagate_database_errors() {
+    let store = store();
+    assert_eq!(store.location_message_id("INBOX", 1, 1).unwrap(), None);
+    assert_eq!(store.generation().unwrap(), 0);
+    assert_eq!(store.thread_of_message("missing").unwrap(), None);
+    assert!(store.tokens_backfilled().unwrap());
+    assert_eq!(store.mailbox_sync_state("INBOX").unwrap(), None);
+    assert_eq!(store.mailbox_modseq("INBOX").unwrap(), None);
+    assert_eq!(store.sent_backfill_low_uid("Sent").unwrap(), None);
+    assert!(!store.any_backfill_incomplete().unwrap());
+    assert_eq!(store.mailbox_last_attempt("INBOX").unwrap(), 0);
+    assert_eq!(store.mailbox_last_visited_at("INBOX").unwrap(), 0);
+    assert_eq!(store.mailbox_visited_in_epoch("INBOX").unwrap(), 0);
+    assert_eq!(store.complete_walks().unwrap(), 0);
+    assert_eq!(store.hot_thread_emptied_at_walk("missing").unwrap(), None);
+    assert_eq!(store.thread_created_generation("missing").unwrap(), None);
+    store.prune_journal().unwrap();
+
+    // Leave imap_thread_aliases intact so hot_thread_emptied_at_walk fails on
+    // its imap_hot_threads query rather than alias resolution.
+    store
+        .database()
+        .with_connection(|connection| {
+            connection.execute_batch(
+                "DROP TABLE imap_locations;
+                 DROP TABLE imap_sync_state;
+                 DROP TABLE imap_threads;
+                 DROP TABLE imap_mailbox_sync_state;
+                 DROP TABLE imap_hot_threads;",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    assert!(store.location_message_id("INBOX", 1, 1).is_err());
+    assert!(store.generation().is_err());
+    assert!(store.thread_of_message("missing").is_err());
+    assert!(store.tokens_backfilled().is_err());
+    assert!(store.mailbox_sync_state("INBOX").is_err());
+    assert!(store.mailbox_modseq("INBOX").is_err());
+    assert!(store.sent_backfill_low_uid("Sent").is_err());
+    assert!(store.any_backfill_incomplete().is_err());
+    assert!(store.mailbox_last_attempt("INBOX").is_err());
+    assert!(store.mailbox_last_visited_at("INBOX").is_err());
+    assert!(store.mailbox_visited_in_epoch("INBOX").is_err());
+    assert!(store.complete_walks().is_err());
+    assert!(store.hot_thread_emptied_at_walk("missing").is_err());
+    assert!(store.thread_created_generation("missing").is_err());
+    assert!(store.prune_journal().is_err());
+
+    // Corrupt tokens_backfilled must return Err rather than Ok(true).
+    let corrupt_store = self::store();
+    corrupt_store
+        .database()
+        .with_connection(|connection| {
+            connection.execute(
+                "INSERT INTO imap_sync_state(account_id, generation, tokens_backfilled)
+                 VALUES (?1, 1, 'corrupt')",
+                [corrupt_store.account_id()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(corrupt_store.tokens_backfilled().is_err());
+}
+
+#[test]
+fn commit_sync_round_aborts_when_generation_or_existing_thread_read_fails() {
+    // Generation read failure inside transaction.
+    let gen_store = store();
+    gen_store
+        .commit_sync_round(&SyncRoundWrite {
+            thread_assignments: vec![("m1".into(), "t1".into())],
+            changed_threads: vec!["t1".into()],
+            ..Default::default()
+        })
+        .unwrap();
+    gen_store
+        .database()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE imap_sync_state SET generation = 'corrupt' WHERE account_id = ?1",
+                [gen_store.account_id()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(gen_store
+        .commit_sync_round(&SyncRoundWrite {
+            locations: vec![ImapLocation {
+                mailbox: "INBOX".into(),
+                uidvalidity: 1,
+                uid: 99,
+                message_id: "m-new".into(),
+                flags_json: "[]".into(),
+                modseq: None,
+            }],
+            thread_assignments: vec![("m-new".into(), "t-new".into())],
+            changed_threads: vec!["t-new".into()],
+            ..Default::default()
+        })
+        .is_err());
+    assert!(gen_store.locations_for_message("m-new").unwrap().is_empty());
+    assert_eq!(gen_store.journal_since(0).unwrap(), vec!["t1".to_string()]);
+    let stored_gen: String = gen_store
+        .database()
+        .with_connection(|connection| {
+            Ok(connection.query_row(
+                "SELECT generation FROM imap_sync_state WHERE account_id = ?1",
+                [gen_store.account_id()],
+                |row| row.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(stored_gen, "corrupt");
+
+    // Existing MIN(created_generation) read failure inside transaction.
+    let thread_store = store();
+    thread_store
+        .commit_sync_round(&SyncRoundWrite {
+            thread_assignments: vec![("m1".into(), "t1".into())],
+            changed_threads: vec!["t1".into()],
+            ..Default::default()
+        })
+        .unwrap();
+    thread_store
+        .database()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE imap_threads SET created_generation = 'corrupt'
+                 WHERE account_id = ?1 AND message_id = 'm1'",
+                [thread_store.account_id()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(thread_store
+        .commit_sync_round(&SyncRoundWrite {
+            thread_assignments: vec![("m2".into(), "t1".into())],
+            changed_threads: vec!["t1".into()],
+            ..Default::default()
+        })
+        .is_err());
+    assert_eq!(thread_store.generation().unwrap(), 1);
+    assert_eq!(thread_store.thread_of_message("m2").unwrap(), None);
+    assert!(thread_store.journal_since(1).unwrap().is_empty());
+}
+
+#[test]
+fn transactional_coverage_and_retirement_propagate_query_errors() {
+    // advance_coverage_epoch_if_complete propagates visited_in_epoch errors.
+    let coverage_store = store();
+    coverage_store.record_mailbox_attempt("INBOX").unwrap();
+    coverage_store
+        .database()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE imap_mailbox_sync_state SET visited_in_epoch = 'corrupt'
+                 WHERE account_id = ?1 AND mailbox = 'INBOX'",
+                [coverage_store.account_id()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(coverage_store
+        .advance_coverage_epoch_if_complete(&["INBOX".into()])
+        .is_err());
+
+    // retire_vanished_mailboxes propagates generation read errors and rolls back.
+    let retire_store = store();
+    catalog_mb(&retire_store, "INBOX");
+    catalog_mb(&retire_store, "Clients/Acme");
+    retire_store
+        .commit_sync_round(&SyncRoundWrite {
+            locations: vec![ImapLocation {
+                mailbox: "Clients/Acme".into(),
+                uidvalidity: 1,
+                uid: 1,
+                message_id: "imap:me@example.com:m1".into(),
+                flags_json: "[]".into(),
+                modseq: None,
+            }],
+            thread_assignments: vec![("imap:me@example.com:m1".into(), "imap:t:1".into())],
+            hot_threads: vec!["imap:t:1".into()],
+            changed_threads: vec!["imap:t:1".into()],
+            ..Default::default()
+        })
+        .unwrap();
+    retire_store
+        .database()
+        .with_connection(|connection| {
+            connection.execute(
+                "UPDATE imap_sync_state SET generation = 'corrupt' WHERE account_id = ?1",
+                [retire_store.account_id()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(retire_store
+        .retire_vanished_mailboxes(&["INBOX".into()])
+        .is_err());
+    assert!(retire_store
+        .mailboxes()
+        .unwrap()
+        .iter()
+        .any(|mailbox| mailbox.name == "Clients/Acme"));
+    assert!(!retire_store
+        .locations_in_mailbox("Clients/Acme")
+        .unwrap()
+        .is_empty());
+}
