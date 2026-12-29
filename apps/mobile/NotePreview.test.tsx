@@ -70,16 +70,55 @@ describe("mobile Markdown preview", () => {
     const html = renderPreview([
       '[[Library|Open Library]]',
       '[Read](https://example.com/article)',
+      '[Mail](mailto:a@example.com)',
+      '[Creds](https://user:pass@example.org/track)',
       '[Unsafe](javascript:alert%281%29)',
       '![Photo](https://example.com/track.png)',
       '![Receipt](attachment:test)',
-      '<button data-note-item="fake" onclick="alert(1)">Danger</button>',
+      '<script>alert(1)</script>',
+      '<img src="https://example.com/pixel.png" onerror="alert(1)">',
+      '<button aria-hidden="true" data-note-item="fake" data-extra="bad" onclick="alert(1)">Danger</button>',
     ].join("\n\n"), [], false);
     const result = document.createElement("div");
     result.innerHTML = html;
     expect(result.querySelector("[data-wiki]")).toHaveAttribute("data-wiki", "Library");
-    expect(result.querySelectorAll("[data-external]")).toHaveLength(1);
-    expect(result.querySelector("img,[data-note-item],[onclick],a")).toBeNull();
+    const external = [...result.querySelectorAll("[data-external]")].map(el => el.getAttribute("data-external"));
+    expect(external).toEqual(["https://example.com/article", "mailto:a@example.com"]);
+    expect(result.querySelector("img,script,[data-note-item],[data-extra],[aria-hidden],[onclick],a")).toBeNull();
+    expect(result.querySelectorAll("button")).toHaveLength(3);
+    expect(result).toHaveTextContent("Creds");
     expect(result).toHaveTextContent("Receipt");
+    expect(result).not.toHaveTextContent("alert(1)");
+  });
+
+  it("hides CRLF YAML frontmatter while keeping UTF-8 byte offsets aligned", () => {
+    const body = ["---", "title: Private metadata", "---", "Café ☕", "- [ ] Pack lunch", "- (x) Call library"].join("\r\n");
+    const square = item(body, "[ ]", "square-id", "Pack lunch", false);
+    const round = item(body, "(x)", "round-id", "Call library", true);
+    render(<NotePreview body={body} items={[square, round]} disabled={false} onCheck={vi.fn()} onWiki={vi.fn()} onUrl={vi.fn()} />);
+    expect(screen.queryByText(/Private metadata/)).toBeNull();
+    expect(screen.getByRole("checkbox", { name: "Pack lunch", checked: false })).toHaveClass("square");
+    expect(screen.getByRole("checkbox", { name: "Call library", checked: true })).toHaveClass("round");
+  });
+
+  it("preserves single line breaks, table alignment, and draft checkbox glyphs", () => {
+    const html = renderPreview([
+      "First line",
+      "Second line",
+      "",
+      "| Col | Num |",
+      "| :--- | ---: |",
+      "| A | 1 |",
+      "",
+      "- [ ] Draft checklist",
+      "- (x) Draft task",
+    ].join("\n"), [], false);
+    const result = document.createElement("div");
+    result.innerHTML = html;
+    expect(html).toContain("First line<br>Second line");
+    expect(result.querySelector("th")).toHaveAttribute("align", "left");
+    expect(result.querySelectorAll("th")[1]).toHaveAttribute("align", "right");
+    expect(result).toHaveTextContent("☐ Draft checklist");
+    expect(result).toHaveTextContent("☑ Draft task");
   });
 });

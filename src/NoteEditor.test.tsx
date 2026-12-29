@@ -579,7 +579,7 @@ describe("note links", () => {
     expect(noteLinkTarget(" http://example.com ")).toBe("http://example.com/");
     expect(noteLinkTarget("www.example.com")).toBe("https://www.example.com/");
     expect(noteLinkTarget("mailto:a@example.com")).toBe("mailto:a@example.com");
-    for (const href of ["javascript:alert(1)", "JAVASCRIPT:alert(1)", "file:///etc/passwd", "data:text/html,x", "threestrands://x", "relative/path", ""]) {
+    for (const href of ["javascript:alert(1)", "JAVASCRIPT:alert(1)", "file:///etc/passwd", "data:text/html,x", "threestrands://x", "https://user:pass@example.com", "relative/path", ""]) {
       expect(noteLinkTarget(href)).toBeNull();
     }
   });

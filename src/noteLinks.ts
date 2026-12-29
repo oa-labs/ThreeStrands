@@ -1,4 +1,5 @@
 import { openMessageLink } from "./mailtoLink";
+import { noteExternalHref } from "./noteMarkdown";
 
 /**
  * The address a link in a note may open, or null. Note text arrives from
@@ -11,13 +12,7 @@ export function noteLinkTarget(href: string): string | null {
   const value = /^<https?:\/\/[^<>]+>$/i.test(trimmed)
     ? trimmed.slice(1, -1).replaceAll("&amp;", "&")
     : trimmed;
-  if (/^www\./i.test(value)) return noteLinkTarget(`https://${value}`);
-  try {
-    const url = new URL(value);
-    return ["http:", "https:", "mailto:"].includes(url.protocol) ? url.href : null;
-  } catch {
-    return null;
-  }
+  return noteExternalHref(value, { allowMailto: true, allowBareWww: true });
 }
 
 /** Opens a note's link the way mail opens links: email addresses start a

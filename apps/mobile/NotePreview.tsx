@@ -1,14 +1,9 @@
-import DOMPurify from "dompurify";
-import { Marked, type Token, type Tokens } from "marked";
+import type { Token, Tokens } from "marked";
 import { useEffect, useMemo, useRef } from "react";
-import { splitWikiLink } from "../../src/noteWikiLinks";
-import { noteLinkTarget } from "../../src/noteLinks";
+import { escapeHtml } from "../../src/escapeHtml";
 import { parseNoteReference, type NoteItem } from "../../src/noteEntities";
+import { createNoteMarkdownParser, noteMarkdownSource, sanitizeNoteMarkdown } from "../../src/noteMarkdown";
 import { MEETINGS_HEADING } from "../../src/noteMeetings";
-
-const escaped = (text: string) => text.replace(/[&<>"']/g, char => ({
-  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-})[char]!);
 
 // Generated entries start with an event reference and use typed contact
 // references for attendees. Ordinary prose and nested notes keep their layout.
@@ -45,9 +40,12 @@ export function renderPreview(body: string, items: NoteItem[], disabled: boolean
     offset = item.markerEnd;
   }
   parts.push(decode.decode(bytes.subarray(offset)));
+  // Splice byte-offset markers before noteMarkdownSource normalizes line endings and strips frontmatter.
+  const source = noteMarkdownSource(parts.join(""));
 
   const meetings = new Set<Tokens.ListItem>();
-  const markdown = new Marked({
+  const markdown = createNoteMarkdownParser({
+    mode: "interactive",
     hooks: {
       processAllTokens(tokens) {
         if (!daily) return tokens;
@@ -79,13 +77,6 @@ export function renderPreview(body: string, items: NoteItem[], disabled: boolean
         const metadata = [this.parser.parseInline(meeting.time), ...attendees].join(" · ");
         return `<li class="meeting-item"><div class="meeting-title">${title}</div><div class="meeting-meta">${metadata}</div>${this.parser.parse(rest)}</li>`;
       },
-      html: ({ text }) => text.trimStart().startsWith("<!--") ? "" : escaped(text),
-      link({ href, tokens }) {
-        const target = noteLinkTarget(href);
-        const label = this.parser.parseInline(tokens);
-        return target ? `<button type="button" class="inline-link" data-external="${escaped(target)}">${label}</button>` : label;
-      },
-      image: ({ text }) => `<span class="muted">${escaped(text || "Image")}</span>`,
     },
     extensions: [{
       name: "noteItem", level: "inline",
@@ -98,27 +89,12 @@ export function renderPreview(body: string, items: NoteItem[], disabled: boolean
         const item = items[token.index as number];
         if (!item) return "";
         return `<button type="button" class="note-check ${item.task ? "round" : "square"}${item.id === focused ? " focused-task" : ""}"
-          data-note-item="${escaped(item.id)}" role="checkbox" aria-checked="${item.checked}"
-          aria-label="${escaped(item.title)}"${disabled ? " disabled" : ""}><span class="check-mark">${item.checked ? "✓" : ""}</span></button>`;
-      },
-    }, {
-      name: "wikiLink", level: "inline",
-      start: source => source.indexOf("[["),
-      tokenizer(source) {
-        const match = /^\[\[([^\][\n]+)\]\]/.exec(source);
-        if (match) return { type: "wikiLink", raw: match[0], ...splitWikiLink(match[1]) };
-      },
-      renderer(token) {
-        const { target, label } = token as Tokens.Generic & { target: string; label: string };
-        return target ? `<button type="button" class="inline-link" data-wiki="${escaped(target)}">${escaped(label)}</button>` : escaped(label);
+          data-note-item="${escapeHtml(item.id)}" role="checkbox" aria-checked="${item.checked}"
+          aria-label="${escapeHtml(item.title)}"${disabled ? " disabled" : ""}><span class="check-mark">${item.checked ? "✓" : ""}</span></button>`;
       },
     }],
   });
-  return DOMPurify.sanitize(markdown.parse(parts.join(""), { async: false }), {
-    ALLOWED_TAGS: ["div", "p", "br", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "blockquote", "strong", "em", "del", "hr", "pre", "code", "span", "button", "table", "thead", "tbody", "tr", "td", "th"],
-    ALLOWED_ATTR: ["class", "start", "type", "role", "aria-checked", "aria-label", "disabled", "data-note-item", "data-wiki", "data-external"],
-    ALLOW_DATA_ATTR: false,
-  });
+  return sanitizeNoteMarkdown(markdown.parse(source, { async: false }), "interactive");
 }
 
 export function NotePreview({ body, items, disabled, focused, daily, onCheck, onWiki, onUrl }: {

@@ -1,7 +1,7 @@
 import { diffLines } from "./noteConflicts";
 import { createNoteMarkdownParser, noteMarkdownSource, sanitizeNoteMarkdown } from "./noteMarkdown";
 
-const parser = createNoteMarkdownParser(false);
+const parser = createNoteMarkdownParser({ mode: "plain" });
 
 type Link = { label: string; href: string; kind: string };
 
@@ -34,7 +34,7 @@ function destinations(links: Link[]) {
 function displayLabel(link: Link): string {
   if (link.kind !== "link") return link.label;
   const label = document.createElement("template");
-  label.innerHTML = sanitizeNoteMarkdown(parser.parseInline(link.label, { async: false }), false);
+  label.innerHTML = sanitizeNoteMarkdown(parser.parseInline(link.label, { async: false }), "plain");
   return label.content.textContent ?? "";
 }
 
@@ -60,7 +60,7 @@ export function noteConflictPreview(shownBody: string, otherBody: string) {
       if (block.heading) sectionHeading = kind === "same" ? block.html : undefined;
       if (kind === "same") continue;
 
-      result.push(sanitizeNoteMarkdown((sectionHeading ?? "") + block.html, false));
+      result.push(sanitizeNoteMarkdown((sectionHeading ?? "") + block.html, "plain"));
       sectionHeading = undefined;
     }
     return result;
