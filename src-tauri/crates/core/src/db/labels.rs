@@ -153,7 +153,7 @@ impl Database {
             reason = "a tested lookup kept for callers outside a search query"
         )
     )]
-    pub fn label_ids_named(&self, account_id: &str, name: &str) -> DbResult<Vec<String>> {
+    pub(crate) fn label_ids_named(&self, account_id: &str, name: &str) -> DbResult<Vec<String>> {
         self.with_connection(|connection| {
             let mut statement = connection.prepare(
                 "SELECT label_id FROM account_labels

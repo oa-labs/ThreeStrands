@@ -380,7 +380,7 @@ pub struct ProviderCapabilities {
             reason = "reported by each provider; no production reader yet"
         )
     )]
-    pub provided_threads: bool,
+    pub(crate) provided_threads: bool,
     /// How this provider models user-visible labels. See [`LabelModel`].
     ///
     /// The frontend does not read this. Its label actions follow the
@@ -394,7 +394,7 @@ pub struct ProviderCapabilities {
             reason = "reported by each provider; no production reader yet"
         )
     )]
-    pub label_model: LabelModel,
+    pub(crate) label_model: LabelModel,
     /// Whether a message's delivery can be *verified* against a server-side
     /// sent copy. Gmail stores the sent message itself, so an uncertain send
     /// is resolved by looking it up with [`MailSend::find_sent_copy`]

@@ -1,11 +1,16 @@
 //! Shared seeded/empty database fixtures and isolated filesystem paths.
 
-use super::{recovery::insert_demo, Database, DbResult};
+#[cfg(test)]
+use super::recovery::insert_demo;
+use super::{Database, DbResult};
 use crate::mime::NormalizedMessage;
 use rusqlite::Connection;
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 use uuid::Uuid;
 
+#[cfg(test)]
 pub(super) fn database() -> Database {
     let database = Database::open_memory();
     let connection = database.connection().unwrap();
@@ -29,6 +34,7 @@ pub(super) fn database() -> Database {
 
 /// Removes `database()`'s seeded demo thread so a test can assert exact
 /// counts (e.g. retention pruning) without the seed data participating.
+#[cfg(test)]
 pub(super) fn clear_seed_threads(database: &Database) {
     let connection = database.connection().unwrap();
     connection.execute("DELETE FROM thread_search", []).unwrap();
@@ -77,6 +83,7 @@ impl Drop for TempDbPath {
     }
 }
 
+#[cfg(test)]
 pub(super) fn corrupt_header(path: &Path) {
     use std::io::{Seek, SeekFrom, Write};
     let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
@@ -84,6 +91,7 @@ pub(super) fn corrupt_header(path: &Path) {
     file.write_all(&[0u8; 16]).unwrap();
 }
 
+#[cfg(test)]
 pub(super) fn list_matching(dir: &Path, needle: &str) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .unwrap()
@@ -96,6 +104,7 @@ pub(super) fn list_matching(dir: &Path, needle: &str) -> Vec<String> {
 }
 
 /// Read every stored value in a trusted test table to detect partial writes.
+#[cfg(test)]
 pub(super) fn table_rows(database: &Database, table: &str) -> Vec<Vec<rusqlite::types::Value>> {
     let connection = database.connection().unwrap();
     let mut statement = connection
@@ -137,6 +146,7 @@ impl Database {
 }
 
 /// An in-memory database whose lock diagnostics use the given thresholds.
+#[cfg(test)]
 pub(super) fn database_with_lock_thresholds(
     thresholds: super::lock_diagnostics::Thresholds,
 ) -> Database {

@@ -30,26 +30,20 @@ mod tray;
 // shell stay intact.
 #[cfg(desktop)]
 pub(crate) use threestrands_cli::{cli, cli_help, daemon_cli, profiles_cli, token_cli};
-#[cfg(test)]
-pub(crate) use threestrands_core::test_util;
+#[cfg(desktop)]
+pub(crate) use threestrands_core::profiles;
 pub(crate) use threestrands_core::{
     agents, ai, attachment_reader, attachment_security, attachment_text, auth, availability,
-    backoff, body_unsubscribe, calendar, clock, contact_interchange, correspondence, credentials,
-    daily_plan, database_result, db, dkim, dns, draft_pull, draft_push, endpoint_origin,
-    enrollment, error, error_text, file_preview, google_oauth_json, html_escape, html_plain_text,
-    http_client, icalendar, image_format, image_proxy, imap_diagnostics, keychain, limits,
-    log_failure, mail_work, meeting_excerpt, meeting_follow_through, meeting_policy,
-    meeting_prep_sources, mime, models, net_safety, note_additions, note_entities, note_meetings,
-    notes, notes_export, notes_import, org_channels, pdf_worker, proposed_times, provider,
-    quoted_history, reconcile_accounts, recording, rekey_placeholder_account, replicated_sync,
-    restrict_data_dir_to_owner, restrict_dir_to_owner, run_database_task, s3_transport,
-    scheduled_send, schema, search_query, sender_trust, services, signatures, smime,
-    storage_maintenance, sync, sync_connectors, sync_folder, sync_policy, sync_projection,
-    transfer, transport_limits, transport_validation, unsubscribe_service, AccountRegistry,
-    AppError, AppResult, ConnectedAccount, MailSyncActivityEvent,
+    calendar, clock, contact_interchange, correspondence, credentials, daily_plan, database_result,
+    db, enrollment, file_preview, google_oauth_json, icalendar, image_format, image_proxy,
+    keychain, limits, log_failure, models, note_entities, note_meetings, notes_export,
+    notes_import, org_channels, pdf_worker, proposed_times, provider, reconcile_accounts,
+    recording, replicated_sync, run_database_task, s3_transport, scheduled_send, sender_trust,
+    services, signatures, smime, sync, sync_connectors, transfer, unsubscribe_service,
+    AccountRegistry, AppError, AppResult, ConnectedAccount,
 };
-#[cfg(desktop)]
-pub(crate) use threestrands_core::{app_startup, profiles};
+#[cfg(test)]
+pub(crate) use threestrands_core::{storage_maintenance, test_util, MailSyncActivityEvent};
 #[cfg(desktop)]
 pub(crate) use threestrands_mcp as mcp;
 #[cfg(desktop)]

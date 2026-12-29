@@ -817,7 +817,7 @@ impl Database {
         not(test),
         expect(dead_code, reason = "Phase 3 encryption reads harvested certificates")
     )]
-    pub fn smime_certificates_for(
+    pub(crate) fn smime_certificates_for(
         &self,
         account_id: &str,
         email: &str,
@@ -844,7 +844,7 @@ impl Database {
         not(test),
         expect(dead_code, reason = "Phase 3 encryption reads harvested certificates")
     )]
-    pub fn current_smime_certificate_for(
+    pub(crate) fn current_smime_certificate_for(
         &self,
         account_id: &str,
         email: &str,

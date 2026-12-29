@@ -2497,7 +2497,7 @@ fn a_v119_database_keeps_its_muted_senders_and_their_log_and_can_store_blocks() 
 /// A device enrolled in a protocol 3 sync group, as a v120 database
 /// holds it, with local data that must survive leaving the group.
 fn v120_database_in_a_protocol_3_group() -> Connection {
-    let mut connection = migrated();
+    let connection = migrated();
     connection
             .execute_batch(
                 "INSERT OR REPLACE INTO sync_spaces(id, active_epoch, recovery_public_key, lamport, enabled, recovery_x25519_public)
@@ -2616,7 +2616,7 @@ fn a_v120_device_outside_any_sync_group_gets_no_reset_notice() {
 /// A device enrolled in a protocol 4 sync group, as a v144 database
 /// holds it, with local data that must survive leaving the group.
 fn v144_database_in_a_protocol_4_group() -> Connection {
-    let mut connection = migrated();
+    let connection = migrated();
     connection
             .execute_batch(
                 "INSERT OR REPLACE INTO sync_spaces(id, active_epoch, recovery_public_key, lamport, enabled, recovery_x25519_public, recovery_mlkem_public)

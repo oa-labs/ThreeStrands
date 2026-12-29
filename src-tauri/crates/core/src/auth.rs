@@ -1695,7 +1695,7 @@ impl ImapCredential {
             reason = "production invalidation goes through the manager hook"
         )
     )]
-    pub fn invalidate(&self) {
+    pub(crate) fn invalidate(&self) {
         self.cache.lock().unwrap().clear();
     }
 
