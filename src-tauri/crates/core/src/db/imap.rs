@@ -305,7 +305,7 @@ impl ImapStateStore {
                     rusqlite::params![self.account_id, mailbox, uidvalidity, uid],
                     |row| row.get(0),
                 )
-                .ok())
+                .optional()?)
         })
     }
 
@@ -630,6 +630,7 @@ impl ImapStateStore {
                     [&self.account_id],
                     |row| row.get(0),
                 )
+                .optional()?
                 .unwrap_or(0);
             Ok(generation as u64)
         })
@@ -645,7 +646,7 @@ impl ImapStateStore {
                     rusqlite::params![self.account_id, message_id],
                     |row| row.get(0),
                 )
-                .ok())
+                .optional()?)
         })
     }
 
@@ -1109,7 +1110,7 @@ impl ImapStateStore {
                     [&self.account_id],
                     |row| row.get(0),
                 )
-                .ok();
+                .optional()?;
             // No row => brand-new account => nothing to backfill => done.
             Ok(done.map(|value| value != 0).unwrap_or(true))
         })
@@ -1208,7 +1209,7 @@ impl ImapStateStore {
                     rusqlite::params![self.account_id, mailbox],
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
-                .ok())
+                .optional()?)
         })
     }
 
@@ -1226,7 +1227,7 @@ impl ImapStateStore {
                     rusqlite::params![self.account_id, mailbox],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
-                .ok())
+                .optional()?)
         })
     }
 
@@ -1403,6 +1404,7 @@ impl ImapStateStore {
                         [&self.account_id],
                         |row| row.get(0),
                     )
+                    .optional()?
                     .unwrap_or(0);
                 let next = current + 1;
                 transaction.execute(
@@ -1446,7 +1448,7 @@ impl ImapStateStore {
                     rusqlite::params![self.account_id, mailbox],
                     |row| row.get::<_, Option<i64>>(0),
                 )
-                .ok()
+                .optional()?
                 .flatten())
         })
     }
@@ -1455,16 +1457,14 @@ impl ImapStateStore {
     /// non-NULL watermark, see [`Self::sent_backfill_low_uid`]).
     pub fn any_backfill_incomplete(&self) -> DbResult<bool> {
         self.database.with_connection(|connection| {
-            Ok(connection
-                .query_row(
-                    "SELECT EXISTS(
+            Ok(connection.query_row(
+                "SELECT EXISTS(
                          SELECT 1 FROM imap_mailbox_sync_state
                          WHERE account_id = ?1 AND backfill_low_uid IS NOT NULL
                      )",
-                    [&self.account_id],
-                    |row| row.get::<_, bool>(0),
-                )
-                .unwrap_or(false))
+                [&self.account_id],
+                |row| row.get::<_, bool>(0),
+            )?)
         })
     }
 
@@ -1600,6 +1600,7 @@ impl ImapStateStore {
                     rusqlite::params![self.account_id, mailbox],
                     |row| row.get(0),
                 )
+                .optional()?
                 .unwrap_or(0))
         })
     }
@@ -1640,6 +1641,7 @@ impl ImapStateStore {
                     rusqlite::params![self.account_id, mailbox],
                     |row| row.get::<_, i64>(0),
                 )
+                .optional()?
                 .unwrap_or(0))
         })
     }
@@ -1656,6 +1658,7 @@ impl ImapStateStore {
                     rusqlite::params![self.account_id, mailbox],
                     |row| row.get::<_, i64>(0),
                 )
+                .optional()?
                 .unwrap_or(0))
         })
     }
@@ -1677,6 +1680,7 @@ impl ImapStateStore {
                     [&self.account_id],
                     |row| row.get(0),
                 )
+                .optional()?
                 .unwrap_or(0);
             Ok(walks as u64)
         })
@@ -1737,7 +1741,7 @@ impl ImapStateStore {
                         rusqlite::params![self.account_id, mailbox],
                         |row| row.get(0),
                     )
-                    .ok();
+                    .optional()?;
                 if visited != Some(epoch) {
                     outstanding.push(mailbox.clone());
                 }
@@ -1818,7 +1822,7 @@ impl ImapStateStore {
                     rusqlite::params![self.account_id, resolved],
                     |row| row.get::<_, Option<i64>>(0),
                 )
-                .ok()
+                .optional()?
                 .flatten()
                 .map(|value| value as u64))
         })
@@ -1945,6 +1949,7 @@ impl ImapStateStore {
                     [&self.account_id],
                     |row| row.get(0),
                 )
+                .optional()?
                 .unwrap_or(0);
 
             // Idle round: do not bump the generation or touch the journal.
@@ -2045,7 +2050,7 @@ impl ImapStateStore {
                         rusqlite::params![self.account_id, thread_id],
                         |row| row.get(0),
                     )
-                    .ok()
+                    .optional()?
                     .flatten();
                 let created = existing.unwrap_or(next);
                 transaction.execute(
@@ -2253,7 +2258,7 @@ impl ImapStateStore {
                     rusqlite::params![self.account_id, thread_id],
                     |row| row.get(0),
                 )
-                .ok()
+                .optional()?
                 .flatten();
             Ok(created.map(|value| value as u64))
         })
@@ -2271,6 +2276,7 @@ impl ImapStateStore {
                     [&self.account_id],
                     |row| row.get(0),
                 )
+                .optional()?
                 .unwrap_or(0);
             let oldest_kept = current.saturating_sub(policy::JOURNAL_RETENTION_GENERATIONS as i64);
             connection.execute(
