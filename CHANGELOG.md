@@ -4,6 +4,36 @@ What's new in ThreeStrands, written for the people who use it. Each release's no
 
 ## Unreleased
 
+## 0.221.0 — 2026-12-29
+
+### New
+- On macOS, add **Install CLI Command** in **Settings → AI Features → Connected Assistants** and a `threestrands install-cli` command to symlink `threestrands` into `~/.local/bin` without admin privileges, showing a copyable `PATH` hint when needed.
+- Add an agent skill guide covering ThreeStrands workflows, safety rules, CLI commands, and MCP usage.
+- Add `threestrands skill` and `threestrands skill install` (`--target agents|claude|codex|cursor` or `--dir <DIR>`) so users can print or install the embedded Agent Skill guide without a repository checkout.
+- Add **Codex** MCP setup, a copyable CLI quick-start snippet after creating an access token, and **Agent Skill (SKILL.md)** install/copy controls in **Settings → AI Features → Connected Assistants**.
+- See open conversation tasks and sent-mail promises in the **Open Commitments** section of a contact’s detail panel.
+- Add an optional loopback-only **Streamable HTTP** MCP endpoint (`127.0.0.1:<port>/mcp`) in **Settings → AI Features → Connected Assistants** and via `threestrands daemon --http <ADDR|PORT>` so remote assistants such as Grok Bot can connect behind your own HTTPS tunnel using a revocable **Access Token** (`Authorization: Bearer <token>`).
+
+### Improved
+- From the CLI, `drafts send` and calendar writes that email attendees now automatically stage proposals in **Inbox Assistants** for review without requiring `--stage` (`--stage` remains accepted as a no-op, and `--stage=false` is refused).
+- Also expose `sender-history` under `contacts sender-history` alongside `mail sender-history`.
+- Refresh the `prepare_meeting` assistant prompt to use meeting context and recordings, and expand assistant startup instructions with guidance on local vs. server search, hidden data, and staging for review.
+- Expand the **Connected Assistants** help guide with copy-pasteable MCP, CLI/token/daemon, and skill setup commands.
+- Reorganized **Settings → Connected Assistants** into three focused pages — **Access & Permissions**, **Client Setup & Remote**, and **Tokens & Activity** — with a client setup selector, collapsed connection diagnostics, and more concise copy.
+- Polished **Connected Assistants** layout and alignment to match `DESIGN.md` and the rest of Settings, including full-width bordered token/client/activity rows, compact label-left forms, small copy buttons, and consistent toggle dividers and disclosure styling.
+- Help guides use shorter explanations, steps, and callouts. Each section has a compact control for copying a direct link.
+- Clarify in the Connected Assistants note tools, CLI help, and Agent Skill guide that a note's title is displayed separately above the body so assistants do not duplicate it as a leading heading.
+- Returning to **Notes** or reopening a recent note now restores your scroll position in long notes.
+- Task cards slide briefly into place when they move between board columns.
+
+### Fixed
+- Token-authenticated and headless requests for `send_draft` and attendee-emailing calendar writes now clearly explain that interactive approval is unavailable and to pass `stageForReview: true`, instead of reporting an unreachable server access level.
+- Access-level errors for token sessions now report when the token itself is the cap rather than blaming the server setting.
+- `threestrands install-cli --help` now prints the dedicated `install-cli` help text instead of the top-level help.
+- Prevented long MCP commands, JSON configs, and action buttons from overflowing past the right edge of the **Connected Assistants** settings panel by constraining section widths, wrapping control rows, and making code blocks scroll horizontally.
+- Fixed the `Revoke` button alignment in **Tokens & Activity**, the `Add to Claude Desktop` row spacing, and the manual Claude Desktop JSON hint copy.
+- Click the status circle on a task card to complete or reopen the task. Use the three-dot menu to choose a specific column.
+
 ## 0.220.7 — 2026-12-28
 
 ### Fixed
