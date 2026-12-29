@@ -4,7 +4,7 @@ import { saveAiCatalogPrices, saveAiCustomEndpointId, saveAiCustomEndpoints, sav
 import { mailClient } from "./data/client";
 import type { InboxAgentsSnapshot } from "./domain";
 import { MCP_PROPOSALS_CHANGED_EVENT, type McpProposal } from "./mcpSettings";
-import { readCurrentAiRunConfig, useInboxAgents } from "./useInboxAgents";
+import { __resetInboxAgentAiSyncForTest, readCurrentAiRunConfig, useInboxAgents } from "./useInboxAgents";
 
 const invokeMock = vi.hoisted(() => vi.fn());
 const listenMock = vi.hoisted(() => vi.fn());
@@ -83,6 +83,7 @@ function sampleSnapshot(): InboxAgentsSnapshot {
 
 describe("useInboxAgents", () => {
   beforeEach(() => {
+    __resetInboxAgentAiSyncForTest();
     localStorage.clear();
     invokeMock.mockReset();
     listenMock.mockReset();
@@ -313,7 +314,10 @@ describe("useInboxAgents", () => {
 });
 
 describe("readCurrentAiRunConfig", () => {
-  beforeEach(() => localStorage.clear());
+  beforeEach(() => {
+    __resetInboxAgentAiSyncForTest();
+    localStorage.clear();
+  });
 
   it("includes main and fast model prices with user overrides taking precedence over catalog prices", () => {
     saveAiProvider("openrouter");
@@ -384,5 +388,152 @@ describe("readCurrentAiRunConfig", () => {
       modelPrice: null,
       fastModelPrice: null,
     });
+  });
+});
+
+describe("Inbox Assistants AI config sync", () => {
+  beforeEach(() => {
+    __resetInboxAgentAiSyncForTest();
+    localStorage.clear();
+    invokeMock.mockReset();
+    listenMock.mockReset();
+    invokeMock.mockResolvedValue([]);
+    listenMock.mockResolvedValue(vi.fn());
+    vi.spyOn(mailClient, "getInboxAgentsSnapshot").mockResolvedValue(sampleSnapshot());
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("syncs null when AI is turned off while Settings is still open", async () => {
+    const sync = vi.spyOn(mailClient, "syncInboxAgentAiConfig").mockResolvedValue();
+    saveAiProvider("openai");
+    saveAiModel("gpt-4o-mini");
+
+    renderHook(() => useInboxAgents(null, true));
+    await waitFor(() => expect(sync).toHaveBeenCalled());
+    const callsBeforeNone = sync.mock.calls.length;
+
+    act(() => {
+      saveAiProvider("none");
+    });
+
+    await waitFor(() =>
+      expect(sync.mock.calls[sync.mock.calls.length - 1]?.[0]).toBeNull(),
+    );
+    expect(sync.mock.calls.slice(callsBeforeNone).every(([config]) => config === null)).toBe(true);
+  });
+
+  it("logs, surfaces, and retries on backoff after a transient rejection", async () => {
+    vi.useFakeTimers();
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const sync = vi
+      .spyOn(mailClient, "syncInboxAgentAiConfig")
+      .mockRejectedValueOnce(new Error("db locked"))
+      .mockResolvedValue();
+    saveAiProvider("openai");
+    saveAiModel("gpt-4o-mini");
+
+    const { result } = renderHook(() => useInboxAgents(null, false));
+    await act(async () => {});
+
+    expect(sync).toHaveBeenCalledTimes(1);
+    expect(consoleError).toHaveBeenCalledWith(
+      "Failed to sync AI settings to Inbox Assistants:",
+      expect.any(Error),
+    );
+    expect(result.current.error).toContain("Inbox Assistants");
+    expect(result.current.error).toContain("db locked");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+
+    expect(sync).toHaveBeenCalledTimes(2);
+    expect(result.current.error).toBe("");
+  });
+
+  it("retries on focus after backoff retries are exhausted", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let shouldFail = true;
+    const sync = vi.spyOn(mailClient, "syncInboxAgentAiConfig").mockImplementation(async () => {
+      if (shouldFail) throw new Error("db locked");
+    });
+    saveAiProvider("openai");
+    saveAiModel("gpt-4o-mini");
+
+    const { result } = renderHook(() => useInboxAgents(null, false));
+    await act(async () => {});
+    expect(sync).toHaveBeenCalledTimes(1);
+
+    for (const delay of [1000, 2000, 4000, 8000, 15000]) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(delay);
+      });
+    }
+    expect(sync).toHaveBeenCalledTimes(6);
+    expect(result.current.error).toContain("db locked");
+
+    shouldFail = false;
+    const callsBeforeFocus = sync.mock.calls.length;
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await act(async () => {});
+
+    expect(sync.mock.calls.length).toBeGreaterThan(callsBeforeFocus);
+    expect(result.current.error).toBe("");
+  });
+
+  it("retries when refresh() is called (the Try Again path)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let shouldFail = true;
+    const sync = vi.spyOn(mailClient, "syncInboxAgentAiConfig").mockImplementation(async () => {
+      if (shouldFail) throw new Error("db locked");
+    });
+    saveAiProvider("openai");
+    saveAiModel("gpt-4o-mini");
+
+    const { result } = renderHook(() => useInboxAgents(null, false));
+    await waitFor(() => expect(result.current.error).toContain("db locked"));
+    const callsBeforeRefresh = sync.mock.calls.length;
+
+    shouldFail = false;
+    await act(async () => {
+      await result.current.refresh();
+    });
+
+    await waitFor(() => expect(result.current.error).toBe(""));
+    expect(sync.mock.calls.length).toBeGreaterThan(callsBeforeRefresh);
+  });
+
+  it("serializes overlapping syncs and writes the newest config last", async () => {
+    let resolveFirst!: () => void;
+    const firstCall = new Promise<void>((resolve) => {
+      resolveFirst = () => resolve();
+    });
+    const sync = vi
+      .spyOn(mailClient, "syncInboxAgentAiConfig")
+      .mockImplementationOnce(() => firstCall)
+      .mockResolvedValue();
+    saveAiProvider("openai");
+    saveAiModel("gpt-4o-mini");
+
+    renderHook(() => useInboxAgents(null, false));
+    await waitFor(() => expect(sync).toHaveBeenCalledTimes(1));
+    expect(sync.mock.calls[0][0]).toMatchObject({ provider: "openai", model: "gpt-4o-mini" });
+
+    await act(async () => {
+      saveAiProvider("none");
+    });
+    expect(sync).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveFirst();
+    });
+    await waitFor(() => expect(sync).toHaveBeenCalledTimes(2));
+    expect(sync.mock.calls[1][0]).toBeNull();
   });
 });
