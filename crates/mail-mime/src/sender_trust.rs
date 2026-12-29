@@ -7,6 +7,7 @@
 //! a header value whose provenance a caller has already established.
 
 use crate::mime::{MimePart, RawMessage};
+use mail_parser::MessageParser;
 use serde::Serialize;
 
 /// Authentication verdicts for one message. Each verdict is `pass` when
@@ -105,12 +106,15 @@ pub fn message_trust(message: &RawMessage) -> MessageTrust {
         .map(address_of)
         .map(|address| domain_of(&address))
         .unwrap_or_default();
-    let reply_to = header(payload, "Reply-To")
-        .map(address_of)
-        .filter(|address| address.contains('@'))
-        .filter(|address| {
-            !from_domain.is_empty() && !same_organization(&domain_of(address), &from_domain)
-        });
+    let reply_to = if from_domain.is_empty() {
+        None
+    } else {
+        header(payload, "Reply-To")
+            .map(addresses_of)
+            .into_iter()
+            .flatten()
+            .find(|address| !same_organization(&domain_of(address), &from_domain))
+    };
     MessageTrust {
         from_domain,
         authentication: None,
@@ -273,17 +277,59 @@ fn header<'a>(part: &'a MimePart, name: &str) -> Option<&'a str> {
         .map(|header| header.value.as_str())
 }
 
+/// Unfolds RFC 5322 continuation lines (`CRLF`/`LF` followed by WSP) into a
+/// single line and stops at any bare line break so untrusted header values
+/// cannot terminate the header block or inject additional headers.
+fn unfold_header_value(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\r' || ch == '\n' {
+            if ch == '\r' && chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            if matches!(chars.peek(), Some(' ' | '\t')) {
+                out.push(' ');
+            } else {
+                break;
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Valid email addresses parsed from an RFC 5322 address header, lowercased.
+fn addresses_of(value: &str) -> Vec<String> {
+    let single_line = unfold_header_value(value);
+    let raw = format!("From: {single_line}\r\n\r\n");
+    let Some(message) = MessageParser::default().parse(raw.as_bytes()) else {
+        return Vec::new();
+    };
+    let Some(addresses) = message.from() else {
+        return Vec::new();
+    };
+    addresses
+        .iter()
+        .filter_map(|address| {
+            let email = address
+                .address()?
+                .trim()
+                .trim_matches(|character| character == '"' || character == '\'')
+                .to_ascii_lowercase();
+            let (local, domain) = email.rsplit_once('@')?;
+            if local.trim().is_empty() || domain.trim().is_empty() {
+                return None;
+            }
+            Some(email)
+        })
+        .collect()
+}
+
 /// The first address in an address header, lowercased.
 fn address_of(value: &str) -> String {
-    let first = value.split(',').next().unwrap_or_default().trim();
-    let candidate = match (first.rfind('<'), first.rfind('>')) {
-        (Some(open), Some(close)) if close > open => &first[open + 1..close],
-        _ => first,
-    };
-    candidate
-        .trim()
-        .trim_matches(|character| character == '"' || character == '\'')
-        .to_ascii_lowercase()
+    addresses_of(value).into_iter().next().unwrap_or_default()
 }
 
 fn domain_of(address: &str) -> String {
@@ -467,5 +513,105 @@ mod tests {
                 smime: None,
             }
         );
+    }
+
+    #[test]
+    fn quoted_commas_in_display_names_preserve_sender_domain_and_reply_to_warnings() {
+        let mismatch = message_trust(&raw(&[
+            ("From", "\"Doe, Jane\" <jane@example.com>"),
+            ("Reply-To", "claims@other.example"),
+        ]));
+        assert_eq!(mismatch.from_domain, "example.com");
+        assert_eq!(mismatch.reply_to.as_deref(), Some("claims@other.example"));
+
+        let quoted_reply_to = message_trust(&raw(&[
+            ("From", "\"Doe, Jane\" <jane@example.com>"),
+            ("Reply-To", "\"Support, Claims\" <Claims@Other.example>"),
+        ]));
+        assert_eq!(quoted_reply_to.from_domain, "example.com");
+        assert_eq!(
+            quoted_reply_to.reply_to.as_deref(),
+            Some("claims@other.example")
+        );
+
+        let same_org_subdomain = message_trust(&raw(&[
+            ("From", "\"Doe, Jane\" <jane@example.com>"),
+            ("Reply-To", "\"Doe, Jane\" <jane@mail.example.com>"),
+        ]));
+        assert_eq!(same_org_subdomain.from_domain, "example.com");
+        assert_eq!(same_org_subdomain.reply_to, None);
+    }
+
+    #[test]
+    fn handles_escaped_quotes_comments_encoded_names_and_multiple_addresses() {
+        for from in [
+            "\"Doe, \\\"J\\\"\" <jane@example.com>",
+            "Jane (Acme, Inc.) <jane@example.com>",
+            "=?UTF-8?Q?Doe=2C_Jane?= <jane@example.com>",
+            "\"Doe, Jane\" <jane@example.com>, Bob <bob@other.example>",
+            "\"Doe,\r\n Jane\" <jane@example.com>",
+        ] {
+            let trust = message_trust(&raw(&[("From", from)]));
+            assert_eq!(trust.from_domain, "example.com", "From: {from}");
+        }
+
+        let second_leaves_org = message_trust(&raw(&[
+            ("From", "\"Doe, Jane\" <jane@example.com>"),
+            (
+                "Reply-To",
+                "jane@example.com, \"External, Desk\" <desk@other.example>",
+            ),
+        ]));
+        assert_eq!(
+            second_leaves_org.reply_to.as_deref(),
+            Some("desk@other.example")
+        );
+
+        let all_same_org = message_trust(&raw(&[
+            ("From", "\"Doe, Jane\" <jane@example.com>"),
+            (
+                "Reply-To",
+                "\"Jane, Doe\" <jane@example.com>, reply@mail.example.com",
+            ),
+        ]));
+        assert_eq!(all_same_org.reply_to, None);
+    }
+
+    #[test]
+    fn refuses_header_injection_and_malformed_addresses() {
+        let injected_after = message_trust(&raw(&[(
+            "From",
+            "real@example.com\r\nFrom: spoof@evil.example",
+        )]));
+        assert_eq!(injected_after.from_domain, "example.com");
+
+        let injected_blank = message_trust(&raw(&[
+            ("From", "\r\nFrom: spoof@evil.example"),
+            ("Reply-To", "claims@other.example"),
+        ]));
+        assert_eq!(injected_blank.from_domain, "");
+        assert_eq!(injected_blank.reply_to, None);
+
+        for malformed in [
+            "",
+            "no-at-sign",
+            "user@",
+            "@example.com",
+            "undisclosed-recipients:;",
+        ] {
+            let trust = message_trust(&raw(&[
+                ("From", malformed),
+                ("Reply-To", "claims@other.example"),
+            ]));
+            assert_eq!(trust.from_domain, "", "From: {malformed}");
+            assert_eq!(trust.reply_to, None, "From: {malformed}");
+
+            let bad_reply_to = message_trust(&raw(&[
+                ("From", "jane@example.com"),
+                ("Reply-To", malformed),
+            ]));
+            assert_eq!(bad_reply_to.from_domain, "example.com");
+            assert_eq!(bad_reply_to.reply_to, None, "Reply-To: {malformed}");
+        }
     }
 }
