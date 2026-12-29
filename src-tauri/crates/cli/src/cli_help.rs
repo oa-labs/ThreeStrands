@@ -72,6 +72,7 @@ Usage:
   threestrands profiles [--json]
   threestrands mcp [--launch] [--profile <NAME> | --profile-dir <DIR>]
   threestrands daemon [--profile <NAME> | --profile-dir <DIR>]
+                      [--http <ADDR|PORT>]
   threestrands token create --name <LABEL> [--access LEVEL]
                             [--profile <NAME> | --profile-dir <DIR>] [--json]
   threestrands token list [--profile <NAME> | --profile-dir <DIR>] [--json]
@@ -133,7 +134,8 @@ Commands:
   daemon    Run ThreeStrands headlessly, with no window, serving MCP
             sessions authenticated by a capability token (see token
             below) until interrupted. It warns when the profile has
-            no active tokens yet.
+            no active tokens yet. Add --http <ADDR|PORT> to also serve
+            Streamable HTTP on a loopback address (Bearer token auth).
   token     Manage a profile's MCP access tokens without opening the
             app. create --name <LABEL> takes [--access LEVEL], where
             LEVEL is read_only (the default) or read_organize, and

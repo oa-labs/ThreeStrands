@@ -46,6 +46,15 @@ impl McpAccessLevel {
     }
 }
 
+/// Default loopback port for the optional Streamable HTTP MCP endpoint.
+pub const DEFAULT_MCP_HTTP_PORT: u16 = 8787;
+/// Lowest allowed port (non-privileged) for the loopback HTTP MCP endpoint.
+pub const MIN_MCP_HTTP_PORT: u16 = 1024;
+
+fn default_mcp_http_port() -> u16 {
+    DEFAULT_MCP_HTTP_PORT
+}
+
 /// What a connected assistant may see. `visible_accounts` is stored only
 /// once the user changes it: `None` means every account is visible, so a
 /// new account starts visible until one is unchecked, then hidden.
@@ -59,6 +68,10 @@ pub struct McpSettings {
     pub tasks_enabled: bool,
     pub notes_enabled: bool,
     pub contacts_enabled: bool,
+    #[serde(default)]
+    pub http_enabled: bool,
+    #[serde(default = "default_mcp_http_port")]
+    pub http_port: u16,
 }
 
 impl Default for McpSettings {
@@ -71,6 +84,8 @@ impl Default for McpSettings {
             tasks_enabled: true,
             notes_enabled: true,
             contacts_enabled: true,
+            http_enabled: false,
+            http_port: DEFAULT_MCP_HTTP_PORT,
         }
     }
 }
@@ -264,13 +279,20 @@ impl Database {
             .map(serde_json::to_string)
             .transpose()
             .map_err(super::serialization_error)?;
-        let pairs: [(&str, String); 6] = [
+        if settings.http_port < MIN_MCP_HTTP_PORT {
+            return Err(DatabaseError::invalid(format!(
+                "http_port must be between {MIN_MCP_HTTP_PORT} and 65535"
+            )));
+        }
+        let pairs: [(&str, String); 8] = [
             ("enabled", bool_text(settings.enabled)),
             ("access_level", settings.access_level.as_str().to_string()),
             ("calendar_enabled", bool_text(settings.calendar_enabled)),
             ("tasks_enabled", bool_text(settings.tasks_enabled)),
             ("notes_enabled", bool_text(settings.notes_enabled)),
             ("contacts_enabled", bool_text(settings.contacts_enabled)),
+            ("http_enabled", bool_text(settings.http_enabled)),
+            ("http_port", settings.http_port.to_string()),
         ];
         self.with_transaction(|transaction| {
             for (key, value) in &pairs {
@@ -682,10 +704,20 @@ fn settings_from_map(stored: &std::collections::HashMap<String, String>) -> DbRe
         ("tasks_enabled", &mut settings.tasks_enabled),
         ("notes_enabled", &mut settings.notes_enabled),
         ("contacts_enabled", &mut settings.contacts_enabled),
+        ("http_enabled", &mut settings.http_enabled),
     ] {
         if let Some(value) = stored.get(key) {
             *field = parse_bool(key, value)?;
         }
+    }
+    if let Some(value) = stored.get("http_port") {
+        let port = value
+            .parse::<u16>()
+            .map_err(|_| corrupt("http_port", value))?;
+        if port < MIN_MCP_HTTP_PORT {
+            return Err(corrupt("http_port", value));
+        }
+        settings.http_port = port;
     }
     Ok(settings)
 }
@@ -860,6 +892,8 @@ mod tests {
             tasks_enabled: true,
             notes_enabled: true,
             contacts_enabled: true,
+            http_enabled: true,
+            http_port: 9090,
         };
         database.set_mcp_settings(&stored).unwrap();
         let settings = database.mcp_settings().unwrap();
@@ -874,6 +908,15 @@ mod tests {
         // including ones added since.
         database.set_mcp_settings(&McpSettings::default()).unwrap();
         assert_eq!(database.mcp_settings().unwrap(), McpSettings::default());
+        assert!(!McpSettings::default().http_enabled);
+        assert_eq!(McpSettings::default().http_port, DEFAULT_MCP_HTTP_PORT);
+        for bad_port in [0, 80, MIN_MCP_HTTP_PORT - 1] {
+            let refused = database.set_mcp_settings(&McpSettings {
+                http_port: bad_port,
+                ..Default::default()
+            });
+            assert!(matches!(refused, Err(DatabaseError::Validation(_))));
+        }
     }
 
     #[test]

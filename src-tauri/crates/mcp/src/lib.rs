@@ -36,6 +36,8 @@ pub mod events;
 #[cfg(desktop)]
 pub mod host;
 #[cfg(desktop)]
+pub mod http;
+#[cfg(desktop)]
 pub mod launch;
 #[cfg(desktop)]
 pub use threestrands_core::mcp_policy as policy;

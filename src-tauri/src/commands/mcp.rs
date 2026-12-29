@@ -25,7 +25,9 @@ pub(crate) async fn mcp_get_settings(state: State<'_, AppState>) -> AppResult<Mc
 /// Persists a settings change and notifies live sessions. Only
 /// `mcp_set_enabled` turns the server on or off, because it also starts
 /// or stops the listener; the stored `enabled` value is kept here
-/// whatever the caller sent.
+/// whatever the caller sent. Also reconciles the optional loopback
+/// Streamable HTTP listener, reverting `http_enabled` if binding fails
+/// so the UI never shows the HTTP endpoint on when the port failed.
 #[tauri::command]
 pub(crate) async fn mcp_save_settings(
     settings: McpSettings,
@@ -35,6 +37,38 @@ pub(crate) async fn mcp_save_settings(
     let database = state.database.clone();
     let stored = run_database_task(move || save_keeping_enabled(&database, settings)).await?;
     slot.update_settings(stored.clone());
+
+    let desired_http = if stored.enabled && stored.http_enabled {
+        Some(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            stored.http_port,
+        )))
+    } else {
+        None
+    };
+    let base = BaseContext {
+        database: state.database.clone(),
+        correspondence: state.correspondence.clone(),
+        auth_config: state.auth_config.clone(),
+        recording: Some(state.recording.clone()),
+        events: Some(state.events.clone()),
+        replicated_sync: Some(state.replicated_sync.clone()),
+        settings: Arc::new(std::sync::RwLock::new(stored.clone())),
+        approvals: Arc::new(crate::mcp::approval::ApprovalRegistry::new()),
+    };
+    if let Err(error) = slot.sync_http_listener(desired_http, base).await {
+        if stored.http_enabled {
+            let mut reverted = stored.clone();
+            reverted.http_enabled = false;
+            let db_revert = state.database.clone();
+            let to_save = reverted.clone();
+            let _ = run_database_task(move || db_revert.set_mcp_settings(&to_save)).await;
+            slot.update_settings(reverted);
+        }
+        return Err(crate::AppError::from(format!(
+            "could not start local HTTP MCP listener: {error}"
+        )));
+    }
     Ok(stored)
 }
 
@@ -192,10 +226,11 @@ pub(crate) struct McpSetupInfo {
     pub can_install_cli: bool,
     pub cli_installed_path: Option<String>,
     pub cli_in_path: bool,
+    pub http_endpoint: Option<String>,
 }
 
-#[tauri::command(async)]
-pub(crate) fn mcp_setup_info() -> AppResult<McpSetupInfo> {
+#[tauri::command]
+pub(crate) async fn mcp_setup_info(slot: State<'_, Arc<McpHostSlot>>) -> AppResult<McpSetupInfo> {
     let executable_path = std::env::current_exe()
         .map(|path| path.to_string_lossy().into_owned())
         .map_err(|error| crate::AppError::from(format!("could not find app path: {error}")))?;
@@ -212,6 +247,7 @@ pub(crate) fn mcp_setup_info() -> AppResult<McpSetupInfo> {
     };
 
     let cli_status = threestrands_cli::install_cli::current_cli_status();
+    let http_endpoint = slot.http_endpoint_url().await;
 
     Ok(McpSetupInfo {
         executable_path,
@@ -222,6 +258,7 @@ pub(crate) fn mcp_setup_info() -> AppResult<McpSetupInfo> {
         can_install_cli: cfg!(target_os = "macos"),
         cli_installed_path: cli_status.installed_path,
         cli_in_path: cli_status.in_path,
+        http_endpoint,
     })
 }
 
@@ -549,6 +586,7 @@ mod tests {
             can_install_cli: true,
             cli_installed_path: Some("/Users/test/.local/bin/threestrands".to_string()),
             cli_in_path: false,
+            http_endpoint: Some("http://127.0.0.1:8787/mcp".to_string()),
         };
         let json = serde_json::to_value(&info).unwrap();
         assert_eq!(json["executablePath"], "/bin/threestrands");
@@ -556,6 +594,7 @@ mod tests {
         assert_eq!(json["claudeDesktopInstalled"], true);
         assert_eq!(json["canInstallCli"], true);
         assert_eq!(json["cliInPath"], false);
+        assert_eq!(json["httpEndpoint"], "http://127.0.0.1:8787/mcp");
     }
 
     fn sample_summary() -> McpTokenSummary {

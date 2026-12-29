@@ -148,6 +148,7 @@ export function ConnectedAssistantsSettings({
   // never written to localStorage or client storage.
   const [createdToken, setCreatedToken] = useState<CreatedMcpToken | null>(null);
   const [confirmingRevokeId, setConfirmingRevokeId] = useState<string | null>(null);
+  const [httpPortInput, setHttpPortInput] = useState("8787");
 
   const refresh = useCallback(async () => {
     try {
@@ -162,6 +163,7 @@ export function ConnectedAssistantsSettings({
         throw new Error("Could not load Connected Assistants settings");
       }
       setSettings(s);
+      setHttpPortInput(String(s.httpPort ?? 8787));
       if (c !== null) setClients(c);
       if (a !== null) setActivity(a);
       // Derive checked set from stored visibility over the full
@@ -241,6 +243,47 @@ export function ConnectedAssistantsSettings({
     try {
       const saved = await mcpSetEnabled(enabled);
       setSettings(saved);
+      try {
+        setSetupInfo(await mcpSetupInfo());
+      } catch {
+        // Best-effort refresh for httpEndpoint.
+      }
+    } catch (reason) {
+      setActionError(errorMessage(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const toggleHttpEnabled = async (httpEnabled: boolean) => {
+    if (settings === null) return;
+    setActionError(null);
+    setBusy("http-enabled");
+    try {
+      const saved = await mcpSaveSettings({ ...settings, httpEnabled });
+      setSettings(saved);
+      setSetupInfo(await mcpSetupInfo().catch(() => setupInfo));
+    } catch (reason) {
+      setActionError(errorMessage(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const saveHttpPort = async () => {
+    if (settings === null) return;
+    const parsed = Number.parseInt(httpPortInput, 10);
+    if (!Number.isInteger(parsed) || parsed < 1024 || parsed > 65535) {
+      setActionError("HTTP port must be between 1024 and 65535.");
+      return;
+    }
+    setActionError(null);
+    setBusy("http-port");
+    try {
+      const saved = await mcpSaveSettings({ ...settings, httpPort: parsed });
+      setSettings(saved);
+      setHttpPortInput(String(saved.httpPort));
+      setSetupInfo(await mcpSetupInfo().catch(() => setupInfo));
     } catch (reason) {
       setActionError(errorMessage(reason));
     } finally {
@@ -765,6 +808,85 @@ export function ConnectedAssistantsSettings({
           })}
         </div>
       )}
+
+      <h3>Local HTTP Endpoint (Streamable HTTP)</h3>
+      <label className="settings-switch">
+        <span id="mcp-http-enable-label">
+          Enable local Streamable HTTP MCP listener (127.0.0.1 only)
+        </span>
+        <input
+          type="checkbox"
+          aria-labelledby="mcp-http-enable-label"
+          aria-describedby="mcp-http-hint"
+          checked={settings?.httpEnabled ?? false}
+          disabled={!enabled || busy !== null}
+          onChange={(event) => void toggleHttpEnabled(event.target.checked)}
+        />
+      </label>
+      <p className="settings-hint" id="mcp-http-hint">
+        Optional loopback endpoint for remote assistants such as Grok Bot behind your own HTTPS tunnel (Cloudflare Tunnel or Tailscale Funnel). Binds strictly to 127.0.0.1 and requires a revocable Access Token via <code>Authorization: Bearer &lt;token&gt;</code> on every request.
+      </p>
+      <form
+        className="sync-connector-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void saveHttpPort();
+        }}
+      >
+        <label className="settings-field">
+          <span id="mcp-http-port-label">Port</span>
+          <input
+            type="number"
+            min={1024}
+            max={65535}
+            value={httpPortInput}
+            aria-labelledby="mcp-http-port-label"
+            aria-describedby="mcp-http-hint"
+            disabled={!enabled || busy !== null}
+            onChange={(event) => setHttpPortInput(event.target.value)}
+          />
+        </label>
+        <button
+          type="submit"
+          className="btn"
+          disabled={!enabled || busy !== null}
+          aria-describedby="mcp-http-hint"
+        >
+          {busy === "http-port" ? "Saving…" : "Save Port"}
+        </button>
+      </form>
+      {settings?.httpEnabled ? (
+        <div className="settings-item">
+          <div className="settings-item-control">
+            <span>
+              <strong>Endpoint URL</strong>
+            </span>
+            <button
+              type="button"
+              className="btn"
+              aria-label="Copy HTTP Endpoint URL"
+              onClick={() =>
+                void copyText(
+                  "http-endpoint",
+                  setupInfo?.httpEndpoint ?? `http://127.0.0.1:${settings.httpPort}/mcp`,
+                )
+              }
+            >
+              {copiedId === "http-endpoint" ? (
+                <><Check size={ICON_SIZE.sm} aria-hidden="true" /> Copied</>
+              ) : (
+                <><Copy size={ICON_SIZE.sm} aria-hidden="true" /> Copy URL</>
+              )}
+            </button>
+          </div>
+          <p className="settings-hint">
+            <code>{setupInfo?.httpEndpoint ?? `http://127.0.0.1:${settings.httpPort}/mcp`}</code>
+          </p>
+          <span className="settings-hint">
+            Expose over HTTPS with <code>cloudflared tunnel --url http://127.0.0.1:{settings.httpPort}</code> or <code>tailscale funnel {settings.httpPort}</code>, then configure your remote assistant with <code>https://&lt;your-tunnel&gt;/mcp</code> and <code>Authorization: Bearer &lt;token&gt;</code>.
+          </span>
+        </div>
+      ) : null}
 
       <h3>Connected Clients</h3>
       <p className="settings-hint" id="mcp-clients-hint">

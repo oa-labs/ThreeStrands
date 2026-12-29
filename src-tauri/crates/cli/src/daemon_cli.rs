@@ -13,16 +13,53 @@
 //! `SetConsoleCtrlHandler` from kernel32 on Windows — so no dependency
 //! or lockfile changes were needed.
 
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crate::core_runtime::{CoreRuntime, CoreRuntimeOptions, RuntimeMode};
+use crate::db::mcp::MIN_MCP_HTTP_PORT;
 use crate::profiles::{default_base_data_dir, resolve_existing_profile, ActiveProfile};
 use crate::runtime_events::{AppEventSink, BroadcastEventSink};
 
 const USAGE: &str = "Usage: threestrands [--profile <NAME> | --profile-dir <DIR>] daemon \
-                      [--profile <NAME> | --profile-dir <DIR>]";
+                      [--profile <NAME> | --profile-dir <DIR>] [--http <ADDR|PORT>]";
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct DaemonRequest {
+    http_bind: Option<SocketAddr>,
+}
+
+fn parse_http_bind(raw: &str) -> Result<SocketAddr, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("missing value for --http".to_string());
+    }
+    let addr: SocketAddr = if let Ok(port) = trimmed.parse::<u16>() {
+        SocketAddr::from(([127, 0, 0, 1], port))
+    } else if let Some(port_str) = trimmed.strip_prefix("localhost:") {
+        let port = port_str
+            .parse::<u16>()
+            .map_err(|_| format!("invalid --http port in '{trimmed}'"))?;
+        SocketAddr::from(([127, 0, 0, 1], port))
+    } else {
+        trimmed.parse::<SocketAddr>().map_err(|_| {
+            format!("invalid --http address '{trimmed}' (use 127.0.0.1:<PORT>, [::1]:<PORT>, or <PORT>)")
+        })?
+    };
+    if !addr.ip().is_loopback() {
+        return Err(format!(
+            "--http address '{addr}' must be a loopback address (127.0.0.1 or ::1)"
+        ));
+    }
+    if addr.port() < MIN_MCP_HTTP_PORT {
+        return Err(format!(
+            "--http port must be between {MIN_MCP_HTTP_PORT} and 65535"
+        ));
+    }
+    Ok(addr)
+}
 
 /// The exact warning printed when the profile has no active tokens.
 const NO_TOKENS_WARNING: &str =
@@ -88,20 +125,37 @@ async fn wait_for_signal() {
     }
 }
 
-/// Parses a `threestrands daemon …` invocation: only the profile
-/// selection flags may appear, before or after `daemon`. `None` when
-/// no `daemon` word follows the leading profile flags; `Err(message)`
-/// for anything else (the caller prints it with [`USAGE`] and exits
-/// 2). Help and version flags never reach here: `cli_help` handles
-/// them first.
-fn parse_daemon_request(args: &[String]) -> Option<Result<(), String>> {
+/// Parses a `threestrands daemon …` invocation: profile selection
+/// flags (before or after `daemon`) and optional `--http <ADDR|PORT>`.
+fn parse_daemon_request(args: &[String]) -> Option<Result<DaemonRequest, String>> {
     let mut seen_named = false;
     let mut seen_dir = false;
     let mut found = false;
+    let mut http_bind: Option<SocketAddr> = None;
     let mut leading_error: Option<String> = None;
     let mut index = 1;
     while index < args.len() {
         let arg = args[index].clone();
+        if found && (arg == "--http" || arg.starts_with("--http=")) {
+            if http_bind.is_some() {
+                return Some(Err("--http may only be specified once".to_string()));
+            }
+            let value = if let Some(inline) = arg.strip_prefix("--http=") {
+                index += 1;
+                inline.to_string()
+            } else {
+                let Some(next) = args.get(index + 1) else {
+                    return Some(Err("missing value after --http".to_string()));
+                };
+                index += 2;
+                next.clone()
+            };
+            match parse_http_bind(&value) {
+                Ok(addr) => http_bind = Some(addr),
+                Err(message) => return Some(Err(message)),
+            }
+            continue;
+        }
         let (inline_value, is_dir, flag) = if let Some(value) = arg.strip_prefix("--profile-dir=") {
             (Some(value.to_string()), true, "--profile-dir")
         } else if let Some(value) = arg.strip_prefix("--profile=") {
@@ -173,7 +227,7 @@ fn parse_daemon_request(args: &[String]) -> Option<Result<(), String>> {
             seen_named = true;
         }
     }
-    found.then_some(Ok(()))
+    found.then_some(Ok(DaemonRequest { http_bind }))
 }
 
 /// The MCP endpoint a client connects to for `data_dir`: the socket
@@ -203,7 +257,11 @@ fn endpoint_display(data_dir: &Path) -> String {
 /// MCP listener even though the stored setting may be off (the
 /// in-memory settings handed to the host carry `enabled = true`),
 /// warns when no active tokens exist, then shuts down cleanly.
-async fn serve_forever(profile: ActiveProfile, endpoint: String) -> i32 {
+async fn serve_forever(
+    profile: ActiveProfile,
+    endpoint: String,
+    http_bind: Option<SocketAddr>,
+) -> i32 {
     let profile_name = profile.name.clone();
     let events: Arc<dyn AppEventSink> = Arc::new(BroadcastEventSink::new());
     let core = match CoreRuntime::start(
@@ -227,12 +285,29 @@ async fn serve_forever(profile: ActiveProfile, endpoint: String) -> i32 {
         core.shutdown().await;
         return 1;
     }
+    let http_endpoint = if let Some(addr) = http_bind {
+        match core.start_mcp_http_listener(addr, None).await {
+            Ok(bound) => Some(format!("http://{bound}/mcp")),
+            Err(error) => {
+                eprintln!("error: could not start the HTTP MCP listener on {addr}: {error}");
+                core.shutdown().await;
+                return 1;
+            }
+        }
+    } else {
+        core.mcp_slot.http_endpoint_url().await
+    };
     match core.database.count_active_mcp_tokens() {
         Ok(0) => eprintln!("{NO_TOKENS_WARNING}"),
         Ok(_) => {}
         Err(error) => eprintln!("warning: could not count MCP tokens: {error}"),
     }
     eprintln!("threestrands daemon: profile \"{profile_name}\" ready at {endpoint}");
+    if let Some(url) = http_endpoint {
+        eprintln!(
+            "threestrands daemon: HTTP MCP endpoint listening at {url} (Bearer token required)"
+        );
+    }
     wait_for_signal().await;
     core.shutdown().await;
     0
@@ -244,14 +319,14 @@ async fn serve_forever(profile: ActiveProfile, endpoint: String) -> i32 {
 /// or an unresolvable profile selection, 1 when the runtime cannot
 /// start, 0 after a clean signal-driven shutdown).
 pub fn run_daemon_request(args: &[String], base_data_dir: &Path) -> Option<i32> {
-    match parse_daemon_request(args)? {
-        Ok(()) => {}
+    let request = match parse_daemon_request(args)? {
+        Ok(request) => request,
         Err(message) => {
             eprintln!("error: {message}");
             eprintln!("{USAGE}");
             return Some(2);
         }
-    }
+    };
     let profile = match resolve_existing_profile(base_data_dir, args) {
         Ok(profile) => profile,
         Err(error) => {
@@ -278,7 +353,8 @@ pub fn run_daemon_request(args: &[String], base_data_dir: &Path) -> Option<i32> 
     // Handlers go in before the runtime starts, so a signal during
     // startup is remembered and the wait below returns at once.
     install_signal_handlers();
-    let code = runtime.block_on(async move { serve_forever(profile, endpoint).await });
+    let code =
+        runtime.block_on(async move { serve_forever(profile, endpoint, request.http_bind).await });
     Some(code)
 }
 
@@ -318,7 +394,28 @@ mod tests {
         assert_eq!(parse_daemon_request(&args(&["--profile", "Work"])), None);
         assert_eq!(parse_daemon_request(&args(&["token", "list"])), None);
         assert_eq!(parse_daemon_request(&args(&["mcp"])), None);
-        assert_eq!(parse_daemon_request(&args(&["daemon"])), Some(Ok(())));
+        assert_eq!(
+            parse_daemon_request(&args(&["daemon"])),
+            Some(Ok(DaemonRequest::default()))
+        );
+        assert_eq!(
+            parse_daemon_request(&args(&["daemon", "--http", "8787"])),
+            Some(Ok(DaemonRequest {
+                http_bind: Some("127.0.0.1:8787".parse().unwrap())
+            }))
+        );
+        assert_eq!(
+            parse_daemon_request(&args(&["daemon", "--http=localhost:9000"])),
+            Some(Ok(DaemonRequest {
+                http_bind: Some("127.0.0.1:9000".parse().unwrap())
+            }))
+        );
+        assert_eq!(
+            parse_daemon_request(&args(&["daemon", "--http", "[::1]:8787"])),
+            Some(Ok(DaemonRequest {
+                http_bind: Some("[::1]:8787".parse().unwrap())
+            }))
+        );
     }
 
     #[test]
@@ -336,7 +433,7 @@ mod tests {
         ] {
             assert_eq!(
                 parse_daemon_request(&invocation),
-                Some(Ok(())),
+                Some(Ok(DaemonRequest::default())),
                 "{invocation:?}"
             );
         }
@@ -351,6 +448,11 @@ mod tests {
             args(&["daemon", "--profile"]),
             args(&["daemon", "--profile-dir"]),
             args(&["daemon", "--profile="]),
+            args(&["daemon", "--http"]),
+            args(&["daemon", "--http="]),
+            args(&["daemon", "--http", "0.0.0.0:8787"]),
+            args(&["daemon", "--http", "80"]),
+            args(&["daemon", "--http", "8787", "--http", "8788"]),
             args(&["daemon", "--profile", "A", "--profile-dir", "B"]),
             args(&["daemon", "--profile-dir", "B", "--profile", "A"]),
             args(&["--profile", "A", "daemon", "--profile-dir", "B"]),

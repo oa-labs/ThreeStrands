@@ -43,6 +43,8 @@ const baseSettings = {
   tasksEnabled: true,
   notesEnabled: true,
   contactsEnabled: true,
+  httpEnabled: false,
+  httpPort: 8787,
 };
 
 type TokenSummaryLike = {
@@ -81,6 +83,7 @@ function installMocks(overrides: {
     canInstallCli?: boolean;
     cliInstalledPath?: string | null;
     cliInPath?: boolean;
+    httpEndpoint?: string | null;
   };
   cliInstallResult?: {
     linkPath: string;
@@ -106,6 +109,7 @@ function installMocks(overrides: {
     canInstallCli: false,
     cliInstalledPath: null,
     cliInPath: false,
+    httpEndpoint: null,
     ...overrides.setupInfo,
   };
 
@@ -603,6 +607,49 @@ describe("connected assistants settings", () => {
       ),
     ).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Copy CLI env snippet" })).toBeInTheDocument();
+  });
+
+  it("toggles and configures the loopback Streamable HTTP endpoint", async () => {
+    installMocks({
+      settings: { ...baseSettings, enabled: true, httpEnabled: false, httpPort: 8787 },
+      setupInfo: {
+        executablePath: "/Applications/ThreeStrands.app/Contents/MacOS/ThreeStrands",
+        socketPath: "/tmp/mcp.sock",
+        pipeName: null,
+        isWindows: false,
+        claudeDesktopInstalled: false,
+        httpEndpoint: null,
+      },
+    });
+    render(<SettingsHarness initialSection="connectedAssistants" />);
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+
+    const toggle = await within(dialog).findByRole("checkbox", {
+      name: /Enable local Streamable HTTP MCP listener/,
+    });
+    expect(toggle).toHaveAccessibleDescription(/127\.0\.0\.1/);
+    fireEvent.click(toggle);
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("mcp_save_settings", {
+        settings: expect.objectContaining({ httpEnabled: true, httpPort: 8787 }),
+      });
+    });
+
+    expect(
+      await within(dialog).findByText("http://127.0.0.1:8787/mcp"),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole("button", { name: "Copy HTTP Endpoint URL" }),
+    ).toBeInTheDocument();
+
+    const portInput = within(dialog).getByLabelText("Port");
+    fireEvent.change(portInput, { target: { value: "9090" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save Port" }));
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("mcp_save_settings", {
+        settings: expect.objectContaining({ httpEnabled: true, httpPort: 9090 }),
+      });
+    });
   });
 
   it("creating a token shows the one-time secret and env snippet, dismissing hides it, and nothing is persisted", async () => {

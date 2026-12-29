@@ -148,3 +148,26 @@ threestrands skill install --target cursor          # ~/.cursor/skills/threestra
 ```
 
 Run `threestrands skill` to print the guide to stdout, or click **Copy SKILL.md** in **Settings → AI Features → Connected Assistants**. The source file also lives in `skills/threestrands/SKILL.md` in the repository.
+
+### Connect Remote Assistants (Grok Bot / Streamable HTTP) {#connect-remote-assistants}
+
+Remote assistants such as Grok Bot connect over **Streamable HTTP** with Bearer token authentication. ThreeStrands can serve an optional **loopback-only** endpoint (`127.0.0.1:<port>/mcp`) while your desktop app or headless daemon runs:
+
+1. Create an **Access Token** (**Read Only** or **Read and Organize**) in **Settings → AI Features → Connected Assistants** (or offline with `threestrands token create`).
+2. Turn on **Enable local Streamable HTTP MCP listener (127.0.0.1 only)** in Settings (default port `8787`), or run:
+
+   ```sh
+   threestrands daemon --http 127.0.0.1:8787
+   ```
+
+3. Expose `http://127.0.0.1:8787` over HTTPS with your own tunnel, such as Cloudflare Tunnel or Tailscale Funnel:
+
+   ```sh
+   cloudflared tunnel --url http://127.0.0.1:8787
+   # or
+   tailscale funnel 8787
+   ```
+
+4. In Grok Bot, add a Streamable HTTP MCP server pointing at `https://<your-tunnel>/mcp` with the header `Authorization: Bearer ts_tok_...`.
+
+The listener refuses non-loopback bind addresses, rejects cross-origin browser requests, requires a valid unrevoked token on every call, and never allows blind unattended sends — outbound drafts and attendee invitations must use `stageForReview: true` and wait in **Inbox Assistants**.
