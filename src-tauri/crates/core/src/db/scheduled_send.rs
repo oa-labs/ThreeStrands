@@ -178,7 +178,7 @@ impl Database {
                 params![draft.id, revision],
             )? != 1
             {
-                return Err(DatabaseError::invalid("Draft changed while preparing send"));
+                return Err(DatabaseError::conflict("Draft changed while preparing send"));
             }
             Database::draft_left_drafts(tx, &draft.id, at)?;
             tx.execute("INSERT INTO outbox_messages(id,draft_id,revision,account,state,deadline,payload,schedule_json) VALUES(?1,?2,?3,?4,'scheduled',?5,?6,?7)", params![operation_id,draft.id,revision,draft.account,scheduled_at,serde_json::to_string(draft).map_err(serialization_error)?,serde_json::to_string(&schedule).map_err(serialization_error)?])?;

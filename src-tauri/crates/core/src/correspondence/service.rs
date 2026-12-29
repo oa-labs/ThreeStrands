@@ -4,10 +4,11 @@
 use crate::clock::unix_millis;
 use crate::{
     auth::AccountAuth,
-    db::Database,
+    db::{Database, DatabaseError},
     limits::MAX_ATTACHMENT_BYTES,
     mime::MimePart,
     provider::{DeliveryReceipt, MailProvider},
+    AppError, AppResult,
 };
 use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
@@ -22,7 +23,7 @@ use std::{
 use uuid::Uuid;
 
 use super::mime::header;
-use super::{error, json, Attachment, Draft, OutboxItem, Request};
+use super::{json, Attachment, Draft, OutboxItem, Request};
 
 const OUTBOX_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const OUTBOX_ERROR_INTERVAL: Duration = Duration::from_secs(30);
@@ -109,48 +110,49 @@ pub struct Correspondence {
     pub draft_pull_requested: Arc<std::sync::atomic::AtomicBool>,
 }
 impl Correspondence {
-    pub fn resume_schedules(&self) -> Result<(), String> {
+    pub fn resume_schedules(&self) -> AppResult<()> {
         let owner = self.schedule_owner(false).unwrap_or_default();
         Ok(self
             .database
             .overdue_schedules_owned(unix_millis(), true, &owner)?)
     }
-    pub fn pause_account_schedules(&self, account: &str) -> Result<(), String> {
+    pub fn pause_account_schedules(&self, account: &str) -> AppResult<()> {
         let owner = self.schedule_owner(false).unwrap_or_default();
         Ok(self.database.pause_ready_sends_for_owned(account, &owner)?)
     }
-    fn schedule_owner(&self, create: bool) -> Result<String, String> {
+    fn schedule_owner(&self, create: bool) -> AppResult<String> {
         let has_schedules = self.database.has_scheduled_sends()?;
         if !create && !has_schedules {
-            return Err("No scheduled messages".into());
+            return Err(AppError::message("No scheduled messages"));
         }
-        (self.sending_identity)(create && !has_schedules)
+        (self.sending_identity)(create && !has_schedules).map_err(AppError::message)
     }
-    fn authorize_schedule(&self, id: &str) -> Result<String, String> {
+    fn authorize_schedule(&self, id: &str) -> AppResult<String> {
         let item = self
             .database
             .outbox()?
             .into_iter()
             .find(|o| o.id == id)
-            .ok_or("Outbox item not found")?;
+            .ok_or(DatabaseError::NotFound("Outbox item"))?;
         if let Some(schedule) = item.schedule {
             let owner = self.schedule_owner(false)?;
             if schedule.report.owner_installation_id != owner {
-                return Err("This message belongs to another sending computer".into());
+                return Err(DatabaseError::invalid(
+                    "This message belongs to another sending computer",
+                )
+                .into());
             }
             Ok(owner)
         } else {
             Ok(String::new())
         }
     }
-    async fn authorize_schedule_async(&self, id: &str) -> Result<String, String> {
+    async fn authorize_schedule_async(&self, id: &str) -> AppResult<String> {
         let service = self.clone();
         let id = id.to_string();
-        crate::run_database_task(move || service.authorize_schedule(&id))
-            .await
-            .map_err(String::from)
+        crate::run_database_task(move || service.authorize_schedule(&id)).await
     }
-    fn listed_outbox(&self) -> Result<serde_json::Value, String> {
+    fn listed_outbox(&self) -> AppResult<serde_json::Value> {
         let owner = self.schedule_owner(false).ok();
         if let Some(owner) = &owner {
             self.database
@@ -162,13 +164,13 @@ impl Correspondence {
                 self.decorate_listed_schedule(schedule, owner.as_deref())?;
             }
         }
-        serde_json::to_value(items).map_err(error)
+        serde_json::to_value(items).map_err(AppError::message)
     }
     fn decorate_listed_schedule(
         &self,
         schedule: &mut crate::scheduled_send::Schedule,
         owner: Option<&str>,
-    ) -> Result<(), String> {
+    ) -> AppResult<()> {
         schedule.can_manage = owner == Some(&schedule.report.owner_installation_id);
         if !schedule.can_manage {
             schedule.report.blocked_reason = Some("owner_unavailable".into());
@@ -176,7 +178,7 @@ impl Correspondence {
         schedule.visibility = self.database.schedule_visibility(schedule)?;
         Ok(())
     }
-    fn listed_outbox_summaries(&self) -> Result<serde_json::Value, String> {
+    fn listed_outbox_summaries(&self) -> AppResult<serde_json::Value> {
         let owner = self.schedule_owner(false).ok();
         if let Some(owner) = &owner {
             self.database
@@ -188,7 +190,7 @@ impl Correspondence {
                 self.decorate_listed_schedule(schedule, owner.as_deref())?;
             }
         }
-        serde_json::to_value(items).map_err(error)
+        serde_json::to_value(items).map_err(AppError::message)
     }
     async fn auth_for(&self, account: &str) -> Option<AccountAuth> {
         self.accounts
@@ -199,17 +201,17 @@ impl Correspondence {
     }
     /// The backend a draft on `account` reads and sends through. Returned as
     /// a trait object so the compose pipeline never names a concrete service.
-    pub async fn provider_for(&self, account: &str) -> Result<Arc<dyn MailProvider>, String> {
+    pub async fn provider_for(&self, account: &str) -> AppResult<Arc<dyn MailProvider>> {
         let auth = self.auth_for(account).await.ok_or_else(|| {
-            format!("{account} is not connected. Reconnect it before continuing.")
+            AppError::message(format!(
+                "{account} is not connected. Reconnect it before continuing."
+            ))
         })?;
         let database = self.database.clone();
-        crate::run_database_task(move || auth.provider(&database).map_err(error))
-            .await
-            .map_err(String::from)
+        crate::run_database_task(move || auth.provider(&database)).await
     }
     /// Caches a draft's source message so drafting from it works offline later.
-    async fn ensure_source_metadata(&self, id: &str, account: &str) -> Result<(), String> {
+    async fn ensure_source_metadata(&self, id: &str, account: &str) -> AppResult<()> {
         if let Some(outbox_id) = id.strip_prefix("outbox-") {
             let item = self
                 .database
@@ -218,23 +220,22 @@ impl Correspondence {
                 .find(|item| {
                     item.id == outbox_id && item.draft.account == account && item.state == "sent"
                 })
-                .ok_or("Only a confirmed sent message from this account can be used")?;
+                .ok_or_else(|| {
+                    DatabaseError::invalid(
+                        "Only a confirmed sent message from this account can be used",
+                    )
+                })?;
             let bytes = self.database.outbox_raw(outbox_id)?;
             let mut source =
                 crate::provider::imap::rfc822::to_raw_message(&bytes, id, vec!["SENT".into()])
-                    .map_err(error)?;
+                    .map_err(AppError::message)?;
             source.thread_id = item.draft.thread_id.unwrap_or_else(|| id.to_string());
             self.database.put_message_metadata(id, &json(&source)?)?;
             return Ok(());
         }
         let missing = !self.database.has_message_metadata(id)?;
         if missing {
-            let source = self
-                .provider_for(account)
-                .await?
-                .fetch_message(id)
-                .await
-                .map_err(error)?;
+            let source = self.provider_for(account).await?.fetch_message(id).await?;
             self.database.put_message_metadata(id, &json(&source)?)?;
         }
         Ok(())
@@ -263,7 +264,7 @@ impl Correspondence {
     /// pre-upgrade install, or a connect that never finished. An account's
     /// address doesn't change, so asking the server on every refresh only
     /// spends quota.
-    pub async fn refresh_identity_if_unknown(&self) -> Result<(), String> {
+    pub async fn refresh_identity_if_unknown(&self) -> AppResult<()> {
         let Some(auth) = self.primary_auth().await else {
             return Ok(());
         };
@@ -272,18 +273,13 @@ impl Correspondence {
         }
         self.refresh_identity().await.map(|_| ())
     }
-    pub async fn refresh_identity(&self) -> Result<String, String> {
+    pub async fn refresh_identity(&self) -> AppResult<String> {
         let auth = self
             .primary_auth()
             .await
-            .ok_or("No mail account is configured")?;
+            .ok_or_else(|| AppError::message("No mail account is configured"))?;
         auth.prime().await;
-        let identity = auth
-            .provider(&self.database)
-            .map_err(error)?
-            .sender_identity()
-            .await
-            .map_err(error)?;
+        let identity = auth.provider(&self.database)?.sender_identity().await?;
         self.database.set_compose_identity(&identity)?;
         auth.accept_identity(&identity)?;
         self.database
@@ -299,16 +295,15 @@ impl Correspondence {
     /// and without the compose edit lock, exactly as the `GetDraft` request
     /// always has. MCP reads drafts through here instead of round-tripping
     /// JSON through [`Request::GetDraft`].
-    pub async fn get_draft(&self, id: &str) -> Result<Draft, String> {
+    pub async fn get_draft(&self, id: &str) -> AppResult<Draft> {
         let service = self.clone();
         let id = id.to_string();
-        crate::run_database_task(move || -> Result<Draft, String> {
+        crate::run_database_task(move || -> AppResult<Draft> {
             let mut draft = service.database.draft(&id)?;
             draft.server_draft = service.database.server_draft_status(&draft)?;
             Ok(draft)
         })
         .await
-        .map_err(String::from)
     }
 
     /// Queues a draft for sending under the compose edit lock, exactly as
@@ -319,7 +314,7 @@ impl Correspondence {
         id: &str,
         revision: i64,
         archive_on_send: bool,
-    ) -> Result<OutboxItem, String> {
+    ) -> AppResult<OutboxItem> {
         let _edits = self.edits.lock().await;
         // Idempotent re-queue: if this draft is already in the outbox
         // (its editable row removed), return the existing item without
@@ -342,10 +337,8 @@ impl Correspondence {
         // from the draft's own account's provider, not the active one.
         let draft = self.database.draft(id)?;
         let provider = self.provider_for(&draft.account).await?;
-        let identities = provider.identities(&draft.account).await.map_err(error)?;
-        let message_id_domain = provider
-            .message_id_domain(draft.sender_address())
-            .map_err(error)?;
+        let identities = provider.identities(&draft.account).await?;
+        let message_id_domain = provider.message_id_domain(draft.sender_address())?;
         if self.signing_requested(&draft) {
             // Signing resolves the OS identity and signs, which can
             // block on a system prompt: run it on a blocking thread.
@@ -371,7 +364,9 @@ impl Correspondence {
                 )
             })
             .await
-            .map_err(|error| format!("Signing this message was interrupted: {error}"))?;
+            .map_err(|error| {
+                AppError::message(format!("Signing this message was interrupted: {error}"))
+            })?;
         }
         self.database.queue(
             id,
@@ -411,7 +406,7 @@ impl Correspondence {
         id: &str,
         revision: i64,
         selection: &crate::scheduled_send::Selection,
-    ) -> Result<OutboxItem, String> {
+    ) -> AppResult<OutboxItem> {
         let _scheduling = self.scheduling.lock().await;
         let owner = self.schedule_owner_for_draft(id, revision).await?;
         let _edits = self.edits.lock().await;
@@ -426,12 +421,12 @@ impl Correspondence {
         let draft = self.database.draft(id)?;
         let provider = self.provider_for(&draft.account).await?;
         if !provider.capabilities().send_supported {
-            return Err("Scheduled sending is not supported for this account yet".into());
+            return Err(AppError::message(
+                "Scheduled sending is not supported for this account yet",
+            ));
         }
-        let identities = provider.identities(&draft.account).await.map_err(error)?;
-        let message_id_domain = provider
-            .message_id_domain(draft.sender_address())
-            .map_err(error)?;
+        let identities = provider.identities(&draft.account).await?;
+        let message_id_domain = provider.message_id_domain(draft.sender_address())?;
         if self.signing_requested(&draft) {
             // As in `queue`: signing happens now, on a blocking
             // thread, with no database or accounts lock held; the
@@ -458,7 +453,9 @@ impl Correspondence {
                 )
             })
             .await
-            .map_err(|error| format!("Signing this message was interrupted: {error}"))?;
+            .map_err(|error| {
+                AppError::message(format!("Signing this message was interrupted: {error}"))
+            })?;
         }
         self.database.schedule_draft(
             id,
@@ -474,7 +471,7 @@ impl Correspondence {
 
     /// Resolve ownership for an existing outbox revision, or obtain the sending
     /// identity for a new schedule. The caller holds the scheduling lock.
-    async fn schedule_owner_for_draft(&self, id: &str, revision: i64) -> Result<String, String> {
+    async fn schedule_owner_for_draft(&self, id: &str, revision: i64) -> AppResult<String> {
         let service = self.clone();
         let id = id.to_string();
         crate::run_database_task(move || {
@@ -489,16 +486,15 @@ impl Correspondence {
             service.schedule_owner(true)
         })
         .await
-        .map_err(String::from)
     }
 
-    pub async fn request(&self, request: Request) -> Result<serde_json::Value, String> {
+    pub async fn request(&self, request: Request) -> AppResult<serde_json::Value> {
         use Request::*;
         // Reads and reconciliation do not edit browser-owned drafts. In particular,
         // a slow or locked keychain during polling must not stall create/save.
         match &request {
             GetDraft { id } => {
-                return serde_json::to_value(self.get_draft(id).await?).map_err(error);
+                return serde_json::to_value(self.get_draft(id).await?).map_err(AppError::message);
             }
             Queue {
                 id,
@@ -506,7 +502,7 @@ impl Correspondence {
                 archive_on_send,
             } => {
                 return serde_json::to_value(self.queue(id, *revision, *archive_on_send).await?)
-                    .map_err(error);
+                    .map_err(AppError::message);
             }
             Schedule {
                 id,
@@ -514,7 +510,7 @@ impl Correspondence {
                 selection,
             } => {
                 return serde_json::to_value(self.schedule(id, *revision, selection).await?)
-                    .map_err(error);
+                    .map_err(AppError::message);
             }
             ListDraftSummaries | ListOutboxSummaries | GetOutboxItem { .. } => {
                 let service = self.clone();
@@ -528,22 +524,20 @@ impl Correspondence {
                                 draft.revision,
                             )?;
                         }
-                        serde_json::to_value(drafts).map_err(error)
+                        serde_json::to_value(drafts).map_err(AppError::message)
                     }
                     ListOutboxSummaries => service.listed_outbox_summaries(),
                     GetOutboxItem { id } => {
-                        serde_json::to_value(service.database.outbox_item(&id)?).map_err(error)
+                        serde_json::to_value(service.database.outbox_item(&id)?)
+                            .map_err(AppError::message)
                     }
                     _ => unreachable!(),
                 })
-                .await
-                .map_err(String::from);
+                .await;
             }
             ListOutbox => {
                 let service = self.clone();
-                return crate::run_database_task(move || service.listed_outbox())
-                    .await
-                    .map_err(String::from);
+                return crate::run_database_task(move || service.listed_outbox()).await;
             }
             ListDrafts | ListScheduledSummaries => {
                 let database = self.database.clone();
@@ -553,12 +547,12 @@ impl Correspondence {
                         for draft in &mut drafts {
                             draft.server_draft = database.server_draft_status(draft)?;
                         }
-                        serde_json::to_value(drafts).map_err(error)
+                        serde_json::to_value(drafts).map_err(AppError::message)
                     }
-                    _ => serde_json::to_value(database.scheduled_summaries()?).map_err(error),
+                    _ => serde_json::to_value(database.scheduled_summaries()?)
+                        .map_err(AppError::message),
                 })
-                .await
-                .map_err(String::from);
+                .await;
             }
             Reconcile { id } => {
                 self.reconcile(id).await?;
@@ -571,8 +565,7 @@ impl Correspondence {
                 crate::run_database_task(move || {
                     database.push_drafts_now(Some(&id), unix_millis())
                 })
-                .await
-                .map_err(String::from)?;
+                .await?;
                 return Ok(serde_json::Value::Null);
             }
             _ => {}
@@ -609,7 +602,7 @@ impl Correspondence {
         };
         let _edits = self.edits.lock().await;
         match request {
-            Identity => serde_json::to_value(self.compose_identity()?).map_err(error),
+            Identity => serde_json::to_value(self.compose_identity()?).map_err(AppError::message),
             ListDraftSummaries
             | ListOutboxSummaries
             | GetDraft { .. }
@@ -625,10 +618,11 @@ impl Correspondence {
             ScheduleChoices {
                 local_time,
                 time_zone,
-            } => Ok(
-                serde_json::to_value(crate::scheduled_send::choices(&local_time, &time_zone)?)
-                    .map_err(error)?,
-            ),
+            } => Ok(serde_json::to_value(
+                crate::scheduled_send::choices(&local_time, &time_zone)
+                    .map_err(DatabaseError::invalid)?,
+            )
+            .map_err(AppError::message)?),
             Reschedule {
                 id,
                 revision,
@@ -646,7 +640,7 @@ impl Correspondence {
                 source_id,
                 account,
             } => serde_json::to_value(self.create_draft(mode, source_id, account).await?)
-                .map_err(error),
+                .map_err(AppError::message),
             Handoff {
                 handoff_id,
                 account,
@@ -666,70 +660,77 @@ impl Correspondence {
                 let handoff = self
                     .open_handoff(&handoff_id, &account, &mode, source_id, seed)
                     .await?;
-                serde_json::to_value(handoff).map_err(error)
+                serde_json::to_value(handoff).map_err(AppError::message)
             }
             HandoffStatus { handoff_id } => {
-                serde_json::to_value(self.handoff_status(&handoff_id)?).map_err(error)
+                serde_json::to_value(self.handoff_status(&handoff_id)?).map_err(AppError::message)
             }
             CreateFromSent { source_id, account } => {
                 serde_json::to_value(self.create_from_sent(&source_id, &account).await?)
-                    .map_err(error)
+                    .map_err(AppError::message)
             }
             SetAccount { id, account } => Ok(serde_json::to_value(
                 self.database.set_draft_account(&id, &account)?,
             )
-            .map_err(error)?),
+            .map_err(AppError::message)?),
             Identities { account } => Ok(serde_json::to_value(
                 self.database.account_sending_identities(&account)?,
             )
-            .map_err(error)?),
+            .map_err(AppError::message)?),
             SetFrom { id, from } => Ok(serde_json::to_value(
                 self.database.set_draft_from(&id, from.as_deref())?,
             )
-            .map_err(error)?),
-            Save { draft } => serde_json::to_value(self.save_draft(*draft)?).map_err(error),
+            .map_err(AppError::message)?),
+            Save { draft } => {
+                serde_json::to_value(self.save_draft(*draft)?).map_err(AppError::message)
+            }
             ResolveConflict { id, keep_server } => Ok(serde_json::to_value(
                 self.database.resolve_draft_conflict(&id, keep_server)?,
             )
-            .map_err(error)?),
-            RestoreDraft { id } => serde_json::to_value(self.restore_draft(&id)?).map_err(error),
+            .map_err(AppError::message)?),
+            RestoreDraft { id } => {
+                serde_json::to_value(self.restore_draft(&id)?).map_err(AppError::message)
+            }
             Discard { id } => {
                 self.discard_draft(&id)?;
                 Ok(serde_json::Value::Null)
             }
             Cancel { id } => {
-                serde_json::to_value(self.cancel_or_recover(&id, false)?).map_err(error)
+                serde_json::to_value(self.cancel_or_recover(&id, false)?).map_err(AppError::message)
             }
             Recover { id } => {
-                serde_json::to_value(self.cancel_or_recover(&id, true)?).map_err(error)
+                serde_json::to_value(self.cancel_or_recover(&id, true)?).map_err(AppError::message)
             }
             #[cfg(mobile)]
-            Attach { .. } => Err("Mail attachment selection is unavailable on mobile".into()),
+            Attach { .. } => Err(AppError::message(
+                "Mail attachment selection is unavailable on mobile",
+            )),
             #[cfg(desktop)]
-            Attach { id } => {
-                serde_json::to_value(self.attach_files(&id, selected_files).await?).map_err(error)
-            }
+            Attach { id } => serde_json::to_value(self.attach_files(&id, selected_files).await?)
+                .map_err(AppError::message),
             AttachInline {
                 id,
                 name,
                 mime,
                 data,
-            } => serde_json::to_value(self.attach_inline(&id, &name, &mime, &data)?).map_err(error),
+            } => serde_json::to_value(self.attach_inline(&id, &name, &mime, &data)?)
+                .map_err(AppError::message),
             ReadInline { id, attachment_id } => Ok(serde_json::Value::String(
                 self.read_inline(&id, &attachment_id)?,
             )),
             RemoveAttachment { id, attachment_id } => {
-                serde_json::to_value(self.remove_attachment(&id, &attachment_id)?).map_err(error)
+                serde_json::to_value(self.remove_attachment(&id, &attachment_id)?)
+                    .map_err(AppError::message)
             }
             FetchAttachment { id, attachment_id } => {
                 serde_json::to_value(self.fetch_attachment(&id, &attachment_id).await?)
-                    .map_err(error)
+                    .map_err(AppError::message)
             }
         }
     }
-    fn compose_identity(&self) -> Result<String, String> {
+    fn compose_identity(&self) -> AppResult<String> {
         self.database.compose_identity().map_err(|_| {
-            "Sender identity unavailable. Connect and refresh Gmail first.".to_string()
+            AppError::message("Sender identity unavailable. Connect and refresh Gmail first.")
         })
     }
 
@@ -738,7 +739,7 @@ impl Correspondence {
         mode: String,
         source_id: Option<String>,
         account: Option<String>,
-    ) -> Result<Draft, String> {
+    ) -> AppResult<Draft> {
         let resolved_account = match account {
             Some(account) => account,
             None if mode == "new" => {
@@ -747,7 +748,7 @@ impl Correspondence {
                 }
                 self.database.compose_identity()?
             }
-            None => return Err("Reopen the thread before replying".into()),
+            None => return Err(DatabaseError::invalid("Reopen the thread before replying").into()),
         };
         if let Some(id) = &source_id {
             self.ensure_source_metadata(id, &resolved_account).await?;
@@ -764,40 +765,40 @@ impl Correspondence {
         Ok(draft)
     }
 
-    async fn create_from_sent(&self, source_id: &str, account: &str) -> Result<Draft, String> {
+    async fn create_from_sent(&self, source_id: &str, account: &str) -> AppResult<Draft> {
         self.ensure_source_metadata(source_id, account).await?;
         let identities = self.source_identities(account).await;
         self.database
             .create_draft_from_sent(source_id, account, &identities)
     }
 
-    fn save_draft(&self, draft: Draft) -> Result<Draft, String> {
+    fn save_draft(&self, draft: Draft) -> AppResult<Draft> {
         let mut saved = self.database.save_draft(draft)?;
         saved.server_draft = self.database.server_draft_status(&saved)?;
         Ok(saved)
     }
 
-    fn restore_draft(&self, id: &str) -> Result<Draft, String> {
+    fn restore_draft(&self, id: &str) -> AppResult<Draft> {
         let mut restored = self.database.restore_discarded_draft(id)?;
         restored.server_draft = self.database.server_draft_status(&restored)?;
         Ok(restored)
     }
 
-    fn discard_draft(&self, id: &str) -> Result<(), String> {
+    fn discard_draft(&self, id: &str) -> AppResult<()> {
         self.database.discard_draft(id)?;
         self.cleanup()
     }
 
-    fn handoff_status(&self, handoff_id: &str) -> Result<Option<crate::db::DraftHandoff>, String> {
-        uuid::Uuid::parse_str(handoff_id).map_err(|_| "Invalid handoff id")?;
+    fn handoff_status(&self, handoff_id: &str) -> AppResult<Option<crate::db::DraftHandoff>> {
+        uuid::Uuid::parse_str(handoff_id)
+            .map_err(|_| DatabaseError::invalid("Invalid handoff id"))?;
         Ok(self.database.draft_handoff_status(handoff_id)?)
     }
 
-    fn scheduling_info(&self) -> Result<serde_json::Value, String> {
+    fn scheduling_info(&self) -> AppResult<serde_json::Value> {
         let label = self
             .database
-            .device_roster()
-            .map_err(error)?
+            .device_roster()?
             .into_iter()
             .find(|d| d.is_self)
             .and_then(|d| d.label)
@@ -809,7 +810,7 @@ impl Correspondence {
                     .collect()
             });
         Ok(
-            serde_json::json!({"deviceName":label,"sharing":self.database.cross_device_sync_enrolled().map_err(error)?}),
+            serde_json::json!({"deviceName":label,"sharing":self.database.cross_device_sync_enrolled()?}),
         )
     }
 
@@ -819,7 +820,7 @@ impl Correspondence {
         revision: i64,
         selection: &crate::scheduled_send::Selection,
         owner: &str,
-    ) -> Result<(), String> {
+    ) -> AppResult<()> {
         self.database.manage_schedule(
             id,
             revision,
@@ -831,13 +832,13 @@ impl Correspondence {
         Ok(())
     }
 
-    fn send_scheduled_now(&self, id: &str, revision: i64, owner: &str) -> Result<(), String> {
+    fn send_scheduled_now(&self, id: &str, revision: i64, owner: &str) -> AppResult<()> {
         self.database
             .manage_schedule(id, revision, None, true, owner, unix_millis())?;
         Ok(())
     }
 
-    fn cancel_or_recover(&self, id: &str, recover: bool) -> Result<Draft, String> {
+    fn cancel_or_recover(&self, id: &str, recover: bool) -> AppResult<Draft> {
         Ok(self.database.cancel_send(id, recover)?)
     }
 
@@ -846,23 +847,25 @@ impl Correspondence {
         &self,
         id: &str,
         selected_files: Vec<rfd::FileHandle>,
-    ) -> Result<Draft, String> {
+    ) -> AppResult<Draft> {
         let mut d = self.database.draft(id)?;
         if selected_files.is_empty() {
             return Ok(d);
         }
         let mut copied = Vec::new();
-        let result = (|| -> Result<Draft, String> {
+        let result = (|| -> AppResult<Draft> {
             for file in selected_files {
-                let metadata = std::fs::metadata(file.path()).map_err(error)?;
+                let metadata = std::fs::metadata(file.path()).map_err(AppError::message)?;
                 if !metadata.is_file() {
-                    return Err("Choose a regular file".into());
+                    return Err(DatabaseError::invalid("Choose a regular file").into());
                 }
                 let size = metadata.len();
                 if size + d.attachments.iter().map(|a| a.size).sum::<u64>()
                     > MAX_ATTACHMENT_BYTES as u64
                 {
-                    return Err("Attachments exceed the 18 MB local limit".into());
+                    return Err(
+                        DatabaseError::invalid("Attachments exceed the 18 MB local limit").into(),
+                    );
                 }
                 let attachment = Attachment {
                     id: Uuid::new_v4().to_string(),
@@ -881,17 +884,20 @@ impl Correspondence {
                 use std::io::Read;
                 let mut bytes = Vec::new();
                 std::fs::File::open(file.path())
-                    .map_err(error)?
+                    .map_err(AppError::message)?
                     .take((MAX_ATTACHMENT_BYTES + 1) as u64)
                     .read_to_end(&mut bytes)
-                    .map_err(error)?;
+                    .map_err(AppError::message)?;
                 if bytes.len() as u64 != size {
-                    return Err("File changed while attaching; select it again".into());
+                    return Err(DatabaseError::conflict(
+                        "File changed while attaching; select it again",
+                    )
+                    .into());
                 }
-                std::fs::write(target, bytes).map_err(error)?;
+                std::fs::write(target, bytes).map_err(AppError::message)?;
                 d.attachments.push(attachment);
             }
-            self.database.save_attachment_draft(d)
+            Ok(self.database.save_attachment_draft(d)?)
         })();
         if result.is_err() {
             for path in copied {
@@ -901,16 +907,16 @@ impl Correspondence {
         result
     }
 
-    fn attach_inline(&self, id: &str, name: &str, mime: &str, data: &str) -> Result<Draft, String> {
+    fn attach_inline(&self, id: &str, name: &str, mime: &str, data: &str) -> AppResult<Draft> {
         let mime = mime.to_ascii_lowercase();
         if !crate::image_format::is_supported_raster_mime(&mime) {
-            return Err("Paste a supported image format".into());
+            return Err(DatabaseError::invalid("Paste a supported image format").into());
         }
         let bytes = STANDARD
             .decode(data)
-            .map_err(|_| "Pasted image data is invalid")?;
+            .map_err(|_| DatabaseError::invalid("Pasted image data is invalid"))?;
         if bytes.is_empty() {
-            return Err("Pasted image is empty".into());
+            return Err(DatabaseError::invalid("Pasted image is empty").into());
         }
         let mut d = self.database.draft(id)?;
         if bytes.len() as u64
@@ -920,7 +926,7 @@ impl Correspondence {
                 .sum::<u64>()
             > MAX_ATTACHMENT_BYTES as u64
         {
-            return Err("Attachments exceed the 18 MB local limit".into());
+            return Err(DatabaseError::invalid("Attachments exceed the 18 MB local limit").into());
         }
         let attachment_id = Uuid::new_v4().to_string();
         let content_id = format!("{attachment_id}@threestrands.local");
@@ -942,18 +948,18 @@ impl Correspondence {
             content_id: Some(content_id),
         };
         let target = self.root.join(&attachment_id);
-        std::fs::write(&target, bytes).map_err(error)?;
+        std::fs::write(&target, bytes).map_err(AppError::message)?;
         d.attachments.push(attachment);
         match self.database.save_attachment_draft(d) {
             Ok(saved) => Ok(saved),
             Err(error) => {
                 let _ = std::fs::remove_file(target);
-                Err(error)
+                Err(error.into())
             }
         }
     }
 
-    fn read_inline(&self, id: &str, attachment_id: &str) -> Result<String, String> {
+    fn read_inline(&self, id: &str, attachment_id: &str) -> AppResult<String> {
         // Queueing removes the editable draft row, but the UI keeps
         // rendering its reply optimistically during undo/delivery.
         // Resolve inline images from the outbox payload in that gap.
@@ -971,14 +977,14 @@ impl Correspondence {
             .attachments
             .iter()
             .find(|attachment| attachment.id == attachment_id && attachment.inline)
-            .ok_or("Inline image not found")?;
+            .ok_or(DatabaseError::NotFound("Inline image"))?;
         if !attachment.ready {
-            return Err("Inline image is unavailable".into());
+            return Err(AppError::message("Inline image is unavailable"));
         }
         let bytes = std::fs::read(self.root.join(&attachment.id))
-            .map_err(|_| "Inline image data is unavailable")?;
+            .map_err(|_| AppError::message("Inline image data is unavailable"))?;
         if bytes.len() as u64 != attachment.size {
-            return Err("Inline image data is incomplete".into());
+            return Err(AppError::message("Inline image data is incomplete"));
         }
         Ok(format!(
             "data:{};base64,{}",
@@ -987,7 +993,7 @@ impl Correspondence {
         ))
     }
 
-    fn remove_attachment(&self, id: &str, attachment_id: &str) -> Result<Draft, String> {
+    fn remove_attachment(&self, id: &str, attachment_id: &str) -> AppResult<Draft> {
         let mut d = self.database.draft(id)?;
         d.attachments.retain(|a| a.id != attachment_id);
         let d = self.database.save_attachment_draft(d)?;
@@ -995,14 +1001,17 @@ impl Correspondence {
         Ok(d)
     }
 
-    async fn fetch_attachment(&self, id: &str, attachment_id: &str) -> Result<Draft, String> {
+    async fn fetch_attachment(&self, id: &str, attachment_id: &str) -> AppResult<Draft> {
         let mut d = self.database.draft(id)?;
         let a = d
             .attachments
             .iter_mut()
             .find(|a| a.id == attachment_id)
-            .ok_or("Attachment not found")?;
-        let message = a.message_id.as_ref().ok_or("No attachment source")?;
+            .ok_or(DatabaseError::NotFound("Attachment"))?;
+        let message = a
+            .message_id
+            .as_ref()
+            .ok_or_else(|| DatabaseError::invalid("No attachment source"))?;
         // A sent local copy has all attachment bytes in its prepared MIME.
         // It must never be fetched using its synthetic ID at the provider.
         let local_source = if message.starts_with("outbox-") {
@@ -1012,36 +1021,34 @@ impl Correspondence {
                     &self
                         .database
                         .message_metadata(message)?
-                        .ok_or("Attachment source unavailable")?,
+                        .ok_or_else(|| AppError::message("Attachment source unavailable"))?,
                 )
-                .map_err(error)?,
+                .map_err(AppError::message)?,
             )
         } else {
             None
         };
         let provider = if local_source.is_none() {
             let provider = self.provider_for(&d.account).await?;
-            if provider.sender_identity().await.map_err(error)? != d.account {
-                return Err("Reconnect the draft's account".into());
+            if provider.sender_identity().await? != d.account {
+                return Err(AppError::message("Reconnect the draft's account"));
             }
             Some(provider)
         } else {
             None
         };
         let data = if let (Some(provider), Some(provider_id)) = (&provider, &a.provider_id) {
-            provider
-                .attachment_bytes(message, provider_id)
-                .await
-                .map_err(error)?
+            provider.attachment_bytes(message, provider_id).await?
         } else {
             let source = match local_source {
                 Some(source) => source,
-                None => provider
-                    .as_ref()
-                    .ok_or("Attachment source unavailable")?
-                    .fetch_message(message)
-                    .await
-                    .map_err(error)?,
+                None => {
+                    provider
+                        .as_ref()
+                        .ok_or_else(|| AppError::message("Attachment source unavailable"))?
+                        .fetch_message(message)
+                        .await?
+                }
             };
             fn find(part: &MimePart, attachment: &Attachment) -> Option<String> {
                 let matches = if let Some(content_id) = &attachment.content_id {
@@ -1061,18 +1068,18 @@ impl Correspondence {
             URL_SAFE_NO_PAD
                 .decode(
                     find(&source.payload, a)
-                        .ok_or("Attachment content unavailable")?
+                        .ok_or_else(|| AppError::message("Attachment content unavailable"))?
                         .trim_end_matches('='),
                 )
-                .map_err(error)?
+                .map_err(AppError::message)?
         };
         if data.len() > MAX_ATTACHMENT_BYTES {
-            return Err("Attachment exceeds the 18 MB local limit".into());
+            return Err(DatabaseError::invalid("Attachment exceeds the 18 MB local limit").into());
         }
-        std::fs::write(self.root.join(&a.id), &data).map_err(error)?;
+        std::fs::write(self.root.join(&a.id), &data).map_err(AppError::message)?;
         a.ready = true;
         a.size = data.len() as u64;
-        self.database.save_attachment_draft(d)
+        Ok(self.database.save_attachment_draft(d)?)
     }
 
     /// The draft of a follow-up handoff. The first request creates it with
@@ -1087,8 +1094,9 @@ impl Correspondence {
         mode: &str,
         source_id: Option<String>,
         seed: HandoffSeed,
-    ) -> Result<crate::db::DraftHandoff, String> {
-        uuid::Uuid::parse_str(handoff_id).map_err(|_| "Invalid handoff id")?;
+    ) -> AppResult<crate::db::DraftHandoff> {
+        uuid::Uuid::parse_str(handoff_id)
+            .map_err(|_| DatabaseError::invalid("Invalid handoff id"))?;
         if let Some(existing) = self.database.draft_handoff_status(handoff_id)? {
             return Ok(existing);
         }
@@ -1098,17 +1106,21 @@ impl Correspondence {
             .iter()
             .any(|known| known.email.eq_ignore_ascii_case(account))
         {
-            return Err("Choose a mail account on this device to draft from.".into());
+            return Err(DatabaseError::invalid(
+                "Choose a mail account on this device to draft from.",
+            )
+            .into());
         }
-        seed.validate()?;
+        seed.validate().map_err(DatabaseError::invalid)?;
         let source_id = match mode {
             "new" => None,
             "reply" | "replyAll" => {
-                let source = source_id.ok_or("Choose the conversation to reply to")?;
+                let source = source_id
+                    .ok_or_else(|| DatabaseError::invalid("Choose the conversation to reply to"))?;
                 self.ensure_source_metadata(&source, account).await?;
                 Some(source)
             }
-            _ => return Err("Unknown compose mode".into()),
+            _ => return Err(DatabaseError::invalid("Unknown compose mode").into()),
         };
         if let Some(source) = &source_id {
             // Never write a follow-up into a reply the user already started.
@@ -1126,7 +1138,10 @@ impl Correspondence {
                         || (thread.is_some() && draft.thread_id == thread))
             });
             if started {
-                return Err("A reply to this conversation is already in Drafts. Open it there, or choose New Message.".into());
+                return Err(DatabaseError::conflict(
+                    "A reply to this conversation is already in Drafts. Open it there, or choose New Message.",
+                )
+                .into());
             }
         }
         let identities = self.source_identities(account).await;
@@ -1137,7 +1152,10 @@ impl Correspondence {
             {
                 super::model::BuiltDraft::New(draft) => draft,
                 super::model::BuiltDraft::Existing(_) => {
-                    return Err("A reply to this conversation is already in Drafts.".into())
+                    return Err(DatabaseError::conflict(
+                        "A reply to this conversation is already in Drafts.",
+                    )
+                    .into());
                 }
             };
         seed.apply(&mut draft);
@@ -1145,7 +1163,7 @@ impl Correspondence {
         let mut handoff = self
             .database
             .draft_handoff_status(handoff_id)?
-            .ok_or("The follow-up draft couldn't be found")?;
+            .ok_or_else(|| AppError::message("The follow-up draft couldn't be found"))?;
         handoff.created = created;
         if let Some(draft) = &mut handoff.draft {
             draft.server_draft = self.database.server_draft_status(draft)?;
@@ -1153,7 +1171,7 @@ impl Correspondence {
         Ok(handoff)
     }
 
-    pub fn cleanup(&self) -> Result<(), String> {
+    pub fn cleanup(&self) -> AppResult<()> {
         self.database.purge_discarded_drafts(unix_millis())?;
         let mut retained: HashSet<String> = self
             .database
@@ -1168,8 +1186,8 @@ impl Correspondence {
                 retained.extend(item.draft.attachments.iter().map(|a| a.id.clone()));
             }
         }
-        for entry in std::fs::read_dir(&self.root).map_err(error)? {
-            let entry = entry.map_err(error)?;
+        for entry in std::fs::read_dir(&self.root).map_err(AppError::message)? {
+            let entry = entry.map_err(AppError::message)?;
             let name = entry.file_name().to_string_lossy().to_string();
             if Uuid::parse_str(&name).is_ok() && !retained.contains(&name) {
                 let _ = std::fs::remove_file(entry.path());
@@ -1177,13 +1195,13 @@ impl Correspondence {
         }
         Ok(())
     }
-    pub async fn reconcile(&self, id: &str) -> Result<(), String> {
+    pub async fn reconcile(&self, id: &str) -> AppResult<()> {
         let item = self
             .database
             .outbox()?
             .into_iter()
             .find(|o| o.id == id)
-            .ok_or("Outbox item not found")?;
+            .ok_or(DatabaseError::NotFound("Outbox item"))?;
         if item.state != "uncertain" {
             return Ok(());
         }
@@ -1196,15 +1214,14 @@ impl Correspondence {
         &self,
         item: &OutboxItem,
         provider: &dyn MailProvider,
-    ) -> Result<(), String> {
+    ) -> AppResult<()> {
         let id = &item.id;
-        if provider.sender_identity().await.map_err(error)? != item.draft.account {
-            return Err("Reconnect the original sender account".into());
+        if provider.sender_identity().await? != item.draft.account {
+            return Err(AppError::message("Reconnect the original sender account"));
         }
         if let Some(message) = provider
             .find_sent_copy(id, item.draft.sender_address())
-            .await
-            .map_err(error)?
+            .await?
         {
             let owner = self.authorize_schedule_async(id).await?;
             self.database.mark_uncertain_send_sent(
@@ -1219,7 +1236,7 @@ impl Correspondence {
                         .modify_thread(thread_id, &[], &["INBOX".to_string()])
                         .await;
                 }
-                let messages = provider.fetch_thread(thread_id).await.map_err(error)?;
+                let messages = provider.fetch_thread(thread_id).await?;
                 let normalized = messages
                     .iter()
                     .filter(|message| !crate::sync::is_draft_message(message))
@@ -1229,7 +1246,7 @@ impl Correspondence {
                     .upsert_thread(&item.draft.account, &normalized)?;
             }
         } else if provider.capabilities().verifiable_delivery {
-            return Err("Delivery is still uncertain. No automatic retry was made. Check Sent Mail before composing another message.".into());
+            return Err(AppError::message("Delivery is still uncertain. No automatic retry was made. Check Sent Mail before composing another message."));
         } else {
             // The provider keeps no server-side sent copy to confirm against
             // (`docs/imap-design.md`, "Sending": an uncertain SMTP result
@@ -1244,15 +1261,13 @@ impl Correspondence {
     }
     /// Take a fresh snapshot each round, including while another account
     /// is still delivering. Only accounts with due work get a worker.
-    pub(super) async fn due_deliveries(&self) -> Result<DueDeliveries, String> {
+    pub(super) async fn due_deliveries(&self) -> AppResult<DueDeliveries> {
         let _guard = self.gate.read().await;
         let service = self.clone();
-        crate::run_database_task(move || service.collect_due_deliveries())
-            .await
-            .map_err(String::from)
+        crate::run_database_task(move || service.collect_due_deliveries()).await
     }
 
-    fn collect_due_deliveries(&self) -> Result<DueDeliveries, String> {
+    fn collect_due_deliveries(&self) -> AppResult<DueDeliveries> {
         let owner = self.schedule_owner(false).ok();
         let at = unix_millis();
         self.database
@@ -1284,7 +1299,7 @@ impl Correspondence {
         &self,
         items: Vec<OutboxItem>,
         owner: Option<&str>,
-        provider: Result<Arc<dyn MailProvider>, String>,
+        provider: AppResult<Arc<dyn MailProvider>>,
     ) {
         let Ok(provider) = provider else {
             for item in &items {
@@ -1390,7 +1405,7 @@ impl Correspondence {
         identity: &str,
         owner: &str,
         at: i64,
-    ) -> Result<(), String> {
+    ) -> AppResult<()> {
         // Obtain authorization before claiming delivery; transport errors
         // after the claim are uncertain.
         let permit = match async {
@@ -1422,7 +1437,7 @@ impl Correspondence {
                 .outbox()?
                 .into_iter()
                 .find(|o| o.id == item.id)
-                .ok_or("Outbox item missing")?;
+                .ok_or(DatabaseError::NotFound("Outbox item"))?;
         }
         let sent = self
             .dispatch_due(
@@ -1471,7 +1486,7 @@ impl Correspondence {
         error: &crate::provider::ProviderError,
         owner: &str,
         at: i64,
-    ) -> Result<(), String> {
+    ) -> AppResult<()> {
         use crate::provider::ProviderError;
         match error {
             // Only an explicitly PERMANENT class fails the row: nothing was
@@ -1519,7 +1534,7 @@ impl Correspondence {
         owner: &str,
         at: i64,
         message: &str,
-    ) -> Result<(), String> {
+    ) -> AppResult<()> {
         self.database
             .note_send_prepare_retry(&item.id, message, owner, at)?;
         Ok(())
@@ -1535,7 +1550,7 @@ impl Correspondence {
         owner: &str,
         at: i64,
         message: &str,
-    ) -> Result<(), String> {
+    ) -> AppResult<()> {
         self.database
             .fail_queued_send(&item.id, message, owner, at)?;
         Ok(())
@@ -1547,7 +1562,7 @@ impl Correspondence {
         &self,
         at: i64,
         mut resolve: F,
-    ) -> Result<(), String>
+    ) -> AppResult<()>
     where
         F: FnMut(String) -> Fut,
         Fut: std::future::Future<Output = Option<Arc<dyn MailProvider>>>,
@@ -1613,7 +1628,7 @@ impl Correspondence {
         attempts: i64,
         append_attempted: bool,
         at: i64,
-    ) -> Result<(), String> {
+    ) -> AppResult<()> {
         use crate::provider::{ProviderError, SentCopyPhase, SentCopyRequest, SentCopyStep};
 
         let phase = if state == "verify" {
@@ -1692,7 +1707,7 @@ impl Correspondence {
         at: i64,
         seed_sent_copy: bool,
         deliver: F,
-    ) -> Result<Option<DeliveryReceipt>, String>
+    ) -> AppResult<Option<DeliveryReceipt>>
     where
         F: FnOnce(Vec<u8>, Option<String>) -> Fut,
         Fut: std::future::Future<Output = Result<DeliveryReceipt, (bool, String)>>,
@@ -1755,7 +1770,7 @@ impl Correspondence {
     pub(super) async fn run_with<F, Fut>(&self, provider_for: F)
     where
         F: Fn(String) -> Fut + Clone + Send + Sync + 'static,
-        Fut: std::future::Future<Output = Result<Arc<dyn MailProvider>, String>> + Send + 'static,
+        Fut: std::future::Future<Output = AppResult<Arc<dyn MailProvider>>> + Send + 'static,
     {
         tokio::join!(
             self.run_deliveries(provider_for.clone()),
@@ -1766,7 +1781,7 @@ impl Correspondence {
     async fn run_deliveries<F, Fut>(&self, provider_for: F)
     where
         F: Fn(String) -> Fut + Clone + Send + Sync + 'static,
-        Fut: std::future::Future<Output = Result<Arc<dyn MailProvider>, String>> + Send + 'static,
+        Fut: std::future::Future<Output = AppResult<Arc<dyn MailProvider>>> + Send + 'static,
     {
         let mut workers = tokio::task::JoinSet::new();
         let mut active = HashMap::new();
@@ -1813,7 +1828,7 @@ impl Correspondence {
     async fn run_sent_copies<F, Fut>(&self, provider_for: F)
     where
         F: Fn(String) -> Fut,
-        Fut: std::future::Future<Output = Result<Arc<dyn MailProvider>, String>>,
+        Fut: std::future::Future<Output = AppResult<Arc<dyn MailProvider>>>,
     {
         loop {
             let result = self

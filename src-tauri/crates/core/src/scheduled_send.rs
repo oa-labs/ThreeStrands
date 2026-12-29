@@ -1,7 +1,8 @@
 //! Local scheduling authority is never reconstructed from replicated summaries.
 use crate::{
     correspondence::{build_mime, OutboxItem},
-    db::Database,
+    db::{Database, DatabaseError},
+    AppError, AppResult,
 };
 use chrono::{NaiveDateTime, Offset, TimeZone};
 use serde::{Deserialize, Serialize};
@@ -110,7 +111,7 @@ impl Database {
         message_id_domain: Option<&str>,
         root: &Path,
         at: i64,
-    ) -> Result<OutboxItem, String> {
+    ) -> AppResult<OutboxItem> {
         self.schedule_draft_inner(
             id,
             revision,
@@ -141,7 +142,7 @@ impl Database {
         root: &Path,
         at: i64,
         signing: crate::correspondence::QueueSigning<'_>,
-    ) -> Result<OutboxItem, String> {
+    ) -> AppResult<OutboxItem> {
         self.schedule_draft_inner(
             id,
             revision,
@@ -167,7 +168,7 @@ impl Database {
         root: &Path,
         at: i64,
         signing: Option<crate::correspondence::QueueSigning<'_>>,
-    ) -> Result<OutboxItem, String> {
+    ) -> AppResult<OutboxItem> {
         if let Some(item) = self
             .outbox()?
             .into_iter()
@@ -175,10 +176,10 @@ impl Database {
         {
             return Ok(item);
         }
-        let scheduled_at = resolve(selection, at)?;
+        let scheduled_at = resolve(selection, at).map_err(DatabaseError::invalid)?;
         let draft = self.draft(id)?;
         if draft.revision != revision {
-            return Err("Draft is still saving".into());
+            return Err(DatabaseError::conflict("Draft is still saving").into());
         }
         let sender_name = self
             .get_account(&draft.account)?
@@ -213,7 +214,7 @@ impl Database {
         self.outbox()?
             .into_iter()
             .find(|o| o.id == operation_id)
-            .ok_or("Scheduled message missing".into())
+            .ok_or_else(|| AppError::message("Scheduled message missing"))
     }
 }
 

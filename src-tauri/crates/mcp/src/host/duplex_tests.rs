@@ -1900,8 +1900,11 @@ async fn mcp_edit_conflicts_with_composer_save() {
         .await;
     let error = refused.unwrap_err();
     assert!(
-        error.contains("changed elsewhere"),
-        "stale composer save must conflict, got: {error}"
+        matches!(
+            error,
+            crate::AppError::Database(crate::db::DatabaseError::Conflict(_))
+        ),
+        "stale composer save must return Conflict, got: {error:?}"
     );
     let stored = fixture.database.draft(&draft_id).unwrap();
     assert_eq!(stored.revision, revision + 1);

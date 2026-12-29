@@ -15,6 +15,7 @@ use super::{
 use crate::correspondence::{Correspondence, Draft, OutboxItem, Request};
 use crate::db::mcp::McpActivityOutcome;
 use crate::db::mcp_proposals::{McpProposalKind, McpProposalState, NewMcpProposal};
+use crate::db::DatabaseError;
 use crate::mcp::approval::{ApprovalKind, ApprovalRequest, SendCompletion};
 use crate::mcp::host::{SessionAuth, ToolContext};
 use crate::mcp::policy;
@@ -22,6 +23,7 @@ use crate::mcp::schema::{
     CancelSendIn, CancelSendOut, GetSendStatusIn, GetSendStatusOut, ScheduleSelection, SendDraftIn,
     SendDraftOut,
 };
+use crate::AppError;
 use rmcp::model::{JsonObject, Tool, ToolAnnotations};
 
 /// Status vocabulary shared by `send_draft` and `get_send_status`.
@@ -141,11 +143,6 @@ pub enum SendError {
     Failed(String),
 }
 
-fn is_changed_error(message: &str) -> bool {
-    let lower = message.to_ascii_lowercase();
-    lower.contains("changed while preparing") || lower.contains("draft is still saving")
-}
-
 /// Queues (or schedules) one approved send through Correspondence,
 /// re-checking the draft revision first so a draft edited after the
 /// approval was created voids it instead of sending a stale revision.
@@ -156,14 +153,11 @@ pub async fn execute_send(
     let draft = correspondence
         .get_draft(&intent.draft_id)
         .await
-        .map_err(|message| {
-            if message.to_ascii_lowercase().contains("not found") {
-                SendError::Voided(format!(
-                    "the draft no longer exists; nothing was queued: {message}"
-                ))
-            } else {
-                SendError::Failed(message)
-            }
+        .map_err(|error| match error {
+            AppError::Database(DatabaseError::NotFound("Draft")) => SendError::Voided(format!(
+                "the draft no longer exists; nothing was queued: {error}"
+            )),
+            other => SendError::Failed(other.to_string()),
         })?;
     if draft.revision != intent.revision {
         return Err(SendError::Voided(
@@ -187,12 +181,14 @@ pub async fn execute_send(
                 .await
         }
     };
-    queued.map_err(|message| {
-        if is_changed_error(&message) {
+    queued.map_err(|error| match error {
+        AppError::Database(DatabaseError::Conflict(_)) => {
             SendError::Voided("the draft changed while preparing the send".to_string())
-        } else {
-            SendError::Failed(message)
         }
+        AppError::Database(DatabaseError::NotFound("Draft")) => SendError::Voided(format!(
+            "the draft no longer exists; nothing was queued: {error}"
+        )),
+        other => SendError::Failed(other.to_string()),
     })
 }
 
@@ -479,23 +475,16 @@ async fn draft_or_refuse(context: &ToolContext, draft_id: &str) -> Result<Draft,
     }
     match context.correspondence.get_draft(draft_id).await {
         Ok(draft) => Ok(draft),
-        Err(message) => {
-            let not_found = message.to_ascii_lowercase().contains("not found");
-            Err(fail(
-                if not_found {
-                    format!("draft not found: {message}")
-                } else {
-                    message
-                },
-                if not_found {
-                    McpActivityOutcome::Refused
-                } else {
-                    McpActivityOutcome::Error
-                },
-                None,
-                None,
-                Some(draft_id),
-            ))
+        Err(AppError::Database(DatabaseError::NotFound("Draft"))) => Err(fail(
+            format!("draft not found: {}", DatabaseError::NotFound("Draft")),
+            McpActivityOutcome::Refused,
+            None,
+            None,
+            Some(draft_id),
+        )),
+        Err(error) => {
+            let (message, outcome) = map_db_error(error);
+            Err(fail(message, outcome, None, None, Some(draft_id)))
         }
     }
 }
@@ -1023,7 +1012,10 @@ async fn outbox_item(context: &ToolContext, outbox_id: &str) -> Result<OutboxIte
                 None,
             )
         })?,
-        Err(message) => return Err(fail(message, McpActivityOutcome::Error, None, None, None)),
+        Err(error) => {
+            let (message, outcome) = map_db_error(error);
+            return Err(fail(message, outcome, None, None, None));
+        }
     };
     let item = items
         .into_iter()
@@ -1217,16 +1209,11 @@ async fn cancel_outbox(context: &ToolContext, outbox_id: &str) -> Result<Draft, 
                 Some(&item.draft.id),
             )
         }),
-        Err(message) => {
-            let refusal =
-                message.contains("not found") || message.contains("cannot be safely canceled");
+        Err(error) => {
+            let (message, outcome) = map_db_error(error);
             Err(fail(
                 message,
-                if refusal {
-                    McpActivityOutcome::Refused
-                } else {
-                    McpActivityOutcome::Error
-                },
+                outcome,
                 Some(&account),
                 None,
                 Some(&item.draft.id),
@@ -2125,5 +2112,132 @@ mod tests {
             token_auth(McpAccessLevel::ReadOnly),
             None,
         )
+    }
+
+    #[tokio::test]
+    async fn execute_send_classifies_missing_conflict_and_operational_errors() {
+        use super::{execute_send, SendError, SendIntent};
+
+        let harness = harness(
+            McpAccessLevel::ReadOrganizeSend,
+            SessionAuth::Interactive,
+            None,
+        );
+
+        // Missing draft -> Voided (via typed NotFound("Draft"), not prose matching).
+        let missing = execute_send(
+            &harness.context.correspondence,
+            &SendIntent {
+                draft_id: "does-not-exist".into(),
+                revision: 1,
+                archive_on_send: false,
+                schedule: None,
+            },
+        )
+        .await;
+        assert!(matches!(missing, Err(SendError::Voided(_))), "{missing:?}");
+
+        // Valid draft whose account has no connected provider -> Failed (not Voided).
+        let revision = seed_draft(&harness.database, "d-no-conn", YOU, "friend@example.com");
+        let disconnected = execute_send(
+            &harness.context.correspondence,
+            &SendIntent {
+                draft_id: "d-no-conn".into(),
+                revision,
+                archive_on_send: false,
+                schedule: None,
+            },
+        )
+        .await;
+        assert!(
+            matches!(disconnected, Err(SendError::Failed(_))),
+            "{disconnected:?}"
+        );
+
+        // Stale revision when queueing -> Voided (via revision check before queue).
+        let stale = execute_send(
+            &harness.context.correspondence,
+            &SendIntent {
+                draft_id: "d-no-conn".into(),
+                revision: revision + 1,
+                archive_on_send: false,
+                schedule: None,
+            },
+        )
+        .await;
+        assert!(matches!(stale, Err(SendError::Voided(_))), "{stale:?}");
+    }
+
+    #[tokio::test]
+    async fn send_draft_missing_draft_is_refused_and_cancel_non_cancelable_is_refused() {
+        let harness = harness(
+            McpAccessLevel::ReadOrganizeSend,
+            SessionAuth::Interactive,
+            None,
+        );
+
+        // Missing draft in send_draft (staged) must refuse via NotFound("Draft").
+        let missing = call(
+            &harness.context,
+            "send_draft",
+            serde_json::json!({
+                "draftId": "missing-draft",
+                "expectedRevision": 1,
+                "stageForReview": true,
+            }),
+        )
+        .await;
+        assert_eq!(missing.result.is_error, Some(true));
+        assert_eq!(missing.outcome, McpActivityOutcome::Refused);
+        assert!(
+            error_text(&missing).contains("draft not found"),
+            "{}",
+            error_text(&missing)
+        );
+
+        // Canceling an outbox item already in `sent` or `sending` refuses via Validation.
+        let revision = seed_draft(&harness.database, "d-cancel", YOU, "friend@example.com");
+        let draft = harness.database.draft("d-cancel").unwrap();
+        let queued_item = crate::correspondence::OutboxItem {
+            id: "outbox-sent-1".into(),
+            draft,
+            state: "sent".into(),
+            deadline: 0,
+            error: None,
+            provider_id: None,
+            last_attempt_at: None,
+            archive_on_send: false,
+            schedule: None,
+            sent_copy: None,
+        };
+        harness
+            .database
+            .insert_queued_send(&queued_item, revision, b"raw")
+            .unwrap();
+        for state in ["sent", "sending"] {
+            harness
+                .database
+                .test_connection()
+                .unwrap()
+                .execute(
+                    "UPDATE outbox_messages SET state = ?2 WHERE id = ?1",
+                    rusqlite::params!["outbox-sent-1", state],
+                )
+                .unwrap();
+            let ret = call(
+                &harness.context,
+                "cancel_send",
+                serde_json::json!({ "outboxId": "outbox-sent-1" }),
+            )
+            .await;
+            assert_eq!(ret.result.is_error, Some(true), "state={state}");
+            assert_eq!(
+                ret.outcome,
+                McpActivityOutcome::Refused,
+                "expected Refused for state={state}, got {:?}: {}",
+                ret.outcome,
+                error_text(&ret)
+            );
+        }
     }
 }

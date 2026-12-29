@@ -97,7 +97,7 @@ impl Database {
         account: &str,
         address: &str,
         mode: &str,
-    ) -> Result<Option<DraftSignature>, String> {
+    ) -> DbResult<Option<DraftSignature>> {
         let library = self.signature_library()?;
         let alias = SignatureDefaults::key(account, address);
         let base = SignatureDefaults::key(account, "");
@@ -128,7 +128,7 @@ impl Database {
     pub fn replace_automatic_signature(
         &self,
         draft: &mut crate::correspondence::Draft,
-    ) -> Result<(), String> {
+    ) -> DbResult<()> {
         if draft.signature.as_ref().is_some_and(|s| !s.automatic) {
             return Ok(());
         }

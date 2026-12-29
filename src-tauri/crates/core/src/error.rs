@@ -18,18 +18,20 @@
 //!
 //! A failure keeps its category to the boundary when it is:
 //!
-//! - a [`DatabaseError`] reached through `?` or `database_result`;
+//! - a [`DatabaseError`] reached through `?` or `database_result` (including
+//!   from [`Correspondence`](crate::correspondence::Correspondence), which
+//!   returns [`AppResult`] and preserves `NotFound`, `Conflict`, and
+//!   `Validation`);
+//! - a [`ProviderError`] from `Correspondence` provider calls;
 //! - an [`EnrollmentError`] from replicated sync's enrollment, rotation,
 //!   join-code, and recovery commands (`ReplicatedSync` returns
 //!   [`AppResult`] for those);
 //! - a [`TransportError`] from the S3 connection test.
 //!
-//! Other internal modules (correspondence, auth, AI, and replicated sync's
-//! connector and status plumbing, which sits on `sync_connectors`' string
-//! results) still return `Result<_, String>`. Their failures are already
-//! text by the time a command sees them and arrive as
-//! [`AppError::Message`]. Nothing produces the `Provider` variant yet; it is
-//! in place for those modules to adopt as they move to typed results.
+//! Other internal modules (auth, AI, and replicated sync's connector and
+//! status plumbing, which sits on `sync_connectors`' string results) still
+//! return `Result<_, String>`. Their failures are already text by the time a
+//! command sees them and arrive as [`AppError::Message`].
 //!
 //! ## Wire contract is unchanged
 //!

@@ -143,6 +143,10 @@ pub enum DatabaseError {
     /// Input or state the operation refuses. The message is user-facing.
     #[error("{0}")]
     Validation(String),
+    /// An optimistic-concurrency conflict, such as a stale draft revision or
+    /// an outbox row that changed state concurrently.
+    #[error("{0}")]
+    Conflict(String),
     /// The named record does not exist, e.g. `NotFound("Thread")`.
     #[error("{0} not found")]
     NotFound(&'static str),
@@ -162,6 +166,10 @@ pub type DbResult<T> = Result<T, DatabaseError>;
 impl DatabaseError {
     pub fn invalid(message: impl Into<String>) -> Self {
         Self::Validation(message.into())
+    }
+
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self::Conflict(message.into())
     }
 
     pub fn corrupt(message: impl Into<String>) -> Self {

@@ -50,7 +50,7 @@ impl Database {
                         .optional()?,
                 )
             })?
-            .ok_or_else(|| DatabaseError::invalid("Draft no longer exists"))?;
+            .ok_or(DatabaseError::NotFound("Draft"))?;
         serde_json::from_str(&value).map_err(serialization_error)
     }
     /// Discards a draft. It is held for [`DISCARDED_DRAFT_RETENTION_MS`] so

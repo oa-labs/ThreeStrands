@@ -140,26 +140,6 @@ fn draft_detail(draft: &Draft) -> DraftDetail {
     }
 }
 
-/// Correspondence errors whose message names a caller fix refuse the call;
-/// the rest are genuine failures.
-fn corr_error(message: String) -> (String, McpActivityOutcome) {
-    let lower = message.to_ascii_lowercase();
-    let refusal = lower.contains("changed elsewhere")
-        || lower.contains("changed while preparing")
-        || lower.contains("is too large")
-        || lower.contains("no longer exists")
-        || lower.contains("is not one of this account")
-        || lower.contains("unknown compose")
-        || lower.contains("select a source")
-        || lower.contains("has no message-id")
-        || lower.contains("only new messages can change");
-    if refusal {
-        (message, McpActivityOutcome::Refused)
-    } else {
-        (message, McpActivityOutcome::Error)
-    }
-}
-
 async fn correspondence_draft(
     context: &ToolContext,
     request: Request,
@@ -177,8 +157,8 @@ async fn correspondence_draft(
                 draft_id,
             )
         }),
-        Err(message) => {
-            let (message, outcome) = corr_error(message);
+        Err(error) => {
+            let (message, outcome) = map_db_error(error);
             Err(fail(message, outcome, account, thread_id, draft_id))
         }
     }
@@ -190,8 +170,8 @@ async fn correspondence_get_draft(
 ) -> Result<Draft, ToolReturn> {
     match context.correspondence.get_draft(draft_id).await {
         Ok(draft) => Ok(draft),
-        Err(message) => {
-            let (message, outcome) = corr_error(message);
+        Err(error) => {
+            let (message, outcome) = map_db_error(error);
             Err(fail(message, outcome, None, None, Some(draft_id)))
         }
     }
@@ -958,14 +938,14 @@ async fn discard_draft(context: &ToolContext, arguments: Option<JsonObject>) -> 
     }
     let account = draft.account.clone();
     let thread_id = draft.thread_id.clone();
-    if let Err(message) = context
+    if let Err(error) = context
         .correspondence
         .request(Request::Discard {
             id: input.draft_id.clone(),
         })
         .await
     {
-        let (message, outcome) = corr_error(message);
+        let (message, outcome) = map_db_error(error);
         return fail(
             message,
             outcome,

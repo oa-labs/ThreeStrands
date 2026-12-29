@@ -31,11 +31,7 @@ pub(crate) async fn correspondence_request(
 ) -> AppResult<serde_json::Value> {
     // Sending and drafting come first: background backfill waits meanwhile.
     let _user = activity.user_work();
-    state
-        .correspondence
-        .request(request)
-        .await
-        .map_err(AppError::from)
+    state.correspondence.request(request).await
 }
 
 /// How often quitting re-checks for undo windows that are still open.

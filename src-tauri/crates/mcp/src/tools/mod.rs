@@ -296,11 +296,12 @@ pub async fn scoped_accounts(
     }
 }
 
-/// Validation-shaped database errors refuse the call; anything else is a
-/// genuine failure. The caller keeps the error text.
+/// Validation-shaped, conflict, corrupt, and not-found database errors refuse
+/// the call; anything else is a genuine failure. The caller keeps the error text.
 pub fn map_db_error(error: crate::AppError) -> (String, McpActivityOutcome) {
     match &error {
         crate::AppError::Database(crate::db::DatabaseError::Validation(_))
+        | crate::AppError::Database(crate::db::DatabaseError::Conflict(_))
         | crate::AppError::Database(crate::db::DatabaseError::Corrupt(_))
         | crate::AppError::Database(crate::db::DatabaseError::NotFound(_)) => {
             (error.to_string(), McpActivityOutcome::Refused)
@@ -564,5 +565,35 @@ mod tests {
             workspace_changed_payload(WorkspaceKind::Notes),
             serde_json::json!({ "kind": "notes" })
         );
+    }
+
+    #[test]
+    fn map_db_error_classifies_refusals_and_failures_by_variant() {
+        use super::map_db_error;
+        use crate::db::mcp::McpActivityOutcome;
+        use crate::db::DatabaseError;
+        use crate::AppError;
+
+        for refusal in [
+            AppError::Database(DatabaseError::Conflict("changed".into())),
+            AppError::Database(DatabaseError::NotFound("Draft")),
+            AppError::Database(DatabaseError::Validation("bad".into())),
+            AppError::Database(DatabaseError::Corrupt("corrupt".into())),
+        ] {
+            let expected = refusal.to_string();
+            assert_eq!(
+                map_db_error(refusal),
+                (expected, McpActivityOutcome::Refused)
+            );
+        }
+
+        for failure in [
+            AppError::Database(DatabaseError::Sqlite(rusqlite::Error::InvalidQuery)),
+            AppError::message("network down"),
+            AppError::Provider(crate::provider::ProviderError::InvalidCursor),
+        ] {
+            let expected = failure.to_string();
+            assert_eq!(map_db_error(failure), (expected, McpActivityOutcome::Error));
+        }
     }
 }

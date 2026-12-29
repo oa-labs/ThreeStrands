@@ -127,7 +127,7 @@ impl Database {
                 params![d.id, revision],
             )?;
             if removed != 1 {
-                return Err(DatabaseError::invalid("Draft changed while preparing send"));
+                return Err(DatabaseError::conflict("Draft changed while preparing send"));
             }
             Self::draft_left_drafts(tx, &d.id, unix_millis())?;
             tx.execute("INSERT INTO outbox_messages(id,draft_id,revision,account,state,deadline,payload,archive_on_send) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",params![item.id,d.id,revision,d.account,item.state,item.deadline,payload,item.archive_on_send])?;
@@ -140,7 +140,7 @@ impl Database {
             .outbox()?
             .into_iter()
             .find(|o| o.id == id)
-            .ok_or_else(|| DatabaseError::invalid("Outbox item not found"))?;
+            .ok_or(DatabaseError::NotFound("Outbox item"))?;
         let allowed = if recover {
             item.state == "failed"
         } else {
@@ -160,7 +160,7 @@ impl Database {
                 params![id, item.state],
             )?;
             if count != 1 {
-                return Err(DatabaseError::invalid("Delivery has already started"));
+                return Err(DatabaseError::conflict("Delivery has already started"));
             }
             tx.execute(
                 "INSERT INTO drafts VALUES (?1,?2,?3)",

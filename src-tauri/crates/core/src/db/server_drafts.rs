@@ -523,7 +523,7 @@ impl Database {
                 .query_row("SELECT revision, payload FROM drafts WHERE id=?1", [id], |row| Ok((row.get(0)?, row.get(1)?)))
                 .optional()?;
             let Some((revision, payload)) = local else {
-                return Err(DatabaseError::invalid("Draft no longer exists"));
+                return Err(DatabaseError::NotFound("Draft"));
             };
             if !keep_server {
                 tx.execute(

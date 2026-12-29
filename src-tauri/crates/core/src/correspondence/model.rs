@@ -2,7 +2,11 @@
 //! database operations that create, save, and queue drafts.
 
 use crate::clock::unix_millis;
-use crate::{db::Database, mime::RawMessage};
+use crate::{
+    db::{Database, DatabaseError, DbResult},
+    mime::RawMessage,
+    AppError, AppResult,
+};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, path::Path};
 use uuid::Uuid;
@@ -11,7 +15,7 @@ use super::mime::{
     addresses, attribution_date, build_mime, forward_attachments, header, plain_text_html,
     reference_ids,
 };
-use super::{error, UNDO_MS};
+use super::UNDO_MS;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -395,7 +399,7 @@ impl Database {
         source_id: Option<String>,
         account: &str,
         identities: &[crate::provider::SendingIdentity],
-    ) -> Result<Draft, String> {
+    ) -> AppResult<Draft> {
         match self.build_draft(mode, source_id, account, identities, true)? {
             BuiltDraft::Existing(existing) => Ok(existing),
             BuiltDraft::New(mut d) => {
@@ -415,9 +419,9 @@ impl Database {
         account: &str,
         identities: &[crate::provider::SendingIdentity],
         reuse: bool,
-    ) -> Result<BuiltDraft, String> {
+    ) -> AppResult<BuiltDraft> {
         if !["new", "reply", "replyAll", "forward"].contains(&mode) {
-            return Err("Unknown compose mode".into());
+            return Err(DatabaseError::invalid("Unknown compose mode").into());
         }
         if reuse && mode != "new" {
             if let Some(existing) = self
@@ -465,16 +469,19 @@ impl Database {
             }
         }
         if mode != "new" {
-            let source_id = source_id.ok_or("Select a source message")?;
+            let source_id =
+                source_id.ok_or_else(|| DatabaseError::invalid("Select a source message"))?;
             let raw = self
                 .message_metadata(&source_id)
                 .ok()
                 .flatten()
                 .ok_or_else(|| {
-                    "Reply metadata is unavailable offline. Refresh mail while connected first."
-                        .to_string()
+                    AppError::message(
+                        "Reply metadata is unavailable offline. Refresh mail while connected first.",
+                    )
                 })?;
-            let source: RawMessage = serde_json::from_str(&raw).map_err(error)?;
+            let source: RawMessage = serde_json::from_str(&raw)
+                .map_err(|e| DatabaseError::Serialization(e.to_string()))?;
             // A reply written in another app arrives with its conversation
             // but not the message it answers. Replying in that conversation
             // reopens it rather than starting a second reply.
@@ -580,7 +587,8 @@ impl Database {
                     .map(crate::provider::imap::identity_normalized)
                     .collect();
                 mine.insert(account.trim().to_ascii_lowercase());
-                let own = addresses(from)?
+                let own = addresses(from)
+                    .map_err(DatabaseError::invalid)?
                     .iter()
                     .any(|(_, a)| mine.contains(&a.to_ascii_lowercase()));
                 let target = if own {
@@ -591,8 +599,9 @@ impl Database {
                     from
                 };
                 let mut seen = mine;
-                let mut collect = |value: &str| -> Result<String, String> {
-                    Ok(addresses(value)?
+                let mut collect = |value: &str| -> DbResult<String> {
+                    Ok(addresses(value)
+                        .map_err(DatabaseError::invalid)?
                         .into_iter()
                         .filter_map(|(_, a)| {
                             if seen.insert(a.to_lowercase()) {
@@ -617,9 +626,10 @@ impl Database {
                 }
                 let id = header(part, "Message-ID").trim().trim_matches(['<', '>']);
                 if id.is_empty() {
-                    return Err(
-                        "Source message has no Message-ID; refresh it before replying".into(),
-                    );
+                    return Err(DatabaseError::invalid(
+                        "Source message has no Message-ID; refresh it before replying",
+                    )
+                    .into());
                 }
                 d.reply_id = Some(id.into());
                 d.thread_id = Some(source.thread_id);
@@ -642,27 +652,30 @@ impl Database {
         source_id: &str,
         account: &str,
         identities: &[crate::provider::SendingIdentity],
-    ) -> Result<Draft, String> {
+    ) -> AppResult<Draft> {
         let raw = self
             .message_metadata(source_id)
             .ok()
             .flatten()
             .ok_or_else(|| {
-                "This message is unavailable offline. Refresh mail while connected first."
-                    .to_string()
+                AppError::message(
+                    "This message is unavailable offline. Refresh mail while connected first.",
+                )
             })?;
-        let source: RawMessage = serde_json::from_str(&raw).map_err(error)?;
+        let source: RawMessage =
+            serde_json::from_str(&raw).map_err(|e| DatabaseError::Serialization(e.to_string()))?;
         let normalized = crate::mime::normalize(&source)?;
         let mut own: Vec<String> = identities
             .iter()
             .map(crate::provider::imap::identity_normalized)
             .collect();
         own.insert(0, account.trim().to_ascii_lowercase());
-        let sender = addresses(header(&source.payload, "From"))?
+        let sender = addresses(header(&source.payload, "From"))
+            .map_err(DatabaseError::invalid)?
             .into_iter()
             .map(|(_, address)| address.to_ascii_lowercase())
             .find(|address| own.contains(address))
-            .ok_or("Edit as New works only on messages you sent")?;
+            .ok_or_else(|| DatabaseError::invalid("Edit as New works only on messages you sent"))?;
         // Keep the identity the original went out from; the primary address
         // stays canonical as `from = None`, as everywhere else.
         let from = identities
@@ -702,12 +715,14 @@ impl Database {
         self.insert_draft(&mut d)?;
         Ok(d)
     }
-    pub fn save_draft(&self, mut draft: Draft) -> Result<Draft, String> {
+    pub fn save_draft(&self, mut draft: Draft) -> DbResult<Draft> {
         let old = self.draft(&draft.id)?;
         if let Some(signature) = &mut draft.signature {
-            signature.validate()?;
-            crate::signatures::utf16_byte_offset(&draft.body_html, signature.html_offset)?;
-            crate::signatures::utf16_byte_offset(&draft.body, signature.text_offset)?;
+            signature.validate().map_err(DatabaseError::invalid)?;
+            crate::signatures::utf16_byte_offset(&draft.body_html, signature.html_offset)
+                .map_err(DatabaseError::invalid)?;
+            crate::signatures::utf16_byte_offset(&draft.body, signature.text_offset)
+                .map_err(DatabaseError::invalid)?;
             // A per-message edit always opts out of automatic From switching.
             if old
                 .signature
@@ -726,7 +741,7 @@ impl Database {
             || draft.subject.len() > 998
             || draft.to.len() + draft.cc.len() + draft.bcc.len() > 32000
         {
-            return Err("Draft is too large".into());
+            return Err(DatabaseError::invalid("Draft is too large"));
         }
         draft.account = old.account;
         draft.from = old.from;
@@ -746,7 +761,7 @@ impl Database {
         // them yet must not drop the ones already recorded.
         let mut offered = old.offered_times;
         offered.extend(draft.offered_times);
-        draft.offered_times = normalized_offered_times(&offered)?;
+        draft.offered_times = normalized_offered_times(&offered).map_err(DatabaseError::invalid)?;
         // Unlinking is a deliberate save: the composer clears the field and the
         // clear must stick, so unlike the follow-up link it isn't kept from `old`.
         if draft.subject != old.subject {
@@ -757,17 +772,21 @@ impl Database {
         draft.updated_at = unix_millis();
         let changed = self.update_draft(&mut draft, expected)?;
         if changed != 1 {
-            return Err("Draft changed elsewhere. Reopen it before editing.".into());
+            return Err(DatabaseError::conflict(
+                "Draft changed elsewhere. Reopen it before editing.",
+            ));
         }
         Ok(draft)
     }
     /// Changes which account a "new" message sends from. Reply/replyAll/
     /// forward stay locked to their source thread's account, so this
     /// rejects any other mode rather than silently ignoring it.
-    pub fn set_draft_account(&self, id: &str, account: &str) -> Result<Draft, String> {
+    pub fn set_draft_account(&self, id: &str, account: &str) -> DbResult<Draft> {
         let mut d = self.draft(id)?;
         if d.mode != "new" {
-            return Err("Only new messages can change the sending account".into());
+            return Err(DatabaseError::invalid(
+                "Only new messages can change the sending account",
+            ));
         }
         d.account = account.to_string();
         // A chosen secondary identity belongs to the OLD account. Moving the
@@ -787,7 +806,9 @@ impl Database {
         d.updated_at = unix_millis();
         let changed = self.update_draft(&mut d, expected)?;
         if changed != 1 {
-            return Err("Draft changed elsewhere. Reopen it before editing.".into());
+            return Err(DatabaseError::conflict(
+                "Draft changed elsewhere. Reopen it before editing.",
+            ));
         }
         self.set_compose_identity(account)?;
         Ok(d)
@@ -802,7 +823,7 @@ impl Database {
     /// stored value stays canonical. An unknown address is rejected with a
     /// plain-language error and NOTHING is written. Bumps the revision under
     /// the same optimistic-concurrency guard `set_draft_account` uses.
-    pub fn set_draft_from(&self, id: &str, from: Option<&str>) -> Result<Draft, String> {
+    pub fn set_draft_from(&self, id: &str, from: Option<&str>) -> DbResult<Draft> {
         let mut d = self.draft(id)?;
         let identities = self.account_sending_identities(&d.account)?;
         let resolved: Option<String> = match from.map(str::trim).filter(|s| !s.is_empty()) {
@@ -815,10 +836,10 @@ impl Database {
                 });
                 match matched {
                     None => {
-                        return Err(format!(
+                        return Err(DatabaseError::invalid(format!(
                             "{address} is not one of this account's sending addresses. \
                              Add it in the account's Sending settings first."
-                        ));
+                        )));
                     }
                     // The primary (first) identity is "send as the account":
                     // store None so the canonical form never records a `from`
@@ -842,16 +863,20 @@ impl Database {
         d.updated_at = unix_millis();
         let changed = self.update_draft(&mut d, expected)?;
         if changed != 1 {
-            return Err("Draft changed elsewhere. Reopen it before editing.".into());
+            return Err(DatabaseError::conflict(
+                "Draft changed elsewhere. Reopen it before editing.",
+            ));
         }
         Ok(d)
     }
-    pub(super) fn save_attachment_draft(&self, mut d: Draft) -> Result<Draft, String> {
+    pub(super) fn save_attachment_draft(&self, mut d: Draft) -> DbResult<Draft> {
         let expected = d.revision;
         d.revision += 1;
         d.updated_at = unix_millis();
         if self.update_draft(&mut d, expected)? != 1 {
-            return Err("Draft changed while preparing attachment; retry".into());
+            return Err(DatabaseError::conflict(
+                "Draft changed while preparing attachment; retry",
+            ));
         }
         Ok(d)
     }
@@ -863,7 +888,7 @@ impl Database {
         identities: &[crate::provider::SendingIdentity],
         message_id_domain: Option<&str>,
         root: &Path,
-    ) -> Result<OutboxItem, String> {
+    ) -> AppResult<OutboxItem> {
         self.queue_inner(
             id,
             revision,
@@ -890,7 +915,7 @@ impl Database {
         message_id_domain: Option<&str>,
         root: &Path,
         signing: QueueSigning<'_>,
-    ) -> Result<OutboxItem, String> {
+    ) -> AppResult<OutboxItem> {
         self.queue_inner(
             id,
             revision,
@@ -912,7 +937,7 @@ impl Database {
         message_id_domain: Option<&str>,
         root: &Path,
         signing: Option<QueueSigning<'_>>,
-    ) -> Result<OutboxItem, String> {
+    ) -> AppResult<OutboxItem> {
         if let Some(item) = self
             .outbox()?
             .into_iter()
@@ -922,7 +947,7 @@ impl Database {
         }
         let d = self.draft(id)?;
         if d.revision != revision {
-            return Err("Draft is still saving".into());
+            return Err(DatabaseError::conflict("Draft is still saving").into());
         }
         // Gated on the draft's own account status, not whichever account is
         // currently active in the UI — otherwise queuing a reply from a
@@ -931,7 +956,9 @@ impl Database {
             .get_account(&d.account)?
             .is_some_and(|a| a.status == "needs_reauth")
         {
-            return Err("Reconnect the draft's account before sending".into());
+            return Err(AppError::message(
+                "Reconnect the draft's account before sending",
+            ));
         }
         let operation_id = Uuid::new_v4().to_string();
         let sender_name = self
@@ -980,7 +1007,7 @@ impl Database {
         draft: &Draft,
         raw: &[u8],
         signing: QueueSigning<'_>,
-    ) -> Result<Option<Vec<u8>>, String> {
+    ) -> AppResult<Option<Vec<u8>>> {
         use crate::smime::sign::sign_for_send;
         let address = draft.sender_address();
         let preference = self.signing_preference(&draft.account, address)?;
@@ -992,12 +1019,14 @@ impl Database {
         }
         use crate::provider::imap::signing_route;
         if signing_route::current(self, &draft.account)? == signing_route::Route::ProtonBridge {
-            return Err(signing_route::BLOCKED.into());
+            return Err(AppError::message(signing_route::BLOCKED));
         }
         let pinned = preference.and_then(|p| p.certificate_fingerprint);
         let signed = sign_for_send(raw, signing.store, address, pinned.as_deref(), signing.now)
-            .map_err(|failure| signing_send_error(address, failure))?;
-        within_signed_size_limit(signed).map(Some)
+            .map_err(|failure| AppError::message(signing_send_error(address, failure)))?;
+        within_signed_size_limit(signed)
+            .map(Some)
+            .map_err(AppError::message)
     }
 }
 

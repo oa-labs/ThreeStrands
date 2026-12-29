@@ -154,7 +154,7 @@ fn set_draft_from_rejects_an_address_not_on_the_account_and_writes_nothing() {
     let err = db
         .set_draft_from(&d.id, Some("stranger@elsewhere.com"))
         .unwrap_err();
-    assert!(err.contains("stranger@elsewhere.com"));
+    assert!(err.to_string().contains("stranger@elsewhere.com"));
     // Nothing was written: revision and from unchanged.
     let reread = db.draft(&d.id).unwrap();
     assert_eq!(reread.revision, d.revision);
@@ -681,7 +681,7 @@ async fn bridge_probe_blocks_default_signing_before_key_access_until_smtp_change
     let err = db
         .sign_if_requested(&draft, b"", queue_signing(None))
         .unwrap_err();
-    assert!(err.contains("Proton Mail Bridge"));
+    assert!(err.to_string().contains("Proton Mail Bridge"));
     draft.sign = Some(false);
     assert!(db
         .sign_if_requested(&draft, b"", queue_signing(None))
@@ -741,7 +741,9 @@ fn queue_with_signing_fails_and_keeps_the_draft_without_an_identity() {
         )
         .unwrap_err();
     assert!(
-        error.contains(&format!("No signing certificate for {account}")),
+        error
+            .to_string()
+            .contains(&format!("No signing certificate for {account}")),
         "{error}"
     );
     // The draft stays editable and nothing reached the outbox: the
@@ -761,7 +763,10 @@ fn queue_with_signing_fails_and_keeps_the_draft_without_an_identity() {
             queue_signing(None),
         )
         .unwrap_err();
-    assert!(error.contains("Signing isn't available"), "{error}");
+    assert!(
+        error.to_string().contains("Signing isn't available"),
+        "{error}"
+    );
     assert!(db.outbox().unwrap().is_empty());
 }
 
@@ -1419,7 +1424,7 @@ mod reconciliation {
                     assert_eq!(resolved.provider_id.as_deref(), Some("confirmed-copy"));
                     assert!(resolved.error.is_none());
                 } else if verifiable_delivery {
-                    assert_eq!(result.unwrap_err(), "Delivery is still uncertain. No automatic retry was made. Check Sent Mail before composing another message.");
+                    assert_eq!(result.unwrap_err().to_string(), "Delivery is still uncertain. No automatic retry was made. Check Sent Mail before composing another message.");
                     assert_eq!(resolved.state, "uncertain");
                     assert_eq!(resolved.error, item.error);
                 } else {
@@ -2176,7 +2181,9 @@ mod prepare_failures {
                 service
                     .run_with(move |account| {
                         let provider = providers.get(account.as_str()).cloned();
-                        async move { provider.ok_or_else(|| "Unknown account".into()) }
+                        async move {
+                            provider.ok_or_else(|| crate::AppError::message("Unknown account"))
+                        }
                     })
                     .await;
             }
@@ -3657,7 +3664,10 @@ fn a_forwarded_edit_counts_toward_the_draft_size_limit() {
         html: "x".repeat(2 * 1024 * 1024),
         text: "x".into(),
     });
-    assert_eq!(db.save_draft(draft).unwrap_err(), "Draft is too large");
+    assert_eq!(
+        db.save_draft(draft).unwrap_err().to_string(),
+        "Draft is too large"
+    );
 }
 
 #[test]
@@ -3755,7 +3765,8 @@ fn edit_as_new_refuses_messages_from_other_senders() {
             .create_draft_from_sent(id, "you@example.com", &[])
             .unwrap_err();
         assert_eq!(
-            refused, "Edit as New works only on messages you sent",
+            refused.to_string(),
+            "Edit as New works only on messages you sent",
             "{id}"
         );
     }
@@ -4883,4 +4894,138 @@ fn a_signed_message_over_the_local_limit_is_refused() {
     let over = vec![b'a'; MAX_ENCODED_MIME_BYTES + 1];
     let error = within_signed_size_limit(over).expect_err("over the limit");
     assert!(error.contains("24 MB"), "{error}");
+}
+
+#[tokio::test]
+async fn draft_and_outbox_errors_preserve_typed_variants() {
+    use crate::db::DatabaseError;
+    use crate::AppError;
+
+    let service = service();
+    let db = &service.database;
+    let root = &service.root;
+
+    // Missing draft preserves NotFound("Draft") through Database and run_database_task.
+    assert!(matches!(
+        db.draft("missing"),
+        Err(DatabaseError::NotFound("Draft"))
+    ));
+    assert!(matches!(
+        service.get_draft("missing").await,
+        Err(AppError::Database(DatabaseError::NotFound("Draft")))
+    ));
+
+    // Stale revision on save_draft, queue, schedule_draft, insert_queued_send,
+    // and insert_scheduled_draft preserves DatabaseError::Conflict(_).
+    let draft = saved(db);
+    let mut stale = draft.clone();
+    stale.revision = draft.revision + 1;
+    assert!(matches!(
+        db.save_draft(stale),
+        Err(DatabaseError::Conflict(_))
+    ));
+
+    let stale_queue = db.queue(&draft.id, draft.revision + 1, false, &[], None, root);
+    assert!(matches!(
+        stale_queue,
+        Err(AppError::Database(DatabaseError::Conflict(_)))
+    ));
+
+    let selection = crate::scheduled_send::Selection {
+        local_time: "2030-06-15T10:00".into(),
+        time_zone: "UTC".into(),
+        offset_seconds: None,
+    };
+    let owner_id = Uuid::new_v4().to_string();
+    let operation_id = Uuid::new_v4().to_string();
+    let stale_schedule = db.schedule_draft(
+        &draft.id,
+        draft.revision + 1,
+        &selection,
+        &owner_id,
+        &[],
+        None,
+        root,
+        unix_millis(),
+    );
+    assert!(matches!(
+        stale_schedule,
+        Err(AppError::Database(DatabaseError::Conflict(_)))
+    ));
+
+    let outbox_item = OutboxItem {
+        id: Uuid::new_v4().to_string(),
+        draft: draft.clone(),
+        state: "undo_pending".into(),
+        deadline: unix_millis() + 10_000,
+        error: None,
+        provider_id: None,
+        last_attempt_at: None,
+        archive_on_send: false,
+        schedule: None,
+        sent_copy: None,
+    };
+    assert!(matches!(
+        db.insert_queued_send(&outbox_item, draft.revision + 1, b"raw"),
+        Err(DatabaseError::Conflict(_))
+    ));
+    assert!(matches!(
+        db.insert_scheduled_draft(crate::db::ScheduledDraftRow {
+            draft: &draft,
+            revision: draft.revision + 1,
+            operation_id: &operation_id,
+            raw: b"raw",
+            owner: &owner_id,
+            scheduled_at: unix_millis() + 60_000,
+            time_zone: "UTC",
+            at: unix_millis(),
+        }),
+        Err(DatabaseError::Conflict(_))
+    ));
+
+    // cancel_send / Request::Cancel return NotFound for a missing row and
+    // Validation for an already-sent or uncertain row.
+    assert!(matches!(
+        db.cancel_send("missing-outbox", false),
+        Err(DatabaseError::NotFound("Outbox item"))
+    ));
+    assert!(matches!(
+        service
+            .request(Request::Cancel {
+                id: "missing-outbox".into(),
+            })
+            .await,
+        Err(AppError::Database(DatabaseError::NotFound("Outbox item")))
+    ));
+
+    let queued = db
+        .queue(&draft.id, draft.revision, false, &[], None, root)
+        .unwrap();
+    for state in ["sent", "uncertain"] {
+        db.test_connection()
+            .unwrap()
+            .execute(
+                "UPDATE outbox_messages SET state=?2 WHERE id=?1",
+                params![queued.id, state],
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                db.cancel_send(&queued.id, false),
+                Err(DatabaseError::Validation(_))
+            ),
+            "expected Validation for state={state}"
+        );
+        assert!(
+            matches!(
+                service
+                    .request(Request::Cancel {
+                        id: queued.id.clone(),
+                    })
+                    .await,
+                Err(AppError::Database(DatabaseError::Validation(_)))
+            ),
+            "expected AppError::Database(Validation) for state={state}"
+        );
+    }
 }
