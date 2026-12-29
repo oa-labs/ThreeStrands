@@ -322,6 +322,7 @@ mod tests {
                 ..MimePart::default()
             },
             smime_unwrapped: false,
+            decode_body_charset: false,
         }
     }
 

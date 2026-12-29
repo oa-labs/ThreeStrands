@@ -18,7 +18,8 @@
 //! base64url-decoding it (`decode_body` / `decode_attachment_data` use
 //! `URL_SAFE_NO_PAD`), exactly as Gmail's REST payload delivers it. So this
 //! converter base64url-encodes transfer-decoded attachment bytes into `data`,
-//! while display text is also converted to UTF-8. Encapsulated emails keep
+//! while display text is also converted to UTF-8 and uses the default
+//! `decode_body_charset = false`. Encapsulated emails keep
 //! both their original transfer-decoded bytes and their parsed subtree.
 //!
 //! ## Hostile input
@@ -77,6 +78,7 @@ pub fn to_raw_message(
         internal_date: String::new(),
         payload,
         smime_unwrapped: false,
+        decode_body_charset: false,
     })
 }
 

@@ -638,6 +638,7 @@ fn inbox_previews_and_cached_text_omit_html_styles_after_ingestion_and_upgrade()
                 ..Default::default()
             },
             smime_unwrapped: false,
+            decode_body_charset: false,
         };
         let normalized = normalize(&raw).unwrap();
         database
@@ -743,6 +744,7 @@ fn cached_text_repair_keeps_the_senders_plain_text_alternative() {
             ..Default::default()
         },
         smime_unwrapped: false,
+        decode_body_charset: false,
     };
     let database = database();
     database
@@ -814,6 +816,7 @@ fn inbox_previews_skip_a_stylesheet_leaked_into_the_plain_alternative() {
                 ..Default::default()
             },
             smime_unwrapped: false,
+            decode_body_charset: false,
         };
         database
             .upsert_thread("you@example.com", &[normalize(&raw).unwrap()])
@@ -3362,6 +3365,7 @@ fn the_reindex_queue_fills_in_cc_and_bcc_for_mail_stored_before_them() {
             ..Default::default()
         },
         smime_unwrapped: false,
+        decode_body_charset: false,
     };
     let normalized = normalize(&raw).unwrap();
     assert_eq!(

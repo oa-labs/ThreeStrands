@@ -488,7 +488,18 @@ struct ThreadRef {
 #[derive(Deserialize)]
 struct GmailThread {
     #[serde(default)]
-    messages: Vec<RawMessage>,
+    messages: Vec<GmailMessage>,
+}
+
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct GmailMessage(RawMessage);
+
+impl From<GmailMessage> for RawMessage {
+    fn from(GmailMessage(mut message): GmailMessage) -> Self {
+        message.decode_body_charset = true;
+        message
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -640,7 +651,10 @@ impl MailSync for GmailClient {
         Ok(self
             .json_lookup::<GmailThread>(request, false, RETRIES, true)
             .await?
-            .messages)
+            .messages
+            .into_iter()
+            .map(RawMessage::from)
+            .collect())
     }
 
     async fn poll(&self, cursor: &SyncCursor) -> ProviderResult<SyncBatch> {
@@ -752,7 +766,9 @@ impl MailFetch for GmailClient {
                 format!("{}/messages/{id}?format=full", self.api),
             )
             .await?;
-        self.json(request, false).await
+        self.json::<GmailMessage>(request, false)
+            .await
+            .map(Into::into)
     }
 
     async fn attachment_bytes(&self, message: &str, handle: &str) -> ProviderResult<Vec<u8>> {

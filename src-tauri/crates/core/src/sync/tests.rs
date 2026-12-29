@@ -402,6 +402,7 @@ impl ContractProvider {
                 ..Default::default()
             },
             smime_unwrapped: false,
+            decode_body_charset: false,
         }
     }
 }
@@ -1805,6 +1806,7 @@ fn gmail_opaque_message() -> RawMessage {
         snippet: "provider snippet".into(),
         internal_date: "1700000000000".into(),
         smime_unwrapped: false,
+        decode_body_charset: false,
         payload: MimePart {
             mime_type: "application/pkcs7-mime".into(),
             filename: "smime.p7m".into(),

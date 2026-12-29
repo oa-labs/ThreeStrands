@@ -1201,6 +1201,7 @@ mod tests {
                 ..MimePart::default()
             },
             smime_unwrapped: false,
+            decode_body_charset: false,
         };
         let mut message =
             crate::db::test_support::message(id, thread, "2026-10-01T00:00:00Z", "body");

@@ -4780,6 +4780,7 @@ fn gmail_alias_reply_and_mime_keep_the_address_reply_to_and_signature() {
             ..Default::default()
         },
         smime_unwrapped: false,
+        decode_body_charset: false,
     };
     source
         .payload

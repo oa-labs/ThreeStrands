@@ -838,7 +838,7 @@ fn spam_message_modify_payload_adds_spam_and_removes_inbox() {
         .ends_with("/messages/message-1/modify"));
 }
 
-mod thread_fetch_errors {
+mod full_fetch {
     use axum::{
         extract::{Path, State},
         http::StatusCode as HttpStatus,
@@ -884,6 +884,64 @@ mod thread_fetch_errors {
         .with_api_base(&base)
         .fetch_thread("t-1")
         .await
+    }
+
+    #[tokio::test]
+    async fn full_message_and_thread_responses_decode_body_charsets() {
+        let message = serde_json::json!({
+            "id": "m-1",
+            "threadId": "t-1",
+            "payload": {
+                "mimeType": "text/plain",
+                "headers": [{"name": "Content-Type", "value": "text/plain; charset=windows-1252"}],
+                "body": {"data": "Y2Fm6Q=="}
+            }
+        });
+        let thread = serde_json::json!({"messages": [message.clone()]});
+        let router = Router::new()
+            .route(
+                "/messages/m-1",
+                get(move || std::future::ready(message.to_string())),
+            )
+            .route(
+                "/threads/t-1",
+                get(move || std::future::ready(thread.to_string())),
+            );
+        let (base, _server) = crate::test_util::serve(router).await;
+        let client = GmailClient::new(OAuthCredential::in_memory_for_test(
+            &format!("{base}/token"),
+            Tokens {
+                access_token: "token".into(),
+                refresh_token: Some("refresh".into()),
+                expires_at: u64::MAX,
+            },
+        ))
+        .with_api_base(&base);
+
+        let direct = client.fetch_message("m-1").await.unwrap();
+        let mut threaded = client.fetch_thread("t-1").await.unwrap();
+        assert_eq!(threaded.len(), 1);
+        for raw in [direct, threaded.pop().unwrap()] {
+            let normalized = crate::mime::normalize(&raw).unwrap();
+            assert_eq!(normalized.body_text, "café");
+            let restored = serde_json::from_str(&normalized.metadata_json).unwrap();
+            assert_eq!(crate::mime::normalize(&restored).unwrap().body_text, "café");
+
+            let database = crate::db::Database::open_memory();
+            database.upsert_thread("gmail", &[normalized]).unwrap();
+            let matches = database
+                .search_threads(
+                    &crate::models::SearchThreadsRequest {
+                        query: "café".into(),
+                        limit: None,
+                        offset: None,
+                        include_archived: Some(true),
+                    },
+                    Some("gmail"),
+                )
+                .unwrap();
+            assert_eq!(matches.len(), 1);
+        }
     }
 
     #[tokio::test]

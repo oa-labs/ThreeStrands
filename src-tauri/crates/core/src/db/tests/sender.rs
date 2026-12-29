@@ -188,6 +188,7 @@ fn message_trust_reports_sender_details_but_does_not_attest_stored_headers() {
             ..MimePart::default()
         },
         smime_unwrapped: false,
+        decode_body_charset: false,
     };
     let mut signed = from(
         "signed",
@@ -227,6 +228,7 @@ fn delivery_message(id: &str, sender: &str, reply_to: &str, dmarc: &str) -> Norm
             MimeHeader { name: "Authentication-Results".into(), value: format!("mx.example; dmarc={dmarc} header.from={domain}; dkim=pass header.d={domain}") },
         ], ..MimePart::default() },
         smime_unwrapped: false,
+        decode_body_charset: false,
     };
     let mut item = from(id, id, "2026-10-01T00:00:00Z", sender, &["INBOX"]);
     item.metadata_json = serde_json::to_string(&raw).unwrap();
@@ -1138,6 +1140,7 @@ fn smime_payload(
         snippet: String::new(),
         internal_date: String::new(),
         smime_unwrapped,
+        decode_body_charset: false,
         payload: MimePart {
             mime_type: mime_type.into(),
             headers: vec![

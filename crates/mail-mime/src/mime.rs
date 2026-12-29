@@ -1,6 +1,6 @@
 use crate::html_plain_text::{after_leading_stylesheet, html_to_text};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use mail_parser::MessageParser;
+use mail_parser::{decoders::charsets::map::charset_decoder, MessageParser};
 use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -42,6 +42,11 @@ pub struct RawMessage {
     /// so a sender cannot claim it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub smime_unwrapped: bool,
+    /// Gmail full responses carry transfer-decoded bytes in the sender's
+    /// charset. RFC822-derived display bodies and older saved metadata use
+    /// the historical UTF-8 path.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub decode_body_charset: bool,
     pub payload: MimePart,
 }
 
@@ -159,6 +164,7 @@ pub fn normalize(message: &RawMessage) -> Result<NormalizedMessage, String> {
         &mut html,
         &mut text,
         &mut decoded_body_bytes,
+        message.decode_body_charset,
     )?;
     let mut attachments = Vec::new();
     collect_attachments(
@@ -788,25 +794,36 @@ fn select_bodies(
     html: &mut Option<String>,
     text: &mut Option<String>,
     decoded_body_bytes: &mut usize,
+    decode_charset: bool,
 ) -> Result<(), String> {
     // A named part is an attachment even when its content type is text.
     if part.filename.is_empty() {
-        if let Some(data) = part.body.data.as_deref() {
-            let decoded = decode_body(data, decoded_body_bytes)?;
-            match part.mime_type.as_str() {
-                "text/html" if html.is_none() => *html = Some(decoded),
-                "text/plain" if text.is_none() => *text = Some(decoded),
-                _ => {}
-            }
+        let body = match part.mime_type.as_str() {
+            "text/html" if html.is_none() => Some(&mut *html),
+            "text/plain" if text.is_none() => Some(&mut *text),
+            _ => None,
+        };
+        if let (Some(body), Some(data)) = (body, part.body.data.as_deref()) {
+            let charset = decode_charset
+                .then(|| content_type_param(part, "charset"))
+                .flatten();
+            *body = Some(decode_body(data, charset.as_deref(), decoded_body_bytes)?);
         }
     }
     for child in &part.parts {
-        select_bodies(child, html, text, decoded_body_bytes)?;
+        if html.is_some() && text.is_some() {
+            break;
+        }
+        select_bodies(child, html, text, decoded_body_bytes, decode_charset)?;
     }
     Ok(())
 }
 
-fn decode_body(value: &str, decoded_body_bytes: &mut usize) -> Result<String, String> {
+fn decode_body(
+    value: &str,
+    charset: Option<&str>,
+    decoded_body_bytes: &mut usize,
+) -> Result<String, String> {
     let encoded = value.trim_end_matches('=');
     let decoded_len = decoded_base64_len(encoded.len())
         .ok_or_else(|| "Gmail returned invalid body data".to_string())?;
@@ -831,7 +848,12 @@ fn decode_body(value: &str, decoded_body_bytes: &mut usize) -> Result<String, St
             MAX_DECODED_BODY_BYTES / 1024 / 1024
         ));
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    Ok(
+        match charset.and_then(|label| charset_decoder(label.trim().as_bytes())) {
+            Some(decode) => decode(&bytes),
+            None => String::from_utf8_lossy(&bytes).into_owned(),
+        },
+    )
 }
 
 fn header<'a>(part: &'a MimePart, name: &str) -> Option<&'a str> {
@@ -1022,12 +1044,12 @@ mod tests {
         let exact = URL_SAFE_NO_PAD.encode(vec![b'a'; MAX_DECODED_BODY_BYTES]);
         let mut decoded = 0;
         assert_eq!(
-            decode_body(&exact, &mut decoded).unwrap().len(),
+            decode_body(&exact, None, &mut decoded).unwrap().len(),
             MAX_DECODED_BODY_BYTES
         );
 
         let above = URL_SAFE_NO_PAD.encode(vec![b'a'; MAX_DECODED_BODY_BYTES + 1]);
-        assert!(decode_body(&above, &mut 0).is_err());
+        assert!(decode_body(&above, None, &mut 0).is_err());
     }
 
     #[test]
@@ -1101,7 +1123,7 @@ mod tests {
             .contains("headers"));
     }
 
-    fn part(kind: &str, body: &str) -> MimePart {
+    fn part(kind: &str, body: impl AsRef<[u8]>) -> MimePart {
         MimePart {
             mime_type: kind.into(),
             body: MimeBody {
@@ -1110,6 +1132,78 @@ mod tests {
             },
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn uses_declared_charsets_for_provider_bytes_and_preserves_the_legacy_utf8_path() {
+        for (media, charset, bytes, expected_html, expected_text) in [
+            ("text/plain", "ISO-8859-1", &b"caf\xe9"[..], "", "café"),
+            (
+                "text/html",
+                "Windows-1252",
+                &b"<p>\x80 and \x93quotes\x94</p>"[..],
+                "<p>€ and “quotes”</p>",
+                "€ and “quotes”",
+            ),
+            (
+                "text/plain",
+                "Shift_JIS",
+                &b"\x93\xfa\x96\x7b"[..],
+                "",
+                "日本",
+            ),
+            ("text/plain", "x-unknown", "café".as_bytes(), "", "café"),
+        ] {
+            let mut message: RawMessage =
+                serde_json::from_value(serde_json::json!({"id":"m", "threadId":"t", "payload":{}}))
+                    .unwrap();
+            message.payload = part(media, bytes);
+            message.payload.headers.push(MimeHeader {
+                name: "cOnTeNt-TyPe".into(),
+                value: format!("{media}; other=\"x;y\";\r\n ChArSeT = \"{charset}\""),
+            });
+            message.decode_body_charset = true;
+
+            let normalized = normalize(&message).unwrap();
+            assert_eq!(normalized.body_html, expected_html);
+            assert_eq!(normalized.body_text.trim(), expected_text);
+
+            // Metadata saved before the flag existed can contain UTF-8 bytes
+            // under the original legacy charset header.
+            message.decode_body_charset = false;
+            message.payload.body.data = Some(URL_SAFE_NO_PAD.encode("café"));
+            let stored = serde_json::to_value(&message).unwrap();
+            assert!(stored.get("decodeBodyCharset").is_none());
+            let restored = serde_json::from_value(stored).unwrap();
+            assert_eq!(normalize(&restored).unwrap().body_text.trim(), "café");
+        }
+    }
+
+    #[test]
+    fn body_budget_counts_only_the_first_available_part_of_each_body_type() {
+        let oversized = vec![b'x'; MAX_DECODED_BODY_BYTES + 1];
+        let mut duplicate = part("text/plain", "");
+        duplicate.body.data = Some("invalid!".into());
+        let mut tree = MimePart {
+            parts: vec![
+                part("application/octet-stream", &oversized),
+                part("text/plain", "plain"),
+                duplicate,
+                part("text/html", "<b>html</b>"),
+                part("text/html", &oversized),
+            ],
+            ..Default::default()
+        };
+
+        let (mut html, mut text, mut decoded) = (None, None, 0);
+        select_bodies(&tree, &mut html, &mut text, &mut decoded, true).unwrap();
+        assert_eq!(html.as_deref(), Some("<b>html</b>"));
+        assert_eq!(text.as_deref(), Some("plain"));
+        assert_eq!(decoded, "plain<b>html</b>".len());
+
+        tree.parts[3] = part("text/html", &oversized[..MAX_DECODED_BODY_BYTES]);
+        let error = select_bodies(&tree, &mut None, &mut None, &mut 0, true).unwrap_err();
+        assert!(error.contains("exceed the 8 MB limit"));
     }
 
     #[test]
@@ -1145,6 +1239,7 @@ mod tests {
                 ..Default::default()
             },
             smime_unwrapped: false,
+            decode_body_charset: false,
         };
         let normalized = normalize(&message).unwrap();
         assert_eq!(normalized.subject, "A subject");
@@ -1169,6 +1264,7 @@ mod tests {
             internal_date: "0".into(),
             payload: part("text/html", "<p>Jody, this is the math.</p>"),
             smime_unwrapped: false,
+            decode_body_charset: false,
         };
         let normalized = normalize(&message).unwrap();
         assert_eq!(normalized.body_text.trim(), "Jody, this is the math.");
@@ -1190,6 +1286,7 @@ mod tests {
                     internal_date: "0".into(),
                     payload: part(mime_type, html),
                     smime_unwrapped: false,
+                    decode_body_charset: false,
                 };
                 let normalized = normalize(&message).unwrap();
                 assert_eq!(
@@ -1243,6 +1340,7 @@ mod tests {
                 internal_date: "0".into(),
                 payload,
                 smime_unwrapped: false,
+                decode_body_charset: false,
             };
             let text = normalize(&message).unwrap().body_text;
             assert!(text.contains(expected), "{text}");
@@ -1268,6 +1366,7 @@ mod tests {
             internal_date: "0".into(),
             payload,
             smime_unwrapped: false,
+            decode_body_charset: false,
         };
         normalize(&message).unwrap().body_text
     }
@@ -1764,6 +1863,7 @@ mod tests {
             internal_date: String::new(),
             payload: part("text/plain", "ok"),
             smime_unwrapped: false,
+            decode_body_charset: false,
         };
         message.payload.body.data = Some("%%%".into());
         assert!(normalize(&message).is_err());
@@ -1779,6 +1879,7 @@ mod tests {
             internal_date: String::new(),
             payload: part("text/plain", "ok"),
             smime_unwrapped: false,
+            decode_body_charset: false,
         };
         message.payload.headers = vec![
             MimeHeader { name: "List-Unsubscribe".into(), value: "<https://list.example/one>, <mailto:list@example.com?subject=unsubscribe>, <https://list.example/preferences>".into() },
@@ -1829,6 +1930,7 @@ mod tests {
             internal_date: String::new(),
             payload: part("text/plain", "ok"),
             smime_unwrapped: false,
+            decode_body_charset: false,
         };
         message.payload.headers = vec![
             MimeHeader {
@@ -1939,6 +2041,7 @@ mod tests {
             internal_date: String::new(),
             payload: part("text/plain", "ok"),
             smime_unwrapped: false,
+            decode_body_charset: false,
         };
         message.payload.headers = vec![
             MimeHeader {
@@ -2029,6 +2132,7 @@ mod tests {
             internal_date: String::new(),
             payload,
             smime_unwrapped: false,
+            decode_body_charset: false,
         }
     }
 
