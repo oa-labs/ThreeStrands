@@ -6042,7 +6042,8 @@ mod join_code_flows {
                 },
                 JoinConnectorRollback::Added(added_id.clone()),
             ],
-        );
+        )
+        .unwrap();
 
         let rows = database.configured_transports().unwrap();
         assert_eq!(rows.len(), 1);
@@ -6054,6 +6055,530 @@ mod join_code_flows {
             Some(TransportSecrets::S3(old_creds))
         );
         assert_eq!(TransportSecrets::load("s3", &added_id).unwrap(), None);
+    }
+
+    async fn s3_only_join_code(
+        server: &crate::s3_transport::fake_server::FakeS3Server,
+        prefix: &str,
+    ) -> (Device, String, i64) {
+        use crate::s3_transport::fake_server::FakeS3Server;
+
+        let a = Device::new();
+        let a_s3_id = format!("s3-a-{}", uuid::Uuid::new_v4());
+        a.database
+            .add_s3_transport(
+                &a_s3_id,
+                &server.config(prefix),
+                &FakeS3Server::credentials(),
+            )
+            .unwrap();
+        begin_genesis(
+            &a.database,
+            &a.identity,
+            &a.epoch_keys,
+            &a.transports().await,
+            false,
+        )
+        .await
+        .unwrap();
+        let now = now_ms();
+        let code = create_join_code(
+            &a.database,
+            &a.identity,
+            &a.keys(),
+            &[choice(&a_s3_id, true)],
+            1,
+            now,
+            open_transport,
+        )
+        .await
+        .unwrap();
+        (a, code, now)
+    }
+
+    #[tokio::test]
+    async fn join_with_code_aborts_reuse_when_keychain_read_fails() {
+        use crate::keychain::KeychainDomain;
+        use crate::s3_transport::fake_server::FakeS3Server;
+        use crate::sync_connectors::{secret_store, TransportSecrets};
+
+        let folder = crate::test_util::TempDir::named("join-code-keychain-read-folder");
+        let server = FakeS3Server::spawn().await;
+        let a = Device::new();
+        let a_s3_id = format!("s3-a-{}", uuid::Uuid::new_v4());
+        a.database
+            .add_folder_transport("folder-a", folder.path())
+            .unwrap();
+        a.database
+            .add_s3_transport(
+                &a_s3_id,
+                &server.config("group"),
+                &FakeS3Server::credentials(),
+            )
+            .unwrap();
+        begin_genesis(
+            &a.database,
+            &a.identity,
+            &a.epoch_keys,
+            &a.transports().await,
+            false,
+        )
+        .await
+        .unwrap();
+        let now = now_ms();
+        // Folder is connector 0 and S3 is connector 1, so folder reuse runs
+        // before the S3 keychain read fails.
+        let code = create_join_code(
+            &a.database,
+            &a.identity,
+            &a.keys(),
+            &[choice("folder-a", false), choice(&a_s3_id, true)],
+            1,
+            now,
+            open_transport,
+        )
+        .await
+        .unwrap();
+
+        let b = Device::new();
+        let b_folder_id = format!("existing-folder-{}", uuid::Uuid::new_v4());
+        let b_s3_id = format!("existing-s3-{}", uuid::Uuid::new_v4());
+        b.database
+            .add_folder_transport(&b_folder_id, folder.path())
+            .unwrap();
+        let mut b_s3_cfg = server.config("group");
+        b_s3_cfg.label = Some("My S3".to_string());
+        let mut old_creds = FakeS3Server::credentials();
+        old_creds.secret_access_key = "pre-existing-secret".to_string();
+        b.database
+            .add_s3_transport(&b_s3_id, &b_s3_cfg, &old_creds)
+            .unwrap();
+        {
+            let conn = b.database.test_connection().unwrap();
+            conn.execute(
+                "UPDATE sync_transports SET enabled=0 WHERE instance_id IN (?1, ?2)",
+                params![b_folder_id, b_s3_id],
+            )
+            .unwrap();
+        }
+        let old_rows = b.database.configured_transports().unwrap();
+        let old_folder_json = old_rows
+            .iter()
+            .find(|row| row.instance_id == b_folder_id)
+            .unwrap()
+            .config_json
+            .clone();
+        let old_s3_json = old_rows
+            .iter()
+            .find(|row| row.instance_id == b_s3_id)
+            .unwrap()
+            .config_json
+            .clone();
+
+        secret_store::fail_next_get(KeychainDomain::ReplicatedSyncS3, &b_s3_id);
+
+        let error = join_with_code(
+            &b.database,
+            &b.identity,
+            &b.epoch_keys,
+            &code,
+            &[folder_choice(&folder, 0)],
+            vec![],
+            now,
+        )
+        .await
+        .unwrap_err();
+
+        assert!(matches!(error, EnrollmentError::Keychain(_)), "{error}");
+        assert!(
+            error.to_string().contains("injected keychain read failure"),
+            "{error}"
+        );
+
+        let rows = b.database.configured_transports().unwrap();
+        assert_eq!(rows.len(), 2);
+        let folder_row = rows
+            .iter()
+            .find(|row| row.instance_id == b_folder_id)
+            .unwrap();
+        assert_eq!(folder_row.config_json, old_folder_json);
+        assert!(
+            !folder_row.enabled,
+            "earlier folder reuse was not rolled back"
+        );
+        let s3_row = rows.iter().find(|row| row.instance_id == b_s3_id).unwrap();
+        assert_eq!(s3_row.config_json, old_s3_json);
+        assert!(!s3_row.enabled);
+        assert_eq!(
+            TransportSecrets::load("s3", &b_s3_id).unwrap(),
+            Some(TransportSecrets::S3(old_creds)),
+            "existing S3 secret was deleted or overwritten despite the failed read"
+        );
+        assert!(matches!(
+            b.database.enrollment_status().unwrap(),
+            EnrollmentStatus::NotStarted
+        ));
+    }
+
+    #[tokio::test]
+    async fn join_with_code_restores_reused_connector_when_secret_write_fails() {
+        use crate::keychain::KeychainDomain;
+        use crate::s3_transport::fake_server::FakeS3Server;
+        use crate::sync_connectors::{secret_store, TransportSecrets};
+
+        let server = FakeS3Server::spawn().await;
+        let (_a, code, now) = s3_only_join_code(&server, "group").await;
+
+        let b = Device::new();
+        let b_s3_id = format!("existing-s3-{}", uuid::Uuid::new_v4());
+        let mut b_s3_cfg = server.config("group");
+        b_s3_cfg.label = Some("Existing S3".to_string());
+        let mut old_creds = FakeS3Server::credentials();
+        old_creds.secret_access_key = "pre-existing-secret".to_string();
+        b.database
+            .add_s3_transport(&b_s3_id, &b_s3_cfg, &old_creds)
+            .unwrap();
+        {
+            let conn = b.database.test_connection().unwrap();
+            conn.execute(
+                "UPDATE sync_transports SET enabled=0 WHERE instance_id=?1",
+                params![b_s3_id],
+            )
+            .unwrap();
+        }
+        let old_s3_json = b.database.configured_transports().unwrap()[0]
+            .config_json
+            .clone();
+
+        // add_transport updates the DB row, then fails its keychain write.
+        secret_store::fail_next_set(KeychainDomain::ReplicatedSyncS3, &b_s3_id);
+
+        let error = join_with_code(
+            &b.database,
+            &b.identity,
+            &b.epoch_keys,
+            &code,
+            &[],
+            vec![],
+            now,
+        )
+        .await
+        .unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .contains("injected keychain write failure"),
+            "{error}"
+        );
+        assert!(
+            !error
+                .to_string()
+                .contains("restoring the previous connectors also failed"),
+            "{error}"
+        );
+        let rows = b.database.configured_transports().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].config_json, old_s3_json);
+        assert!(!rows[0].enabled);
+        assert_eq!(
+            TransportSecrets::load("s3", &b_s3_id).unwrap(),
+            Some(TransportSecrets::S3(old_creds))
+        );
+        assert!(matches!(
+            b.database.enrollment_status().unwrap(),
+            EnrollmentStatus::NotStarted
+        ));
+    }
+
+    #[tokio::test]
+    async fn join_with_code_removes_new_connector_when_secret_write_fails() {
+        use crate::keychain::KeychainDomain;
+        use crate::s3_transport::fake_server::FakeS3Server;
+        use crate::sync_connectors::secret_store;
+
+        let server = FakeS3Server::spawn().await;
+        let (_a, code, now) = s3_only_join_code(&server, "group").await;
+
+        let b = Device::new();
+        assert!(b.database.configured_transports().unwrap().is_empty());
+
+        // add_transport inserts the row before storing the keychain secret.
+        secret_store::fail_next_set_for_domain(KeychainDomain::ReplicatedSyncS3);
+
+        let error = join_with_code(
+            &b.database,
+            &b.identity,
+            &b.epoch_keys,
+            &code,
+            &[],
+            vec![],
+            now,
+        )
+        .await
+        .unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .contains("injected keychain write failure"),
+            "{error}"
+        );
+        assert!(
+            b.database.configured_transports().unwrap().is_empty(),
+            "half-added connector row was left behind after rollback"
+        );
+        assert!(matches!(
+            b.database.enrollment_status().unwrap(),
+            EnrollmentStatus::NotStarted
+        ));
+    }
+
+    #[test]
+    fn rollback_join_connectors_reports_failures_and_continues() {
+        use super::super::join_codes::{rollback_join_connectors, JoinConnectorRollback};
+        use crate::keychain::KeychainDomain;
+        use crate::s3_transport::{S3Config, S3Credentials};
+        use crate::sync_connectors::{secret_store, TransportSecrets};
+
+        let database = Database::open_memory();
+        let suffix = uuid::Uuid::new_v4().to_string();
+        let ok_id = format!("ok-{suffix}");
+        let row_fail_id = format!("row-fail-{suffix}");
+        let del_fail_id = format!("del-fail-{suffix}");
+        let added_fail_id = format!("added-fail-{suffix}");
+
+        let base_cfg = S3Config {
+            endpoint: "https://s3.us-east-1.amazonaws.com".to_string(),
+            region: "us-east-1".to_string(),
+            bucket: "bucket".to_string(),
+            prefix: "orig".to_string(),
+            path_style: false,
+            label: None,
+        };
+        let old_creds = S3Credentials {
+            access_key_id: "AKIAOLD".to_string(),
+            secret_access_key: "old-secret".to_string(),
+            session_token: None,
+        };
+        let new_creds = S3Credentials {
+            access_key_id: "AKIANEW".to_string(),
+            secret_access_key: "new-secret".to_string(),
+            session_token: None,
+        };
+
+        // Populate every row with new_creds, then derive each one's prior row.
+        let mut prior_rows = Vec::new();
+        for (id, prefix, enabled) in [
+            (&ok_id, "ok-old", false),
+            (&row_fail_id, "row-fail-old", false),
+            (&del_fail_id, "del-fail-old", false),
+            (&added_fail_id, "added", true),
+        ] {
+            let mut cfg = base_cfg.clone();
+            cfg.prefix = prefix.to_string();
+            database.add_s3_transport(id, &cfg, &new_creds).unwrap();
+            if !enabled {
+                database
+                    .test_connection()
+                    .unwrap()
+                    .execute(
+                        "UPDATE sync_transports SET enabled=0 WHERE instance_id=?1",
+                        params![id],
+                    )
+                    .unwrap();
+            }
+            let row = database
+                .configured_transports()
+                .unwrap()
+                .into_iter()
+                .find(|row| row.instance_id == *id)
+                .unwrap();
+            if id != &added_fail_id {
+                prior_rows.push((id.clone(), row.config_json, row.enabled));
+            }
+        }
+
+        // Simulate the join having overwritten ok_id's row and secret.
+        let mut changed_cfg = base_cfg.clone();
+        changed_cfg.prefix = "changed".to_string();
+        database
+            .add_s3_transport(&ok_id, &changed_cfg, &new_creds)
+            .unwrap();
+        database
+            .test_connection()
+            .unwrap()
+            .execute(
+                "UPDATE sync_transports SET enabled=1 WHERE instance_id=?1",
+                params![ok_id],
+            )
+            .unwrap();
+
+        {
+            let conn = database.test_connection().unwrap();
+            conn.execute_batch(&format!(
+                "CREATE TRIGGER fail_restore_row BEFORE UPDATE ON sync_transports
+                 WHEN OLD.instance_id = '{row_fail_id}'
+                 BEGIN SELECT RAISE(ABORT, 'forced restore failure'); END;
+                 CREATE TRIGGER fail_remove_row BEFORE DELETE ON sync_transports
+                 WHEN OLD.instance_id = '{added_fail_id}'
+                 BEGIN SELECT RAISE(ABORT, 'forced delete failure'); END;"
+            ))
+            .unwrap();
+        }
+        secret_store::fail_next_set(KeychainDomain::ReplicatedSyncS3, &row_fail_id);
+        secret_store::fail_next_delete(KeychainDomain::ReplicatedSyncS3, &del_fail_id);
+
+        let prior = |id: &str| {
+            prior_rows
+                .iter()
+                .find(|(prior_id, _, _)| prior_id == id)
+                .unwrap()
+                .clone()
+        };
+        let (_, ok_json, ok_enabled) = prior(&ok_id);
+        let (_, row_fail_json, row_fail_enabled) = prior(&row_fail_id);
+        let (_, del_fail_json, del_fail_enabled) = prior(&del_fail_id);
+
+        // Reversed by rollback_join_connectors: added_fail_id, del_fail_id,
+        // row_fail_id (all failing), then ok_id last.
+        let error = rollback_join_connectors(
+            &database,
+            vec![
+                JoinConnectorRollback::Updated {
+                    instance_id: ok_id.clone(),
+                    kind: "s3".to_string(),
+                    config_json: ok_json.clone(),
+                    enabled: ok_enabled,
+                    previous_secrets: Some(TransportSecrets::S3(old_creds.clone())),
+                },
+                JoinConnectorRollback::Updated {
+                    instance_id: row_fail_id.clone(),
+                    kind: "s3".to_string(),
+                    config_json: row_fail_json,
+                    enabled: row_fail_enabled,
+                    previous_secrets: Some(TransportSecrets::S3(old_creds.clone())),
+                },
+                JoinConnectorRollback::Updated {
+                    instance_id: del_fail_id.clone(),
+                    kind: "s3".to_string(),
+                    config_json: del_fail_json.clone(),
+                    enabled: del_fail_enabled,
+                    previous_secrets: None,
+                },
+                JoinConnectorRollback::Added(added_fail_id.clone()),
+            ],
+        )
+        .unwrap_err();
+
+        for expected in [
+            &added_fail_id,
+            "forced delete failure",
+            &del_fail_id,
+            "injected keychain delete failure",
+            &row_fail_id,
+            "forced restore failure",
+            "injected keychain write failure",
+        ] {
+            assert!(error.contains(expected), "missing {expected:?} in {error}");
+        }
+
+        // The healthy entry at the end still ran after the three failures.
+        let rows = database.configured_transports().unwrap();
+        let ok_row = rows.iter().find(|row| row.instance_id == ok_id).unwrap();
+        assert_eq!(ok_row.config_json, ok_json);
+        assert!(!ok_row.enabled);
+        assert_eq!(
+            TransportSecrets::load("s3", &ok_id).unwrap(),
+            Some(TransportSecrets::S3(old_creds))
+        );
+
+        // del_fail_id's row was restored even though its keychain delete failed.
+        let del_row = rows
+            .iter()
+            .find(|row| row.instance_id == del_fail_id)
+            .unwrap();
+        assert_eq!(del_row.config_json, del_fail_json);
+        assert!(!del_row.enabled);
+        assert_eq!(
+            TransportSecrets::load("s3", &del_fail_id).unwrap(),
+            Some(TransportSecrets::S3(new_creds))
+        );
+    }
+
+    #[tokio::test]
+    async fn join_with_code_surfaces_rollback_failure_after_commit_failure() {
+        use crate::keychain::KeychainDomain;
+        use crate::s3_transport::fake_server::FakeS3Server;
+        use crate::sync_connectors::{secret_store, TransportSecrets};
+
+        let server = FakeS3Server::spawn().await;
+        let (_a, code, now) = s3_only_join_code(&server, "group").await;
+
+        let b = Device::new();
+        let b_s3_id = format!("existing-s3-{}", uuid::Uuid::new_v4());
+        let mut b_s3_cfg = server.config("group");
+        b_s3_cfg.label = Some("Existing S3".to_string());
+        let mut old_creds = FakeS3Server::credentials();
+        old_creds.secret_access_key = "pre-existing-secret".to_string();
+        b.database
+            .add_s3_transport(&b_s3_id, &b_s3_cfg, &old_creds)
+            .unwrap();
+        {
+            let conn = b.database.test_connection().unwrap();
+            conn.execute_batch(&format!(
+                "UPDATE sync_transports SET enabled=0 WHERE instance_id='{b_s3_id}';
+                 CREATE TRIGGER fail_enrollment_commit BEFORE INSERT ON replicated_sync_invitations
+                 BEGIN SELECT RAISE(ABORT, 'forced enrollment commit failure'); END;"
+            ))
+            .unwrap();
+        }
+        let old_s3_json = b.database.configured_transports().unwrap()[0]
+            .config_json
+            .clone();
+
+        // add_transport's secret write succeeds; rollback's restore write fails.
+        secret_store::fail_set_after(KeychainDomain::ReplicatedSyncS3, &b_s3_id, 1);
+
+        let error = join_with_code(
+            &b.database,
+            &b.identity,
+            &b.epoch_keys,
+            &code,
+            &[],
+            vec![],
+            now,
+        )
+        .await
+        .unwrap_err();
+
+        let message = error.to_string();
+        assert!(
+            message.contains("forced enrollment commit failure"),
+            "{message}"
+        );
+        assert!(
+            message.contains("restoring the previous connectors also failed"),
+            "{message}"
+        );
+        assert!(
+            message.contains("injected keychain write failure"),
+            "{message}"
+        );
+
+        // Row restore still succeeded; secret restore failed and is reported.
+        let rows = b.database.configured_transports().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].config_json, old_s3_json);
+        assert!(!rows[0].enabled);
+        assert_eq!(
+            TransportSecrets::load("s3", &b_s3_id).unwrap(),
+            Some(TransportSecrets::S3(FakeS3Server::credentials()))
+        );
+        assert!(matches!(
+            b.database.enrollment_status().unwrap(),
+            EnrollmentStatus::NotStarted
+        ));
     }
 }
 

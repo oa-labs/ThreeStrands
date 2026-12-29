@@ -350,38 +350,125 @@ pub mod secret_store {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
 
-    fn map() -> &'static Mutex<HashMap<(KeychainDomain, String), String>> {
-        static MAP: OnceLock<Mutex<HashMap<(KeychainDomain, String), String>>> = OnceLock::new();
-        MAP.get_or_init(Default::default)
+    type AccountKey = (KeychainDomain, String);
+
+    #[derive(Default)]
+    struct Store {
+        values: HashMap<AccountKey, String>,
+        // Keyed by account (or domain) so parallel tests never inject
+        // failures into another test's entries. Each value counts how many
+        // calls still succeed before failing once, then clears itself.
+        fail_get: HashMap<AccountKey, usize>,
+        fail_set: HashMap<AccountKey, usize>,
+        fail_set_domains: HashMap<KeychainDomain, usize>,
+        fail_delete: HashMap<AccountKey, usize>,
+    }
+
+    fn store() -> &'static Mutex<Store> {
+        static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
+        STORE.get_or_init(Default::default)
+    }
+
+    fn check_failure<K: Eq + std::hash::Hash>(
+        failures: &mut HashMap<K, usize>,
+        key: &K,
+        message: &str,
+    ) -> Result<(), String> {
+        match failures.get_mut(key) {
+            Some(0) => {
+                failures.remove(key);
+                Err(message.to_string())
+            }
+            Some(remaining) => {
+                *remaining -= 1;
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
+    pub fn fail_next_get(domain: KeychainDomain, account: &str) {
+        store()
+            .lock()
+            .unwrap()
+            .fail_get
+            .insert((domain, account.to_string()), 0);
+    }
+
+    pub fn fail_next_set(domain: KeychainDomain, account: &str) {
+        fail_set_after(domain, account, 0);
+    }
+
+    /// Fails the `set` after `successes` successful ones for `(domain, account)`,
+    /// e.g. `1` to let `add_transport` store and fail rollback's restore.
+    pub fn fail_set_after(domain: KeychainDomain, account: &str, successes: usize) {
+        store()
+            .lock()
+            .unwrap()
+            .fail_set
+            .insert((domain, account.to_string()), successes);
+    }
+
+    /// Fails the next `set` in `domain` whatever account it writes, for tests
+    /// where a connector's generated instance id isn't known in advance.
+    pub fn fail_next_set_for_domain(domain: KeychainDomain) {
+        store().lock().unwrap().fail_set_domains.insert(domain, 0);
+    }
+
+    pub fn fail_next_delete(domain: KeychainDomain, account: &str) {
+        store()
+            .lock()
+            .unwrap()
+            .fail_delete
+            .insert((domain, account.to_string()), 0);
     }
 
     pub fn get(domain: KeychainDomain, account: &str) -> Result<Option<String>, String> {
-        Ok(map()
-            .lock()
-            .unwrap()
-            .get(&(domain, account.to_string()))
-            .cloned())
+        let mut store = store().lock().unwrap();
+        check_failure(
+            &mut store.fail_get,
+            &(domain, account.to_string()),
+            "injected keychain read failure",
+        )?;
+        Ok(store.values.get(&(domain, account.to_string())).cloned())
     }
 
     pub fn set(domain: KeychainDomain, account: &str, value: &str) -> Result<(), String> {
-        map()
-            .lock()
-            .unwrap()
+        let mut store = store().lock().unwrap();
+        check_failure(
+            &mut store.fail_set,
+            &(domain, account.to_string()),
+            "injected keychain write failure",
+        )?;
+        check_failure(
+            &mut store.fail_set_domains,
+            &domain,
+            "injected keychain write failure",
+        )?;
+        store
+            .values
             .insert((domain, account.to_string()), value.to_string());
         Ok(())
     }
 
     pub fn delete(domain: KeychainDomain, account: &str) -> Result<(), String> {
-        map().lock().unwrap().remove(&(domain, account.to_string()));
+        let mut store = store().lock().unwrap();
+        check_failure(
+            &mut store.fail_delete,
+            &(domain, account.to_string()),
+            "injected keychain delete failure",
+        )?;
+        store.values.remove(&(domain, account.to_string()));
         Ok(())
     }
 
     /// Every stored value, for tests asserting where a secret did or
     /// didn't land.
     pub fn values_for(account: &str) -> Vec<String> {
-        map()
+        store()
             .lock()
             .unwrap()
+            .values
             .iter()
             .filter(|((_, stored_account), _)| stored_account == account)
             .map(|(_, value)| value.clone())
