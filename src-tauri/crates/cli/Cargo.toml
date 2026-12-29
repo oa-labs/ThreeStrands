@@ -1,0 +1,28 @@
+[package]
+name = "threestrands-cli"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../../LICENSE"
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+iana-time-zone = "0.1"
+rmcp = { version = "3.12.0", default-features = false, features = ["server", "macros"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+threestrands-core = { path = "../core" }
+threestrands-mcp = { path = "../mcp" }
+tokio = { version = "1", features = ["fs", "net", "sync", "time", "io-util", "macros", "rt-multi-thread"] }
+url = "2.5.9"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+rmcp = { version = "3.12.0", default-features = false, features = ["client", "server", "macros"] }
+rusqlite = { version = "0.41", features = ["bundled", "functions"] }
+sha2 = "0.11"
+tempfile = "3.27.0"
+threestrands-core = { path = "../core", features = ["test-support"] }

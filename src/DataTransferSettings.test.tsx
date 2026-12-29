@@ -32,7 +32,7 @@ describe("data transfer settings", () => {
   }
 
   it("names everything the encrypted export carries, as listed by the native payload", () => {
-    const source = readFileSync(path.resolve("src-tauri/src/transfer.rs"), "utf8");
+    const source = readFileSync(path.resolve("src-tauri/crates/core/src/transfer.rs"), "utf8");
     const struct = /struct TransferPayload \{([\s\S]*?)\n\}/.exec(source)?.[1];
     expect(struct).toBeDefined();
     const fields = [...struct!.matchAll(/^\s*([a-z_]+):/gm)].map((match) => match[1]).filter((field) => field !== "version" && field !== "exported_at");

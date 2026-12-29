@@ -25,7 +25,7 @@ describe("calendar colors", () => {
   });
 
   it("matches the palette the native settings import accepts", () => {
-    const source = readFileSync(resolve(process.cwd(), "src-tauri/src/transfer.rs"), "utf8");
+    const source = readFileSync(resolve(process.cwd(), "src-tauri/crates/core/src/transfer.rs"), "utf8");
     const native = /const CALENDAR_COLOR_IDS: \[&str; \d+\] = \[([^\]]*)\]/.exec(source);
     expect(native).not.toBeNull();
     const ids = [...native![1].matchAll(/"([a-z]+)"/g)].map((match) => match[1]);

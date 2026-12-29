@@ -70,7 +70,7 @@ describe("Today Backdrop preference", () => {
     writeTodayBackdrop(true);
     expect(JSON.stringify(readExportablePreferences())).toBe(before);
     expect(Object.keys(readExportablePreferences()).filter((key) => /backdrop/i.test(key))).toEqual([]);
-    for (const file of ["src-tauri/src/transfer.rs", "src/userPreferences.ts", "src/DataTransferSettings.tsx"]) {
+    for (const file of ["src-tauri/crates/core/src/transfer.rs", "src/userPreferences.ts", "src/DataTransferSettings.tsx"]) {
       expect(readFileSync(file, "utf8").toLowerCase()).not.toContain("backdrop");
     }
   });

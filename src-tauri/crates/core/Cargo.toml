@@ -1,0 +1,114 @@
+[package]
+name = "threestrands-core"
+version = "0.1.0"
+edition = "2021"
+license-file = "../../../LICENSE"
+
+[features]
+# Exposes test helpers (`test_util::TempDir`, `Database::open_memory`,
+# `db::test_support`, `AuthConfig::*_for_test`) to downstream workspace
+# crate tests without pulling dev-only HTTP/cert servers into production.
+test-support = ["dep:tempfile", "threestrands-smime/pkcs12-import"]
+
+[dependencies]
+argon2 = "0.6"
+async-trait = "0.1"
+base64 = "0.22"
+calcard = { version = "0.3.13", default-features = false }
+chacha20poly1305 = "0.11"
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+csv = "1"
+ed25519-dalek = "3"
+futures = "0.3"
+gethostname = "1.1"
+hex = "0.4.3"
+hmac = "0.13"
+iana-time-zone = "0.1"
+imagesize = "0.15"
+log = "0.4"
+mail-builder = "1.0"
+mail-parser = "0.11"
+mail-send = { version = "=0.6.2", default-features = false }
+md-5 = "0.11"
+oauth2 = { version = "5", default-features = false }
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
+p384 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
+pdf-extract = "0.12"
+percent-encoding = "2.3.2"
+png = "=0.17.16"
+quick-xml = "0.42"
+rand = "0.10"
+open = "5"
+reqwest = { version = "0.13", default-features = false, features = ["brotli", "deflate", "gzip", "json", "multipart", "query", "rustls-no-provider"] }
+rsa = { version = "0.10", default-features = false, features = ["std", "encoding", "pkcs1v15"] }
+rusqlite = { version = "0.41", features = ["bundled", "functions"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = { version = "1", features = ["std"] }
+rustls-platform-verifier = "0.7"
+schemars = "=1.2.2"
+serde = { version = "1", features = ["derive"] }
+serde_bytes = "0.11"
+serde_json = "1"
+sha1 = "0.11"
+sha2 = "0.11"
+smtp-proto = "=0.2.5"
+tempfile = { version = "3.27.0", optional = true }
+thiserror = "2"
+threestrands-dkim = { path = "../dkim" }
+threestrands-dns = { path = "../dns" }
+threestrands-mail-mime = { path = "../../../crates/mail-mime" }
+threestrands-mail-text = { path = "../../../crates/mail-text" }
+threestrands-smime = { path = "../smime" }
+threestrands-sync-core = { path = "../../../crates/sync-core" }
+threestrands-sync-envelope = { path = "../../../crates/sync-envelope" }
+threestrands-sync-protocol = { path = "../../../crates/sync-protocol" }
+threestrands-sync-transport = { path = "../../../crates/sync-transport" }
+tokio = { version = "1", features = ["fs", "net", "sync", "time", "io-util", "macros", "rt-multi-thread"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-util = { version = "0.7", default-features = false }
+url = "2.5.9"
+uuid = { version = "1", features = ["v4"] }
+x509-cert = { version = "0.3", default-features = false, features = ["std"] }
+zip = { version = "9.2.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zstd = "0.13"
+async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+rfd = "0.17"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+xattr = "1"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+keyring-core = "=1.0.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus-secret-service-keyring-store = { version = "=1.0.1", default-features = false, features = ["crypto-rust"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "=1.0.2", default-features = false, features = ["keychain"] }
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSRunningApplication", "block2", "objc2-uniform-type-identifiers"] }
+objc2-contacts = "0.3"
+objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware", "objc2", "objc2-foundation", "objc2-core-audio-types"] }
+objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "CFDictionary", "CFString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSBundle", "NSData", "NSDate", "NSDictionary", "NSError", "NSHTTPCookieStorage", "NSNotification", "NSObject", "NSOperation", "NSProcessInfo", "NSString", "NSURL", "NSURLAuthenticationChallenge", "NSURLCache", "NSURLCredential", "NSURLCredentialStorage", "NSURLProtectionSpace", "NSURLRequest", "NSURLResponse", "NSURLSession", "NSUUID", "NSValue"] }
+objc2-quick-look-thumbnailing = { version = "0.3", default-features = false, features = ["std", "block2", "QLThumbnailGenerator", "QLThumbnailGenerationRequest", "objc2-core-foundation", "objc2-uniform-type-identifiers"] }
+objc2-uniform-type-identifiers = { version = "0.3", default-features = false, features = ["std", "UTType"] }
+whisper-rs = { version = "0.16", default-features = false, features = ["metal"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Registry", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading", "Win32_NetworkManagement_Dns", "Win32_Security_Cryptography"] }
+windows-native-keyring-store = "=1.1.0"
+
+[dev-dependencies]
+axum = { version = "0.8", features = ["multipart"] }
+rcgen = "0.14"
+rusqlite = { version = "0.41", features = ["hooks"] }
+tempfile = "3.27.0"
+threestrands-smime = { path = "../smime", features = ["pkcs12-import"] }
+tokio = { version = "1", features = ["test-util"] }

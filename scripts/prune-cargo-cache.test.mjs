@@ -45,6 +45,12 @@ describe("discoverLocalTargets", () => {
       "threestrands-dkim",
       "threestrands_smime",
       "threestrands-smime",
+      "threestrands_core",
+      "threestrands-core",
+      "threestrands_mcp",
+      "threestrands-mcp",
+      "threestrands_cli",
+      "threestrands-cli",
     ]) {
       assert.ok(targets.has(expected), `expected local target ${expected}`);
     }

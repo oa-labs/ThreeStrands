@@ -35,6 +35,40 @@ use crate::{
 static NATIVE: OnceLock<PluginHandle<Wry>> = OnceLock::new();
 static DATABASE: OnceLock<Arc<Database>> = OnceLock::new();
 
+struct MobileSecretStore;
+
+impl threestrands_core::keychain::AndroidSecretStore for MobileSecretStore {
+    fn read_secret(&self, service: &str, account: &str) -> Result<Option<String>, String> {
+        #[derive(Deserialize)]
+        struct KeyValue {
+            value: Option<String>,
+        }
+        let key_value = native()?.run_mobile_plugin::<KeyValue>(
+            "readSecret",
+            json!({ "service": service, "account": account }),
+        );
+        Ok(key_value.map_err(|error| error.to_string())?.value)
+    }
+
+    fn write_secret(&self, service: &str, account: &str, value: &str) -> Result<(), String> {
+        native()?
+            .run_mobile_plugin(
+                "writeSecret",
+                json!({ "service": service, "account": account, "value": value }),
+            )
+            .map_err(|error| error.to_string())
+    }
+
+    fn delete_secret(&self, service: &str, account: &str) -> Result<(), String> {
+        native()?
+            .run_mobile_plugin(
+                "deleteSecret",
+                json!({ "service": service, "account": account }),
+            )
+            .map_err(|error| error.to_string())
+    }
+}
+
 pub(crate) fn native() -> Result<&'static PluginHandle<Wry>, String> {
     NATIVE
         .get()
@@ -675,6 +709,9 @@ pub fn run() {
                     let native =
                         api.register_android_plugin("app.threestrands.mail", "NativeServices")?;
                     let _ = NATIVE.set(native);
+                    threestrands_core::keychain::register_android_secret_store(Arc::new(
+                        MobileSecretStore,
+                    ));
                     Ok(())
                 })
                 .build(),

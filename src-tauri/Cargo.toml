@@ -14,12 +14,18 @@ members = [
     "crates/dns",
     "crates/dkim",
     "crates/smime",
+    "crates/core",
+    "crates/mcp",
+    "crates/cli",
 ]
 default-members = [
     ".",
     "crates/dns",
     "crates/dkim",
     "crates/smime",
+    "crates/core",
+    "crates/mcp",
+    "crates/cli",
 ]
 
 # Tauri discovers Cargo binaries when assembling installers. Keep the
@@ -52,210 +58,61 @@ crate-type = ["rlib"]
 tauri-build = { version = "2.8.1", features = [] }
 
 [dependencies]
-argon2 = "0.6"
-async-trait = "0.1"
 base64 = "0.22"
-calcard = { version = "0.3.13", default-features = false }
-chacha20poly1305 = "0.11"
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
 fontdb = "0.24"
-imagesize = "0.15"
-# Validate organization logos and encode Windows file thumbnails. This version
-# was already pinned for Windows and resolved transitively on all platforms.
-png = "=0.17.16"
-gethostname = "1.1"
-hex = "0.4.3"
-hmac = "0.13"
-# Already compiled unconditionally on all targets via `chrono`; declaring it
-# adds no crate to Cargo.lock.
-iana-time-zone = "0.1"
+futures = "0.3"
 log = "0.4"
-mail-builder = "1.0"
-mail-parser = "0.11"
-md-5 = "0.11"
-# Token requests go through the app's own `reqwest` client (see
-# `auth::send_oauth_request`), so oauth2's bundled reqwest adapter is off.
-oauth2 = { version = "5", default-features = false }
 open = "5"
 percent-encoding = "2.3.2"
-# Text extraction for attachments the user shares with Thread Chat.
-pdf-extract = "0.12"
-quick-xml = "0.42"
 rand = "0.10"
-reqwest = { version = "0.13", default-features = false, features = ["brotli", "deflate", "gzip", "json", "multipart", "query", "rustls-no-provider"] }
-# reqwest's `rustls-no-provider` leaves the TLS crypto backend to the app:
-# `http_client::builder` installs ring, matching tauri-plugin-updater.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-rusqlite = { version = "0.41", features = ["bundled", "functions"] }
-# Model Context Protocol server for local AI assistants (docs/mcp-server-design.md).
-rmcp = { version = "3.12.0", default-features = false, features = ["server", "macros"] }
-schemars = "=1.2.2"
 serde = { version = "1", features = ["derive"] }
 serde_bytes = "0.11"
 serde_json = "1"
-sha2 = "0.11"
 tauri = { version = "2.13.1", features = ["tray-icon"] }
 tauri-plugin-log = "2.9.2"
 thiserror = "2"
+threestrands-core = { path = "crates/core" }
+threestrands-mail-mime = { path = "../crates/mail-mime" }
+threestrands-mail-text = { path = "../crates/mail-text" }
+threestrands-sync-envelope = { path = "../crates/sync-envelope" }
+threestrands-sync-protocol = { path = "../crates/sync-protocol" }
+threestrands-sync-transport = { path = "../crates/sync-transport" }
 tokio = { version = "1", features = ["fs", "net", "sync", "time", "io-util", "macros", "rt-multi-thread"] }
 tokio-util = { version = "0.7", default-features = false }
 url = "2.5.9"
 uuid = { version = "1", features = ["v4"] }
 zip = { version = "9.2.2", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-zstd = "0.13"
-threestrands-mail-mime = { path = "../crates/mail-mime" }
-threestrands-mail-text = { path = "../crates/mail-text" }
-threestrands-sync-core = { path = "../crates/sync-core" }
-threestrands-sync-envelope = { path = "../crates/sync-envelope" }
-threestrands-sync-protocol = { path = "../crates/sync-protocol" }
-threestrands-sync-transport = { path = "../crates/sync-transport" }
-threestrands-dns = { path = "crates/dns" }
-threestrands-dkim = { path = "crates/dkim" }
-threestrands-smime = { path = "crates/smime" }
-csv = "1"
-# --- Mail Verification (docs/mail-verification-plan.md) -------------------
-# `x509-cert` is used by `provider::imap::signing_route`; the rest of S/MIME
-# verification and signing lives in `threestrands-smime`.
-x509-cert = { version = "0.3", default-features = false, features = ["std"] }
-rsa = { version = "0.10", default-features = false, features = ["std", "encoding", "pkcs1v15"] }
-# S/MIME verification must still verify SHA-1-signed mail (and flag it weak)
-# rather than refuse it unread.
-sha1 = "0.11"
-rustls-pki-types = { version = "1", features = ["std"] }
-p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
-p384 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
-ed25519-dalek = "3"
-# --- Phase 2 IMAP (Slice 1: connection + STARTTLS cert pinning) ----------
-# Promoted from [dev-dependencies] (where they backed the Slice 0 spike) to
-# real dependencies now that the connection layer ships. `async-imap` is the
-# IMAP client (behind our internal `ImapSession` trait so `imap-next` stays a
-# local fallback); `tokio-rustls` upgrades the stream we own for STARTTLS and
-# wraps implicit-TLS; `futures` drives the FETCH response stream;
-# `rustls-platform-verifier` is the WebPKI fallback for the pinning verifier
-# (a real-CA server with no pin). See `docs/imap-design.md` "Recommended
-# stack". rustls itself is already a dependency (ring provider).
-async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
-rustls-platform-verifier = "0.7"
-futures = "0.3"
-# --- Phase 4 run 1: SMTP submission client -------------------------------
-# The phase-tracked SMTP submission client (provider/imap/smtp.rs) is built on
-# mail-send's LOW-LEVEL API (mail_from/rcpt_to/cmd/write_message/read): its
-# one-shot `send()` cannot tell "definitely not delivered" from "unknown", so
-# we drive the phases ourselves (see docs/imap-design.md "Sending"). The crate
-# accepts our own rustls `ClientConfig` via `tls_connector`, so the IMAP
-# fingerprint-pinning verifier (provider/imap/tls.rs) is reused unchanged for
-# both implicit TLS and STARTTLS. Pinned to the exact version proved by the
-# Phase 4 spike. mail-send's ONLY feature is `aws-lc-rs`, left OFF, so it
-# brings NO aws-lc; we never use its built-in provider selection because we
-# inject our own ring-backed rustls `ClientConfig` through `tls_connector`,
-# so no feature is needed. It pulls NO second rustls and reuses mail-builder 1.0.
-mail-send = { version = "=0.6.2", default-features = false }
-# mail-send's public API returns and carries `smtp_proto::Response<String>`
-# (the parsed SMTP reply) but does not re-export smtp-proto, so the submission
-# client names it directly. Already in the tree via mail-send; this only adds
-# the direct declaration — no new crate. Pinned to the version mail-send
-# resolves so the two never disagree on the reply type.
-smtp-proto = "=0.2.5"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 rfd = "0.17"
 tauri-plugin-updater = "2"
 tauri-plugin-window-state = "2"
+threestrands-cli = { path = "crates/cli" }
+threestrands-mcp = { path = "crates/mcp" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 # Match the JNI API already used by the Android TLS verifier.
 jni = "=0.22.4"
+rustls-platform-verifier = "0.7"
 
 [target.'cfg(unix)'.dependencies]
-xattr = "1"
-# The PDF worker's resource limits (setrlimit) and the macOS footprint poll
-# (proc_pid_rusage). Already in the tree via other crates; only declared here,
-# like `smtp-proto` above — no new crate.
 libc = "0.2"
 
-# Windows and Linux second-launch forwarding (src/single_instance/ and
-# launch_args.rs) is built in so it needs no zbus dependency. macOS delivers
-# second launches to the running app itself.
-
-[target.'cfg(target_os = "linux")'.dependencies]
-# Secret Service over libdbus instead of zbus (RUSTSEC-2026-0724); links the
-# system libdbus already used by tao, with pure-Rust session encryption and
-# identical service/username attributes to keyring's old zbus store.
-# Cargo.lock also holds its `dbus-secret-service` at =4.1.0 (`cargo update -p
-# dbus-secret-service --precise 4.1.0`); 4.2 requires libc >=0.2.191, which
-# would bump `libc` out of its vetted version. Re-vet `libc` before relaxing.
-dbus-secret-service-keyring-store = { version = "=1.0.1", default-features = false, features = ["crypto-rust"] }
-
-# Default-app registration (Settings → Default Apps) and relaunching after an
-# update, both through NSWorkspace; Files previews through Quick Look; the
-# remote image proxy's URLSession fallback for hosts that refuse reqwest.
 [target.'cfg(target_os = "macos")'.dependencies]
-apple-native-keyring-store = { version = "=1.0.2", default-features = false, features = ["keychain"] }
 block2 = "0.6"
-objc2-contacts = "0.3"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSRunningApplication", "block2", "objc2-uniform-type-identifiers"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSBundle", "NSData", "NSDate", "NSDictionary", "NSError", "NSHTTPCookieStorage", "NSNotification", "NSObject", "NSOperation", "NSProcessInfo", "NSString", "NSURL", "NSURLAuthenticationChallenge", "NSURLCache", "NSURLCredential", "NSURLCredentialStorage", "NSURLProtectionSpace", "NSURLRequest", "NSURLResponse", "NSURLSession", "NSUUID", "NSValue"] }
 objc2-uniform-type-identifiers = { version = "0.3", default-features = false, features = ["std", "UTType"] }
-objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "CFDictionary", "CFString"] }
-objc2-quick-look-thumbnailing = { version = "0.3", default-features = false, features = ["std", "block2", "QLThumbnailGenerator", "QLThumbnailGenerationRequest", "objc2-core-foundation", "objc2-uniform-type-identifiers"] }
-# Meeting recording: the microphone through a Core Audio IOProc and system
-# audio through a process tap (macOS 14.4+) inside a private aggregate device.
-# The resampler and WAV writer are written in the app (recording/capture/),
-# so no cpal, rubato, or hound.
-objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware", "objc2", "objc2-foundation", "objc2-core-audio-types"] }
-objc2-core-audio-types = { version = "0.3", default-features = false, features = ["std", "CoreAudioBaseTypes"] }
-# Meeting transcription: whisper.cpp (with Silero voice activity detection)
-# through whisper-rs, run only inside the transcription worker process
-# (recording/transcribe/worker.rs). macOS-only like recording, so Windows,
-# Linux, and Android builds need no cmake or libclang. `.cargo/config.toml`
-# sets whisper.cpp's build options (GGML_NATIVE=OFF, the deployment target).
-whisper-rs = { version = "0.16", default-features = false, features = ["metal"] }
-
-# Files previews on Windows: the Shell thumbnail provider (IShellItemImageFactory,
-# the Explorer thumbnail pipeline — the same IThumbnailProvider extensions Quick
-# Look parallels on macOS) draws the image into an HBITMAP out of process, which
-# we read back with GDI GetDIBits and re-encode as PNG. Pinned to the `windows`
-# version Tauri already resolves so no second copy enters the tree. Settings →
-# Default Apps reads the installer's registration and the current associations
-# through the Registry and Shell APIs of the same crate.
-
-# Links `keyring-core` directly with the platform credential stores so Linux
-# can use libdbus Secret Service instead of `keyring` v1's zbus store. Store
-# constructors and entry naming match `keyring` 4.2's `v1` feature (macOS login
-# keychain service/account, Windows `{user}.{service}` targets, Secret Service
-# `service`/`username` attributes), so stored OAuth tokens and keys written by
-# earlier releases still load. Versions pinned to already-vetted lock entries.
-# Re-check credential compatibility on any upgrade.
-[target.'cfg(not(target_os = "android"))'.dependencies]
-keyring-core = "=1.0.0"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-native-keyring-store = "=1.1.0"
 windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Registry", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading", "Win32_NetworkManagement_Dns", "Win32_Security_Cryptography"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
-# Count SQLite VM operations in the token-seeding scalability regression;
-# wall-clock timing would be noisy and would not detect extra SQL reliably.
-rusqlite = { version = "0.41", features = ["hooks"] }
-# Test-only: backs the fake HTTP servers (S3, AI providers, OAuth, ...)
-# the transport and provider tests run against, so the real
-# `reqwest`-based client code is exercised over real HTTP rather than
-# mocked at the function-call level.
-axum = { version = "0.8", features = ["multipart"] }
-# Test-only: an in-memory MCP client drives the server in protocol tests.
-rmcp = { version = "3.12.0", default-features = false, features = ["client", "server", "macros"] }
-# Test-only: paused tokio time for the polling loop's wait tests.
-tokio = { version = "1", features = ["test-util"] }
-# Test-only: generates a throwaway self-signed leaf so the IMAP pinning
-# verifier's reject/accept tests run against real DER bytes rather than a
-# hand-rolled fixture (src/provider/imap/tls.rs).
-rcgen = "0.14"
-# Enables PKCS#12 import and AppIdentityStore on non-Linux targets for tests.
-threestrands-smime = { path = "crates/smime", features = ["pkcs12-import"] }
+threestrands-core = { path = "crates/core", features = ["test-support"] }
 
 # Line tables keep file/line backtraces while making debug builds far
 # smaller than full debug info.

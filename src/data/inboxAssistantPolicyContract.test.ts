@@ -9,11 +9,11 @@ import { INBOX_ASSISTANT_LIMITS } from "../inboxAssistantPolicy";
  * and demo client). This reads the Rust constants so a change on one side
  * fails CI until the other matches.
  */
-const rust = readFileSync(join(process.cwd(), "src-tauri/src/agents/policy.rs"), "utf8");
+const rust = readFileSync(join(process.cwd(), "src-tauri/crates/core/src/agents/policy.rs"), "utf8");
 
 function rustConst(name: string): number {
   const match = rust.match(new RegExp(`const ${name}: i64 = (\\d[\\d_]*);`));
-  if (!match) throw new Error(`${name} not found in src-tauri/src/agents/policy.rs`);
+  if (!match) throw new Error(`${name} not found in src-tauri/crates/core/src/agents/policy.rs`);
   return Number(match[1].replace(/_/g, ""));
 }
 

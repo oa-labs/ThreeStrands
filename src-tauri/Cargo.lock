@@ -6068,6 +6068,75 @@ dependencies = [
 name = "threestrands"
 version = "0.220.7"
 dependencies = [
+ "base64 0.22.1",
+ "block2",
+ "chrono",
+ "chrono-tz",
+ "fontdb",
+ "futures",
+ "jni 0.22.4",
+ "libc",
+ "log",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "objc2-uniform-type-identifiers",
+ "open",
+ "percent-encoding",
+ "rand 0.10.3",
+ "rfd",
+ "rustls-platform-verifier",
+ "serde",
+ "serde_bytes",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-log",
+ "tauri-plugin-updater",
+ "tauri-plugin-window-state",
+ "tempfile",
+ "thiserror 2.0.21",
+ "threestrands-cli",
+ "threestrands-core",
+ "threestrands-mail-mime",
+ "threestrands-mail-text",
+ "threestrands-mcp",
+ "threestrands-sync-envelope",
+ "threestrands-sync-protocol",
+ "threestrands-sync-transport",
+ "tokio",
+ "tokio-util",
+ "url",
+ "uuid",
+ "windows",
+ "zip",
+]
+
+[[package]]
+name = "threestrands-cli"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "iana-time-zone",
+ "libc",
+ "rmcp",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "threestrands-core",
+ "threestrands-mcp",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "threestrands-core"
+version = "0.1.0"
+dependencies = [
  "apple-native-keyring-store",
  "argon2",
  "async-imap",
@@ -6082,14 +6151,12 @@ dependencies = [
  "csv",
  "dbus-secret-service-keyring-store",
  "ed25519-dalek",
- "fontdb",
  "futures",
  "gethostname",
  "hex",
  "hmac 0.13.0",
  "iana-time-zone",
  "imagesize",
- "jni 0.22.4",
  "keyring-core",
  "libc",
  "log",
@@ -6118,7 +6185,6 @@ dependencies = [
  "rcgen",
  "reqwest",
  "rfd",
- "rmcp",
  "rsa",
  "rusqlite",
  "rustls",
@@ -6131,11 +6197,6 @@ dependencies = [
  "sha1",
  "sha2 0.11.0",
  "smtp-proto",
- "tauri",
- "tauri-build",
- "tauri-plugin-log",
- "tauri-plugin-updater",
- "tauri-plugin-window-state",
  "tempfile",
  "thiserror 2.0.21",
  "threestrands-dkim",
@@ -6207,6 +6268,33 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "mail-parser",
+]
+
+[[package]]
+name = "threestrands-mcp"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "hex",
+ "libc",
+ "log",
+ "rmcp",
+ "rusqlite",
+ "schemars 1.2.2",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "thiserror 2.0.21",
+ "threestrands-core",
+ "tokio",
+ "tokio-util",
+ "url",
+ "uuid",
+ "windows",
+ "zip",
 ]
 
 [[package]]

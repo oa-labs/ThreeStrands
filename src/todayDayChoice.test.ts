@@ -56,7 +56,7 @@ describe("the remembered Today day", () => {
     const before = JSON.stringify(readExportablePreferences());
     writeDayChoice({ chosenOn: TODAY, day: "2026-11-20" });
     expect(JSON.stringify(readExportablePreferences())).toBe(before);
-    for (const file of ["src-tauri/src/transfer.rs", "src/userPreferences.ts", "src/DataTransferSettings.tsx"]) {
+    for (const file of ["src-tauri/crates/core/src/transfer.rs", "src/userPreferences.ts", "src/DataTransferSettings.tsx"]) {
       expect(readFileSync(file, "utf8")).not.toContain(TODAY_DAY_KEY);
       expect(readFileSync(file, "utf8")).not.toContain("shownDay");
     }

@@ -1567,7 +1567,7 @@ mod imap_setup_tests {
                 poll_task: task,
             }
         };
-        let task = tauri::async_runtime::spawn(async move {
+        let task = tokio::spawn(async move {
             let _guard = cancelled_tx;
             started_tx.send(()).unwrap();
             std::future::pending::<()>().await;
@@ -1586,7 +1586,7 @@ mod imap_setup_tests {
             assert_eq!(account.auth.key(), request.email);
         }
         super::register_finished_imap_account(&accounts, request.email.clone(), || {
-            make_account(tauri::async_runtime::spawn(async {}))
+            make_account(tokio::spawn(async {}))
         })
         .await;
         tokio::time::timeout(std::time::Duration::from_secs(2), cancelled_rx)

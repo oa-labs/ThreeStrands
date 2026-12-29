@@ -17,7 +17,7 @@ describe("Add to Note limits", () => {
   });
 
   it("names the same quote and file limits the native add enforces", () => {
-    const native = readFileSync("src-tauri/src/note_additions.rs", "utf8");
+    const native = readFileSync("src-tauri/crates/core/src/note_additions.rs", "utf8");
     const value = (name: string) => Number(new RegExp(`pub const ${name}: usize = ([\\d_]+);`).exec(native)?.[1]?.replaceAll("_", ""));
     expect(value("MAX_ADDITION_QUOTE_CHARS")).toBe(MAX_ADDITION_QUOTE_CHARS);
     expect(value("MAX_ADDITION_FILES")).toBe(MAX_ADDITION_FILES);

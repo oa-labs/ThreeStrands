@@ -1,134 +1,68 @@
 #![cfg_attr(mobile, allow(dead_code, unused_imports))]
 
-mod agents;
-mod ai;
-#[cfg(desktop)]
-mod app_startup;
 #[cfg(desktop)]
 mod app_update;
-mod attachment_reader;
-mod attachment_security;
 mod attachment_sharing;
-mod attachment_text;
-mod auth;
-mod availability;
-mod backoff;
-mod calendar;
+#[cfg(desktop)]
 mod calendar_files;
 #[cfg(desktop)]
-mod cli;
-#[cfg(desktop)]
-mod cli_help;
-mod clock;
-#[cfg(desktop)]
 mod commands;
-mod contact_interchange;
-#[cfg(desktop)]
-pub(crate) mod core_runtime;
-mod correspondence;
-mod credentials;
-#[cfg(desktop)]
-mod daemon_cli;
-mod daily_plan;
-mod db;
 mod default_apps;
-pub(crate) use threestrands_dkim as dkim;
-pub(crate) use threestrands_dns as dns;
-mod draft_pull;
-mod draft_push;
-mod endpoint_origin;
-mod enrollment;
-mod error;
-mod error_text;
-mod file_preview;
 mod gmail_signatures;
-mod google_oauth_json;
-mod html_escape;
-mod http_client;
-mod icalendar;
-mod image_format;
-mod image_proxy;
-mod imap_diagnostics;
-mod keychain;
 #[cfg(desktop)]
 mod launch_args;
-mod limits;
 mod mail_links;
 mod mail_verification;
-mod mail_work;
-#[cfg(desktop)]
-pub(crate) mod mcp;
-mod meeting_excerpt;
-mod meeting_follow_through;
-mod meeting_policy;
-mod meeting_prep_sources;
 #[cfg(target_os = "android")]
 mod mobile;
-mod models;
+mod note_publishing;
 mod open_external;
-mod org_channels;
-mod pdf_worker;
-#[cfg(desktop)]
-mod profiles;
-#[cfg(desktop)]
-mod profiles_cli;
-mod proposed_times;
-mod scheduled_send;
-mod signatures;
+mod runtime_events;
 #[cfg(any(test, target_os = "windows", target_os = "linux"))]
 mod single_instance;
-pub(crate) mod smime;
-mod storage_maintenance;
 mod system_contacts;
-#[cfg(desktop)]
-mod token_cli;
-mod transport_limits;
-mod transport_validation;
+mod system_fonts;
 #[cfg(desktop)]
 mod tray;
-// Mail parsing and text handling live in their own crates; these keep `crate::mime::…` and the
-// other module paths the app already uses.
-use threestrands_mail_mime::{body_unsubscribe, html_plain_text, mime, sender_trust};
-use threestrands_mail_text::{quoted_history, search_query};
-mod net_safety;
-mod note_additions;
-mod note_entities;
-mod note_meetings;
-mod note_publishing;
-mod notes;
-mod notes_export;
-mod notes_import;
-mod provider;
-mod recording;
-mod replicated_sync;
-mod runtime_events;
-mod s3_transport;
-mod schema;
-mod services;
-mod sync;
-mod sync_connectors;
-mod sync_folder;
-mod sync_policy;
-mod sync_projection;
-#[cfg(test)]
-mod sync_sim;
-mod system_fonts;
-#[cfg(test)]
-mod test_util;
-mod transfer;
-#[path = "unsubscribe.rs"]
-mod unsubscribe_service;
 
-use std::collections::{HashMap, HashSet};
+// Core backend, mail verification, MCP/core runtime, and CLI live in workspace
+// crates; re-export them here so existing `crate::…` paths inside the Tauri
+// shell stay intact.
+#[cfg(desktop)]
+pub(crate) use threestrands_cli::{cli, cli_help, daemon_cli, profiles_cli, token_cli};
+#[cfg(test)]
+pub(crate) use threestrands_core::test_util;
+pub(crate) use threestrands_core::{
+    agents, ai, attachment_reader, attachment_security, attachment_text, auth, availability,
+    backoff, body_unsubscribe, calendar, clock, contact_interchange, correspondence, credentials,
+    daily_plan, database_result, db, dkim, dns, draft_pull, draft_push, endpoint_origin,
+    enrollment, error, error_text, file_preview, google_oauth_json, html_escape, html_plain_text,
+    http_client, icalendar, image_format, image_proxy, imap_diagnostics, keychain, limits,
+    log_failure, mail_work, meeting_excerpt, meeting_follow_through, meeting_policy,
+    meeting_prep_sources, mime, models, net_safety, note_additions, note_entities, note_meetings,
+    notes, notes_export, notes_import, org_channels, pdf_worker, proposed_times, provider,
+    quoted_history, reconcile_accounts, recording, rekey_placeholder_account, replicated_sync,
+    restrict_data_dir_to_owner, restrict_dir_to_owner, run_database_task, s3_transport,
+    scheduled_send, schema, search_query, sender_trust, services, signatures, smime,
+    storage_maintenance, sync, sync_connectors, sync_folder, sync_policy, sync_projection,
+    transfer, transport_limits, transport_validation, unsubscribe_service, AccountRegistry,
+    AppError, AppResult, ConnectedAccount, MailSyncActivityEvent,
+};
+#[cfg(desktop)]
+pub(crate) use threestrands_core::{app_startup, profiles};
+#[cfg(desktop)]
+pub(crate) use threestrands_mcp as mcp;
+#[cfg(desktop)]
+pub(crate) use threestrands_mcp::core_runtime;
+
 use std::sync::Arc;
 use std::time::Duration;
 
 use auth::{AccountAuth, AuthConfig};
 use db::Database;
-pub(crate) use error::{AppError, AppResult};
 use models::SyncStatus;
 use sync::SyncService;
-use tauri::{async_runtime::JoinHandle, Manager, State};
+use tauri::{Manager, State};
 
 use tokio_util::sync::CancellationToken;
 use url::Url;
@@ -138,20 +72,6 @@ use url::Url;
 pub(crate) use core_runtime::{
     catalogued_mail_provider, force_full_resync, stagger_startup, startup_account_credentials,
 };
-
-/// Records a background operation's failure instead of silently discarding
-/// it. Used where there is no caller to hand the error back to (spawned
-/// loops, best-effort startup and maintenance steps), so failures still land
-/// in the app log.
-fn log_failure<T, E: std::fmt::Display>(operation: &str, result: Result<T, E>) -> Option<T> {
-    match result {
-        Ok(value) => Some(value),
-        Err(error) => {
-            log::warn!(target: "threestrands", "{operation} failed: {error}");
-            None
-        }
-    }
-}
 
 /// Keep remote pages out of ThreeStrands even if a platform webview activates an
 /// email link before the iframe's DOM click handler can cancel it. This is a
@@ -194,34 +114,6 @@ fn external_navigation_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<
 #[path = "tests/navigation_tests.rs"]
 mod navigation_tests;
 
-/// A connected account: its own credentials and the task running its own
-/// sync loop. Removing the account aborts `poll_task`. Shared with
-/// `Correspondence`, which resolves a draft's own account through the same
-/// registry rather than assuming one account sends everything.
-pub(crate) struct ConnectedAccount {
-    pub(crate) auth: AccountAuth,
-    pub(crate) sync: SyncService,
-    poll_task: JoinHandle<()>,
-}
-
-/// Every connected account, keyed by account id. Held by `AppState` and
-/// shared with `Correspondence` as the same `Arc`.
-pub(crate) type AccountRegistry = Arc<tokio::sync::Mutex<HashMap<String, ConnectedAccount>>>;
-
-/// Moves the pre-connect placeholder entry onto the real address once
-/// `accept_identity` has learned it. `AccountAuth` and `SyncService` both read
-/// their key through a shared cell, so the entry's contents already describe
-/// the real account — only the map key is stale.
-pub(crate) async fn rekey_placeholder_account(accounts: &AccountRegistry, identity: &str) {
-    if identity == auth::LEGACY_KEY {
-        return;
-    }
-    let mut accounts = accounts.lock().await;
-    if let Some(connected) = accounts.remove(auth::LEGACY_KEY) {
-        accounts.insert(identity.to_string(), connected);
-    }
-}
-
 struct AppState {
     /// The one backend event sink: webview emission plus the
     /// broadcast channel the CLI event stream subscribes to. Shared
@@ -231,7 +123,7 @@ struct AppState {
     agent_runner: agents::Runner,
     /// Single-execution guard for async MCP proposal resolution.
     #[cfg(desktop)]
-    proposal_guard: Arc<crate::services::proposals::ProposalExecutionGuard>,
+    proposal_guard: Arc<crate::mcp::proposals::ProposalExecutionGuard>,
     database: Arc<Database>,
     /// The pluggable replicated-sync engine (see `replicated_sync.rs`).
     /// Inert unless the beta toggle or `THREESTRANDS_REPLICATED_SYNC` turns
@@ -296,25 +188,6 @@ struct AppState {
     _core: Arc<core_runtime::CoreRuntime>,
 }
 
-/// SQLite and the mutex guarding its connection are synchronous. Run database
-/// work reached from async code on Tokio's blocking pool so contention or a
-/// slow query cannot stall an async worker.
-async fn run_database_task<T, E, F>(operation: F) -> AppResult<T>
-where
-    T: Send + 'static,
-    E: Into<AppError> + Send + 'static,
-    F: FnOnce() -> Result<T, E> + Send + 'static,
-{
-    tokio::task::spawn_blocking(operation)
-        .await
-        .map_err(|error| AppError::message(format!("Database task stopped unexpectedly: {error}")))?
-        .map_err(Into::into)
-}
-
-fn database_result<T>(result: db::DbResult<T>) -> AppResult<T> {
-    result.map_err(AppError::from)
-}
-
 #[cfg(test)]
 #[path = "tests/database_task_tests.rs"]
 mod database_task_tests;
@@ -372,26 +245,6 @@ async fn authorize_interactively(
 #[cfg(test)]
 #[path = "tests/authorize_slot_tests.rs"]
 mod authorize_slot_tests;
-
-/// Narrows an existing directory to `0700` on Unix.
-pub(crate) fn restrict_dir_to_owner(path: &std::path::Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
-    }
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
-}
-
-/// App data directories use best-effort permissions with failure logging.
-fn restrict_data_dir_to_owner(path: &std::path::Path) {
-    log_failure(
-        "restricting data directory permissions",
-        restrict_dir_to_owner(path),
-    );
-}
 
 /// Resolves the `ConnectedAccount` entry for `account_id`, defaulting to the
 /// primary account when the caller didn't name one.
@@ -506,7 +359,7 @@ fn spawn_synced_account_after(
             .is_some_and(|window| window.is_focused().unwrap_or(false)),
     );
     let polling_service = service.clone();
-    let poll_task = tauri::async_runtime::spawn(async move {
+    let poll_task = tokio::spawn(async move {
         polling_service.wait_for_staggered_start(start_delay).await;
         // Warm the IMAP credential cache off the async workers before any
         // sync work reads it.
@@ -518,14 +371,6 @@ fn spawn_synced_account_after(
         sync: service,
         poll_task,
     }
-}
-
-/// Payload of the `mail-sync-activity` event.
-#[derive(Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct MailSyncActivityEvent<'a> {
-    pub(crate) account_id: &'a str,
-    pub(crate) active: bool,
 }
 
 /// Resolves the primary account's sync engine for the background refresh
@@ -583,35 +428,6 @@ fn spawn_foreground_sync(handle: &tauri::AppHandle) {
             reconcile_account_registry(&handle);
         }
     });
-}
-
-/// Stops the polling loop of every connected account that a synchronized
-/// deletion from another device removed from the local catalog.
-pub(crate) async fn reconcile_accounts(database: Arc<Database>, accounts: AccountRegistry) {
-    let catalog = database
-        .list_accounts()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|account| account.email)
-        .collect::<HashSet<_>>();
-    let removed = {
-        let mut accounts = accounts.lock().await;
-        let emails = accounts
-            .keys()
-            .filter(|email| *email != auth::LEGACY_KEY && !catalog.contains(*email))
-            .cloned()
-            .collect::<Vec<_>>();
-        emails
-            .into_iter()
-            .filter_map(|email| accounts.remove(&email))
-            .collect::<Vec<_>>()
-    };
-    // The deletion already purged local data, so also stop runs started
-    // outside the polling loop before they write any more of it back.
-    for account in removed {
-        account.poll_task.abort();
-        account.sync.retire().await;
-    }
 }
 
 /// Desktop wrapper resolving [`reconcile_accounts`]' inputs from managed
@@ -1119,7 +935,7 @@ fn handle_run_event(handle: &tauri::AppHandle, event: tauri::RunEvent) {
 }
 
 /// Synthetic developer evaluations; not exposed as an application command.
-pub use ai::evaluation as ai_evaluation;
+pub use threestrands_core::ai_evaluation;
 
 #[cfg(target_os = "android")]
 pub use mobile::run;

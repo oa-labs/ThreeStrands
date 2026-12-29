@@ -5,7 +5,7 @@ import { attachmentRisk, RISKY_EXTENSIONS, shareBlockReason } from "./attachment
 
 /** A `const NAME: &[&str] = &[...]` list from the native attachment check. */
 function nativeList(name: string): string[] {
-  const source = readFileSync(resolve(process.cwd(), "src-tauri/src/attachment_security.rs"), "utf8");
+  const source = readFileSync(resolve(process.cwd(), "src-tauri/crates/core/src/attachment_security.rs"), "utf8");
   const body = new RegExp(`const ${name}: &\\[&str\\] = &\\[([^\\]]*)\\]`).exec(source)?.[1];
   if (!body) throw new Error(`${name} not found`);
   return [...body.matchAll(/"([^"]+)"/g)].map((match) => match[1]);

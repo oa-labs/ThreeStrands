@@ -52,11 +52,7 @@ impl CalendarFileInbox {
     }
 }
 
-pub fn is_calendar_file(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("ics"))
-}
+pub use threestrands_core::is_calendar_file;
 
 /// Reads and parses one file, checking its size before reading so a huge
 /// file is never loaded. Failures become a readable error for the dialog.

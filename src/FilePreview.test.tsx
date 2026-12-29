@@ -69,7 +69,7 @@ describe("FilePreview", () => {
   });
 
   it("matches the native preview size cap", () => {
-    const source = readFileSync(resolve(process.cwd(), "src-tauri/src/file_preview.rs"), "utf8");
+    const source = readFileSync(resolve(process.cwd(), "src-tauri/crates/core/src/file_preview.rs"), "utf8");
     const native = /PREVIEW_MAX_SOURCE_BYTES: usize = (\d+) \* 1024 \* 1024;/.exec(source)?.[1];
     expect(Number(native) * 1024 * 1024).toBe(FILE_PREVIEW_LIMITS.maxSourceBytes);
   });

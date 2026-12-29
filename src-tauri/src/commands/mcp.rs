@@ -437,7 +437,7 @@ pub(crate) async fn mcp_resolve_proposal(
         recording: Some(state.recording.clone()),
         events: events.clone(),
     };
-    crate::services::proposals::resolve_mcp_proposal(
+    crate::mcp::proposals::resolve_mcp_proposal(
         state.database.clone(),
         &state.correspondence,
         &deps,

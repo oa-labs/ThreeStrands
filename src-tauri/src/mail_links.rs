@@ -48,10 +48,7 @@ impl MailLinkInbox {
     }
 }
 
-pub fn is_mailto(url: &str) -> bool {
-    url.get(..7)
-        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("mailto:"))
-}
+pub use threestrands_core::is_mailto;
 
 /// Queues a mailto link for the composer, tells the webview, and brings the
 /// main window forward. Anything that is not an acceptable mailto link is
