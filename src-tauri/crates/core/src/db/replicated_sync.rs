@@ -744,10 +744,13 @@ impl Database {
         enabled: bool,
     ) -> DbResult<()> {
         self.with_connection(|connection| {
-            connection.execute(
+            let updated = connection.execute(
                 "UPDATE sync_transports SET kind=?2, config_json=?3, enabled=?4 WHERE instance_id=?1",
                 params![instance_id, kind, config_json, enabled],
             )?;
+            if updated == 0 {
+                return Err(DatabaseError::NotFound("Connector"));
+            }
             Ok(())
         })
     }

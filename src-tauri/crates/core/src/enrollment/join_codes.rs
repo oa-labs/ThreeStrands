@@ -902,11 +902,21 @@ pub(super) enum JoinConnectorRollback {
     },
 }
 
-pub(super) fn rollback_join_connectors(database: &Database, rollbacks: Vec<JoinConnectorRollback>) {
+/// Undoes connector changes from a failed join, newest first. Every entry
+/// (and both the row and secret of an updated connector) is attempted even
+/// if an earlier step fails; returns `Err` describing every failure so
+/// callers never treat an incomplete rollback as a clean one.
+pub(super) fn rollback_join_connectors(
+    database: &Database,
+    rollbacks: Vec<JoinConnectorRollback>,
+) -> Result<(), String> {
+    let mut failures = Vec::new();
     for rollback in rollbacks.into_iter().rev() {
         match rollback {
             JoinConnectorRollback::Added(instance_id) => {
-                let _ = database.remove_transport(&instance_id);
+                if let Err(error) = database.remove_transport(&instance_id) {
+                    failures.push(format!("removing added connector {instance_id}: {error}"));
+                }
             }
             JoinConnectorRollback::Updated {
                 instance_id,
@@ -915,25 +925,58 @@ pub(super) fn rollback_join_connectors(database: &Database, rollbacks: Vec<JoinC
                 enabled,
                 previous_secrets,
             } => {
-                let _ = database.restore_transport_row(&instance_id, &kind, &config_json, enabled);
-                match previous_secrets {
-                    Some(secrets) => {
-                        let _ = secrets.store(&instance_id);
-                    }
-                    None => {
-                        let _ = TransportSecrets::delete(&kind, &instance_id);
-                    }
+                if let Err(error) =
+                    database.restore_transport_row(&instance_id, &kind, &config_json, enabled)
+                {
+                    failures.push(format!("restoring connector row {instance_id}: {error}"));
+                }
+                let secret_result = match previous_secrets {
+                    Some(secrets) => secrets.store(&instance_id),
+                    None => TransportSecrets::delete(&kind, &instance_id),
+                };
+                if let Err(error) = secret_result {
+                    failures.push(format!(
+                        "restoring credentials for connector {instance_id}: {error}"
+                    ));
                 }
             }
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("; "))
+    }
+}
+
+/// Runs [`rollback_join_connectors`] after a join failure and builds the
+/// error to return: the original error if rollback succeeded, or an error
+/// naming both failures when rollback left work undone.
+fn rollback_after_join_failure(
+    database: &Database,
+    rollbacks: Vec<JoinConnectorRollback>,
+    error: EnrollmentError,
+) -> EnrollmentError {
+    match rollback_join_connectors(database, rollbacks) {
+        Ok(()) => error,
+        Err(rollback_error) => {
+            log::error!(
+                target: "replicated_sync",
+                "join-code connector rollback failed after error ({error}): {rollback_error}"
+            );
+            EnrollmentError::Connector(format!(
+                "The join failed ({error}) and restoring the previous connectors also failed: {rollback_error}. Check your connectors in Settings before trying again."
+            ))
         }
     }
 }
 
 /// The whole join: parse, check, open the code's connectors, verify the
-/// invitation, publish the redemption, then atomically persist connectors,
-/// keys, and enrollment state. Nothing is saved unless the redemption
-/// publishes, and any later persistence failure rolls back added connectors
-/// and restores reused ones.
+/// invitation, publish the redemption, then persist connectors, keys, and
+/// enrollment state. Nothing is saved to local connectors unless the
+/// redemption publishes; any later persistence failure removes added
+/// connectors and restores reused ones (rows and keychain secrets) to their
+/// prior state, and reports any rollback failure it couldn't undo.
 pub async fn join_with_code(
     database: &Database,
     identity: &DeviceIdentity,
@@ -979,7 +1022,9 @@ pub async fn join_with_code(
 
     // Clear pre-existing duplicates so reusing a matching row won't be
     // rejected by duplicate-target checks against a stale second row.
-    let _ = database.deduplicate_transports();
+    database
+        .deduplicate_transports()
+        .map_err(EnrollmentError::Connector)?;
     let existing_rows = database
         .configured_transports()
         .map_err(|error| EnrollmentError::Connector(error.to_string()))?;
@@ -997,16 +1042,23 @@ pub async fn join_with_code(
             {
                 merged_config.set_label(Some(&existing_label));
             }
+            // Back up the secret before touching the connector. A keychain
+            // read error is not "no secret": overwriting now could destroy
+            // credentials we cannot restore.
             let previous_secrets =
-                TransportSecrets::load(&existing_row.kind, &existing_row.instance_id)
-                    .ok()
-                    .flatten();
-            if let Err(error) =
-                database.add_transport(&existing_row.instance_id, &merged_config, secrets.as_ref())
-            {
-                rollback_join_connectors(database, rollbacks);
-                return Err(EnrollmentError::Connector(error));
-            }
+                match TransportSecrets::load(&existing_row.kind, &existing_row.instance_id) {
+                    Ok(secrets) => secrets,
+                    Err(error) => {
+                        return Err(rollback_after_join_failure(
+                            database,
+                            rollbacks,
+                            EnrollmentError::Keychain(error),
+                        ));
+                    }
+                };
+            // Record rollback before add_transport: it updates the DB row
+            // before the keychain, so even a failed call can have written
+            // part of this connector.
             rollbacks.push(JoinConnectorRollback::Updated {
                 instance_id: existing_row.instance_id.clone(),
                 kind: existing_row.kind.clone(),
@@ -1014,12 +1066,26 @@ pub async fn join_with_code(
                 enabled: existing_row.enabled,
                 previous_secrets,
             });
-        } else {
-            if let Err(error) = database.add_transport(instance_id, config, secrets.as_ref()) {
-                rollback_join_connectors(database, rollbacks);
-                return Err(EnrollmentError::Connector(error));
+            if let Err(error) =
+                database.add_transport(&existing_row.instance_id, &merged_config, secrets.as_ref())
+            {
+                return Err(rollback_after_join_failure(
+                    database,
+                    rollbacks,
+                    EnrollmentError::Connector(error),
+                ));
             }
+        } else {
+            // Likewise, a failed add_transport may have inserted the row
+            // before its secret write failed; record it so rollback removes it.
             rollbacks.push(JoinConnectorRollback::Added(instance_id.clone()));
+            if let Err(error) = database.add_transport(instance_id, config, secrets.as_ref()) {
+                return Err(rollback_after_join_failure(
+                    database,
+                    rollbacks,
+                    EnrollmentError::Connector(error),
+                ));
+            }
         }
     }
     if let Err(error) = persist_redemption_local(
@@ -1032,8 +1098,7 @@ pub async fn join_with_code(
         &redemption_cid,
         now_ms,
     ) {
-        rollback_join_connectors(database, rollbacks);
-        return Err(error);
+        return Err(rollback_after_join_failure(database, rollbacks, error));
     }
     Ok(())
 }
