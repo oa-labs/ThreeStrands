@@ -78,10 +78,7 @@ See [Sync Across Computers](sync.html) for the full setup, join-code verificatio
    - Resolve scheduled or uncertain sends there; another computer will not take them over.
    - Check Sent before recreating a message with uncertain delivery.
 3. Export settings if needed, then import them on the replacement, or join the existing sync group. Use the matrix above to decide which data each method covers.
-4. Sign in separately on the replacement:
-   - Mail and calendar accounts separately
-   - Your AI key again, if wanted
-   - For organization-managed Google connections, import the OAuth JSON or organization join code first. Settings exports and Replicated Sync leave those credentials on the original device. See [Workspace Gmail setup](getting-started.html#google-workspace-gmail).
+4. Sign in to mail and calendar on the replacement, and set up your AI key again if needed. For organization-managed Google connections, import the OAuth JSON or organization join code first. Settings exports and Replicated Sync leave these credentials on the original device. See [Workspace Gmail setup](getting-started.html#google-workspace-gmail).
 5. Confirm that the replacement has the tasks, notes, contacts, drafts, and accounts you need before retiring the old device. Review device revocation in [Sync](sync.html#revoke-or-leave).
 
 Do not assume an encrypted settings file or sync connector contains every local artifact. Preserve any needed local-only data separately.

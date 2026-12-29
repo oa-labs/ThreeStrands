@@ -7,10 +7,7 @@ reviewed: 0.220.5
 
 ## How It Works {#how-it-works}
 
-ThreeStrands' built-in AI features use the provider you configure, with requests going directly from your computer to that provider using your own API key. Content is sent when:
-
-- You click a button marked with the sparkle icon, or run an Inbox Assistant.
-- You turn on **Automatic Briefs** or schedule an **Inbox Assistant** — those requests can then run automatically.
+ThreeStrands' built-in AI features use the provider you configure, with requests going directly from your computer to that provider using your own API key. A sparkle button or an Inbox Assistant can send content when you use it. **Automatic Briefs** and scheduled **Inbox Assistants** can submit requests automatically if you enable them.
 
 ## Set Up a Provider {#set-up-a-provider}
 
@@ -124,7 +121,7 @@ Draft Review excludes recipient fields, separately stored quoted history, and at
 ### Share an Attachment in Chat {#share-an-attachment-in-chat}
 
 1. Type `@` in **Ask About This Conversation** and choose a readable attachment.
-2. Selecting it shares extracted text when you send the question and makes it available to the rest of that chat.
+2. Send your question to share the extracted text with your provider. The text stays available for follow-up questions in that chat.
 
 - Attachments are not automatically shared just because they belong to the email.
 - Unsupported or unreadable PDF/text files fail safely without affecting the app. An unreadable PDF is skipped on later questions in the same chat.
@@ -144,13 +141,13 @@ Use [AI troubleshooting](troubleshooting.html#ai-is-unavailable-or-failing) for 
 
 ## Inbox Assistants {#inbox-assistants}
 
-Open **Agents** (<kbd>7</kbd>) to enable, configure, or pause:
+Open **Agents** (<kbd>7</kbd>) to configure, enable, or pause an assistant.
 
-- **Stale Reads Summarizer**, **Expired & Already-Handled Sweeper**, **Aging Reply Drafter**
-- **Unanswered Sent Follow-Up**, **Sender Hygiene Advisor**, **Stale Reads Digest**
+- **Review old mail** with **Stale Reads Summarizer**, **Expired & Already-Handled Sweeper**, or **Stale Reads Digest**.
+- **Follow up** with **Aging Reply Drafter** or **Unanswered Sent Follow-Up**.
+- **Review senders** with **Sender Hygiene Advisor**.
 
-- Assistants use the provider chosen in **Settings → AI Features → Settings & Models**. Completed-task checks in the sweeper, all of Sender Hygiene, and the digest's preview-text mode run locally without AI.
-- Assistants prepare proposals for your review without archiving or sending automatically.
+Assistants use the provider under **Settings → AI Features → Settings & Models**. The sweeper's completed-task checks, Sender Hygiene, and the digest's preview-text mode run locally without AI. Assistants prepare proposals for review. You decide what to archive or send.
 
 See [Inbox Assistants](inbox-assistants.html) for full controls and actions.
 
@@ -189,21 +186,18 @@ When an assistant first connects interactively, review its request in ThreeStran
 
 ### Use the CLI and Headless Daemon {#use-the-cli-and-headless-daemon}
 
-On macOS, install the CLI:
-
-1. Click **Install CLI Command** in **Settings → Connected Assistants → Client Setup & Remote**, or run `"/Applications/ThreeStrands.app/Contents/MacOS/threestrands" install-cli`.
-2. This symlinks `threestrands` into `~/.local/bin` without admin privileges.
+On macOS, choose **Install CLI Command** in **Settings → Connected Assistants → Client Setup & Remote**, or run `"/Applications/ThreeStrands.app/Contents/MacOS/threestrands" install-cli`. Either adds a link to `threestrands` in `~/.local/bin` without admin privileges.
 
 For scripts, scheduled jobs, or shell-based assistants:
 
 1. Create a revocable **Access Token** on **Tokens & Activity**. Tokens are capped at **Read Only** or **Read and Organize** — tokens can never send mail.
 2. Set `THREESTRANDS_MCP_TOKEN` and run CLI commands:
 
-```sh
-export THREESTRANDS_MCP_TOKEN="ts_tok_..."
-threestrands status
-threestrands tasks today
-```
+   ```sh
+   export THREESTRANDS_MCP_TOKEN="ts_tok_..."
+   threestrands status
+   threestrands tasks today
+   ```
 
 - Use `threestrands daemon` to run a profile headlessly without opening a window.
 - Use `threestrands --help` or `threestrands events` for structured JSON commands and event streams.

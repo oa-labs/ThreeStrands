@@ -48,11 +48,9 @@ Delivery checks behave differently in these cases:
 - **Offline:** previously discovered addresses work offline, and drafts preserve the selected address across restarts and server-draft sync.
 - **Removed from Gmail:** an address removed from Gmail stays visible as unavailable in an existing draft so you can choose another.
 - **Before delivery:** ThreeStrands checks that an alias is still verified. An unreachable Gmail connection keeps the message queued, and a removed alias stops delivery so you can return it to Drafts and choose a current address.
-- **Scheduled messages** also wait if the alias cannot be verified.
+- **Scheduled messages** wait for alias verification too.
 
-- Aliases are refreshed independently on each computer.
-- The verified sending-address cache is excluded from settings exports and encrypted sync.
-- Gmail plus-addresses appear only if they are explicitly configured as verified Send mail as addresses.
+Each computer refreshes its own verified sending addresses. The cache stays out of settings exports and encrypted sync. A Gmail plus-address appears only if it's a verified Send mail as address.
 
 ## IMAP Sending Addresses {#imap-sending-addresses}
 
@@ -105,8 +103,9 @@ If you originally connected Workspace Gmail through ThreeStrands’ public Gmail
 
 1. Open **Settings → Mail Accounts → ⋯ → Change Google Sign-in Setup…** for the existing account.
 2. Import or select the organization’s client, click **Sign in with Google**, and choose the same mailbox in the browser.
+3. Repeat on each computer that uses the account.
 
-> **Note** This updates the connection in place and keeps the account’s local mail, drafts, and queued sends. Repeat on each computer that uses the account.
+The update keeps local mail, drafts, and queued sends.
 
 ### Switch an existing Gmail account to IMAP {#switch-gmail-to-imap}
 

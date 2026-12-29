@@ -14,10 +14,9 @@ When local cleanup runs:
 
 - Conversations whose newest message is older than the chosen period are removed from the local cache, including Trash.
 - Starred conversations are kept unless they are in Trash.
-- Mail stays on the server. This is local cleanup, not a server deletion rule.
+- Mail stays on the server.
 
-- Older messages may need an online [server search](search.html#local-results-and-older-mail) to appear again.
-- Files lists attachments from locally synced mail; starring a file does not retain a separate offline copy.
+Use [server search](search.html#local-results-and-older-mail) to find older mail online. **Files** lists locally synced attachments. A star doesn't keep a separate offline copy.
 
 > **Note** The mail-retention setting is not a promise to erase every kind of application data, exported file, or completed-send history.
 
@@ -37,7 +36,9 @@ Loading images makes network requests to retrieve sender-hosted content through 
 On macOS, **Record Meetings** (**Settings → Meeting Recording → Recording & Menu Bar**) is off by default. Turning it on asks for:
 
 - **Microphone** access (**System Settings → Privacy & Security → Microphone**)
-- On **macOS 14.4 or later**, **System Audio** capture permission. No Screen Recording permission is needed; Macs before 14.4 record the microphone only.
+- **System Audio** capture on **macOS 14.4 or later**. Earlier versions record the microphone only. Screen Recording permission is unnecessary.
+
+Recordings and transcripts have separate retention and sharing controls.
 
 - Recordings stay strictly on your Mac in `~/Library/Application Support/app.threestrands.mail/recordings/` with owner-only permissions. Audio files and recording settings never sync across devices and are excluded from settings exports, except **Summary Instructions**, which sync.
 - Transcription runs on your Mac unless you turn on **Cloud Transcription** (off by default). When you use it, the microphone and system audio tracks and your Custom Vocabulary go to the AI provider you chose. **Summarize** sends the transcript to your AI provider, plus your notes about the meeting only when you check **Include My Notes**.
@@ -55,14 +56,14 @@ Mail cache and search data live on this computer. ThreeStrands saves these in th
 
 Protect your computer with your operating system's device protection. Keep any Google OAuth JSON files and organization join codes private, including QR images of the codes.
 
-What leaves this computer, and where it goes:
+These features have different storage and sharing behavior.
 
-- **Mail and calendar providers:** mail and calendar connections contact their providers.
-- **GitHub Releases:** the desktop app checks periodically for newer versions, without sending account or mail data.
-- **Hugging Face (macOS):** optional on-device speech models download from Hugging Face when you choose to install them.
+- **Mail and calendar** connect to their providers.
+- **Updates** check GitHub Releases periodically without sending account or mail data.
+- **Local speech models** download from Hugging Face on macOS when you choose to install them.
 - **Your AI provider:** optional [AI](ai.html#what-is-shared) sends selected context to your chosen AI provider, including reviewed sources for **Prepare Agenda…** (respecting each note's **Exclude from AI** setting) and candidate emails for **Inbox Assistants**.
 - **Mac Contacts (macOS):** optional read-only **Mac Contacts** reads selected Apple Contacts address books — names, email addresses, phone numbers, companies, and job titles — managed in **System Settings → Privacy & Security → Contacts**. ThreeStrands never edits Apple Contacts, and the connection and downloaded entries stay on that Mac while saved profiles follow your sync and export choices.
-- **Storage you choose:** [Encrypted sync](sync.html) uses storage you choose, and [settings export](settings-and-sync.html) creates a password-encrypted file. Contact CSV and vCard exports are unencrypted.
+- **Sync and exports.** [Encrypted sync](sync.html) uses your chosen storage. [Settings export](settings-and-sync.html) creates a password-encrypted file. Contact CSV and vCard exports are unencrypted.
 
 ## Remove Everything From This Computer {#remove-everything}
 
@@ -106,11 +107,7 @@ Then open your keyring app, such as **Passwords and Keys**, search for `threestr
 
 ## Sender and Attachment Checks {#sender-and-attachment-checks}
 
-Checks run locally and explain:
-
-- Suspicious addresses and display-name mismatches
-- New senders, including newsletters and bulk mail
-- Links and attachments
+Local checks flag suspicious addresses, display-name mismatches, new senders (including newsletters and bulk mail), links, and attachments.
 
 - **Trusting a sender** remembers their link destinations for one year from your last confirmation and adds newly confirmed sites as you trust later messages.
 - **Mark Spam** also blocks the sender. The block is forgotten after six months of silence; review or unblock under **Settings → Muted Senders → Blocked Senders**.

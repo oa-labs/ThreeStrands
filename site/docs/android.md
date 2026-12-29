@@ -7,7 +7,7 @@ reviewed: 0.220.5
 
 ## Install {#install}
 
-Prebuilt Android packages (`.apk`) are not yet published on GitHub Releases. To install ThreeStrands for Android (ARM64, Android 9 / API 28 and later) today, build it from source using the repository's [Android build guide](https://github.com/oa-labs/ThreeStrands/blob/master/docs/android.md).
+[Build ThreeStrands for Android from source](https://github.com/oa-labs/ThreeStrands/blob/master/docs/android.md) for ARM64 devices running Android 9 / API 28 or later. GitHub Releases doesn't yet include a prebuilt `.apk`.
 
 ## What Android Includes {#what-android-includes}
 
@@ -46,10 +46,9 @@ The phone joins your encrypted group while preserving the rest of the group's re
 
 ## Back Up or Disconnect {#back-up-or-disconnect}
 
-- **Export Notes and Tasks:** open **Settings → Sync settings** on Android to save a ZIP archive containing Markdown notes and a copy of your tasks.
+In **Settings → Sync settings**, choose:
 
-> **Warning** Export files are unencrypted, so store them somewhere you control.
-
-- **Disconnect and Keep Data:** stops syncing on the phone while keeping your local notes and tasks on the device.
+- **Export Notes and Tasks** to save a ZIP of Markdown notes and tasks. The ZIP is unencrypted. Store it somewhere you control.
+- **Disconnect and Keep Data** to stop syncing while keeping your local notes and tasks.
 
 See [Sync Across Computers](sync.html), [Notes](notes.html), [Tasks and Goals](tasks-and-goals.html), and [Compatibility](compatibility.html#platforms) for details.

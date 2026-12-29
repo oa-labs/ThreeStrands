@@ -38,7 +38,9 @@ Choose how to share the client with your team:
 
 Send teammates the [Workspace Gmail connection steps](getting-started.html#google-workspace-gmail). Employees import the client and authorize mail on each computer.
 
-> **Warning** Treat the JSON, the code, and its QR image as credentials. An organization join code provides OAuth setup for that organization. [Replicated Sync join codes](sync.html#add-another-computer) are used to add devices to a sync group.
+> **Warning** Keep the OAuth JSON, join code, and QR image private. Treat them as credentials.
+
+An organization join code provides OAuth setup. A [Replicated Sync join code](sync.html#add-another-computer) adds a device to a sync group.
 
 ## Enable Google Calendar for Your Organization’s Client {#enable-google-calendar}
 

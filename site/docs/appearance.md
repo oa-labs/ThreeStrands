@@ -7,13 +7,10 @@ reviewed: 0.218.0
 
 ## Appearance and Reading {#appearance-and-reading}
 
-Choose appearance settings in **Settings → Appearance**:
+Set your theme, accent color, font, and text size in **Settings → Appearance**. These settings stay on this computer.
 
-- **Theme, accent color, font, and text size**
-- **Quick zoom:** press <kbd>⌘/Ctrl + =</kbd> and <kbd>⌘/Ctrl + -</kbd>, or use the **View** menu items on macOS, to zoom text size quickly.
-- **Light and dark mode:** press <kbd>⌘/Ctrl + d</kbd> to switch.
-
-> **Note** Appearance settings stay on each computer.
+- **Zoom text** with <kbd>⌘/Ctrl + =</kbd> and <kbd>⌘/Ctrl + -</kbd>, or use the macOS **View** menu.
+- **Switch light and dark mode** with <kbd>⌘/Ctrl + d</kbd>.
 
 For when conversations are marked read, see [Reading & Triage](triage.html#mark-as-read).
 
@@ -45,19 +42,12 @@ Text drawn over background images keeps sender colors so it stays readable again
 
 Turn on **Header Backdrop** under **Settings → Appearance** to draw a soft sky behind workspace headers. Choose where it appears:
 
-- **Off** — the default, until you turn it on
+- **Off** (default)
 - **Today Only** — for [Today](today.html) alone
 - **All Workspaces** — continues the same sky horizontally across every workspace, with a quiet gradient strip behind Mail headers
 
-The scene follows the time of day:
-
-- Dawn twilight from 5 am; daytime from 6 am
-- Dusk from 6 pm; navy night sky with stars and the moon from 9 pm
-
-> **Note** It is decoration only: it never sits behind your lists, text stays readable in light and dark themes, and with reduced motion on the scene doesn't fade in. It stays on this computer and isn't part of exported settings.
+The sky changes at 5 am (dawn), 6 am (daylight), 6 pm (dusk), and 9 pm (navy sky with stars and moon). It sits behind headers only and keeps the text readable in both themes. Reduced motion disables the fade-in. The setting stays on this computer and is excluded from settings exports.
 
 ## Choose Your Starting View {#choose-your-starting-view}
 
-- **Start With Today:** **Start With** can open Today when the app starts.
-- **Otherwise:** ThreeStrands remembers the workspace you last used.
-- Today needs a connected calendar only for its agenda; mail and tasks work without one.
+Choose **Today** under **Start With** to open it at launch. The other option reopens the last workspace. You only need a connected calendar for Today's agenda.

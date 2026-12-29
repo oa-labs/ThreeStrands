@@ -15,9 +15,7 @@ Replicated Sync shares application data through storage you choose. It does not:
 
 For a one-time settings move, use [Settings Transfer](settings-and-sync.html).
 
-Before you start:
-
-- Use the same current app version on your computers.
+Use the same current app version on your computers, then choose storage.
 - **Shared folder:** choose this for the simplest setup if you already use a folder-sync service.
 - **S3-compatible storage** (such as Amazon S3, Backblaze B2, or Akamai Cloud Object Storage): needs a service you can configure and reach.
 
@@ -39,7 +37,7 @@ Install ThreeStrands on the new computer, open **Settings → Replicated Sync**,
 
 - **Join with a code from another device (fastest):**
   1. On an existing synced computer, open **Devices → Add a device**, pick which connectors and credentials to include, and click **Create join code**.
-  2. On the new computer, paste the code under **Join with a code from another device**, then click **Join sync group**. You do not need to add the connector first: for a shared folder, just pick that computer's copy of the folder; for S3, enter credentials only if omitted.
+  2. On the new computer, paste the code under **Join with a code from another device**. For a shared folder, select that computer's copy of the folder. For S3, enter credentials if the code omitted them. Click **Join sync group**.
   3. The inviting computer admits the new device automatically on its next sync (no fingerprint check). Other devices show a notice with **Not you? Revoke…**.
   - Join codes are single-use and masked by default (**Show** / **Hide**). They grant access to your full sync history and any included storage credentials, which do not expire when the code expires.
   - Cancel an unused code under **Join Codes → Cancel…** to rotate keys.
@@ -56,9 +54,16 @@ After joining:
 2. Use **Settings → Mail Accounts → On Your Other Devices → Set Up Here** for accounts you want connected.
 3. Sign in separately to mail and calendar providers.
 
-> **Note** **Updating from an older sync format:** Updates that change the sync format, such as the move to post-quantum key protection, automatically leave the earlier group on each device while keeping your local data and connectors intact. Update every device first, create a new sync group on one computer (save the new 24-word recovery phrase), delete legacy group files via **Delete files and disconnect** if the connector still holds an older group, and join from your other devices.
-
 If tasks, notes, or contacts do not arrive, check [sync troubleshooting](troubleshooting.html#sync-is-not-reaching-another-computer) before creating another group.
+
+### Update from an older sync format {#update-from-older-sync-format}
+
+When an upgrade changes the sync format, as with the move to post-quantum key protection, each device leaves the earlier group automatically and keeps its local data and connectors.
+
+1. Update each device.
+2. Create a new sync group on one computer and save its 24-word recovery phrase.
+3. If the connector still holds the older group's files, use **Delete files and disconnect** to remove them.
+4. Join the new group from your other devices.
 
 ## Pair an Android Phone {#pair-an-android-phone}
 
@@ -84,7 +89,7 @@ Encrypted sync carries:
 These stay on each computer: appearance, **Meeting Recording** settings and audio (macOS), **Inbox Assistants**, **Mac Contacts** downloaded entries, file stars, and searches. Drafts travel through the mail provider's Drafts mailbox instead.
 
 - **Conflicting edits:** concurrent edits to the same note appear under **Resolve Conflicts** in **Settings → Replicated Sync** with **Open Note**, so you can compare versions in **Notes**.
-- **Switching Gmail to IMAP** works one device at a time while keeping shared tasks, goals, snoozes, and Split Inboxes.
+- **Switch to Gmail via IMAP…** changes one device at a time and keeps shared tasks, goals, snoozes, and Split Inboxes.
 - **IMAP label and folder renames/deletions** run from the account's designated **IMAP Editing Device** (**Settings → Mail Accounts → ⋯ → IMAP Editing Device…**).
 
 Scheduled mail stays owned by its original computer. Other devices see a read-only summary, not the body, recipients, or attachments, and never take over delivery. Compare all mechanisms in [Where Your Data Goes](settings-and-sync.html#where-your-data-goes).

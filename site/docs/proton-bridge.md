@@ -7,10 +7,7 @@ reviewed: 0.220.5
 
 ## Before You Start {#before-you-start}
 
-1. Run Proton Mail Bridge on the same computer as ThreeStrands and sign in there.
-2. Use Bridge's local IMAP and SMTP credentials, not your Proton account password.
-
-> **Note** Automatic server discovery cannot find Bridge, so enter its settings manually below.
+Run Proton Mail Bridge on the same computer as ThreeStrands and sign in to Bridge. Use the local IMAP and SMTP credentials it provides. Use the Bridge preset or enter settings manually, since automatic discovery can't find Bridge.
 
 ## Enter Bridge Settings {#enter-bridge-settings}
 
@@ -33,10 +30,9 @@ To configure extra aliases, see [IMAP Sending Addresses](mail-accounts.html#imap
 
 The account pauses until you review the new certificate:
 
-1. Open **Settings → Mail Accounts** and click **Reconnect**, or expand **Advanced settings** and choose **Edit server settings…** to inspect and re-trust it. Leave the password field blank to keep the saved Bridge password.
-2. Check that Bridge is running and that you are connecting to the intended local server before trusting a replacement.
-
-Messages waiting to send can go out once trust is restored. Review **Outbox** first if they are no longer wanted.
+1. Review **Outbox**. Queued messages can go out as soon as trust is restored.
+2. In **Settings → Mail Accounts**, click **Reconnect** or choose **Advanced settings → Edit server settings…**. Leave the password blank to keep the saved Bridge password.
+3. Confirm that Bridge is running and the certificate is for the intended local server before trusting it.
 
 ## If Connection Fails {#if-connection-fails}
 
