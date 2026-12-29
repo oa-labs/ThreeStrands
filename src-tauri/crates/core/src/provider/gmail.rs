@@ -297,12 +297,16 @@ impl GmailClient {
             })?;
             let response = match cloned.send().await {
                 Ok(response) => response,
-                Err(_) if attempt < retries => {
-                    self.wait(retry_delay(attempt, false) + jitter()).await;
-                    attempt += 1;
-                    continue;
-                }
                 Err(error) => {
+                    // Reqwest reports dropped connections as request errors too.
+                    if !error.is_request() && !error.is_timeout() {
+                        return Err(ProviderError::InvalidOperation(error.to_string()));
+                    }
+                    if attempt < retries {
+                        self.wait(retry_delay(attempt, false) + jitter()).await;
+                        attempt += 1;
+                        continue;
+                    }
                     return Err(ProviderError::TransientTransport(error.to_string()));
                 }
             };

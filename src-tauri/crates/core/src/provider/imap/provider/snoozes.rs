@@ -110,8 +110,7 @@ impl ImapProvider {
                 }
                 let acquired = self
                     .acquire_uids(session.as_mut(), entry, &uids, validity)
-                    .await
-                    .map_err(|error| ProviderError::TransientTransport(error.to_string()))?;
+                    .await?;
                 if acquired.skipped_over_cap > 0 {
                     return Err(ProviderError::TransientTransport(
                         "Recovering the conversation reached the account’s IMAP search limit."

@@ -1195,6 +1195,14 @@ mod request_retries {
     }
 
     #[tokio::test]
+    async fn an_unsupported_request_scheme_fails_without_retrying() {
+        let (client, waits) = recording_client("ftp://example.invalid");
+        let result = client.fetch_thread("t-1").await;
+        assert!(matches!(result, Err(ProviderError::InvalidOperation(_))));
+        assert!(waits.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn a_history_404_is_an_invalid_cursor_without_retrying() {
         let (base, attempts) = serve(vec![failure(404, None)]).await;
         let (client, waits) = recording_client(&base);
