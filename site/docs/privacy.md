@@ -7,19 +7,37 @@ reviewed: 0.220.5
 
 ## Keep Mail on This Device {#keep-mail-on-this-device}
 
-Open **Settings → Privacy → Keep Mail on This Device For**. New installations default to **90 Days**; existing choices are preserved. Choose **30 Days**, **90 Days**, **1 Year**, or **Forever**.
+1. Open **Settings → Privacy → Keep Mail on This Device For**.
+2. Choose **30 Days**, **90 Days**, **1 Year**, or **Forever**. New installations default to **90 Days**; existing choices are preserved.
 
-Conversations whose newest message is older than the chosen period are removed from the local cache, including Trash. Starred conversations are kept unless they are in Trash. Mail stays on the server. This is local cleanup, not a server deletion rule.
+When local cleanup runs:
 
-Older messages may need an online [server search](search.html#local-results-and-older-mail) to appear again. Files lists attachments from locally synced mail; starring a file does not retain a separate offline copy. The mail-retention setting is not a promise to erase every kind of application data, exported file, or completed-send history.
+- Conversations whose newest message is older than the chosen period are removed from the local cache, including Trash.
+- Starred conversations are kept unless they are in Trash.
+- Mail stays on the server. This is local cleanup, not a server deletion rule.
+
+- Older messages may need an online [server search](search.html#local-results-and-older-mail) to appear again.
+- Files lists attachments from locally synced mail; starring a file does not retain a separate offline copy.
+
+> **Note** The mail-retention setting is not a promise to erase every kind of application data, exported file, or completed-send history.
 
 ## Remote Images {#remote-images}
 
-Remote images are blocked by default. Choose **Load images** for a message, or enable **Settings → Privacy → Load Remote Images Automatically**. Loading images makes network requests to retrieve sender-hosted content through the app's native fetch path (refusing redirects to local or private network addresses). Embedded inline (`data:`) images display locally without making network requests. Do not treat loading images or a familiar sender indicator as proof that mail is safe.
+Remote images are blocked by default. To load them:
+
+- Choose **Load images** for a message, or
+- Enable **Settings → Privacy → Load Remote Images Automatically**.
+
+Loading images makes network requests to retrieve sender-hosted content through the app's native fetch path, refusing redirects to local or private network addresses. Embedded inline (`data:`) images display locally without making network requests.
+
+> **Warning** Do not treat loading images or a familiar sender indicator as proof that mail is safe.
 
 ## Meeting Recording {#meeting-recording}
 
-On macOS, **Record Meetings** (**Settings → Meeting Recording → Recording & Menu Bar**) is off by default. Turning it on asks for **Microphone** access (**System Settings → Privacy & Security → Microphone**) and, on **macOS 14.4 or later**, **System Audio** capture permission (no Screen Recording permission is needed; Macs before 14.4 record the microphone only).
+On macOS, **Record Meetings** (**Settings → Meeting Recording → Recording & Menu Bar**) is off by default. Turning it on asks for:
+
+- **Microphone** access (**System Settings → Privacy & Security → Microphone**)
+- On **macOS 14.4 or later**, **System Audio** capture permission. No Screen Recording permission is needed; Macs before 14.4 record the microphone only.
 
 - Recordings stay strictly on your Mac in `~/Library/Application Support/app.threestrands.mail/recordings/` with owner-only permissions. Audio files and recording settings never sync across devices and are excluded from settings exports, except **Summary Instructions**, which sync.
 - Transcription runs on your Mac unless you turn on **Cloud Transcription** (off by default). When you use it, the microphone and system audio tracks and your Custom Vocabulary go to the AI provider you chose. **Summarize** sends the transcript to your AI provider, plus your notes about the meeting only when you check **Include My Notes**.
@@ -28,15 +46,32 @@ On macOS, **Record Meetings** (**Settings → Meeting Recording → Recording & 
 
 ## Credentials and Local Data {#credentials-and-local-data}
 
-Mail cache and search data live on this computer. ThreeStrands saves sign-in tokens, imported Google OAuth client secrets, mail passwords, and AI API keys in the operating system’s credential store. Protect your computer with your operating system’s device protection. Keep any Google OAuth JSON files and organization join codes private, including QR images of the codes.
+Mail cache and search data live on this computer. ThreeStrands saves these in the operating system's credential store:
 
-Mail and calendar connections contact their providers. The desktop app also checks GitHub Releases periodically for newer versions (without sending account or mail data), and on macOS optional on-device speech models download from Hugging Face when you choose to install them. Optional [AI](ai.html#what-is-shared) sends selected context to your chosen AI provider (including reviewed sources for **Prepare Agenda…**, respecting each note's **Exclude from AI** setting, and candidate emails for **Inbox Assistants**). On macOS, optional read-only **Mac Contacts** reads selected Apple Contacts address books (names, email addresses, phone numbers, companies, and job titles; managed in **System Settings → Privacy & Security → Contacts**); ThreeStrands never edits Apple Contacts, and the connection and downloaded entries stay on that Mac while saved profiles follow your sync and export choices. [Encrypted sync](sync.html) uses storage you choose, and [settings export](settings-and-sync.html) creates a password-encrypted file. Contact CSV and vCard exports are unencrypted.
+- Sign-in tokens
+- Imported Google OAuth client secrets
+- Mail passwords
+- AI API keys
+
+Protect your computer with your operating system's device protection. Keep any Google OAuth JSON files and organization join codes private, including QR images of the codes.
+
+What leaves this computer, and where it goes:
+
+- **Mail and calendar providers:** mail and calendar connections contact their providers.
+- **GitHub Releases:** the desktop app checks periodically for newer versions, without sending account or mail data.
+- **Hugging Face (macOS):** optional on-device speech models download from Hugging Face when you choose to install them.
+- **Your AI provider:** optional [AI](ai.html#what-is-shared) sends selected context to your chosen AI provider, including reviewed sources for **Prepare Agenda…** (respecting each note's **Exclude from AI** setting) and candidate emails for **Inbox Assistants**.
+- **Mac Contacts (macOS):** optional read-only **Mac Contacts** reads selected Apple Contacts address books — names, email addresses, phone numbers, companies, and job titles — managed in **System Settings → Privacy & Security → Contacts**. ThreeStrands never edits Apple Contacts, and the connection and downloaded entries stay on that Mac while saved profiles follow your sync and export choices.
+- **Storage you choose:** [Encrypted sync](sync.html) uses storage you choose, and [settings export](settings-and-sync.html) creates a password-encrypted file. Contact CSV and vCard exports are unencrypted.
 
 ## Remove Everything From This Computer {#remove-everything}
 
 Uninstalling ThreeStrands removes the app, but not your mail, settings, or saved sign-ins. To remove all of it:
 
-1. **Remove your accounts.** In **Settings → Mail Accounts** and **Settings → Calendar Accounts**, remove each account. Removing a mail account deletes everything ThreeStrands kept for it on this computer, including its mail, drafts, Outbox, attachments you opened, and older backup copies of your mail. With [Replicated Sync](sync.html), **Disconnect this device** leaves your other computers connected. **Remove on all devices** removes the account everywhere. A Google grant may stay active if another device or a linked Gmail or Calendar connection still uses it.
+1. **Remove your accounts.** In **Settings → Mail Accounts** and **Settings → Calendar Accounts**, remove each account:
+   - Removing a mail account deletes everything ThreeStrands kept for it on this computer, including its mail, drafts, Outbox, attachments you opened, and older backup copies of your mail.
+   - With [Replicated Sync](sync.html), **Disconnect this device** leaves your other computers connected. **Remove on all devices** removes the account everywhere.
+   - A Google grant may stay active if another device or a linked Gmail or Calendar connection still uses it.
 2. **Quit ThreeStrands and uninstall it.**
 3. **Delete its folders** and **its saved sign-ins**, listed below for your system.
 4. **Check Google access.** If you no longer use ThreeStrands on any computer, open your [Google Account permissions](https://myaccount.google.com/permissions) and remove any remaining grants for it. An organization-managed app may appear under the name your administrator chose. If you connected with a Google app password, you can revoke that password in your Google Account as well.
@@ -71,17 +106,43 @@ Then open your keyring app, such as **Passwords and Keys**, search for `threestr
 
 ## Sender and Attachment Checks {#sender-and-attachment-checks}
 
-Checks run locally and explain suspicious addresses, display-name mismatches, new senders (including newsletters and bulk mail), links, and attachments. Trusting a sender remembers their link destinations for one year from your last confirmation and adds newly confirmed sites as you trust later messages. Choosing **Mark Spam** also blocks the sender (forgotten after six months of silence; review or unblock under **Settings → Muted Senders → Blocked Senders**). Opening shortcut or launcher attachments (`.webloc`, `.inetloc`, `.fileloc` on macOS; `.rdp`, `.searchConnector-ms`, `.theme`, `.website` on Windows) asks for confirmation, and exporting notes applies OS quarantine or download marks to exported attachments. A known sender is not a promise that every message is safe. Read [Trust and Attachment Warnings](triage.html#trust-and-attachment-warnings) before confirming a new sending address.
+Checks run locally and explain:
+
+- Suspicious addresses and display-name mismatches
+- New senders, including newsletters and bulk mail
+- Links and attachments
+
+- **Trusting a sender** remembers their link destinations for one year from your last confirmation and adds newly confirmed sites as you trust later messages.
+- **Mark Spam** also blocks the sender. The block is forgotten after six months of silence; review or unblock under **Settings → Muted Senders → Blocked Senders**.
+- **Shortcut or launcher attachments** ask for confirmation before opening: `.webloc`, `.inetloc`, `.fileloc` on macOS; `.rdp`, `.searchConnector-ms`, `.theme`, `.website` on Windows.
+- **Exported notes** apply OS quarantine or download marks to exported attachments.
+
+> **Note** A known sender is not a promise that every message is safe. Read [Trust and Attachment Warnings](triage.html#trust-and-attachment-warnings) before confirming a new sending address.
 
 ## Sender Signature Lookups {#sender-signature-lookups}
 
-When you open a message someone else sent, ThreeStrands can check the sender's signature automatically — or only when you ask. **Settings → Privacy → Verify Sender Signatures** chooses: **Automatically for People You Know** (the default) checks only senders you've written to or saved as a contact, and only signatures from their own domain; **Automatically for Everyone** checks every sender; **Only When I Ask** never checks on its own. **Check Sender Signatures** in a message's Sender checks, and **Unsubscribe**, always check. The choice stays on this device; it is not exported or synced.
+When you open a message someone else sent, choose when ThreeStrands checks the sender's signature in **Settings → Privacy → Verify Sender Signatures**:
+
+- **Automatically for People You Know** (the default) — checks only senders you've written to or saved as a contact, and only signatures from their own domain.
+- **Automatically for Everyone** — checks every sender.
+- **Only When I Ask** — never checks on its own.
+
+**Check Sender Signatures** in a message's Sender checks, and **Unsubscribe**, always check. The choice stays on this device; it is not exported or synced.
 
 - **DKIM and DMARC:** the app looks up the signing domain's public key and email policy through your operating system's DNS resolver. The lookup carries domain names, never message content, but whoever runs your resolver can see which domains are checked. A sender chooses the name that is looked up, so one who makes it unique to you could learn that you opened the message, even with remote images blocked. The result is saved, so reopening a message doesn't check it again.
 - **S/MIME:** automatic checks never contact the network. When you explicitly check a signed message, or choose **Unsubscribe**, macOS and Windows may contact its certificate authority, or another address named in the certificate, which reveals your IP address to it. Linux does not check for revocation.
 
-ThreeStrands keeps the S/MIME certificates of senders whose signed mail was trusted on this computer. They are never exported or synced. On Linux, a signing certificate you import is kept, with its private key, in your operating system's credential store.
+- ThreeStrands keeps the S/MIME certificates of senders whose signed mail was trusted on this computer. They are never exported or synced.
+- On Linux, a signing certificate you import is kept, with its private key, in your operating system's credential store.
 
 ## Diagnostics and Reports {#diagnostics-and-reports}
 
-**Settings → Diagnostics** shows sync health and local crash-report controls. **Save Local Crash Reports** is **off by default**; when enabled, reports stay saved on this computer (nothing is sent automatically) and include the error message, stack trace, app version, and browser engine, with email addresses, URLs, quoted strings, and message headers (`Subject`, `To`, `Cc`, `Bcc`, `From`) redacted automatically (up to 20 reports kept locally). Use **Copy Reports** to inspect or paste them when reporting an issue, or **Clear N local reports** to remove them. Review any error or report before sharing it publicly: account details and message identifiers may still identify private activity. See [Get Help](get-help.html) and the [Privacy Policy](../privacy.html) for more detail.
+Open **Settings → Diagnostics** for sync health and local crash-report controls:
+
+- **Save Local Crash Reports** is **off by default**. When enabled, reports stay saved on this computer — nothing is sent automatically — with up to 20 reports kept locally.
+- A report includes the error message, stack trace, app version, and browser engine. Email addresses, URLs, quoted strings, and message headers (`Subject`, `To`, `Cc`, `Bcc`, `From`) are redacted automatically.
+- Use **Copy Reports** to inspect or paste them when reporting an issue, or **Clear N local reports** to remove them.
+
+> **Warning** Review any error or report before sharing it publicly: account details and message identifiers may still identify private activity.
+
+See [Get Help](get-help.html) and the [Privacy Policy](../privacy.html) for more detail.
