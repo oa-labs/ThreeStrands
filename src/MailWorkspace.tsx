@@ -438,7 +438,7 @@ export function MailWorkspace({
                         // A pointer choice in the menu is explicit, so it works
                         // while a draft is open; the composer saves on the way out.
                         if (folder === "inbox") goToInboxTab();
-                        else openFolder(folder === "snoozed" ? "trash" : folder);
+                        else openFolder(folder);
                       }}
                     />
                     {accounts.length > 1 ? <AccountScopeChip accountId={activeAccountId} /> : null}

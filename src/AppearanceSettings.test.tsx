@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AppearanceSettings } from "./AppearanceSettings";
+import { Modal } from "./AppChrome";
 import { useAppPreferences } from "./useAppPreferences";
 
 vi.mock("./systemFonts", () => ({ listSystemFontFamilies: vi.fn().mockResolvedValue([]) }));
@@ -77,5 +78,22 @@ describe("appearance settings", () => {
     expect(restored).toHaveValue("app");
     fireEvent.change(restored, { target: { value: "sender" } });
     expect(localStorage.getItem("threestrands.settings.emailTextColors")).toBe("sender");
+  });
+  it("closes only the font picker on Escape inside Settings, then closes Settings on the next Escape", async () => {
+    const onClose = vi.fn();
+    render(<Modal title="Settings" onClose={onClose}><Appearance /></Modal>);
+    const trigger = await screen.findByRole("button", { name: "Default font: System Default" });
+    fireEvent.click(trigger);
+    expect(screen.getByRole("dialog", { name: "Choose default font" })).toBeInTheDocument();
+    const search = screen.getByRole("searchbox", { name: "Search Installed Fonts" });
+    expect(search).toHaveFocus();
+
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Choose default font" })).not.toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(trigger).toHaveFocus();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

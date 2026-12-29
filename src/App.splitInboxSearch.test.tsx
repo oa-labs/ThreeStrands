@@ -396,7 +396,7 @@ describe("split inbox search shortcuts", () => {
     render(<App />);
     await screen.findByRole("button", { name: "Choose folder, current folder Inbox" });
 
-    for (const folder of ["All Mail", "Trash", "Drafts", "Outbox"]) {
+    for (const folder of ["Snoozed", "All Mail", "Sent", "Trash", "Drafts", "Outbox"]) {
       fireEvent.keyDown(window, { key: "/" });
       fireEvent.change(await screen.findByRole("textbox", { name: "Search Mail" }), { target: { value: "roadmap" } });
 

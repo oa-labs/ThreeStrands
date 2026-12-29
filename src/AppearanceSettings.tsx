@@ -14,6 +14,7 @@ import { EMAIL_MINIMUM_FONT_SIZE, EMAIL_ZOOM, parseEmailTextColors, type EmailTe
 import { listSystemFontFamilies } from "./systemFonts";
 import { ICON_SIZE } from "./iconSizes";
 import { SEARCH_INPUT_ATTRIBUTES } from "./searchInputAttributes";
+import { useEscapeDismiss } from "./useEscapeDismiss";
 
 export function AppearanceSettings({
   theme,
@@ -71,22 +72,18 @@ export function AppearanceSettings({
       cancelled = true;
     };
   }, []);
+  useEscapeDismiss(() => {
+    setFontPickerOpen(false);
+    fontTriggerRef.current?.focus();
+  }, fontPickerOpen);
   useEffect(() => {
     if (!fontPickerOpen) return;
     const closeOnOutsidePointer = (event: PointerEvent) => {
       if (event.target instanceof Node && !fontPickerRef.current?.contains(event.target)) setFontPickerOpen(false);
     };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setFontPickerOpen(false);
-        window.setTimeout(() => fontTriggerRef.current?.focus(), 0);
-      }
-    };
     document.addEventListener("pointerdown", closeOnOutsidePointer);
-    document.addEventListener("keydown", closeOnEscape);
     return () => {
       document.removeEventListener("pointerdown", closeOnOutsidePointer);
-      document.removeEventListener("keydown", closeOnEscape);
     };
   }, [fontPickerOpen]);
   const normalizedFontQuery = fontQuery.trim().toLocaleLowerCase();
