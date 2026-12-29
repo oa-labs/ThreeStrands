@@ -5,7 +5,7 @@ summary: Guides for setup, daily work, privacy, data transfer, and troubleshooti
 reviewed: 0.220.5
 ---
 
-ThreeStrands is a keyboard-first desktop email client (with an [Android companion app](android.html)) that keeps your follow-ups, notes, and schedule beside your mail. Everything runs on your computer or phone: there is no ThreeStrands account or server.
+ThreeStrands keeps mail, follow-ups, notes, and your schedule together on the desktop. The [Android companion app](android.html) takes Notes and Tasks with you. ThreeStrands runs on your devices and requires no ThreeStrands account or server.
 
 <ts-shot scene="inbox" alt="The ThreeStrands inbox with a conversation open beside the message list."></ts-shot>
 
@@ -32,8 +32,14 @@ Use the grouped navigation to browse daily work, setup and data, or reference pa
 
 ## Compatibility at a Glance {#compatibility-at-a-glance}
 
-Mail supports Workspace Gmail with your organization’s OAuth app, personal Gmail with a Google app password, and IMAP/SMTP (such as Fastmail, iCloud, and Proton Mail through Bridge). Outlook.com and most Microsoft 365 accounts block basic password IMAP/SMTP and are not yet supported. Google Calendar has its own connection. Contacts support CSV/vCard transfer plus read-only Apple **Mac Contacts** on macOS, with no ongoing Google Contacts or CardDAV connection. macOS is regularly tested. Windows and Linux desktop builds are experimental on GitHub Releases; ThreeStrands for Android (ARM64, Android 9+) is currently built from source. See [Compatibility and Limitations](compatibility.html).
+- **Mail** supports Workspace Gmail with your organization's OAuth app, personal Gmail with an app password, and IMAP/SMTP providers like Fastmail, iCloud, and Proton Mail through Bridge. Most Outlook.com and Microsoft 365 accounts block basic password IMAP/SMTP and are unsupported.
+- **Calendar and contacts.** Google Calendar connects separately. Contacts supports CSV/vCard transfer and read-only **Mac Contacts**, without ongoing Google Contacts or CardDAV sync.
+- **Platforms.** macOS is regularly tested. Experimental Windows and Linux builds are on GitHub Releases. Android (ARM64, Android 9+) is currently built from source.
+
+See [Compatibility and Limitations](compatibility.html) for details.
 
 ## Getting Help {#getting-help}
 
-[Something not working? Start with Troubleshooting](troubleshooting.html). For questions or bugs, [Get Help](get-help.html) explains how to report a problem. Read [Privacy and Local Storage](privacy.html) for data behavior and the [Privacy Policy](../privacy.html) for the full policy.
+- [Troubleshoot a problem](troubleshooting.html) before changing settings or removing data.
+- [Report a problem](get-help.html) with your app version and redacted details.
+- Read [Privacy and Local Storage](privacy.html) for data behavior or the [Privacy Policy](../privacy.html) for the full policy.

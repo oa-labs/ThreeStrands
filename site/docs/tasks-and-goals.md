@@ -22,7 +22,7 @@ Each task has a **Type**:
 - **Follow Up** — something to chase. Choose a **Repeat** schedule (**Never**, **Daily**, **Weekly**, **Every 2 weeks**, **Every 4 weeks**, or **Custom…**).
 - **Waiting for Reply** — something you're waiting on from someone else.
 
-A **Waiting for Reply** task that's linked to a conversation completes on its own when a new reply arrives. For conversation-linked tasks, **Draft Follow-Up** or **Write Email** opens compose with **Done by email** enabled so sending can complete the task or offer a **Mark Done** notice.
+When a reply arrives, **Waiting for Reply** tasks linked to its conversation complete automatically. For a linked task, **Draft Follow-Up** or **Write Email** opens a draft with **Done by email** enabled. Sending can complete the task or offer **Mark Done**.
 
 Tasks added from notes stay visible even when you are filtering by a single mail account.
 
@@ -30,9 +30,15 @@ Tasks added from notes stay visible even when you are filtering by a single mail
 
 ## Work Through Tasks {#work-through-tasks}
 
-Press <kbd>v</kbd> to switch between **List** and **Board**. The board has To Do, In Progress, and Done columns; drag cards or press <kbd>Option + ↑</kbd>/<kbd>↓</kbd> (<kbd>Alt + ↑</kbd>/<kbd>↓</kbd> on Windows and Linux) to set manual card order. The **Completed** filter is available in **List** view (use **Show N older completed** when needed). Press <kbd>Tab</kbd> and <kbd>Shift + Tab</kbd> to cycle through filters (**All**, **Added by Me**, **Overdue**, **Today**, **Upcoming**, **Anytime**, **Waiting**, and **Completed** in List), and use the single-row search and filter bar to narrow tasks. **Added by Me** is **All** without the tasks AI wrote from a meeting recording's summary, so the tasks you made yourself stay in view. The heading shows the count of open tasks.
+Press <kbd>v</kbd> to switch between **List** and **Board**.
 
-Use a card's status button or right-click menu to move it between statuses or delete it. Task details save automatically as you edit them. Pull down on the list to refresh it.
+- **Board columns:** To Do, In Progress, and Done. Drag cards, or press <kbd>Option + ↑</kbd>/<kbd>↓</kbd> (<kbd>Alt + ↑</kbd>/<kbd>↓</kbd> on Windows and Linux) to set manual card order.
+- The **Completed** filter is available in **List** view. Use **Show N older completed** when needed.
+- Press <kbd>Tab</kbd> and <kbd>Shift + Tab</kbd> to cycle through filters (**All**, **Added by Me**, **Overdue**, **Today**, **Upcoming**, **Anytime**, **Waiting**, and **Completed** in List), and use the single-row search and filter bar to narrow tasks.
+- **Added by Me** is **All** without the tasks AI wrote from a meeting recording's summary, so the tasks you made yourself stay in view.
+- The heading shows the count of open tasks.
+
+Use a card's status button or right-click menu to change its status or delete it. Task details save as you edit them. Pull down on the list to refresh.
 
 | Key | Action |
 | --- | --- |
@@ -54,14 +60,17 @@ To set aside time for a task, drag it from **Open tasks** in **Calendar** onto t
 
 <ts-shot scene="goals" alt="Goals for the quarter, each with open and done task counts."></ts-shot>
 
-Goals give your tasks a reason. Open them with **Goals** or <kbd>g</kbd> then <kbd>g</kbd>, filter by **All tasks** or **No goal**, press <kbd>Escape</kbd> or click outside to close the picker, and click **Add goal**:
+1. Open **Goals** or press <kbd>g</kbd> then <kbd>g</kbd>.
+2. Click **Add goal** and set its **Horizon** (Quarter, Half, or Year) and **Period**, such as Q4 2026.
+3. Optionally use **Supports** to link the new goal to a longer-term goal.
 
-- **Horizon** — Quarter, Half, or Year.
-- **Period** — such as Q4 2026, H2 2026, or 2026.
-- **Supports** — optionally, a longer-term goal this one feeds.
+Press <kbd>Shift + g</kbd> on a task to link it to a goal. In the Goals drawer, pick a goal to see its work and open and done counts, or choose **All tasks** or **No goal**. Press <kbd>Escape</kbd> or click outside to close the drawer.
 
-Press <kbd>Shift + g</kbd> on a task to link it to a goal. Select a goal to see only its work, with open and done counts. A goal is marked **Stale** when none of its tasks have moved in three weeks.
+> **Note** A goal is marked **Stale** when none of its tasks have moved in three weeks.
 
 ## Review a Period {#review-a-period}
 
-When a period ends, ThreeStrands asks you to review its goals. Mark each one **Achieved** or **Dropped**, or **carry it** into the next period. Choose **Later** to put the review off for the rest of the quarter.
+When a period ends, ThreeStrands asks you to review its goals.
+
+- Mark each one **Achieved** or **Dropped**, or **carry it** into the next period.
+- Choose **Later** to put the review off for the rest of the quarter.

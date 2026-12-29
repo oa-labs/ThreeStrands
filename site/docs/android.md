@@ -7,7 +7,7 @@ reviewed: 0.220.5
 
 ## Install {#install}
 
-Prebuilt Android packages (`.apk`) are not yet published on GitHub Releases. ThreeStrands for Android (ARM64, Android 9 / API 28 and later) can currently be built from source using the repository's [Android build guide](https://github.com/oa-labs/ThreeStrands/blob/master/docs/android.md).
+[Build ThreeStrands for Android from source](https://github.com/oa-labs/ThreeStrands/blob/master/docs/android.md) for ARM64 devices running Android 9 / API 28 or later. GitHub Releases doesn't yet include a prebuilt `.apk`.
 
 ## What Android Includes {#what-android-includes}
 
@@ -25,7 +25,11 @@ Keep your open tasks on the home screen with the ThreeStrands task list widget:
 1. Long-press an empty spot on your home screen, choose **Widgets**, find **ThreeStrands**, and add the task list.
 2. In the widget setup, choose its view (**All**, **Today**, or **Overdue**), a light, dark, or automatic appearance, compact density, font size, and opacity, and whether to show completed tasks and the toolbar icon.
 
-On the widget, tap a task to open it, or tap its circle to complete a standalone task. Tap the down arrow to switch views, **+** to add a task, and the app icon or footer to open ThreeStrands.
+On the widget:
+
+- Tap a task to open it, or tap its circle to complete a standalone task.
+- Tap the down arrow to switch views.
+- Tap **+** to add a task, and the app icon or footer to open ThreeStrands.
 
 ## Pair With Desktop Over HTTPS S3 {#pair-with-desktop}
 
@@ -36,11 +40,15 @@ Android syncs with your desktop devices through an **HTTPS S3** connector in [Re
 3. On Android, open **Settings → Sync settings**, paste the join code, tap **Review Join Code**, enter S3 credentials if omitted, and tap **Join Sync Group**.
 4. Sync once more on desktop so the inviting computer admits your phone, then reopen Android or tap **Sync Now**.
 
-The phone joins your encrypted group while preserving the rest of the group's records. On desktop, switch **Tasks** to **All accounts** to see standalone tasks created on Android.
+The phone joins your encrypted group while preserving the rest of the group's records.
+
+> **Tip** On desktop, switch **Tasks** to **All accounts** to see standalone tasks created on Android.
 
 ## Back Up or Disconnect {#back-up-or-disconnect}
 
-- **Export Notes and Tasks:** Open **Settings → Sync settings** on Android to save a ZIP archive containing Markdown notes and a copy of your tasks. Export files are unencrypted, so store them somewhere you control.
-- **Disconnect and Keep Data:** Stops syncing on the phone while keeping your local notes and tasks on the device.
+In **Settings → Sync settings**, choose:
+
+- **Export Notes and Tasks** to save a ZIP of Markdown notes and tasks. The ZIP is unencrypted. Store it somewhere you control.
+- **Disconnect and Keep Data** to stop syncing while keeping your local notes and tasks.
 
 See [Sync Across Computers](sync.html), [Notes](notes.html), [Tasks and Goals](tasks-and-goals.html), and [Compatibility](compatibility.html#platforms) for details.

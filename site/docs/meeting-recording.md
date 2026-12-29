@@ -29,9 +29,23 @@ The first recording on a Mac asks you to confirm, because recording laws differ 
 
 While recording, a red dot at the bottom of the sidebar opens the recording controls: elapsed time, whether the microphone and system audio are picking up sound, and **Pause**, **Resume**, and **Stop**. The menu bar menu and the command palette have the same controls.
 
-A recording stops on its own, keeping the audio recorded so far, when it reaches **4 hours**, when free disk space drops below **2 GB**, when your Mac goes to sleep, or when both the microphone and system audio stop working. Closing the window doesn't stop it; ThreeStrands keeps running in the menu bar. Quitting asks **Stop Recording and Quit?** first.
+A recording stops on its own, keeping the audio recorded so far, when:
 
-If ThreeStrands closes unexpectedly while recording, such as after a crash or a forced restart, the recording is marked **Interrupted** at the next launch. When you record that meeting again, ThreeStrands offers to **Continue Recording** into the same recording, so the whole meeting ends up as one recording and one transcript. Choosing **Start New Recording** instead keeps the interrupted recording and the new one separate. A continuable recording also offers **Continue Recording** in its meeting's **Recording** section.
+- it reaches **4 hours**,
+- free disk space drops below **2 GB**,
+- your Mac goes to sleep, or
+- both the microphone and system audio stop working.
+
+Closing the window doesn't stop it. ThreeStrands keeps running in the menu bar. Quitting asks **Stop Recording and Quit?** first.
+
+If ThreeStrands closes unexpectedly while recording, such as after a crash or a forced restart, the recording is marked **Interrupted** at the next launch.
+
+When you record that meeting again:
+
+- **Continue Recording** continues into the same recording, so the whole meeting ends up as one recording and one transcript.
+- **Start New Recording** instead keeps the interrupted recording and the new one separate.
+
+A continuable recording also offers **Continue Recording** in its meeting's **Recording** section.
 
 ## The Menu Bar {#menu-bar}
 
@@ -45,7 +59,11 @@ The text beside the ThreeStrands icon shows what's next:
 | “12:34 · Next: Design Review in 14m” | A recording is running and another meeting starts within 15 minutes. |
 | “12:34 · Stop?” | The meeting seems to be over (see [Offers to Record and Stop](#offers)). |
 
-The menu lists today's remaining meetings, or tomorrow's first when today is free. Click one to join its call, or to open it in ThreeStrands when it has no call link. When nothing is recording, a meeting with a call link that is under way or starts within 10 minutes also offers **Join & Record “…”**, which starts recording and then opens the call. Below them are the recording controls, transcription progress, and **Review “…”** for each recording that's ready to review. Recordings waiting there show their length, such as **Review “Weekly Sync” · 32 min**, so two recordings of the same meeting are easy to tell apart.
+The menu lists today's remaining meetings, or tomorrow's first when today is free. Click one to join its call, or to open it in ThreeStrands when it has no call link.
+
+- When nothing is recording, a meeting with a call link that is under way or starts within 10 minutes also offers **Join & Record “…”**. It starts recording and then opens the call.
+- Below the meetings are the recording controls, transcription progress, and **Review “…”** for each recording that's ready to review.
+- Recordings waiting there show their length, such as **Review “Weekly Sync” · 32 min**, so two recordings of the same meeting are easy to tell apart.
 
 To show less, turn off **Show Upcoming Meetings in Menu Bar** or set **Menu Bar Countdown** to **Time only** or **Icon only** under **Recording & Menu Bar**.
 
@@ -71,7 +89,11 @@ ThreeStrands transcribes each recording on your Mac, by default while the meetin
 
 Recordings waiting to be transcribed show why, such as **Waiting for available memory**, **Waiting for a transcription model**, or **Waiting for the current recording to stop**. Click **Transcribe Now** beside a waiting recording in a meeting's **Recording** section, or choose **Transcribe Now · “…”** in the menu bar menu, to move it to the front of the queue.
 
-**Cloud Transcription** is off by default. When you turn it on, you can transcribe with OpenRouter, OpenAI, Fireworks, or a custom endpoint from **Settings → AI Features → Providers**. It sends the microphone and system audio tracks and your Custom Vocabulary to that provider, and counts toward your daily AI budget. **Diarize Remote Speakers** labels the different voices on the other end of the call. Leave **Use Cloud by Default** off to keep transcribing on your Mac, and use **Re-transcribe with Cloud** in a recording's transcript for the calls you choose.
+**Cloud Transcription** is off by default. When you turn it on, you can transcribe with OpenRouter, OpenAI, Fireworks, or a custom endpoint from **Settings → AI Features → Providers**.
+
+- It sends the microphone and system audio tracks and your Custom Vocabulary to that provider, and counts toward your daily AI budget.
+- **Diarize Remote Speakers** labels the different voices on the other end of the call.
+- Leave **Use Cloud by Default** off to keep transcribing on your Mac, and use **Re-transcribe with Cloud** in a recording's transcript for the calls you choose.
 
 ## Review a Recording {#review-a-recording}
 
@@ -82,15 +104,29 @@ A meeting's **Recording** section, in its details in Calendar and in [meeting pr
 
 You can also choose **Review “…”** in the menu bar menu, or run **Review Last Recording** in the command palette.
 
-In the review, **Summarize** uses your [AI provider](ai.html) to draft a summary and suggested decisions, actions, and open questions from the transcript. Each suggestion shows the transcript lines it came from; edit or remove any before saving. Check **Include My Notes** to send your notes about the meeting too. Check **Attach Transcript** to add the whole transcript to the note as a file, choose a note under **Save To**, and click **Save Follow-through**. For a recording you started without a calendar event, pick one of today's meetings, or save it to a new meeting note or your daily note.
+Click **Summarize** to send the transcript to your [AI provider](ai.html) and draft a summary, decisions, actions, and open questions. To share your meeting notes too, check **Include My Notes** when available before you summarize. Review the cited transcript lines and edit or remove any suggestions.
 
-If a recording isn't worth a note, choose **Don't Review** in the review to dismiss it. The recording, its audio, and its transcript stay, and its meeting's **Recording** section still offers **Review**, but it leaves the menu bar's Review list, **Review Last Recording**, and automatic summaries. Choose **Delete Recording** there instead to remove the recording, its audio, and its transcript from this Mac, after confirming.
+To save the review, choose a note under **Save To** and click **Save Follow-through**. Check **Attach Transcript** before saving if you want the full transcript included as a file.
 
-To have a summary waiting when you open the review, turn on **Summarize with AI** under **Settings → Meeting Recording → Summaries**; these automatic summaries never include your notes. If you open the review while one is still running, it shows **Summarizing…** and fills in the summary, decisions, and actions when it finishes, unless you've already started writing your own. **Summary Instructions** there change what summaries emphasize, starting from presets such as **Executive Brief** and **1:1 & Coaching**.
+For a recording you started without a calendar event, pick one of today's meetings, or save it to a new meeting note or your daily note.
+
+If a recording isn't worth a note:
+
+- Choose **Don't Review** in the review to dismiss it. The recording, its audio, and its transcript stay, and its meeting's **Recording** section still offers **Review**. It leaves the menu bar's Review list, **Review Last Recording**, and automatic summaries.
+- Choose **Delete Recording** there to remove the recording, audio, and transcript from this Mac after confirming.
+
+### Prepare a summary automatically {#prepare-a-summary-automatically}
+
+Turn on **Summarize with AI** under **Settings → Meeting Recording → Summaries** to have a draft waiting when you review. These automatic summaries never include your notes.
+
+- **Summarizing…** means the draft is still running. It fills in the summary, decisions, and actions when it finishes, unless you've already started writing your own.
+- **Summary Instructions** changes what summaries emphasize. Choose a preset such as **Executive Brief** or **1:1 & Coaching** to start.
 
 ## Storage, Retention, and Deletion {#storage-retention-and-deletion}
 
-Recordings stay on your Mac in `~/Library/Application Support/app.threestrands.mail/recordings/` with owner-only file permissions. Audio leaves your Mac only when you use Cloud Transcription. Recordings and recording settings are never sent over [cross-device sync](sync.html) or included in [settings exports](settings-and-sync.html#where-your-data-goes). The exception is **Summary Instructions**, which sync across your devices.
+Recordings stay on your Mac in `~/Library/Application Support/app.threestrands.mail/recordings/` with owner-only file permissions. Audio leaves your Mac only when you use Cloud Transcription.
+
+> **Note** Recordings and recording settings are never sent over [cross-device sync](sync.html) or included in [settings exports](settings-and-sync.html#where-your-data-goes). The exception is **Summary Instructions**, which sync across your devices.
 
 - **Keep Audio:** choose how long recorded audio is kept: **7 Days** (the default), **30 Days**, **Until Deleted**, or **Until Transcribed**.
 - **Delete recordings:** choose **Delete Recording** on a recording or in its transcript, or clear everything under **Recording & Menu Bar → Recordings on This Mac** with **Delete All Audio** or **Delete All Recordings**.
