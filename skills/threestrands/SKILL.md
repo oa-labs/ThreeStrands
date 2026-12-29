@@ -31,13 +31,17 @@ flags or tool schemas, ask the binary directly instead of guessing:
 - Check profiles with `threestrands profiles --json`. Select one with
   `--profile <NAME>` / `--profile-dir <DIR>` or `THREESTRANDS_PROFILE` /
   `THREESTRANDS_PROFILE_DIR`.
+- Install or refresh this skill directly from the app binary with
+  `threestrands skill install` (`--target agents|claude|codex|cursor` or
+  `--dir <DIR>`), or print it with `threestrands skill`.
 
 ### Two connection modes
 
 1. **Interactive MCP (`threestrands mcp --launch`)** — for desktop assistants
-   (Claude Desktop, Claude Code, Cursor, VS Code). Connects to the GUI app
-   (starting it if needed), prompts the user in ThreeStrands to approve each
-   session, and can request live send/invite approvals.
+   (Claude Desktop, Claude Code via `claude mcp add`, Codex via `codex mcp add`,
+   Cursor, VS Code). Connects to the GUI app (starting it if needed), prompts
+   the user in ThreeStrands to approve each session, and can request live
+   send/invite approvals.
 2. **Headless CLI, events, and token MCP (`THREESTRANDS_MCP_TOKEN`)** — for
    shell agents, scripts, cron jobs, and `threestrands daemon`.
    - Always pass the capability token via the `THREESTRANDS_MCP_TOKEN`

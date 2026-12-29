@@ -222,6 +222,10 @@ export async function mcpInstallCli(): Promise<McpCliInstallResult> {
   throw new Error("Could not install CLI command.");
 }
 
+export async function mcpGetSkill(): Promise<string> {
+  return invoke<string>("mcp_get_skill");
+}
+
 export async function mcpAddToClaudeDesktop(): Promise<McpClaudeDesktopInstall> {
   const value = await invoke<unknown>("mcp_add_to_claude_desktop");
   if (

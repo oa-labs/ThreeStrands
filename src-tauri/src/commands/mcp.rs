@@ -232,6 +232,13 @@ pub(crate) fn mcp_install_cli() -> AppResult<threestrands_cli::install_cli::CliI
     threestrands_cli::install_cli::install_default_cli().map_err(crate::AppError::from)
 }
 
+/// Returns the embedded `skills/threestrands/SKILL.md` guide so Settings can
+/// copy it directly without needing a repository checkout.
+#[tauri::command(async)]
+pub(crate) fn mcp_get_skill() -> AppResult<String> {
+    Ok(threestrands_cli::skill_cli::SKILL_MD.to_string())
+}
+
 /// What "Add to Claude Desktop" did. When Claude Desktop is not
 /// installed the frontend falls back to the copyable configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]

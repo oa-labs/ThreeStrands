@@ -26,6 +26,8 @@ pub mod install_cli;
 #[cfg(desktop)]
 pub mod profiles_cli;
 #[cfg(desktop)]
+pub mod skill_cli;
+#[cfg(desktop)]
 #[cfg(test)]
 mod skill_doc_tests;
 #[cfg(desktop)]

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 const COMMAND_NAME: &str = "threestrands";
-const HELP_TEXT: &str = "\
+pub(crate) const HELP_TEXT: &str = "\
 Usage:
   threestrands install-cli [--dir <DIR>] [--json] [--compact]
 

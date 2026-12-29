@@ -30,7 +30,7 @@ mod tray;
 // shell stay intact.
 #[cfg(desktop)]
 pub(crate) use threestrands_cli::{
-    cli, cli_help, daemon_cli, install_cli, profiles_cli, token_cli,
+    cli, cli_help, daemon_cli, install_cli, profiles_cli, skill_cli, token_cli,
 };
 #[cfg(desktop)]
 pub(crate) use threestrands_core::profiles;
@@ -522,6 +522,13 @@ pub fn run_daemon_if_requested() {
 pub fn run_install_cli_if_requested() {
     #[cfg(desktop)]
     install_cli::run_install_cli_if_requested();
+}
+
+/// Prints or installs the embedded `skills/threestrands/SKILL.md` guide
+/// when invoked as `threestrands skill [print|install]`.
+pub fn run_skill_cli_if_requested() {
+    #[cfg(desktop)]
+    skill_cli::run_skill_cli_if_requested();
 }
 
 /// Runs a JSON CLI or reactive event-stream command over the running

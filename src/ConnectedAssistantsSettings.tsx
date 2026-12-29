@@ -12,6 +12,7 @@ import {
   mcpDisconnectClient,
   mcpForgetClient,
   mcpGetSettings,
+  mcpGetSkill,
   mcpInstallCli,
   mcpCreateToken,
   mcpListActivity,
@@ -81,6 +82,13 @@ function setupSnippets(executablePath: string) {
       hint: "Run once in a terminal; it points at the installed executable.",
       copyLabel: "Copy Claude Code Command",
       text: `claude mcp add threestrands -- ${launch}`,
+    },
+    {
+      id: "codex",
+      title: "Codex",
+      hint: "Run once in a terminal; it points at the installed executable.",
+      copyLabel: "Copy Codex Command",
+      text: `codex mcp add threestrands -- ${launch}`,
     },
     {
       id: "cursor",
@@ -393,6 +401,21 @@ export function ConnectedAssistantsSettings({
     }
   };
 
+  const copySkill = async () => {
+    setActionError(null);
+    setBusy("copy-skill");
+    try {
+      const text = await mcpGetSkill();
+      await navigator.clipboard.writeText(text);
+      setCopiedId("skill-md");
+      window.setTimeout(() => setCopiedId((current) => (current === "skill-md" ? null : current)), 1500);
+    } catch (reason) {
+      setActionError(errorMessage(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   if (loadError && settings === null) {
     return (
       <section className="settings-section" aria-label="Connected Assistants">
@@ -407,9 +430,16 @@ export function ConnectedAssistantsSettings({
 
   const enabled = settings?.enabled ?? false;
   const accessLevel = settings?.accessLevel ?? "read_organize";
+  const cliCommand = setupInfo?.cliInPath
+    ? "threestrands"
+    : quoteForShell(setupInfo?.executablePath ?? "threestrands");
+  const skillInstallCommand = `${cliCommand} skill install`;
   const snippets = setupInfo ? setupSnippets(setupInfo.executablePath) : [];
   const createdTokenSnippet = createdToken
     ? `THREESTRANDS_MCP_TOKEN=${createdToken.rawToken} ${quoteForShell(setupInfo?.executablePath ?? "threestrands")} mcp`
+    : null;
+  const createdCliSnippet = createdToken
+    ? `export THREESTRANDS_MCP_TOKEN=${createdToken.rawToken}\n${cliCommand} status`
     : null;
   const taskOwners = taskOwnerAccounts(
     accounts,
@@ -585,14 +615,46 @@ export function ConnectedAssistantsSettings({
                 <><Copy size={ICON_SIZE.sm} aria-hidden="true" /> Copy</>
               )}
             </button>
-            <button
-              type="button"
-              className="btn"
-              onClick={() => setCreatedToken(null)}
-            >
-              Dismiss
-            </button>
           </div>
+          {createdCliSnippet ? (
+            <>
+              <p className="settings-hint">Or test it with the CLI:</p>
+              <pre className="settings-copy-details">
+                <code>{createdCliSnippet}</code>
+              </pre>
+              <div className="settings-row">
+                <button
+                  type="button"
+                  className="btn"
+                  aria-label="Copy CLI env snippet"
+                  onClick={() => void copyText("created-token-cli", createdCliSnippet)}
+                >
+                  {copiedId === "created-token-cli" ? (
+                    <><Check size={ICON_SIZE.sm} aria-hidden="true" /> Copied</>
+                  ) : (
+                    <><Copy size={ICON_SIZE.sm} aria-hidden="true" /> Copy CLI</>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setCreatedToken(null)}
+                >
+                  Dismiss
+                </button>
+              </div>
+            </>
+          ) : (
+            <div className="settings-row">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setCreatedToken(null)}
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
         </div>
       ) : null}
       <form
@@ -910,6 +972,46 @@ export function ConnectedAssistantsSettings({
                 </pre>
               </div>
             ))}
+            <div className="settings-item">
+              <div className="settings-item-control">
+                <span><strong>Agent Skill (SKILL.md)</strong></span>
+                <div className="settings-row">
+                  <button
+                    type="button"
+                    className="btn"
+                    aria-label="Copy Skill Install Command"
+                    aria-describedby="mcp-skill-hint"
+                    onClick={() => void copyText("skill-install", skillInstallCommand)}
+                  >
+                    {copiedId === "skill-install" ? (
+                      <><Check size={ICON_SIZE.sm} aria-hidden="true" /> Copied</>
+                    ) : (
+                      <><Copy size={ICON_SIZE.sm} aria-hidden="true" /> Copy Command</>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    aria-label="Copy SKILL.md"
+                    aria-describedby="mcp-skill-hint"
+                    disabled={busy !== null}
+                    onClick={() => void copySkill()}
+                  >
+                    {copiedId === "skill-md" ? (
+                      <><Check size={ICON_SIZE.sm} aria-hidden="true" /> Copied</>
+                    ) : (
+                      <><Copy size={ICON_SIZE.sm} aria-hidden="true" /> Copy SKILL.md</>
+                    )}
+                  </button>
+                </div>
+              </div>
+              <span className="settings-hint" id="mcp-skill-hint">
+                Teaches Claude Code, Codex, Cursor, and other agents how to use the ThreeStrands CLI, MCP tools, and safety rules. Add --target agents|claude|codex|cursor to pick a skills folder.
+              </span>
+              <pre className="settings-copy-details">
+                <code>{skillInstallCommand}</code>
+              </pre>
+            </div>
           </div>
         </>
       )}

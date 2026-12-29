@@ -97,8 +97,54 @@ Open **Agents** (<kbd>7</kbd>) to enable, configure, or pause **Stale Reads Summ
 
 ## Connected Assistants {#connected-assistants}
 
-Connect an assistant on this computer, such as Claude Desktop, Claude Code, Cursor, or VS Code, in **Settings → AI Features → Connected Assistants**. Turn on **Allow AI assistants on this computer to use ThreeStrands**. The setting is off by default. Under **Set Up a Client**, choose **Add to Claude Desktop** if available, or copy the configuration for your assistant. When the assistant first connects, review its request in ThreeStrands before granting access.
+Connect an assistant on this computer in **Settings → AI Features → Connected Assistants**. Turn on **Allow AI assistants on this computer to use ThreeStrands** (off by default).
 
 Use **Access Level** to choose what assistants can do, **Mail Accounts** to choose which accounts they can see, and **What Assistants Can See** to control access to Calendar, Tasks, Notes, and Contacts. Notes marked **Exclude from AI** stay hidden. ThreeStrands asks you to approve each email or invitation an assistant wants to send. In **Connected Clients**, use **Disconnect** to close an assistant’s current sessions or **Forget** to require a fresh approval the next time it connects.
 
-For scripts, scheduled jobs, or shell-based assistants, create a revocable **Access Token** (capped at **Read Only** or **Read and Organize** — tokens can never send mail) and pass it via the `THREESTRANDS_MCP_TOKEN` environment variable. On macOS, click **Install CLI Command** (or run `threestrands install-cli`) to link `threestrands` into `~/.local/bin` without admin privileges. Use `threestrands daemon` to run a profile headlessly without opening a window, and use `threestrands --help` or `threestrands events` for structured JSON commands and event streams. From the CLI, `drafts send` and attendee-emailing calendar writes automatically stage proposals in **Inbox Assistants** for your review. An agent skill guide lives in `skills/threestrands/SKILL.md` in the repository.
+### Connect via MCP {#connect-via-mcp}
+
+Under **Set Up a Client**:
+
+- **Claude Desktop** — click **Add to Claude Desktop** (when installed), or copy the JSON configuration.
+- **Claude Code** — copy the command from Settings, or run:
+
+  ```sh
+  claude mcp add threestrands -- "/Applications/ThreeStrands.app/Contents/MacOS/threestrands" mcp --launch
+  ```
+
+- **Codex** — copy the command from Settings, or run:
+
+  ```sh
+  codex mcp add threestrands -- "/Applications/ThreeStrands.app/Contents/MacOS/threestrands" mcp --launch
+  ```
+
+- **Cursor / VS Code** — copy the JSON configuration from Settings into your MCP config.
+
+When an assistant first connects interactively, review its request in ThreeStrands before granting access.
+
+### Use the CLI and Headless Daemon {#use-the-cli-and-headless-daemon}
+
+On macOS, click **Install CLI Command** in **Settings → AI Features → Connected Assistants** (or run `"/Applications/ThreeStrands.app/Contents/MacOS/threestrands" install-cli`) to symlink `threestrands` into `~/.local/bin` without admin privileges.
+
+For scripts, scheduled jobs, or shell-based assistants, create a revocable **Access Token** (capped at **Read Only** or **Read and Organize** — tokens can never send mail), set `THREESTRANDS_MCP_TOKEN`, and run CLI commands:
+
+```sh
+export THREESTRANDS_MCP_TOKEN="ts_tok_..."
+threestrands status
+threestrands tasks today
+```
+
+Use `threestrands daemon` to run a profile headlessly without opening a window, and `threestrands --help` or `threestrands events` for structured JSON commands and event streams. From the CLI, `drafts send` and attendee-emailing calendar writes automatically stage proposals in **Inbox Assistants** for your review.
+
+### Give Your Agent the ThreeStrands Skill {#give-your-agent-the-threestrands-skill}
+
+Install the built-in `SKILL.md` guide so your agent knows the ThreeStrands workflows, safety rules, and CLI/MCP conventions without needing a repository checkout:
+
+```sh
+threestrands skill install                          # ~/.agents/skills/threestrands/SKILL.md
+threestrands skill install --target claude          # ~/.claude/skills/threestrands/SKILL.md
+threestrands skill install --target codex           # ~/.codex/skills/threestrands/SKILL.md
+threestrands skill install --target cursor          # ~/.cursor/skills/threestrands/SKILL.md
+```
+
+Run `threestrands skill` to print the guide to stdout, or click **Copy SKILL.md** in **Settings → AI Features → Connected Assistants**. The source file also lives in `skills/threestrands/SKILL.md` in the repository.

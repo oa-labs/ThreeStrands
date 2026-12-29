@@ -4,7 +4,7 @@
 
 #[test]
 fn skill_doc_has_frontmatter_and_matches_cli_and_event_contracts() {
-    let skill = include_str!("../../../../skills/threestrands/SKILL.md");
+    let skill = crate::skill_cli::SKILL_MD;
 
     assert!(
         skill.starts_with("---\nname: threestrands\ndescription: "),
@@ -20,6 +20,8 @@ fn skill_doc_has_frontmatter_and_matches_cli_and_event_contracts() {
 
     for entry in [
         "install-cli",
+        "skill install",
+        "codex mcp add",
         "daemon",
         "token",
         "mcp",

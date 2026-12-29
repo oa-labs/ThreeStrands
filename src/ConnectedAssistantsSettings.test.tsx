@@ -148,6 +148,8 @@ function installMocks(overrides: {
           inPath: true,
           pathExportHint: null,
         };
+      case "mcp_get_skill":
+        return "---\nname: threestrands\ndescription: ThreeStrands skill\n---\n";
       case "mcp_list_tokens":
         return tokens.map((token) =>
           revokedTokenIds.has(token.id)
@@ -533,6 +535,74 @@ describe("connected assistants settings", () => {
     fireEvent.click(await within(dialog).findByRole("button", { name: "Install CLI Command" }));
     const alert = await within(dialog).findByRole("alert");
     expect(alert).toHaveTextContent("refusing to overwrite existing non-symlink file");
+  });
+
+  it("shows Codex setup, CLI token snippet, and Agent Skill controls", async () => {
+    const rawToken = "ts_tok_cli-test-secret";
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    installMocks({
+      settings: { ...baseSettings, enabled: true },
+      setupInfo: {
+        executablePath: "/Applications/ThreeStrands.app/Contents/MacOS/ThreeStrands",
+        socketPath: "/tmp/mcp.sock",
+        pipeName: null,
+        isWindows: false,
+        claudeDesktopInstalled: false,
+        canInstallCli: true,
+        cliInstalledPath: "/Users/test/.local/bin/threestrands",
+        cliInPath: true,
+      },
+      createdToken: {
+        token: {
+          id: "tok-cli",
+          label: "Shell agent",
+          accessLevel: "read_organize",
+          visibleAccounts: null,
+          createdAt: "2026-12-26T10:00:00Z",
+          lastUsedAt: null,
+          revokedAt: null,
+        },
+        rawToken,
+      },
+    });
+    render(<SettingsHarness initialSection="connectedAssistants" />);
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+
+    // Codex MCP setup snippet.
+    expect(await within(dialog).findByText("Codex")).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(
+        "codex mcp add threestrands -- /Applications/ThreeStrands.app/Contents/MacOS/ThreeStrands mcp --launch",
+      ),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Copy Codex Command" })).toBeInTheDocument();
+
+    // Agent Skill card with install command and Copy SKILL.md button.
+    expect(within(dialog).getByText("Agent Skill (SKILL.md)")).toBeInTheDocument();
+    expect(within(dialog).getByText("threestrands skill install")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Copy SKILL.md" }));
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("mcp_get_skill");
+      expect(writeText).toHaveBeenCalledWith(
+        "---\nname: threestrands\ndescription: ThreeStrands skill\n---\n",
+      );
+    });
+
+    // Created token banner includes both MCP and CLI snippets.
+    fireEvent.change(within(dialog).getByLabelText("Token Label"), {
+      target: { value: "Shell agent" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Create Token" }));
+    expect(
+      await within(dialog).findByText(
+        new RegExp(`export THREESTRANDS_MCP_TOKEN=${rawToken}\\s+threestrands status`),
+      ),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Copy CLI env snippet" })).toBeInTheDocument();
   });
 
   it("creating a token shows the one-time secret and env snippet, dismissing hides it, and nothing is persisted", async () => {

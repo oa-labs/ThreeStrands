@@ -43,7 +43,9 @@ fn request(args: &[String]) -> Option<Request> {
             other if other.starts_with('-') => {}
             other => {
                 if cli_cmd.is_none() {
-                    if let Some(canonical) = crate::cli::args::canonical_cli_command(other) {
+                    if other == "install-cli" || other == "skill" {
+                        cli_cmd = Some(other.to_string());
+                    } else if let Some(canonical) = crate::cli::args::canonical_cli_command(other) {
                         cli_cmd = Some(canonical.to_string());
                     }
                 }
@@ -75,6 +77,7 @@ Usage:
   threestrands token list [--profile <NAME> | --profile-dir <DIR>] [--json]
   threestrands token revoke <ID> [--profile <NAME> | --profile-dir <DIR>]
   threestrands install-cli [--dir <DIR>] [--json]
+  threestrands skill [print | install [--target <T> | --dir <DIR>]]
   threestrands <command> [subcommand] [options] [--json] [--compact]
   threestrands <command> --help
   threestrands --help | --version
@@ -145,6 +148,8 @@ Commands:
   install-cli
             Link this executable into ~/.local/bin/threestrands (or
             --dir <DIR>) so it is easy to run from the terminal.
+  skill     Print or install the ThreeStrands Agent Skill (SKILL.md).
+            Run `threestrands skill --help` for target options.
   --launch  With mcp: start ThreeStrands first if it isn't running.
 ",
     );
@@ -180,6 +185,12 @@ Examples:
 
 fn rendered_help(topic: Option<&str>) -> String {
     if let Some(cmd) = topic {
+        if cmd == "install-cli" {
+            return crate::install_cli::HELP_TEXT.to_string();
+        }
+        if cmd == "skill" {
+            return crate::skill_cli::HELP_TEXT.to_string();
+        }
         if let Some(text) = crate::cli::help::command_help(Some(cmd)) {
             return text.to_string();
         }
@@ -285,6 +296,27 @@ mod tests {
             Some(Request::Help(None)),
             "an unknown topic falls back to top-level help"
         );
+        assert_eq!(
+            request(&args(&["install-cli", "--help"])),
+            Some(Request::Help(Some("install-cli".to_string())))
+        );
+        assert_eq!(
+            request(&args(&["--help", "install-cli"])),
+            Some(Request::Help(Some("install-cli".to_string())))
+        );
+        assert_eq!(
+            request(&args(&["skill", "--help"])),
+            Some(Request::Help(Some("skill".to_string())))
+        );
+        assert_eq!(
+            request(&args(&["--help", "skill"])),
+            Some(Request::Help(Some("skill".to_string())))
+        );
+        assert_eq!(
+            rendered_help(Some("install-cli")),
+            crate::install_cli::HELP_TEXT
+        );
+        assert_eq!(rendered_help(Some("skill")), crate::skill_cli::HELP_TEXT);
     }
 
     #[test]
@@ -328,6 +360,7 @@ mod tests {
             "threestrands token list",
             "threestrands token revoke",
             "threestrands install-cli [--dir <DIR>] [--json]",
+            "threestrands skill [print | install",
             "THREESTRANDS_MCP_TOKEN",
             "status, accounts, mail, drafts, tasks, notes, calendar, contacts,",
             "meetings, sync, proposals, events, tool",
