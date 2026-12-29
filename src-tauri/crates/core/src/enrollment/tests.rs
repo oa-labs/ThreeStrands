@@ -4845,9 +4845,14 @@ mod join_code_flows {
     async fn a_join_code_is_ready_while_other_connectors_are_still_writing() {
         let folder = crate::test_util::TempDir::named("join-code-concurrent");
         let (a, _c) = group(&folder).await;
-        for id in ["slow-selected", "unchecked"] {
-            a.database.add_folder_transport(id, folder.path()).unwrap();
-        }
+        let _extra_folders: Vec<_> = ["slow-selected", "unchecked"]
+            .into_iter()
+            .map(|id| {
+                let dir = crate::test_util::TempDir::named(&format!("join-code-concurrent-{id}"));
+                a.database.add_folder_transport(id, dir.path()).unwrap();
+                dir
+            })
+            .collect();
         let slow = Arc::new(PausedInvitationTransport::new("slow-selected"));
         let unchecked = Arc::new(PausedInvitationTransport::new("unchecked"));
         let fast = Arc::new(FakeTransport::new("folder-a"));
@@ -4907,8 +4912,9 @@ mod join_code_flows {
         for expire in [false, true] {
             let folder = crate::test_util::TempDir::named("join-code-late-write");
             let (a, _c) = group(&folder).await;
+            let mirror_folder = crate::test_util::TempDir::named("join-code-late-write-mirror");
             a.database
-                .add_folder_transport("slow-mirror", folder.path())
+                .add_folder_transport("slow-mirror", mirror_folder.path())
                 .unwrap();
             let slow = Arc::new(PausedInvitationTransport::new("slow-mirror"));
             let fast = Arc::new(FakeTransport::new("folder-a"));
@@ -4971,8 +4977,9 @@ mod join_code_flows {
     async fn a_failed_background_write_retries_while_the_code_is_open() {
         let folder = crate::test_util::TempDir::named("join-code-retry");
         let (a, _c) = group(&folder).await;
+        let mirror_folder = crate::test_util::TempDir::named("join-code-retry-mirror");
         a.database
-            .add_folder_transport("retry-mirror", folder.path())
+            .add_folder_transport("retry-mirror", mirror_folder.path())
             .unwrap();
         let mirror = Arc::new(PausedInvitationTransport::new("retry-mirror"));
         mirror.store.inject_transient_outage(1);
@@ -5015,8 +5022,10 @@ mod join_code_flows {
     async fn failed_selected_connectors_do_not_create_an_invitation_on_unchecked_storage() {
         let folder = crate::test_util::TempDir::named("join-code-failed-selection");
         let (a, _c) = group(&folder).await;
+        let unchecked_folder =
+            crate::test_util::TempDir::named("join-code-failed-selection-unchecked");
         a.database
-            .add_folder_transport("unchecked", folder.path())
+            .add_folder_transport("unchecked", unchecked_folder.path())
             .unwrap();
         let fast = Arc::new(FakeTransport::new("folder-a"));
         fast.set_authentication_failure(true);
@@ -5815,6 +5824,236 @@ mod join_code_flows {
                 ..
             }
         ));
+    }
+
+    #[tokio::test]
+    async fn rejoining_with_a_join_code_reuses_existing_folder_and_s3_connectors() {
+        use crate::s3_transport::fake_server::FakeS3Server;
+        use crate::sync_connectors::{FolderConfig, TransportConfig, TransportSecrets};
+
+        let folder = crate::test_util::TempDir::named("join-code-reuse-folder");
+        let server = FakeS3Server::spawn().await;
+        let a = Device::new();
+        let a_s3_id = format!("s3-a-{}", uuid::Uuid::new_v4());
+        a.database
+            .add_folder_transport("folder-a", folder.path())
+            .unwrap();
+        a.database
+            .add_s3_transport(
+                &a_s3_id,
+                &server.config("group"),
+                &FakeS3Server::credentials(),
+            )
+            .unwrap();
+        begin_genesis(
+            &a.database,
+            &a.identity,
+            &a.epoch_keys,
+            &a.transports().await,
+            false,
+        )
+        .await
+        .unwrap();
+
+        let now = now_ms();
+        let code = create_join_code(
+            &a.database,
+            &a.identity,
+            &a.keys(),
+            &[choice("folder-a", false), choice(&a_s3_id, true)],
+            1,
+            now,
+            open_transport,
+        )
+        .await
+        .unwrap();
+
+        // Device B already has both connectors (with custom labels, disabled
+        // folder, and stale S3 credentials) from before leaving the group.
+        let b = Device::new();
+        let b_folder_id = "existing-folder-b";
+        let b_s3_id = format!("existing-s3-b-{}", uuid::Uuid::new_v4());
+        let folder_cfg = TransportConfig::Folder(FolderConfig {
+            path: folder.path().to_string_lossy().into_owned(),
+            label: Some("My iCloud".to_string()),
+        });
+        b.database
+            .add_transport(b_folder_id, &folder_cfg, None)
+            .unwrap();
+        b.database
+            .test_connection()
+            .unwrap()
+            .execute(
+                "UPDATE sync_transports SET enabled=0 WHERE instance_id=?1",
+                params![b_folder_id],
+            )
+            .unwrap();
+        let mut b_s3_cfg = server.config("group");
+        b_s3_cfg.label = Some("My Bucket".to_string());
+        let mut stale_creds = FakeS3Server::credentials();
+        stale_creds.secret_access_key = "old-secret".to_string();
+        b.database
+            .add_s3_transport(&b_s3_id, &b_s3_cfg, &stale_creds)
+            .unwrap();
+
+        join_with_code(
+            &b.database,
+            &b.identity,
+            &b.epoch_keys,
+            &code,
+            &[JoinFolderChoice {
+                connector_index: 0,
+                path: format!("{}/./", folder.path().display()),
+            }],
+            vec![],
+            now,
+        )
+        .await
+        .unwrap();
+
+        let rows = b.database.configured_transports().unwrap();
+        assert_eq!(rows.len(), 2);
+        let folder_row = rows.iter().find(|r| r.kind == "folder").unwrap();
+        assert_eq!(folder_row.instance_id, b_folder_id);
+        assert!(folder_row.enabled);
+        assert_eq!(folder_row.config().unwrap().label(), Some("My iCloud"));
+
+        let s3_row = rows.iter().find(|r| r.kind == "s3").unwrap();
+        assert_eq!(s3_row.instance_id, b_s3_id);
+        assert!(s3_row.enabled);
+        assert_eq!(s3_row.config().unwrap().label(), Some("My Bucket"));
+        assert_eq!(
+            TransportSecrets::load("s3", &b_s3_id).unwrap(),
+            Some(TransportSecrets::S3(FakeS3Server::credentials()))
+        );
+    }
+
+    #[tokio::test]
+    async fn join_with_code_deduplicates_duplicate_targets_in_code_and_preexisting_rows() {
+        let folder = crate::test_util::TempDir::named("join-code-dedup-targets");
+        let (a, _c) = group(&folder).await;
+        let now = now_ms();
+        let code = create(&a, now).await;
+
+        // Mutate the decoded join code to list the same folder twice, modeling
+        // a code created by an older build that allowed duplicate connectors.
+        let mut parsed = decode_join_code(&code).unwrap();
+        let cloned = parsed.connectors[0].clone();
+        parsed.connectors.push(cloned);
+        let dup_code = encode_join_code(&parsed).unwrap();
+
+        // Seed B with two pre-existing duplicate rows for the same folder.
+        let b = Device::new();
+        let path_json = serde_json::json!({ "path": folder.path().to_string_lossy() }).to_string();
+        let conn = b.database.test_connection().unwrap();
+        conn.execute(
+            "INSERT INTO sync_transports(instance_id,kind,config_json,required,enabled) VALUES ('dup-1','folder',?1,1,1)",
+            params![path_json],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sync_transports(instance_id,kind,config_json,required,enabled) VALUES ('dup-2','folder',?1,1,1)",
+            params![path_json],
+        )
+        .unwrap();
+        drop(conn);
+
+        join_with_code(
+            &b.database,
+            &b.identity,
+            &b.epoch_keys,
+            &dup_code,
+            &[
+                JoinFolderChoice {
+                    connector_index: 0,
+                    path: folder.path().to_string_lossy().into_owned(),
+                },
+                JoinFolderChoice {
+                    connector_index: 1,
+                    path: folder.path().to_string_lossy().into_owned(),
+                },
+            ],
+            vec![],
+            now,
+        )
+        .await
+        .unwrap();
+
+        let rows = b.database.configured_transports().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].instance_id, "dup-1");
+        assert!(rows[0].enabled);
+    }
+
+    #[test]
+    fn join_with_code_rollback_restores_reused_connector_instead_of_deleting_it() {
+        use super::super::join_codes::{rollback_join_connectors, JoinConnectorRollback};
+        use crate::s3_transport::{S3Config, S3Credentials};
+        use crate::sync_connectors::{TransportConfig, TransportSecrets};
+
+        let database = Database::open_memory();
+        let existing_id = format!("s3-existing-{}", uuid::Uuid::new_v4());
+        let added_id = format!("s3-added-{}", uuid::Uuid::new_v4());
+
+        let old_cfg = S3Config {
+            endpoint: "https://s3.us-east-1.amazonaws.com".to_string(),
+            region: "us-east-1".to_string(),
+            bucket: "existing-bucket".to_string(),
+            prefix: "old".to_string(),
+            path_style: false,
+            label: Some("Original".to_string()),
+        };
+        let old_json = TransportConfig::S3(old_cfg.clone())
+            .to_config_json()
+            .unwrap();
+        let old_creds = S3Credentials {
+            access_key_id: "AKIAOLD".to_string(),
+            secret_access_key: "old-secret".to_string(),
+            session_token: None,
+        };
+        let new_creds = S3Credentials {
+            access_key_id: "AKIANEW".to_string(),
+            secret_access_key: "new-secret".to_string(),
+            session_token: None,
+        };
+
+        // Simulate existing disabled connector whose config/creds were overwritten,
+        // plus a brand-new connector that was added during the join.
+        database
+            .add_s3_transport(&existing_id, &old_cfg, &new_creds)
+            .unwrap();
+        let added_cfg = S3Config {
+            bucket: "added-bucket".to_string(),
+            ..old_cfg
+        };
+        database
+            .add_s3_transport(&added_id, &added_cfg, &new_creds)
+            .unwrap();
+
+        rollback_join_connectors(
+            &database,
+            vec![
+                JoinConnectorRollback::Updated {
+                    instance_id: existing_id.clone(),
+                    kind: "s3".to_string(),
+                    config_json: old_json.clone(),
+                    enabled: false,
+                    previous_secrets: Some(TransportSecrets::S3(old_creds.clone())),
+                },
+                JoinConnectorRollback::Added(added_id.clone()),
+            ],
+        );
+
+        let rows = database.configured_transports().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].instance_id, existing_id);
+        assert_eq!(rows[0].config_json, old_json);
+        assert!(!rows[0].enabled);
+        assert_eq!(
+            TransportSecrets::load("s3", &existing_id).unwrap(),
+            Some(TransportSecrets::S3(old_creds))
+        );
+        assert_eq!(TransportSecrets::load("s3", &added_id).unwrap(), None);
     }
 }
 

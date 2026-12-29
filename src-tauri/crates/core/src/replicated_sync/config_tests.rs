@@ -222,12 +222,10 @@ fn removing_a_connector_clears_its_row_and_its_secret() {
         )
         .unwrap();
     let other_id = format!("s3-{}", Uuid::new_v4());
+    let mut other_config = s3_test_config("https://s3.us-east-1.amazonaws.com");
+    other_config.prefix = "other".to_string();
     database
-        .add_s3_transport(
-            &other_id,
-            &s3_test_config("https://s3.us-east-1.amazonaws.com"),
-            &s3_test_credentials(),
-        )
+        .add_s3_transport(&other_id, &other_config, &s3_test_credentials())
         .unwrap();
 
     database.remove_transport(&s3_id).unwrap();
@@ -592,4 +590,200 @@ async fn sync_once_is_a_no_op_when_the_feature_is_disabled() {
     let database = Database::open_memory();
     let engine = ReplicatedSync::new(Arc::new(database));
     engine.sync_once().await.unwrap();
+}
+
+#[test]
+fn add_folder_transport_rejects_a_duplicate_folder() {
+    let database = Database::open_memory();
+    let folder = TempDir::new();
+    let other_folder = TempDir::new();
+    database
+        .add_folder_transport("folder-1", folder.path())
+        .unwrap();
+
+    // Same path rejected.
+    let error = database
+        .add_folder_transport("folder-2", folder.path())
+        .unwrap_err();
+    assert_eq!(error, "This folder is already added as a connector");
+
+    // Trailing slash / dot variant rejected.
+    let variant = std::path::PathBuf::from(format!("{}/./", folder.path().display()));
+    assert!(database.add_folder_transport("folder-3", &variant).is_err());
+
+    // Reconfiguring the same instance_id remains allowed.
+    database
+        .add_folder_transport("folder-1", folder.path())
+        .unwrap();
+
+    // Updating a different connector to collide with folder-1 is rejected.
+    database
+        .add_folder_transport("folder-other", other_folder.path())
+        .unwrap();
+    let collide = TransportConfig::Folder(FolderConfig {
+        path: folder.path().to_string_lossy().into_owned(),
+        label: None,
+    });
+    assert!(database
+        .update_transport_config("folder-other", &collide, None)
+        .is_err());
+    assert_eq!(database.configured_transports().unwrap().len(), 2);
+}
+
+#[test]
+fn add_s3_transport_rejects_a_duplicate_location_without_writing_secret() {
+    let database = Database::open_memory();
+    let first_id = format!("s3-{}", Uuid::new_v4());
+    let dup_id = format!("s3-{}", Uuid::new_v4());
+    let other_id = format!("s3-{}", Uuid::new_v4());
+
+    database
+        .add_s3_transport(
+            &first_id,
+            &s3_test_config("https://s3.us-east-1.amazonaws.com"),
+            &s3_test_credentials(),
+        )
+        .unwrap();
+
+    let mut normalized_dup = s3_test_config("https://S3.US-EAST-1.AMAZONAWS.COM:443/");
+    normalized_dup.prefix = "team/".to_string();
+    normalized_dup.label = Some("Duplicate".to_string());
+    let error = database
+        .add_s3_transport(&dup_id, &normalized_dup, &s3_test_credentials())
+        .unwrap_err();
+    assert_eq!(
+        error,
+        "This S3 bucket and folder are already added as a connector"
+    );
+    assert_eq!(TransportSecrets::load("s3", &dup_id).unwrap(), None);
+
+    // Same bucket with a different prefix is allowed.
+    let mut different_prefix = s3_test_config("https://s3.us-east-1.amazonaws.com");
+    different_prefix.prefix = "archive".to_string();
+    database
+        .add_s3_transport(&other_id, &different_prefix, &s3_test_credentials())
+        .unwrap();
+    assert_eq!(database.configured_transports().unwrap().len(), 2);
+}
+
+#[test]
+fn deduplicate_transports_removes_folder_and_s3_duplicates_without_deleting_files() {
+    let database = Database::open_memory();
+    let folder = TempDir::new();
+    let corpus_file = folder.path().join("keep-me.txt");
+    std::fs::write(&corpus_file, b"important").unwrap();
+
+    let folder_path_json =
+        serde_json::json!({ "path": folder.path().to_string_lossy() }).to_string();
+    let folder_labeled_json =
+        serde_json::json!({ "path": format!("{}/./", folder.path().display()), "label": "iCloud" })
+            .to_string();
+
+    let s3_cfg = s3_test_config("https://s3.us-east-1.amazonaws.com");
+    let s3_json = TransportConfig::S3(s3_cfg.clone())
+        .to_config_json()
+        .unwrap();
+    let s3_dup_id = format!("s3-dup-{}", Uuid::new_v4());
+    let s3_win_id = format!("s3-win-{}", Uuid::new_v4());
+
+    let conn = database.test_connection().unwrap();
+    // Folder duplicates: enabled + labeled beats disabled and unlabeled.
+    conn.execute(
+        "INSERT INTO sync_transports(instance_id,kind,config_json,required,enabled,last_success_at) VALUES (?1,'folder',?2,1,0,'2026-01-03T00:00:00Z')",
+        params!["folder-disabled", folder_path_json],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO sync_transports(instance_id,kind,config_json,required,enabled,last_success_at) VALUES (?1,'folder',?2,1,1,'2026-01-01T00:00:00Z')",
+        params!["folder-unlabeled", folder_path_json],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO sync_transports(instance_id,kind,config_json,required,enabled,last_success_at) VALUES (?1,'folder',?2,1,1,'2026-01-02T00:00:00Z')",
+        params!["folder-winner", folder_labeled_json],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO sync_deliveries(cid,transport_instance_id,state,attempts) VALUES ('c1','folder-unlabeled','delivered',1)",
+        [],
+    )
+    .unwrap();
+
+    // S3 duplicates: row with valid secret + newer last_success_at wins.
+    conn.execute(
+        "INSERT INTO sync_transports(instance_id,kind,config_json,required,enabled,last_success_at) VALUES (?1,'s3',?2,1,1,'2026-01-05T00:00:00Z')",
+        params![s3_dup_id, s3_json],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO sync_transports(instance_id,kind,config_json,required,enabled,last_success_at) VALUES (?1,'s3',?2,1,1,'2026-01-04T00:00:00Z')",
+        params![s3_win_id, s3_json],
+    )
+    .unwrap();
+
+    // Also add an unlabeled S3 duplicate WITH secrets that is older, so we verify
+    // secret presence beats missing secret and newer timestamp breaks ties.
+    let s3_older_secret_id = format!("s3-old-{}", Uuid::new_v4());
+    conn.execute(
+        "INSERT INTO sync_transports(instance_id,kind,config_json,required,enabled,last_success_at) VALUES (?1,'s3',?2,1,1,'2026-01-01T00:00:00Z')",
+        params![s3_older_secret_id, s3_json],
+    )
+    .unwrap();
+
+    // Unknown kind row must never be removed.
+    conn.execute(
+        "INSERT INTO sync_transports(instance_id,kind,config_json,required,enabled) VALUES ('future-1','carrier-pigeon','{}',1,1)",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    TransportSecrets::S3(s3_test_credentials())
+        .store(&s3_win_id)
+        .unwrap();
+    TransportSecrets::S3(s3_test_credentials())
+        .store(&s3_older_secret_id)
+        .unwrap();
+
+    let removed = database.deduplicate_transports().unwrap();
+    assert_eq!(removed, 4);
+
+    let remaining_ids: Vec<String> = database
+        .configured_transports()
+        .unwrap()
+        .into_iter()
+        .map(|row| row.instance_id)
+        .collect();
+    assert!(remaining_ids.contains(&"folder-winner".to_string()));
+    assert!(remaining_ids.contains(&s3_win_id));
+    assert!(remaining_ids.contains(&"future-1".to_string()));
+    assert_eq!(remaining_ids.len(), 3);
+
+    // Corpus files stay completely untouched.
+    assert_eq!(std::fs::read(&corpus_file).unwrap(), b"important");
+
+    // Duplicate delivery ledger row removed.
+    let dup_deliveries: i64 = database
+        .test_connection()
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM sync_deliveries WHERE transport_instance_id='folder-unlabeled'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(dup_deliveries, 0);
+
+    // Duplicate S3 secret removed, winner's secret preserved.
+    assert_eq!(
+        TransportSecrets::load("s3", &s3_older_secret_id).unwrap(),
+        None
+    );
+    assert_eq!(
+        TransportSecrets::load("s3", &s3_win_id).unwrap(),
+        Some(TransportSecrets::S3(s3_test_credentials()))
+    );
+
+    // Second pass is a no-op.
+    assert_eq!(database.deduplicate_transports().unwrap(), 0);
 }
