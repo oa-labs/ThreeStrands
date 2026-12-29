@@ -45,9 +45,15 @@ Treat existing tests as the current product contract.
   files for the old value. Check the integration test that covers the entry
   point when the change crosses a component or workspace boundary.
 - Iterate with `pnpm test <path-to-test-file>` for frontend work and
-  `cargo test <module-or-test-name>` in the relevant Rust workspace.
-  Before handoff, run the broader suites required below. Read the summary
-  and failing cases first, and open more source or logs as needed.
+  `cargo test <module-or-test-name>` in the relevant Rust workspace. When
+  iterating in `src-tauri`, pass `--lib`
+  (`cargo test --manifest-path src-tauri/Cargo.toml --lib <module-or-test-name>`):
+  bare `cargo test` compiles `threestrands_lib` twice (once as an `.rlib` for
+  `main.rs` and the worker integration tests, and once as the unit-test binary),
+  so `--lib` roughly halves edit-compile-test rebuilds. Reserve bare
+  `cargo test` for final handoff or worker-binary changes. Before handoff, run
+  the broader suites required below. Read the summary and failing cases first,
+  and open more source or logs as needed.
 
 When a test fails:
 1. If this task did not mean to change that behavior, fix the implementation.
@@ -75,7 +81,13 @@ its wording. Finding elements by role and accessible name is still preferred.
 
 Before handoff, run every `validate` command in `agents.toml`: the frontend
 tests, lint, both type checks, and the Rust tests in `src-tauri` and at the
-repository root (mail parsing lives in `crates/mail-mime`). CI runs
+repository root (mail parsing lives in `crates/mail-mime`). For single-side
+branches during development, `pnpm validate:changed` (supports `--dry-run`)
+runs only the checks affected by changed paths — including cross-boundary
+checks such as `src/data/commandContract.test.ts` when command handlers change
+— and automatically uses `THREESTRANDS_TEST_WORKERS=max` when Rust tests are
+skipped. Cross-stack changes, unknown paths, and release preflight still run the
+full `validate` suite unconditionally. CI runs
 lint/typechecks (`lint.yml`) and Windows JS/Rust tests (`windows-build.yml`)
 on pushes to master, so direct `tart-vm mac land` merges still get post-push
 CI — but it runs after landing and does not replace running `validate` before

@@ -171,21 +171,23 @@ fn retention_default_preserves_existing_installations_and_choices() {
 
     for version in [super::BASELINE_VERSION, super::LATEST_VERSION] {
         for choice in [None, Some(30), Some(90), Some(365)] {
-            let mut connection = Connection::open_in_memory().unwrap();
-            connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-            if version == super::LATEST_VERSION {
-                super::migrate(&mut connection).unwrap();
+            let mut connection = if version == super::LATEST_VERSION {
+                let connection = migrated();
                 connection
                     .execute(
                         "DELETE FROM compose_settings WHERE key='retention_days_default'",
                         [],
                     )
                     .unwrap();
+                connection
             } else {
+                let connection = Connection::open_in_memory().unwrap();
+                connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
                 connection
                     .pragma_update(None, "user_version", version)
                     .unwrap();
-            }
+                connection
+            };
             if let Some(days) = choice {
                 connection
                     .execute(
@@ -399,9 +401,7 @@ fn migrate_adds_only_the_versions_above_the_baseline_and_is_idempotent() {
 
 #[test]
 fn v96_identity_mapping_upgrade_keeps_existing_account_and_location_ids() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
         .execute_batch(
             "DROP TABLE imap_message_identities;
@@ -444,9 +444,7 @@ fn v96_identity_mapping_upgrade_keeps_existing_account_and_location_ids() {
 
 #[test]
 fn v97_adds_label_snapshots_without_rekeying_or_erasing_cached_mail() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection.execute_batch("DROP TABLE imap_label_snapshots; PRAGMA user_version=97;
             CREATE TABLE imap_bodies(account_id TEXT,message_id TEXT,raw BLOB,size INTEGER,fetched_at INTEGER);
             INSERT INTO imap_message_identities VALUES('me@example.com','gmail-message-id','7b','stable-message');
@@ -501,9 +499,7 @@ fn v97_adds_label_snapshots_without_rekeying_or_erasing_cached_mail() {
 
 #[test]
 fn v98_adds_local_native_capability_without_changing_membership_or_identity() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection.execute_batch("DROP TABLE imap_server_capabilities; PRAGMA user_version=98;
             INSERT INTO imap_message_identities VALUES('me@example.com','gmail-message-id','7b','stable');
             INSERT INTO imap_label_snapshots VALUES('me@example.com','stable','[\"Project\"]');").unwrap();
@@ -539,9 +535,7 @@ fn v98_adds_local_native_capability_without_changing_membership_or_identity() {
 
 #[test]
 fn v109_adds_empty_local_receipt_and_handoff_tables_and_keeps_earlier_data() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
             .execute_batch(
                 "DROP TABLE operation_receipts; DROP TABLE draft_handoffs; PRAGMA user_version=108;
@@ -576,9 +570,7 @@ fn v109_adds_empty_local_receipt_and_handoff_tables_and_keeps_earlier_data() {
 
 #[test]
 fn v155_keeps_a_ready_privacy_check_without_a_link_name_so_it_rechecks() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
         .execute_batch(
             "ALTER TABLE attachment_sharing_privacy DROP COLUMN link_download_name;
@@ -606,9 +598,7 @@ fn v155_keeps_a_ready_privacy_check_without_a_link_name_so_it_rechecks() {
 
 #[test]
 fn v156_adds_group_style_columns_and_keeps_existing_groups_unstyled() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
         .execute_batch(
             "ALTER TABLE contact_groups DROP COLUMN color;
@@ -637,9 +627,7 @@ fn v156_adds_group_style_columns_and_keeps_existing_groups_unstyled() {
 
 #[test]
 fn v153_removes_filebase_destination_and_all_its_publications() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
             .execute_batch(
                 "ALTER TABLE note_publications ADD COLUMN filebase_pins TEXT NOT NULL DEFAULT '[]';
@@ -684,9 +672,7 @@ fn v153_removes_filebase_destination_and_all_its_publications() {
 
 #[test]
 fn v153_keeps_s3_destination_and_publications_without_pins() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
             .execute_batch(
                 "ALTER TABLE note_publications ADD COLUMN filebase_pins TEXT NOT NULL DEFAULT '[]';
@@ -740,9 +726,7 @@ fn v153_keeps_s3_destination_and_publications_without_pins() {
 
 #[test]
 fn v154_removes_ipfs_rpc_transports_and_their_ledger_rows() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
             .execute_batch(
                 "PRAGMA user_version=153;
@@ -812,9 +796,7 @@ fn v154_removes_ipfs_rpc_transports_and_their_ledger_rows() {
 
 #[test]
 fn v147_adds_empty_mcp_tables_and_keeps_earlier_data() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
             .execute_batch(
                 "DROP TABLE mcp_settings; DROP TABLE mcp_clients; DROP TABLE mcp_activity; PRAGMA user_version=146;
@@ -858,9 +840,7 @@ fn v147_adds_empty_mcp_tables_and_keeps_earlier_data() {
 
 #[test]
 fn v129_rebuilds_agent_proposals_to_accept_sender_hygiene_and_keeps_rows() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
             .execute_batch(
                 "INSERT INTO accounts(email, color, status, sort_order, connected_at, provider) VALUES('me@example.com','#000','connected',0,'2026-01-01T00:00:00Z','gmail');
@@ -909,9 +889,7 @@ fn v129_rebuilds_agent_proposals_to_accept_sender_hygiene_and_keeps_rows() {
 
 #[test]
 fn v137_keeps_existing_managed_subscribed_and_static_organizations() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection.execute_batch(
             "DROP TABLE mail_account_organizations;
              DROP TABLE organizations;
@@ -955,9 +933,7 @@ fn v137_keeps_existing_managed_subscribed_and_static_organizations() {
 
 #[test]
 fn v136_adds_org_channels_tables_and_oauth_client_org_id_while_keeping_rows() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
             .execute_batch(
                 "DROP TABLE org_subscriptions;
@@ -993,9 +969,7 @@ fn v136_adds_org_channels_tables_and_oauth_client_org_id_while_keeping_rows() {
 
 #[test]
 fn v135_adds_google_oauth_clients_and_account_bindings_while_keeping_rows() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
             .execute_batch(
                 "DROP TABLE google_oauth_clients;
@@ -1043,9 +1017,7 @@ fn v135_adds_google_oauth_clients_and_account_bindings_while_keeping_rows() {
 
 #[test]
 fn v133_adds_run_usage_and_keeps_existing_runs_unrecorded() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
         .execute_batch(
             "DROP TABLE inbox_agent_run_usage;
@@ -1085,9 +1057,7 @@ fn v133_adds_run_usage_and_keeps_existing_runs_unrecorded() {
 
 #[test]
 fn v132_drops_the_assistant_last_run_columns_and_indexes_finished_runs() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
             .execute_batch(
                 "ALTER TABLE inbox_agent_configs ADD COLUMN last_run_at INTEGER;
@@ -1131,9 +1101,7 @@ fn v132_drops_the_assistant_last_run_columns_and_indexes_finished_runs() {
 
 #[test]
 fn v131_rebuilds_agent_proposals_to_accept_expired_and_keeps_rows() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
             .execute_batch(
                 "INSERT INTO accounts(email, color, status, sort_order, connected_at, provider) VALUES('me@example.com','#000','connected',0,'2026-01-01T00:00:00Z','gmail');
@@ -1186,9 +1154,7 @@ fn v131_rebuilds_agent_proposals_to_accept_expired_and_keeps_rows() {
 
 #[test]
 fn v160_rebuilds_agent_proposals_to_accept_draft_follow_up_and_keeps_rows() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
         .execute_batch(
             "INSERT INTO accounts(email, color, status, sort_order, connected_at, provider) VALUES('me@example.com','#000','connected',0,'2026-01-01T00:00:00Z','gmail');
@@ -1247,9 +1213,7 @@ fn v160_rebuilds_agent_proposals_to_accept_draft_follow_up_and_keeps_rows() {
 
 #[test]
 fn v161_adds_message_verification_with_cascade() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
         .execute_batch(
             "INSERT INTO accounts(email, color, status, sort_order, connected_at, provider) VALUES('me@example.com','#000','connected',0,'2026-01-01T00:00:00Z','gmail');
@@ -1324,9 +1288,7 @@ fn v161_adds_message_verification_with_cascade() {
 
 #[test]
 fn v162_adds_message_smime_verification_with_cascade() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
         .execute_batch(
             "INSERT INTO accounts(email, color, status, sort_order, connected_at, provider) VALUES('me@example.com','#000','connected',0,'2026-01-01T00:00:00Z','gmail');
@@ -1402,9 +1364,7 @@ fn v162_adds_message_smime_verification_with_cascade() {
 
 #[test]
 fn v163_adds_smime_certificates_that_outlive_their_source_message() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
         .execute_batch(
             "INSERT INTO accounts(email, color, status, sort_order, connected_at, provider) VALUES('me@example.com','#000','connected',0,'2026-01-01T00:00:00Z','gmail');
@@ -1457,9 +1417,7 @@ fn v163_adds_smime_certificates_that_outlive_their_source_message() {
 
 #[test]
 fn v164_adds_signing_preferences_keyed_by_account_and_address() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     // Back to v163, keeping the tables that later migrations change.
     connection
         .execute_batch(
@@ -1505,9 +1463,7 @@ fn v164_adds_signing_preferences_keyed_by_account_and_address() {
 
 #[test]
 fn v165_adds_review_dismissed_at_to_meeting_recordings_and_keeps_rows() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     // Back the database up to v164 without the column, with a recording in it.
     connection
         .execute_batch(
@@ -1570,9 +1526,7 @@ fn v165_adds_review_dismissed_at_to_meeting_recordings_and_keeps_rows() {
 
 #[test]
 fn v166_adds_cache_token_columns_to_ai_usage_and_keeps_rows() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     // Back the database up to v165 without the columns, with a usage row.
     connection
         .execute_batch(
@@ -1632,9 +1586,7 @@ fn v166_adds_cache_token_columns_to_ai_usage_and_keeps_rows() {
 
 #[test]
 fn v167_adds_task_attachment_tables_and_keeps_existing_tasks() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     // Back the database up to v166 without the new tables, with a task.
     connection
         .execute_batch(
@@ -1730,9 +1682,7 @@ fn v167_adds_task_attachment_tables_and_keeps_existing_tasks() {
 
 #[test]
 fn v130_rebuilds_agent_proposals_to_accept_digest_item_and_keeps_rows() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
             .execute_batch(
                 "INSERT INTO accounts(email, color, status, sort_order, connected_at, provider) VALUES('me@example.com','#000','connected',0,'2026-01-01T00:00:00Z','gmail');
@@ -1781,9 +1731,7 @@ fn v130_rebuilds_agent_proposals_to_accept_digest_item_and_keeps_rows() {
 
 #[test]
 fn v128_adds_segment_speaker_label_and_keeps_existing_data() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
             .execute_batch(
                 "INSERT INTO meeting_recordings(id,title,started_at,state,audio_dir)
@@ -1851,9 +1799,7 @@ fn v157_adds_interrupted_at_and_backfills_interrupted_recordings() {
 
 #[test]
 fn v127_adds_recording_hardening_columns_and_keeps_rows() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
         .execute_batch(
             "INSERT INTO meeting_recordings(id,title,started_at,state,audio_dir)
@@ -1891,9 +1837,7 @@ fn v127_adds_recording_hardening_columns_and_keeps_rows() {
 
 #[test]
 fn v126_adds_device_local_recording_tables_and_keeps_existing_data() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
             .execute_batch(
                 "DROP TABLE meeting_recording_segments; DROP TABLE meeting_recording_tracks;
@@ -1935,13 +1879,51 @@ fn v126_adds_device_local_recording_tables_and_keeps_existing_data() {
     super::migrate(&mut connection).unwrap();
 }
 
+/// Copies a migrated in-memory database into a fresh connection and re-applies
+/// the connection pragmas from `INITIAL_SCHEMA`.
+fn copy_schema_database(source: &Connection) -> Connection {
+    use rusqlite::ffi;
+    let destination = Connection::open_in_memory().unwrap();
+    // SAFETY: both handles belong to live connections that outlive the
+    // backup, which is finished before the block ends.
+    unsafe {
+        let backup = ffi::sqlite3_backup_init(
+            destination.handle(),
+            c"main".as_ptr(),
+            source.handle(),
+            c"main".as_ptr(),
+        );
+        assert!(!backup.is_null(), "SQLite refused to start the backup");
+        let step = ffi::sqlite3_backup_step(backup, -1);
+        let finish = ffi::sqlite3_backup_finish(backup);
+        assert!(
+            step == ffi::SQLITE_DONE && finish == ffi::SQLITE_OK,
+            "SQLite backup failed: step {step}, finish {finish}"
+        );
+    }
+    destination
+        .execute_batch(
+            "PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; \
+             PRAGMA secure_delete = ON; PRAGMA busy_timeout = 5000; \
+             PRAGMA wal_autocheckpoint = 8192; PRAGMA journal_size_limit = 67108864;",
+        )
+        .unwrap();
+    destination
+}
+
 /// A fully migrated database, for tests that rewind one migration's
-/// effect and run that single step again.
+/// effect and run that single step again. Migrates once per test binary and
+/// copies the template via SQLite's online backup.
 fn migrated() -> Connection {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
-    connection
+    static TEMPLATE: std::sync::OnceLock<std::sync::Mutex<Connection>> = std::sync::OnceLock::new();
+    let template = TEMPLATE.get_or_init(|| {
+        let mut connection = Connection::open_in_memory().unwrap();
+        connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
+        super::migrate(&mut connection).unwrap();
+        std::sync::Mutex::new(connection)
+    });
+    let source = template.lock().unwrap_or_else(|e| e.into_inner());
+    copy_schema_database(&source)
 }
 
 fn run_step(connection: &mut Connection, step: fn(&rusqlite::Transaction) -> Result<(), String>) {
@@ -2143,9 +2125,7 @@ fn v116_adds_the_converted_flag_off_for_existing_accounts_and_a_binding_table() 
 
 #[test]
 fn v125_adds_an_unplaced_board_rank_and_keeps_tasks() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
             .execute_batch(
                 "ALTER TABLE tasks DROP COLUMN board_rank; PRAGMA user_version=124;
@@ -2175,9 +2155,7 @@ fn v125_adds_an_unplaced_board_rank_and_keeps_tasks() {
 
 #[test]
 fn v118_adds_a_nullable_contact_phone_and_keeps_contacts() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
             .execute_batch(
                 "ALTER TABLE contacts DROP COLUMN phone; PRAGMA user_version=117;
@@ -2201,9 +2179,7 @@ fn v118_adds_a_nullable_contact_phone_and_keeps_contacts() {
 
 #[test]
 fn v112_adds_a_nullable_contact_time_zone_and_keeps_contacts() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
             .execute_batch(
                 "ALTER TABLE contacts DROP COLUMN time_zone; PRAGMA user_version=111;
@@ -2227,9 +2203,7 @@ fn v112_adds_a_nullable_contact_time_zone_and_keeps_contacts() {
 
 #[test]
 fn v110_adds_an_empty_plan_receipt_table_and_keeps_earlier_data() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
             .execute_batch(
                 "DROP TABLE plan_save_receipts; PRAGMA user_version=109;
@@ -2257,9 +2231,7 @@ fn v110_adds_an_empty_plan_receipt_table_and_keeps_earlier_data() {
 
 #[test]
 fn v100_adds_empty_note_tables_and_keeps_earlier_data() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
             .execute_batch(
                 "DROP TABLE notes; DROP TABLE note_links; DROP TABLE note_search;
@@ -2287,9 +2259,7 @@ fn v100_adds_empty_note_tables_and_keeps_earlier_data() {
 
 #[test]
 fn v88_defaults_availability_to_primary_without_reusing_visible_calendars() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection.execute_batch("ALTER TABLE calendar_accounts DROP COLUMN availability_calendar_ids; PRAGMA user_version=87;
             INSERT INTO calendar_accounts(email,connected_at,selection_initialized) VALUES('me@example.com','2026-10-27',1);
             INSERT INTO calendar_selections(account_id,calendar_id) VALUES('me@example.com','holiday-feed');").unwrap();
@@ -2341,9 +2311,7 @@ fn v87_preserves_existing_confirmation_evidence_with_stable_sync_ids() {
 
 #[test]
 fn v85_adds_sender_feedback_without_changing_existing_data() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection.execute_batch("DROP TABLE sender_delivery_patterns; ALTER TABLE calendar_accounts DROP COLUMN availability_calendar_ids; PRAGMA user_version = 85;").unwrap();
     connection.execute("INSERT INTO compose_settings(key, value) VALUES ('feedback-upgrade-test', 'preserved')", []).unwrap();
     super::migrate(&mut connection).unwrap();
@@ -2415,11 +2383,7 @@ fn a_v74_database_upgrades_to_v76_and_keeps_its_data() {
 
 #[test]
 fn a_v119_database_keeps_its_muted_senders_and_their_log_and_can_store_blocks() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection
-        .execute_batch(crate::schema::INITIAL_SCHEMA)
-        .unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     // Put back the v75 tables a 0.211 database has.
     connection
             .execute_batch(
@@ -2533,11 +2497,7 @@ fn a_v119_database_keeps_its_muted_senders_and_their_log_and_can_store_blocks() 
 /// A device enrolled in a protocol 3 sync group, as a v120 database
 /// holds it, with local data that must survive leaving the group.
 fn v120_database_in_a_protocol_3_group() -> Connection {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection
-        .execute_batch(crate::schema::INITIAL_SCHEMA)
-        .unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
             .execute_batch(
                 "INSERT OR REPLACE INTO sync_spaces(id, active_epoch, recovery_public_key, lamport, enabled, recovery_x25519_public)
@@ -2621,11 +2581,7 @@ fn a_v120_device_leaves_its_protocol_3_sync_group_and_is_told_once() {
 
 #[test]
 fn a_v120_device_outside_any_sync_group_gets_no_reset_notice() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection
-        .execute_batch(crate::schema::INITIAL_SCHEMA)
-        .unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
             .execute_batch(
                 "INSERT INTO sync_devices(device_id, public_key, status, x25519_public, is_self)
@@ -2660,11 +2616,7 @@ fn a_v120_device_outside_any_sync_group_gets_no_reset_notice() {
 /// A device enrolled in a protocol 4 sync group, as a v144 database
 /// holds it, with local data that must survive leaving the group.
 fn v144_database_in_a_protocol_4_group() -> Connection {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection
-        .execute_batch(crate::schema::INITIAL_SCHEMA)
-        .unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
             .execute_batch(
                 "INSERT OR REPLACE INTO sync_spaces(id, active_epoch, recovery_public_key, lamport, enabled, recovery_x25519_public, recovery_mlkem_public)
@@ -2748,11 +2700,7 @@ fn a_v144_device_leaves_its_protocol_4_sync_group_and_is_told_once() {
 
 #[test]
 fn a_v144_device_outside_any_sync_group_gets_no_reset_notice() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection
-        .execute_batch(crate::schema::INITIAL_SCHEMA)
-        .unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
             .execute_batch(
                 "INSERT INTO sync_devices(device_id, public_key, status, x25519_public, mlkem_public, is_self)
@@ -2802,11 +2750,7 @@ fn a_v144_device_outside_any_sync_group_gets_no_reset_notice() {
 
 #[test]
 fn a_v78_database_gains_server_draft_tables_and_keeps_its_drafts_local_until_edited() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection
-        .execute_batch(crate::schema::INITIAL_SCHEMA)
-        .unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     // Roll back to what a 0.147 database looks like.
     connection
             .execute_batch("ALTER TABLE calendar_accounts DROP COLUMN availability_calendar_ids; DROP TABLE draft_server_links; DROP TABLE draft_server_deletions; ALTER TABLE messages DROP COLUMN cc_json; ALTER TABLE calendar_accounts DROP COLUMN sort_order; ALTER TABLE threads DROP COLUMN summary_focus_from; ALTER TABLE ai_thread_analyses DROP COLUMN focus_from; DROP TABLE ai_activity;")
@@ -2838,11 +2782,7 @@ fn a_v78_database_gains_server_draft_tables_and_keeps_its_drafts_local_until_edi
 
 #[test]
 fn a_v139_database_gains_an_empty_condstore_watermark_per_mailbox() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection
-        .execute_batch(crate::schema::INITIAL_SCHEMA)
-        .unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
         .execute_batch(
             "ALTER TABLE imap_mailbox_sync_state DROP COLUMN highestmodseq;
@@ -2871,11 +2811,7 @@ fn a_v139_database_gains_an_empty_condstore_watermark_per_mailbox() {
 
 #[test]
 fn a_v140_database_maps_each_indexed_thread_to_its_newest_search_row() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection
-        .execute_batch(crate::schema::INITIAL_SCHEMA)
-        .unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
             .execute_batch(
                 "DROP TABLE thread_search_rows;
@@ -2929,11 +2865,7 @@ fn a_v140_database_maps_each_indexed_thread_to_its_newest_search_row() {
 
 #[test]
 fn a_v141_database_moves_outbox_raw_and_adds_outbox_indexes() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection
-        .execute_batch(crate::schema::INITIAL_SCHEMA)
-        .unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
             .execute_batch(
                 "DROP INDEX IF EXISTS outbox_due;
@@ -3022,11 +2954,7 @@ fn a_v141_database_moves_outbox_raw_and_adds_outbox_indexes() {
 
 #[test]
 fn a_v121_database_gains_draft_senders_and_keeps_its_queued_deletions() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection
-        .execute_batch(crate::schema::INITIAL_SCHEMA)
-        .unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
             .execute_batch(
                 "ALTER TABLE draft_server_links DROP COLUMN sender;
@@ -3163,11 +3091,7 @@ fn a_v82_database_orders_its_calendar_accounts_by_when_they_were_connected() {
 
 #[test]
 fn a_v84_database_keeps_its_summaries_and_gains_brief_focus_and_ai_activity() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection
-        .execute_batch(crate::schema::INITIAL_SCHEMA)
-        .unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
             .execute_batch(
                 "ALTER TABLE calendar_accounts DROP COLUMN availability_calendar_ids; ALTER TABLE threads DROP COLUMN summary_focus_from;
@@ -3291,11 +3215,7 @@ fn a_v76_database_gains_cc_bcc_and_queues_its_mail_for_backfill() {
 
 #[test]
 fn a_v88_database_queues_every_thread_to_rebuild_its_preview() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection
-        .execute_batch(crate::schema::INITIAL_SCHEMA)
-        .unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
             .execute_batch(
                 "INSERT INTO threads(id, provider_thread_id, subject, snippet, participants_json, last_message_at, labels_json, account_id)
@@ -3323,11 +3243,7 @@ fn a_v88_database_queues_every_thread_to_rebuild_its_preview() {
 
 #[test]
 fn a_v80_database_queues_every_thread_to_recheck_its_plain_text() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection
-        .execute_batch(crate::schema::INITIAL_SCHEMA)
-        .unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection
             .execute_batch(
                 "INSERT INTO threads(id, provider_thread_id, subject, snippet, participants_json, last_message_at, labels_json, account_id)
@@ -3663,9 +3579,7 @@ fn v169_creates_mcp_proposals_and_is_idempotent() {
 
 #[test]
 fn v170_queues_reprojection_for_legacy_unset_contact_locations_and_sender_names() {
-    let mut connection = Connection::open_in_memory().unwrap();
-    connection.execute_batch(super::INITIAL_SCHEMA).unwrap();
-    super::migrate(&mut connection).unwrap();
+    let mut connection = migrated();
     connection.pragma_update(None, "user_version", 169).unwrap();
     connection
         .execute_batch(

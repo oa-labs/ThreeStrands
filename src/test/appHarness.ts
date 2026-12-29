@@ -1,5 +1,5 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { expect, vi } from "vitest";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, vi } from "vitest";
 import { mailClient } from "../data/client";
 import { DEMO_ACCOUNT_ID } from "../data/demoDataset";
 import type { Account, Message, ThreadDetail, ThreadTask } from "../domain";
@@ -59,6 +59,50 @@ export async function withMessages(
   const latest = detail.messages[0]!;
   const getThread = vi.spyOn(mailClient, "getThread").mockResolvedValue({ ...detail, messages: build(latest, detail.messages) } as ThreadDetail);
   return { getThread, latest };
+}
+
+export const demoThreadIds = ["welcome", "roadmap", "privacy"];
+
+export async function archiveSelected() {
+  const button = await screen.findByRole("button", { name: "Archive (e)" });
+  await act(async () => {
+    button.click();
+  });
+}
+
+export async function advance(ms: number) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+export async function resetDemoThreads({ labels = false, stars = false }: { labels?: boolean; stars?: boolean } = {}) {
+  localStorage.removeItem("threestrands.demoCorrespondence");
+  for (const threadId of demoThreadIds) {
+    await mailClient.mutateThread({ kind: "archive", threadId, value: false });
+    await mailClient.mutateThread({ kind: "spam", threadId, value: false });
+    await mailClient.mutateThread({ kind: "trash", threadId, value: false });
+    if (stars) await mailClient.mutateThread({ kind: "star", threadId, value: false });
+    if (labels) await mailClient.mutateThread({ kind: "label", threadId, labelId: "work", value: false });
+  }
+}
+
+/** Resets demo threads and reading settings, and runs each test on advanceable fake timers. */
+export function useConversationFixture() {
+  beforeEach(async () => {
+    await resetDemoThreads({ labels: true });
+    localStorage.removeItem("threestrands.settings.autoReadDelaySeconds");
+    localStorage.removeItem("threestrands.settings.labelUsageByAccount");
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+
+  afterEach(() => {
+    cleanup();
+    // Restore spies (including any on timer functions) while the fake clock is
+    // still installed, so a later restoreAllMocks cannot reinstate a fake timer.
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
 }
 
 export { installTauriInternals } from "./tauriInternals";

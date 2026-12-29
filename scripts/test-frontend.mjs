@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { availableParallelism, homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // Pin the distribution and its bytes. This canary contains the jsdom and
@@ -60,28 +60,45 @@ async function testBinary() {
   return executable;
 }
 
-try {
-  const cores = availableParallelism();
-  // Leave room for other agents and the developer. CI runners are dedicated.
-  const workers = process.env.CI ? cores : Math.max(1, Math.floor(cores / 2));
-  const result = spawnSync(await testBinary(), [
-    "test", `--parallel=${workers}`, "--isolate", "--timeout=20000", "--dots",
-    "--define", "__DEMO_CLIENT__:true", ...process.argv.slice(2),
-  ], {
-    cwd: fileURLToPath(new URL("../", import.meta.url)),
-    env: {
-      ...process.env,
-      TZ: "America/New_York",
-      LANG: "en_US.UTF-8",
-      LC_ALL: "en_US.UTF-8",
-      RTL_SKIP_AUTO_CLEANUP: "true",
-      DO_NOT_TRACK: "1",
-    },
-    stdio: "inherit",
-  });
-  if (result.error) throw result.error;
-  process.exitCode = result.status ?? 1;
-} catch (error) {
-  console.error(error.message);
-  process.exitCode = 1;
+/**
+ * Picks the number of parallel Bun test workers.
+ *
+ * `THREESTRANDS_TEST_WORKERS` overrides the default (`"max"`, `"all"`, or a
+ * positive integer). Otherwise CI uses all cores and local runs use half to
+ * leave room for other agents and the developer.
+ */
+export function resolveWorkers(env = process.env, cores = availableParallelism()) {
+  const raw = env.THREESTRANDS_TEST_WORKERS?.trim();
+  if (raw) {
+    if (raw === "max" || raw === "all") return Math.max(1, cores);
+    if (/^[1-9][0-9]*$/.test(raw)) return Number(raw);
+    throw new Error(`Invalid THREESTRANDS_TEST_WORKERS value "${raw}" (expected a positive integer, "max", or "all").`);
+  }
+  return env.CI ? Math.max(1, cores) : Math.max(1, Math.floor(cores / 2));
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    const workers = resolveWorkers(process.env, availableParallelism());
+    const result = spawnSync(await testBinary(), [
+      "test", `--parallel=${workers}`, "--isolate", "--timeout=20000", "--dots",
+      "--define", "__DEMO_CLIENT__:true", ...process.argv.slice(2),
+    ], {
+      cwd: fileURLToPath(new URL("../", import.meta.url)),
+      env: {
+        ...process.env,
+        TZ: "America/New_York",
+        LANG: "en_US.UTF-8",
+        LC_ALL: "en_US.UTF-8",
+        RTL_SKIP_AUTO_CLEANUP: "true",
+        DO_NOT_TRACK: "1",
+      },
+      stdio: "inherit",
+    });
+    if (result.error) throw result.error;
+    process.exitCode = result.status ?? 1;
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
 }
