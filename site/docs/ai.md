@@ -7,7 +7,10 @@ reviewed: 0.220.5
 
 ## How It Works {#how-it-works}
 
-ThreeStrands’ built-in AI features use the provider you configure. ThreeStrands sends content when you click a button marked with the sparkle icon or run an Inbox Assistant. If you turn on **Automatic Briefs** or schedule an **Inbox Assistant**, those requests can run automatically. Requests go directly from your computer to the provider you choose, using your own API key.
+ThreeStrands' built-in AI features use the provider you configure, with requests going directly from your computer to that provider using your own API key. Content is sent when:
+
+- You click a button marked with the sparkle icon, or run an Inbox Assistant.
+- You turn on **Automatic Briefs** or schedule an **Inbox Assistant** — those requests can then run automatically.
 
 ## Set Up a Provider {#set-up-a-provider}
 
@@ -18,9 +21,16 @@ ThreeStrands’ built-in AI features use the provider you configure. ThreeStrand
 5. Optionally choose a **Reasoning Model**, and a cheaper **Fast Model** for quick tasks. A custom endpoint needs a model name.
 6. Click **Test Connection** to check the provider and model together.
 
-Once a provider is chosen, AI shows up in reading, writing, and contacts; **Meetings** starts off until you enable it. In **Settings & Models**, under **Show AI In**, switch off or on **Reading**, **Writing**, **Contacts**, and **Meetings**. Under **Automatic Briefs**, choose whether to prepare briefs as you read: **Never** (the default), only for **People I've Emailed**, or for **All Conversations**.
+Once a provider is chosen, AI shows up in reading, writing, and contacts. **Meetings** starts off until you enable it.
 
-Each built-in provider and named custom endpoint stores its own API key independently in your operating system's credential store, and saving your first provider activates it automatically. You can configure multiple providers at once—for example, one for mail and chat and another for Cloud Transcription—and switch the active provider or models in **Settings → AI Features → Settings & Models**.
+- **Show AI In:** in **Settings & Models**, switch **Reading**, **Writing**, **Contacts**, and **Meetings** off or on.
+- **Automatic Briefs:** choose whether to prepare briefs as you read: **Never** (the default), only for **People I've Emailed**, or for **All Conversations**.
+
+Multiple providers at once:
+
+- Each built-in provider and named custom endpoint stores its own API key independently in your operating system's credential store.
+- Saving your first provider activates it automatically.
+- Configure several at once — for example, one for mail and chat and another for Cloud Transcription — and switch the active provider or models in **Settings → AI Features → Settings & Models**.
 
 ## Features {#features}
 
@@ -28,16 +38,29 @@ Each built-in provider and named custom endpoint stores its own API key independ
 
 ### Reading {#reading}
 
-- **Brief** — press <kbd>i</kbd> for a summary of what's new in the open conversation, with suggested tasks and meetings. A brief covers the messages since your last reply or your last brief, and reads earlier messages only for context, so it doesn't repeat what you already know; open **Earlier context** to expand that recap when shown. Open **Brief sources** to inspect the messages behind the brief's status and next steps (**Show message from …**), without repeating lines already in the brief. Each suggestion shows the evidence from the email, and nothing is added until you click **Add Task…** (use **⋯** to **Edit** or **Dismiss**). Press <kbd>Shift + a</kbd> for suggestions alone. Click the **Brief** heading to collapse it.
+- **Brief** — press <kbd>i</kbd> for a summary of what's new in the open conversation, with suggested tasks and meetings:
+  - A brief covers the messages since your last reply or your last brief, and reads earlier messages only for context, so it doesn't repeat what you already know. Open **Earlier context** to expand that recap when shown.
+  - Open **Brief sources** to inspect the messages behind the brief's status and next steps (**Show message from …**), without repeating lines already in the brief.
+  - Each suggestion shows the evidence from the email, and nothing is added until you click **Add Task…** (use **⋯** to **Edit** or **Dismiss**).
+  - Press <kbd>Shift + a</kbd> for suggestions alone. Click the **Brief** heading to collapse it.
 - **Calendar events** — **Get Brief** and **Ask About This Conversation** can find each event announced in an email at its stated date and time. Dated events without a time keep **All day** unchecked so you can enter the start and end time; review before adding.
-- **Ask About This Conversation** — press <kbd>q</kbd> or <kbd>⌘/Ctrl + j</kbd> to ask about the open conversation. Questions only look beyond it when you tick **Search other mail** for that question. Choose **This account** or **All accounts**. Search uses the mail cached on this device. Open a cited passage to see the source message. **Use as Reply** turns an answer into a draft. Ask "When am I free Thursday afternoon?" and the answer shows open times from your calendar, already limited to the days and hours you asked for.
+- **Ask About This Conversation** — press <kbd>q</kbd> or <kbd>⌘/Ctrl + j</kbd> to ask about the open conversation:
+  - Questions only look beyond it when you tick **Search other mail** for that question. Choose **This account** or **All accounts**. Search uses the mail cached on this device.
+  - Open a cited passage to see the source message. **Use as Reply** turns an answer into a draft.
+  - Ask "When am I free Thursday afternoon?" and the answer shows open times from your calendar, already limited to the days and hours you asked for.
 - **Automatic Briefs** — prepares the brief once you stay on a conversation for a few seconds. They skip mailing lists and conversations with no one else in them.
 
 ### Writing {#writing}
 
-- **Draft Reply** — in the composer, press <kbd>⌘/Ctrl + j</kbd> to draft a reply from a short instruction and the sending account’s Writing Profile. Reply Assist marks the message you’re answering and previews the email context and profile before you generate.
-- **Draft Review** — click **Review** below your message and feedback appears right away. Use **Apply Edit** on individual suggestions to preserve formatting, or preview and apply the full revision. If the feedback misses the point, add a goal for that email and click **Review Again**. **What was sent** under the feedback shows exactly what went to your provider. To avoid explaining yourself in every goal, fill in your profile for each account under **Settings → Writing Profile**: **About You** says who you are and what you do, and **Review Instructions** says how you want drafts reviewed. Draft Review shows the profile with the rest of what it sends, and suggests using a fact from it only as a suggestion you can see.
-- **Find Times** — beside **Get Brief** at the top of the side panel, reads the conversation and your draft for when to meet, such as "next week" or "Thursday afternoon", and the app then finds open times on your calendar. Select times while reading and choose **Draft Reply With These Times**, or insert them into an open draft. Your calendar is never sent to the AI provider.
+- **Draft Reply** — in the composer, press <kbd>⌘/Ctrl + j</kbd> to draft a reply from a short instruction and the sending account's Writing Profile. Reply Assist marks the message you're answering and previews the email context and profile before you generate.
+- **Draft Review** — click **Review** below your message and feedback appears right away:
+  - Use **Apply Edit** on individual suggestions to preserve formatting, or preview and apply the full revision.
+  - If the feedback misses the point, add a goal for that email and click **Review Again**.
+  - **What was sent** under the feedback shows exactly what went to your provider.
+  - To avoid explaining yourself in every goal, fill in your profile for each account under **Settings → Writing Profile**: **About You** says who you are and what you do, and **Review Instructions** says how you want drafts reviewed. Draft Review shows the profile with the rest of what it sends, and suggests using a fact from it only as a suggestion you can see.
+- **Find Times** — beside **Get Brief** at the top of the side panel, reads the conversation and your draft for when to meet, such as "next week" or "Thursday afternoon":
+  - The app then finds open times on your calendar. Select times while reading and choose **Draft Reply With These Times**, or insert them into an open draft.
+  - Your calendar is never sent to the AI provider.
 
 ### Contacts {#contacts}
 
@@ -46,22 +69,37 @@ Each built-in provider and named custom endpoint stores its own API key independ
 ### Meetings {#meetings}
 
 - Enable **Meetings** under **Settings → AI Features → Settings & Models → Show AI In** (off by default).
-- In a meeting's **Preparation** panel, click **Prepare Agenda…** (or **Refresh Agenda…**) to review pre-selected local sources (**Invitation**, **Notes**, **Conversations**, **Open promises**, **Open commitments**, **Files**) within the character budget, then click **Generate Agenda** to create a source-cited **Suggested Agenda** you can insert into your meeting note via **Add Selected to Note** (with **Undo**).
 - Any note checked **Exclude from AI** in **Note Details** is kept out of AI requests and disabled in source review.
 
-Buttons marked with the sparkle icon, such as **Get Brief** and **Review**, are the ones that send something to your AI provider. Underneath a brief, a short note tells you whether it focused on the newest message(s) with earlier messages as background (or if new messages arrived since the brief).
+To prepare an agenda:
 
-Areas you switch off disappear from the app, along with their commands. Until you choose an AI provider, the **Brief** section beside a conversation is the one place that offers **Set Up AI**.
+1. In a meeting's **Preparation** panel, click **Prepare Agenda…** (or **Refresh Agenda…**) to review pre-selected local sources (**Invitation**, **Notes**, **Conversations**, **Open promises**, **Open commitments**, **Files**) within the character budget.
+2. Click **Generate Agenda** to create a source-cited **Suggested Agenda**.
+3. Insert it into your meeting note via **Add Selected to Note** (with **Undo**).
+
+- Buttons marked with the sparkle icon, such as **Get Brief** and **Review**, are the ones that send something to your AI provider.
+- Underneath a brief, a short note tells you whether it focused on the newest message(s) with earlier messages as background (or if new messages arrived since the brief).
+- Areas you switch off disappear from the app, along with their commands. Until you choose an AI provider, the **Brief** section beside a conversation is the one place that offers **Set Up AI**.
 
 ## Usage and Cost {#usage-and-cost}
 
-**Usage** under **Settings → AI Features → Activity** shows requests, tokens, and estimated cost for today and the last seven days. Set the daily spending limit and **Model Prices** under **Settings → AI Features → Settings & Models**. With OpenRouter or Straitly, model prices are filled in from the provider's model list; for other providers, add your model's prices to get accurate estimates. You can change a filled-in price.
+- **Usage:** **Settings → AI Features → Activity** shows requests, tokens, and estimated cost for today and the last seven days.
+- **Limits and prices:** set the daily spending limit and **Model Prices** under **Settings → AI Features → Settings & Models**. With OpenRouter or Straitly, model prices are filled in from the provider's model list; for other providers, add your model's prices to get accurate estimates. You can change a filled-in price.
+- **Recent requests:** the **Activity** page lists the conversation, date, provider and model, message count, and tokens used. It's kept on this device and never includes email text.
 
-The **Activity** page also lists recent requests in columns: the conversation, the date, the provider and model, how many messages, and the tokens used. It's kept on this device and never includes email text.
+To cancel running AI work, use its feature panel or **Active Requests** in **Settings → AI Features → Activity**:
 
-You can cancel running AI work from its feature panel or under **Active Requests** in **Settings → AI Features → Activity**. Cancellation stops queued work or the app’s in-flight request; material already sent cannot be recalled and may still be billed. Up to two requests execute at once, with a bounded queue. Short rate-limit and temporary server failures retry at most twice; authentication failures and ambiguous network timeouts do not retry automatically.
+- Cancellation stops queued work or the app's in-flight request.
+- Up to two requests execute at once, with a bounded queue.
+- Short rate-limit and temporary server failures retry at most twice; authentication failures and ambiguous network timeouts do not retry automatically.
 
-**Request Provenance**, on the same page, lists recent attempts with source references and generation fingerprints. It keeps up to 30 days, 500 attempts, and 8 MB on this device, without mail text or provider replies. If the controls file cannot be read, **Recover AI Controls** preserves the unreadable file and lets you explicitly reset the controls and unknown reservations.
+> **Warning** Material already sent cannot be recalled and may still be billed.
+
+**Request Provenance**, on the same page:
+
+- Lists recent attempts with source references and generation fingerprints.
+- Keeps up to 30 days, 500 attempts, and 8 MB on this device, without mail text or provider replies.
+- If the controls file cannot be read, **Recover AI Controls** preserves the unreadable file and lets you explicitly reset the controls and unknown reservations.
 
 ## What Is Shared {#what-is-shared}
 
@@ -85,21 +123,48 @@ Draft Review excludes recipient fields, separately stored quoted history, and at
 
 ### Share an Attachment in Chat {#share-an-attachment-in-chat}
 
-Type `@` in **Ask About This Conversation** and choose a readable attachment. Selecting it shares extracted text when you send the question and makes it available to the rest of that chat. Attachments are not automatically shared just because they belong to the email. Unsupported or unreadable PDF/text files fail safely without affecting the app (an unreadable PDF is skipped on later questions in the same chat); large files may be truncated, and the answer may miss later content. Review the listed sources and do not assume an answer covers a whole file.
+1. Type `@` in **Ask About This Conversation** and choose a readable attachment.
+2. Selecting it shares extracted text when you send the question and makes it available to the rest of that chat.
+
+- Attachments are not automatically shared just because they belong to the email.
+- Unsupported or unreadable PDF/text files fail safely without affecting the app. An unreadable PDF is skipped on later questions in the same chat.
+- Large files may be truncated, and the answer may miss later content.
+
+> **Note** Review the listed sources and do not assume an answer covers a whole file.
 
 ### Provider Accounts and Billing {#provider-accounts-and-billing}
 
-Requests go directly to the provider you choose. Its API billing, model access, and data-handling terms apply; a consumer chat subscription may not include API access. Check those terms in your provider account before sharing sensitive content. Usage estimates are not a bill. **Request Controls** offers an optional daily estimated spending limit for this device; enter model prices first. Requests reserve their full output allowance before sending, and uncertain or cancelled billing keeps that reservation. Your provider’s bill may differ. Use [AI troubleshooting](troubleshooting.html#ai-is-unavailable-or-failing) for connection failures.
+Requests go directly to the provider you choose. Its API billing, model access, and data-handling terms apply; a consumer chat subscription may not include API access. Check those terms in your provider account before sharing sensitive content.
+
+- Usage estimates are not a bill. Your provider's bill may differ.
+- **Request Controls** offers an optional daily estimated spending limit for this device; enter model prices first.
+- Requests reserve their full output allowance before sending, and uncertain or cancelled billing keeps that reservation.
+
+Use [AI troubleshooting](troubleshooting.html#ai-is-unavailable-or-failing) for connection failures.
 
 ## Inbox Assistants {#inbox-assistants}
 
-Open **Agents** (<kbd>7</kbd>) to enable, configure, or pause **Stale Reads Summarizer**, **Expired & Already-Handled Sweeper**, **Aging Reply Drafter**, **Unanswered Sent Follow-Up**, **Sender Hygiene Advisor**, and **Stale Reads Digest**. Assistants use the provider chosen in **Settings → AI Features → Settings & Models** (completed-task checks in the sweeper, all of Sender Hygiene, and the digest's preview-text mode run locally without AI) and prepare proposals for your review without archiving or sending automatically. See [Inbox Assistants](inbox-assistants.html) for full controls and actions.
+Open **Agents** (<kbd>7</kbd>) to enable, configure, or pause:
+
+- **Stale Reads Summarizer**, **Expired & Already-Handled Sweeper**, **Aging Reply Drafter**
+- **Unanswered Sent Follow-Up**, **Sender Hygiene Advisor**, **Stale Reads Digest**
+
+- Assistants use the provider chosen in **Settings → AI Features → Settings & Models**. Completed-task checks in the sweeper, all of Sender Hygiene, and the digest's preview-text mode run locally without AI.
+- Assistants prepare proposals for your review without archiving or sending automatically.
+
+See [Inbox Assistants](inbox-assistants.html) for full controls and actions.
 
 ## Connected Assistants {#connected-assistants}
 
-Connect an assistant on this computer in **Settings → Connected Assistants** (**Access & Permissions**, **Client Setup & Remote**, and **Tokens & Activity**). On **Access & Permissions**, turn on **Allow AI assistants on this computer to use ThreeStrands** (off by default).
+1. Open **Settings → Connected Assistants** (**Access & Permissions**, **Client Setup & Remote**, and **Tokens & Activity**).
+2. On **Access & Permissions**, turn on **Allow AI assistants on this computer to use ThreeStrands** (off by default).
+3. Choose what assistants can access:
+   - **Access Level** — what assistants can do
+   - **Mail Accounts** — which accounts they can see
+   - **What Assistants Can See** — access to Calendar, Tasks, Notes, and Contacts. Notes marked **Exclude from AI** stay hidden.
 
-Use **Access Level** to choose what assistants can do, **Mail Accounts** to choose which accounts they can see, and **What Assistants Can See** to control access to Calendar, Tasks, Notes, and Contacts. Notes marked **Exclude from AI** stay hidden. ThreeStrands asks you to approve each email or invitation an assistant wants to send. In **Tokens & Activity → Connected Clients**, use **Disconnect** to close an assistant’s current sessions or **Forget** to require a fresh approval the next time it connects.
+- ThreeStrands asks you to approve each email or invitation an assistant wants to send.
+- In **Tokens & Activity → Connected Clients**, **Disconnect** closes an assistant's current sessions, while **Forget** requires a fresh approval the next time it connects.
 
 ### Connect via MCP {#connect-via-mcp}
 
@@ -124,9 +189,15 @@ When an assistant first connects interactively, review its request in ThreeStran
 
 ### Use the CLI and Headless Daemon {#use-the-cli-and-headless-daemon}
 
-On macOS, click **Install CLI Command** in **Settings → Connected Assistants → Client Setup & Remote** (or run `"/Applications/ThreeStrands.app/Contents/MacOS/threestrands" install-cli`) to symlink `threestrands` into `~/.local/bin` without admin privileges.
+On macOS, install the CLI:
 
-For scripts, scheduled jobs, or shell-based assistants, create a revocable **Access Token** on **Tokens & Activity** (capped at **Read Only** or **Read and Organize** — tokens can never send mail), set `THREESTRANDS_MCP_TOKEN`, and run CLI commands:
+1. Click **Install CLI Command** in **Settings → Connected Assistants → Client Setup & Remote**, or run `"/Applications/ThreeStrands.app/Contents/MacOS/threestrands" install-cli`.
+2. This symlinks `threestrands` into `~/.local/bin` without admin privileges.
+
+For scripts, scheduled jobs, or shell-based assistants:
+
+1. Create a revocable **Access Token** on **Tokens & Activity**. Tokens are capped at **Read Only** or **Read and Organize** — tokens can never send mail.
+2. Set `THREESTRANDS_MCP_TOKEN` and run CLI commands:
 
 ```sh
 export THREESTRANDS_MCP_TOKEN="ts_tok_..."
@@ -134,7 +205,9 @@ threestrands status
 threestrands tasks today
 ```
 
-Use `threestrands daemon` to run a profile headlessly without opening a window, and `threestrands --help` or `threestrands events` for structured JSON commands and event streams. From the CLI, `drafts send` and attendee-emailing calendar writes automatically stage proposals in **Inbox Assistants** for your review.
+- Use `threestrands daemon` to run a profile headlessly without opening a window.
+- Use `threestrands --help` or `threestrands events` for structured JSON commands and event streams.
+- From the CLI, `drafts send` and attendee-emailing calendar writes automatically stage proposals in **Inbox Assistants** for your review.
 
 ### Give Your Agent the ThreeStrands Skill {#give-your-agent-the-threestrands-skill}
 
@@ -170,4 +243,9 @@ Remote assistants such as Grok Bot connect over **Streamable HTTP** with Bearer 
 
 4. In Grok Bot, add a Streamable HTTP MCP server pointing at `https://<your-tunnel>/mcp` with the header `Authorization: Bearer ts_tok_...`.
 
-The listener refuses non-loopback bind addresses, rejects cross-origin browser requests, requires a valid unrevoked token on every call, and never allows blind unattended sends — outbound drafts and attendee invitations must use `stageForReview: true` and wait in **Inbox Assistants**.
+The listener:
+
+- Refuses non-loopback bind addresses and rejects cross-origin browser requests.
+- Requires a valid unrevoked token on every call.
+
+> **Warning** It never allows blind unattended sends — outbound drafts and attendee invitations must use `stageForReview: true` and wait in **Inbox Assistants**.
