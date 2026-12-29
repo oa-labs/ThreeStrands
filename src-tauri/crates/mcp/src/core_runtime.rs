@@ -113,6 +113,15 @@ impl CoreRuntime {
                 &crate::MailSyncActivityEvent { account_id, active },
             );
         });
+        match database.deduplicate_transports() {
+            Ok(0) => {}
+            Ok(removed) => {
+                log::info!(target: "replicated_sync", "removed {removed} duplicate sync connector(s)")
+            }
+            Err(error) => {
+                log::warn!(target: "replicated_sync", "deduplicating sync connectors failed: {error}")
+            }
+        }
         let replicated_sync = crate::replicated_sync::ReplicatedSync::new(database.clone());
         // Built before the registry is shared so it is never observed
         // empty by work racing startup.

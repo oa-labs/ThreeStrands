@@ -30,6 +30,19 @@ pub fn is_known_kind(kind: &str) -> bool {
 
 // ================================ Configuration ==============================
 
+/// Where a connector stores its data, normalized so two rows pointing at the
+/// same folder or S3 bucket/prefix compare equal even when formatting,
+/// labels, or credentials differ.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ConnectorTarget {
+    Folder(String),
+    S3 {
+        origin: String,
+        bucket: String,
+        prefix: String,
+    },
+}
+
 /// A folder connector's persisted config. `path` stays a `String` (written
 /// with `to_string_lossy`) exactly as rows have always stored it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +114,67 @@ impl TransportConfig {
         match self {
             Self::Folder(config) => std::path::Path::new(&config.path).display().to_string(),
             Self::S3(config) => config.display_location(),
+        }
+    }
+
+    /// Canonical identity of this connector's backing storage, ignoring
+    /// labels, credentials, and incidental formatting differences.
+    pub fn target(&self) -> ConnectorTarget {
+        match self {
+            Self::Folder(config) => {
+                let path = std::path::Path::new(&config.path);
+                let normalized = match std::fs::canonicalize(path) {
+                    Ok(canonical) => canonical.to_string_lossy().into_owned(),
+                    Err(_) => {
+                        let fallback = path
+                            .components()
+                            .collect::<std::path::PathBuf>()
+                            .to_string_lossy()
+                            .into_owned();
+                        #[cfg(windows)]
+                        let fallback = fallback.to_lowercase();
+                        fallback
+                    }
+                };
+                ConnectorTarget::Folder(normalized)
+            }
+            Self::S3(config) => {
+                let origin =
+                    crate::endpoint_origin::EndpointOrigin::parse(&config.endpoint, "Endpoint URL")
+                        .map(|origin| origin.base_url())
+                        .unwrap_or_else(|_| {
+                            config
+                                .endpoint
+                                .trim()
+                                .trim_end_matches('/')
+                                .to_ascii_lowercase()
+                        });
+                ConnectorTarget::S3 {
+                    origin,
+                    bucket: config.bucket.trim().to_ascii_lowercase(),
+                    prefix: config.prefix.trim().trim_matches('/').to_string(),
+                }
+            }
+        }
+    }
+
+    /// Whether two connector configs point at the same backing storage.
+    pub fn same_target(&self, other: &Self) -> bool {
+        self.target() == other.target()
+    }
+
+    /// User-facing message when adding/updating a connector would duplicate
+    /// another configured connector's target.
+    pub fn duplicate_target_error(&self) -> &'static str {
+        match self {
+            Self::Folder(_) => "This folder is already added as a connector",
+            Self::S3(config) => {
+                if config.prefix.trim().trim_matches('/').is_empty() {
+                    "This S3 bucket is already added as a connector"
+                } else {
+                    "This S3 bucket and folder are already added as a connector"
+                }
+            }
         }
     }
 
@@ -673,5 +747,106 @@ mod tests {
         assert_eq!(connector.corpus_size_bytes().await, Some(3));
         connector.delete_all_corpus_data().await.unwrap();
         assert!(server.state().objects.is_empty());
+    }
+
+    #[test]
+    fn folder_target_normalizes_equivalent_paths_and_distinguishes_different_dirs() {
+        let dir_a = crate::test_util::TempDir::named("threestrands-target-a");
+        let dir_b = crate::test_util::TempDir::named("threestrands-target-b");
+        let a_path = dir_a.path().to_string_lossy().into_owned();
+        let a_with_slash_and_dot = format!("{a_path}/./");
+
+        let cfg_a = TransportConfig::Folder(FolderConfig {
+            path: a_path.clone(),
+            label: Some("Primary".to_string()),
+        });
+        let cfg_a_variant = TransportConfig::Folder(FolderConfig {
+            path: a_with_slash_and_dot,
+            label: Some("Copy".to_string()),
+        });
+        let cfg_b = TransportConfig::Folder(FolderConfig {
+            path: dir_b.path().to_string_lossy().into_owned(),
+            label: None,
+        });
+
+        assert!(cfg_a.same_target(&cfg_a_variant));
+        assert!(!cfg_a.same_target(&cfg_b));
+
+        #[cfg(unix)]
+        {
+            let link_parent = crate::test_util::TempDir::named("threestrands-target-link");
+            let link_path = link_parent.path().join("alias");
+            std::os::unix::fs::symlink(dir_a.path(), &link_path).unwrap();
+            let cfg_link = TransportConfig::Folder(FolderConfig {
+                path: link_path.to_string_lossy().into_owned(),
+                label: None,
+            });
+            assert!(cfg_a.same_target(&cfg_link));
+        }
+
+        // Nonexistent paths fall back to lexical normalization without panicking.
+        let missing_1 = TransportConfig::Folder(FolderConfig {
+            path: "/nonexistent/threestrands-sync-folder/".to_string(),
+            label: None,
+        });
+        let missing_2 = TransportConfig::Folder(FolderConfig {
+            path: "/nonexistent/./threestrands-sync-folder".to_string(),
+            label: Some("Offline".to_string()),
+        });
+        let missing_3 = TransportConfig::Folder(FolderConfig {
+            path: "/nonexistent/other-sync-folder".to_string(),
+            label: None,
+        });
+        assert!(missing_1.same_target(&missing_2));
+        assert!(!missing_1.same_target(&missing_3));
+    }
+
+    #[test]
+    fn s3_target_normalizes_endpoint_bucket_and_prefix_and_ignores_label_region_path_style() {
+        let base = TransportConfig::S3(S3Config {
+            endpoint: "https://s3.us-east-1.amazonaws.com".to_string(),
+            region: "us-east-1".to_string(),
+            bucket: "sync-bucket".to_string(),
+            prefix: "team".to_string(),
+            path_style: false,
+            label: Some("Work".to_string()),
+        });
+        let variant = TransportConfig::S3(S3Config {
+            endpoint: "https://S3.US-EAST-1.AMAZONAWS.COM:443/".to_string(),
+            region: "auto".to_string(),
+            bucket: "SYNC-BUCKET".to_string(),
+            prefix: "/team/".to_string(),
+            path_style: true,
+            label: Some("Personal".to_string()),
+        });
+        let different_bucket = TransportConfig::S3(S3Config {
+            bucket: "other-bucket".to_string(),
+            ..s3_config()
+        });
+        let different_prefix = TransportConfig::S3(S3Config {
+            prefix: "other".to_string(),
+            ..s3_config()
+        });
+        let malformed = TransportConfig::S3(S3Config {
+            endpoint: "NOT A URL/".to_string(),
+            region: "us-east-1".to_string(),
+            bucket: "sync-bucket".to_string(),
+            prefix: "".to_string(),
+            path_style: false,
+            label: None,
+        });
+        let malformed_same = TransportConfig::S3(S3Config {
+            endpoint: "  not a url  ".to_string(),
+            region: "auto".to_string(),
+            bucket: "SYNC-BUCKET".to_string(),
+            prefix: "/".to_string(),
+            path_style: true,
+            label: Some("Legacy".to_string()),
+        });
+
+        assert!(base.same_target(&variant));
+        assert!(!base.same_target(&different_bucket));
+        assert!(!base.same_target(&different_prefix));
+        assert!(malformed.same_target(&malformed_same));
     }
 }

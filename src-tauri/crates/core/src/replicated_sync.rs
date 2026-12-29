@@ -50,8 +50,8 @@ use crate::{
     error_text::display,
     s3_transport::{S3Config, S3Credentials, S3ProbeReport, S3Transport},
     sync_connectors::{
-        is_known_kind, Connector, ConnectorCredentials, FolderConfig, TransportConfig,
-        TransportSecrets,
+        is_known_kind, Connector, ConnectorCredentials, ConnectorTarget, FolderConfig,
+        TransportConfig, TransportSecrets, S3_KIND,
     },
 };
 
@@ -1572,6 +1572,91 @@ pub struct ConfiguredTransport {
 }
 
 impl Database {
+    /// Refuses adding or updating a connector whose backing storage matches a
+    /// different configured connector row.
+    fn reject_duplicate_target(
+        &self,
+        instance_id: &str,
+        config: &TransportConfig,
+    ) -> Result<(), String> {
+        let target = config.target();
+        let duplicate = self.configured_transports()?.into_iter().any(|row| {
+            row.instance_id != instance_id
+                && row
+                    .config()
+                    .is_some_and(|existing| existing.target() == target)
+        });
+        if duplicate {
+            return Err(config.duplicate_target_error().to_string());
+        }
+        Ok(())
+    }
+
+    /// Removes duplicate connector rows pointing at the same folder or S3
+    /// bucket/prefix without touching any corpus files on disk or remotely.
+    /// Returns the number of duplicate rows removed.
+    pub fn deduplicate_transports(&self) -> Result<usize, String> {
+        let rows = self.configured_transports()?;
+        if rows.len() < 2 {
+            return Ok(0);
+        }
+        let mut group_indices: std::collections::HashMap<ConnectorTarget, usize> =
+            std::collections::HashMap::new();
+        let mut groups: Vec<Vec<(usize, ConfiguredTransport, TransportConfig)>> = Vec::new();
+        for (original_index, row) in rows.into_iter().enumerate() {
+            let Some(config) = row.config() else {
+                continue;
+            };
+            let target = config.target();
+            if let Some(&group_index) = group_indices.get(&target) {
+                groups[group_index].push((original_index, row, config));
+            } else {
+                let group_index = groups.len();
+                group_indices.insert(target, group_index);
+                groups.push(vec![(original_index, row, config)]);
+            }
+        }
+        let mut removed = 0usize;
+        for group in groups {
+            if group.len() < 2 {
+                continue;
+            }
+            let Some(winner_pos) = group
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, (original_index, row, config))| {
+                    let has_valid_secrets = if row.kind == S3_KIND {
+                        TransportSecrets::load(&row.kind, &row.instance_id)
+                            .ok()
+                            .flatten()
+                            .is_some()
+                    } else {
+                        true
+                    };
+                    (
+                        row.enabled,
+                        has_valid_secrets,
+                        config.label().is_some(),
+                        row.last_success_at.as_deref(),
+                        row.last_error.is_none(),
+                        std::cmp::Reverse(*original_index),
+                    )
+                })
+                .map(|(pos, _)| pos)
+            else {
+                continue;
+            };
+            for (pos, (_, row, _)) in group.into_iter().enumerate() {
+                if pos == winner_pos {
+                    continue;
+                }
+                self.remove_transport(&row.instance_id)?;
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
     /// Persists (or reconfigures, if `instance_id` already exists) one
     /// connector: validates it, writes its non-secret config to
     /// `sync_transports`, then stores `secrets` in the OS keychain — or,
@@ -1583,6 +1668,7 @@ impl Database {
         secrets: Option<&TransportSecrets>,
     ) -> Result<(), String> {
         config.validate(instance_id, secrets)?;
+        self.reject_duplicate_target(instance_id, config)?;
         let config_json = config.to_config_json()?;
         self.upsert_transport_row(instance_id, config.kind(), &config_json)?;
         match secrets {
@@ -1649,6 +1735,7 @@ impl Database {
             }
         };
         config.validate(instance_id, effective_secrets)?;
+        self.reject_duplicate_target(instance_id, config)?;
         let config_json = config.to_config_json()?;
         self.set_transport_config_json(instance_id, &config_json)?;
         match secrets {
@@ -1955,6 +2042,15 @@ impl ReplicatedSync {
         // even with no transport configured yet.
         if let Err(error) = self.database.reconcile_replicated_sync_backlog() {
             log::warn!(target: "replicated_sync", "backlog reconciliation failed: {error}");
+        }
+        match self.database.deduplicate_transports() {
+            Ok(0) => {}
+            Ok(removed) => {
+                log::info!(target: "replicated_sync", "removed {removed} duplicate sync connector(s)")
+            }
+            Err(error) => {
+                log::warn!(target: "replicated_sync", "deduplicating sync connectors failed: {error}")
+            }
         }
         let transports = build_configured_transports(&self.database).await;
         if transports.is_empty() {

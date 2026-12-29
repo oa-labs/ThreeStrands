@@ -58,8 +58,8 @@ use crate::replicated_sync::{
     decode_id, encode_id, x25519_public_bytes, ConfiguredTransport, DeviceIdentity, LocalKeys,
 };
 use crate::sync_connectors::{
-    Connector, ConnectorCredentials, FolderConfig, TransportConfig, TransportSecrets, FOLDER_KIND,
-    S3_KIND,
+    Connector, ConnectorCredentials, ConnectorTarget, FolderConfig, TransportConfig,
+    TransportSecrets, FOLDER_KIND, S3_KIND,
 };
 
 /// Shortest and longest join-code lifetime Settings may request, in hours.
@@ -881,10 +881,59 @@ fn persist_redemption_local(
     Ok(())
 }
 
+fn deduplicate_prepared_connectors(
+    prepared: Vec<(TransportConfig, Option<TransportSecrets>)>,
+) -> Vec<(TransportConfig, Option<TransportSecrets>)> {
+    let mut seen = std::collections::HashSet::<ConnectorTarget>::new();
+    prepared
+        .into_iter()
+        .filter(|(config, _)| seen.insert(config.target()))
+        .collect()
+}
+
+pub(super) enum JoinConnectorRollback {
+    Added(String),
+    Updated {
+        instance_id: String,
+        kind: String,
+        config_json: String,
+        enabled: bool,
+        previous_secrets: Option<TransportSecrets>,
+    },
+}
+
+pub(super) fn rollback_join_connectors(database: &Database, rollbacks: Vec<JoinConnectorRollback>) {
+    for rollback in rollbacks.into_iter().rev() {
+        match rollback {
+            JoinConnectorRollback::Added(instance_id) => {
+                let _ = database.remove_transport(&instance_id);
+            }
+            JoinConnectorRollback::Updated {
+                instance_id,
+                kind,
+                config_json,
+                enabled,
+                previous_secrets,
+            } => {
+                let _ = database.restore_transport_row(&instance_id, &kind, &config_json, enabled);
+                match previous_secrets {
+                    Some(secrets) => {
+                        let _ = secrets.store(&instance_id);
+                    }
+                    None => {
+                        let _ = TransportSecrets::delete(&kind, &instance_id);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The whole join: parse, check, open the code's connectors, verify the
 /// invitation, publish the redemption, then atomically persist connectors,
 /// keys, and enrollment state. Nothing is saved unless the redemption
-/// publishes, and any later persistence failure rolls back added connectors.
+/// publishes, and any later persistence failure rolls back added connectors
+/// and restores reused ones.
 pub async fn join_with_code(
     database: &Database,
     identity: &DeviceIdentity,
@@ -899,7 +948,8 @@ pub async fn join_with_code(
     if now_ms > code.expires_at_ms {
         return Err(EnrollmentError::JoinCodeExpired);
     }
-    let prepared = prepare_join_connectors(&code, folders, credentials)?;
+    let prepared =
+        deduplicate_prepared_connectors(prepare_join_connectors(&code, folders, credentials)?);
     let mut opened_connectors = Vec::with_capacity(prepared.len());
     let mut transports: Vec<Arc<dyn SyncTransport>> = Vec::with_capacity(prepared.len());
     let mut open_error = None;
@@ -927,15 +977,50 @@ pub async fn join_with_code(
     let validated = validate_invitation_keys(&opened.signed.invitation)?;
     let redemption_cid = publish_redemption(database, identity, &code, &transports, now_ms).await?;
 
-    let mut added_instance_ids: Vec<&str> = Vec::with_capacity(opened_connectors.len());
+    // Clear pre-existing duplicates so reusing a matching row won't be
+    // rejected by duplicate-target checks against a stale second row.
+    let _ = database.deduplicate_transports();
+    let existing_rows = database
+        .configured_transports()
+        .map_err(|error| EnrollmentError::Connector(error.to_string()))?;
+
+    let mut rollbacks: Vec<JoinConnectorRollback> = Vec::with_capacity(opened_connectors.len());
     for (instance_id, config, secrets) in &opened_connectors {
-        if let Err(error) = database.add_transport(instance_id, config, secrets.as_ref()) {
-            for added_id in added_instance_ids {
-                let _ = database.remove_transport(added_id);
+        if let Some(existing_row) = existing_rows.iter().find(|row| {
+            row.config()
+                .is_some_and(|existing| existing.same_target(config))
+        }) {
+            let mut merged_config = config.clone();
+            if let Some(existing_label) = existing_row
+                .config()
+                .and_then(|existing| existing.label().map(str::to_string))
+            {
+                merged_config.set_label(Some(&existing_label));
             }
-            return Err(EnrollmentError::Connector(error));
+            let previous_secrets =
+                TransportSecrets::load(&existing_row.kind, &existing_row.instance_id)
+                    .ok()
+                    .flatten();
+            if let Err(error) =
+                database.add_transport(&existing_row.instance_id, &merged_config, secrets.as_ref())
+            {
+                rollback_join_connectors(database, rollbacks);
+                return Err(EnrollmentError::Connector(error));
+            }
+            rollbacks.push(JoinConnectorRollback::Updated {
+                instance_id: existing_row.instance_id.clone(),
+                kind: existing_row.kind.clone(),
+                config_json: existing_row.config_json.clone(),
+                enabled: existing_row.enabled,
+                previous_secrets,
+            });
+        } else {
+            if let Err(error) = database.add_transport(instance_id, config, secrets.as_ref()) {
+                rollback_join_connectors(database, rollbacks);
+                return Err(EnrollmentError::Connector(error));
+            }
+            rollbacks.push(JoinConnectorRollback::Added(instance_id.clone()));
         }
-        added_instance_ids.push(instance_id);
     }
     if let Err(error) = persist_redemption_local(
         database,
@@ -947,9 +1032,7 @@ pub async fn join_with_code(
         &redemption_cid,
         now_ms,
     ) {
-        for added_id in added_instance_ids {
-            let _ = database.remove_transport(added_id);
-        }
+        rollback_join_connectors(database, rollbacks);
         return Err(error);
     }
     Ok(())

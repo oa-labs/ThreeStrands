@@ -734,6 +734,24 @@ impl Database {
         })
     }
 
+    /// Restores a connector row's persisted fields (used when rolling back a
+    /// join-code reuse that updated an existing connector).
+    pub fn restore_transport_row(
+        &self,
+        instance_id: &str,
+        kind: &str,
+        config_json: &str,
+        enabled: bool,
+    ) -> DbResult<()> {
+        self.with_connection(|connection| {
+            connection.execute(
+                "UPDATE sync_transports SET kind=?2, config_json=?3, enabled=?4 WHERE instance_id=?1",
+                params![instance_id, kind, config_json, enabled],
+            )?;
+            Ok(())
+        })
+    }
+
     /// Forgets a connector's row and every ledger row that names it.
     pub fn delete_transport_rows(&self, instance_id: &str) -> DbResult<()> {
         self.with_connection(|connection| {

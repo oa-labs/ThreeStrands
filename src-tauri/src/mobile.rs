@@ -725,6 +725,15 @@ pub fn run() {
             );
             database.initialize_mobile_drafts()?;
             let _ = DATABASE.set(database.clone());
+            match database.deduplicate_transports() {
+                Ok(0) => {}
+                Ok(removed) => {
+                    log::info!(target: "replicated_sync", "removed {removed} duplicate sync connector(s)")
+                }
+                Err(error) => {
+                    log::warn!(target: "replicated_sync", "deduplicating sync connectors failed: {error}")
+                }
+            }
             app.manage(MobileState {
                 engine: ReplicatedSync::new(database.clone()),
                 database,
