@@ -15,6 +15,7 @@ use crate::agents::{
     InboxAgentRunCost, InboxAgentRunUsage, InboxAgentsSnapshot, ProposalEvidence, ProposalKind,
     ProposalPayload, ProposalState, RunState, UpdateInboxAgentConfig,
 };
+use crate::ai::AiProvider;
 
 #[path = "agents/candidates.rs"]
 mod candidates;
@@ -22,6 +23,7 @@ use candidates::select_candidates;
 
 const RUNNER_ENABLED_KEY: &str = "inbox_agent_runner_enabled";
 const AI_CONFIG_KEY: &str = "inbox_agent_ai_config";
+const AI_PROVIDER_STORAGE_KEY: &str = "threestrands.settings.ai.provider";
 
 fn encode<T: Serialize>(value: &T) -> DbResult<String> {
     serde_json::to_string(value).map_err(|e| DatabaseError::Serialization(e.to_string()))
@@ -51,6 +53,54 @@ fn saved_ai_config_conn(conn: &Connection) -> DbResult<Option<AiRunConfig>> {
         )
         .optional()?;
     raw.as_deref().map(decode).transpose()
+}
+
+/// Persists `ai` (upserting `Some`, deleting `None`) and rewrites the
+/// `ai_config_json` of still-queued runs to match, so no queued run later
+/// executes with a superseded or disabled AI config. Runs in any other
+/// state keep their stored config.
+fn save_ai_config_conn(conn: &Connection, ai: Option<&AiRunConfig>) -> DbResult<()> {
+    let encoded = ai.map(encode).transpose()?;
+    if let Some(value) = encoded.as_deref() {
+        conn.execute(
+            "INSERT INTO compose_settings(key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![AI_CONFIG_KEY, value],
+        )?;
+    } else {
+        conn.execute(
+            "DELETE FROM compose_settings WHERE key = ?1",
+            [AI_CONFIG_KEY],
+        )?;
+    }
+    conn.execute(
+        "UPDATE inbox_agent_runs SET ai_config_json = ?1 WHERE state = 'queued'",
+        params![encoded],
+    )?;
+    Ok(())
+}
+
+/// Fail-closed backstop for when the frontend `save_inbox_agent_ai_config`
+/// sync fails after turning AI Provider off: `client_storage` is written
+/// via its own `client_storage_update` IPC before that sync runs, so a
+/// persisted provider of exactly `"none"` vetoes a stale saved config or
+/// a queued run's stored config. An absent row allows the saved config
+/// (legacy/headless behaviour); any other provider string also allows it.
+fn ai_config_allowed_by_client_storage_conn(
+    conn: &Connection,
+    cfg: &AiRunConfig,
+) -> DbResult<bool> {
+    if matches!(cfg.provider, AiProvider::None) {
+        return Ok(false);
+    }
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM client_storage WHERE key = ?1",
+            [AI_PROVIDER_STORAGE_KEY],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(raw.as_deref() != Some("none"))
 }
 
 fn default_config(agent_id: AgentId) -> InboxAgentConfig {
@@ -372,12 +422,7 @@ fn enqueue_run_conn(
     if agent_run_active_conn(conn, agent_id)? {
         return Ok(false);
     }
-    let effective_ai = match ai_config {
-        Some(cfg) => Some(encode(cfg)?),
-        None => saved_ai_config_conn(conn)?
-            .map(|cfg| encode(&cfg))
-            .transpose()?,
-    };
+    let effective_ai = ai_config.map(encode).transpose()?;
     let id = Uuid::new_v4().to_string();
     conn.execute(
         "INSERT INTO inbox_agent_runs(
@@ -674,21 +719,7 @@ impl Database {
     }
 
     pub fn save_inbox_agent_ai_config(&self, ai: Option<&AiRunConfig>) -> DbResult<()> {
-        self.with_transaction(|conn| {
-            if let Some(cfg) = ai {
-                conn.execute(
-                    "INSERT INTO compose_settings(key, value) VALUES (?1, ?2)
-                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    params![AI_CONFIG_KEY, encode(cfg)?],
-                )?;
-            } else {
-                conn.execute(
-                    "DELETE FROM compose_settings WHERE key = ?1",
-                    [AI_CONFIG_KEY],
-                )?;
-            }
-            Ok(())
-        })
+        self.with_transaction(|conn| save_ai_config_conn(conn, ai))
     }
 
     pub fn get_inbox_agent_config(&self, agent_id: AgentId) -> DbResult<InboxAgentConfig> {
@@ -763,13 +794,7 @@ impl Database {
         now: i64,
     ) -> DbResult<bool> {
         self.with_transaction(|conn| {
-            if let Some(cfg) = ai_config {
-                conn.execute(
-                    "INSERT INTO compose_settings(key, value) VALUES (?1, ?2)
-                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    params![AI_CONFIG_KEY, encode(cfg)?],
-                )?;
-            }
+            save_ai_config_conn(conn, ai_config)?;
             enqueue_run_conn(conn, agent_id, ai_config, account_id, now)
         })
     }
@@ -781,13 +806,7 @@ impl Database {
         now: i64,
     ) -> DbResult<usize> {
         self.with_transaction(|conn| {
-            if let Some(cfg) = ai_config {
-                conn.execute(
-                    "INSERT INTO compose_settings(key, value) VALUES (?1, ?2)
-                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    params![AI_CONFIG_KEY, encode(cfg)?],
-                )?;
-            }
+            save_ai_config_conn(conn, ai_config)?;
             let configs = load_configs_conn(conn)?;
             let mut count = 0usize;
             for cfg in configs {
@@ -819,11 +838,21 @@ impl Database {
             if !runner_enabled_conn(conn)? {
                 return Ok(());
             }
+            let saved_ai = saved_ai_config_conn(conn)?;
+            let scheduled_ai = match saved_ai {
+                Some(cfg) if ai_config_allowed_by_client_storage_conn(conn, &cfg)? => Some(cfg),
+                _ => None,
+            };
             let configs = load_configs_conn(conn)?;
             for cfg in configs {
                 if scheduled_config_due_conn(conn, &cfg, now)? {
-                    let _ =
-                        enqueue_run_conn(conn, cfg.agent_id, None, cfg.account_id.as_deref(), now)?;
+                    let _ = enqueue_run_conn(
+                        conn,
+                        cfg.agent_id,
+                        scheduled_ai.as_ref(),
+                        cfg.account_id.as_deref(),
+                        now,
+                    )?;
                 }
             }
             Ok(())
@@ -913,6 +942,10 @@ impl Database {
                 params![id, owner, lease_until, actual_start],
             )?;
             let ai_cfg = ai_json.as_deref().map(decode).transpose()?;
+            let ai_cfg = match ai_cfg {
+                Some(cfg) if ai_config_allowed_by_client_storage_conn(conn, &cfg)? => Some(cfg),
+                _ => None,
+            };
             Ok(Some((
                 InboxAgentRun {
                     id,
@@ -3220,6 +3253,245 @@ mod tests {
         );
         db.enqueue_due_scheduled_inbox_agents(now).unwrap();
         assert_eq!(queued_runs(&db), 1);
+    }
+
+    fn openai_ai_config(model: &str) -> AiRunConfig {
+        AiRunConfig {
+            provider: AiProvider::OpenAi,
+            model: model.into(),
+            fast_model: None,
+            model_price: None,
+            fast_model_price: None,
+            endpoint: None,
+            custom_endpoint_id: None,
+            reasoning: Default::default(),
+        }
+    }
+
+    fn insert_run_with_ai(
+        db: &Database,
+        id: &str,
+        state: &str,
+        ai: Option<&AiRunConfig>,
+        created_at: i64,
+        finished_at: Option<i64>,
+    ) {
+        let ai_json = ai.map(encode).transpose().unwrap();
+        db.connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO inbox_agent_runs(id, agent_id, state, ai_config_json, scanned_count, proposed_count, created_at, finished_at)
+                 VALUES (?1, 'stale_reads', ?2, ?3, 0, 0, ?4, ?5)",
+                params![id, state, ai_json, created_at, finished_at],
+            )
+            .unwrap();
+    }
+
+    fn run_ai_json(db: &Database, id: &str) -> Option<String> {
+        db.connection()
+            .unwrap()
+            .query_row(
+                "SELECT ai_config_json FROM inbox_agent_runs WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    fn saved_ai_config(db: &Database) -> Option<AiRunConfig> {
+        let conn = db.connection().unwrap();
+        saved_ai_config_conn(&conn).unwrap()
+    }
+
+    fn set_client_ai_provider(db: &Database, value: &str) {
+        db.connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO client_storage(key, value, updated_at) VALUES (?1, ?2, '2026-11-25T10:00:00Z')
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                params![AI_PROVIDER_STORAGE_KEY, value],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn save_none_clears_saved_config_and_queued_runs_but_not_completed_runs() {
+        let db = Database::open_memory();
+        let old = openai_ai_config("gpt-4o-mini");
+        db.save_inbox_agent_ai_config(Some(&old)).unwrap();
+        insert_run_with_ai(&db, "queued-1", "queued", Some(&old), 100, None);
+        insert_run_with_ai(&db, "done-1", "completed", Some(&old), 90, Some(95));
+
+        db.save_inbox_agent_ai_config(None).unwrap();
+
+        assert!(saved_ai_config(&db).is_none());
+        assert_eq!(run_ai_json(&db, "queued-1"), None);
+        assert_eq!(
+            run_ai_json(&db, "done-1"),
+            Some(encode(&old).unwrap()),
+            "completed runs keep their stored config"
+        );
+    }
+
+    #[test]
+    fn save_some_updates_queued_runs_to_the_new_config() {
+        let db = Database::open_memory();
+        let old = openai_ai_config("gpt-4o-mini");
+        let new = openai_ai_config("gpt-4o");
+        insert_run_with_ai(&db, "queued-1", "queued", Some(&old), 100, None);
+        insert_run_with_ai(&db, "done-1", "completed", Some(&old), 90, Some(95));
+
+        db.save_inbox_agent_ai_config(Some(&new)).unwrap();
+
+        assert_eq!(
+            saved_ai_config(&db).map(|cfg| cfg.model),
+            Some("gpt-4o".to_string())
+        );
+        assert_eq!(run_ai_json(&db, "queued-1"), Some(encode(&new).unwrap()));
+        assert_eq!(
+            run_ai_json(&db, "done-1"),
+            Some(encode(&old).unwrap()),
+            "completed runs keep their stored config"
+        );
+    }
+
+    #[test]
+    fn manual_run_with_none_never_falls_back_to_the_saved_config() {
+        let db = Database::open_memory();
+        let old = openai_ai_config("gpt-4o-mini");
+        db.save_inbox_agent_ai_config(Some(&old)).unwrap();
+
+        assert!(db
+            .enqueue_inbox_agent_run(AgentId::StaleReads, None, None, 1000)
+            .unwrap());
+        assert!(
+            saved_ai_config(&db).is_none(),
+            "a manual run with AI off clears the stale saved config"
+        );
+
+        let (run, ai_cfg) = db
+            .claim_inbox_agent_run("test-owner", 1000)
+            .unwrap()
+            .expect("the manual run is claimable");
+        assert_eq!(run.agent_id, AgentId::StaleReads);
+        assert!(ai_cfg.is_none());
+    }
+
+    #[test]
+    fn run_all_with_none_never_falls_back_to_the_saved_config() {
+        let db = Database::open_memory();
+        schedule_stale_reads(&db, None);
+        let old = openai_ai_config("gpt-4o-mini");
+        db.save_inbox_agent_ai_config(Some(&old)).unwrap();
+
+        assert_eq!(
+            db.enqueue_enabled_inbox_agent_runs(None, None, 1000)
+                .unwrap(),
+            1
+        );
+        assert!(
+            saved_ai_config(&db).is_none(),
+            "run-all with AI off clears the stale saved config"
+        );
+        let stored = {
+            let conn = db.connection().unwrap();
+            conn.query_row(
+                "SELECT ai_config_json FROM inbox_agent_runs
+                 WHERE state = 'queued' AND agent_id = 'stale_reads'",
+                [],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(stored, None);
+
+        let (_, ai_cfg) = db
+            .claim_inbox_agent_run("test-owner", 1000)
+            .unwrap()
+            .expect("the run-all run is claimable");
+        assert!(ai_cfg.is_none());
+    }
+
+    #[test]
+    fn scheduled_run_uses_saved_config_when_client_provider_is_not_none() {
+        for provider_row in [None, Some("openai")] {
+            let db = Database::open_memory();
+            schedule_stale_reads(&db, None);
+            let cfg = openai_ai_config("gpt-4o-mini");
+            db.save_inbox_agent_ai_config(Some(&cfg)).unwrap();
+            if let Some(value) = provider_row {
+                set_client_ai_provider(&db, value);
+            }
+
+            db.enqueue_due_scheduled_inbox_agents(1_000_000).unwrap();
+            assert_eq!(queued_runs(&db), 1, "provider_row = {provider_row:?}");
+
+            let (_, ai_cfg) = db
+                .claim_inbox_agent_run("test-owner", 1_000_000)
+                .unwrap()
+                .expect("the scheduled run is claimable");
+            let claimed = ai_cfg.expect("saved AI config is passed through");
+            assert_eq!(claimed.provider, AiProvider::OpenAi);
+            assert_eq!(claimed.model, "gpt-4o-mini");
+        }
+    }
+
+    #[test]
+    fn scheduled_enqueue_and_claim_veto_ai_config_when_client_provider_is_none() {
+        // The reported bug: client_storage says "none" but the saved
+        // AI_CONFIG_KEY row was never deleted.
+        let db = Database::open_memory();
+        schedule_stale_reads(&db, None);
+        let cfg = openai_ai_config("gpt-4o-mini");
+        db.save_inbox_agent_ai_config(Some(&cfg)).unwrap();
+        set_client_ai_provider(&db, "none");
+        assert!(
+            saved_ai_config(&db).is_some(),
+            "the stale saved config is still present"
+        );
+
+        db.enqueue_due_scheduled_inbox_agents(1_000_000).unwrap();
+        assert_eq!(
+            queued_runs(&db),
+            1,
+            "the due run is still enqueued, without AI"
+        );
+        let (_, ai_cfg) = db
+            .claim_inbox_agent_run("test-owner", 1_000_000)
+            .unwrap()
+            .expect("the scheduled run is claimable");
+        assert!(
+            ai_cfg.is_none(),
+            "the old provider must never reach the executor"
+        );
+
+        // A run queued with a provider before AI was turned off is also
+        // claimed without AI once client_storage says "none".
+        let db = Database::open_memory();
+        assert!(db
+            .enqueue_inbox_agent_run(AgentId::StaleReads, Some(&cfg), None, 100)
+            .unwrap());
+        set_client_ai_provider(&db, "none");
+
+        let (_, ai_cfg) = db
+            .claim_inbox_agent_run("test-owner", 100)
+            .unwrap()
+            .expect("the queued run is claimable");
+        assert!(ai_cfg.is_none());
+    }
+
+    #[test]
+    fn claim_vetoes_a_none_provider_config() {
+        let db = Database::open_memory();
+        let mut cfg = openai_ai_config("gpt-4o-mini");
+        cfg.provider = AiProvider::None;
+        insert_run_with_ai(&db, "queued-1", "queued", Some(&cfg), 100, None);
+
+        let (_, ai_cfg) = db
+            .claim_inbox_agent_run("test-owner", 100)
+            .unwrap()
+            .expect("the queued run is claimable");
+        assert!(ai_cfg.is_none());
     }
 
     fn seed_sent_thread(
