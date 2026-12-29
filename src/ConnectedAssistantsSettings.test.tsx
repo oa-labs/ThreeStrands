@@ -198,7 +198,6 @@ describe("connected assistants settings", () => {
   it("shows the enable toggle with help text about faked names and same-user cache access", async () => {
     installMocks();
     render(<SettingsHarness initialSection="connectedAssistants" />);
-    // Find the dialog
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
     const toggle = within(dialog).getByRole("checkbox", {
       name: "Allow AI assistants on this computer to use ThreeStrands",
@@ -206,9 +205,8 @@ describe("connected assistants settings", () => {
     expect(toggle).toHaveAccessibleDescription();
     expect(toggle).toHaveAccessibleDescription(/Client names are whatever the assistant claims/);
     expect(toggle).toHaveAccessibleDescription(/any program running as you can already read/);
-    // The heading for the section
     expect(
-      within(dialog).getByRole("heading", { name: "Connected Assistants", level: 2 }),
+      within(dialog).getByRole("heading", { name: "Access & Permissions", level: 2 }),
     ).toBeInTheDocument();
   });
 
@@ -242,9 +240,8 @@ describe("connected assistants settings", () => {
         },
       ],
     });
-    render(<SettingsHarness initialSection="connectedAssistants" />);
+    render(<SettingsHarness initialSection="connectedAssistantsTokens" />);
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
-    // Two elements with Claude Desktop: one for the client list, one for the setup snippet.
     const claudeMatches = await within(dialog).findAllByText("Claude Desktop");
     expect(claudeMatches.length).toBeGreaterThan(0);
     // A remembered "allowed" is shown as asking each connection: the
@@ -298,14 +295,14 @@ describe("connected assistants settings", () => {
         },
       ],
     });
-    render(<SettingsHarness initialSection="connectedAssistants" />);
+    render(<SettingsHarness initialSection="connectedAssistantsTokens" />);
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
     expect(await within(dialog).findByText("search_threads")).toBeInTheDocument();
     expect(within(dialog).getByText("list_threads")).toBeInTheDocument();
     expect(within(dialog).getByText(/by Claude Desktop/)).toBeInTheDocument();
   });
 
-  it("shows copyable setup for all four clients with the installed path and --launch", async () => {
+  it("shows one selected client setup at a time and switches between clients", async () => {
     installMocks({
       settings: { ...baseSettings, enabled: true },
       setupInfo: {
@@ -316,37 +313,40 @@ describe("connected assistants settings", () => {
         claudeDesktopInstalled: false,
       },
     });
-    render(<SettingsHarness initialSection="connectedAssistants" />);
+    render(<SettingsHarness initialSection="connectedAssistantsSetup" />);
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
     expect(await within(dialog).findByText("Set Up a Client")).toBeInTheDocument();
-    // Search for snippet headings via their visible titles (each appears once in this empty-clients state)
-    expect(within(dialog).getByText("Claude Desktop")).toBeInTheDocument();
-    expect(within(dialog).getByText("Claude Code")).toBeInTheDocument();
-    expect(within(dialog).getByText("Cursor")).toBeInTheDocument();
-    expect(within(dialog).getByText("VS Code")).toBeInTheDocument();
-    expect(
-      within(dialog).getByRole("button", { name: "Copy Claude Code Command" }),
-    ).toHaveAccessibleDescription();
-    // The executable path appears in the header line and in code blocks
-    const pathMatches = within(dialog).getAllByText(/\/Applications\/ThreeStrands\.app/);
-    expect(pathMatches.length).toBeGreaterThan(0);
-    // The setup text contains mcp --launch
+
+    const picker = within(dialog).getByRole("combobox", { name: "Assistant Client" });
+    expect(picker).toHaveValue("claude-desktop");
+    expect(within(dialog).getByRole("button", { name: "Copy Claude Desktop Config" })).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Copy Claude Code Command" })).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: "Copy Cursor Config" })).toBeNull();
+
+    fireEvent.change(picker, { target: { value: "claude-code" } });
+    expect(within(dialog).getByRole("button", { name: "Copy Claude Code Command" })).toHaveAccessibleDescription();
+    expect(within(dialog).queryByRole("button", { name: "Copy Claude Desktop Config" })).toBeNull();
     await waitFor(() => {
       const codes = dialog.querySelectorAll("code");
-      let found = false;
-      codes.forEach((code) => {
-        if (code.textContent?.includes("mcp") && code.textContent?.includes("--launch")) {
-          found = true;
-        }
-      });
-      expect(found).toBe(true);
+      expect(
+        Array.from(codes).some(
+          (code) => code.textContent?.includes("mcp") && code.textContent?.includes("--launch"),
+        ),
+      ).toBe(true);
     });
+
+    fireEvent.change(picker, { target: { value: "cursor" } });
+    expect(within(dialog).getByRole("button", { name: "Copy Cursor Config" })).toBeInTheDocument();
+    fireEvent.change(picker, { target: { value: "vscode" } });
+    expect(within(dialog).getByRole("button", { name: "Copy VS Code Config" })).toBeInTheDocument();
   });
 
-  it("offers Test Connection", async () => {
+  it("offers Test Connection inside Connection Details & Diagnostics", async () => {
     installMocks({ settings: { ...baseSettings, enabled: true } });
-    render(<SettingsHarness initialSection="connectedAssistants" />);
+    render(<SettingsHarness initialSection="connectedAssistantsSetup" />);
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    const summary = await within(dialog).findByText("Connection Details & Diagnostics");
+    fireEvent.click(summary);
     const button = await within(dialog).findByRole("button", { name: "Test Connection" });
     expect(button).toHaveAccessibleDescription(/Last session seen/);
     fireEvent.click(button);
@@ -454,7 +454,7 @@ describe("connected assistants settings", () => {
         claudeDesktopInstalled: true,
       },
     });
-    render(<SettingsHarness initialSection="connectedAssistants" />);
+    render(<SettingsHarness initialSection="connectedAssistantsSetup" />);
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
     const button = await within(dialog).findByRole("button", { name: "Add to Claude Desktop" });
     expect(button).toHaveAccessibleDescription(/Builds a three-strands\.mcpb bundle/);
@@ -476,7 +476,7 @@ describe("connected assistants settings", () => {
         claudeDesktopInstalled: false,
       },
     });
-    render(<SettingsHarness initialSection="connectedAssistants" />);
+    render(<SettingsHarness initialSection="connectedAssistantsSetup" />);
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
     expect(await within(dialog).findByText(/Claude Desktop isn't installed on this computer/)).toBeInTheDocument();
     expect(within(dialog).queryByRole("button", { name: "Add to Claude Desktop" })).toBeNull();
@@ -505,7 +505,7 @@ describe("connected assistants settings", () => {
         pathExportHint: 'export PATH="$HOME/.local/bin:$PATH"',
       },
     });
-    render(<SettingsHarness initialSection="connectedAssistants" />);
+    render(<SettingsHarness initialSection="connectedAssistantsSetup" />);
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
     const button = await within(dialog).findByRole("button", { name: "Install CLI Command" });
     expect(button).toHaveAccessibleDescription(/Symlinks threestrands into ~\/\.local\/bin/);
@@ -534,15 +534,14 @@ describe("connected assistants settings", () => {
       },
       cliInstallError: "refusing to overwrite existing non-symlink file",
     });
-    render(<SettingsHarness initialSection="connectedAssistants" />);
+    render(<SettingsHarness initialSection="connectedAssistantsSetup" />);
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
     fireEvent.click(await within(dialog).findByRole("button", { name: "Install CLI Command" }));
     const alert = await within(dialog).findByRole("alert");
     expect(alert).toHaveTextContent("refusing to overwrite existing non-symlink file");
   });
 
-  it("shows Codex setup, CLI token snippet, and Agent Skill controls", async () => {
-    const rawToken = "ts_tok_cli-test-secret";
+  it("shows Codex setup and Agent Skill controls on Client Setup & Remote", async () => {
     const writeText = vi.fn(async () => undefined);
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText },
@@ -560,24 +559,13 @@ describe("connected assistants settings", () => {
         cliInstalledPath: "/Users/test/.local/bin/threestrands",
         cliInPath: true,
       },
-      createdToken: {
-        token: {
-          id: "tok-cli",
-          label: "Shell agent",
-          accessLevel: "read_organize",
-          visibleAccounts: null,
-          createdAt: "2026-12-26T10:00:00Z",
-          lastUsedAt: null,
-          revokedAt: null,
-        },
-        rawToken,
-      },
     });
-    render(<SettingsHarness initialSection="connectedAssistants" />);
+    render(<SettingsHarness initialSection="connectedAssistantsSetup" />);
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
 
-    // Codex MCP setup snippet.
-    expect(await within(dialog).findByText("Codex")).toBeInTheDocument();
+    // Codex MCP setup snippet via the client picker.
+    const picker = await within(dialog).findByRole("combobox", { name: "Assistant Client" });
+    fireEvent.change(picker, { target: { value: "codex" } });
     expect(
       within(dialog).getByText(
         "codex mcp add threestrands -- /Applications/ThreeStrands.app/Contents/MacOS/ThreeStrands mcp --launch",
@@ -595,18 +583,6 @@ describe("connected assistants settings", () => {
         "---\nname: threestrands\ndescription: ThreeStrands skill\n---\n",
       );
     });
-
-    // Created token banner includes both MCP and CLI snippets.
-    fireEvent.change(within(dialog).getByLabelText("Token Label"), {
-      target: { value: "Shell agent" },
-    });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Create Token" }));
-    expect(
-      await within(dialog).findByText(
-        new RegExp(`export THREESTRANDS_MCP_TOKEN=${rawToken}\\s+threestrands status`),
-      ),
-    ).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "Copy CLI env snippet" })).toBeInTheDocument();
   });
 
   it("toggles and configures the loopback Streamable HTTP endpoint", async () => {
@@ -621,13 +597,16 @@ describe("connected assistants settings", () => {
         httpEndpoint: null,
       },
     });
-    render(<SettingsHarness initialSection="connectedAssistants" />);
+    render(<SettingsHarness initialSection="connectedAssistantsSetup" />);
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
+
+    const picker = await within(dialog).findByRole("combobox", { name: "Assistant Client" });
+    fireEvent.change(picker, { target: { value: "remote-http" } });
 
     const toggle = await within(dialog).findByRole("checkbox", {
       name: /Enable local Streamable HTTP MCP listener/,
     });
-    expect(toggle).toHaveAccessibleDescription(/127\.0\.0\.1/);
+    expect(toggle).toHaveAccessibleDescription(/Loopback endpoint/);
     fireEvent.click(toggle);
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledWith("mcp_save_settings", {
@@ -652,7 +631,7 @@ describe("connected assistants settings", () => {
     });
   });
 
-  it("creating a token shows the one-time secret and env snippet, dismissing hides it, and nothing is persisted", async () => {
+  it("creating a token shows the one-time secret, MCP and CLI snippets, dismissing hides it, and nothing is persisted", async () => {
     const rawToken = "ts_tok_test-secret-value";
     installMocks({
       settings: { ...baseSettings, enabled: true },
@@ -669,7 +648,7 @@ describe("connected assistants settings", () => {
         rawToken,
       },
     });
-    render(<SettingsHarness initialSection="connectedAssistants" />);
+    render(<SettingsHarness initialSection="connectedAssistantsTokens" />);
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
     const labelInput = await within(dialog).findByLabelText("Token Label");
     fireEvent.change(labelInput, { target: { value: "Headless laptop" } });
@@ -682,6 +661,9 @@ describe("connected assistants settings", () => {
     expect(dialog).toHaveTextContent(
       `THREESTRANDS_MCP_TOKEN=${rawToken} /Applications/ThreeStrands.app/Contents/MacOS/ThreeStrands mcp`,
     );
+    expect(
+      within(dialog).getByRole("button", { name: "Copy CLI env snippet" }),
+    ).toBeInTheDocument();
     expect(invoke).toHaveBeenCalledWith("mcp_create_token", {
       label: "Headless laptop",
       accessLevel: "read_organize",
@@ -752,7 +734,7 @@ describe("connected assistants settings", () => {
         },
       ],
     });
-    render(<SettingsHarness initialSection="connectedAssistants" />);
+    render(<SettingsHarness initialSection="connectedAssistantsTokens" />);
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
     const firstRow = (await within(dialog).findByText("Headless laptop")).closest(
       ".settings-item",
@@ -788,7 +770,7 @@ describe("connected assistants settings", () => {
         },
       ],
     });
-    render(<SettingsHarness initialSection="connectedAssistants" />);
+    render(<SettingsHarness initialSection="connectedAssistantsTokens" />);
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
     const revokeButton = await within(dialog).findByRole("button", {
       name: "Revoke Headless laptop",
@@ -815,7 +797,7 @@ describe("connected assistants settings", () => {
 
   it("attaches the token help text to the label input and access level selector", async () => {
     installMocks({ settings: { ...baseSettings, enabled: true } });
-    render(<SettingsHarness initialSection="connectedAssistants" />);
+    render(<SettingsHarness initialSection="connectedAssistantsTokens" />);
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
     const labelInput = await within(dialog).findByLabelText("Token Label");
     expect(labelInput).toHaveAccessibleDescription();

@@ -97,13 +97,13 @@ Open **Agents** (<kbd>7</kbd>) to enable, configure, or pause **Stale Reads Summ
 
 ## Connected Assistants {#connected-assistants}
 
-Connect an assistant on this computer in **Settings → AI Features → Connected Assistants**. Turn on **Allow AI assistants on this computer to use ThreeStrands** (off by default).
+Connect an assistant on this computer in **Settings → Connected Assistants** (**Access & Permissions**, **Client Setup & Remote**, and **Tokens & Activity**). On **Access & Permissions**, turn on **Allow AI assistants on this computer to use ThreeStrands** (off by default).
 
-Use **Access Level** to choose what assistants can do, **Mail Accounts** to choose which accounts they can see, and **What Assistants Can See** to control access to Calendar, Tasks, Notes, and Contacts. Notes marked **Exclude from AI** stay hidden. ThreeStrands asks you to approve each email or invitation an assistant wants to send. In **Connected Clients**, use **Disconnect** to close an assistant’s current sessions or **Forget** to require a fresh approval the next time it connects.
+Use **Access Level** to choose what assistants can do, **Mail Accounts** to choose which accounts they can see, and **What Assistants Can See** to control access to Calendar, Tasks, Notes, and Contacts. Notes marked **Exclude from AI** stay hidden. ThreeStrands asks you to approve each email or invitation an assistant wants to send. In **Tokens & Activity → Connected Clients**, use **Disconnect** to close an assistant’s current sessions or **Forget** to require a fresh approval the next time it connects.
 
 ### Connect via MCP {#connect-via-mcp}
 
-Under **Set Up a Client**:
+On **Client Setup & Remote**, choose your client under **Set Up a Client**:
 
 - **Claude Desktop** — click **Add to Claude Desktop** (when installed), or copy the JSON configuration.
 - **Claude Code** — copy the command from Settings, or run:
@@ -124,9 +124,9 @@ When an assistant first connects interactively, review its request in ThreeStran
 
 ### Use the CLI and Headless Daemon {#use-the-cli-and-headless-daemon}
 
-On macOS, click **Install CLI Command** in **Settings → AI Features → Connected Assistants** (or run `"/Applications/ThreeStrands.app/Contents/MacOS/threestrands" install-cli`) to symlink `threestrands` into `~/.local/bin` without admin privileges.
+On macOS, click **Install CLI Command** in **Settings → Connected Assistants → Client Setup & Remote** (or run `"/Applications/ThreeStrands.app/Contents/MacOS/threestrands" install-cli`) to symlink `threestrands` into `~/.local/bin` without admin privileges.
 
-For scripts, scheduled jobs, or shell-based assistants, create a revocable **Access Token** (capped at **Read Only** or **Read and Organize** — tokens can never send mail), set `THREESTRANDS_MCP_TOKEN`, and run CLI commands:
+For scripts, scheduled jobs, or shell-based assistants, create a revocable **Access Token** on **Tokens & Activity** (capped at **Read Only** or **Read and Organize** — tokens can never send mail), set `THREESTRANDS_MCP_TOKEN`, and run CLI commands:
 
 ```sh
 export THREESTRANDS_MCP_TOKEN="ts_tok_..."
@@ -147,14 +147,14 @@ threestrands skill install --target codex           # ~/.codex/skills/threestran
 threestrands skill install --target cursor          # ~/.cursor/skills/threestrands/SKILL.md
 ```
 
-Run `threestrands skill` to print the guide to stdout, or click **Copy SKILL.md** in **Settings → AI Features → Connected Assistants**. The source file also lives in `skills/threestrands/SKILL.md` in the repository.
+Run `threestrands skill` to print the guide to stdout, or click **Copy SKILL.md** in **Settings → Connected Assistants → Client Setup & Remote**. The source file also lives in `skills/threestrands/SKILL.md` in the repository.
 
 ### Connect Remote Assistants (Grok Bot / Streamable HTTP) {#connect-remote-assistants}
 
 Remote assistants such as Grok Bot connect over **Streamable HTTP** with Bearer token authentication. ThreeStrands can serve an optional **loopback-only** endpoint (`127.0.0.1:<port>/mcp`) while your desktop app or headless daemon runs:
 
-1. Create an **Access Token** (**Read Only** or **Read and Organize**) in **Settings → AI Features → Connected Assistants** (or offline with `threestrands token create`).
-2. Turn on **Enable local Streamable HTTP MCP listener (127.0.0.1 only)** in Settings (default port `8787`), or run:
+1. Create an **Access Token** (**Read Only** or **Read and Organize**) in **Settings → Connected Assistants → Tokens & Activity** (or offline with `threestrands token create`).
+2. Select **Remote Assistant (Grok Bot / Streamable HTTP)** on **Client Setup & Remote** and turn on **Enable local Streamable HTTP MCP listener (127.0.0.1 only)** (default port `8787`), or run:
 
    ```sh
    threestrands daemon --http 127.0.0.1:8787

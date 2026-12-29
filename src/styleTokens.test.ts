@@ -693,4 +693,13 @@ describe("component sizes", () => {
     expect(value(metadata, "margin-block-start")).toBe("var(--space-1)");
     expect(value(".modal-form select.follow-through-item-kind", "margin-inline-start")).toBe("auto");
   });
+
+  it("prevents long settings snippets from overflowing the panel width", () => {
+    expect(value(".settings-panel", "min-width")).toBe("0");
+    expect(value(".settings-section", "min-width")).toBe("0");
+    expect(value(".settings-item", "min-width")).toBe("0");
+    expect(value(".settings-item-control", "flex-wrap")).toBe("wrap");
+    expect(value(".settings-code-block", "max-width")).toBe("100%");
+    expect(value(".settings-code-block", "overflow-x")).toBe("auto");
+  });
 });

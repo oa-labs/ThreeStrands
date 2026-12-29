@@ -202,10 +202,11 @@
 .organization-update-status { flex: 1 1 13rem; min-width: 0; font-size: var(--text-body); }
 .organization-update-status > [role="status"] { font-weight: var(--weight-semibold); }
 .organization-update-stop { color: var(--error); min-height: var(--control-h-sm); }
-.settings-copy-details { width: 100%; }
+.settings-copy-details { width: 100%; min-width: 0; max-width: 100%; }
 .settings-copy-details > summary { cursor: pointer; }
 .settings-copy-details-row { display: flex; flex-wrap: wrap; align-items: start; gap: var(--space-2); margin-top: var(--space-1); }
 .settings-copy-details-row > code { flex: 1 1 13rem; min-width: 0; user-select: text; }
+.settings-code-block { width: 100%; max-width: 100%; margin: var(--space-1) 0 0; padding: var(--space-2) var(--space-2-5); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-family: var(--font-mono); font-size: var(--text-secondary); line-height: var(--leading-normal); overflow-x: auto; box-sizing: border-box; user-select: text; }
 .organization-update-message, .oauth-client-removal-hint { width: 100%; margin: 0; overflow-wrap: anywhere; }
 .oauth-clients-section .oauth-client-row-usage { color: var(--text); font-size: var(--text-secondary); }
 .oauth-clients-list { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
@@ -381,7 +382,7 @@
 .settings-nav-item:hover svg { color: var(--secondary); }
 .settings-nav-item.active svg { color: var(--accent); }
 .settings-nav-empty { margin: var(--space-1) var(--space-2-5); color: var(--muted); font-size: var(--text-secondary); }
-.settings-panel { font-size: var(--text-body); min-height: 0; overflow-y: auto; padding: 0 var(--pane-inset) var(--pane-end-padding); scroll-padding-top: 92px; }
+.settings-panel { font-size: var(--text-body); min-width: 0; min-height: 0; overflow-y: auto; padding: 0 var(--pane-inset) var(--pane-end-padding); scroll-padding-top: 92px; }
 .settings-page-header { position: sticky; z-index: var(--z-local-front); top: 0; display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-5); margin: 0 calc(var(--space-1) * -1) var(--space-3); padding: var(--space-2) var(--space-1) var(--space-3); border-bottom: 1px solid var(--border); background: var(--raised); }
 .settings-page-icon { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; width: var(--control-h); height: var(--control-h); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); margin-right: calc(var(--space-2) * -1); }
 .settings-page-title { flex: 1; min-width: 0; }
@@ -391,7 +392,7 @@
 .settings-save-note { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--muted); font-size: var(--text-meta); white-space: nowrap; }
 .settings-search-empty { display: grid; justify-items: start; gap: var(--space-2); padding: var(--space-8) 0; }
 .settings-search-empty p { margin: 0; color: var(--muted); font-size: var(--text-body); }
-.settings-section { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); }
+.settings-section { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); width: 100%; min-width: 0; }
 .settings-section h3 { margin: var(--space-4) 0 0; color: var(--muted); }
 .settings-section h3:first-child { margin-top: 0; }
 /* Stacked sections on one page (Appearance, then Reading) keep the same
@@ -408,7 +409,7 @@
 }
 .settings-field input:not([type="checkbox"]):not([type="radio"]):not([type="range"]) { height: var(--control-h); }
 .settings-field select { width: 100%; }
-.settings-hint, .settings-section p.settings-hint { color: var(--muted); font-size: var(--text-secondary); }
+.settings-hint, .settings-section p.settings-hint { color: var(--muted); font-size: var(--text-secondary); min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .settings-field { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); width: 100%; font-size: var(--text-body); }
 .settings-field > span, .settings-field > label { color: var(--muted); }
 .settings-field input { width: 100%; }
@@ -444,14 +445,14 @@
    "Default" status mid-line. Full width lets space-between push it right. */
 .settings-default-app-row { width: 100%; }
 .settings-field.settings-field-inline input { width: 76px; }
-.settings-row { display: flex; align-items: center; gap: var(--space-2-5); }
+.settings-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2-5); min-width: 0; }
 /* One setting: its control row with the help text tucked directly beneath, and
    a clearly larger gap before the next setting so each hint reads as its own. */
 .reading-settings { width: 100%; max-width: 640px; }
-.settings-item { display: flex; flex-direction: column; gap: var(--space-1); width: 100%; }
+.settings-item { display: flex; flex-direction: column; gap: var(--space-1); width: 100%; min-width: 0; }
 .settings-item + .settings-item { margin-top: var(--space-4); }
 .settings-item .settings-switch { padding: 0; }
-.settings-item-control { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); width: 100%; min-height: var(--control-h); font-size: var(--text-body); }
+.settings-item-control { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3); width: 100%; min-width: 0; min-height: var(--control-h); font-size: var(--text-body); }
 .settings-item-control select { width: auto; }
 .settings-item-control input[type="number"] { width: 64px; height: var(--control-h); padding: 0 var(--space-2); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); color: var(--text); background-color: var(--input); font-size: var(--text-body); }
 .settings-radio-row { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); font-size: var(--text-body); }

@@ -293,11 +293,13 @@ describe("settings section navigation", () => {
       "Mail Accounts", "Calendar Accounts", "Organizations",
       "Reading & Triage", "Split Inboxes", "Muted Senders", "Signatures", "Snippets", "Writing Profile", "Notes",
       "Profiles", "Account Defaults", "Meeting Types",
-      "Providers", "Settings & Models", "Activity", "Connected Assistants",
+      "Providers", "Settings & Models", "Activity",
+      "Access & Permissions", "Client Setup & Remote", "Tokens & Activity",
       "Replicated Sync",
       "Privacy", "Diagnostics", "App Profiles", "Data Transfer",
     ]);
     expect(within(nav).getByText("AI Features")).toBeInTheDocument();
+    expect(within(nav).getByText("Connected Assistants")).toBeInTheDocument();
   });
 
   it("opens Organizations from Mail Accounts and shows the join-code workflow", async () => {

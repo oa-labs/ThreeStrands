@@ -28,6 +28,8 @@ export const SETTINGS_HELP: Record<SettingsSection, { slug: string; section?: st
   aiSettings: { slug: "ai", section: "set-up-a-provider" },
   aiActivity: { slug: "ai", section: "usage-and-cost" },
   connectedAssistants: { slug: "ai", section: "connected-assistants" },
+  connectedAssistantsSetup: { slug: "ai", section: "connect-via-mcp" },
+  connectedAssistantsTokens: { slug: "ai", section: "use-the-cli-and-headless-daemon" },
   privacy: { slug: "privacy" },
   diagnostics: { slug: "troubleshooting" },
   appProfiles: { slug: "getting-started", section: "app-profiles" },

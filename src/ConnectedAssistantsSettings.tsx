@@ -121,10 +121,31 @@ function setupSnippets(executablePath: string) {
   ];
 }
 
+export type ConnectedAssistantsPage = "access" | "setup" | "tokens";
+
+type ClientSetupId =
+  | "claude-desktop"
+  | "claude-code"
+  | "codex"
+  | "cursor"
+  | "vscode"
+  | "remote-http";
+
+const CLIENT_OPTIONS: Array<{ id: ClientSetupId; label: string }> = [
+  { id: "claude-desktop", label: "Claude Desktop" },
+  { id: "claude-code", label: "Claude Code" },
+  { id: "codex", label: "Codex" },
+  { id: "cursor", label: "Cursor" },
+  { id: "vscode", label: "VS Code" },
+  { id: "remote-http", label: "Remote Assistant (Grok Bot / Streamable HTTP)" },
+];
+
 export function ConnectedAssistantsSettings({
+  page = "access",
   accounts,
   calendarAccounts = [],
 }: {
+  page?: ConnectedAssistantsPage;
   accounts: Account[];
   calendarAccounts?: CalendarAccount[];
 }) {
@@ -149,6 +170,7 @@ export function ConnectedAssistantsSettings({
   const [createdToken, setCreatedToken] = useState<CreatedMcpToken | null>(null);
   const [confirmingRevokeId, setConfirmingRevokeId] = useState<string | null>(null);
   const [httpPortInput, setHttpPortInput] = useState("8787");
+  const [selectedClient, setSelectedClient] = useState<ClientSetupId>("claude-desktop");
 
   const refresh = useCallback(async () => {
     try {
@@ -490,161 +512,485 @@ export function ConnectedAssistantsSettings({
   );
   const mailOwnerLower = new Set(accounts.map((a) => a.email.toLowerCase()));
 
-  return (
-    <section className="settings-section" aria-label="Connected Assistants">
-      <h3>Allow Assistants on This Computer</h3>
+  const activeSnippet = snippets.find((item) => item.id === selectedClient) ?? null;
 
-      <label className="settings-switch">
-        <span id="mcp-enable-label">Allow AI assistants on this computer to use ThreeStrands</span>
-        <input
-          type="checkbox"
-          aria-labelledby="mcp-enable-label"
-          aria-describedby="mcp-enable-hint mcp-enable-trust-hint"
-          checked={enabled}
-          disabled={busy !== null && busy !== "enabled"}
-          onChange={(event) => void toggleEnabled(event.target.checked)}
-        />
-      </label>
-      <span className="settings-hint" id="mcp-enable-hint">
-        Off by default. Turning it on starts a local listener that only your user can reach. Assistants can search and read mail and prepare drafts, but sends always ask you in ThreeStrands.
-      </span>
-      <span className="settings-hint" id="mcp-enable-trust-hint">
-        Client names are whatever the assistant claims, so the name can be faked. The listener keeps other users out, but any program running as you can already read the local mail cache. This control makes access visible and revocable; it is not a defense against malware running as you.
-      </span>
+  const renderErrors = () => (
+    <>
       {actionError ? (
         <p className="form-error" role="alert">{actionError}</p>
       ) : null}
       {loadError ? (
         <p className="form-error" role="alert">{loadError}</p>
       ) : null}
+    </>
+  );
 
-      <h3 id="mcp-access-heading">Access Level</h3>
-      <p className="settings-hint" id="mcp-access-hint">
-        Choose what assistants may do. You can change this any time; new sessions use the new level.
-      </p>
-      <div className="settings-radio-list" role="radiogroup" aria-labelledby="mcp-access-heading" aria-describedby="mcp-access-hint">
-        {ACCESS_LEVELS.map((level) => (
-          <label key={level.value} className="settings-radio-option">
-            <input
-              type="radio"
-              name="mcp-access-level"
-              value={level.value}
-              aria-labelledby={`mcp-access-${level.value}-label`}
-              aria-describedby={`mcp-access-${level.value}-hint`}
-              checked={accessLevel === level.value}
-              disabled={!enabled || busy !== null}
-              onChange={() => settings && void saveSettings({ ...settings, accessLevel: level.value })}
-            />
-            <span id={`mcp-access-${level.value}-label`}>{level.label}</span>
-            <span className="settings-hint" id={`mcp-access-${level.value}-hint`}>
-              {level.description}
-            </span>
-          </label>
-        ))}
-      </div>
-      <p className="settings-hint" aria-live="polite">
-        Current level: {accessLevelLabel(accessLevel)}
-      </p>
+  if (page === "access") {
+    return (
+      <section className="settings-section" aria-label="Access & Permissions">
+        <h3>Allow Assistants on This Computer</h3>
 
-      <h3>Accounts</h3>
-      <p className="settings-hint" id="mcp-accounts-hint">
-        Which accounts assistants can see. Mail accounts give mail and task access; a calendar account listed as tasks only gives access only to tasks owned by that calendar account. Checking every account stores “all visible” so new accounts start visible. Unchecking any account hides the rest, including new ones.
-      </p>
-      <div aria-describedby="mcp-accounts-hint">
-        {taskOwners.length === 0 ? (
-          <p className="settings-hint">No accounts are connected.</p>
+        <label className="settings-switch">
+          <span id="mcp-enable-label">Allow AI assistants on this computer to use ThreeStrands</span>
+          <input
+            type="checkbox"
+            aria-labelledby="mcp-enable-label"
+            aria-describedby="mcp-enable-hint mcp-enable-trust-hint"
+            checked={enabled}
+            disabled={busy !== null && busy !== "enabled"}
+            onChange={(event) => void toggleEnabled(event.target.checked)}
+          />
+        </label>
+        <span className="settings-hint" id="mcp-enable-hint">
+          Off by default. Sends always ask for approval in ThreeStrands.
+        </span>
+        <span className="settings-hint" id="mcp-enable-trust-hint">
+          Client names are whatever the assistant claims, so the name can be faked. The listener keeps other users out, but any program running as you can already read the local mail cache.
+        </span>
+        {renderErrors()}
+
+        <h3 id="mcp-access-heading">Access Level</h3>
+        <p className="settings-hint" id="mcp-access-hint">
+          Choose what assistants may do. New sessions use the updated level.
+        </p>
+        <div className="settings-radio-list" role="radiogroup" aria-labelledby="mcp-access-heading" aria-describedby="mcp-access-hint">
+          {ACCESS_LEVELS.map((level) => (
+            <label key={level.value} className="settings-radio-option">
+              <input
+                type="radio"
+                name="mcp-access-level"
+                value={level.value}
+                aria-labelledby={`mcp-access-${level.value}-label`}
+                aria-describedby={`mcp-access-${level.value}-hint`}
+                checked={accessLevel === level.value}
+                disabled={!enabled || busy !== null}
+                onChange={() => settings && void saveSettings({ ...settings, accessLevel: level.value })}
+              />
+              <span id={`mcp-access-${level.value}-label`}>{level.label}</span>
+              <span className="settings-hint" id={`mcp-access-${level.value}-hint`}>
+                {level.description}
+              </span>
+            </label>
+          ))}
+        </div>
+        <p className="settings-hint" aria-live="polite">
+          Current level: {accessLevelLabel(accessLevel)}
+        </p>
+
+        <h3>Accounts</h3>
+        <p className="settings-hint" id="mcp-accounts-hint">
+          Which accounts assistants can see. Mail accounts give mail and task access; a calendar account listed as tasks only gives access only to tasks owned by that calendar account. Checking every account stores “all visible” so new accounts start visible. Unchecking any account hides the rest, including new ones.
+        </p>
+        <div aria-describedby="mcp-accounts-hint">
+          {taskOwners.length === 0 ? (
+            <p className="settings-hint">No accounts are connected.</p>
+          ) : (
+            taskOwners.map((id) => {
+              const account = accounts.find((a) => a.email === id);
+              const calendarOnly = !mailOwnerLower.has(id.toLowerCase());
+              const label = account?.nickname?.trim() || account?.displayName?.trim() || id;
+              const checked = accountChecked.has(id);
+              return (
+                <label key={id} className="settings-checkbox">
+                  <input
+                    type="checkbox"
+                    aria-label={calendarOnly ? `${id} (tasks only)` : `${label} (${id})`}
+                    aria-describedby="mcp-accounts-hint"
+                    checked={checked}
+                    disabled={!enabled || busy !== null}
+                    onChange={(event) => void toggleAccount(id, event.target.checked)}
+                  />
+                  {calendarOnly ? (
+                    <span>{id} <span className="settings-hint">(tasks only)</span></span>
+                  ) : (
+                    <span>{label} <span className="settings-hint">({id})</span></span>
+                  )}
+                </label>
+              );
+            })
+          )}
+        </div>
+
+        <h3>What Assistants Can See</h3>
+        <label className="settings-switch">
+          <span id="mcp-calendar-label">Calendar</span>
+          <input
+            type="checkbox"
+            aria-labelledby="mcp-calendar-label"
+            aria-describedby="mcp-toggles-hint"
+            checked={settings?.calendarEnabled ?? true}
+            disabled={!enabled || busy !== null}
+            onChange={(event) => void toggleData("calendarEnabled", event.target.checked)}
+          />
+        </label>
+        <label className="settings-switch">
+          <span id="mcp-tasks-label">Tasks</span>
+          <input
+            type="checkbox"
+            aria-labelledby="mcp-tasks-label"
+            aria-describedby="mcp-toggles-hint"
+            checked={settings?.tasksEnabled ?? true}
+            disabled={!enabled || busy !== null}
+            onChange={(event) => void toggleData("tasksEnabled", event.target.checked)}
+          />
+        </label>
+        <label className="settings-switch">
+          <span id="mcp-notes-label">Notes</span>
+          <input
+            type="checkbox"
+            aria-labelledby="mcp-notes-label"
+            aria-describedby="mcp-toggles-hint"
+            checked={settings?.notesEnabled ?? true}
+            disabled={!enabled || busy !== null}
+            onChange={(event) => void toggleData("notesEnabled", event.target.checked)}
+          />
+        </label>
+        <label className="settings-switch">
+          <span id="mcp-contacts-label">Contacts</span>
+          <input
+            type="checkbox"
+            aria-labelledby="mcp-contacts-label"
+            aria-describedby="mcp-toggles-hint"
+            checked={settings?.contactsEnabled ?? true}
+            disabled={!enabled || busy !== null}
+            onChange={(event) => void toggleData("contactsEnabled", event.target.checked)}
+          />
+        </label>
+        <span className="settings-hint" id="mcp-toggles-hint">
+          Notes marked Exclude from AI are never returned, whatever this toggle says.
+        </span>
+      </section>
+    );
+  }
+
+  if (page === "setup") {
+    return (
+      <section className="settings-section" aria-label="Client Setup & Remote">
+        <h3>Set Up a Client</h3>
+        <p className="settings-hint" id="mcp-setup-hint">
+          Choose an assistant to copy its setup. ThreeStrands does not edit other apps’ files.
+        </p>
+        {renderErrors()}
+
+        {setupInfo === null ? (
+          <p className="settings-hint">Loading setup instructions…</p>
         ) : (
-          taskOwners.map((id) => {
-            const account = accounts.find((a) => a.email === id);
-            const calendarOnly = !mailOwnerLower.has(id.toLowerCase());
-            const label = account?.nickname?.trim() || account?.displayName?.trim() || id;
-            const checked = accountChecked.has(id);
-            return (
-              <label key={id} className="settings-checkbox">
-                <input
-                  type="checkbox"
-                  aria-label={calendarOnly ? `${id} (tasks only)` : `${label} (${id})`}
-                  aria-describedby="mcp-accounts-hint"
-                  checked={checked}
-                  disabled={!enabled || busy !== null}
-                  onChange={(event) => void toggleAccount(id, event.target.checked)}
-                />
-                {calendarOnly ? (
-                  <span>{id} <span className="settings-hint">(tasks only)</span></span>
+          <>
+            <label className="settings-field">
+              <span id="mcp-client-picker-label">Assistant Client</span>
+              <select
+                aria-labelledby="mcp-client-picker-label"
+                value={selectedClient}
+                onChange={(event) => setSelectedClient(event.target.value as ClientSetupId)}
+              >
+                {CLIENT_OPTIONS.map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {selectedClient === "claude-desktop" ? (
+              <>
+                {setupInfo.claudeDesktopInstalled ? (
+                  <div className="settings-field settings-field-inline">
+                    <button
+                      type="button"
+                      className="btn"
+                      aria-label="Add to Claude Desktop"
+                      aria-describedby="mcp-claude-desktop-hint"
+                      disabled={busy !== null}
+                      onClick={() => void addToClaudeDesktop()}
+                    >
+                      {busy === "claude-desktop" ? "Opening…" : "Add to Claude Desktop"}
+                    </button>
+                    <span className="settings-hint" id="mcp-claude-desktop-hint">
+                      Builds a three-strands.mcpb bundle and opens it in Claude Desktop.
+                    </span>
+                  </div>
                 ) : (
-                  <span>{label} <span className="settings-hint">({id})</span></span>
+                  <p className="settings-hint">Claude Desktop isn&apos;t installed on this computer — copy the Claude Desktop configuration below instead.</p>
                 )}
-              </label>
-            );
-          })
+                {installResult !== null ? (
+                  <div role="status" className="settings-hint">
+                    {installResult.installed && installResult.opened ? (
+                      <>Opened in Claude Desktop. Use its install prompt to add ThreeStrands.</>
+                    ) : (
+                      <>Claude Desktop isn&apos;t installed. Copy the Claude Desktop configuration below instead.</>
+                    )}
+                  </div>
+                ) : null}
+              </>
+            ) : null}
+
+            {activeSnippet ? (
+              <div className="settings-item" aria-describedby="mcp-setup-hint">
+                <div className="settings-item-control">
+                  <span><strong>{activeSnippet.title}</strong></span>
+                  <div className="settings-row">
+                    <button
+                      type="button"
+                      className="btn"
+                      aria-label={activeSnippet.copyLabel}
+                      aria-describedby={`mcp-copy-${activeSnippet.id}-hint`}
+                      onClick={() => void copyText(activeSnippet.id, activeSnippet.text)}
+                    >
+                      {copiedId === activeSnippet.id ? (
+                        <><Check size={ICON_SIZE.sm} aria-hidden="true" /> Copied</>
+                      ) : (
+                        <><Copy size={ICON_SIZE.sm} aria-hidden="true" /> Copy</>
+                      )}
+                    </button>
+                  </div>
+                </div>
+                <span className="settings-hint" id={`mcp-copy-${activeSnippet.id}-hint`}>{activeSnippet.hint}</span>
+                <pre className="settings-code-block">
+                  <code>{activeSnippet.text}</code>
+                </pre>
+              </div>
+            ) : null}
+
+            {selectedClient === "remote-http" ? (
+              <div className="settings-item">
+                <label className="settings-switch">
+                  <span id="mcp-http-enable-label">
+                    Enable local Streamable HTTP MCP listener (127.0.0.1 only)
+                  </span>
+                  <input
+                    type="checkbox"
+                    aria-labelledby="mcp-http-enable-label"
+                    aria-describedby="mcp-http-hint"
+                    checked={settings?.httpEnabled ?? false}
+                    disabled={!enabled || busy !== null}
+                    onChange={(event) => void toggleHttpEnabled(event.target.checked)}
+                  />
+                </label>
+                <p className="settings-hint" id="mcp-http-hint">
+                  Loopback endpoint for remote assistants such as Grok Bot behind your own HTTPS tunnel. Requires a revocable Access Token from <strong>Tokens &amp; Activity</strong> via <code>Authorization: Bearer &lt;token&gt;</code>. See Help for tunnel steps.
+                </p>
+                <form
+                  className="sync-connector-form"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void saveHttpPort();
+                  }}
+                >
+                  <label className="settings-field">
+                    <span id="mcp-http-port-label">Port</span>
+                    <input
+                      type="number"
+                      min={1024}
+                      max={65535}
+                      value={httpPortInput}
+                      aria-labelledby="mcp-http-port-label"
+                      aria-describedby="mcp-http-hint"
+                      disabled={!enabled || busy !== null}
+                      onChange={(event) => setHttpPortInput(event.target.value)}
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    className="btn"
+                    disabled={!enabled || busy !== null}
+                    aria-describedby="mcp-http-hint"
+                  >
+                    {busy === "http-port" ? "Saving…" : "Save Port"}
+                  </button>
+                </form>
+                {settings?.httpEnabled ? (
+                  <div className="settings-item">
+                    <div className="settings-item-control">
+                      <span><strong>Endpoint URL</strong></span>
+                      <button
+                        type="button"
+                        className="btn"
+                        aria-label="Copy HTTP Endpoint URL"
+                        onClick={() =>
+                          void copyText(
+                            "http-endpoint",
+                            setupInfo.httpEndpoint ?? `http://127.0.0.1:${settings.httpPort}/mcp`,
+                          )
+                        }
+                      >
+                        {copiedId === "http-endpoint" ? (
+                          <><Check size={ICON_SIZE.sm} aria-hidden="true" /> Copied</>
+                        ) : (
+                          <><Copy size={ICON_SIZE.sm} aria-hidden="true" /> Copy URL</>
+                        )}
+                      </button>
+                    </div>
+                    <pre className="settings-code-block">
+                      <code>{setupInfo.httpEndpoint ?? `http://127.0.0.1:${settings.httpPort}/mcp`}</code>
+                    </pre>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            <h3>Command Line &amp; Agent Skill</h3>
+            {setupInfo.canInstallCli ? (
+              <>
+                <div className="settings-field settings-field-inline">
+                  <button
+                    type="button"
+                    className="btn"
+                    aria-label={setupInfo.cliInstalledPath ? "Reinstall CLI Command" : "Install CLI Command"}
+                    aria-describedby="mcp-install-cli-hint"
+                    disabled={busy !== null}
+                    onClick={() => void installCli()}
+                  >
+                    {busy === "install-cli"
+                      ? "Installing…"
+                      : setupInfo.cliInstalledPath
+                        ? "Reinstall CLI Command"
+                        : "Install CLI Command"}
+                  </button>
+                  <span className="settings-hint" id="mcp-install-cli-hint">
+                    {setupInfo.cliInstalledPath
+                      ? setupInfo.cliInPath
+                        ? `Linked at ${setupInfo.cliInstalledPath} and available on your PATH.`
+                        : `Linked at ${setupInfo.cliInstalledPath}. Add ~/.local/bin to your PATH to run threestrands directly.`
+                      : "Symlinks threestrands into ~/.local/bin/threestrands with no admin prompt."}
+                  </span>
+                </div>
+                {cliInstallResult !== null ? (
+                  <div role="status" className="settings-hint">
+                    <p>
+                      {cliInstallResult.alreadyInstalled ? "Already installed" : "Installed"}{" "}
+                      <code>{cliInstallResult.linkPath}</code>.
+                    </p>
+                    {!cliInstallResult.inPath && cliInstallResult.pathExportHint ? (
+                      <div className="settings-row">
+                        <code>{cliInstallResult.pathExportHint}</code>
+                        <button
+                          type="button"
+                          className="btn"
+                          aria-label="Copy PATH export command"
+                          onClick={() =>
+                            void copyText("cli-path-hint", cliInstallResult.pathExportHint ?? "")
+                          }
+                        >
+                          {copiedId === "cli-path-hint" ? (
+                            <><Check size={ICON_SIZE.sm} aria-hidden="true" /> Copied</>
+                          ) : (
+                            <><Copy size={ICON_SIZE.sm} aria-hidden="true" /> Copy</>
+                          )}
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+              </>
+            ) : null}
+
+            <div className="settings-item">
+              <div className="settings-item-control">
+                <span><strong>Agent Skill (SKILL.md)</strong></span>
+                <div className="settings-row">
+                  <button
+                    type="button"
+                    className="btn"
+                    aria-label="Copy Skill Install Command"
+                    aria-describedby="mcp-skill-hint"
+                    onClick={() => void copyText("skill-install", skillInstallCommand)}
+                  >
+                    {copiedId === "skill-install" ? (
+                      <><Check size={ICON_SIZE.sm} aria-hidden="true" /> Copied</>
+                    ) : (
+                      <><Copy size={ICON_SIZE.sm} aria-hidden="true" /> Copy Command</>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    aria-label="Copy SKILL.md"
+                    aria-describedby="mcp-skill-hint"
+                    disabled={busy !== null}
+                    onClick={() => void copySkill()}
+                  >
+                    {copiedId === "skill-md" ? (
+                      <><Check size={ICON_SIZE.sm} aria-hidden="true" /> Copied</>
+                    ) : (
+                      <><Copy size={ICON_SIZE.sm} aria-hidden="true" /> Copy SKILL.md</>
+                    )}
+                  </button>
+                </div>
+              </div>
+              <span className="settings-hint" id="mcp-skill-hint">
+                Guides agents on ThreeStrands workflows and safety rules. See Help for target folders.
+              </span>
+              <pre className="settings-code-block">
+                <code>{skillInstallCommand}</code>
+              </pre>
+            </div>
+
+            <details className="settings-copy-details">
+              <summary className="settings-hint">Connection Details &amp; Diagnostics</summary>
+              <div className="settings-item">
+                <p className="settings-hint">
+                  Executable: <code>{setupInfo.executablePath}</code>
+                </p>
+                {setupInfo.isWindows && setupInfo.pipeName ? (
+                  <p className="settings-hint">Diagnostics pipe: <code>{setupInfo.pipeName}</code></p>
+                ) : setupInfo.socketPath ? (
+                  <p className="settings-hint">Socket: <code>{setupInfo.socketPath}</code></p>
+                ) : null}
+                <div className="settings-field settings-field-inline">
+                  <button
+                    type="button"
+                    className="btn"
+                    aria-label="Test Connection"
+                    aria-describedby="mcp-test-hint"
+                    disabled={busy !== null}
+                    onClick={() => void testConnection()}
+                  >
+                    {busy === "test" ? "Testing…" : "Test Connection"}
+                  </button>
+                  <span className="settings-hint" id="mcp-test-hint">
+                    Last session seen, if any.
+                  </span>
+                </div>
+                {testResult !== null ? (
+                  <div role="status" className="settings-hint">
+                    {testResult.enabled ? (
+                      testResult.lastSeenClient ? (
+                        <>Connected Assistants is on. Last seen {testResult.lastSeenClient.name} at {formatTimestamp(testResult.lastSeenClient.lastSeenAt)}.</>
+                      ) : (
+                        <>Connected Assistants is on. No assistants have connected yet.</>
+                      )
+                    ) : (
+                      <>Connected Assistants is off. Turn it on in Access &amp; Permissions, then test again.</>
+                    )}
+                  </div>
+                ) : null}
+              </div>
+            </details>
+          </>
         )}
-      </div>
+      </section>
+    );
+  }
 
-      <h3>What Assistants Can See</h3>
-      <label className="settings-switch">
-        <span id="mcp-calendar-label">Calendar</span>
-        <input
-          type="checkbox"
-          aria-labelledby="mcp-calendar-label"
-          aria-describedby="mcp-toggles-hint"
-          checked={settings?.calendarEnabled ?? true}
-          disabled={!enabled || busy !== null}
-          onChange={(event) => void toggleData("calendarEnabled", event.target.checked)}
-        />
-      </label>
-      <label className="settings-switch">
-        <span id="mcp-tasks-label">Tasks</span>
-        <input
-          type="checkbox"
-          aria-labelledby="mcp-tasks-label"
-          aria-describedby="mcp-toggles-hint"
-          checked={settings?.tasksEnabled ?? true}
-          disabled={!enabled || busy !== null}
-          onChange={(event) => void toggleData("tasksEnabled", event.target.checked)}
-        />
-      </label>
-      <label className="settings-switch">
-        <span id="mcp-notes-label">Notes</span>
-        <input
-          type="checkbox"
-          aria-labelledby="mcp-notes-label"
-          aria-describedby="mcp-toggles-hint"
-          checked={settings?.notesEnabled ?? true}
-          disabled={!enabled || busy !== null}
-          onChange={(event) => void toggleData("notesEnabled", event.target.checked)}
-        />
-      </label>
-      <label className="settings-switch">
-        <span id="mcp-contacts-label">Contacts</span>
-        <input
-          type="checkbox"
-          aria-labelledby="mcp-contacts-label"
-          aria-describedby="mcp-toggles-hint"
-          checked={settings?.contactsEnabled ?? true}
-          disabled={!enabled || busy !== null}
-          onChange={(event) => void toggleData("contactsEnabled", event.target.checked)}
-        />
-      </label>
-      <span className="settings-hint" id="mcp-toggles-hint">
-        Notes marked Exclude from AI are never returned, whatever this toggle says.
-      </span>
-
+  return (
+    <section className="settings-section" aria-label="Tokens & Activity">
       <h3>Access Tokens</h3>
       <p className="settings-hint" id="mcp-tokens-hint">
         A token lets a headless assistant connect without asking each time. Tokens are capped at Read Only or Read and Organize — they can never send mail — and the secret is shown only once, here. Revoking a token stops it immediately, including any live session using it.
       </p>
+      {renderErrors()}
       {createdToken && createdTokenSnippet ? (
         <div className="settings-item" role="status">
           <p>
             <strong>Copy this token now.</strong> It will not be shown again.
           </p>
-          <p className="settings-hint">
+          <pre className="settings-code-block">
             <code>{createdToken.rawToken}</code>
-          </p>
-          <p className="settings-hint">Or copy the env snippet for the <code>mcp</code> bridge:</p>
-          <p className="settings-hint">
+          </pre>
+          <p className="settings-hint">Env snippet for the <code>mcp</code> bridge:</p>
+          <pre className="settings-code-block">
             <code>{createdTokenSnippet}</code>
-          </p>
+          </pre>
           <div className="settings-row">
             <button
               type="button"
@@ -662,7 +1008,7 @@ export function ConnectedAssistantsSettings({
           {createdCliSnippet ? (
             <>
               <p className="settings-hint">Or test it with the CLI:</p>
-              <pre className="settings-copy-details">
+              <pre className="settings-code-block">
                 <code>{createdCliSnippet}</code>
               </pre>
               <div className="settings-row">
@@ -809,88 +1155,9 @@ export function ConnectedAssistantsSettings({
         </div>
       )}
 
-      <h3>Local HTTP Endpoint (Streamable HTTP)</h3>
-      <label className="settings-switch">
-        <span id="mcp-http-enable-label">
-          Enable local Streamable HTTP MCP listener (127.0.0.1 only)
-        </span>
-        <input
-          type="checkbox"
-          aria-labelledby="mcp-http-enable-label"
-          aria-describedby="mcp-http-hint"
-          checked={settings?.httpEnabled ?? false}
-          disabled={!enabled || busy !== null}
-          onChange={(event) => void toggleHttpEnabled(event.target.checked)}
-        />
-      </label>
-      <p className="settings-hint" id="mcp-http-hint">
-        Optional loopback endpoint for remote assistants such as Grok Bot behind your own HTTPS tunnel (Cloudflare Tunnel or Tailscale Funnel). Binds strictly to 127.0.0.1 and requires a revocable Access Token via <code>Authorization: Bearer &lt;token&gt;</code> on every request.
-      </p>
-      <form
-        className="sync-connector-form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void saveHttpPort();
-        }}
-      >
-        <label className="settings-field">
-          <span id="mcp-http-port-label">Port</span>
-          <input
-            type="number"
-            min={1024}
-            max={65535}
-            value={httpPortInput}
-            aria-labelledby="mcp-http-port-label"
-            aria-describedby="mcp-http-hint"
-            disabled={!enabled || busy !== null}
-            onChange={(event) => setHttpPortInput(event.target.value)}
-          />
-        </label>
-        <button
-          type="submit"
-          className="btn"
-          disabled={!enabled || busy !== null}
-          aria-describedby="mcp-http-hint"
-        >
-          {busy === "http-port" ? "Saving…" : "Save Port"}
-        </button>
-      </form>
-      {settings?.httpEnabled ? (
-        <div className="settings-item">
-          <div className="settings-item-control">
-            <span>
-              <strong>Endpoint URL</strong>
-            </span>
-            <button
-              type="button"
-              className="btn"
-              aria-label="Copy HTTP Endpoint URL"
-              onClick={() =>
-                void copyText(
-                  "http-endpoint",
-                  setupInfo?.httpEndpoint ?? `http://127.0.0.1:${settings.httpPort}/mcp`,
-                )
-              }
-            >
-              {copiedId === "http-endpoint" ? (
-                <><Check size={ICON_SIZE.sm} aria-hidden="true" /> Copied</>
-              ) : (
-                <><Copy size={ICON_SIZE.sm} aria-hidden="true" /> Copy URL</>
-              )}
-            </button>
-          </div>
-          <p className="settings-hint">
-            <code>{setupInfo?.httpEndpoint ?? `http://127.0.0.1:${settings.httpPort}/mcp`}</code>
-          </p>
-          <span className="settings-hint">
-            Expose over HTTPS with <code>cloudflared tunnel --url http://127.0.0.1:{settings.httpPort}</code> or <code>tailscale funnel {settings.httpPort}</code>, then configure your remote assistant with <code>https://&lt;your-tunnel&gt;/mcp</code> and <code>Authorization: Bearer &lt;token&gt;</code>.
-          </span>
-        </div>
-      ) : null}
-
       <h3>Connected Clients</h3>
       <p className="settings-hint" id="mcp-clients-hint">
-        Client names are only labels for display and the audit log: any program can claim a name, so an approval applies only to that live connection. You will be asked again on every new connection, even with the same name and after Disconnect. Don’t Allow also saves a denial for the name until you choose Forget. Disconnect closes its live sessions now; Forget removes the record and any saved denial.
+        Client names are only labels: an approval applies only to that live connection, and you are asked again on every new connection. Don’t Allow saves a denial until you choose Forget.
       </p>
       {clients.length === 0 ? (
         <p className="settings-hint">No assistants have connected yet.</p>
@@ -968,204 +1235,6 @@ export function ConnectedAssistantsSettings({
           ))}
         </div>
       )}
-
-      <h3>Set Up a Client</h3>
-      <p className="settings-hint" id="mcp-setup-hint">
-        Copy a configuration that points the assistant at this app’s installed executable with `mcp --launch`. The app does not edit other apps’ files.
-      </p>
-      {setupInfo === null ? (
-        <p className="settings-hint">Loading setup instructions…</p>
-      ) : (
-        <>
-          <p className="settings-hint" aria-describedby="mcp-setup-hint">
-            Executable: <code>{setupInfo.executablePath}</code>
-          </p>
-          {setupInfo.canInstallCli ? (
-            <>
-              <div className="settings-field settings-field-inline">
-                <button
-                  type="button"
-                  className="btn"
-                  aria-label={setupInfo.cliInstalledPath ? "Reinstall CLI Command" : "Install CLI Command"}
-                  aria-describedby="mcp-install-cli-hint"
-                  disabled={busy !== null}
-                  onClick={() => void installCli()}
-                >
-                  {busy === "install-cli"
-                    ? "Installing…"
-                    : setupInfo.cliInstalledPath
-                      ? "Reinstall CLI Command"
-                      : "Install CLI Command"}
-                </button>
-                <span className="settings-hint" id="mcp-install-cli-hint">
-                  {setupInfo.cliInstalledPath
-                    ? setupInfo.cliInPath
-                      ? `Linked at ${setupInfo.cliInstalledPath} and available on your PATH.`
-                      : `Linked at ${setupInfo.cliInstalledPath}. Add ~/.local/bin to your PATH to run threestrands directly.`
-                    : "Symlinks threestrands into ~/.local/bin/threestrands with no admin prompt."}
-                </span>
-              </div>
-              {cliInstallResult !== null ? (
-                <div role="status" className="settings-hint">
-                  <p>
-                    {cliInstallResult.alreadyInstalled ? "Already installed" : "Installed"}{" "}
-                    <code>{cliInstallResult.linkPath}</code>.
-                  </p>
-                  {!cliInstallResult.inPath && cliInstallResult.pathExportHint ? (
-                    <div className="settings-row">
-                      <code>{cliInstallResult.pathExportHint}</code>
-                      <button
-                        type="button"
-                        className="btn"
-                        aria-label="Copy PATH export command"
-                        onClick={() =>
-                          void copyText("cli-path-hint", cliInstallResult.pathExportHint ?? "")
-                        }
-                      >
-                        {copiedId === "cli-path-hint" ? (
-                          <><Check size={ICON_SIZE.sm} aria-hidden="true" /> Copied</>
-                        ) : (
-                          <><Copy size={ICON_SIZE.sm} aria-hidden="true" /> Copy</>
-                        )}
-                      </button>
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
-            </>
-          ) : null}
-          {setupInfo.isWindows && setupInfo.pipeName ? (
-            <p className="settings-hint">Diagnostics pipe: <code>{setupInfo.pipeName}</code></p>
-          ) : setupInfo.socketPath ? (
-            <p className="settings-hint">Socket: <code>{setupInfo.socketPath}</code></p>
-          ) : null}
-          {setupInfo.claudeDesktopInstalled ? (
-            <div className="settings-field settings-field-inline">
-              <button
-                type="button"
-                className="btn"
-                aria-label="Add to Claude Desktop"
-                aria-describedby="mcp-claude-desktop-hint"
-                disabled={busy !== null}
-                onClick={() => void addToClaudeDesktop()}
-              >
-                {busy === "claude-desktop" ? "Opening…" : "Add to Claude Desktop"}
-              </button>
-              <span className="settings-hint" id="mcp-claude-desktop-hint">
-                Builds a three-strands.mcpb bundle for this installation and opens it in Claude Desktop, which shows its install prompt. The temporary file is removed after opening.
-              </span>
-            </div>
-          ) : (
-            <p className="settings-hint">Claude Desktop isn&apos;t installed on this computer — copy the Claude Desktop configuration below instead.</p>
-          )}
-          {installResult !== null ? (
-            <div role="status" className="settings-hint">
-              {installResult.installed && installResult.opened ? (
-                <>Opened in Claude Desktop. Use its install prompt to add ThreeStrands.</>
-              ) : (
-                <>Claude Desktop isn&apos;t installed. Copy the Claude Desktop configuration below instead.</>
-              )}
-            </div>
-          ) : null}
-          <div aria-describedby="mcp-setup-hint">
-            {snippets.map((snippet) => (
-              <div key={snippet.id} className="settings-item">
-                <div className="settings-item-control">
-                  <span><strong>{snippet.title}</strong></span>
-                  <div className="settings-row">
-                    <button
-                      type="button"
-                      className="btn"
-                      aria-label={snippet.copyLabel}
-                      aria-describedby={`mcp-copy-${snippet.id}-hint`}
-                      onClick={() => void copyText(snippet.id, snippet.text)}
-                    >
-                      {copiedId === snippet.id ? (
-                        <><Check size={ICON_SIZE.sm} aria-hidden="true" /> Copied</>
-                      ) : (
-                        <><Copy size={ICON_SIZE.sm} aria-hidden="true" /> Copy</>
-                      )}
-                    </button>
-                  </div>
-                </div>
-                <span className="settings-hint" id={`mcp-copy-${snippet.id}-hint`}>{snippet.hint}</span>
-                <pre className="settings-copy-details">
-                  <code>{snippet.text}</code>
-                </pre>
-              </div>
-            ))}
-            <div className="settings-item">
-              <div className="settings-item-control">
-                <span><strong>Agent Skill (SKILL.md)</strong></span>
-                <div className="settings-row">
-                  <button
-                    type="button"
-                    className="btn"
-                    aria-label="Copy Skill Install Command"
-                    aria-describedby="mcp-skill-hint"
-                    onClick={() => void copyText("skill-install", skillInstallCommand)}
-                  >
-                    {copiedId === "skill-install" ? (
-                      <><Check size={ICON_SIZE.sm} aria-hidden="true" /> Copied</>
-                    ) : (
-                      <><Copy size={ICON_SIZE.sm} aria-hidden="true" /> Copy Command</>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    aria-label="Copy SKILL.md"
-                    aria-describedby="mcp-skill-hint"
-                    disabled={busy !== null}
-                    onClick={() => void copySkill()}
-                  >
-                    {copiedId === "skill-md" ? (
-                      <><Check size={ICON_SIZE.sm} aria-hidden="true" /> Copied</>
-                    ) : (
-                      <><Copy size={ICON_SIZE.sm} aria-hidden="true" /> Copy SKILL.md</>
-                    )}
-                  </button>
-                </div>
-              </div>
-              <span className="settings-hint" id="mcp-skill-hint">
-                Teaches Claude Code, Codex, Cursor, and other agents how to use the ThreeStrands CLI, MCP tools, and safety rules. Add --target agents|claude|codex|cursor to pick a skills folder.
-              </span>
-              <pre className="settings-copy-details">
-                <code>{skillInstallCommand}</code>
-              </pre>
-            </div>
-          </div>
-        </>
-      )}
-
-      <div className="settings-field settings-field-inline">
-        <button
-          type="button"
-          className="btn"
-          aria-label="Test Connection"
-          aria-describedby="mcp-test-hint"
-          disabled={busy !== null}
-          onClick={() => void testConnection()}
-        >
-          {busy === "test" ? "Testing…" : "Test Connection"}
-        </button>
-        <span className="settings-hint" id="mcp-test-hint">
-          Last session seen, if any.
-        </span>
-      </div>
-      {testResult !== null ? (
-        <div role="status" className="settings-hint">
-          {testResult.enabled ? (
-            testResult.lastSeenClient ? (
-              <>Connected Assistants is on. Last seen {testResult.lastSeenClient.name} at {formatTimestamp(testResult.lastSeenClient.lastSeenAt)}.</>
-            ) : (
-              <>Connected Assistants is on. No assistants have connected yet.</>
-            )
-          ) : (
-            <>Connected Assistants is off. Turn it on above, then test again.</>
-          )}
-        </div>
-      ) : null}
     </section>
   );
 }
