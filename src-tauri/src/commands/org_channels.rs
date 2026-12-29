@@ -25,7 +25,7 @@ use crate::db::Database;
 use crate::org_channels::{
     admin_read_key_slot, admin_signing_key_slot, admin_source_secret_slot, clamp_poll_interval,
     clean_organization_name, hex_decode, hex_encode, load_admin_read_key, load_admin_signing_key,
-    poll_and_apply_subscription, save_admin_keys, save_sub_read_key, sub_source_secret_slot,
+    poll_and_apply_subscription, save_admin_keys, sub_read_key_slot, sub_source_secret_slot,
     summarize_sources, validate_org_logo, FolderSourceConfig, KeychainOrgSecretStore,
     OrgSecretStore, S3SourceConfig, DEFAULT_MANIFEST_FILENAME,
 };
@@ -567,15 +567,29 @@ pub(crate) async fn poll_org_subscription_now(
 
 #[tauri::command(async)]
 pub(crate) fn unsubscribe_org_channel(org_id: String, state: State<'_, AppState>) -> AppResult<()> {
-    let existing = state.database.get_org_subscription(&org_id)?;
-    state.database.delete_org_subscription(&org_id)?;
-    let secrets = KeychainOrgSecretStore;
-    let _ = save_sub_read_key(&secrets, &org_id, None);
-    if let Some(sub) = existing {
+    unsubscribe_org_channel_with(&state.database, &KeychainOrgSecretStore, &org_id)
+}
+
+fn unsubscribe_org_channel_with(
+    database: &Database,
+    secrets: &dyn OrgSecretStore,
+    org_id: &str,
+) -> AppResult<()> {
+    let existing = database.get_org_subscription(org_id)?;
+    // Remove keychain secrets before the row that records their source slot
+    // indices. If a keychain delete fails, the row stays so a retry can still
+    // find and remove every remaining secret.
+    secrets
+        .delete(&sub_read_key_slot(org_id))
+        .map_err(AppError::message)?;
+    if let Some(sub) = &existing {
         for idx in 0..sub.sources.len() {
-            let _ = secrets.delete(&sub_source_secret_slot(&org_id, idx));
+            secrets
+                .delete(&sub_source_secret_slot(org_id, idx))
+                .map_err(AppError::message)?;
         }
     }
+    database.delete_org_subscription(org_id)?;
     Ok(())
 }
 
@@ -726,16 +740,29 @@ pub(crate) fn delete_managed_org_channel(
     org_id: String,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    let existing = state.database.get_managed_org_channel(&org_id)?;
-    state.database.delete_managed_org_channel(&org_id)?;
-    let secrets = KeychainOrgSecretStore;
-    let _ = secrets.delete(&admin_signing_key_slot(&org_id));
-    let _ = secrets.delete(&admin_read_key_slot(&org_id));
-    if let Some(channel) = existing {
+    delete_managed_org_channel_with(&state.database, &KeychainOrgSecretStore, &org_id)
+}
+
+fn delete_managed_org_channel_with(
+    database: &Database,
+    secrets: &dyn OrgSecretStore,
+    org_id: &str,
+) -> AppResult<()> {
+    let existing = database.get_managed_org_channel(org_id)?;
+    secrets
+        .delete(&admin_signing_key_slot(org_id))
+        .map_err(AppError::message)?;
+    secrets
+        .delete(&admin_read_key_slot(org_id))
+        .map_err(AppError::message)?;
+    if let Some(channel) = &existing {
         for idx in 0..channel.sources.len() {
-            let _ = secrets.delete(&admin_source_secret_slot(&org_id, idx));
+            secrets
+                .delete(&admin_source_secret_slot(org_id, idx))
+                .map_err(AppError::message)?;
         }
     }
+    database.delete_managed_org_channel(org_id)?;
     Ok(())
 }
 
@@ -766,6 +793,26 @@ mod tests {
         fn delete(&self, account: &str) -> Result<(), String> {
             self.0.lock().unwrap().remove(account);
             Ok(())
+        }
+    }
+
+    struct FailDeleteSecrets<'a> {
+        inner: &'a MemSecrets,
+        fail_slot: &'a str,
+    }
+
+    impl OrgSecretStore for FailDeleteSecrets<'_> {
+        fn get(&self, account: &str) -> Result<Option<String>, String> {
+            self.inner.get(account)
+        }
+        fn set(&self, account: &str, value: &str) -> Result<(), String> {
+            self.inner.set(account, value)
+        }
+        fn delete(&self, account: &str) -> Result<(), String> {
+            if account == self.fail_slot {
+                return Err("simulated keychain failure".to_string());
+            }
+            self.inner.delete(account)
         }
     }
 
@@ -888,5 +935,138 @@ mod tests {
             "acme-1.apps.googleusercontent.com"
         );
         assert_eq!(client_ids, vec!["acme-1.apps.googleusercontent.com"]);
+    }
+
+    #[test]
+    fn unsubscribe_reports_keychain_failures_and_keeps_row_for_retry() {
+        let database = Database::open_memory();
+        let org_id = hex_encode(&[0x61; ORG_ID_LEN]);
+        let sources = vec![
+            OrgSourceMeta {
+                kind: "https".into(),
+                config_json: r#"{"url":"https://a.example/org.cbor"}"#.into(),
+                has_secrets: true,
+            },
+            OrgSourceMeta {
+                kind: "https".into(),
+                config_json: r#"{"url":"https://b.example/org.cbor"}"#.into(),
+                has_secrets: true,
+            },
+            OrgSourceMeta {
+                kind: "https".into(),
+                config_json: r#"{"url":"https://c.example/org.cbor"}"#.into(),
+                has_secrets: true,
+            },
+        ];
+        database
+            .upsert_org_subscription(&org_id, "Team", "verify", true, &sources, 900)
+            .unwrap();
+        let secrets = MemSecrets::default();
+        secrets.set(&sub_read_key_slot(&org_id), "read").unwrap();
+        for idx in 0..sources.len() {
+            secrets
+                .set(&sub_source_secret_slot(&org_id, idx), "secret")
+                .unwrap();
+        }
+
+        let fail_slot = sub_source_secret_slot(&org_id, 1);
+        let failing = FailDeleteSecrets {
+            inner: &secrets,
+            fail_slot: &fail_slot,
+        };
+        assert!(unsubscribe_org_channel_with(&database, &failing, &org_id).is_err());
+        assert!(database.get_org_subscription(&org_id).unwrap().is_some());
+        assert!(secrets.get(&sub_read_key_slot(&org_id)).unwrap().is_none());
+        assert!(secrets
+            .get(&sub_source_secret_slot(&org_id, 0))
+            .unwrap()
+            .is_none());
+        assert!(secrets
+            .get(&sub_source_secret_slot(&org_id, 1))
+            .unwrap()
+            .is_some());
+        assert!(secrets
+            .get(&sub_source_secret_slot(&org_id, 2))
+            .unwrap()
+            .is_some());
+
+        unsubscribe_org_channel_with(&database, &secrets, &org_id).unwrap();
+        assert!(database.get_org_subscription(&org_id).unwrap().is_none());
+        assert!(secrets.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn delete_managed_reports_keychain_failures_and_keeps_row_for_retry() {
+        let database = Database::open_memory();
+        let org_id = hex_encode(&[0x62; ORG_ID_LEN]);
+        let sources = vec![
+            OrgSourceMeta {
+                kind: "https".into(),
+                config_json: r#"{"url":"https://a.example/org.cbor"}"#.into(),
+                has_secrets: true,
+            },
+            OrgSourceMeta {
+                kind: "https".into(),
+                config_json: r#"{"url":"https://b.example/org.cbor"}"#.into(),
+                has_secrets: true,
+            },
+        ];
+        database
+            .insert_managed_org_channel(
+                &org_id,
+                "Managed",
+                "verify",
+                true,
+                &sources,
+                900,
+                &[],
+                None,
+            )
+            .unwrap();
+        let secrets = MemSecrets::default();
+        secrets
+            .set(&admin_signing_key_slot(&org_id), "sign")
+            .unwrap();
+        secrets.set(&admin_read_key_slot(&org_id), "read").unwrap();
+        for idx in 0..sources.len() {
+            secrets
+                .set(&admin_source_secret_slot(&org_id, idx), "secret")
+                .unwrap();
+        }
+
+        let signing_fail = FailDeleteSecrets {
+            inner: &secrets,
+            fail_slot: &admin_signing_key_slot(&org_id),
+        };
+        assert!(delete_managed_org_channel_with(&database, &signing_fail, &org_id).is_err());
+        assert!(database.get_managed_org_channel(&org_id).unwrap().is_some());
+        assert_eq!(secrets.0.lock().unwrap().len(), 4);
+
+        let source_fail = FailDeleteSecrets {
+            inner: &secrets,
+            fail_slot: &admin_source_secret_slot(&org_id, 1),
+        };
+        assert!(delete_managed_org_channel_with(&database, &source_fail, &org_id).is_err());
+        assert!(database.get_managed_org_channel(&org_id).unwrap().is_some());
+        assert!(secrets
+            .get(&admin_signing_key_slot(&org_id))
+            .unwrap()
+            .is_none());
+        assert!(secrets
+            .get(&admin_read_key_slot(&org_id))
+            .unwrap()
+            .is_none());
+        assert!(secrets
+            .get(&admin_source_secret_slot(&org_id, 0))
+            .unwrap()
+            .is_none());
+        assert!(secrets
+            .get(&admin_source_secret_slot(&org_id, 1))
+            .unwrap()
+            .is_some());
+
+        delete_managed_org_channel_with(&database, &secrets, &org_id).unwrap();
+        assert!(database.get_managed_org_channel(&org_id).unwrap().is_none());
+        assert!(secrets.0.lock().unwrap().is_empty());
     }
 }
