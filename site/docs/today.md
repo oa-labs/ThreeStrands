@@ -41,7 +41,7 @@ Browse other days with **Previous Day** and **Next Day** beside the date, or pre
 
 - Today keeps the day you picked until midnight, and the date controls stay in the same place on every day.
 - **Open Calendar** opens the full calendar at that date.
-- The agenda needs a [Google Calendar connection](calendar.html#connect-google-calendar).
+The agenda needs a [Google Calendar connection](calendar.html#connect-google-calendar).
 
 - The agenda shows the day as a time grid with a **Now** line. It opens on your working hours (the **Default** profile in **Settings → Availability → Profiles**), starting a little before now once the working day has begun, and shades the time outside them. Without working hours, it opens on now. When meetings are scrolled out of view above or below, a small button takes you to them.
 - Finished and declined meetings are dimmed. A short meeting shows its start time after its title. A meeting that starts well after another has begun sits on top of it, so both keep readable titles.
@@ -62,6 +62,8 @@ The **Planning Inbox** is one list of active, unscheduled work.
 - An item appears once, even when it is both planned and offered by another source.
 - Scheduled work moves to the agenda without completing its source.
 - Task actions appear when you point at a task, and overdue dates are marked.
+
+### Work through the Planning Inbox {#work-through-the-planning-inbox}
 
 - Type in the **Add a task** field at the end of the list and press <kbd>Enter</kbd> to create a task.
 - Check a task off on its card. Click a card to open its task, note, conversation, or contact.
@@ -97,10 +99,7 @@ Use the filters above the list:
   - Reply suggestions can use a Brief you already ran and work with local mail even when AI is off.
 - **Meetings** shows the day's meetings alongside quick actions to open notes or start preparation.
 
-- The count follows the active filter.
-- Work with time already booked lives on the agenda.
-- A plus means more items can be read with **Show More**.
-- Arrow keys, Home, and End move between filters, and Today remembers your choice.
+The count follows the active filter. A plus means **Show More** can load more items. Booked work appears on the agenda. Use the arrow keys, <kbd>Home</kbd>, and <kbd>End</kbd> to switch filters. Today remembers your choice.
 
 ### Book Time by Dragging {#book-time-by-dragging}
 
@@ -140,7 +139,4 @@ In the **Emails** and **Commitments** filters, **You Said You Would** finds prom
 
 > **Note** Detection runs on your computer without AI.
 
-To catch promises phrased in more ways and filter out remarks that aren't really commitments:
-
-1. Turn on **Verify commitments with AI** under **Settings → AI Features → Settings & Models**.
-2. Your [fast model](ai.html) then checks each possible commitment once before it appears.
+Turn on **Verify commitments with AI** under **Settings → AI Features → Settings & Models** to catch more ways of phrasing a promise and filter out remarks that aren't commitments. Your [fast model](ai.html) checks each possible commitment once before it appears.

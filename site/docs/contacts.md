@@ -69,9 +69,7 @@ Sources may include iCloud, Google, and other accounts already configured in App
 - Photos, birthdays, and Apple lists are not connected in this version.
 - **Never suggest this address** still controls autocomplete.
 
-- **Read-only:** Apple Contacts stays read-only. Changes you save in ThreeStrands create independent local profiles.
-- Refreshing cannot overwrite their details, notes, groups, or reminders. Saved profiles follow your existing export and encrypted sync settings.
-- Source-only contacts and the connection settings stay on this Mac.
+The Apple address book is read-only. Changes you save in ThreeStrands create independent profiles, and refreshes leave their details, notes, groups, and reminders intact. Saved profiles follow your export and encrypted sync settings. Source-only entries and the connection stay on this Mac.
 
 - Use **Refresh now** to update immediately. Automatic refresh runs every two minutes while the app is running.
 - **Disconnect Mac Contacts** removes downloaded entries and connection settings while keeping profiles you saved.
@@ -104,8 +102,7 @@ Select a group to see **Recent Emails** in its side panel:
 1. Click a conversation to open it and see who else took part.
 2. Return to the group and use **Add Members** for anyone you want to include.
 
-- Expand the list to see more of the loaded conversations, or choose **Load older emails** when available.
-- Contacts remembers your selected person separately in **All Contacts** and **Keep in Touch**, and your selected group in **Groups**, when you return from Mail.
+Expand the list to show more conversations or choose **Load older emails** when available. When you return from Mail, Contacts remembers the selected person separately in **All Contacts** and **Keep in Touch**, and the selected group in **Groups**.
 
 ## Keep in Touch {#keep-in-touch}
 

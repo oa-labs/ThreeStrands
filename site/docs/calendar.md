@@ -78,7 +78,6 @@ Choose **Mornings** or **Afternoons** to narrow the slots, **Later** for the fol
 
 - When the email names days, such as "Tuesday or Thursday", only those days are offered. **Show All Days** shows the rest.
 - With an AI provider and **Writing** enabled under **Show AI In**, Find Times reads the conversation and draft to understand requests such as “next week.” Type “Thursday or Friday afternoon” or “first two weeks of January” and click **Adjust** to change the search, without starting a reply.
-
 - If a brief already suggested a meeting, Find Times starts with those dates.
 - If the conversation or your draft changes after the search — for example, you type "Friday works best" — a **Re-read** link appears after the explanation above the times. It reads them again and starts a new search.
 - Meeting suggestions and **Ask About This Conversation** answers offer the same calendar choices.
@@ -103,6 +102,8 @@ An email can also offer dates with no times, such as "Dinner: Jan. 9, 15, 16". E
 
 - **Take one time:** select just that one and click **Accept & Add to Calendar**. The new event opens already filled in. Once you save it, a reply confirming the time you saved is drafted for you, even if you changed it.
 - **Take one date:** select just that one and click **Choose a Time & Add to Calendar**. The new event opens at the first free time that day. Change it if you like. The reply confirms the time you saved, or only the date if you save an all-day event.
+
+If the times don't look right, check the timezone and retry.
 
 - If the email doesn't name a timezone, use **Change** beside **Times in …** to switch to the sender's timezone.
 - **Check Again** repeats the check. **Find Other Times** searches your usual hours instead.
@@ -131,7 +132,6 @@ For invitations to lunch, breakfast, dinner, or coffee, associate a profile in *
 
 - For example, keep lunch out of your normal meeting hours and create a Lunch profile containing only the times you want to offer for lunch.
 - When Find Times with AI recognizes a lunch invitation, it uses that profile’s hours and shows **Hours: Lunch** above the time controls. Calendar conflicts and buffers still apply.
-
 - If a recognized meeting type has no associated profile, choose hours on the card before searching. You can change the hours for that conversation or draft. **Use Automatic Hours** returns to automatic selection.
 - If the selected hours have no openings, ThreeStrands shows no times rather than offering a different part of your day.
 
@@ -191,7 +191,13 @@ Drag a timed meeting you organize in the week view onto another day or time to r
 
 ## Take Meeting Notes {#take-meeting-notes}
 
-Click **Add Note** on an event in the agenda or in an event's details to write a line about the meeting in that day's note, linking the event and its attendees. When the meeting already has a note, the button in its details says **Open Note** and opens it instead. On macOS, event details also offer **Record** to start [meeting recording](meeting-recording.html). An event's details list the notes about that meeting and, for a recurring meeting, the notes from the rest of the series under **Series notes**. See [Meeting Notes](notes.html#meeting-notes).
+Use **Add Note** in the agenda or event details to add a line to that day's note, linking the event and its attendees.
+
+- **Open Note** in event details opens the existing meeting note.
+- **Series notes** lists notes from other events in a recurring series. Event details show notes about the current meeting too.
+- **Record** starts [meeting recording](meeting-recording.html) on macOS.
+
+See [Meeting Notes](notes.html#meeting-notes) for the writing and linking options.
 
 ## Prepare for a Meeting {#prepare-for-a-meeting}
 
@@ -209,10 +215,10 @@ Preparation lists:
 - **Open commitments**: open tasks in this meeting's notes and on the invitation's conversation. Tasks on other conversations with attendees are listed separately under **Possibly related**, since they may be about something else.
 - **Files**: attachments and files shared in those conversations or linked notes.
 
-- When the meeting has no notes yet, **This meeting** offers **Add Note**.
-- When [AI assistance](ai.html) is enabled, click **Prepare Agenda…** to generate a suggested agenda from local preparation context, excluding any notes marked **Exclude from AI**. You can review and insert it into the meeting note.
-- Preparation reads only what is on your computer. It doesn't search the server, contact an AI provider, or change notes or events.
-- Long lists say how many items they leave out.
+Preparation uses local data, leaves notes and events as they are, and says when a long list omits items.
+
+- **Add Note** in **This meeting** gives a meeting its first note.
+- With [AI assistance](ai.html) enabled, **Prepare Agenda…** can generate a draft agenda from the sources you review, excluding notes marked **Exclude from AI**. Review the draft before inserting it into the meeting note.
 
 ## Follow Through After a Meeting {#follow-through}
 

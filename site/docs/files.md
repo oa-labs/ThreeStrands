@@ -24,8 +24,7 @@ A file from a note shows the note's name where a mail attachment shows its sende
 - Choosing a sender, a direction, or the Calendar type shows mail only.
 - A file another device added to a note shows its offline or pending status until sync brings it.
 
-- If a file is missing, [search for the email](search.html) first. Older mail may need an online server search before its attachments appear locally.
-- **Mark Spam** removes that email's files from Files and blocks the sender. **Undo** restores the files and unblocks the sender.
+If a mail attachment is missing, [search for its email](search.html). Older mail may need a server search before attachments appear locally. **Mark Spam** removes its files from **Files** and blocks the sender. **Undo** restores the files and unblocks the sender.
 
 Shortcuts in Files: <kbd>/</kbd> searches, <kbd>j</kbd>/<kbd>k</kbd> or <kbd>↑</kbd>/<kbd>↓</kbd> moves through files, <kbd>Enter</kbd> or <kbd>o</kbd> opens the file, <kbd>⌘/Ctrl + Shift + s</kbd> saves a copy, <kbd>s</kbd> stars or unstars, and <kbd>\\</kbd> toggles the detail pane.
 

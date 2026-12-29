@@ -165,16 +165,16 @@ ThreeStrands checks each message for common email tricks and shows what it finds
 - A small gray shield marks a **Known sender**: someone you write to or have saved as a contact, whose email is verified as coming from them. It is not a promise that every message is safe.
 - An amber **Be careful** warning names what looks wrong, such as a familiar name used by a new address (**Name doesn't match the sender**), a **New sender** writing unexpectedly, a lookalike domain, a subject line that disguises words with look-alike letters, a misleading link, or a risky attachment from someone you have not written to.
 
-- Hover over the shield or warning to see every finding and the sender details, or click it to keep them open.
-- Sender warnings appear above the message itself, along with **Mark Spam** or **Not spam** actions in the banner. Familiar-name and name-sender mismatch warnings list both the sending and previously seen addresses; the warning beside the sender’s name does not repeat those details.
-- For newsletters and other bulk mail with nothing to warn about, the side panel shows a **Sender checks** section with the same details.
+Hover over the shield or warning for every finding and the sender details, or click to keep them open. The banner above the message includes **Mark Spam** or **Not spam** and lists the current and previously seen addresses when a name and address don't match. For bulk mail with no warning, see **Sender checks** in the side panel.
 
 If a warning is about mail you expected, such as a colleague writing from a new address:
 
 1. Review the stated scope.
 2. Choose **Trust this sender** in the warning banner above the message (or **Trust this address for this account** in the warning's details).
 
-ThreeStrands remembers that sending address and its verified link destinations across verified mail from that sender over up to a year for this mail account, including a Reply-To address when shown, so matching verified mail gets a quieter assessment. Specific link or security warnings and changes in how the mail is delivered still warn. Confirmations sync to your other devices for the same mail account. Choose **Forget confirmation** in the side panel's **Sender checks** section to undo one.
+A confirmation remembers the sending address, verified link destinations, and any Reply-To address shown, for up to a year on this mail account. Matching verified mail gets a quieter assessment. Specific link and security warnings and changes in delivery still show.
+
+Confirmations sync to other devices for the same account. To undo one, choose **Forget confirmation** in **Sender checks**.
 
 - Choose **Show link** to find the link in the message.
 - **Details** expands the sender checks, the sites links open, and tracking images.

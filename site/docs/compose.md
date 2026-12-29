@@ -23,27 +23,24 @@ In a forward:
 - Click **Edit** on that bar to trim the message or add notes inside it. Editing simplifies some formatting and removes images loaded from the web.
 - **Restore Original** brings back the message as you received it.
 
-Drafts save automatically, a few seconds after you stop typing:
+Drafts save automatically a few seconds after you stop typing.
 
-- On Gmail accounts, to your Gmail **Drafts**.
-- On IMAP accounts, including Proton Mail Bridge, to the account's Drafts mailbox.
+- **Gmail** saves to Gmail **Drafts**.
+- **IMAP**, including Proton Mail Bridge, saves to the account's mapped Drafts mailbox. If the account has no Drafts mailbox mapped, drafts stay on this computer.
 
-You can finish them in your mail provider's apps or in ThreeStrands on another computer, attachments included.
+Open a draft saved to the server, including its attachments, in your provider's app or in ThreeStrands on another computer.
 
 - Drafts you write in another app appear in **Drafts** here within a minute. On Gmail, a reply you started elsewhere shows at the end of its conversation with **Resume Draft**.
 - If a draft changes both here and somewhere else before either is saved, the composer asks which version to keep.
-- An IMAP account without a Drafts mailbox keeps its drafts on this computer.
 - Press <kbd>Escape</kbd> to close the composer and keep the draft in **Drafts** (<kbd>g</kbd> then <kbd>d</kbd>). Closing an empty or untouched reply or forward discards the draft.
 
 <ts-shot scene="reply" alt="Replying to a conversation, with recipient history and related tasks in the panel beside the draft."></ts-shot>
 
 ## Check Something While You Write {#check-something-while-you-write}
 
-While writing, you can check your calendar or another email without losing your draft:
-
-1. Press <kbd>⌘/Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> to show your calendar beside the draft. Press it again to hide it.
-2. To look at another email, open it from the mail list. Your draft is saved, and **Return to Draft** appears above the conversation you are reading.
-3. Click **Return to Draft**, or press <kbd>g</kbd> then <kbd>c</kbd> from anywhere, to continue where you left off.
+- **Check your calendar** with <kbd>⌘/Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd>. Press it again to hide the calendar.
+- **Read another email** by opening it from the mail list. ThreeStrands saves your draft and adds **Return to Draft** above the conversation.
+- **Resume the draft** with **Return to Draft** or press <kbd>g</kbd> then <kbd>c</kbd> from anywhere.
 
 ThreeStrands offers back the last draft you left without sending. Older ones stay in **Drafts**.
 
@@ -88,15 +85,13 @@ Snippets are reusable passages of text. Press <kbd>⌘/Ctrl + ;</kbd> in the mes
 
 ## Signatures {#signatures}
 
-1. Open **Settings → Signatures** and choose **Add Signature**.
-2. Paste an existing signature or write one in the visual editor. Use the toolbar for formatting, fonts, and colors. Click a logo to edit its size and description.
-3. **More → Import…** imports pasted HTML or a file. Hosted HTTPS images keep their URLs by default. **Load Images** shows them while editing.
+Open **Settings → Signatures** and choose **Add Signature**.
 
-**Import from Gmail…** brings in a signature from an account signed in with Google. It isn't available on app-password Gmail or generic IMAP.
+- **Write or paste a signature.** Use the toolbar for formatting, fonts, and colors. Click a logo to edit its size and description.
+- **Import HTML** with **More → Import…**. Paste HTML or choose a file.
+- **Import a Gmail signature** with **Import from Gmail…** on an account connected through Google sign-in. Preview and name it, then choose whether to make it the default for new messages. This import is unavailable with an app password or generic IMAP.
 
-1. Preview it and give it a name.
-2. Optionally make it the default for new messages.
-3. **Image Options → Embed Remote Images** embeds small hosted images when you prefer that to keeping their URLs.
+Hosted HTTPS images keep their URLs by default. Use **Load Images** to preview them during editing, or **Image Options → Embed Remote Images** to embed small images.
 
 - Edit the **Plain Text** alternative separately, or choose **Regenerate from Signature** to rebuild it from the visual version.
 - In **Default Signatures**, choose **Edit…** for an account (or **More (`⋯`) → Signature Defaults…**) and set separate defaults for **New Messages** and **Replies and Forwards**, including **No Signature**.

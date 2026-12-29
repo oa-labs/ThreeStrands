@@ -95,8 +95,6 @@ Recordings waiting to be transcribed show why, such as **Waiting for available m
 - **Diarize Remote Speakers** labels the different voices on the other end of the call.
 - Leave **Use Cloud by Default** off to keep transcribing on your Mac, and use **Re-transcribe with Cloud** in a recording's transcript for the calls you choose.
 
-> **Warning** Audio leaves your Mac only when you use Cloud Transcription.
-
 ## Review a Recording {#review-a-recording}
 
 A meeting's **Recording** section, in its details in Calendar and in [meeting preparation](calendar.html#prepare-for-a-meeting), lists its recordings with their status, such as **Transcribing… 40%** or **32 min · Transcribed**. Once a recording is transcribed:
@@ -106,23 +104,23 @@ A meeting's **Recording** section, in its details in Calendar and in [meeting pr
 
 You can also choose **Review “…”** in the menu bar menu, or run **Review Last Recording** in the command palette.
 
-In the review:
+Click **Summarize** to send the transcript to your [AI provider](ai.html) and draft a summary, decisions, actions, and open questions. To share your meeting notes too, check **Include My Notes** when available before you summarize. Review the cited transcript lines and edit or remove any suggestions.
 
-1. **Summarize** uses your [AI provider](ai.html) to draft a summary and suggested decisions, actions, and open questions from the transcript. Each suggestion shows the transcript lines it came from. Edit or remove any before saving.
-2. Check **Include My Notes** to send your notes about the meeting too.
-3. Check **Attach Transcript** to add the whole transcript to the note as a file.
-4. Choose a note under **Save To**, and click **Save Follow-through**.
+To save the review, choose a note under **Save To** and click **Save Follow-through**. Check **Attach Transcript** before saving if you want the full transcript included as a file.
 
 For a recording you started without a calendar event, pick one of today's meetings, or save it to a new meeting note or your daily note.
 
 If a recording isn't worth a note:
 
 - Choose **Don't Review** in the review to dismiss it. The recording, its audio, and its transcript stay, and its meeting's **Recording** section still offers **Review**. It leaves the menu bar's Review list, **Review Last Recording**, and automatic summaries.
-- Choose **Delete Recording** there instead to remove the recording, its audio, and its transcript from this Mac, after confirming.
+- Choose **Delete Recording** there to remove the recording, audio, and transcript from this Mac after confirming.
 
-- To have a summary waiting when you open the review, turn on **Summarize with AI** under **Settings → Meeting Recording → Summaries**. These automatic summaries never include your notes.
-- If you open the review while one is still running, it shows **Summarizing…** and fills in the summary, decisions, and actions when it finishes, unless you've already started writing your own.
-- **Summary Instructions** there change what summaries emphasize, starting from presets such as **Executive Brief** and **1:1 & Coaching**.
+### Prepare a summary automatically {#prepare-a-summary-automatically}
+
+Turn on **Summarize with AI** under **Settings → Meeting Recording → Summaries** to have a draft waiting when you review. These automatic summaries never include your notes.
+
+- **Summarizing…** means the draft is still running. It fills in the summary, decisions, and actions when it finishes, unless you've already started writing your own.
+- **Summary Instructions** changes what summaries emphasize. Choose a preset such as **Executive Brief** or **1:1 & Coaching** to start.
 
 ## Storage, Retention, and Deletion {#storage-retention-and-deletion}
 

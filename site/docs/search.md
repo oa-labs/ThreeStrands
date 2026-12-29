@@ -35,26 +35,24 @@ Click the empty search box to see up to five **Recent searches**. They stay on t
 
 Your active mail search stays in place when you visit Contacts or another view. Return to Mail to continue searching; the search box regains focus. Click **Close Search** to clear the search and return to your inbox.
 
-
 ## Save a Search {#save-a-search}
 
-1. Enter a mail search, then choose **Save Search** beside the search box.
-2. Give it a name and choose **All accounts** or one connected account.
-3. Check **Inbox Only** if you want the view limited to Inbox, along with any active quick filters (**Unread**, **Starred**, **Important**, and **No Reply**).
+1. Enter a mail search. If you want to save it with **Inbox Only** or quick filters (**Unread**, **Starred**, **Important**, and **No Reply**), set them before opening the dialog.
+2. Choose **Save Search** beside the search box. Enter a name and choose **All accounts** or one connected account.
+3. Click **Save Search** in the dialog.
 
 Saving does not change your current search or move mail.
 
 <ts-shot scene="saved-search" alt="A saved Launch search open as a tab beside the Notifications and Newsletters split inboxes, listing launch conversations."></ts-shot>
 
-- Each saved search gets a tab beside your Split Inboxes. Choose the tab to run the search against current mail, under its account scope — or **All accounts** for a merged view.
+- Each saved search gets a tab beside your Split Inboxes. Select the account or **All accounts** for a merged view, then choose the tab to run the search against current mail.
 - Returning to **Main** clears the saved view’s search and quick filters.
 - **All accounts** includes accounts you connect later.
 - A search for a disconnected account stays listed in Settings. Reconnect the account, or edit the view’s scope, to use it again.
 
 Choose **Saved Searches** beside the search box, or open **Settings → Split Inboxes**, to create, rename, edit, reorder, or delete saved-search views. Editing includes the query, account scope, Inbox Only, and quick filters.
 
-- Typing in an open view changes the current search without rewriting its saved definition. Select its tab again to restore the saved criteria.
-- Existing saved searches appear in the shared tab catalog automatically.
+Typing in an open view changes the current search. Select its tab again to restore the saved criteria. Existing saved searches appear in the tab bar automatically.
 
 - Saved searches show matching mail without routing it out of **Main**.
 - Saved searches and their positions among routing splits stay on this computer. They are not included in settings exports or cross-device sync.

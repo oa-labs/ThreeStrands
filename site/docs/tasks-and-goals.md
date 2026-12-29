@@ -22,8 +22,7 @@ Each task has a **Type**:
 - **Follow Up** — something to chase. Choose a **Repeat** schedule (**Never**, **Daily**, **Weekly**, **Every 2 weeks**, **Every 4 weeks**, or **Custom…**).
 - **Waiting for Reply** — something you're waiting on from someone else.
 
-- A **Waiting for Reply** task linked to a conversation completes on its own when a new reply arrives.
-- For conversation-linked tasks, **Draft Follow-Up** or **Write Email** opens compose with **Done by email** enabled, so sending can complete the task or offer a **Mark Done** notice.
+When a reply arrives, **Waiting for Reply** tasks linked to its conversation complete automatically. For a linked task, **Draft Follow-Up** or **Write Email** opens a draft with **Done by email** enabled. Sending can complete the task or offer **Mark Done**.
 
 Tasks added from notes stay visible even when you are filtering by a single mail account.
 
@@ -39,9 +38,7 @@ Press <kbd>v</kbd> to switch between **List** and **Board**.
 - **Added by Me** is **All** without the tasks AI wrote from a meeting recording's summary, so the tasks you made yourself stay in view.
 - The heading shows the count of open tasks.
 
-- Use a card's status button or right-click menu to move it between statuses or delete it.
-- Task details save automatically as you edit them.
-- Pull down on the list to refresh it.
+Use a card's status button or right-click menu to change its status or delete it. Task details save as you edit them. Pull down on the list to refresh.
 
 | Key | Action |
 | --- | --- |
@@ -63,16 +60,11 @@ To set aside time for a task, drag it from **Open tasks** in **Calendar** onto t
 
 <ts-shot scene="goals" alt="Goals for the quarter, each with open and done task counts."></ts-shot>
 
-Goals give your tasks a reason.
+1. Open **Goals** or press <kbd>g</kbd> then <kbd>g</kbd>.
+2. Click **Add goal** and set its **Horizon** (Quarter, Half, or Year) and **Period**, such as Q4 2026.
+3. Optionally use **Supports** to link the new goal to a longer-term goal.
 
-1. Open them with **Goals** or press <kbd>g</kbd> then <kbd>g</kbd>.
-2. Filter by **All tasks** or **No goal**. Press <kbd>Escape</kbd> or click outside to close the picker.
-3. Click **Add goal**, then set:
-   - **Horizon** — Quarter, Half, or Year.
-   - **Period** — such as Q4 2026, H2 2026, or 2026.
-   - **Supports** — optionally, a longer-term goal this one feeds.
-
-Press <kbd>Shift + g</kbd> on a task to link it to a goal. Select a goal to see only its work, with open and done counts.
+Press <kbd>Shift + g</kbd> on a task to link it to a goal. In the Goals drawer, pick a goal to see its work and open and done counts, or choose **All tasks** or **No goal**. Press <kbd>Escape</kbd> or click outside to close the drawer.
 
 > **Note** A goal is marked **Stale** when none of its tasks have moved in three weeks.
 

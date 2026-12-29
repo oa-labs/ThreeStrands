@@ -50,4 +50,4 @@ The sky changes at 5 am (dawn), 6 am (daylight), 6 pm (dusk), and 9 pm (navy sky
 
 ## Choose Your Starting View {#choose-your-starting-view}
 
-Choose **Today** under **Start With** to open it at launch. The other option reopens the last workspace. You only need a connected calendar for Today's agenda.
+Choose **Today** under **Start With** to open it at launch. **Last View Used** reopens your most recent workspace. You only need a connected calendar for Today's agenda.
