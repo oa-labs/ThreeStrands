@@ -10,6 +10,8 @@ export type McpSettings = {
   tasksEnabled: boolean;
   notesEnabled: boolean;
   contactsEnabled: boolean;
+  httpEnabled: boolean;
+  httpPort: number;
 };
 
 /** A stored answer for a claimed name. "allowed" is legacy from before approval became per-connection: it grants no access. "denied" is a saved denial that blocks new sessions with the name until Forget. */
@@ -46,6 +48,7 @@ export type McpSetupInfo = {
   canInstallCli: boolean;
   cliInstalledPath: string | null;
   cliInPath: boolean;
+  httpEndpoint: string | null;
 };
 
 export type McpCliInstallResult = {
@@ -95,6 +98,8 @@ function isSettingsShape(value: unknown): value is {
   tasksEnabled: boolean;
   notesEnabled: boolean;
   contactsEnabled: boolean;
+  httpEnabled?: boolean;
+  httpPort?: number;
 } {
   return (
     typeof value === "object" &&
@@ -112,6 +117,8 @@ function normSettings(value: {
   tasksEnabled: boolean;
   notesEnabled: boolean;
   contactsEnabled: boolean;
+  httpEnabled?: boolean;
+  httpPort?: number;
 }): McpSettings {
   return {
     enabled: value.enabled,
@@ -121,6 +128,8 @@ function normSettings(value: {
     tasksEnabled: value.tasksEnabled ?? false,
     notesEnabled: value.notesEnabled ?? false,
     contactsEnabled: value.contactsEnabled ?? false,
+    httpEnabled: value.httpEnabled ?? false,
+    httpPort: typeof value.httpPort === "number" && value.httpPort >= 1024 ? value.httpPort : 8787,
   };
 }
 
@@ -132,6 +141,8 @@ const DEFAULT_MCP_SETTINGS: McpSettings = {
   tasksEnabled: true,
   notesEnabled: true,
   contactsEnabled: true,
+  httpEnabled: false,
+  httpPort: 8787,
 };
 
 export async function mcpGetSettings(): Promise<McpSettings> {
@@ -188,6 +199,7 @@ export async function mcpSetupInfo(): Promise<McpSetupInfo> {
       canInstallCli: Boolean(v.canInstallCli),
       cliInstalledPath: typeof v.cliInstalledPath === "string" ? v.cliInstalledPath : null,
       cliInPath: Boolean(v.cliInPath),
+      httpEndpoint: typeof v.httpEndpoint === "string" ? v.httpEndpoint : null,
     };
   }
   return {
@@ -199,6 +211,7 @@ export async function mcpSetupInfo(): Promise<McpSetupInfo> {
     canInstallCli: false,
     cliInstalledPath: null,
     cliInPath: false,
+    httpEndpoint: null,
   };
 }
 

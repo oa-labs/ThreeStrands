@@ -54,6 +54,13 @@ flags or tool schemas, ask the binary directly instead of guessing:
      the app is open. When the profile is closed, use offline
      `threestrands token create|list|revoke` (`--name <LABEL>`,
      `--access read_only|read_organize`).
+3. **Streamable HTTP MCP (`http://127.0.0.1:<port>/mcp`)** — opt-in loopback
+   endpoint for remote assistants (such as Grok Bot) behind a user-managed HTTPS
+   tunnel (Cloudflare Tunnel or Tailscale Funnel). Enable in **Settings → AI
+   Features → Connected Assistants** or run `threestrands daemon --http
+   127.0.0.1:8787`. Every request requires `Authorization: Bearer <token>`,
+   uses the same `read_only` / `read_organize` token cap, and requires
+   `stageForReview: true` for sends and attendee invites.
 
 ## Safety and privacy invariants
 

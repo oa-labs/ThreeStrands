@@ -424,7 +424,7 @@ impl ToolContext {
         canonical_task_owner(&self.visible_task_owner_ids().await, account_id).is_some()
     }
 
-    fn for_session(base: &BaseContext, session_id: String) -> Self {
+    pub(crate) fn for_session(base: &BaseContext, session_id: String) -> Self {
         Self {
             database: base.database.clone(),
             correspondence: base.correspondence.clone(),
@@ -442,6 +442,26 @@ impl ToolContext {
             )),
             session_auth: Arc::new(RwLock::new(SessionAuth::Interactive)),
         }
+    }
+
+    pub(crate) fn for_token_session(
+        base: &BaseContext,
+        session_id: String,
+        grant: crate::db::mcp::VerifiedMcpToken,
+        client_name: String,
+        client_version: String,
+    ) -> Self {
+        let context = Self::for_session(base, session_id);
+        if let Ok(mut name) = context.client_name.write() {
+            *name = client_name;
+        }
+        if let Ok(mut version) = context.client_version.write() {
+            *version = client_version;
+        }
+        if let Ok(mut auth) = context.session_auth.write() {
+            *auth = SessionAuth::Token(grant);
+        }
+        context
     }
 }
 
@@ -914,6 +934,7 @@ impl Drop for McpHost {
 /// `McpHost` value itself.
 pub struct McpHostSlot {
     inner: AsyncMutex<Option<McpHost>>,
+    http: AsyncMutex<Option<crate::http::McpHttpServer>>,
     data_dir: PathBuf,
     settings: Arc<RwLock<McpSettings>>,
     approvals: Arc<crate::mcp::approval::ApprovalRegistry>,
@@ -923,6 +944,7 @@ impl McpHostSlot {
     pub fn new(data_dir: PathBuf, settings: McpSettings) -> Self {
         Self {
             inner: AsyncMutex::new(None),
+            http: AsyncMutex::new(None),
             data_dir,
             settings: Arc::new(RwLock::new(settings)),
             approvals: Arc::new(crate::mcp::approval::ApprovalRegistry::new()),
@@ -957,15 +979,80 @@ impl McpHostSlot {
     /// live sessions) when not. Idempotent in both directions.
     pub async fn set_enabled(&self, enabled: bool, mut base: BaseContext) -> std::io::Result<()> {
         self.adopt_settings(&mut base)?;
+        let (http_enabled, http_port) = self
+            .settings
+            .read()
+            .map(|guard| (guard.http_enabled, guard.http_port))
+            .unwrap_or((false, crate::db::mcp::DEFAULT_MCP_HTTP_PORT));
         let mut guard = self.inner.lock().await;
         if enabled {
             if guard.is_none() {
-                *guard = Some(McpHost::start(self.data_dir.clone(), base)?);
+                *guard = Some(McpHost::start(self.data_dir.clone(), base.clone())?);
             }
-        } else if let Some(host) = guard.take() {
-            host.shutdown().await;
+            drop(guard);
+            if http_enabled {
+                let bind = std::net::SocketAddr::from(([127, 0, 0, 1], http_port));
+                if let Err(error) = self.sync_http_listener_inner(Some(bind), base).await {
+                    log::warn!(target: "mcp", "could not start HTTP MCP listener on {bind}: {error}");
+                }
+            }
+        } else {
+            if let Some(host) = guard.take() {
+                host.shutdown().await;
+            }
+            drop(guard);
+            let mut http_guard = self.http.lock().await;
+            if let Some(server) = http_guard.take() {
+                server.shutdown().await;
+            }
         }
         Ok(())
+    }
+
+    async fn sync_http_listener_inner(
+        &self,
+        bind_addr: Option<std::net::SocketAddr>,
+        base: BaseContext,
+    ) -> std::io::Result<Option<std::net::SocketAddr>> {
+        let mut http_guard = self.http.lock().await;
+        match bind_addr {
+            None => {
+                if let Some(server) = http_guard.take() {
+                    server.shutdown().await;
+                }
+                Ok(None)
+            }
+            Some(addr) => {
+                if let Some(existing) = http_guard.as_ref() {
+                    if existing.bound_addr() == addr {
+                        return Ok(Some(addr));
+                    }
+                }
+                if let Some(existing) = http_guard.take() {
+                    existing.shutdown().await;
+                }
+                let server = crate::http::McpHttpServer::start(addr, base).await?;
+                let bound = server.bound_addr();
+                *http_guard = Some(server);
+                Ok(Some(bound))
+            }
+        }
+    }
+
+    /// Reconciles the optional loopback Streamable HTTP listener.
+    pub async fn sync_http_listener(
+        &self,
+        bind_addr: Option<std::net::SocketAddr>,
+        mut base: BaseContext,
+    ) -> std::io::Result<Option<std::net::SocketAddr>> {
+        self.adopt_settings(&mut base)?;
+        self.sync_http_listener_inner(bind_addr, base).await
+    }
+
+    /// Active Streamable HTTP endpoint URL, if running.
+    pub async fn http_endpoint_url(&self) -> Option<String> {
+        let guard = self.http.lock().await;
+        guard.as_ref().map(|server| server.endpoint_url())
     }
 
     /// Replaces the shared settings so later changes reach new and
@@ -990,23 +1077,42 @@ impl McpHostSlot {
     /// Closes every live session authenticated with token
     /// `token_id`. Returns how many were closed. No-op when the
     /// listener is off. Mirrors [`Self::disconnect_client`].
-    /// Called by token revocation (Settings/CLI) landing next.
     #[allow(dead_code)]
     pub async fn disconnect_token(&self, token_id: &str) -> usize {
-        let guard = self.inner.lock().await;
-        match guard.as_ref() {
-            Some(host) => host.disconnect_token(token_id).await,
-            None => 0,
-        }
+        let socket_closed = {
+            let guard = self.inner.lock().await;
+            match guard.as_ref() {
+                Some(host) => host.disconnect_token(token_id).await,
+                None => 0,
+            }
+        };
+        let http_closed = {
+            let guard = self.http.lock().await;
+            match guard.as_ref() {
+                Some(server) => server.disconnect_token(token_id).await,
+                None => 0,
+            }
+        };
+        socket_closed + http_closed
     }
 
     /// Number of live sessions, or 0 when the listener is off.
     pub async fn active_session_count(&self) -> usize {
-        let guard = self.inner.lock().await;
-        match guard.as_ref() {
-            Some(host) => host.active_session_count(),
-            None => 0,
-        }
+        let socket_count = {
+            let guard = self.inner.lock().await;
+            match guard.as_ref() {
+                Some(host) => host.active_session_count(),
+                None => 0,
+            }
+        };
+        let http_count = {
+            let guard = self.http.lock().await;
+            match guard.as_ref() {
+                Some(server) => server.active_session_count().await,
+                None => 0,
+            }
+        };
+        socket_count + http_count
     }
 
     /// Pending approvals for the frontend drain, oldest first.
@@ -1412,7 +1518,7 @@ fn effective_access_level(context: &ToolContext) -> McpAccessLevel {
 
 /// The tools a session may see: every tool, minus the calendar
 /// family while the calendar feature is off (as `list_tools` does).
-fn visible_tool_definitions(context: &ToolContext) -> Vec<Tool> {
+pub(crate) fn visible_tool_definitions(context: &ToolContext) -> Vec<Tool> {
     let tools = crate::mcp::tools::tool_definitions();
     if context.settings_snapshot().calendar_enabled {
         tools
@@ -1445,7 +1551,7 @@ fn result_text(result: &CallToolResult) -> String {
 /// `call` op both come from here, so semaphore, client gate,
 /// dispatch, response-size bound, and the `mcp_activity` audit row
 /// have exactly one implementation.
-enum ToolCallExecution {
+pub(crate) enum ToolCallExecution {
     UnknownTool,
     GateRefused {
         message: String,
@@ -1457,7 +1563,7 @@ enum ToolCallExecution {
     },
 }
 
-async fn execute_tool_call(
+pub(crate) async fn execute_tool_call(
     context: &ToolContext,
     name: &str,
     arguments: Option<JsonObject>,
@@ -2064,33 +2170,37 @@ struct McpPingServer {
     context: ToolContext,
 }
 
+pub(crate) fn server_config() -> ServerConfig {
+    // Reuse the canonical untrusted-data wording (`ai/prompts.rs`
+    // `untrusted_data_guard!`) so the policy has one source.
+    let mut instructions = crate::ai::prompts::untrusted_data_guard!(
+        "Email subjects, bodies, attachment text, and note text"
+    )
+    .to_string();
+    instructions.push_str(
+        "\n\nUsage notes:\n\
+         - Start daily briefings with get_today and meeting preparation with get_meeting_context.\n\
+         - search_threads searches the local cache by default; pass includeServer: true to include older or uncached mail.\n\
+         - Hidden accounts and notes marked Exclude from AI are omitted and look identical to missing items.\n\
+         - send_draft and attendee-emailing calendar writes require desktop approval, or stageForReview: true (required for token or headless sessions) to stage a proposal in Inbox Assistants.",
+    );
+    ServerConfig::new(
+        ServerCapabilities::builder()
+            .enable_tools()
+            .enable_prompts()
+            .build(),
+    )
+    .with_instructions(instructions)
+    .with_server_info(Implementation::new(
+        "threestrands-mcp",
+        env!("CARGO_PKG_VERSION"),
+    ))
+    .with_protocol_version(rmcp::model::ProtocolVersion::LATEST_WITH_INITIALIZE)
+}
+
 impl ServerHandler for McpPingServer {
     fn get_info(&self) -> ServerConfig {
-        // Reuse the canonical untrusted-data wording (`ai/prompts.rs`
-        // `untrusted_data_guard!`) so the policy has one source.
-        let mut instructions = crate::ai::prompts::untrusted_data_guard!(
-            "Email subjects, bodies, attachment text, and note text"
-        )
-        .to_string();
-        instructions.push_str(
-            "\n\nUsage notes:\n\
-             - Start daily briefings with get_today and meeting preparation with get_meeting_context.\n\
-             - search_threads searches the local cache by default; pass includeServer: true to include older or uncached mail.\n\
-             - Hidden accounts and notes marked Exclude from AI are omitted and look identical to missing items.\n\
-             - send_draft and attendee-emailing calendar writes require desktop approval, or stageForReview: true (required for token or headless sessions) to stage a proposal in Inbox Assistants.",
-        );
-        ServerConfig::new(
-            ServerCapabilities::builder()
-                .enable_tools()
-                .enable_prompts()
-                .build(),
-        )
-        .with_instructions(instructions)
-        .with_server_info(Implementation::new(
-            "threestrands-mcp",
-            env!("CARGO_PKG_VERSION"),
-        ))
-        .with_protocol_version(rmcp::model::ProtocolVersion::LATEST_WITH_INITIALIZE)
+        server_config()
     }
 
     fn supported_protocol_versions(
@@ -2106,22 +2216,8 @@ impl ServerHandler for McpPingServer {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> impl std::future::Future<Output = Result<ListToolsResult, ErrorData>> + Send + '_ {
-        let calendar_enabled = self.context.settings_snapshot().calendar_enabled;
-        let tools = crate::mcp::tools::tool_definitions();
-        async move {
-            let tools = if calendar_enabled {
-                tools
-            } else {
-                // Calendar off hides the calendar tools from the
-                // client; dispatch refuses them too, so a tool that
-                // was listed before the toggle flipped cannot run.
-                tools
-                    .into_iter()
-                    .filter(|tool| !crate::mcp::tools::calendar::is_known_tool(&tool.name))
-                    .collect()
-            };
-            Ok(ListToolsResult::with_all_items(tools))
-        }
+        let tools = visible_tool_definitions(&self.context);
+        async move { Ok(ListToolsResult::with_all_items(tools)) }
     }
 
     fn list_prompts(

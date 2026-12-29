@@ -274,6 +274,29 @@ impl CoreRuntime {
         Ok(true)
     }
 
+    /// Explicitly binds the loopback Streamable HTTP MCP listener (used by
+    /// `threestrands daemon --http`). Returns the bound socket address.
+    pub async fn start_mcp_http_listener(
+        &self,
+        bind_addr: std::net::SocketAddr,
+        recording: Option<Arc<crate::recording::runtime::RecordingRuntime>>,
+    ) -> std::io::Result<std::net::SocketAddr> {
+        let mut effective = stored_mcp_settings(&self.database);
+        if self.auto_start_mcp && !effective.enabled {
+            effective.enabled = true;
+        }
+        let base = self.base_context(recording, effective);
+        self.mcp_slot
+            .sync_http_listener(Some(bind_addr), base)
+            .await?
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::Other,
+                    "HTTP MCP listener did not return a bound address",
+                )
+            })
+    }
+
     /// [`Self::start_mcp_host`] for synchronous callers (desktop
     /// `setup_app`): spawns the start onto Tokio, tracks its handle so
     /// shutdown awaits it, and logs any bind failure without blocking
