@@ -865,14 +865,17 @@ async fn request_invitation(
 ) -> ToolReturn {
     use crate::mcp::approval::ApprovalOutcome;
 
-    // Headless there is no sheet to approve an invitation: refuse
-    // at once instead of enrolling an approval nobody can decide.
+    // Headless or token-authenticated sessions have no interactive sheet
+    // to approve an invitation: refuse at once instead of enrolling an
+    // approval nobody can decide.
     let account_id = metadata.fields().account_id.clone();
-    if !crate::mcp::host::allows_interactive_approvals(&context.events) {
+    if context.is_token_session()
+        || !crate::mcp::host::allows_interactive_approvals(&context.events)
+    {
         return fail(
             "sending a calendar invitation requires interactive approval in the \
-             ThreeStrands desktop app, or pass stageForReview: true to stage it for \
-             later review in Inbox Assistants",
+             ThreeStrands desktop app (unavailable for token or headless sessions), \
+             or pass stageForReview: true to stage it for later review in Inbox Assistants",
             McpActivityOutcome::Refused,
             Some(&account_id),
             None,
@@ -1191,6 +1194,22 @@ async fn create_event(context: &ToolContext, arguments: Option<JsonObject>) -> T
             return ret;
         }
     } else if invites {
+        if context.is_token_session()
+            || !crate::mcp::host::allows_interactive_approvals(&context.events)
+        {
+            if let Err(ret) = organize_ok(context) {
+                return ret;
+            }
+            return fail(
+                "sending a calendar invitation requires interactive approval in the \
+                 ThreeStrands desktop app (unavailable for token or headless sessions), \
+                 or pass stageForReview: true to stage it for later review in Inbox Assistants",
+                McpActivityOutcome::Refused,
+                None,
+                None,
+                None,
+            );
+        }
         if let Err(ret) = send_ok(context) {
             return ret;
         }
@@ -1367,6 +1386,19 @@ async fn update_event(context: &ToolContext, arguments: Option<JsonObject>) -> T
     // keeps the send-level gate and the approval sheet.
     let staged = input.stage_for_review == Some(true);
     if !staged {
+        if context.is_token_session()
+            || !crate::mcp::host::allows_interactive_approvals(&context.events)
+        {
+            return fail(
+                "sending a calendar invitation requires interactive approval in the \
+                 ThreeStrands desktop app (unavailable for token or headless sessions), \
+                 or pass stageForReview: true to stage it for later review in Inbox Assistants",
+                McpActivityOutcome::Refused,
+                Some(&account),
+                None,
+                None,
+            );
+        }
         if let Err(ret) = send_ok(context) {
             return ret;
         }
@@ -1975,6 +2007,61 @@ mod tests {
         }
         assert_eq!(pending_count(&harness.database), 0);
         assert!(harness.context.approvals.pending().is_empty());
+    }
+
+    #[tokio::test]
+    async fn unstaged_token_invitation_gives_stage_hint_and_read_only_gets_access_refusal() {
+        for server_level in [
+            McpAccessLevel::ReadOrganize,
+            McpAccessLevel::ReadOrganizeSend,
+        ] {
+            let harness = harness(server_level, token_auth(McpAccessLevel::ReadOrganize));
+            let ret = call(
+                &harness.context,
+                "create_event",
+                serde_json::json!({
+                    "accountId": CALENDAR_ACCOUNT,
+                    "title": "Roadmap review",
+                    "start": "2026-09-21T14:00:00Z",
+                    "end": "2026-09-21T15:00:00Z",
+                    "attendees": ["jane@example.com"],
+                }),
+            )
+            .await;
+            assert_eq!(ret.result.is_error, Some(true));
+            assert_eq!(ret.outcome, McpActivityOutcome::Refused);
+            let text = error_text(&ret);
+            assert!(
+                text.contains("requires interactive approval in the ThreeStrands desktop app"),
+                "{text}"
+            );
+            assert!(text.contains("stageForReview: true"), "{text}");
+            assert_eq!(pending_count(&harness.database), 0);
+        }
+
+        let ro = harness(
+            McpAccessLevel::ReadOrganizeSend,
+            token_auth(McpAccessLevel::ReadOnly),
+        );
+        let ret = call(
+            &ro.context,
+            "create_event",
+            serde_json::json!({
+                "accountId": CALENDAR_ACCOUNT,
+                "title": "Roadmap review",
+                "start": "2026-09-21T14:00:00Z",
+                "end": "2026-09-21T15:00:00Z",
+                "attendees": ["jane@example.com"],
+            }),
+        )
+        .await;
+        assert_eq!(ret.result.is_error, Some(true));
+        assert_eq!(ret.outcome, McpActivityOutcome::Refused);
+        let text = error_text(&ret);
+        assert!(
+            text.contains("this access token is capped at read_only"),
+            "{text}"
+        );
     }
 
     #[tokio::test]

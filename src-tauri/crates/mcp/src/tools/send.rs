@@ -527,6 +527,21 @@ async fn send_draft(context: &ToolContext, arguments: Option<JsonObject>) -> Too
         if let Err(ret) = organize_access_ok(context) {
             return ret;
         }
+    } else if context.is_token_session()
+        || !crate::mcp::host::allows_interactive_approvals(&context.events)
+    {
+        if let Err(ret) = organize_access_ok(context) {
+            return ret;
+        }
+        return fail(
+            "send_draft requires interactive approval in the ThreeStrands desktop app \
+             (unavailable for token or headless sessions), or pass stageForReview: true \
+             to stage it for later review in Inbox Assistants",
+            McpActivityOutcome::Refused,
+            None,
+            None,
+            None,
+        );
     } else if let Err(ret) = send_access_ok(context) {
         return ret;
     }
@@ -604,12 +619,16 @@ async fn send_draft(context: &ToolContext, arguments: Option<JsonObject>) -> Too
     if input.stage_for_review == Some(true) {
         return stage_send_for_review(context, &input, &draft, archive_on_send).await;
     }
-    // Headless there is no sheet to approve a send: refuse at once
-    // instead of enrolling an approval nobody can decide.
-    if !crate::mcp::host::allows_interactive_approvals(&context.events) {
+    // Headless or token-authenticated sessions have no interactive sheet
+    // to approve a send: refuse at once instead of enrolling an approval
+    // nobody can decide.
+    if context.is_token_session()
+        || !crate::mcp::host::allows_interactive_approvals(&context.events)
+    {
         return fail(
-            "send_draft requires interactive approval in the ThreeStrands desktop app, \
-             or pass stageForReview: true to stage it for later review in Inbox Assistants",
+            "send_draft requires interactive approval in the ThreeStrands desktop app \
+             (unavailable for token or headless sessions), or pass stageForReview: true \
+             to stage it for later review in Inbox Assistants",
             McpActivityOutcome::Refused,
             Some(&draft.account),
             None,
@@ -1789,6 +1808,58 @@ mod tests {
         assert!(pending_proposals(&harness.database).is_empty());
         assert!(harness.context.approvals.pending().is_empty());
         assert!(harness.database.outbox().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn unstaged_token_send_gives_stage_hint_and_read_only_token_gets_access_refusal() {
+        for server_level in [
+            McpAccessLevel::ReadOrganize,
+            McpAccessLevel::ReadOrganizeSend,
+        ] {
+            let harness = harness(server_level, token_auth(McpAccessLevel::ReadOrganize), None);
+            let revision = seed_draft(&harness.database, "d-tok", YOU, "friend@example.com");
+            let ret = call(
+                &harness.context,
+                "send_draft",
+                serde_json::json!({
+                    "draftId": "d-tok",
+                    "expectedRevision": revision,
+                }),
+            )
+            .await;
+            assert_eq!(ret.result.is_error, Some(true));
+            assert_eq!(ret.outcome, McpActivityOutcome::Refused);
+            let text = error_text(&ret);
+            assert!(
+                text.contains("requires interactive approval in the ThreeStrands desktop app"),
+                "{text}"
+            );
+            assert!(text.contains("stageForReview: true"), "{text}");
+            assert!(pending_proposals(&harness.database).is_empty());
+        }
+
+        let ro = harness(
+            McpAccessLevel::ReadOrganizeSend,
+            token_auth(McpAccessLevel::ReadOnly),
+            None,
+        );
+        let revision = seed_draft(&ro.database, "d-tok-ro", YOU, "friend@example.com");
+        let ret = call(
+            &ro.context,
+            "send_draft",
+            serde_json::json!({
+                "draftId": "d-tok-ro",
+                "expectedRevision": revision,
+            }),
+        )
+        .await;
+        assert_eq!(ret.result.is_error, Some(true));
+        assert_eq!(ret.outcome, McpActivityOutcome::Refused);
+        let text = error_text(&ret);
+        assert!(
+            text.contains("this access token is capped at read_only"),
+            "{text}"
+        );
     }
 
     #[tokio::test]

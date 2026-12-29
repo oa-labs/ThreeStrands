@@ -745,7 +745,15 @@ fn mail_trust(rest: &[String]) -> Result<CliAction, CliError> {
 /// `mail sender-history <EMAIL> --account <A> [--limit <N>]` ->
 /// `get_sender_history` (`GetSenderHistoryIn` requires both
 /// `accountId` and `email`).
-fn mail_sender_history(rest: &[String]) -> Result<CliAction, CliError> {
+pub(crate) fn mail_sender_history(rest: &[String]) -> Result<CliAction, CliError> {
+    sender_history_with_context(rest, "mail sender-history")
+}
+
+/// Shared parser for `mail sender-history` and `contacts sender-history`.
+pub(crate) fn sender_history_with_context(
+    rest: &[String],
+    context: &str,
+) -> Result<CliAction, CliError> {
     let mut cursor = ArgCursor::new(rest);
     let mut account: Option<String> = None;
     let mut limit: Option<i64> = None;
@@ -767,7 +775,7 @@ fn mail_sender_history(rest: &[String]) -> Result<CliAction, CliError> {
                 "--account",
             )?;
         } else if token.starts_with('-') && token.len() > 1 {
-            return Err(unknown_flag(token, "mail sender-history"));
+            return Err(unknown_flag(token, context));
         } else {
             positionals.push(token.to_string());
         }
@@ -776,16 +784,16 @@ fn mail_sender_history(rest: &[String]) -> Result<CliAction, CliError> {
         || positionals.len() > 2
         || positionals.iter().any(|value| value.is_empty())
     {
-        return Err(usage(
-            "mail sender-history requires <EMAIL> and --account <ACCOUNT>",
-        ));
+        return Err(usage(format!(
+            "{context} requires <EMAIL> and --account <ACCOUNT>"
+        )));
     }
     let positional_account = positionals.get(1).cloned();
     let account = match (account, positional_account) {
         (Some(flag), Some(pos)) if flag != pos => {
-            return Err(usage(
-                "mail sender-history: specify the account either positionally or with --account, not both",
-            ))
+            return Err(usage(format!(
+                "{context}: specify the account either positionally or with --account, not both"
+            )))
         }
         (Some(flag), _) => Some(flag),
         (None, pos) => pos,
@@ -793,7 +801,7 @@ fn mail_sender_history(rest: &[String]) -> Result<CliAction, CliError> {
     validate_limit_offset(limit, None)?;
     let account = account
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| usage("mail sender-history requires --account <ACCOUNT>"))?;
+        .ok_or_else(|| usage(format!("{context} requires --account <ACCOUNT>")))?;
     let mut map = Map::new();
     map.insert("accountId".to_string(), Value::String(account));
     map.insert("email".to_string(), Value::String(positionals[0].clone()));
@@ -1338,6 +1346,11 @@ fn drafts_send(rest: &[String]) -> Result<CliAction, CliError> {
     let expected_revision =
         expected_revision.ok_or_else(|| usage("drafts send requires --expected-revision <N>"))?;
     let schedule = schedule_value(schedule_json, schedule_local, schedule_tz, schedule_offset)?;
+    if stage == Some(false) {
+        return Err(usage(
+            "CLI drafts send always stages sends for review in Inbox Assistants (--stage=false is not supported)",
+        ));
+    }
     let mut map = Map::new();
     map.insert("draftId".to_string(), Value::String(positionals[0].clone()));
     insert_opt_i64(&mut map, "expectedRevision", Some(expected_revision));
@@ -1345,7 +1358,9 @@ fn drafts_send(rest: &[String]) -> Result<CliAction, CliError> {
     if let Some(schedule) = schedule {
         map.insert("schedule".to_string(), schedule);
     }
-    insert_opt_bool(&mut map, "stageForReview", stage);
+    // CLI sessions always authenticate with capability tokens (capped below send),
+    // so drafts send always stages for review in Inbox Assistants.
+    map.insert("stageForReview".to_string(), Value::Bool(true));
     insert_opt_str(&mut map, "reason", reason);
     Ok(tool_call("send_draft", map))
 }
@@ -2104,8 +2119,14 @@ mod tests {
         assert_eq!(parsed.schedule.expect("schedule").time_zone, "UTC");
 
         assert_usage(parse_drafts(&s(&["send", "d1", "--stage"])));
-        // Without a zone flag or an `@TZ` suffix, the schedule
-        // defaults to the system zone.
+        assert_usage(parse_drafts(&s(&[
+            "send",
+            "d1",
+            "--expected-revision",
+            "2",
+            "--stage=false",
+        ])));
+        // Omitting --stage still stages for review automatically.
         let args = call(
             parse_drafts(&s(&[
                 "send",
@@ -2119,6 +2140,7 @@ mod tests {
             "send_draft",
         );
         let parsed: SendDraftIn = serde_json::from_value(args).unwrap();
+        assert_eq!(parsed.stage_for_review, Some(true));
         assert_eq!(
             parsed.schedule.expect("schedule").time_zone,
             default_time_zone()

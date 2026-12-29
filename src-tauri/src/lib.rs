@@ -29,7 +29,9 @@ mod tray;
 // crates; re-export them here so existing `crate::…` paths inside the Tauri
 // shell stay intact.
 #[cfg(desktop)]
-pub(crate) use threestrands_cli::{cli, cli_help, daemon_cli, profiles_cli, token_cli};
+pub(crate) use threestrands_cli::{
+    cli, cli_help, daemon_cli, install_cli, profiles_cli, token_cli,
+};
 #[cfg(desktop)]
 pub(crate) use threestrands_core::profiles;
 pub(crate) use threestrands_core::{
@@ -513,6 +515,13 @@ pub fn run_token_cli_if_requested() {
 pub fn run_daemon_if_requested() {
     #[cfg(desktop)]
     daemon_cli::run_daemon_if_requested();
+}
+
+/// Installs a `threestrands` symlink into `~/.local/bin` (or `--dir`)
+/// when invoked as `threestrands install-cli`.
+pub fn run_install_cli_if_requested() {
+    #[cfg(desktop)]
+    install_cli::run_install_cli_if_requested();
 }
 
 /// Runs a JSON CLI or reactive event-stream command over the running

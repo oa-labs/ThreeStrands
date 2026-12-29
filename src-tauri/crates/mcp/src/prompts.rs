@@ -93,12 +93,11 @@ fn end_of_day_text() -> String {
 fn prepare_meeting_text(event_id: &str) -> String {
     format!(
         "Prepare the user for one meeting, identified by event id {event_id}. Use these ThreeStrands tools:\n\
-         1. Call list_events over a range covering that time to read the event's title, time, attendees, and notes.\n\
-         2. Call search_threads for the event's title and main attendee names to find related threads.\n\
-         3. Call search_notes, then get_note on the best hit, for any notes about the meeting.\n\
-         4. Call list_open_promises for open commitments related to the attendees.\n\
-         Brief: what, when, with whom, what was discussed in the related threads, any notes, and open commitments. \
-         Do not invent mail, notes, or commitments; only report what the tools returned."
+         1. Call list_events over a range covering that time to get the event's accountId, calendarId, title, time, and attendees.\n\
+         2. Call get_meeting_context for that event to gather its notes, earlier occurrences, related threads, open commitments, open promises, and files in one call.\n\
+         3. Call list_recordings (and get_recording_transcript if a transcript exists) when reviewing a past or recorded meeting.\n\
+         Brief: what, when, with whom, key context from notes and related threads, open commitments and promises, and any transcript highlights. \
+         Do not invent mail, notes, transcripts, or commitments; only report what the tools returned."
     )
 }
 
@@ -134,12 +133,7 @@ mod tests {
             (END_OF_DAY, &["get_today", "list_tasks", "list_drafts"]),
             (
                 PREPARE_MEETING,
-                &[
-                    "list_events",
-                    "search_threads",
-                    "search_notes",
-                    "list_open_promises",
-                ],
+                &["list_events", "get_meeting_context", "list_recordings"],
             ),
         ];
         for &(name, wants) in cases {

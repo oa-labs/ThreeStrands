@@ -74,6 +74,7 @@ Usage:
                             [--profile <NAME> | --profile-dir <DIR>] [--json]
   threestrands token list [--profile <NAME> | --profile-dir <DIR>] [--json]
   threestrands token revoke <ID> [--profile <NAME> | --profile-dir <DIR>]
+  threestrands install-cli [--dir <DIR>] [--json]
   threestrands <command> [subcommand] [options] [--json] [--compact]
   threestrands <command> --help
   threestrands --help | --version
@@ -141,6 +142,9 @@ Commands:
             when it was last used. Add --json for machine-readable
             output. This checks which profiles are open without
             opening any of them.
+  install-cli
+            Link this executable into ~/.local/bin/threestrands (or
+            --dir <DIR>) so it is easy to run from the terminal.
   --launch  With mcp: start ThreeStrands first if it isn't running.
 ",
     );
@@ -323,6 +327,7 @@ mod tests {
             "threestrands token create",
             "threestrands token list",
             "threestrands token revoke",
+            "threestrands install-cli [--dir <DIR>] [--json]",
             "THREESTRANDS_MCP_TOKEN",
             "status, accounts, mail, drafts, tasks, notes, calendar, contacts,",
             "meetings, sync, proposals, events, tool",

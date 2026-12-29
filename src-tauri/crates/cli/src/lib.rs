@@ -22,6 +22,11 @@ pub mod cli_help;
 #[cfg(desktop)]
 pub mod daemon_cli;
 #[cfg(desktop)]
+pub mod install_cli;
+#[cfg(desktop)]
 pub mod profiles_cli;
+#[cfg(desktop)]
+#[cfg(test)]
+mod skill_doc_tests;
 #[cfg(desktop)]
 pub mod token_cli;

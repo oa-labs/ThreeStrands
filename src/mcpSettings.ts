@@ -43,6 +43,17 @@ export type McpSetupInfo = {
   pipeName: string | null;
   isWindows: boolean;
   claudeDesktopInstalled: boolean;
+  canInstallCli: boolean;
+  cliInstalledPath: string | null;
+  cliInPath: boolean;
+};
+
+export type McpCliInstallResult = {
+  linkPath: string;
+  targetPath: string;
+  alreadyInstalled: boolean;
+  inPath: boolean;
+  pathExportHint: string | null;
 };
 
 export type McpClaudeDesktopInstall = {
@@ -174,6 +185,9 @@ export async function mcpSetupInfo(): Promise<McpSetupInfo> {
       pipeName: v.pipeName ?? null,
       isWindows: Boolean(v.isWindows),
       claudeDesktopInstalled: Boolean(v.claudeDesktopInstalled),
+      canInstallCli: Boolean(v.canInstallCli),
+      cliInstalledPath: typeof v.cliInstalledPath === "string" ? v.cliInstalledPath : null,
+      cliInPath: Boolean(v.cliInPath),
     };
   }
   return {
@@ -182,7 +196,30 @@ export async function mcpSetupInfo(): Promise<McpSetupInfo> {
     pipeName: null,
     isWindows: false,
     claudeDesktopInstalled: false,
+    canInstallCli: false,
+    cliInstalledPath: null,
+    cliInPath: false,
   };
+}
+
+export async function mcpInstallCli(): Promise<McpCliInstallResult> {
+  const value = await invoke<unknown>("mcp_install_cli");
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    "linkPath" in value &&
+    typeof (value as { linkPath?: unknown }).linkPath === "string"
+  ) {
+    const v = value as McpCliInstallResult;
+    return {
+      linkPath: v.linkPath,
+      targetPath: typeof v.targetPath === "string" ? v.targetPath : "",
+      alreadyInstalled: Boolean(v.alreadyInstalled),
+      inPath: Boolean(v.inPath),
+      pathExportHint: typeof v.pathExportHint === "string" ? v.pathExportHint : null,
+    };
+  }
+  throw new Error("Could not install CLI command.");
 }
 
 export async function mcpAddToClaudeDesktop(): Promise<McpClaudeDesktopInstall> {

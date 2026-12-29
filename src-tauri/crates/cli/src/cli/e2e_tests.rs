@@ -182,13 +182,12 @@ async fn end_to_end_daemon_cli_and_events_round_trip() {
                 &draft_id,
                 "--expected-revision",
                 &rev,
-                "--stage",
                 "--reason",
                 "Stage from CLI E2E",
                 "--json",
             ],
         );
-        assert_eq!(code, Some(0), "drafts send --stage stderr: {err}");
+        assert_eq!(code, Some(0), "drafts send stderr: {err}");
         let staged: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(staged["status"], "staged_for_review", "{staged}");
         let proposal_id = staged["proposalId"].as_str().unwrap().to_string();

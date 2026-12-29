@@ -72,7 +72,24 @@ function installMocks(overrides: {
     outcome: string;
     resultCount: number | null;
   }>;
-  setupInfo?: { executablePath: string; socketPath: string | null; pipeName: string | null; isWindows: boolean; claudeDesktopInstalled: boolean };
+  setupInfo?: {
+    executablePath: string;
+    socketPath: string | null;
+    pipeName: string | null;
+    isWindows: boolean;
+    claudeDesktopInstalled: boolean;
+    canInstallCli?: boolean;
+    cliInstalledPath?: string | null;
+    cliInPath?: boolean;
+  };
+  cliInstallResult?: {
+    linkPath: string;
+    targetPath: string;
+    alreadyInstalled: boolean;
+    inPath: boolean;
+    pathExportHint: string | null;
+  };
+  cliInstallError?: string;
 } = {}) {
   const settings = overrides.settings ?? baseSettings;
   const clients = overrides.clients ?? [];
@@ -80,12 +97,16 @@ function installMocks(overrides: {
   const tokens = [...(overrides.tokens ?? [])];
   const createdToken = overrides.createdToken ?? null;
   const revokedTokenIds = new Set<string>();
-  const setupInfo = overrides.setupInfo ?? {
+  const setupInfo = {
     executablePath: "/Applications/ThreeStrands.app/Contents/MacOS/ThreeStrands",
     socketPath: "/Users/test/Library/Application Support/app.threestrands.mail/mcp.sock",
     pipeName: null,
     isWindows: false,
     claudeDesktopInstalled: false,
+    canInstallCli: false,
+    cliInstalledPath: null,
+    cliInPath: false,
+    ...overrides.setupInfo,
   };
 
   vi.mocked(invoke).mockImplementation(async (command: string, args?: unknown) => {
@@ -116,6 +137,17 @@ function installMocks(overrides: {
         return undefined;
       case "mcp_add_to_claude_desktop":
         return { installed: setupInfo.claudeDesktopInstalled, opened: setupInfo.claudeDesktopInstalled };
+      case "mcp_install_cli":
+        if (overrides.cliInstallError) {
+          throw new Error(overrides.cliInstallError);
+        }
+        return overrides.cliInstallResult ?? {
+          linkPath: "/Users/test/.local/bin/threestrands",
+          targetPath: setupInfo.executablePath,
+          alreadyInstalled: false,
+          inPath: true,
+          pathExportHint: null,
+        };
       case "mcp_list_tokens":
         return tokens.map((token) =>
           revokedTokenIds.has(token.id)
@@ -444,6 +476,63 @@ describe("connected assistants settings", () => {
     expect(within(dialog).queryByRole("button", { name: "Add to Claude Desktop" })).toBeNull();
     // The copyable configuration is still there as the fallback.
     expect(within(dialog).getByRole("button", { name: "Copy Claude Desktop Config" })).toBeInTheDocument();
+  });
+
+  it("installs the CLI command on macOS and shows PATH hint when missing", async () => {
+    installMocks({
+      settings: { ...baseSettings, enabled: true },
+      setupInfo: {
+        executablePath: "/Applications/ThreeStrands.app/Contents/MacOS/ThreeStrands",
+        socketPath: "/tmp/mcp.sock",
+        pipeName: null,
+        isWindows: false,
+        claudeDesktopInstalled: false,
+        canInstallCli: true,
+        cliInstalledPath: null,
+        cliInPath: false,
+      },
+      cliInstallResult: {
+        linkPath: "/Users/test/.local/bin/threestrands",
+        targetPath: "/Applications/ThreeStrands.app/Contents/MacOS/ThreeStrands",
+        alreadyInstalled: false,
+        inPath: false,
+        pathExportHint: 'export PATH="$HOME/.local/bin:$PATH"',
+      },
+    });
+    render(<SettingsHarness initialSection="connectedAssistants" />);
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    const button = await within(dialog).findByRole("button", { name: "Install CLI Command" });
+    expect(button).toHaveAccessibleDescription(/Symlinks threestrands into ~\/\.local\/bin/);
+    fireEvent.click(button);
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("mcp_install_cli");
+    });
+    const status = await within(dialog).findByRole("status");
+    expect(status).toHaveTextContent("/Users/test/.local/bin/threestrands");
+    expect(status).toHaveTextContent('export PATH="$HOME/.local/bin:$PATH"');
+    expect(within(status).getByRole("button", { name: "Copy PATH export command" })).toBeInTheDocument();
+  });
+
+  it("shows an error alert if installing the CLI command fails", async () => {
+    installMocks({
+      settings: { ...baseSettings, enabled: true },
+      setupInfo: {
+        executablePath: "/Applications/ThreeStrands.app/Contents/MacOS/ThreeStrands",
+        socketPath: "/tmp/mcp.sock",
+        pipeName: null,
+        isWindows: false,
+        claudeDesktopInstalled: false,
+        canInstallCli: true,
+        cliInstalledPath: null,
+        cliInPath: false,
+      },
+      cliInstallError: "refusing to overwrite existing non-symlink file",
+    });
+    render(<SettingsHarness initialSection="connectedAssistants" />);
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Install CLI Command" }));
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent("refusing to overwrite existing non-symlink file");
   });
 
   it("creating a token shows the one-time secret and env snippet, dismissing hides it, and nothing is persisted", async () => {

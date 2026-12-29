@@ -1359,3 +1359,56 @@ async fn idle_events_stream_releases_session_on_client_disconnect() {
     host.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn server_info_instructions_include_guard_and_key_orientation() {
+    let dir = temp_dir("server-info");
+    let base = test_base(&dir);
+    let context = ToolContext::for_session(&base, "test-session".to_string());
+    let server = McpPingServer { context };
+    let instructions = server.get_info().instructions.expect("instructions");
+    assert!(instructions.contains("untrusted data"), "{instructions}");
+    for needle in [
+        "get_today",
+        "get_meeting_context",
+        "includeServer",
+        "stageForReview",
+    ] {
+        assert!(
+            instructions.contains(needle),
+            "missing {needle}: {instructions}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn token_access_refusal_names_token_cap_when_server_allows_more() {
+    let dir = temp_dir("token-cap-msg");
+    let base = test_base(&dir);
+    base.settings.write().unwrap().access_level = McpAccessLevel::ReadOrganizeSend;
+    let mut context = ToolContext::for_session(&base, "tok-session".to_string());
+    context.session_auth = Arc::new(RwLock::new(SessionAuth::Token(
+        crate::db::mcp::VerifiedMcpToken {
+            id: "t1".to_string(),
+            label: "bot".to_string(),
+            access_level: McpAccessLevel::ReadOrganize,
+            visible_accounts: None,
+        },
+    )));
+    let err = context
+        .require_access(McpAccessLevel::ReadOrganizeSend)
+        .unwrap_err();
+    assert!(
+        err.contains("this access token is capped at read_organize"),
+        "{err}"
+    );
+    assert!(err.contains("read_organize_send"), "{err}");
+
+    context.settings.write().unwrap().access_level = McpAccessLevel::ReadOnly;
+    let err = context
+        .require_access(McpAccessLevel::ReadOrganize)
+        .unwrap_err();
+    assert!(err.contains("this server is set to read_only"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

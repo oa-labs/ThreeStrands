@@ -11,6 +11,7 @@ fn main() {
     threestrands_lib::run_token_cli_if_requested();
     threestrands_lib::run_mcp_bridge_if_requested();
     threestrands_lib::run_daemon_if_requested();
+    threestrands_lib::run_install_cli_if_requested();
     threestrands_lib::run_cli_if_requested();
     threestrands_lib::run();
 }

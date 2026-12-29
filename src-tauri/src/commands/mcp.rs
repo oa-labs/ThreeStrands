@@ -189,6 +189,9 @@ pub(crate) struct McpSetupInfo {
     pub pipe_name: Option<String>,
     pub is_windows: bool,
     pub claude_desktop_installed: bool,
+    pub can_install_cli: bool,
+    pub cli_installed_path: Option<String>,
+    pub cli_in_path: bool,
 }
 
 #[tauri::command(async)]
@@ -208,13 +211,25 @@ pub(crate) fn mcp_setup_info() -> AppResult<McpSetupInfo> {
         (Some(path.display().to_string()), None)
     };
 
+    let cli_status = threestrands_cli::install_cli::current_cli_status();
+
     Ok(McpSetupInfo {
         executable_path,
         socket_path,
         pipe_name,
         is_windows: cfg!(windows),
         claude_desktop_installed: bundle::detect_claude_desktop().is_some(),
+        can_install_cli: cfg!(target_os = "macos"),
+        cli_installed_path: cli_status.installed_path,
+        cli_in_path: cli_status.in_path,
     })
+}
+
+/// Symlinks the running `threestrands` binary into `~/.local/bin/threestrands`
+/// (macOS/Linux only, never overwriting a non-symlink file).
+#[tauri::command(async)]
+pub(crate) fn mcp_install_cli() -> AppResult<threestrands_cli::install_cli::CliInstallResult> {
+    threestrands_cli::install_cli::install_default_cli().map_err(crate::AppError::from)
 }
 
 /// What "Add to Claude Desktop" did. When Claude Desktop is not
@@ -524,11 +539,16 @@ mod tests {
             pipe_name: None,
             is_windows: false,
             claude_desktop_installed: true,
+            can_install_cli: true,
+            cli_installed_path: Some("/Users/test/.local/bin/threestrands".to_string()),
+            cli_in_path: false,
         };
         let json = serde_json::to_value(&info).unwrap();
         assert_eq!(json["executablePath"], "/bin/threestrands");
         assert_eq!(json["isWindows"], false);
         assert_eq!(json["claudeDesktopInstalled"], true);
+        assert_eq!(json["canInstallCli"], true);
+        assert_eq!(json["cliInPath"], false);
     }
 
     fn sample_summary() -> McpTokenSummary {

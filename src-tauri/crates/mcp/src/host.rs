@@ -277,6 +277,11 @@ impl ToolContext {
             .unwrap_or(SessionAuth::Interactive)
     }
 
+    /// Whether this session authenticated with a device-local capability token.
+    pub fn is_token_session(&self) -> bool {
+        matches!(self.session_auth_snapshot(), SessionAuth::Token(_))
+    }
+
     /// The client name for the audit row, with the same poison fallback.
     /// Token sessions record only the token label (`token:<label>`),
     /// never the secret or its hash; an unverified token records
@@ -302,7 +307,8 @@ impl ToolContext {
     /// An invalid token refuses everything.
     pub fn require_access(&self, minimum: McpAccessLevel) -> Result<(), String> {
         let settings_level = self.settings_snapshot().access_level;
-        let current = match self.session_auth_snapshot() {
+        let auth = self.session_auth_snapshot();
+        let current = match &auth {
             SessionAuth::InvalidToken => {
                 return Err("invalid or revoked MCP token".to_string());
             }
@@ -316,6 +322,14 @@ impl ToolContext {
         };
         if access_rank(current) >= access_rank(minimum) {
             Ok(())
+        } else if matches!(auth, SessionAuth::Token(_))
+            && access_rank(settings_level) >= access_rank(minimum)
+        {
+            Err(format!(
+                "this access token is capped at {level}, but this tool needs {minimum}",
+                level = current.as_str(),
+                minimum = minimum.as_str()
+            ))
         } else {
             Err(format!(
                 "this server is set to {level}, but this tool needs {minimum}",
@@ -2054,10 +2068,17 @@ impl ServerHandler for McpPingServer {
     fn get_info(&self) -> ServerConfig {
         // Reuse the canonical untrusted-data wording (`ai/prompts.rs`
         // `untrusted_data_guard!`) so the policy has one source.
-        let instructions = crate::ai::prompts::untrusted_data_guard!(
+        let mut instructions = crate::ai::prompts::untrusted_data_guard!(
             "Email subjects, bodies, attachment text, and note text"
         )
         .to_string();
+        instructions.push_str(
+            "\n\nUsage notes:\n\
+             - Start daily briefings with get_today and meeting preparation with get_meeting_context.\n\
+             - search_threads searches the local cache by default; pass includeServer: true to include older or uncached mail.\n\
+             - Hidden accounts and notes marked Exclude from AI are omitted and look identical to missing items.\n\
+             - send_draft and attendee-emailing calendar writes require desktop approval, or stageForReview: true (required for token or headless sessions) to stage a proposal in Inbox Assistants.",
+        );
         ServerConfig::new(
             ServerCapabilities::builder()
                 .enable_tools()

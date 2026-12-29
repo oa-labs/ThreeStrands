@@ -98,7 +98,8 @@ drafts - manage drafts
 Modes: new, reply, replyAll, forward.
 reply/replyAll/forward need --thread-id, or
 --message-id with --account.
---stage stages the send for review instead of sending.";
+drafts send always stages for review in Inbox Assistants
+(--stage is accepted as a no-op).";
 
 const TASKS_HELP: &str = "\
 tasks - workspace tasks
@@ -168,7 +169,8 @@ calendar - events and availability
             (--end T | --duration D) [...]
   calendar respond <EVENT_ID> accepted|declined|tentative
 
---stage stages attendee-emailing writes for review.
+Attendee-emailing writes always stage for review in
+Inbox Assistants (--stage is accepted as a no-op).
 calendar list/availability default to the next 7 days in
 the local timezone; --from/--to accept RFC3339, dates,
 today/tomorrow/yesterday, or local datetimes.
@@ -187,7 +189,8 @@ contacts - contacts and sender history
   contacts search [QUERY] [--limit N] [--offset N]
   contacts timeline <CONTACT_ID> [--account A]
             [--limit N] [--offset N]
-  contacts keep-in-touch [--limit N] [--offset N]";
+  contacts keep-in-touch [--limit N] [--offset N]
+  contacts sender-history <EMAIL> --account <A> [--limit N]";
 
 const MEETINGS_HELP: &str = "\
 meetings - recordings and follow-through

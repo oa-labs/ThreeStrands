@@ -1911,8 +1911,15 @@ fn insert_event_fields(
     insert_opt_str(map, "location", fields.location);
     insert_opt_str(map, "description", fields.description);
     insert_opt_str_vec(map, "attendees", split_attendees(fields.attendees_raw));
-    // --stage emits stageForReview: true (organize-level staging).
-    insert_opt_bool(map, "stageForReview", fields.stage);
+    if fields.stage == Some(false) {
+        return Err(usage(
+            "CLI calendar invitations always stage for review in Inbox Assistants (--stage=false is not supported)",
+        ));
+    }
+    // CLI sessions always authenticate with capability tokens (capped below send),
+    // so attendee-emailing writes always stage for review; private events without
+    // attendees are still created/updated immediately by the host.
+    map.insert("stageForReview".to_string(), Value::Bool(true));
     insert_opt_str(map, "reason", fields.reason);
     Ok(())
 }
@@ -2994,11 +3001,21 @@ pub fn parse_contacts(args: &[String]) -> Result<CliAction, CliError> {
         "search" => contacts_search(rest),
         "timeline" => contacts_timeline(rest),
         "keep-in-touch" => contacts_keep_in_touch(rest),
+        "sender-history" => {
+            crate::cli::mail_cmds::sender_history_with_context(rest, "contacts sender-history")
+        }
         other if other.starts_with('-') => contacts_list(args),
         other => Err(unknown_subcommand(
             "contacts",
             other,
-            &["list", "ls", "search", "timeline", "keep-in-touch"],
+            &[
+                "list",
+                "ls",
+                "search",
+                "timeline",
+                "keep-in-touch",
+                "sender-history",
+            ],
         )),
     }
 }
@@ -3660,6 +3677,14 @@ mod tests {
         assert_eq!(parsed.event_id, "primary:ev1");
         assert_eq!(parsed.title, "Sync 2");
         assert_eq!(parsed.all_day, Some(true));
+        assert_eq!(parsed.stage_for_review, Some(true));
+        assert_usage(parse_calendar(&s(&[
+            "create",
+            "Offsite",
+            "--start",
+            "2030-01-03",
+            "--stage=false",
+        ])));
         // RFC 3339 bounds are rejected for --all-day (server requires YYYY-MM-DD).
         assert_usage(parse_calendar(&s(&[
             "create",
@@ -3741,6 +3766,23 @@ mod tests {
         assert_eq!(parsed.limit, Some(4));
         assert_keys(&args, &["limit"]);
         assert_usage(parse_contacts(&s(&["keep-in-touch", "extra"])));
+
+        let args = call(
+            parse_contacts(&s(&[
+                "sender-history",
+                "ana@x.io",
+                "--account",
+                "a@x.io",
+                "--limit",
+                "10",
+            ]))
+            .unwrap(),
+            "get_sender_history",
+        );
+        assert_eq!(args["email"], "ana@x.io");
+        assert_eq!(args["accountId"], "a@x.io");
+        assert_eq!(args["limit"], 10);
+        assert_usage(parse_contacts(&s(&["sender-history", "ana@x.io"])));
     }
 
     #[test]

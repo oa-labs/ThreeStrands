@@ -12,6 +12,7 @@ import {
   mcpDisconnectClient,
   mcpForgetClient,
   mcpGetSettings,
+  mcpInstallCli,
   mcpCreateToken,
   mcpListActivity,
   mcpListClients,
@@ -25,6 +26,7 @@ import {
   type CreatedMcpToken,
   type McpActivityRow,
   type McpClaudeDesktopInstall,
+  type McpCliInstallResult,
   type McpClient,
   type McpSettings,
   type McpSetupInfo,
@@ -124,6 +126,7 @@ export function ConnectedAssistantsSettings({
   const [setupInfo, setSetupInfo] = useState<McpSetupInfo | null>(null);
   const [testResult, setTestResult] = useState<McpTestConnection | null>(null);
   const [installResult, setInstallResult] = useState<McpClaudeDesktopInstall | null>(null);
+  const [cliInstallResult, setCliInstallResult] = useState<McpCliInstallResult | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -351,6 +354,28 @@ export function ConnectedAssistantsSettings({
     try {
       const result = await mcpAddToClaudeDesktop();
       setInstallResult(result);
+    } catch (reason) {
+      setActionError(errorMessage(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const installCli = async () => {
+    setActionError(null);
+    setBusy("install-cli");
+    try {
+      const result = await mcpInstallCli();
+      setCliInstallResult(result);
+      setSetupInfo((current) =>
+        current
+          ? {
+              ...current,
+              cliInstalledPath: result.linkPath,
+              cliInPath: result.inPath,
+            }
+          : current,
+      );
     } catch (reason) {
       setActionError(errorMessage(reason));
     } finally {
@@ -771,6 +796,60 @@ export function ConnectedAssistantsSettings({
           <p className="settings-hint" aria-describedby="mcp-setup-hint">
             Executable: <code>{setupInfo.executablePath}</code>
           </p>
+          {setupInfo.canInstallCli ? (
+            <>
+              <div className="settings-field settings-field-inline">
+                <button
+                  type="button"
+                  className="btn"
+                  aria-label={setupInfo.cliInstalledPath ? "Reinstall CLI Command" : "Install CLI Command"}
+                  aria-describedby="mcp-install-cli-hint"
+                  disabled={busy !== null}
+                  onClick={() => void installCli()}
+                >
+                  {busy === "install-cli"
+                    ? "Installing…"
+                    : setupInfo.cliInstalledPath
+                      ? "Reinstall CLI Command"
+                      : "Install CLI Command"}
+                </button>
+                <span className="settings-hint" id="mcp-install-cli-hint">
+                  {setupInfo.cliInstalledPath
+                    ? setupInfo.cliInPath
+                      ? `Linked at ${setupInfo.cliInstalledPath} and available on your PATH.`
+                      : `Linked at ${setupInfo.cliInstalledPath}. Add ~/.local/bin to your PATH to run threestrands directly.`
+                    : "Symlinks threestrands into ~/.local/bin/threestrands with no admin prompt."}
+                </span>
+              </div>
+              {cliInstallResult !== null ? (
+                <div role="status" className="settings-hint">
+                  <p>
+                    {cliInstallResult.alreadyInstalled ? "Already installed" : "Installed"}{" "}
+                    <code>{cliInstallResult.linkPath}</code>.
+                  </p>
+                  {!cliInstallResult.inPath && cliInstallResult.pathExportHint ? (
+                    <div className="settings-row">
+                      <code>{cliInstallResult.pathExportHint}</code>
+                      <button
+                        type="button"
+                        className="btn"
+                        aria-label="Copy PATH export command"
+                        onClick={() =>
+                          void copyText("cli-path-hint", cliInstallResult.pathExportHint ?? "")
+                        }
+                      >
+                        {copiedId === "cli-path-hint" ? (
+                          <><Check size={ICON_SIZE.sm} aria-hidden="true" /> Copied</>
+                        ) : (
+                          <><Copy size={ICON_SIZE.sm} aria-hidden="true" /> Copy</>
+                        )}
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </>
+          ) : null}
           {setupInfo.isWindows && setupInfo.pipeName ? (
             <p className="settings-hint">Diagnostics pipe: <code>{setupInfo.pipeName}</code></p>
           ) : setupInfo.socketPath ? (
