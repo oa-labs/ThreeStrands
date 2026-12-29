@@ -81,6 +81,7 @@ const SCRIPT_TEST_CMD = [
   "scripts/license-rtf.test.mjs",
   "scripts/supply-chain.test.mjs",
   "scripts/test-frontend.test.mjs",
+  "scripts/prune-cargo-cache.test.mjs",
   "scripts/validate-changed.test.mjs",
 ];
 

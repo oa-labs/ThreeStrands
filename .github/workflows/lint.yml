@@ -39,6 +39,9 @@ jobs:
       - name: Test CI workflow triggers
         run: node --test scripts/ci-workflows.test.mjs
 
+      - name: Test Cargo cache pruning
+        run: node --test scripts/prune-cargo-cache.test.mjs
+
       - name: Lint
         run: pnpm lint
 
@@ -47,3 +50,8 @@ jobs:
 
       - name: Type-check the site
         run: pnpm exec tsc --noEmit -p site
+
+      - name: Run JavaScript tests
+        env:
+          THREESTRANDS_TEST_WORKERS: max
+        run: pnpm test

@@ -23,3 +23,4 @@ artifacts/
 .beads-credential-key
 .beads/proxieddb/
 .gate.lock*
+.ci-cargo-cache/

@@ -43,14 +43,15 @@ dependencies. To run a subset, pass a file path or name filter, for example
 `pnpm test apps/mobile`. Use `pnpm test:watch` for watch mode and
 `pnpm test:coverage` for the Vitest coverage reports.
 
-CI runs `pnpm lint` and the TypeScript checks (`lint.yml`) and the Windows
-unit and Rust tests and NSIS build (`windows-build.yml`) on pull requests
-and pushes to master. `linux-build.yml` (Linux container tests and
-packages) and `android-build.yml` run on pull requests and manual
-`workflow_dispatch` (including `gh workflow run linux-build.yml --ref
+CI runs `pnpm lint`, the TypeScript checks, and the JavaScript tests
+(`lint.yml`) and the Windows Rust tests and NSIS build (`windows-build.yml`)
+on pull requests and pushes to master. `linux-build.yml` (Linux container
+Rust tests and packages) and `android-build.yml` run on pull requests and
+manual `workflow_dispatch` (including `gh workflow run linux-build.yml --ref
 <branch>` on a branch before merging) rather than on pushes to master;
-`release.yml` builds Linux and Windows release packages on version tags,
-and macOS-only tests run in release preflight and `release.yml`'s macOS job.
+`release.yml` runs the JavaScript tests once in `validate` and builds the
+platform release packages on version tags, and macOS-only tests run in
+release preflight and `release.yml`'s macOS job.
 It does not run `pnpm test:e2e`: the Playwright suite is a local check. See
 [Running browser tests](#running-browser-tests) for coverage and commands.
 

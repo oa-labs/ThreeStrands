@@ -41,6 +41,19 @@ jobs:
           driver: docker-container
           use: true
 
+      - name: Restore Cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            .ci-cargo-cache/cargo-home/registry/index/
+            .ci-cargo-cache/cargo-home/registry/cache/
+            .ci-cargo-cache/cargo-home/git/db/
+            .ci-cargo-cache/target/
+          key: cargo-v1-linux-x86_64-${{ hashFiles('rust-toolchain.toml', '.devcontainer/Dockerfile') }}-${{ hashFiles('Cargo.lock', 'src-tauri/Cargo.lock') }}
+          restore-keys: |
+            cargo-v1-linux-x86_64-${{ hashFiles('rust-toolchain.toml', '.devcontainer/Dockerfile') }}-
+
       - name: Build and verify packages in the devcontainer
         uses: devcontainers/ci@v0.3
         env:
@@ -49,6 +62,9 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ inputs.release == true && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ inputs.release == true && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           THREESTRANDS_RELEASE_BUILD: ${{ inputs.release == true && '1' || '0' }}
+          THREESTRANDS_SKIP_JS_TESTS: "1"
+          THREESTRANDS_CI_CARGO_CACHE: ".ci-cargo-cache"
+          THREESTRANDS_CI_CARGO_CACHE_HIT: ${{ steps.cargo-cache.outputs.cache-hit }}
           # Avoid full debug symbols and incremental caches on ephemeral runners.
           CARGO_BUILD_JOBS: "2"
           CARGO_INCREMENTAL: "0"
@@ -64,6 +80,9 @@ jobs:
             TAURI_SIGNING_PRIVATE_KEY
             TAURI_SIGNING_PRIVATE_KEY_PASSWORD
             THREESTRANDS_RELEASE_BUILD
+            THREESTRANDS_SKIP_JS_TESTS
+            THREESTRANDS_CI_CARGO_CACHE
+            THREESTRANDS_CI_CARGO_CACHE_HIT
             CARGO_BUILD_JOBS
             CARGO_INCREMENTAL
             CARGO_PROFILE_DEV_DEBUG
@@ -75,3 +94,14 @@ jobs:
           name: threestrands-linux-amd64
           path: artifacts/linux-amd64/
           if-no-files-found: error
+
+      - name: Save Cargo cache
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            .ci-cargo-cache/cargo-home/registry/index/
+            .ci-cargo-cache/cargo-home/registry/cache/
+            .ci-cargo-cache/cargo-home/git/db/
+            .ci-cargo-cache/target/
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}

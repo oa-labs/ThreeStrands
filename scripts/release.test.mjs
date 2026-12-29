@@ -89,6 +89,20 @@ describe("Linux CI container builds", () => {
     });
   }
 
+  const cleanLinuxEnv = (extra = {}) => {
+    const env = { ...process.env, ...extra };
+    for (const key of [
+      "CARGO_TARGET_DIR",
+      "CARGO_HOME",
+      "THREESTRANDS_SKIP_JS_TESTS",
+      "THREESTRANDS_CI_CARGO_CACHE",
+      "THREESTRANDS_CI_CARGO_CACHE_HIT",
+    ]) {
+      if (!(key in extra)) delete env[key];
+    }
+    return env;
+  };
+
   for (const diagnosticsFail of [false, true]) {
     it(`reports resources after a Rust failure and preserves its exit status (diagnostics fail: ${diagnosticsFail})`, async (t) => {
       const directory = await mkdtemp(join(tmpdir(), "threestrands linux test "));
@@ -118,11 +132,11 @@ else if (["df", "free", "du"].includes(name)) {
       }
       const result = spawnSync("bash", ["scripts/build-linux.sh"], {
         cwd: directory, encoding: "utf8",
-        env: {
-          ...process.env, PATH: `${join(directory, "bin")}${delimiter}${process.env.PATH}`,
+        env: cleanLinuxEnv({
+          PATH: `${join(directory, "bin")}${delimiter}${process.env.PATH}`,
           THREESTRANDS_RELEASE_BUILD: "0", THREESTRANDS_LINUX_BUNDLES: "deb,rpm,appimage",
           LINUX_BUILD_TEST_LOG: log, LINUX_BUILD_TEST_DIAGNOSTICS_FAIL: diagnosticsFail ? "1" : "0",
-        },
+        }),
       });
       assert.equal(result.status, 23, result.stderr);
       assert.match(result.stderr, /simulated linker failure/);
@@ -135,6 +149,82 @@ else if (["df", "free", "du"].includes(name)) {
       for (const name of ["df", "free", "du"]) {
         assert.equal(commands.filter(([tool]) => tool === name).length, 2, `${name} must run before the build and on failure`);
       }
+    });
+  }
+
+  it("skips pnpm test when THREESTRANDS_SKIP_JS_TESTS=1 and configures THREESTRANDS_CI_CARGO_CACHE", async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "threestrands linux cache test "));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    for (const folder of ["scripts", "bin"]) {
+      await mkdir(join(directory, folder), { recursive: true });
+    }
+    await writeFile(join(directory, "scripts/build-linux.sh"), await readFile(new URL("./build-linux.sh", import.meta.url)));
+    const log = join(directory, "commands.jsonl");
+    const envLog = join(directory, "cargo-env.jsonl");
+    const fakeTool = join(directory, "bin/tool");
+    await writeFile(fakeTool, `#!${process.execPath}
+const { appendFileSync } = require("node:fs");
+const { basename } = require("node:path");
+const name = basename(process.argv[1]);
+const args = process.argv.slice(2);
+appendFileSync(process.env.LINUX_BUILD_TEST_LOG, JSON.stringify([name, ...args]) + "\\n");
+if (name === "cargo" && args[0] === "test") {
+  appendFileSync(process.env.LINUX_BUILD_ENV_LOG, JSON.stringify({ CARGO_HOME: process.env.CARGO_HOME, CARGO_TARGET_DIR: process.env.CARGO_TARGET_DIR }) + "\\n");
+  process.exit(23);
+}
+if (name === "uname") console.log(args[0] === "-s" ? "Linux" : "x86_64");
+else console.log("test tool " + name);
+`);
+    await chmod(fakeTool, 0o755);
+    for (const name of ["uname", "node", "pnpm", "rustc", "cargo", "df", "free", "du"]) {
+      await symlink(fakeTool, join(directory, "bin", name));
+    }
+    const result = spawnSync("bash", ["scripts/build-linux.sh"], {
+      cwd: directory, encoding: "utf8",
+      env: cleanLinuxEnv({
+        PATH: `${join(directory, "bin")}${delimiter}${process.env.PATH}`,
+        THREESTRANDS_RELEASE_BUILD: "0", THREESTRANDS_LINUX_BUNDLES: "deb,rpm,appimage",
+        THREESTRANDS_SKIP_JS_TESTS: "1", THREESTRANDS_CI_CARGO_CACHE: ".ci-cargo-cache",
+        LINUX_BUILD_TEST_LOG: log, LINUX_BUILD_ENV_LOG: envLog,
+      }),
+    });
+    assert.equal(result.status, 23, result.stderr);
+    assert.match(result.stdout, /Skipping JavaScript tests \(THREESTRANDS_SKIP_JS_TESTS=1\)/);
+    const commands = (await readFile(log, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+    assert.deepEqual(commands.filter(([name, command]) => name === "pnpm" && ["install", "test"].includes(command)), [
+      ["pnpm", "install", "--frozen-lockfile"],
+    ]);
+    assert.ok(commands.some((command) => JSON.stringify(command) === JSON.stringify(["cargo", "test", "--locked", "--manifest-path", "src-tauri/Cargo.toml"])));
+    const cargoEnv = JSON.parse((await readFile(envLog, "utf8")).trim());
+    const realDir = await realpath(directory);
+    assert.equal(cargoEnv.CARGO_HOME, join(realDir, ".ci-cargo-cache", "cargo-home"));
+    assert.equal(cargoEnv.CARGO_TARGET_DIR, join(realDir, ".ci-cargo-cache", "target"));
+  });
+
+  for (const [label, extra, pattern] of [
+    ["invalid THREESTRANDS_SKIP_JS_TESTS", { THREESTRANDS_SKIP_JS_TESTS: "yes" }, /THREESTRANDS_SKIP_JS_TESTS must be 0 or 1/],
+    ["parent-escaping THREESTRANDS_CI_CARGO_CACHE", { THREESTRANDS_CI_CARGO_CACHE: "../escape" }, /THREESTRANDS_CI_CARGO_CACHE must be a relative path/],
+    ["absolute THREESTRANDS_CI_CARGO_CACHE", { THREESTRANDS_CI_CARGO_CACHE: "/tmp/cache" }, /THREESTRANDS_CI_CARGO_CACHE must be a relative path/],
+  ]) {
+    it(`rejects ${label}`, async (t) => {
+      const directory = await mkdtemp(join(tmpdir(), "threestrands linux badenv test "));
+      t.after(() => rm(directory, { recursive: true, force: true }));
+      await mkdir(join(directory, "scripts"), { recursive: true });
+      await mkdir(join(directory, "bin"), { recursive: true });
+      await writeFile(join(directory, "scripts/build-linux.sh"), await readFile(new URL("./build-linux.sh", import.meta.url)));
+      const fakeUname = join(directory, "bin/uname");
+      await writeFile(fakeUname, `#!/bin/sh\nif [ "$1" = "-s" ]; then echo Linux; else echo x86_64; fi\n`);
+      await chmod(fakeUname, 0o755);
+      const result = spawnSync("bash", ["scripts/build-linux.sh"], {
+        cwd: directory, encoding: "utf8",
+        env: cleanLinuxEnv({
+          PATH: `${join(directory, "bin")}${delimiter}${process.env.PATH}`,
+          THREESTRANDS_RELEASE_BUILD: "0", THREESTRANDS_LINUX_BUNDLES: "deb,rpm,appimage",
+          ...extra,
+        }),
+      });
+      assert.notEqual(result.status, 0);
+      assert.match(result.stderr, pattern);
     });
   }
 
@@ -180,10 +270,10 @@ else console.log("test tool " + name);
     }
     const result = spawnSync("bash", ["scripts/build-linux.sh"], {
       cwd: directory, encoding: "utf8",
-      env: {
-        ...process.env, PATH: `${join(directory, "bin")}${delimiter}${process.env.PATH}`,
+      env: cleanLinuxEnv({
+        PATH: `${join(directory, "bin")}${delimiter}${process.env.PATH}`,
         THREESTRANDS_RELEASE_BUILD: "1", TAURI_SIGNING_PRIVATE_KEY: "fixture", THREESTRANDS_LINUX_BUNDLES: "deb,rpm,appimage",
-      },
+      }),
     });
     assert.equal(result.status, 0, result.stderr);
     const artifacts = join(directory, "artifacts/linux-amd64");
@@ -195,6 +285,61 @@ else console.log("test tool " + name);
     assert.equal(await mode("app.rpm"), 0o644);
     assert.match(await readFile(join(artifacts, "SHA256SUMS"), "utf8"), /app\.AppImage/);
   });
+
+  for (const cacheHit of ["false", "true"]) {
+    it(`runs prune-cargo-cache.mjs after staging only on cache miss (cacheHit: ${cacheHit})`, { skip: !bashHasMapfile && "bash lacks mapfile" }, async (t) => {
+      const directory = await mkdtemp(join(tmpdir(), "threestrands linux prune test "));
+      t.after(() => rm(directory, { recursive: true, force: true }));
+      for (const folder of ["scripts", "bin"]) {
+        await mkdir(join(directory, folder), { recursive: true });
+      }
+      await writeFile(join(directory, "scripts/build-linux.sh"), await readFile(new URL("./build-linux.sh", import.meta.url)));
+      const log = join(directory, "commands.jsonl");
+      const fakeTool = join(directory, "bin/tool");
+      await writeFile(fakeTool, `#!${process.execPath}
+const { appendFileSync, chmodSync, mkdirSync, writeFileSync } = require("node:fs");
+const { basename, join } = require("node:path");
+const name = basename(process.argv[1]);
+const args = process.argv.slice(2);
+appendFileSync(process.env.LINUX_BUILD_TEST_LOG, JSON.stringify([name, ...args]) + "\\n");
+if (name === "uname") console.log(args[0] === "-s" ? "Linux" : "x86_64");
+else if (name === "pnpm" && args[0] === "tauri" && args[1] === "build") {
+  const target = process.env.CARGO_TARGET_DIR;
+  const bundle = join(target, "release/bundle");
+  for (const [folder, file] of [["deb", "app.deb"], ["rpm", "app.rpm"], ["appimage", "app.AppImage"]]) {
+    mkdirSync(join(bundle, folder), { recursive: true });
+    const path = join(bundle, folder, file);
+    writeFileSync(path, folder === "appimage" ? "#!/bin/sh\\nmkdir -p squashfs-root && touch squashfs-root/AppRun\\n" : "package");
+    chmodSync(path, folder === "appimage" ? 0o755 : 0o644);
+  }
+  mkdirSync(join(target, "release"), { recursive: true });
+} else if (name === "dpkg-deb" && args[0] === "-f") console.log("amd64");
+else if (name === "rpm" && args[0] === "-qp" && args[1] === "--queryformat") process.stdout.write("x86_64");
+else if (name === "file") console.log(args[0] + ": ELF 64-bit LSB executable, x86-64");
+else console.log("test tool " + name);
+`);
+      await chmod(fakeTool, 0o755);
+      for (const name of ["uname", "node", "pnpm", "rustc", "cargo", "df", "free", "du", "dpkg-deb", "rpm", "file", "ldd"]) {
+        await symlink(fakeTool, join(directory, "bin", name));
+      }
+      const result = spawnSync("bash", ["scripts/build-linux.sh"], {
+        cwd: directory, encoding: "utf8",
+        env: cleanLinuxEnv({
+          PATH: `${join(directory, "bin")}${delimiter}${process.env.PATH}`,
+          THREESTRANDS_RELEASE_BUILD: "0", THREESTRANDS_LINUX_BUNDLES: "deb,rpm,appimage",
+          THREESTRANDS_SKIP_JS_TESTS: "1", THREESTRANDS_CI_CARGO_CACHE: ".ci-cargo-cache",
+          THREESTRANDS_CI_CARGO_CACHE_HIT: cacheHit, LINUX_BUILD_TEST_LOG: log,
+        }),
+      });
+      assert.equal(result.status, 0, result.stderr);
+      const commands = (await readFile(log, "utf8")).trim().split("\n").map((line) => JSON.parse(line));
+      const pruneCalls = commands.filter(([name, script]) => name === "node" && script === "scripts/prune-cargo-cache.mjs");
+      assert.equal(pruneCalls.length, cacheHit === "true" ? 0 : 1);
+      if (cacheHit === "false") {
+        assert.equal(pruneCalls[0][2], join(await realpath(directory), ".ci-cargo-cache", "target"));
+      }
+    });
+  }
 });
 
 /** A minisign key pair in the encodings `tauri signer` writes. */
@@ -503,10 +648,23 @@ describe("Intel Mac builds", () => {
     assert.equal(value(macos, "include"), "${{ fromJSON(needs.validate.outputs.macos_builds) }}");
     assert.doesNotMatch(macos, /target: x86_64-apple-darwin/, "Intel must come only from the validated tag");
     const steps = jobSteps(macos);
-    for (const name of ["Run JavaScript tests", "Run Rust tests", "Run shared crate tests"]) {
+    for (const name of ["Run Rust tests", "Run shared crate tests"]) {
       assert.equal(value(findStep(steps, name) ?? "", "if"), "${{ matrix.tests }}", name);
     }
+    assert.equal(findStep(steps, "Run JavaScript tests"), undefined, "macos must not repeat pnpm test");
     assert.doesNotMatch(findStep(steps, (step) => value(step, "name")?.startsWith("Build, sign")), /matrix\.tests/);
+
+    const validateSteps = jobSteps(validate);
+    const validateJs = findStep(validateSteps, "Run JavaScript tests");
+    assert.ok(validateJs, "validate must run JavaScript tests once for the release");
+    assert.equal(value(validateJs, "run"), "pnpm test");
+
+    const windowsSteps = jobSteps(job(text, "windows") ?? "");
+    assert.equal(findStep(windowsSteps, "Run JavaScript tests"), undefined, "windows must not repeat pnpm test");
+
+    const linuxBuild = findStep(jobSteps(job(text, "linux") ?? ""), (step) => /^uses: devcontainers\/ci@/m.test(step));
+    assert.match(linuxBuild ?? "", /^\s+THREESTRANDS_SKIP_JS_TESTS: "1"$/m);
+    assert.match(linuxBuild ?? "", /^\s+THREESTRANDS_SKIP_JS_TESTS$/m);
 
     const release = job(text, "release");
     assert.match(release, /needs\.validate\.outputs\.intel != 'true' && 'macos-x86_64'/);
@@ -824,6 +982,49 @@ if (input.includes("ENCODED")) { fail("connect", 255); fail("job", 3); }`,
     }
     assert.match(setup, /brew install cmake/);
     assert.match(setup, />> "\$GITHUB_PATH"/);
+  });
+});
+
+describe("Cargo dependency caching", () => {
+  for (const [file, jobName, uploadStepName, needsPruneStep] of [
+    ["release.yml", "macos", "Upload verified installer", true],
+    ["release.yml", "linux", "Upload verified packages", false],
+    ["release.yml", "windows", "Upload verified installer", true],
+    ["linux-build.yml", "linux-amd64", "Upload Linux packages", false],
+  ]) {
+    it(`${file} (${jobName}) restores and saves Cargo cache after uploading artifacts`, async () => {
+      const steps = jobSteps(job(await readWorkflow(file), jobName) ?? "");
+      const restore = findStep(steps, "Restore Cargo cache");
+      const save = findStep(steps, "Save Cargo cache");
+      const upload = findStep(steps, uploadStepName);
+      assert.ok(restore, "Missing Restore Cargo cache step");
+      assert.ok(save, "Missing Save Cargo cache step");
+      assert.ok(upload, `Missing ${uploadStepName} step`);
+      assert.equal(value(restore, "id"), "cargo-cache");
+      assert.equal(value(restore, "uses"), "actions/cache/restore@v6");
+      assert.match(restore, /^\s+restore-keys:/m);
+      assert.equal(value(save, "uses"), "actions/cache/save@v6");
+      assert.equal(value(save, "if"), "steps.cargo-cache.outputs.cache-hit != 'true'");
+      assert.equal(value(save, "key"), "${{ steps.cargo-cache.outputs.cache-primary-key }}");
+      assert.ok(steps.indexOf(upload) < steps.indexOf(save), "Save must run after uploading artifacts");
+      if (needsPruneStep) {
+        const prune = findStep(steps, "Prune Cargo cache");
+        assert.ok(prune, "Missing Prune Cargo cache step");
+        assert.equal(value(prune, "if"), "steps.cargo-cache.outputs.cache-hit != 'true'");
+        assert.ok(steps.indexOf(upload) < steps.indexOf(prune), "Prune must run after uploading artifacts");
+        assert.ok(steps.indexOf(prune) < steps.indexOf(save), "Prune must run before saving cache");
+      }
+    });
+  }
+
+  it("shares Cargo cache keys between CI and release workflows for Linux and Windows", async () => {
+    const linuxCi = findStep(jobSteps(job(await readWorkflow("linux-build.yml"), "linux-amd64") ?? ""), "Restore Cargo cache");
+    const linuxRel = findStep(jobSteps(job(await readWorkflow("release.yml"), "linux") ?? ""), "Restore Cargo cache");
+    assert.equal(value(linuxCi ?? "", "key"), value(linuxRel ?? "", "key"));
+
+    const winCi = findStep(jobSteps(job(await readWorkflow("windows-build.yml"), "windows-x86_64") ?? ""), "Restore Cargo cache");
+    const winRel = findStep(jobSteps(job(await readWorkflow("release.yml"), "windows") ?? ""), "Restore Cargo cache");
+    assert.equal(value(winCi ?? "", "key"), value(winRel ?? "", "key"));
   });
 });
 

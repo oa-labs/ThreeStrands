@@ -13,6 +13,7 @@ on:
       - 'scripts/test-frontend.mjs'
       - 'scripts/tauri.mjs'
       - 'scripts/android-crate-types*.mjs'
+      - 'scripts/prune-cargo-cache*.mjs'
       - '.github/workflows/android-build.yml'
   workflow_dispatch:
     inputs:
@@ -29,6 +30,7 @@ jobs:
     timeout-minutes: 60
     env:
       ANDROID_NDK_VERSION: '28.2.13676358'
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -40,6 +42,19 @@ jobs:
         with:
           toolchain: 1.98.1
           targets: aarch64-linux-android
+      - name: Restore Cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            src-tauri/target/
+          key: cargo-v1-android-aarch64-${{ inputs.version_code != '' && 'release' || 'debug' }}-${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock', 'src-tauri/Cargo.lock') }}
+          restore-keys: |
+            cargo-v1-android-aarch64-${{ inputs.version_code != '' && 'release' || 'debug' }}-${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('rust-toolchain.toml') }}-
+            cargo-v1-android-aarch64-
       - name: Set up Android tools
         run: |
           set -euo pipefail
@@ -91,3 +106,16 @@ jobs:
           path: |
             src-tauri/gen/android/app/build/outputs/apk/universal/debug/*.apk
             src-tauri/gen/android/app/build/outputs/bundle/universalRelease/*.aab
+      - name: Prune Cargo cache
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        run: node scripts/prune-cargo-cache.mjs src-tauri/target
+      - name: Save Cargo cache
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            src-tauri/target/
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}

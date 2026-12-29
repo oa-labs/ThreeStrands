@@ -189,3 +189,67 @@ describe("push-safe build gating", () => {
     assert.equal(value(debug, "if"), "inputs.version_code == ''");
   });
 });
+
+describe("Cargo caching and deduplicated JavaScript tests", () => {
+  it("lint.yml runs pnpm test and Cargo cache pruner tests", async () => {
+    const lintSteps = jobSteps(job(await readWorkflow("lint.yml"), "check") ?? "");
+    const pruneTest = findStep(lintSteps, "Test Cargo cache pruning");
+    assert.ok(pruneTest, "lint.yml must test scripts/prune-cargo-cache.test.mjs");
+    assert.equal(value(pruneTest, "run"), "node --test scripts/prune-cargo-cache.test.mjs");
+
+    const jsTests = findStep(lintSteps, "Run JavaScript tests");
+    assert.ok(jsTests, "lint.yml must run JavaScript tests once for PRs and master");
+    assert.equal(value(jsTests, "run"), "pnpm test");
+  });
+
+  it("windows-build.yml omits pnpm test and saves pruned Cargo cache after uploading", async () => {
+    const steps = jobSteps(job(await readWorkflow("windows-build.yml"), "windows-x86_64") ?? "");
+    assert.equal(findStep(steps, "Run JavaScript tests"), undefined);
+    assert.equal(steps.some((step) => /^\s*run:\s*pnpm test\s*$/m.test(step)), false);
+
+    const restore = findStep(steps, "Restore Cargo cache");
+    const upload = findStep(steps, "Upload Windows installer");
+    const prune = findStep(steps, "Prune Cargo cache");
+    const save = findStep(steps, "Save Cargo cache");
+    assert.equal(value(restore ?? "", "uses"), "actions/cache/restore@v6");
+    assert.equal(value(save ?? "", "uses"), "actions/cache/save@v6");
+    assert.equal(value(save ?? "", "if"), "steps.cargo-cache.outputs.cache-hit != 'true'");
+    assert.ok(prune, "Missing Prune Cargo cache step");
+    assert.ok(upload && steps.indexOf(upload) < steps.indexOf(prune));
+    assert.ok(steps.indexOf(prune) < steps.indexOf(save));
+  });
+
+  it("linux-build.yml skips pnpm test in the container and forwards Cargo cache settings", async () => {
+    const steps = jobSteps(job(await readWorkflow("linux-build.yml"), "linux-amd64") ?? "");
+    const restore = findStep(steps, "Restore Cargo cache");
+    const build = findStep(steps, (step) => /^uses: devcontainers\/ci@/m.test(step));
+    const upload = findStep(steps, "Upload Linux packages");
+    const save = findStep(steps, "Save Cargo cache");
+    assert.equal(value(restore ?? "", "uses"), "actions/cache/restore@v6");
+    assert.match(build ?? "", /^\s+THREESTRANDS_SKIP_JS_TESTS: "1"$/m);
+    assert.match(build ?? "", /^\s+THREESTRANDS_SKIP_JS_TESTS$/m);
+    assert.match(build ?? "", /^\s+THREESTRANDS_CI_CARGO_CACHE: "\.ci-cargo-cache"$/m);
+    assert.match(build ?? "", /^\s+THREESTRANDS_CI_CARGO_CACHE$/m);
+    assert.match(build ?? "", /^\s+THREESTRANDS_CI_CARGO_CACHE_HIT: \$\{\{ steps\.cargo-cache\.outputs\.cache-hit \}\}$/m);
+    assert.match(build ?? "", /^\s+THREESTRANDS_CI_CARGO_CACHE_HIT$/m);
+    assert.equal(value(save ?? "", "uses"), "actions/cache/save@v6");
+    assert.ok(upload && steps.indexOf(upload) < steps.indexOf(save));
+  });
+
+  it("android-build.yml caches Cargo artifacts by build profile and NDK version after upload", async () => {
+    const steps = jobSteps(job(await readWorkflow("android-build.yml"), "build") ?? "");
+    const restore = findStep(steps, "Restore Cargo cache");
+    const upload = findStep(steps, (step) => /^uses: actions\/upload-artifact@/m.test(step));
+    const prune = findStep(steps, "Prune Cargo cache");
+    const save = findStep(steps, "Save Cargo cache");
+    assert.equal(value(restore ?? "", "uses"), "actions/cache/restore@v6");
+    const key = value(restore ?? "", "key") ?? "";
+    assert.match(key, /inputs\.version_code != '' && 'release' \|\| 'debug'/);
+    assert.match(key, /env\.ANDROID_NDK_VERSION/);
+    assert.equal(value(save ?? "", "uses"), "actions/cache/save@v6");
+    assert.equal(value(save ?? "", "if"), "steps.cargo-cache.outputs.cache-hit != 'true'");
+    assert.ok(prune, "Missing Prune Cargo cache step");
+    assert.ok(upload && steps.indexOf(upload) < steps.indexOf(prune));
+    assert.ok(steps.indexOf(prune) < steps.indexOf(save));
+  });
+});

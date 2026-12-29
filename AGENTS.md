@@ -88,13 +88,15 @@ checks such as `src/data/commandContract.test.ts` when command handlers change
 — and automatically uses `THREESTRANDS_TEST_WORKERS=max` when Rust tests are
 skipped. Cross-stack changes, unknown paths, and release preflight still run the
 full `validate` suite unconditionally. CI runs
-lint/typechecks (`lint.yml`) and Windows JS/Rust tests (`windows-build.yml`)
+lint, typechecks, and JavaScript tests (`lint.yml`) plus Windows Rust tests
+and the NSIS installer build (`windows-build.yml`)
 on pushes to master, so direct `tart-vm mac land` merges still get post-push
 CI — but it runs after landing and does not replace running `validate` before
 handoff. Linux container tests/builds (`linux-build.yml`) and Android
 (`android-build.yml`) run on pull requests and manual `workflow_dispatch`
 (which can target any branch before landing, no PR needed) rather than on
-master pushes. macOS-only `cfg(target_os = "macos")` tests run in CI only in
+master pushes. Release builds (`release.yml`) run JavaScript tests once in
+`validate`; macOS-only `cfg(target_os = "macos")` tests run in CI only in
 `release.yml`'s macOS job (and locally in release preflight).
 
 The pnpm commands and the cargo commands don't depend on each other: run them

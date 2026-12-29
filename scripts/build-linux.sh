@@ -20,6 +20,32 @@ if [[ "$release_build" != "0" && "$release_build" != "1" ]]; then
   exit 1
 fi
 
+skip_js_tests="${THREESTRANDS_SKIP_JS_TESTS:-0}"
+if [[ "$skip_js_tests" != "0" && "$skip_js_tests" != "1" ]]; then
+  echo "error: THREESTRANDS_SKIP_JS_TESTS must be 0 or 1" >&2
+  exit 1
+fi
+
+ci_cargo_cache_rel="${THREESTRANDS_CI_CARGO_CACHE:-}"
+if [[ -n "$ci_cargo_cache_rel" ]]; then
+  if [[ "$ci_cargo_cache_rel" == /* || "$ci_cargo_cache_rel" == "." || "$ci_cargo_cache_rel" == ".." || "$ci_cargo_cache_rel" == ../* || "$ci_cargo_cache_rel" == */.. || "$ci_cargo_cache_rel" == */../* ]]; then
+    echo "error: THREESTRANDS_CI_CARGO_CACHE must be a relative path inside the repository without .." >&2
+    exit 1
+  fi
+  ci_cargo_cache="$project_root/$ci_cargo_cache_rel"
+  if [[ -e "$ci_cargo_cache" && ! -w "$ci_cargo_cache" ]]; then
+    sudo chown -R "$(id -u):$(id -g)" "$ci_cargo_cache"
+  fi
+  mkdir -p "$ci_cargo_cache/cargo-home" "$ci_cargo_cache/target"
+  if [[ ! -w "$ci_cargo_cache/cargo-home" || ! -w "$ci_cargo_cache/target" ]]; then
+    sudo chown -R "$(id -u):$(id -g)" "$ci_cargo_cache"
+  fi
+  export CARGO_HOME="$ci_cargo_cache/cargo-home"
+  export CARGO_TARGET_DIR="$ci_cargo_cache/target"
+fi
+
+target_dir="${CARGO_TARGET_DIR:-$project_root/src-tauri/target}"
+
 bundle_selection="${THREESTRANDS_LINUX_BUNDLES:-deb,rpm,appimage}"
 case "$bundle_selection" in
   deb,rpm | deb,rpm,appimage) ;;
@@ -46,8 +72,8 @@ report_build_resources() {
   # Diagnostics are best-effort so they cannot hide the original build failure.
   df -h "$project_root" /tmp || true
   free -h || true
-  if [[ -d "$project_root/src-tauri/target" ]]; then
-    du -sh "$project_root/src-tauri/target" || true
+  if [[ -d "$target_dir" ]]; then
+    du -sh "$target_dir" || true
   fi
 }
 
@@ -70,7 +96,11 @@ echo "Tauri: $(pnpm exec tauri --version)"
 
 report_build_resources
 pnpm install --frozen-lockfile
-pnpm test
+if [[ "$skip_js_tests" == "1" ]]; then
+  echo "Skipping JavaScript tests (THREESTRANDS_SKIP_JS_TESTS=1)"
+else
+  pnpm test
+fi
 cargo test --locked --manifest-path src-tauri/Cargo.toml
 cargo test --locked --workspace
 
@@ -91,7 +121,7 @@ if [[ "$release_build" == "1" ]]; then
 fi
 pnpm tauri build "${build_args[@]}"
 
-bundle_root="$project_root/src-tauri/target/release/bundle"
+bundle_root="$target_dir/release/bundle"
 artifact_dir="$project_root/artifacts/linux-amd64"
 mkdir -p "$artifact_dir"
 find "$artifact_dir" -mindepth 1 -maxdepth 1 -type f -delete
@@ -133,7 +163,7 @@ for format in "${package_formats[@]}"; do
   fi
 done
 
-native_binary="$project_root/src-tauri/target/release/threestrands"
+native_binary="$target_dir/release/threestrands"
 
 if [[ "$(dpkg-deb -f "$deb_package" Architecture)" != "amd64" ]]; then
   echo "error: Debian package is not amd64" >&2
@@ -180,3 +210,7 @@ fi
 
 echo "Linux artifacts:"
 find "$artifact_dir" -maxdepth 1 -type f -print | sort
+
+if [[ -n "$ci_cargo_cache_rel" && "${THREESTRANDS_CI_CARGO_CACHE_HIT:-}" != "true" ]]; then
+  node scripts/prune-cargo-cache.mjs "$CARGO_TARGET_DIR"
+fi
