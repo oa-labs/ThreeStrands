@@ -33,7 +33,7 @@ To write in an existing note, click in it or select it and press <kbd>Enter</kbd
 
 - **Return to the list** with <kbd>Esc</kbd>.
 - **Page through a note** while reading with <kbd>Space</kbd> and <kbd>Shift</kbd>+<kbd>Space</kbd>.
-- **Write in Markdown.** `**bold**` turns bold, `# ` starts a heading, and `- ` starts a list. Links open in your browser. Notes never loads pictures or previews from the internet.
+- **Write in Markdown.** `**bold**` turns bold, `# ` starts a heading, and `- ` starts a list. Links open in your browser. ThreeStrands never loads internet pictures or previews in notes.
 
 Markdown formatting uses the same keyboard shortcuts as email.
 
@@ -218,4 +218,4 @@ With [cross-device sync](sync.html) on, notes are encrypted and sent to your oth
 ### Resolve changes from another device {#resolve-note-changes}
 
 - **Another device edited the note while you typed.** Saving pauses. Choose **Keep My Version** or **Use Other Version**. If the other device trashed the note, use **Restore and Keep My Text**. If it deleted the note, save your text in a new note.
-- **Both devices changed a note before syncing.** It stays read-only and the note list marks it as waiting for a choice. **Compare** names the other device's changes and shows the lines that differ. **Keep This Version** or **Use Other Version** settles the conflict on every device. **Keep Both** saves the other version as a new note.
+- **Both devices changed a note before syncing.** The note names the other device and stays read-only until you choose. The note list marks it as waiting for a choice, and **Compare** shows the lines that differ. **Keep This Version** or **Use Other Version** settles the conflict on every device. **Keep Both** saves the other version as a new note.

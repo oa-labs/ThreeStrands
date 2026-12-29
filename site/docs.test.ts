@@ -62,6 +62,7 @@ describe("docs", () => {
     const entries = searchEntries();
     for (const [query, target] of [
       ["backup", "settings-and-sync.html"],
+      ["convert to task", "notes.html#note-tasks-and-checklists"],
       ["attachment", "files.html"],
       ["delayed send", "compose.html"],
       ["availability unknown", "calendar.html"],

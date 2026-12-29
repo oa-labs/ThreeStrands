@@ -2572,6 +2572,7 @@ button.keycap:active {
   border-radius: 4px;
   background: transparent;
   color: var(--accent);
+  font: inherit;
   cursor: pointer;
 }
 
