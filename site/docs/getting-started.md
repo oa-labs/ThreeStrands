@@ -14,33 +14,41 @@ Download the latest desktop release from [GitHub Releases](https://github.com/oa
 - **Linux (experimental, x86-64)** — `.deb`, `.rpm`, and `.AppImage` packages. AppImages need `chmod +x` and FUSE (`libfuse2` / `libfuse2t64`, or `--appimage-extract-and-run`). Linux requires an unlocked D-Bus Secret Service keyring (such as GNOME Keyring or KWallet) to save credentials.
 - **Android (Notes & Tasks companion)** — currently built from source rather than published on GitHub Releases (see [ThreeStrands for Android](android.html)).
 
-macOS is the platform used and tested regularly. If a release ever lacks the Intel Mac installer, its notes link to the latest release that has one. Experimental Windows and Linux installers may be absent when a release build fails. Choose the installer (`.dmg`, `.exe`, `.deb`, `.rpm`, or `.AppImage`), not an updater archive (`.app.tar.gz`) or manifest (`latest.json`). On macOS, open the DMG, move ThreeStrands to **Applications**, and approve the standard “downloaded from the internet” prompt on first launch. See [Compatibility](compatibility.html).
+> **Tip** Pick the installer from the release assets. Updater archives such as `.app.tar.gz` and manifests such as `latest.json` are for the updater.
+
+On macOS, open the DMG, move ThreeStrands to **Applications**, and approve the standard download prompt on first launch. macOS is tested regularly. If an Intel installer is absent, the release notes link to the latest one. A failed experimental build can leave Windows or Linux installers out of a release. See [Compatibility](compatibility.html).
 
 ThreeStrands stores your mail cache in a local database on your computer. Sign-in tokens and passwords go to your operating system's credential store, never to a plain file.
 
 ## Connect Gmail {#connect-gmail}
 
-On first launch, **Welcome to ThreeStrands** offers **Work Gmail**, **Personal Gmail**, **IMAP Account**, and **Google Calendar**, plus **Import Settings**, **Sync from Another Device**, and **Try Sample Inbox** to look around before connecting real mail. Later, open **Settings → Mail Accounts → Add Account** to see the same **Work Gmail**, **Personal Gmail**, and **IMAP Account** options.
+Choose **Work Gmail**, **Personal Gmail**, or **IMAP Account** from **Welcome to ThreeStrands** or **Settings → Mail Accounts → Add Account**.
+
+The welcome screen also offers **Google Calendar**, **Import Settings**, **Sync from Another Device**, and **Try Sample Inbox**. Use the sample inbox to explore before connecting real mail.
 
 ### Google Workspace Gmail {#google-workspace-gmail}
 
 If you manage your own Google Workspace domain, you can complete the short Google Cloud setup yourself using the [Google Workspace setup guide](google-workspace.html). Otherwise, ask your organization’s IT administrator for its setup file or join code.
 
-1. Choose **Work Gmail**. Your organization supplies a Google Cloud Desktop OAuth JSON file or a `TSORG1-` organization join code.
-2. Choose **Import Setup File…** and select the file, or choose **Use a Join Code…**, paste the code, and click **Continue**. Review the client and click **Save Setup**. If the code includes team updates, choose **Enable Team Updates**. (A team-updates code may not include an inline client yet; if prompted, ask your administrator for a Google setup file.) You can also select a client you already imported.
-3. Select your organization’s client and choose **Sign in with Google**. In the browser, sign in with your work or school mailbox and allow access. Mail starts syncing after you finish.
+1. Choose **Work Gmail** and use the Desktop OAuth JSON file or `TSORG1-` organization join code supplied by your organization. You can also select a client you already imported.
+2. Choose **Import Setup File…** and select the file, or choose **Use a Join Code…**, paste the code, and click **Continue**. Review the client and click **Save Setup**.
+3. Select the client and choose **Sign in with Google**. Sign in with your work or school mailbox in the browser and allow access. Mail starts syncing when you finish.
+
+> **Note** If the code includes team updates, choose **Enable Team Updates**. If ThreeStrands asks for a Google setup file, get it from your administrator.
 
 If you already connected this mailbox through Google sign-in on an earlier version, [change its OAuth client in place](mail-accounts.html#change-a-gmail-oauth-client). Set up and authorize the account on each computer where you use it.
 
 ### Gmail with an app password {#gmail-with-an-app-password}
 
-Personal `@gmail.com` accounts use an app password over IMAP/SMTP because ThreeStrands has no central server to host a verified public Google OAuth app.
+Personal `@gmail.com` accounts use an app password with IMAP/SMTP. ThreeStrands has no central server to host a verified public Google OAuth app.
 
-Choose **Personal Gmail** in the welcome screen or **Add Account**. Enter your Gmail address and the 16-character app password from Google (spaces are ignored), and click **Test and Save**. ThreeStrands fills in Gmail’s incoming and outgoing server settings and auto-confirms unambiguous Gmail mailbox mappings; if discovery reports a name guess, review the mapping before finishing. If the mailbox is already connected through Google sign-in or generic IMAP, [review how to switch the existing account](mail-accounts.html#switch-gmail-to-imap).
+1. Enable IMAP in Gmail settings. Turn on Google 2-Step Verification and [create an app password](https://support.google.com/accounts/answer/185833). Advanced Protection and some organization policies can block app passwords.
+2. Choose **Personal Gmail** on the welcome screen or under **Add Account**. Enter your Gmail address and the 16-character app password. Spaces are ignored.
+3. Click **Test and Save**. ThreeStrands fills in the server settings and confirms clear Gmail mailbox mappings. Review any mapping marked as a guess.
 
-Google requires 2-Step Verification to create an app password, and IMAP must be enabled in Gmail settings. Some Google accounts, including accounts with Advanced Protection or certain work or school policies, may lack that option. [Create or manage a Google app password](https://support.google.com/accounts/answer/185833).
-
-To replace a revoked app password, click **Reconnect** when prompted or open **Advanced settings → Edit server settings…** for the account to update the app password proactively. Mail in Gmail stays on the server. Drafts sync through the mapped Drafts mailbox, and search can reach All Mail, including archived messages ([search coverage](search.html#local-results-and-older-mail)). Compared with Workspace Gmail OAuth, add any extra sending aliases under **IMAP Sending Addresses** and import signatures via HTML instead of Gmail API import.
+- **Already using Gmail OAuth or generic IMAP?** [Review how to switch the existing connection](mail-accounts.html#switch-gmail-to-imap).
+- **Replacing a revoked password?** Choose **Reconnect** when prompted, or use **Advanced settings → Edit server settings…**.
+- **Using Gmail over IMAP?** Mail stays on the server, drafts use the mapped Drafts mailbox, and [search can reach All Mail](search.html#local-results-and-older-mail). Add aliases under **IMAP Sending Addresses** and import signatures via HTML.
 
 ## Connect an IMAP Account {#connect-an-imap-account}
 
@@ -65,9 +73,9 @@ Proton Mail needs the local Bridge application and its own credentials. Follow [
 
 ## Connect Google Calendar {#connect-google-calendar}
 
-Open **Settings → Calendar Accounts → Connect Calendar**. Calendar uses its own Google sign-in and works on its own or alongside any mail account. **Personal `@gmail.com` accounts work directly with ThreeStrands’ built-in Google Calendar sign-in—no app password or Google Cloud setup needed.** See [Connect Google Calendar](calendar.html#connect-google-calendar) for the built-in and Workspace options.
+Open **Settings → Calendar Accounts → Connect Calendar**, or choose **Google Calendar** from the welcome screen. [Google Calendar has its own sign-in](calendar.html#connect-google-calendar), including built-in sign-in for personal `@gmail.com` accounts without an app password or Google Cloud setup.
 
-You can also start with only Google Calendar: the welcome screen offers **Google Calendar** alongside the mail providers. A calendar-only setup opens in **Today**. Without a mail account, you can still add tasks and goals; they belong to your calendar account. Add mail later from **Settings → Mail Accounts**.
+> **Tip** With a calendar-only setup, ThreeStrands opens in **Today**, and you can add tasks and goals under your calendar account. Connect mail later in **Settings → Mail Accounts**.
 
 ## Make Your Accounts Recognizable {#make-your-accounts-recognizable}
 
@@ -80,9 +88,13 @@ In **Settings → Mail Accounts**, each account has:
 
 ## App Profiles {#app-profiles}
 
-**Settings → App Profiles** keeps isolated profiles on this computer. Each profile has its own mail, calendar, settings, AI configuration, local database, and keychain storage, while sharing downloaded transcription models. Create a profile in the default location or a chosen folder, rename it, and choose a default startup profile with **Set Default**. Switch profiles, or open several side by side. Each profile shows whether it is open, when it was last used, and its mail and calendar accounts.
+Use **Settings → App Profiles** to keep mail, calendar, settings, AI configuration, local databases, and credentials separate on the same computer. Profiles share downloaded transcription models.
 
-From the command line, launch a specific profile with `--profile <name>` or `--profile-dir <path>`. On macOS, the binary lives inside the app bundle at `/Applications/ThreeStrands.app/Contents/MacOS/threestrands` (it is not added to `$PATH` automatically). Run `threestrands --help` to see every command-line option, and `threestrands profiles` (add `--json` for scripts) to list your profiles.
+- **Create** a profile in the default location or a folder you choose. Rename it or choose **Set Default** for startup.
+- **Switch** profiles or open them side by side. Each profile lists its mail and calendar accounts, whether it's open, and when it was last used.
+- **Launch from a terminal** with `--profile <name>` or `--profile-dir <path>`. Use `threestrands --help` for options, or `threestrands profiles` (with `--json` for scripts) to list profiles.
+
+On macOS, the binary is at `/Applications/ThreeStrands.app/Contents/MacOS/threestrands`. The installer does not add it to `$PATH`.
 
 ## Settings Worth a Look {#settings-worth-a-look}
 
@@ -98,7 +110,13 @@ From the command line, launch a specific profile with `--profile <name>` or `--p
 
 ## Updates {#updates}
 
-The app checks GitHub Releases automatically and offers newer versions when available—choose **Install and restart** (or **Download**, and **What's new** to read release notes). To check manually on any platform, run **Check for Updates…** from the command palette (<kbd>⌘/Ctrl + k</kbd>) or **Settings → Diagnostics → About & Support** (or use **ThreeStrands → Check for Updates…** on macOS). macOS `.app`, Windows `.exe`, and Linux `.AppImage` installs can update in place; macOS copies outside Applications may ask you to move the app there first. Package-based Linux installs (`.deb` and `.rpm`) require downloading a replacement package. Updates can restart the app; resolve urgent unsent work first. If installation fails, keep the error and download the current installer from Releases instead of deleting local data.
+ThreeStrands checks GitHub Releases for updates. Choose **What's new** for release notes, then **Install and restart** or **Download**.
+
+- **Check manually** with **Check for Updates…** in the command palette (<kbd>⌘/Ctrl + k</kbd>), in **Settings → Diagnostics → About & Support**, or in the **ThreeStrands** menu on macOS.
+- **Update in place** with the macOS app, Windows installer, or Linux AppImage. On macOS, you may need to move the app into **Applications** first. Linux `.deb` or `.rpm` installs need a replacement package.
+- **Recover from an install error** by saving the error message and downloading the current installer from Releases. Keep your local data.
+
+> **Tip** Finish urgent unsent work before installing an update that restarts the app.
 
 ## After Connecting {#after-connecting}
 

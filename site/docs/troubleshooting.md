@@ -7,13 +7,16 @@ reviewed: 0.220.5
 
 ## Mail Stopped Arriving {#mail-stopped-arriving}
 
-1. Confirm which account is selected and whether the computer is online. ThreeStrands polls while running and catches up on launch or resume; it cannot poll while closed or suspended.
-2. Check the inbox's last-check status and **Settings → Diagnostics → Sync Health** (expand **Technical details** for the sync state, cursor, and pending changes). On a new install, allow time for the initial sync; by default ThreeStrands caches the most recent **90 Days** of mail locally ([retention](privacy.html#keep-mail-on-this-device)).
-3. Note that ThreeStrands does not currently send OS desktop notifications for incoming mail—unread counts appear on the app icon badge.
-4. If authentication needs attention, reconnect in **Settings → Mail Accounts**. For Bridge, keep Bridge running and recheck its current credentials and certificate.
-5. After fixing the cause, use **Try Again** for rejected changes in Diagnostics. **Dismiss** clears a reported problem; it does not make the server apply it.
+1. Check the selected account and whether the computer is online. ThreeStrands checks for mail while running and catches up on launch or resume.
+2. Check the inbox's last-check status. In **Settings → Diagnostics → Sync Health**, expand **Technical details** for the sync state, cursor, and pending changes. Give a new installation time to build its [90-day local mail cache](privacy.html#keep-mail-on-this-device).
+3. If sign-in failed, reconnect through **Settings → Mail Accounts**. For Proton Mail Bridge, keep Bridge running and recheck its credentials and certificate.
+4. After fixing the cause, use **Try Again** in Diagnostics for any rejected changes. **Dismiss** only clears the report.
 
-Expect last-successful-sync status to update after a successful connection. If the provider's own app also cannot find new mail, investigate the provider connection. [Get help](get-help.html) with persistent errors instead of deleting the local database.
+The last successful sync should update after connecting. If mail is also missing in the provider's app, check the provider connection.
+
+> **Note** Incoming mail updates the app icon badge. ThreeStrands doesn't send desktop notifications for it.
+
+[Get help](get-help.html) with persistent errors before removing local data.
 
 ## Google Sign-In Fails {#google-sign-in-fails}
 
@@ -25,9 +28,12 @@ Expect last-successful-sync status to update after a successful connection. If t
 
 ## A Message Is Missing {#a-message-is-missing}
 
-Check the account selection and **Clear Filters**, review **Settings → Muted Senders → Blocked Senders** (in case a sender was blocked via **Mark Spam**), then search all mail rather than only Inbox. Archived mail is still searchable. Include `in:trash`, `in:spam`, or `in:anywhere` when appropriate. Older mail may have left the local cache, so stay online for server search results. See [Search](search.html).
+1. Confirm the account and choose **Clear Filters**.
+2. Search all mail so you see archived messages as well as Inbox. If needed, add `in:trash`, `in:spam`, or `in:anywhere`. See [Search](search.html).
+3. Stay online for a server search if the message may have aged out of the local cache. Mail-retention cleanup leaves server mail alone.
+4. Check **Settings → Muted Senders → Blocked Senders** if you may have blocked the sender with **Mark Spam**.
 
-If an attachment is missing from Files, find its source email first. File stars do not keep a separate offline copy. Mail-retention cleanup leaves server mail alone.
+> **Tip** If an attachment is missing from **Files**, find the message it came from. Starring a file doesn't keep a separate offline copy.
 
 ## A Message Will Not Send {#a-message-will-not-send}
 
@@ -48,15 +54,21 @@ When a draft changed both here and elsewhere, review the composer's version choi
 
 ## Calendar Availability Looks Wrong {#calendar-availability-looks-wrong}
 
-In **Settings → Calendar Accounts**, distinguish **Calendars shown in the sidebar** from **Calendars used for availability**. Check **Settings → Availability → Profiles** for timezone, Drive Time Buffer (under **Shared Settings**), and available hours, and **Account Defaults** and **Meeting Types** for which profile applies. Check the date range and morning/afternoon filters in Find Times.
+- **Calendar selection.** In **Settings → Calendar Accounts**, check **Calendars used for availability**. **Calendars shown in the sidebar** controls what you see.
+- **Availability profile.** In **Settings → Availability → Profiles**, check available hours, **Account Defaults**, and **Meeting Types**. Verify the timezone and **Drive Time Buffer** under **Shared Settings**.
+- **Search filters.** Check the date range and morning or afternoon filters in Find Times.
 
-**Availability unknown** or **Calendar check details** means not every calendar could be checked; it does not mean a guest is free. Reconnect the named account or review access permissions before relying on the times. See [Calendar](calendar.html).
+> **Warning** With **Availability unknown** or **Calendar check details**, some calendars couldn't be checked. Reconnect the named account or review permissions before relying on the times.
+
+See [Calendar](calendar.html) for help with availability and scheduling.
 
 ## Sync Is Not Reaching Another Computer {#sync-is-not-reaching-another-computer}
 
-Both computers (or an [Android device](android.html) syncing over HTTPS with S3-compatible storage) need encrypted sync enabled, a reachable connector for the same group, and completed device approval. Check each device's connector and approval status in **Settings → Replicated Sync**. Join the existing group rather than creating a separate one. If a device missed a **Protocol 4** sync upgrade, check whether Replicated Sync asks to reset and rejoin the group.
+1. In **Settings → Replicated Sync**, confirm each device has sync enabled, can reach the same connector, and has completed device approval. [Android](android.html) needs HTTPS with S3-compatible storage.
+2. Join the existing group. If a device missed a **Protocol 4** upgrade, check whether Replicated Sync asks to reset and rejoin.
+3. Check [Where Your Data Goes](settings-and-sync.html#where-your-data-goes) to see if the item syncs. Mail accounts require their own sign-in, drafts use the provider's Drafts mailbox, and appearance settings and file stars stay local.
 
-Mail accounts still require separate sign-in, and drafts use provider Drafts instead of replicated sync. Appearance and file stars stay local. Use [Where Your Data Goes](settings-and-sync.html#where-your-data-goes) to check whether the item should synchronize at all. Preserve local data and the recovery phrase while investigating; never publish the phrase or storage credentials.
+> **Warning** Keep your local data and recovery phrase while troubleshooting. Keep the phrase and storage credentials private.
 
 ## Email Is Difficult to Read {#email-is-difficult-to-read}
 
@@ -70,15 +82,22 @@ For a custom endpoint, verify its URL and compatible model. Keep keys out of rep
 
 ### Inspect AI Diagnostics {#ai-diagnostics}
 
-For failed requests or hidden suggestions from **Brief**, **Suggestions**, or **Ask About This Conversation**, open **Settings → Diagnostics → AI Diagnostics** on the affected computer. Recent entries show the rejection reason, feature, provider, and model. Expand **Request details** for the request reference. **Refresh AI Diagnostics** reloads the list; **Clear AI Diagnostics** removes its entries. Saved suggestions may predate these diagnostics.
+1. On the affected computer, open **Settings → Diagnostics → AI Diagnostics** after a failed request or hidden suggestion in **Brief**, **Suggestions**, or **Ask About This Conversation**.
+2. Find the entry and read the rejection reason, feature, provider, and model. Expand **Request details** for the request reference. **Refresh AI Diagnostics** reloads the list. **Clear AI Diagnostics** removes the entries. Older saved suggestions can predate diagnostics.
+3. For a scheduling problem that needs more detail, enable **Capture Detailed AI Diagnostics** and repeat the action. For 15 minutes it collects rejected dates, times, durations, and timezones. Restarting stops capture.
 
-The latest 100 entries stay on this device for seven days. They are not synced or included in settings exports. If you need more detail to reproduce a scheduling problem, enable **Capture Detailed AI Diagnostics**, then repeat the action. For 15 minutes, it also keeps rejected date, time, duration, and timezone values. These values may contain private information; message bodies and evidence excerpts are never captured. Capture stops on restart, but captured entries remain until cleared or seven days pass.
+> **Note** The latest 100 entries stay on this device for seven days or until cleared. Diagnostics stay out of sync and settings exports. Detailed values can include private information. Message bodies and evidence excerpts are never captured.
 
-Under **Application Logs**, choose **Open Logs Folder** to find logs from this computer. Review and redact logs and diagnostic values before sharing them. When [reporting a problem](get-help.html#report-a-problem), include the relevant rejection reason, provider, model, and request reference after checking them for private information.
+For additional logs, choose **Open Logs Folder** under **Application Logs**. Review and redact both logs and diagnostic values before [reporting a problem](get-help.html#report-a-problem). Include the relevant reason, provider, model, and request reference.
 
 ## Meeting Recording Is Unavailable or Missing Audio {#meeting-recording}
 
-Meeting recording requires macOS, and system audio capture requires macOS 14.4 or later. If system audio or voice is missing, open **System Settings → Privacy & Security** and grant ThreeStrands both **Microphone** and **System Audio Recording** permissions. A recording waits for a transcription model until you download the Whisper model chosen in **Settings → Meeting Recording → Transcription & Vocabulary**; **Apple On-Device** needs no download. Recording stops automatically at 4 hours or when free disk space drops below 2 GB. See [Meeting Recording](meeting-recording.html).
+- **Recording is unavailable.** Meeting recording requires macOS. System audio capture requires macOS 14.4 or later.
+- **Audio is missing.** Under **System Settings → Privacy & Security**, grant ThreeStrands **Microphone** and **System Audio Recording** permissions.
+- **Transcription is waiting.** Download the Whisper model selected under **Settings → Meeting Recording → Transcription & Vocabulary**. **Apple On-Device** needs no download.
+- **Recording stopped.** ThreeStrands stops automatically at four hours or below 2 GB of free disk space.
+
+See [Meeting Recording](meeting-recording.html) for the full workflow.
 
 ## Installation, Keychain, and Keyring Errors {#install-and-keyring}
 

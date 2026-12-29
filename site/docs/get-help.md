@@ -7,9 +7,9 @@ reviewed: 0.220.5
 
 ## Find an Answer {#find-an-answer}
 
-Search these docs by feature, task, or symptom. Start with [Troubleshooting](troubleshooting.html) for missing mail, sending, drafts, calendar, and sync problems, or [Compatibility](compatibility.html) for provider and platform limits.
-
-In the app, open the command palette with <kbd>⌘/Ctrl + k</kbd> and choose **Help and Documentation** or **Get Help or Report a Problem** (also in the **Help** menu on macOS and **Settings → Diagnostics → About & Support** on all platforms). Settings pages also link to their relevant guide. Keyboard shortcuts are available with <kbd>?</kbd>.
+- **Find an answer here.** Search by feature, task, or symptom. [Troubleshooting](troubleshooting.html) covers missing mail, sending, drafts, calendar, and sync. Check [Compatibility](compatibility.html) for provider and platform support.
+- **Find help in the app.** Press <kbd>⌘/Ctrl + k</kbd> and choose **Help and Documentation** or **Get Help or Report a Problem**. Both are also in **Settings → Diagnostics → About & Support** and the macOS **Help** menu. Settings pages link to their own guides.
+- **Find a shortcut.** Press <kbd>?</kbd> in the app.
 
 ## Report a Problem {#report-a-problem}
 
@@ -21,11 +21,17 @@ In the app, open the command palette with <kbd>⌘/Ctrl + k</kbd> and choose **H
 - Whether the provider's own app shows the same problem.
 - A redacted error from **Settings → Diagnostics**, if relevant. For AI failures or hidden suggestions, follow [AI diagnostics](troubleshooting.html#ai-diagnostics) and include the rejection reason, provider, model, and request reference from the affected computer.
 
-Review everything before posting: issues are public. Remove private message text, subjects, addresses, attachments, access tokens, API keys, passwords, storage credentials, join codes, and recovery phrases. A screenshot can expose unrelated mail; crop and redact it yourself before sharing.
+> **Warning** GitHub issues are public. Remove private message text, subjects, addresses, attachments, access tokens, API keys, passwords, storage credentials, join codes, and recovery phrases. Crop and redact screenshots before sharing.
 
 ## Report a Security Issue {#report-a-security-issue}
 
-Do not open a public GitHub issue for security vulnerabilities. Email [info@threestrands.app](mailto:info@threestrands.app) privately with the app version, OS/architecture, affected component, minimal reproduction steps using synthetic data, and potential impact. Do not send real credentials or private mail content.
+Email [info@threestrands.app](mailto:info@threestrands.app) privately to report a security vulnerability. Include:
+
+- App version, operating system, and architecture.
+- The affected component and the potential impact.
+- Minimal steps using synthetic data.
+
+Keep real credentials and private mail out of the report.
 
 ## Report a Docs Issue {#report-a-docs-issue}
 

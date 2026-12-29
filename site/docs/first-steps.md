@@ -23,10 +23,15 @@ Drafts save automatically; [Writing Mail](compose.html#start-a-message) explains
 
 ## Keep a Follow-up {#keep-a-follow-up}
 
-Open a conversation and press <kbd>d</kbd> (or choose **Add Task From Conversation** in the conversation's **⋯** menu; once a conversation has tasks, a **Tasks** section with **+** appears in its side panel). Choose an **Action**, **Follow Up**, or **Waiting for Reply**. Find it again in **Tasks**, or press <kbd>3</kbd>. Tasks are separate from archived mail: archiving a conversation does not finish its task.
+1. In an open conversation, press <kbd>d</kbd> or choose **Add Task From Conversation** in its **⋯** menu. If the conversation already has tasks, use **+** in its **Tasks** panel.
+2. Choose **Action**, **Follow Up**, or **Waiting for Reply**.
+3. Open **Tasks** or press <kbd>3</kbd> to find it again.
+
+> **Tip** You can archive a conversation and keep working on its task. The task stays open until you complete it.
 
 ## Find Your Way Back {#find-your-way-back}
 
-Open **Today**, or press <kbd>0</kbd>, for your **Planning Inbox** (All, Tasks, Emails, Contacts, Commitments) beside the day's Agenda or Daily Note. Calendar connection is optional and separate from mail. AI is also optional; neither is needed to read, write, search, or create tasks.
+- **Plan your day.** Press <kbd>0</kbd> for **Today**. The **Planning Inbox** lists All, Tasks, Emails, Contacts, or Commitments beside the day's Agenda or Daily Note.
+- **Find a command or help.** Press <kbd>⌘/Ctrl + k</kbd> to open the command palette. Search for **Help and Documentation** or reopen the **Getting Started** checklist. On macOS, both are also in the **Help** menu.
 
-Open the command palette with <kbd>⌘/Ctrl + k</kbd> to find actions, including **Help and Documentation** (or use **Help → Documentation** and **Help → Getting Started** in the macOS menu bar). The **Getting Started** checklist can be reopened there.
+Calendar connects separately. Calendar and AI are optional for reading, writing, searching, and creating tasks.
