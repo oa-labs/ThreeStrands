@@ -979,7 +979,7 @@ test.describe("docs", () => {
   test("the shortcut reference lists exactly what the app's Keyboard Shortcuts window lists", async ({ page }) => {
     await page.goto("./docs/keyboard-shortcuts.html");
     for (const { group, entries } of shortcutGroups()) {
-      const table = page.locator(`h2#${headingId(group)} + table`);
+      const table = page.locator(`.docs-heading:has(> h2#${headingId(group)}) + table`);
       await expect(table.locator("tbody th")).toHaveText(entries.map((entry) => entry.title));
     }
     const palette = page.locator("tbody tr", { has: page.locator("th", { hasText: /^Command Palette$/ }) });
