@@ -23,18 +23,22 @@ describe("SenderFeedback", () => {
 
   it("offers trust, not forgetting, when the message is not covered", () => {
     render(<SenderFeedback messageId="m" feedback={feedback({ patterns: [pattern("p1", ["https://b.example"])] })} />);
-    expect(screen.getByRole("button", { name: "Trust This Address for This Account" })).toBeEnabled();
+    const button = screen.getByRole("button", { name: "Trust This Address for This Account" });
+    expect(button).toBeEnabled();
     expect(screen.queryByRole("button", { name: "Forget Confirmation" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Trust This Address for This Account" })).toHaveAccessibleDescription(expect.stringContaining("a year"));
+    expect(button).toHaveAccessibleDescription(expect.stringContaining("a year"));
+    const scope = screen.getByText(/Trust will apply to this sending address/);
+    expect(button.compareDocumentPosition(scope) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("offers no trust button when earlier confirmations cover the message, and lets each be forgotten", async () => {
     const first = pattern("p1", ["https://a.example"]);
     const second = pattern("p2", ["https://b.example"]);
     vi.mocked(mailClient.forgetSenderDelivery).mockResolvedValue(undefined);
-    render(<SenderFeedback messageId="m" feedback={feedback({ covered: true, patterns: [first, second] })} />);
+    const { container } = render(<SenderFeedback messageId="m" feedback={feedback({ covered: true, patterns: [first, second] })} />);
     expect(screen.queryByRole("button", { name: "Trust This Address for This Account" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Forget Confirmation" })).not.toBeInTheDocument();
+    expect(container.querySelector(".context-sender-feedback > .context-sender-actions")).toBeNull();
     expect(screen.getByText("Remembered Senders")).toBeInTheDocument();
     fireEvent.click(screen.getAllByRole("button", { name: /Forget Confirmation for/ })[1]);
     await waitFor(() => expect(mailClient.forgetSenderDelivery).toHaveBeenCalledWith("p2"));
@@ -124,12 +128,24 @@ describe("TrustSection check button", () => {
     await waitFor(() => expect(mailClient.messageTrust).toHaveBeenCalledTimes(2));
   });
 
-  it("offers the check on quiet mail that is not bulk", async () => {
+  it("offers the check on quiet mail that is not bulk without showing one-off confirmation", async () => {
     vi.mocked(mailClient.messageTrust).mockResolvedValue(trustWith(null));
-    vi.mocked(mailClient.senderFamiliarity).mockResolvedValue({ ...familiarity, sentCount: 3, firstSentAt: "2026-01-01T00:00:00Z" });
+    vi.mocked(mailClient.senderFamiliarity).mockResolvedValue({ ...familiarity, sentCount: 3, firstSentAt: "2026-01-01T00:00:00Z", deliveryPatterns: [] });
     render(<TrustSection message={message} subject="Hello" bulk={false} />);
     const section = await screen.findByRole("region", { name: "Sender checks" });
     expect(within(section).getByRole("button", { name: "Check Sender Signatures" })).toBeVisible();
+    expect(within(section).queryByRole("button", { name: "Confirm This Email" })).not.toBeInTheDocument();
+    expect(within(section).queryByText(/Confirmation applies to this email only/)).not.toBeInTheDocument();
+  });
+
+  it("hides one-off confirmation on ordinary unchecked bulk mail with no warnings or prior patterns", async () => {
+    vi.mocked(mailClient.messageTrust).mockResolvedValue(trustWith(null));
+    vi.mocked(mailClient.senderFamiliarity).mockResolvedValue({ ...familiarity, receivedBefore: false, firstReceivedAt: null, deliveryPatterns: [] });
+    render(<TrustSection message={message} subject="Hello" bulk />);
+    const section = await screen.findByRole("region", { name: "Sender checks" });
+    expect(within(section).getByRole("button", { name: "Check Sender Signatures" })).toBeVisible();
+    expect(within(section).queryByRole("button", { name: "Confirm This Email" })).not.toBeInTheDocument();
+    expect(within(section).queryByText(/Confirmation applies to this email only/)).not.toBeInTheDocument();
   });
 
   it("offers the check on a certificate result that was not stored", async () => {

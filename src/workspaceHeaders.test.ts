@@ -197,28 +197,49 @@ describe("primary workspace headers", () => {
     expect(lastDeclaration(`${stacked} > .tooltip-anchor > .btn`, "justify-content")).toBe("center");
   });
 
-  it("puts the rail person row on the list title line inside the 90px band", () => {
-    // The avatar+name row starts where the list title and reader subject
-    // start (eyebrow + title margin below the header padding) and takes the
-    // title's line box, centred, so all three panes share one baseline.
+  it("puts the rail person row on the reader icon centerline and keeps the stacked launchers centered", () => {
+    // The avatar+name row starts where the list title and reader subject row
+    // start (eyebrow + title margin below the header padding) and takes
+    // --control-h, matching the reader toolbar icons so all three panes share
+    // one centerline.
     const person = ".mail-context-panel > .context-ai-row > .context-person";
     expect(lastDeclaration(person, "margin-top")).toBe("calc(var(--mail-header-eyebrow-height) + var(--space-1))");
-    expect(lastDeclaration(`${person} .context-person-header`, "height")).toBe("calc(var(--text-page-title) * var(--leading-tight))");
+    expect(lastDeclaration(`${person} .context-person-header`, "height")).toBe("var(--control-h)");
     expect(lastDeclaration(`${person} .context-person-header`, "align-items")).toBe("center");
     // A lone launcher shares that line instead of centring across the eyebrow and title rows.
     const lone = ".mail-context-panel > .context-ai-row:not(:has(> .context-ai-launcher ~ .context-ai-launcher)) > .context-ai-launcher";
     expect(lastDeclaration(lone, "align-self")).toBe("start");
     expect(lastDeclaration(lone, "margin-top")).toBe(lastDeclaration(person, "margin-top"));
     expect(lastDeclaration(lone, "height")).toBe(lastDeclaration(`${person} .context-person-header`, "height"));
+    // Two stacked launchers stay packed in row 1 while row 2 absorbs extra contact height.
+    expect(lastDeclaration(".mail-context-panel > .context-ai-row:has(> .context-ai-launcher ~ .context-ai-launcher)", "grid-template-rows"))
+      .toBe("max-content 1fr");
     expect(lastDeclaration(".contact-avatar.context-person-avatar", "--avatar-size")).toBe("var(--control-h-sm)");
     // Detail and notes sit under the name, indented past the avatar and its gap.
     expect(lastDeclaration(".context-person-notes", "margin-left")).toBe("calc(var(--control-h-sm) + var(--space-2))");
     expect(lastDeclaration(".context-person-role", "margin-left")).toBe("calc(var(--control-h-sm) + var(--space-2))");
-    // With no notes, rail padding + title offset + title line box fits 90px.
+    // The rail's natural height matches the reader header band, and the
+    // two-button stack sits centered with equal space above and below it.
     const railPadding = lastDeclaration(".mail-context-panel > :is(.context-ai-row, .compose-context-header)", "padding")?.split(" ") ?? [];
+    const headerPadding = lastDeclaration(":root", "--pane-header-padding")?.split(" ") ?? [];
     const offset = tokenPx(lastDeclaration(":root", "--mail-header-eyebrow-height")) + tokenPx("var(--space-1)");
-    const lineBox = tokenPx(lastDeclaration(":root", "--text-page-title")) * tokenPx(lastDeclaration(":root", "--leading-tight"));
-    expect(tokenPx(railPadding[0]) + offset + lineBox + tokenPx(railPadding[2])).toBeLessThanOrEqual(90);
+    const controlH = tokenPx(lastDeclaration(":root", "--control-h"));
+    const railHeight = tokenPx(railPadding[0]) + offset + controlH + tokenPx(railPadding[2]);
+    const readerHeight = tokenPx(headerPadding[0]) + offset + controlH + tokenPx(headerPadding[2]);
+    expect(railHeight).toBe(readerHeight);
+    const stackHeight = 2 * tokenPx(lastDeclaration(":root", "--control-h-xs")) + tokenPx(lastDeclaration(".mail-context-panel > .context-ai-row", "row-gap"));
+    const topSpace = tokenPx(railPadding[0]);
+    expect(railHeight - topSpace - stackHeight).toBe(topSpace);
+  });
+
+  it("aligns sender feedback to the shared rail text edge while keeping banner feedback flush", () => {
+    expect(lastDeclaration(".context-sender-feedback", "padding"))
+      .toBe("0 var(--context-row-inset) 0 calc(var(--context-row-inset) + var(--context-glyph-column))");
+    expect(lastDeclaration(".context-sender-feedback", "margin-top")).toBe("var(--space-3)");
+    expect(lastDeclaration(".context-sender-feedback > .context-sender-actions", "margin")).toBe("0");
+    expect(lastDeclaration(".message-trust-banner .context-sender-feedback", "margin-top")).toBe("0");
+    expect(lastDeclaration(".message-trust-banner .context-sender-feedback", "padding")).toBe("0");
+    expect(lastDeclaration(".message-trust-card > .context-sender-feedback", "margin-top")).toBeUndefined();
   });
 
   it("centers the mail rail contact avatar over the section chevron and bullet column", () => {

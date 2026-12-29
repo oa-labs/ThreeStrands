@@ -60,12 +60,11 @@
 .message-trust-card { padding: var(--space-2) 0; }
 .message-trust-card .context-row-title, .message-trust-card .context-row-detail { white-space: normal; overflow-wrap: anywhere; }
 .message-trust-card > .context-trust-summary { display: flex; padding: var(--space-1) var(--context-row-inset); }
-.message-trust-card > .context-sender-feedback { margin-top: var(--space-1); }
 /* The strongest warnings sit above the body in the shared warning notice. */
 .message-trust-banner { margin-bottom: var(--space-3); font-size: var(--text-secondary); }
 .message-trust-banner > svg { flex: 0 0 auto; margin-top: var(--space-0-5); }
 .message-trust-banner-body { display: grid; gap: var(--space-1-5); min-width: 0; }
-.message-trust-banner .context-sender-feedback { display: grid; gap: var(--space-2); padding: 0; }
+.message-trust-banner .context-sender-feedback { display: grid; gap: var(--space-2); margin-top: 0; padding: 0; }
 .message-trust-banner .context-sender-actions, .message-trust-banner-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; }
 .message-trust-banner .btn { flex: 0 0 auto; white-space: nowrap; }
 .message-trust-banner .btn > svg { flex: 0 0 auto; }

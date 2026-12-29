@@ -339,16 +339,19 @@ export function SenderFeedback({ messageId, feedback, compact = false, inSpam, o
   const actionLabel = !feedback.authenticated ? "Confirm This Email" : compact ? "Trust This Sender" : "Trust This Address for This Account";
   const trustLabel = busy ? "Saving…" : actionLabel;
   const trustButton = <button type="button" className={`btn btn-sm${compact ? "" : " btn-wrap"}`} aria-describedby={scopeId} disabled={busy} onClick={() => { void save(); }}>{trustLabel}</button>;
+  const hasActions = Boolean((inSpam ? onNotSpam : onMarkSpam) || matchingId || !feedback.covered);
   return (
     <div className="context-sender-feedback">
+      {hasActions ? (
+        <div className="context-sender-actions">
+          <SpamActionButton inSpam={inSpam} onMarkSpam={onMarkSpam} onNotSpam={onNotSpam} />
+          {matchingId
+            ? <button type="button" className="btn btn-sm" disabled={busy} onClick={() => { void save(matchingId); }}>Forget Confirmation</button>
+            : feedback.covered ? null
+            : compact ? <HoverTooltip label={actionLabel} hint={scope} hintId={scopeId} placement="bottom">{trustButton}</HoverTooltip> : trustButton}
+        </div>
+      ) : null}
       {compact ? null : <p id={scopeId} className="context-sender-feedback-scope">{scope}</p>}
-      <div className="context-sender-actions">
-        <SpamActionButton inSpam={inSpam} onMarkSpam={onMarkSpam} onNotSpam={onNotSpam} />
-        {matchingId
-          ? <button type="button" className="btn btn-sm" disabled={busy} onClick={() => { void save(matchingId); }}>Forget Confirmation</button>
-          : feedback.covered ? null
-          : compact ? <HoverTooltip label={actionLabel} hint={scope} hintId={scopeId} placement="bottom">{trustButton}</HoverTooltip> : trustButton}
-      </div>
       {!compact && !matchingId && feedback.patterns.length > 0 ? (
         <details>
           <summary>Remembered Senders</summary>
@@ -395,7 +398,7 @@ export function TrustSection({ message, subject, bulk, prior, onShowLink }: {
       label="Sender checks"
       limit={report.rows.length}
       rows={report.rows.map((finding) => trustRow(finding, onShowLink))}
-      closing={<><TrustDetails key={`details-${message.id}`} details={report.details} messageId={message.id} unchecked={report.unchecked} />{report.feedback ? <SenderFeedback key={`feedback-${message.id}`} messageId={message.id} feedback={report.feedback} /> : null}</>}
+      closing={<><TrustDetails key={`details-${message.id}`} details={report.details} messageId={message.id} unchecked={report.unchecked} />{report.feedback?.relevant ? <SenderFeedback key={`feedback-${message.id}`} messageId={message.id} feedback={report.feedback} /> : null}</>}
     />
   );
 }
