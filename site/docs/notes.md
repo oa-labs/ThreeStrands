@@ -60,9 +60,13 @@ ThreeStrands saves a note a moment after you stop typing, and again when you lea
 
 ## Create Tasks and Checklists {#note-tasks-and-checklists}
 
-To create a task from a note, type `- ( ) Sample todo in a note` on its own line, or type `/` and choose **Task**. The task has a round checkbox in the note and appears in **Tasks** after the note saves. Checking it off in either place checks it off in both. In Markdown, `- (x) Sample todo in a note` marks it complete.
+Type `- ( ) Sample todo in a note` on its own line. It gets a round checkbox and appears in **Tasks** after the note saves.
 
-For a checklist that stays in the note, type `- [ ] Pack lunch` on its own line, or type `/` and choose **Checklist**. To send an existing checklist item to Tasks, open its menu under **Checklists and tasks** in the note's side panel and choose **Convert to Task**.
+- **Create a task from the editor menu** by typing `/` and choosing **Task**.
+- **Keep a checklist in the note** with `- [ ] Pack lunch`, or choose **Checklist** from the slash menu.
+- **Convert an existing checklist item** from its menu under **Checklists and tasks** in the note's side panel. Choose **Convert to Task**.
+
+> **Tip** Check off a task in Notes or Tasks and it updates in both places. In Markdown, `- (x) Sample todo in a note` marks it complete.
 
 ## Link Notes {#link-notes}
 
@@ -115,7 +119,9 @@ If **Writing** is enabled in AI settings, **Suggest Formatting with AI** sends t
 
 ## Trash {#trash}
 
-Press <kbd>#</kbd> in the list, or click the trash button beside the title, to move a note to Trash. **Trash** at the bottom of the list shows notes you've moved there. A note in Trash can be read but not changed; **Restore** brings it back, and **Delete Permanently** removes it from every device after you confirm.
+Press <kbd>#</kbd> in the list or click the trash button beside the title to move a note to **Trash**. Open **Trash** at the bottom of the list to read trashed notes or choose **Restore** to edit one again.
+
+> **Warning** **Delete Permanently** removes the note from every device after you confirm.
 
 ## Import Your Notes {#import-your-notes}
 
