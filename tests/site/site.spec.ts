@@ -811,16 +811,68 @@ test.describe("docs", () => {
     await context.close();
   });
 
-  test("screenshots enlarge and restore focus, and section links can be copied", async ({ page, context }) => {
-    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  test("screenshots enlarge and restore focus", async ({ page }) => {
     await page.goto("./docs/compose.html");
     const trigger = page.getByRole("button", { name: /^Enlarge screenshot:/ }).first();
     await trigger.click();
     await expect(page.getByRole("dialog", { name: "Enlarged screenshot" })).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(trigger).toBeFocused();
-    await page.getByRole("button", { name: "Copy link to Outbox", exact: true }).click();
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toMatch(/docs\/compose.html#outbox$/);
+  });
+
+  test("section links copy with the keyboard without changing the heading or focus", async ({ page, context }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await page.goto("./docs/notes.html");
+    const heading = page.getByRole("heading", { name: "Note Details", exact: true });
+    const copy = page.getByRole("button", { name: "Copy link to Note Details", exact: true });
+    await expect(heading).toHaveAttribute("id", "note-details");
+    await expect(heading.getByRole("button")).toHaveCount(0);
+    await copy.scrollIntoViewIfNeeded();
+    await copy.focus();
+    await page.evaluate(() => document.fonts.ready.then(() => {}));
+    const before = await heading.boundingBox();
+    await copy.press("Space");
+    await expect(page.locator("#docs-link-status")).toHaveText("Section link copied");
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toMatch(/docs\/notes.html#note-details$/);
+    await expect(copy).toBeFocused();
+    expect(await heading.boundingBox()).toEqual(before);
+  });
+
+  test("section links follow the fragment when clipboard access fails", async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", { value: { writeText: async () => { throw new DOMException("Denied", "NotAllowedError"); } } });
+    });
+    await page.goto("./docs/notes.html");
+    await page.getByRole("button", { name: "Copy link to Note Details", exact: true }).press("Enter");
+    await expect(page).toHaveURL(/#note-details$/);
+    await expect(page.getByRole("link", { name: "Link to Note Details", exact: true })).toBeFocused();
+    await expect(page.locator("#docs-link-status")).toHaveText("Clipboard unavailable. Section link opened.");
+  });
+
+  test("section links remain usable without JavaScript", async ({ browser, baseURL }) => {
+    const context = await browser.newContext({ javaScriptEnabled: false });
+    const page = await context.newPage();
+    await page.goto(`${baseURL}docs/notes.html`);
+    await page.getByRole("link", { name: "Link to Note Details", exact: true }).press("Enter");
+    await expect(page).toHaveURL(/#note-details$/);
+    await context.close();
+  });
+
+  test("long section headings and their link controls fit on touch screens with enlarged text", async ({ browser, baseURL }) => {
+    const context = await browser.newContext({ hasTouch: true, viewport: { width: 320, height: 800 } });
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const page = await context.newPage();
+    await page.goto(`${baseURL}docs/notes.html`);
+    await page.addStyleTag({ content: "html { font-size: 200% }" });
+    const heading = page.getByRole("heading", { name: "Link Mail, Contacts, Tasks, and Events", exact: true });
+    const copy = page.getByRole("button", { name: "Copy link to Link Mail, Contacts, Tasks, and Events", exact: true });
+    await copy.tap();
+    const titleBox = (await heading.boundingBox())!;
+    const controlBox = (await copy.boundingBox())!;
+    expect(titleBox.x + titleBox.width).toBeLessThanOrEqual(controlBox.x);
+    expect(controlBox.x + controlBox.width).toBeLessThanOrEqual(320);
+    await expect(page.locator("#docs-link-status")).toHaveText("Section link copied");
+    await context.close();
   });
 
   test("publishes discovery and fallback pages with article support links", async ({ page, request }) => {
@@ -953,7 +1005,7 @@ test.describe("docs", () => {
     await page.unrouteAll({ behavior: "ignoreErrors" });
   });
 
-  for (const slug of ["index", "keyboard-shortcuts", "compose"] as const) {
+  for (const slug of ["index", "keyboard-shortcuts", "compose", "notes"] as const) {
     for (const colorScheme of ["light", "dark"] as const) {
       test(`docs/${slug} has no serious or critical axe violations in ${colorScheme} mode`, async ({ page }) => {
         await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });

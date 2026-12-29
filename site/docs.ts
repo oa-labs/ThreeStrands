@@ -97,6 +97,11 @@ export function renderDoc(slug: DocSlug, source = readFileSync(path.join(docsRoo
         const text = explicit ? rendered.slice(0, explicit.index) : rendered;
         return `<h${depth} id="${explicit?.[1] ?? headingId(text)}">${text}</h${depth}>\n`;
       },
+      blockquote({ tokens }: Tokens.Blockquote) {
+        const body = this.parser.parse(tokens);
+        const label = /^<p><strong>(Tip|Note|Warning)<\/strong>\s/.exec(body)?.[1];
+        return label ? `<div class="docs-callout docs-callout-${label.toLowerCase()}">\n${body}</div>\n` : false;
+      },
       link({ href, title, tokens }: Tokens.Link) {
         const text = this.parser.parseInline(tokens);
         // External links never hand the opener to another site.
@@ -187,6 +192,15 @@ export function searchEntries(pages = DOC_SLUGS.map((slug) => renderDoc(slug))):
   });
 }
 
+const SECTION_LINK_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M10 13a4 4 0 0 0 6 0l4-4a4 4 0 0 0-6-6l-2 2m2 6a4 4 0 0 0-6 0l-4 4a4 4 0 0 0 6 6l2-2"/></svg>`;
+
+function withSectionLinks(html: string): string {
+  return html.replace(/<h([23]) id="([a-z0-9-]+)">([^]*?)<\/h\1>/g, (heading, level: string, id: string, title: string) => {
+    const label = `Link to ${plain(title)}`;
+    return `<div class="docs-heading docs-heading-${level}">${heading}<a class="docs-section-link" href="#${id}" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}">${SECTION_LINK_ICON}</a></div>`;
+  });
+}
+
 export function renderDocPage(slug: DocSlug): string {
   const pages = DOC_SLUGS.map((candidate) => renderDoc(candidate));
   const doc = pages.find((page) => page.slug === slug)!;
@@ -254,7 +268,8 @@ export function renderDocPage(slug: DocSlug): string {
             </search>
             <details class="docs-on-page"><summary>On this page</summary><nav aria-label="On this page"><ol>${doc.headings.map((heading) => `<li><a href="#${heading.id}">${heading.text}</a></li>`).join("")}</ol></nav></details>
             <p class="docs-reviewed">${reviewedNote(doc.reviewed)}</p>
-${doc.html}
+${withSectionLinks(doc.html)}
+            <p id="docs-link-status" class="sr-only" role="status"></p>
             ${related(doc, pages)}
             <aside class="docs-support" aria-label="Article support"><a href="get-help.html">Get help</a> · <a data-docs-issue href="https://github.com/oa-labs/ThreeStrands/issues/new?${escapeHtml(new URLSearchParams({ title: `Docs: ${doc.title}`, body: `Page: https://www.threestrands.app/docs/${slug}.html\n\nWhat is unclear or incorrect?\n\nApp version and platform:\n\nDo not include private mail, credentials, join codes, or recovery phrases.` }).toString())}" rel="noopener">Report a docs issue</a></aside>
           </article>

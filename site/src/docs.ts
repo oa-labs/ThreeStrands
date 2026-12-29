@@ -81,28 +81,41 @@ const setBrowse = () => { if (browse) browse.open = !narrow.matches; };
 setBrowse();
 narrow.addEventListener("change", setBrowse);
 
-for (const heading of document.querySelectorAll<HTMLElement>(".docs-body h2[id], .docs-body h3[id]")) {
-  const link = document.createElement("a");
-  link.className = "docs-permalink";
-  link.href = `#${heading.id}`;
-  link.setAttribute("aria-label", `Link to ${heading.textContent}`);
-  link.textContent = "#";
-  const copy = document.createElement("button");
-  copy.type = "button";
-  copy.className = "docs-copy-link";
-  copy.textContent = "Copy link";
-  copy.setAttribute("aria-label", `Copy link to ${heading.textContent}`);
-  copy.addEventListener("click", async () => {
-    const url = new URL(link.href);
-    try {
-      await navigator.clipboard.writeText(url.href);
-      copy.textContent = "Copied";
-    } catch {
-      // The ordinary permalink remains usable on insecure/local contexts.
-      copy.textContent = "Use # link";
-    }
-  });
-  heading.append(" ", link, " ", copy);
+const linkStatus = document.querySelector<HTMLElement>("#docs-link-status");
+if (navigator.clipboard?.writeText && linkStatus) {
+  for (const link of document.querySelectorAll<HTMLAnchorElement>(".docs-heading > .docs-section-link")) {
+    const heading = link.previousElementSibling;
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = link.className;
+    copy.title = "Copy link";
+    copy.setAttribute("aria-label", `Copy link to ${heading?.textContent}`);
+    copy.append(...[...link.childNodes].map((node) => node.cloneNode(true)));
+    const feedback = document.createElement("span");
+    feedback.className = "docs-link-feedback";
+    feedback.setAttribute("aria-hidden", "true");
+    feedback.textContent = "Copied";
+    feedback.hidden = true;
+    copy.append(feedback);
+
+    let hideFeedback = 0;
+    copy.addEventListener("click", async () => {
+      linkStatus.textContent = "";
+      try {
+        await navigator.clipboard.writeText(link.href);
+        linkStatus.textContent = "Section link copied";
+        feedback.hidden = false;
+        window.clearTimeout(hideFeedback);
+        hideFeedback = window.setTimeout(() => { feedback.hidden = true; }, 1600);
+      } catch {
+        copy.replaceWith(link);
+        link.click();
+        link.focus({ preventScroll: true });
+        linkStatus.textContent = "Clipboard unavailable. Section link opened.";
+      }
+    });
+    link.replaceWith(copy);
+  }
 }
 
 const dialog = document.createElement("dialog");

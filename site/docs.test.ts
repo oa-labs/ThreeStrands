@@ -50,6 +50,14 @@ describe("docs", () => {
     expect(() => renderDoc("triage", source + "## A\n### B\n### B")).toThrow(/two sections/);
   });
 
+  test("labeled callouts keep their content and ordinary quotations keep their semantics", () => {
+    const source = "---\ntitle: T\nnav: T\nsummary: S\nreviewed: next\n---\n";
+    const html = renderDoc("triage", source + "> **Tip** Use the [shortcut](#example).\n\n> A quotation.\n").html;
+    expect(html).toContain('<div class="docs-callout docs-callout-tip">');
+    expect(html).toContain('<strong>Tip</strong> Use the <a href="#example">shortcut</a>.');
+    expect(html).toContain("<blockquote>\n<p>A quotation.</p>");
+  });
+
   test("search indexes article bodies and headings with useful synonym matches", () => {
     const entries = searchEntries();
     for (const [query, target] of [
