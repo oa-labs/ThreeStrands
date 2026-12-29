@@ -53,6 +53,8 @@ struct FakeFolder {
     /// EXAMINE of this folder answers `NO [NONEXISTENT]` (a catalog row
     /// whose mailbox was renamed or deleted on the server).
     examine_fails: bool,
+    /// Reject EXAMINE with an authentication error after a search on this session.
+    expire_credentials_after_search: bool,
     /// EXAMINE omits `* OK [UIDVALIDITY ...]` (malformed/incomplete server answer).
     omit_uidvalidity: bool,
     /// `UID SEARCH` in this folder never answers, and the server stops
@@ -74,6 +76,7 @@ impl FakeFolder {
             messages: Vec::new(),
             fail_after_body_fetches: None,
             examine_fails: false,
+            expire_credentials_after_search: false,
             omit_uidvalidity: false,
             search_stalls: false,
             body_fetch_no: None,
@@ -233,6 +236,7 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
         let mut server = BufReader::new(server);
         server.get_mut().write_all(b"* OK ready\r\n").await.unwrap();
         let mut body_fetches = 0usize;
+        let mut searched = false;
         // The currently EXAMINEd folder; defaults to INBOX.
         let mut selected = "INBOX".to_string();
         loop {
@@ -296,6 +300,14 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
                     name
                 };
                 let folder = folders.get(&selected).unwrap_or(&empty);
+                if searched && folder.expire_credentials_after_search {
+                    reply(
+                        &mut server,
+                        &format!("{tag} NO [AUTHENTICATIONFAILED] credentials expired\r\n"),
+                    )
+                    .await;
+                    continue;
+                }
                 if folder.examine_fails {
                     reply(
                         &mut server,
@@ -321,6 +333,7 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
                 );
                 reply(&mut server, &body).await;
             } else if upper.starts_with("UID SEARCH") {
+                searched = true;
                 search_log
                     .lock()
                     .unwrap()
@@ -5452,7 +5465,7 @@ async fn snoozed_mail_recovers_by_message_reference_after_locations_are_lost() {
     let mut mb = FakeMailbox::new(100);
     mb.add(&[], &message("<recover-snooze@x>", "Recover me", ""));
     let mailbox = Arc::new(Mutex::new(mb));
-    let (provider, store) = provider_with(mailbox);
+    let (provider, store) = provider_with(mailbox.clone());
     let db = store.database();
     crate::sync::sync_with(db, "me@example.com", &provider)
         .await
@@ -5469,6 +5482,27 @@ async fn snoozed_mail_recovers_by_message_reference_after_locations_are_lost() {
         .execute("DELETE FROM imap_locations", [])
         .unwrap();
     assert!(store.locations_in_mailbox("INBOX").unwrap().is_empty());
+
+    mailbox
+        .lock()
+        .unwrap()
+        .inbox()
+        .expire_credentials_after_search = true;
+    let result = provider
+        .prepare_snoozed_thread(&provider_id, &record.references)
+        .await;
+    assert!(
+        matches!(result, Err(ProviderError::ReauthenticationRequired(_))),
+        "expected a reconnection error, got {result:?}"
+    );
+    assert!(store.locations_in_mailbox("INBOX").unwrap().is_empty());
+
+    mailbox
+        .lock()
+        .unwrap()
+        .inbox()
+        .expire_credentials_after_search = false;
+
     provider
         .prepare_snoozed_thread(&provider_id, &record.references)
         .await
