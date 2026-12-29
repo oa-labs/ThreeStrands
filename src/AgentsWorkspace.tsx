@@ -300,7 +300,14 @@ export function AgentsWorkspace({
       {error ? (
         <p className="form-error assistant-error-banner" role="alert">
           {error}{" "}
-          <button type="button" className="btn-link" onClick={() => void controller.refresh()}>
+          <button
+            type="button"
+            className="btn-link"
+            onClick={() => {
+              controller.retryAiConfigSync?.();
+              void controller.refresh();
+            }}
+          >
             Try Again
           </button>
         </p>

@@ -69,9 +69,11 @@ const AI_RUN_CONFIG_STORAGE_KEYS = [
 const AI_SYNC_BACKOFF_MS = [1000, 2000, 4000, 8000, 15000] as const;
 
 // Serialized, coalescing coordinator shared by every mounted hook instance:
-// at most one drain loop runs at a time, and a request made during an IPC
-// call schedules one more pass with freshly read config.
-let aiSyncDirty = false;
+// at most one drain loop runs at a time. Sequence numbers coalesce duplicate
+// requests made before a pass reads config, while a request made during an
+// IPC call schedules one more pass with freshly read config.
+let aiSyncRequestedSeq = 0;
+let aiSyncDoneSeq = 0;
 let aiSyncRunning = false;
 let aiSyncError = "";
 let aiSyncAttempt = 0;
@@ -122,7 +124,8 @@ function sleepAiSync(ms: number): Promise<void> {
 
 function resetAiSyncCoordinator(): void {
   aiSyncEpoch += 1;
-  aiSyncDirty = false;
+  aiSyncRequestedSeq = 0;
+  aiSyncDoneSeq = 0;
   aiSyncAttempt = 0;
   if (aiSyncTimer !== null) {
     clearTimeout(aiSyncTimer);
@@ -142,9 +145,9 @@ async function drainAiConfigSync(): Promise<void> {
   if (aiSyncRunning) return;
   aiSyncRunning = true;
   try {
-    while (aiSyncDirty) {
+    while (aiSyncDoneSeq < aiSyncRequestedSeq) {
       const epoch = aiSyncEpoch;
-      aiSyncDirty = false;
+      let targetSeq = aiSyncRequestedSeq;
       let failed = false;
       let reason: unknown;
       try {
@@ -152,6 +155,9 @@ async function drainAiConfigSync(): Promise<void> {
         // the off-switch even if the config sync below fails.
         await flushClientStorage().catch(() => {});
         if (epoch !== aiSyncEpoch) continue;
+        // Requests made up to here are reflected in the config read below;
+        // only newer requests (seq > targetSeq) need another pass.
+        targetSeq = aiSyncRequestedSeq;
         const config = readCurrentAiRunConfig();
         await mailClient.syncInboxAgentAiConfig(config);
       } catch (caught) {
@@ -159,23 +165,24 @@ async function drainAiConfigSync(): Promise<void> {
         reason = caught;
       }
       // A reset/unmount bumped the epoch: drop this result. The while
-      // condition re-checks dirty, so a request from the new epoch (which
+      // condition re-checks seq, so a request from the new epoch (which
       // could not start its own loop while this one was running) still runs.
       if (epoch !== aiSyncEpoch) continue;
       if (!failed) {
+        aiSyncDoneSeq = targetSeq;
         aiSyncAttempt = 0;
         if (aiSyncError) setAiSyncError("");
         continue;
       }
       console.error("Failed to sync AI settings to Inbox Assistants:", reason);
       setAiSyncError(`Could not update AI settings for Inbox Assistants: ${errorMessage(reason)}`);
-      // Stay dirty until a sync succeeds so a later trigger retries.
-      aiSyncDirty = true;
+      // aiSyncDoneSeq stays below aiSyncRequestedSeq until a sync succeeds,
+      // so a later trigger retries.
       if (aiSyncAttempt >= AI_SYNC_BACKOFF_MS.length) break;
       const delay = AI_SYNC_BACKOFF_MS[aiSyncAttempt];
       aiSyncAttempt += 1;
-      // A new request wakes this sleep immediately; a reset/last unmount
-      // also wakes it, but then dirty is false and the loop exits.
+      // An explicit request with resetBackoff (or reset/last unmount) wakes
+      // this sleep early; plain requests leave the backoff schedule intact.
       await sleepAiSync(delay);
     }
   } finally {
@@ -183,10 +190,17 @@ async function drainAiConfigSync(): Promise<void> {
   }
 }
 
-function requestAiConfigSync(): void {
-  aiSyncDirty = true;
-  if (aiSyncWake) aiSyncWake();
+function requestAiConfigSync({ resetBackoff = false }: { resetBackoff?: boolean } = {}): void {
+  aiSyncRequestedSeq += 1;
+  if (resetBackoff) {
+    aiSyncAttempt = 0;
+    if (aiSyncWake) aiSyncWake();
+  }
   if (!aiSyncRunning) void drainAiConfigSync();
+}
+
+function retryAiConfigSync(): void {
+  requestAiConfigSync({ resetBackoff: true });
 }
 
 const EMPTY_SNAPSHOT: InboxAgentsSnapshot = {
@@ -209,9 +223,6 @@ export function useInboxAgents(accountId: string | null, settingsOpen = false) {
   const inFlightMcpIds = useRef<Set<string>>(new Set());
 
   const refresh = useCallback(async () => {
-    // Also retry the AI config sync so the workspace "Try Again" button
-    // (wired to refresh) retries it immediately, interrupting any backoff.
-    requestAiConfigSync();
     if (mutating.current) return;
     const token = ++sequence.current;
     try {
@@ -291,21 +302,28 @@ export function useInboxAgents(accountId: string | null, settingsOpen = false) {
   // open), and the coordinator serializes/logs/retries failures.
   useEffect(() => {
     aiSyncSubscribers += 1;
-    const onAiSettingsChanged = () => requestAiConfigSync();
+    const onAiSettingsChanged = () => requestAiConfigSync({ resetBackoff: true });
+    const onWindowFocus = () => {
+      if (aiSyncError || aiSyncDoneSeq < aiSyncRequestedSeq) {
+        requestAiConfigSync({ resetBackoff: true });
+      }
+    };
     const unsubscribers = AI_RUN_CONFIG_STORAGE_KEYS.map((key) =>
       subscribeStorageKey(key, onAiSettingsChanged),
     );
-    window.addEventListener("focus", onAiSettingsChanged);
+    window.addEventListener("focus", onWindowFocus);
     return () => {
       for (const unsubscribe of unsubscribers) unsubscribe();
-      window.removeEventListener("focus", onAiSettingsChanged);
+      window.removeEventListener("focus", onWindowFocus);
       aiSyncSubscribers = Math.max(0, aiSyncSubscribers - 1);
       if (aiSyncSubscribers === 0) resetAiSyncCoordinator();
     };
   }, []);
 
+  // Reconcile on mount and on Settings open/close boundaries; the shared
+  // coordinator coalesces these with storage-key and focus triggers.
   useEffect(() => {
-    if (!settingsOpen) requestAiConfigSync();
+    requestAiConfigSync({ resetBackoff: true });
   }, [settingsOpen]);
 
   const mutate = useCallback(async (op: () => Promise<InboxAgentsSnapshot | void>) => {
@@ -435,6 +453,7 @@ export function useInboxAgents(accountId: string | null, settingsOpen = false) {
     error: syncError || error,
     pendingCount: snapshot.proposals.length + mcpProposals.length,
     refresh,
+    retryAiConfigSync,
     toggleRunner,
     updateConfig,
     runAgent,
@@ -446,14 +465,15 @@ export function useInboxAgents(accountId: string | null, settingsOpen = false) {
   };
 }
 
-// Existing test mocks predate the connected-assistant queue, so the
-// MCP fields stay optional on the controller alias: consumers read
-// `controller.mcpProposals ?? []` and guard the resolver. The hook
-// itself always provides both.
+// Existing test mocks predate the connected-assistant queue and the AI
+// config sync retry, so those fields stay optional on the controller alias:
+// consumers read `controller.mcpProposals ?? []` and guard the resolver and
+// retry callback. The hook itself always provides them.
 export type InboxAgentsController = Omit<
   ReturnType<typeof useInboxAgents>,
-  "mcpProposals" | "resolveMcpProposal"
+  "mcpProposals" | "resolveMcpProposal" | "retryAiConfigSync"
 > & {
   mcpProposals?: McpProposal[];
   resolveMcpProposal?: (id: string, decision: McpApprovalDecision) => Promise<boolean>;
+  retryAiConfigSync?: () => void;
 };
