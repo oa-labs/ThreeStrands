@@ -207,6 +207,17 @@
 .settings-copy-details-row { display: flex; flex-wrap: wrap; align-items: start; gap: var(--space-2); margin-top: var(--space-1); }
 .settings-copy-details-row > code { flex: 1 1 13rem; min-width: 0; user-select: text; }
 .settings-code-block { width: 100%; max-width: 100%; margin: var(--space-1) 0 0; padding: var(--space-2) var(--space-2-5); border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font-family: var(--font-mono); font-size: var(--text-secondary); line-height: var(--leading-normal); overflow-x: auto; box-sizing: border-box; user-select: text; }
+.mcp-action-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: var(--space-2) var(--space-3); width: 100%; min-width: 0; }
+.mcp-action-row > .btn { flex-shrink: 0; }
+.mcp-action-row > .settings-hint { flex: 1 1 220px; }
+.mcp-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
+.mcp-accounts-list { display: flex; flex-direction: column; gap: var(--space-2); width: 100%; min-width: 0; }
+.mcp-form { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); width: 100%; min-width: 0; }
+.mcp-port-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
+.mcp-port-controls input[type="number"] { box-sizing: border-box; width: 112px; height: var(--control-h); padding: var(--space-2) var(--space-2-5); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); color: var(--text); background-color: var(--input); font-size: var(--text-body); }
+.mcp-entity-list { display: flex; flex-direction: column; gap: var(--space-2); width: 100%; min-width: 0; margin: 0; padding: 0; list-style: none; }
+.mcp-entity-row { display: flex; flex-direction: column; gap: var(--space-1); width: 100%; min-width: 0; padding: var(--space-2-5) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-md); }
+.mcp-entity-title { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1-5); min-width: 0; }
 .organization-update-message, .oauth-client-removal-hint { width: 100%; margin: 0; overflow-wrap: anywhere; }
 .oauth-clients-section .oauth-client-row-usage { color: var(--text); font-size: var(--text-secondary); }
 .oauth-clients-list { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }

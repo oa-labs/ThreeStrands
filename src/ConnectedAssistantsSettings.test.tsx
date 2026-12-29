@@ -220,6 +220,7 @@ describe("connected assistants settings", () => {
     expect(within(group).getByRole("radio", { name: "Read and Organize" })).toHaveAccessibleDescription();
     expect(within(group).getByRole("radio", { name: "Read, Organize, and Send with Approval" }))
       .toHaveAccessibleDescription(/always opens the approval sheet in ThreeStrands/);
+    expect(within(dialog).getByText(/Current level:/)).toHaveClass("sr-only");
   });
 
   it("shows connected clients with decision and Disconnect and Forget buttons", async () => {
@@ -319,7 +320,10 @@ describe("connected assistants settings", () => {
 
     const picker = within(dialog).getByRole("combobox", { name: "Assistant Client" });
     expect(picker).toHaveValue("claude-desktop");
-    expect(within(dialog).getByRole("button", { name: "Copy Claude Desktop Config" })).toBeInTheDocument();
+    const claudeCopy = within(dialog).getByRole("button", { name: "Copy Claude Desktop Config" });
+    expect(claudeCopy).toHaveClass("btn-sm");
+    expect(claudeCopy).toHaveAccessibleDescription(/claude_desktop_config\.json/);
+    expect(claudeCopy).not.toHaveAccessibleDescription(/three-strands\.mcpb/);
     expect(within(dialog).queryByRole("button", { name: "Copy Claude Code Command" })).toBeNull();
     expect(within(dialog).queryByRole("button", { name: "Copy Cursor Config" })).toBeNull();
 
@@ -346,6 +350,7 @@ describe("connected assistants settings", () => {
     render(<SettingsHarness initialSection="connectedAssistantsSetup" />);
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
     const summary = await within(dialog).findByText("Connection Details & Diagnostics");
+    expect(summary.closest("details")).toHaveClass("settings-disclosure");
     fireEvent.click(summary);
     const button = await within(dialog).findByRole("button", { name: "Test Connection" });
     expect(button).toHaveAccessibleDescription(/Last session seen/);
@@ -361,10 +366,10 @@ describe("connected assistants settings", () => {
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
     const hints = await within(dialog).findAllByText(/Which accounts assistants can see/);
     expect(hints.length).toBeGreaterThan(0);
-    expect(hints[0]).toHaveTextContent(/tasks only gives access only to tasks/);
+    expect(hints[0]).toHaveTextContent(/tasks only give access only to their tasks/);
     expect(hints[0]).toHaveTextContent(/Checking every account stores/);
     expect(hints[0]).toHaveTextContent(/new accounts start visible/);
-    expect(hints[0]).toHaveTextContent(/Unchecking any account hides/);
+    expect(hints[0]).toHaveTextContent(/unchecking any account hides/i);
   });
 
   it("lists a connected calendar owner as tasks only, checked when all are visible", async () => {
@@ -516,7 +521,7 @@ describe("connected assistants settings", () => {
     const status = await within(dialog).findByRole("status");
     expect(status).toHaveTextContent("/Users/test/.local/bin/threestrands");
     expect(status).toHaveTextContent('export PATH="$HOME/.local/bin:$PATH"');
-    expect(within(status).getByRole("button", { name: "Copy PATH export command" })).toBeInTheDocument();
+    expect(within(status).getByRole("button", { name: "Copy PATH Export Command" })).toHaveClass("btn-sm");
   });
 
   it("shows an error alert if installing the CLI command fails", async () => {
@@ -662,8 +667,8 @@ describe("connected assistants settings", () => {
       `THREESTRANDS_MCP_TOKEN=${rawToken} /Applications/ThreeStrands.app/Contents/MacOS/ThreeStrands mcp`,
     );
     expect(
-      within(dialog).getByRole("button", { name: "Copy CLI env snippet" }),
-    ).toBeInTheDocument();
+      within(dialog).getByRole("button", { name: "Copy CLI Env Snippet" }),
+    ).toHaveClass("btn-sm");
     expect(invoke).toHaveBeenCalledWith("mcp_create_token", {
       label: "Headless laptop",
       accessLevel: "read_organize",
@@ -671,7 +676,7 @@ describe("connected assistants settings", () => {
     });
 
     fireEvent.click(
-      within(dialog).getByRole("button", { name: "Copy token env snippet" }),
+      within(dialog).getByRole("button", { name: "Copy Token Env Snippet" }),
     );
     await waitFor(() => {
       expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
@@ -737,11 +742,12 @@ describe("connected assistants settings", () => {
     render(<SettingsHarness initialSection="connectedAssistantsTokens" />);
     const dialog = await screen.findByRole("dialog", { name: "Settings" });
     const firstRow = (await within(dialog).findByText("Headless laptop")).closest(
-      ".settings-item",
+      ".mcp-entity-row",
     ) as HTMLElement;
+    expect(firstRow.closest("ul")).toHaveClass("mcp-entity-list");
     expect(within(firstRow).getByText("Read Only")).toBeInTheDocument();
     const secondRow = within(dialog).getByText("Old laptop").closest(
-      ".settings-item",
+      ".mcp-entity-row",
     ) as HTMLElement;
     expect(within(secondRow).getByText("Read and Organize")).toBeInTheDocument();
     expect(dialog).toHaveTextContent(/Active · Created/);
