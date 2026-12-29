@@ -215,7 +215,7 @@ Preparation lists:
 - **Open commitments**: open tasks in this meeting's notes and on the invitation's conversation. Tasks on other conversations with attendees are listed separately under **Possibly related**, since they may be about something else.
 - **Files**: attachments and files shared in those conversations or linked notes.
 
-Preparation uses local data, leaves notes and events as they are, and says when a long list omits items.
+Opening Preparation reads local data without contacting the mail server or an AI provider or changing notes or events. Long lists say how many items they omit.
 
 - **Add Note** in **This meeting** gives a meeting its first note.
 - With [AI assistance](ai.html) enabled, **Prepare Agenda…** can generate a draft agenda from the sources you review, excluding notes marked **Exclude from AI**. Review the draft before inserting it into the meeting note.
