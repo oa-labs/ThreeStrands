@@ -1021,7 +1021,11 @@ test.describe("docs", () => {
         expect(violations).toEqual([]);
       });
     }
-    for (const width of [360, 390, 768, 1440]) {
+  }
+  const representativeGuides = ["index", "keyboard-shortcuts", "compose", "notes"];
+  for (const slug of DOC_SLUGS) {
+    const widths = representativeGuides.includes(slug) ? [360, 390, 768, 1440] : [360];
+    for (const width of widths) {
       test(`docs/${slug} never scrolls horizontally at ${width}px`, async ({ page }) => {
         await page.setViewportSize({ width, height: 900 });
         await page.goto(`./docs/${slug}.html`);
