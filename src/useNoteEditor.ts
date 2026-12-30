@@ -111,14 +111,14 @@ export function useNoteEditor(target: NoteTarget | null, { onSaved, onReplaced, 
         // Typing that arrived during the save stays as a draft on the saved
         // version, so reopening the note picks it up and saves it.
         const draft = readNoteDraft(key);
-        if (draft && !sameText(draft, sent)) writeNoteDraft(key, { ...draft, base: result.note?.updatedAt ?? null });
+        if (draft && !sameText(draft, sent)) void writeNoteDraft(key, { ...draft, base: result.note?.updatedAt ?? null });
         else clearNoteDraft(key);
         return;
       }
       showNote(result.note);
       const typedSince = !sameText(textRef.current, sent);
       if (typedSince) {
-        writeNoteDraft(key, { ...textRef.current, base: result.note?.updatedAt ?? null });
+        void writeNoteDraft(key, { ...textRef.current, base: result.note?.updatedAt ?? null });
         if (current.kind === "daily" || textRef.current.title === result.note?.title) {
           timerRef.current = window.setTimeout(() => void save(true), NOTE_SAVE_DELAY_MS);
         }
@@ -201,7 +201,7 @@ export function useNoteEditor(target: NoteTarget | null, { onSaved, onReplaced, 
     if (sameText(next, textRef.current)) return;
     showText(next);
     markDirty(true);
-    writeNoteDraft(noteTargetKey(current), { ...next, base: noteRef.current?.updatedAt ?? null });
+    void writeNoteDraft(noteTargetKey(current), { ...next, base: noteRef.current?.updatedAt ?? null });
     clearTimer();
     if (pausedRef.current) return;
     // A new title saves when the title field is left (`flush`), not while it
@@ -253,7 +253,7 @@ export function useNoteEditor(target: NoteTarget | null, { onSaved, onReplaced, 
         void notesChanged(trashed.id, { note: restored, previous: trashed, editor: editor.current });
         pausedRef.current = false;
         showNote(restored);
-        writeNoteDraft(noteTargetKey(current), { ...textRef.current, base: restored.updatedAt });
+        void writeNoteDraft(noteTargetKey(current), { ...textRef.current, base: restored.updatedAt });
         setSaveState({ kind: "idle" });
         await save();
       } catch (reason) {
@@ -280,7 +280,7 @@ export function useNoteEditor(target: NoteTarget | null, { onSaved, onReplaced, 
       return;
     }
     showNote(saveState.current);
-    writeNoteDraft(noteTargetKey(current), { ...textRef.current, base: saveState.current?.updatedAt ?? null });
+    void writeNoteDraft(noteTargetKey(current), { ...textRef.current, base: saveState.current?.updatedAt ?? null });
     setSaveState({ kind: "idle" });
     await save();
   }, [save, saveState]);

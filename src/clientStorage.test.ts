@@ -8,8 +8,10 @@ import { invoke } from "@tauri-apps/api/core";
 import {
   __resetClientStorageForTest,
   flushClientStorage,
+  getLastClientStorageError,
   getStorageItem,
   migrateLegacyLocalStorageIfNeeded,
+  persistStorageItem,
   removeStorageItem,
   setStorageItem,
   subscribeStorageKey,
@@ -146,6 +148,180 @@ describe("clientStorage", () => {
     resolveFirst();
     await Promise.all([firstFlush, secondFlush]);
     expect(order).toEqual(["start:first", "end:first", "start:second", "end:second"]);
+  });
+
+  it("logs failed writes, retains pending updates, surfaces the error, and retries cleanly", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    __resetClientStorageForTest({
+      entries: {},
+      migrated: true,
+      allowLegacyMigration: true,
+    });
+
+    vi.mocked(invoke)
+      .mockRejectedValueOnce("database busy")
+      .mockResolvedValueOnce(undefined);
+
+    setStorageItem("threestrands.theme", "dark");
+    await expect(flushClientStorage()).rejects.toBe("database busy");
+
+    expect(warn).toHaveBeenCalledWith("Client storage write failed:", "database busy");
+    expect(getLastClientStorageError()).toBe("database busy");
+
+    await expect(flushClientStorage()).resolves.toBeUndefined();
+    expect(getLastClientStorageError()).toBeNull();
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(invoke).toHaveBeenNthCalledWith(2, "client_storage_update", {
+      updates: [{ key: "threestrands.theme", value: "dark" }],
+    });
+    warn.mockRestore();
+  });
+
+  it("continues later batches when an earlier batch fails and retries only the failed batch", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    __resetClientStorageForTest({
+      entries: {},
+      migrated: true,
+      allowLegacyMigration: true,
+    });
+
+    vi.mocked(invoke)
+      .mockRejectedValueOnce("batch 1 failed")
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined);
+
+    for (let index = 0; index < 257; index++) {
+      setStorageItem(`threestrands.test.${index}`, "enabled");
+    }
+
+    await expect(flushClientStorage()).rejects.toBe("batch 1 failed");
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(invoke).toHaveBeenNthCalledWith(2, "client_storage_update", {
+      updates: [{ key: "threestrands.test.256", value: "enabled" }],
+    });
+    expect(getLastClientStorageError()).toBe("batch 1 failed");
+
+    await expect(flushClientStorage()).resolves.toBeUndefined();
+    expect(invoke).toHaveBeenCalledTimes(3);
+    const retryUpdates = (vi.mocked(invoke).mock.calls[2][1] as { updates: { key: string }[] }).updates;
+    expect(retryUpdates).toHaveLength(256);
+    expect(retryUpdates[0].key).toBe("threestrands.test.0");
+    expect(retryUpdates[255].key).toBe("threestrands.test.255");
+    expect(getLastClientStorageError()).toBeNull();
+    warn.mockRestore();
+  });
+
+  it("uses a newer write or deletion when retrying a background batch that failed in flight", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    __resetClientStorageForTest({
+      entries: {},
+      migrated: true,
+      allowLegacyMigration: true,
+    });
+
+    const deletedKey = "threestrands.test.deleted";
+    const updatedKey = "threestrands.test.updated";
+    let rejectWrite!: (reason: string) => void;
+    vi.mocked(invoke).mockReturnValueOnce(new Promise((_resolve, reject) => {
+      rejectWrite = reject;
+    }));
+
+    setStorageItem(deletedKey, "wide");
+    setStorageItem(updatedKey, "first");
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+
+    removeStorageItem(deletedKey);
+    setStorageItem(updatedKey, "second");
+    rejectWrite("database unavailable");
+
+    await expect(flushClientStorage()).resolves.toBeUndefined();
+    expect(invoke).toHaveBeenCalledTimes(2);
+    expect(invoke).toHaveBeenLastCalledWith("client_storage_update", {
+      updates: [
+        { key: deletedKey, value: null },
+        { key: updatedKey, value: "second" },
+      ],
+    });
+    expect(getLastClientStorageError()).toBeNull();
+    warn.mockRestore();
+  });
+
+  it("logs, retains, and retries a failed legacy migration on flush", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    localStorage.setItem("threestrands.theme", "dark");
+    __resetClientStorageForTest({
+      entries: {},
+      migrated: false,
+      allowLegacyMigration: true,
+    });
+
+    vi.mocked(invoke)
+      .mockRejectedValueOnce("migration failed")
+      .mockRejectedValueOnce("migration still failed")
+      .mockResolvedValueOnce(true);
+
+    migrateLegacyLocalStorageIfNeeded();
+    await expect(flushClientStorage()).rejects.toBe("migration still failed");
+    expect(warn).toHaveBeenCalledWith("Client storage legacy migration failed:", "migration failed");
+    expect(warn).toHaveBeenCalledWith("Client storage legacy migration failed:", "migration still failed");
+    expect(getLastClientStorageError()).toBe("migration still failed");
+
+    await expect(flushClientStorage()).resolves.toBeUndefined();
+    expect(getLastClientStorageError()).toBeNull();
+    expect(invoke).toHaveBeenCalledTimes(3);
+    expect(invoke).toHaveBeenLastCalledWith("client_storage_migrate_legacy", {
+      entries: { "threestrands.theme": "dark" },
+    });
+    warn.mockRestore();
+  });
+
+  it("acknowledges persistStorageItem only after the native write settles and coalesces waiters", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    __resetClientStorageForTest({
+      entries: {},
+      migrated: true,
+      allowLegacyMigration: true,
+    });
+
+    let resolveFirst!: () => void;
+    vi.mocked(invoke).mockReturnValueOnce(new Promise<void>((resolve) => {
+      resolveFirst = resolve;
+    }));
+
+    let firstSettled = false;
+    let secondSettled = false;
+    const first = persistStorageItem("threestrands.draft.1", "v1").then(() => { firstSettled = true; });
+    const second = persistStorageItem("threestrands.draft.1", "v2").then(() => { secondSettled = true; });
+
+    expect(getStorageItem("threestrands.draft.1")).toBe("v2");
+    await Promise.resolve();
+    expect(firstSettled).toBe(false);
+    expect(secondSettled).toBe(false);
+
+    const flush = flushClientStorage();
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+    expect(firstSettled).toBe(false);
+    expect(secondSettled).toBe(false);
+
+    resolveFirst();
+    await Promise.all([first, second, flush]);
+    expect(firstSettled).toBe(true);
+    expect(secondSettled).toBe(true);
+    expect(invoke).toHaveBeenCalledWith("client_storage_update", {
+      updates: [{ key: "threestrands.draft.1", value: "v2" }],
+    });
+
+    vi.mocked(invoke).mockRejectedValueOnce("disk full");
+    const failing = persistStorageItem("threestrands.draft.2", "x");
+    await expect(Promise.allSettled([failing, flushClientStorage()])).resolves.toEqual([
+      { status: "rejected", reason: "disk full" },
+      { status: "rejected", reason: "disk full" },
+    ]);
+
+    const removed = persistStorageItem("threestrands.draft.3", "temp");
+    removeStorageItem("threestrands.draft.3");
+    await expect(removed).rejects.toThrow("removed before persisting");
+    warn.mockRestore();
   });
 
   it("migrates legacy localStorage once for default profile, excludes demo keys, and preserves SQLite values", async () => {

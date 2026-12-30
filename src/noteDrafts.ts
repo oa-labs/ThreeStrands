@@ -1,4 +1,4 @@
-import { removeStorageItem, setStorageItem } from "./clientStorage";
+import { persistStorageItem, removeStorageItem, setStorageItem } from "./clientStorage";
 import { readLocalStorage } from "./useLocalStorageState";
 import { dateInputValue } from "./keepInTouch";
 
@@ -43,10 +43,14 @@ export function readNoteDraft(key: string): NoteDraft | null {
   }, null);
 }
 
-/** Returns whether the draft was kept; a full or blocked storage keeps only the editor's copy. */
-export function writeNoteDraft(key: string, draft: NoteDraft): boolean {
+/**
+ * Updates the in-memory draft synchronously for same-session reads and
+ * resolves `true` only once local storage acknowledges the write (or `false`
+ * when storage refuses, fails, or the draft is cleared before persisting).
+ */
+export async function writeNoteDraft(key: string, draft: NoteDraft): Promise<boolean> {
   try {
-    setStorageItem(DRAFT_PREFIX + key, JSON.stringify(draft));
+    await persistStorageItem(DRAFT_PREFIX + key, JSON.stringify(draft));
     return true;
   } catch {
     return false;

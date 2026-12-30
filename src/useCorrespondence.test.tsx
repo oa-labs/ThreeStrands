@@ -1,5 +1,7 @@
-import { act, renderHook, waitFor, render, screen, fireEvent, cleanup } from "@testing-library/react";
+import { act, renderHook, waitFor, render, screen, fireEvent, cleanup, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { onBeforeExit } from "./beforeExit";
+import { __resetClientStorageForTest, setStorageItem } from "./clientStorage";
 import { summarizeDraft, summarizeOutbox, type DraftSummary, type Draft, type OutboxItem, type ScheduledSendReport } from "./correspondence";
 import { mailClient } from "./data/client";
 import type { Snippet } from "./domain";
@@ -48,6 +50,68 @@ afterEach(() => {
 });
 
 describe("useCorrespondence", () => {
+  it("warns when the final preference flush fails and lets the user keep open or quit anyway", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const invoke = vi.fn(async (command: string, _args?: unknown) => {
+      if (command === "client_storage_update") throw new Error("database unavailable");
+    });
+    const removeTauri = installTauriInternals({ invoke });
+    __resetClientStorageForTest({ entries: {}, migrated: true, allowLegacyMigration: true });
+    const stopSave = onBeforeExit(async () => {
+      await Promise.resolve();
+      setStorageItem("threestrands.test.layout", "compact");
+    });
+    listenMock.mockClear();
+    vi.spyOn(mailClient, "listDraftSummaries").mockResolvedValue([]);
+    vi.spyOn(mailClient, "listOutboxSummaries").mockResolvedValue([]);
+    vi.spyOn(mailClient, "listScheduledSummaries").mockResolvedValue([]);
+    vi.spyOn(mailClient, "createDraft").mockResolvedValue(draft);
+    vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => ({ ...next, revision: next.revision + 1 }));
+    try {
+      function Harness() {
+        const state = useCorrespondence([], undefined, undefined, ...snippetArgs, null);
+        return <>
+          <button onClick={state.context.compose}>New Draft</button>
+          {state.renderComposer()}
+          {state.overlay}
+        </>;
+      }
+      render(<Harness />);
+      fireEvent.click(screen.getByRole("button", { name: "New Draft" }));
+      const subject = await screen.findByRole("textbox", { name: "Subject" });
+      const requestQuit = () => act(async () => {
+        const entry = listenMock.mock.calls.find(([event]) => event === "compose-before-exit");
+        expect(entry).toBeDefined();
+        await entry?.[1]();
+      });
+
+      await requestQuit();
+
+      const dialog = await screen.findByRole("dialog", { name: "Some Preferences Couldn’t Be Saved" });
+      expect(invoke.mock.calls.some(([command, args]) => (
+        command === "client_storage_update"
+        && JSON.stringify(args) === JSON.stringify({
+          updates: [{ key: "threestrands.test.layout", value: "compact" }],
+        })
+      ))).toBe(true);
+      expect(invoke.mock.calls.some(([command]) => command === "finish_exit")).toBe(false);
+
+      fireEvent.click(within(dialog).getByRole("button", { name: "Keep Open" }));
+      expect(screen.queryByRole("dialog", { name: "Some Preferences Couldn’t Be Saved" })).not.toBeInTheDocument();
+      expect(subject).not.toBeDisabled();
+
+      await requestQuit();
+      const retryDialog = await screen.findByRole("dialog", { name: "Some Preferences Couldn’t Be Saved" });
+      fireEvent.click(within(retryDialog).getByRole("button", { name: "Quit Anyway" }));
+      await waitFor(() => expect(invoke.mock.calls.some(([command]) => command === "finish_exit")).toBe(true));
+    } finally {
+      stopSave();
+      __resetClientStorageForTest();
+      removeTauri();
+      cleanup();
+      warn.mockRestore();
+    }
+  });
   it("keeps list state body-free and fetches a draft only when opened", async () => {
     const written = { ...draft, subject: "Plans", body: "Large body ".repeat(10000), bodyHtml: "<p>Private body</p>", forwardedContent: { html: "<p>Original</p>", text: "Original" } };
     vi.spyOn(mailClient, "listDraftSummaries").mockResolvedValue([summarizeDraft(written)]);

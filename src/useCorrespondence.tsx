@@ -2,7 +2,9 @@ import { useWorkspaceBackdrop } from "./TodayBackdrop";
 import { useOutboxDetails } from "./useOutboxDetails";
 import { formatDateTime } from "./dateFormatting";
 import { nextUndoOrder } from "./undoOrder";
+import { Modal } from "./AppChrome";
 import { runBeforeExitTasks } from "./beforeExit";
+import { flushClientStorage } from "./clientStorage";
 import { type SignatureState } from "./signatures";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -153,7 +155,10 @@ export function useCorrespondence(
   const sendUndoOrders = useRef(new Map<string, number>());
   const [summaries, setSummaries] = useCorrespondenceList(sameSummary);
   const [error, setError] = useState("");
-  const [closing, setClosing] = useState(false);
+  const [exitState, setExitState] = useState<"open" | "closing" | "preferences-unsaved">("open");
+  const closing = exitState !== "open";
+  const resumeComposer = useRef<(() => void) | undefined>(undefined);
+  const keepOpenButton = useRef<HTMLButtonElement>(null);
   const editor = useRef<ComposerHandle>(null);
   const opening = useRef(false);
   const draftOpenRequest = useRef(0);
@@ -212,15 +217,42 @@ export function useCorrespondence(
   useEffect(() => {
     if (activeId) editor.current?.remoteChanged(drafts.find((draft) => draft.id === activeId) ?? null);
   }, [activeId, drafts]);
+  const cancelExit = useCallback(() => {
+    resumeComposer.current?.();
+    resumeComposer.current = undefined;
+    quitting.current = false;
+    setExitState("open");
+  }, []);
+  const reportExitError = useCallback((e: unknown) => {
+    setError(`Could not close safely: ${String(e)}`);
+    cancelExit();
+  }, [cancelExit]);
+  const finishExit = useCallback(() => {
+    setExitState("closing");
+    return invoke("finish_exit").catch(reportExitError);
+  }, [reportExitError]);
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
     return listenNativeEvent("compose-before-exit", async () => {
       if (quitting.current) return;
-      quitting.current = true; setClosing(true);
-      try { await editor.current?.prepareExit(); await runBeforeExitTasks(); await invoke("finish_exit"); }
-      catch (e) { setError(`Could not close safely: ${String(e)}`); quitting.current = false; setClosing(false); }
+      quitting.current = true;
+      setExitState("closing");
+      try {
+        resumeComposer.current = await editor.current?.prepareExit();
+        await runBeforeExitTasks();
+      } catch (e) {
+        reportExitError(e);
+        return;
+      }
+      try {
+        await flushClientStorage();
+      } catch {
+        setExitState("preferences-unsaved");
+        return;
+      }
+      await finishExit();
     });
-  }, []);
+  }, [finishExit, reportExitError]);
   const start = useCallback(async (mode: ComposeMode | "editAsNew", messageId?: string, options?: ComposeOptions) => {
     if (opening.current) return;
     opening.current = true;
@@ -344,7 +376,7 @@ export function useCorrespondence(
     if (pendingOutboxActionsRef.current.has(id)) return;
     withOutboxActionGuard(id, () => mailClient.reconcileSend(id).then(() => refresh()).catch((e: unknown) => setError(String(e))));
   }, [refresh, withOutboxActionGuard]);
-  useEffect(() => { if (closing) document.querySelector<HTMLElement>(".exit-notice")?.focus(); }, [closing]);
+  useEffect(() => { if (exitState === "closing") document.querySelector<HTMLElement>(".exit-notice")?.focus(); }, [exitState]);
   const pending = outbox.find((o) => ["undo_pending", "ready"].includes(o.state));
   const pendingId = pending?.id ?? null;
   const pendingUndoOrder = useMemo(() => {
@@ -596,7 +628,16 @@ export function useCorrespondence(
     renderComposer,
     overlay: <>
       {pending && !active && <div className="send-notice" role="status">{pending.deadline > clock ? `Sending in ${Math.ceil((pending.deadline - clock) / 1000)}s` : "Queued for delivery"}<button className="btn-link" title={`Undo send (z or ${formatShortcut("Mod+z")} outside editing fields)`} onClick={() => void undo(pending.id)}>Undo Send</button></div>}
-      {closing && <div className="exit-backdrop"><div className="exit-notice" tabIndex={-1} role="dialog" aria-modal="true" aria-label="Closing ThreeStrands" onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Tab") { e.preventDefault(); e.currentTarget.querySelector("button")?.focus(); } }}><span>Saving drafts and finishing pending delivery before closing… Queued mail remains saved for the next launch.</span>{pending && <button className="btn" onClick={() => void undo(pending.id)}>Undo Queued Send</button>}</div></div>}
+      {exitState === "closing" && <div className="exit-backdrop"><div className="exit-notice" tabIndex={-1} role="dialog" aria-modal="true" aria-label="Closing ThreeStrands" onKeyDown={(e) => { e.stopPropagation(); if (e.key === "Tab") { e.preventDefault(); e.currentTarget.querySelector("button")?.focus(); } }}><span>Saving drafts and finishing pending delivery before closing… Queued mail remains saved for the next launch.</span>{pending && <button className="btn" onClick={() => void undo(pending.id)}>Undo Queued Send</button>}</div></div>}
+      {exitState === "preferences-unsaved" && <Modal title="Some Preferences Couldn’t Be Saved" initialFocusRef={keepOpenButton} onClose={cancelExit}>
+        <div className="modal-form">
+          <p className="modal-form-hint">Recent preference changes may be lost if you quit. Keep ThreeStrands open to try again the next time you quit.</p>
+          <div className="modal-form-actions">
+            <button ref={keepOpenButton} type="button" className="btn" onClick={cancelExit}>Keep Open</button>
+            <button type="button" className="btn" onClick={() => void finishExit()}>Quit Anyway</button>
+          </div>
+        </div>
+      </Modal>}
       {error && <div className="compose-notice" role="alert">{error}<button className="btn-icon btn-icon-sm" aria-label="Dismiss Compose Error" onClick={() => setError("")}><X size={ICON_SIZE.sm} /></button></div>}
     </>,
   };

@@ -37,7 +37,7 @@ import { formatShortcut } from "./shortcutLabels";
 
 export type ComposerHandle = {
   draftReview: DraftReviewActions;
-  schedule(): void; flush(): Promise<Draft>; prepareExit(): Promise<void>; send(afterQueued?: () => void, archiveOnSend?: boolean): void; attach(): void; close(): void; discard(): void; draftReplyWithAI(): void;
+  schedule(): void; flush(): Promise<Draft>; prepareExit(): Promise<() => void>; send(afterQueued?: () => void, archiveOnSend?: boolean): void; attach(): void; close(): void; discard(): void; draftReplyWithAI(): void;
   /** Inserts plain text where the caret last was in the body, or at the top when it never was. */
   insertText(text: string): void;
   /** Adds meeting times the draft offers, held once it is sent. Not parsed from the body: times later deleted from it stay held. */
@@ -468,8 +468,13 @@ export const Composer = forwardRef<ComposerHandle, {
   useImperativeHandle(ref, () => ({ draftReview, flush, send, remoteChanged, schedule: openSchedule, attach, close, discard, draftReplyWithAI, insertText, offerTimes, replaceRecipient, moveRecipientsToBcc, switchAccount: changeAccount, focusBody, prepareExit: async () => {
     if (busyRef.current) throw new Error("Finish the current composer action before closing.");
     busyRef.current = true; setBusy(true);
+    const resume = () => {
+      busyRef.current = false;
+      if (mounted.current) setBusy(false);
+    };
     try { await flush(); }
-    catch (e) { busyRef.current = false; setBusy(false); throw e; }
+    catch (e) { resume(); throw e; }
+    return resume;
   } }));
   useEffect(() => {
     mounted.current = true;
