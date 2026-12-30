@@ -25,7 +25,9 @@ export const SEARCH_PAGE_SIZE = 50;
 // incrementally (see sync.rs's flushed ingest_threads batches), so poll
 // local search at this cadence rather than waiting for the whole scan to
 // finish before a match becomes visible.
-const REMOTE_SEARCH_POLL_MS = 1200;
+export const REMOTE_SEARCH_POLL_MS = 1200;
+/** Rejection reason for a cancelled remote search; never surfaced as an error. */
+const REMOTE_SEARCH_CANCELLED = Symbol("remote search cancelled");
 
 function toSearchPage(threads: Thread[]) {
   return { threads: threads.slice(0, SEARCH_PAGE_SIZE), hasMore: threads.length > SEARCH_PAGE_SIZE };
@@ -94,16 +96,32 @@ export function useMailboxThreads({
   const remoteSearchPromiseRef = useRef<Promise<SearchReport> | null>(null);
   const remoteSearchInFlightRef = useRef(false);
   const remoteSearchTimerRef = useRef<number | null>(null);
-  const cancelRemoteSearch = useCallback(() => {
-    if (remoteSearchTimerRef.current !== null) window.clearTimeout(remoteSearchTimerRef.current);
-    remoteSearchTimerRef.current = null;
+  const remoteSearchPollRef = useRef<number | null>(null);
+  const remoteSearchRejectRef = useRef<((reason: unknown) => void) | null>(null);
+  const stopRemoteSearch = useCallback(() => {
+    if (remoteSearchTimerRef.current !== null) {
+      window.clearTimeout(remoteSearchTimerRef.current);
+      remoteSearchTimerRef.current = null;
+    }
+    if (remoteSearchPollRef.current !== null) {
+      window.clearInterval(remoteSearchPollRef.current);
+      remoteSearchPollRef.current = null;
+    }
+    // Invalidate in-flight polls and attached refreshes before settling the
+    // promise, so none of them can repaint a cancelled or unmounted search.
     remoteSearchKeyRef.current = null;
     remoteSearchRequestRef.current += 1;
     remoteSearchPromiseRef.current = null;
     remoteSearchInFlightRef.current = false;
+    const rejectPending = remoteSearchRejectRef.current;
+    remoteSearchRejectRef.current = null;
+    rejectPending?.(REMOTE_SEARCH_CANCELLED);
+  }, []);
+  const cancelRemoteSearch = useCallback(() => {
+    stopRemoteSearch();
     setRemoteSearchState("idle");
     setSearchStatus(null);
-  }, []);
+  }, [stopRemoteSearch]);
   const fetchMailboxPage = useCallback((box: MailboxKind, accountId: string | undefined, offset: number, filters: readonly [MessageFilterKind[]] | readonly [] = filterArgs) => {
     if (box === "snoozed") return mailClient.listSnoozedPage(accountId, offset, SEARCH_PAGE_SIZE, ...filters);
     if (box === "allMail") return mailClient.listAllMailPage(accountId, offset, SEARCH_PAGE_SIZE, ...filters);
@@ -185,35 +203,52 @@ export function useMailboxThreads({
         const remoteQuery = filters[0]?.includes("hasAttachments") ? `has:attachment ${trimmed}` : trimmed;
         const remoteSearchKey = JSON.stringify([accountId, remoteQuery]);
         if (searchAllMail && remoteSearchKeyRef.current !== remoteSearchKey) {
-          if (remoteSearchTimerRef.current !== null) window.clearTimeout(remoteSearchTimerRef.current);
+          stopRemoteSearch();
           remoteSearchKeyRef.current = remoteSearchKey;
           const remoteRequestId = ++remoteSearchRequestRef.current;
           remoteSearchInFlightRef.current = true;
           setRemoteSearchState("searching");
-          let pollInterval: number | undefined;
+          let pollSequence = 0;
+          const clearPoll = () => {
+            if (remoteRequestId !== remoteSearchRequestRef.current) return;
+            if (remoteSearchPollRef.current !== null) {
+              window.clearInterval(remoteSearchPollRef.current);
+              remoteSearchPollRef.current = null;
+            }
+          };
           const pollForRemoteMatches = () => {
             if (remoteRequestId !== remoteSearchRequestRef.current) return;
+            const pollId = ++pollSequence;
             void searchPage().then((polled) => {
-              if (remoteRequestId !== remoteSearchRequestRef.current || requestId !== threadsRequest.current) return;
+              // Only the newest poll may commit: a slower earlier poll must
+              // not overwrite fresher matches when polls overlap.
+              if (pollId !== pollSequence || remoteRequestId !== remoteSearchRequestRef.current || requestId !== threadsRequest.current) return;
               commitPage(polled);
-            }).catch(logBackgroundFailure("Remote search polling"));
+            }).catch((reason) => {
+              if (remoteRequestId === remoteSearchRequestRef.current) logBackgroundFailure("Remote search polling")(reason);
+            });
           };
           // The promise is published now so a reload during the pause (a sync
           // landing, say) attaches to it below; the provider request itself
-          // starts only once the query has held still. A superseded query's
-          // promise simply never settles.
+          // starts only once the query has held still. Cancelling settles it
+          // with REMOTE_SEARCH_CANCELLED so attached refreshes never hang.
           const backfillPromise = new Promise<SearchReport>((resolve, reject) => {
+            remoteSearchRejectRef.current = reject;
             remoteSearchTimerRef.current = window.setTimeout(() => {
               remoteSearchTimerRef.current = null;
-              if (remoteRequestId !== remoteSearchRequestRef.current) return;
-              pollInterval = window.setInterval(pollForRemoteMatches, REMOTE_SEARCH_POLL_MS);
+              if (remoteRequestId !== remoteSearchRequestRef.current) {
+                reject(REMOTE_SEARCH_CANCELLED);
+                return;
+              }
+              remoteSearchPollRef.current = window.setInterval(pollForRemoteMatches, REMOTE_SEARCH_POLL_MS);
               mailClient.backfillSearchThreads(remoteQuery, accountId).then(resolve, reject);
             }, REMOTE_SEARCH_DELAY_MS);
           });
           remoteSearchPromiseRef.current = backfillPromise;
           void backfillPromise
             .then(async (report) => {
-              window.clearInterval(pollInterval);
+              clearPoll();
+              if (remoteSearchPromiseRef.current === backfillPromise) remoteSearchRejectRef.current = null;
               if (remoteRequestId !== remoteSearchRequestRef.current) return;
               const refreshed = await searchPage();
               // The remoteRequestId guard also covers the REPORT: a stale
@@ -227,8 +262,10 @@ export function useMailboxThreads({
                 setSearchStatus(searchStatusMessage(report, refreshed.threads.length === 0));
               }
             })
-            .catch(() => {
-              window.clearInterval(pollInterval);
+            .catch((reason) => {
+              clearPoll();
+              if (remoteSearchPromiseRef.current === backfillPromise) remoteSearchRejectRef.current = null;
+              if (reason === REMOTE_SEARCH_CANCELLED) return;
               // Gmail-backed search is an enhancement to the local result,
               // not a reason to make search fail while offline.
               if (remoteSearchKeyRef.current === remoteSearchKey && remoteRequestId === remoteSearchRequestRef.current) {
@@ -250,7 +287,9 @@ export function useMailboxThreads({
               remoteSearchInFlightRef.current = false;
               setRemoteSearchState("idle");
               setSearchStatus(searchStatusMessage(report, refreshed.threads.length === 0));
-            }).catch(logBackgroundFailure("Remote search refresh"));
+            }).catch((reason) => {
+              if (reason !== REMOTE_SEARCH_CANCELLED) logBackgroundFailure("Remote search refresh")(reason);
+            });
           }
         }
         return;
@@ -264,7 +303,7 @@ export function useMailboxThreads({
     }
   }, [
     mailbox, activeSplitInboxId, activeAccountId, inboxOnly, savedQuery, savedInboxOnly, setSelectedId,
-    refreshUnreadCounts, refreshMailboxUnreadCounts, fetchMailboxPage, cancelRemoteSearch, preserveSelectionRef, filterArgs,
+    refreshUnreadCounts, refreshMailboxUnreadCounts, fetchMailboxPage, cancelRemoteSearch, stopRemoteSearch, preserveSelectionRef, filterArgs,
   ]);
 
   // Sync round trips can outlive a mailbox/split-inbox switch. Reading
@@ -392,9 +431,7 @@ export function useMailboxThreads({
     if (!includeArchived) cancelRemoteSearch();
   }, [includeArchived, cancelRemoteSearch]);
 
-  useEffect(() => () => {
-    if (remoteSearchTimerRef.current !== null) window.clearTimeout(remoteSearchTimerRef.current);
-  }, []);
+  useEffect(() => () => stopRemoteSearch(), [stopRemoteSearch]);
 
   return {
     threads, setThreads, query, setQuery, queryRef,
