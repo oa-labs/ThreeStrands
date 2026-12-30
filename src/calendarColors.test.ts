@@ -28,7 +28,9 @@ describe("calendar colors", () => {
     const source = readFileSync(resolve(process.cwd(), "src-tauri/crates/core/src/transfer.rs"), "utf8");
     const native = /const CALENDAR_COLOR_IDS: \[&str; \d+\] = \[([^\]]*)\]/.exec(source);
     expect(native).not.toBeNull();
-    const ids = [...native![1].matchAll(/"([a-z]+)"/g)].map((match) => match[1]);
+    const nativeIds = native?.[1];
+    if (!nativeIds) throw new Error("expected CALENDAR_COLOR_IDS");
+    const ids = [...nativeIds.matchAll(/"([a-z]+)"/g)].map((match) => match[1]);
     expect(ids).toEqual(CALENDAR_COLORS.map((color) => color.id));
   });
 

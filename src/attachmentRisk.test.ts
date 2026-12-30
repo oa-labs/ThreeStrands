@@ -8,7 +8,11 @@ function nativeList(name: string): string[] {
   const source = readFileSync(resolve(process.cwd(), "src-tauri/crates/core/src/attachment_security.rs"), "utf8");
   const body = new RegExp(`const ${name}: &\\[&str\\] = &\\[([^\\]]*)\\]`).exec(source)?.[1];
   if (!body) throw new Error(`${name} not found`);
-  return [...body.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+  return [...body.matchAll(/"([^"]+)"/g)].map((match) => {
+    const value = match[1];
+    if (value === undefined) throw new Error(`malformed ${name} entry`);
+    return value;
+  });
 }
 
 describe("attachmentRisk", () => {
@@ -70,7 +74,7 @@ describe("attachmentRisk", () => {
       ["photos.zip", "application/zip"],
       ["README", "application/octet-stream"],
       [".htaccess", ""],
-    ]) expect(attachmentRisk(name, type), name).toBeNull();
+    ] as [string, string][]) expect(attachmentRisk(name, type), name).toBeNull();
   });
 
   it("blocks exactly the native dangerous extensions minus the web pages sharing allows", () => {

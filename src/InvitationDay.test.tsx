@@ -45,10 +45,12 @@ describe("InvitationDay", () => {
     expect(listScheduleEvents).toHaveBeenCalledTimes(1);
     expect(titles(section)).toEqual(["Event before", "Event afternoon"]);
     const previewRows = within(section).getAllByRole("listitem");
+    const proposedRow = previewRows[1];
+    if (!proposedRow) throw new Error("expected a proposed row");
     expect(previewRows[0]).toHaveTextContent("Event before");
-    expect(previewRows[1]).toHaveClass("slot-day-proposed");
-    expect(previewRows[1]).toHaveTextContent("This time");
-    expect(previewRows[1].querySelector(".slot-day-meta")?.textContent).toBe(new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", timeZone: "UTC" }).formatRange(new Date(at(14)), new Date(at(15))));
+    expect(proposedRow).toHaveClass("slot-day-proposed");
+    expect(proposedRow).toHaveTextContent("This time");
+    expect(proposedRow.querySelector(".slot-day-meta")?.textContent).toBe(new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", timeZone: "UTC" }).formatRange(new Date(at(14)), new Date(at(15))));
     expect(previewRows[2]).toHaveTextContent("Event afternoon");
     fireEvent.click(within(section).getByRole("button", { name: "Show Full Day" }));
     expect(titles(section)).toEqual(["Event holiday", "Event morning", "Event before", "Event afternoon"]);

@@ -40,6 +40,12 @@ describe("AttachmentChip share link", () => {
   }
 
   const lastNotice = () => onNotice.mock.calls.at(-1)![0];
+  const noticeAction = (index: number) => {
+    const actions = lastNotice().actions;
+    const action = actions?.[index];
+    if (!action) throw new Error(`expected notice action ${index}`);
+    return action;
+  };
 
   beforeEach(() => {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
@@ -71,7 +77,7 @@ describe("AttachmentChip share link", () => {
       url: "https://storage.example/shared/abc?expires=86400",
       linkExpiresAt: "2026-12-15T15:00:00Z",
     }));
-    lastNotice().actions![0].run();
+    noticeAction(0).run();
 
     await waitFor(() => expect(reissue).toHaveBeenCalledWith("share-1", 1));
     await waitFor(() => expect(writeText).toHaveBeenLastCalledWith("https://storage.example/shared/abc?expires=86400"));
@@ -87,7 +93,7 @@ describe("AttachmentChip share link", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Copy share link for report.pdf" }));
     await waitFor(() => expect(lastNotice().actions?.map((action) => action.label)).toEqual(["1 day", "7 days", "Stop Sharing"]));
-    lastNotice().actions![2].run();
+    noticeAction(2).run();
 
     await waitFor(() => expect(stop).toHaveBeenCalledWith("share-1"));
     expect(lastNotice().message).toBe("Stopped sharing report.pdf. Its links no longer work.");
@@ -102,7 +108,7 @@ describe("AttachmentChip share link", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Copy share link for report.pdf" }));
     await waitFor(() => expect(lastNotice().actions?.map((action) => action.label)).toEqual(["1 day", "7 days", "Stop Sharing"]));
-    lastNotice().actions![2].run();
+    noticeAction(2).run();
 
     await waitFor(() => expect(lastNotice().message).toBe("Couldn't delete the stored copy: denied"));
   });

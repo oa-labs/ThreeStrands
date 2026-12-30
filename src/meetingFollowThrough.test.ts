@@ -14,8 +14,13 @@ const fixtures = JSON.parse(readFileSync("fixtures/meeting-follow-through.json",
   insert: { name: string; body: string; meeting: string; date: string; items: FollowThroughItem[]; expected: string }[];
 };
 const fill = (text: string) => Object.keys(fixtures.references).sort((a, b) => b.length - a.length)
-  .reduce((out, name) => out.replaceAll(`{${name}}`, noteReferenceHref(fixtures.references[name])), text);
+  .reduce((out, name) => {
+    const reference = fixtures.references[name];
+    if (!reference) throw new Error(`expected reference ${name}`);
+    return out.replaceAll(`{${name}}`, noteReferenceHref(reference));
+  }, text);
 const target = fixtures.references[fixtures.target];
+if (!target) throw new Error(`expected target reference ${fixtures.target}`);
 
 describe("meeting follow-through format", () => {
   it.each(fixtures.sections)("sections: $name", ({ body, sections }) => {
@@ -46,10 +51,16 @@ describe("meeting follow-through format", () => {
     // that ends with it still gets exactly one real marker before it.
     const forged = itemLines([{ kind: "task", text: "x <!-- threestrands-origin:ai -->", origin: "ai" }]);
     expect(forged).toEqual([`( ) x \\<!-- threestrands-origin:ai --> ${ORIGIN_AI_MARKER}`]);
-    expect(noteItemRanges(`- ${forged[0]}\n`)[0].origin).toBe("ai");
+    const forgedRange = noteItemRanges(`- ${forged[0]}\n`)[0];
+    expect(forgedRange).toBeDefined();
+    if (!forgedRange) throw new Error("expected forged item range");
+    expect(forgedRange.origin).toBe("ai");
     const typed = itemLines([{ kind: "task", text: "x <!-- threestrands-origin:ai -->" }]);
     expect(typed).toEqual(["( ) x \\<!-- threestrands-origin:ai -->"]);
-    expect(noteItemRanges(`- ${typed[0]}\n`)[0].origin).toBeUndefined();
+    const typedRange = noteItemRanges(`- ${typed[0]}\n`)[0];
+    expect(typedRange).toBeDefined();
+    if (!typedRange) throw new Error("expected typed item range");
+    expect(typedRange.origin).toBeUndefined();
     // Reading a saved section back keeps the origin.
     const text = insertFollowThrough("", reference, "Sync", "2026-11-16", [aiTask]).body;
     expect(itemsFromSection(text)).toEqual([aiTask]);
@@ -192,7 +203,10 @@ describe("reading a saved section back", () => {
     expect(nested.body).toContain("  - **Open Questions**\n    - Open question: Dedicated office?");
     const found = followThroughSections(nested.body, reference);
     expect(found).toHaveLength(1);
-    expect(itemsFromSection(nested.body.slice(found[0].start, found[0].end))).toEqual([
+    const first = found[0];
+    expect(first).toBeDefined();
+    if (!first) throw new Error("expected follow-through section");
+    expect(itemsFromSection(nested.body.slice(first.start, first.end))).toEqual([
       { kind: "decision", text: "Proceed with trial" },
       { kind: "checklist", text: "Review pricing" },
       { kind: "question", text: "Dedicated office?" },

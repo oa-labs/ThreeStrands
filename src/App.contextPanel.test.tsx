@@ -672,8 +672,10 @@ describe("conversation brief", () => {
       fireEvent.click(await within(panel).findByRole("button", { name: "Save as Note" }));
 
       await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
-      expect(create.mock.calls[0][0]).toBe("Project Brief");
-      expect(create.mock.calls[0][1]).toMatch(/^## Project Brief\nScope: the redesign\.\n\nFrom \[.*\]\(threestrands:conversation\/.+\)\n$/);
+      const firstCreate = create.mock.calls[0];
+      if (!firstCreate) throw new Error("expected createNote call");
+      expect(firstCreate[0]).toBe("Project Brief");
+      expect(firstCreate[1]).toMatch(/^## Project Brief\nScope: the redesign\.\n\nFrom \[.*\]\(threestrands:conversation\/.+\)\n$/);
       expect(await screen.findByRole("button", { name: "Open Note" })).toBeInTheDocument();
     });
 
@@ -703,7 +705,9 @@ describe("conversation brief", () => {
       // The answer points to the Availability card, and the card narrows to Thursday afternoons.
       expect(await within(panel).findByRole("button", { name: "Show in Availability" })).toBeInTheDocument();
       await waitFor(() => expect(find).toHaveBeenCalled());
-      const windows = find.mock.calls[0][0].preferences.workingWindows;
+      const firstFind = find.mock.calls[0];
+      if (!firstFind) throw new Error("expected findAvailability call");
+      const windows = firstFind[0].preferences.workingWindows;
       expect(windows.length).toBeGreaterThan(0);
       expect(windows.every((window) => window.weekday === 4 && window.start >= "12:00")).toBe(true);
       expect(await within(panel).findByRole("button", { name: "Afternoons" })).toHaveAttribute("aria-pressed", "true");

@@ -26,7 +26,7 @@ describe("chat attachments", () => {
     }
     expect(isChatReadableAttachment("download", "application/pdf")).toBe(true);
     expect(isChatReadableAttachment("download", "text/plain; charset=utf-8")).toBe(true);
-    for (const [name, type] of [["a.jpg", "image/jpeg"], ["a.html", "text/html"], ["a.ics", "text/calendar"], ["a.doc", "application/msword"], ["a.xlsm", ""], ["a", ""]]) {
+    for (const [name, type] of [["a.jpg", "image/jpeg"], ["a.html", "text/html"], ["a.ics", "text/calendar"], ["a.doc", "application/msword"], ["a.xlsm", ""], ["a", ""]] as [string, string][]) {
       expect(isChatReadableAttachment(name, type)).toBe(false);
     }
   });

@@ -187,11 +187,13 @@ describe("native account requests", () => {
     await client.linkTaskToOutbox("send-1", "t1");
     expect(invoke).toHaveBeenLastCalledWith("link_task_to_outbox", { outboxId: "send-1", taskId: "t1" });
     const additions = [{ kind: "newTask" as const, title: "Draft memo" }];
+    const addition = additions[0];
+    if (!addition) throw new Error("expected a daily plan addition");
     await client.addToDailyPlan("2026-11-16", null, additions);
     expect(invoke).toHaveBeenLastCalledWith("add_to_daily_plan", { date: "2026-11-16", expected: null, additions });
     await client.removeFromDailyPlan("2026-11-16", "v2", "key");
     expect(invoke).toHaveBeenLastCalledWith("remove_from_daily_plan", { date: "2026-11-16", expected: "v2", key: "key" });
-    const changes = { items: [{ kind: "add" as const, addition: additions[0], carried: "2026-11-13" }], remove: ["task:t1"], notToday: [] };
+    const changes = { items: [{ kind: "add" as const, addition, carried: "2026-11-13" }], remove: ["task:t1"], notToday: [] };
     await client.saveDailyPlan("2026-11-16", "v3", "op-1", changes);
     expect(invoke).toHaveBeenLastCalledWith("save_daily_plan", { date: "2026-11-16", expected: "v3", operationId: "op-1", changes });
     await client.undoDailyPlanSave("2026-11-16", "op-1");

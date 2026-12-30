@@ -19,12 +19,16 @@ describe("demo notes", () => {
     expect(await notes.noteLinkChoices("contact", "Ada")).toHaveLength(2);
     const found = await notes.noteLinkChoices("contact", "ada@work.example");
     expect(found).toHaveLength(1);
-    expect(found[0].reference).toEqual({ version: 1, kind: "contact", id: "ada@example.com", contact: "c-ada" });
-    expect(await notes.resolveNoteContact(found[0].reference)).toBe("c-ada");
+    const foundContact = found[0];
+    if (!foundContact) throw new Error("expected a matched contact");
+    expect(foundContact.reference).toEqual({ version: 1, kind: "contact", id: "ada@example.com", contact: "c-ada" });
+    expect(await notes.resolveNoteContact(foundContact.reference)).toBe("c-ada");
     const mail = await notes.noteLinkChoices("conversation", "ada@example.com");
     expect(mail.map((choice) => choice.sentAt)).toEqual(threads.map((thread) => thread.lastMessageAt));
-    expect(await notes.resolveNoteConversation(mail[0].reference)).toBe("local-personal");
-    expect(await notes.resolveNoteConversation(mail[1].reference)).toBe("local-work");
+    const [personalMail, workMail] = mail;
+    if (!personalMail || !workMail) throw new Error("expected two conversation matches");
+    expect(await notes.resolveNoteConversation(personalMail.reference)).toBe("local-personal");
+    expect(await notes.resolveNoteConversation(workMail.reference)).toBe("local-work");
   });
   it("loads seeded notes by the native rules, the last seed most recently changed", async () => {
     const notes = createDemoNotes(undefined, [
@@ -136,7 +140,9 @@ describe("demo notes", () => {
     expect(tasks).toHaveLength(1);
 
     await meetings.undoMeetingFollowThrough("op-waiting-1");
-    expect(tasks[0].status).toBe("cancelled");
+    const cancelledTask = tasks[0];
+    if (!cancelledTask) throw new Error("expected a waiting task");
+    expect(cancelledTask.status).toBe("cancelled");
   });
 
   it("ranks title matches ahead of prose matches ahead of link-only references", async () => {

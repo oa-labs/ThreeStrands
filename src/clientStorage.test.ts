@@ -130,11 +130,13 @@ describe("clientStorage", () => {
 
     vi.mocked(invoke).mockImplementation(async (_command, args) => {
       const updates = (args as { updates: { key: string; value: string | null }[] }).updates;
-      order.push(`start:${updates[0].value}`);
-      if (updates[0].value === "first") {
+      const firstUpdate = updates[0];
+      if (!firstUpdate) throw new Error("expected update");
+      order.push(`start:${firstUpdate.value}`);
+      if (firstUpdate.value === "first") {
         await firstPending;
       }
-      order.push(`end:${updates[0].value}`);
+      order.push(`end:${firstUpdate.value}`);
     });
 
     setStorageItem("threestrands.theme", "first");
@@ -203,10 +205,12 @@ describe("clientStorage", () => {
 
     await expect(flushClientStorage()).resolves.toBeUndefined();
     expect(invoke).toHaveBeenCalledTimes(3);
-    const retryUpdates = (vi.mocked(invoke).mock.calls[2][1] as { updates: { key: string }[] }).updates;
+    const retryCall = vi.mocked(invoke).mock.calls[2];
+    if (!retryCall) throw new Error("expected retry call");
+    const retryUpdates = (retryCall[1] as { updates: { key: string }[] }).updates;
     expect(retryUpdates).toHaveLength(256);
-    expect(retryUpdates[0].key).toBe("threestrands.test.0");
-    expect(retryUpdates[255].key).toBe("threestrands.test.255");
+    expect(retryUpdates[0]?.key).toBe("threestrands.test.0");
+    expect(retryUpdates[255]?.key).toBe("threestrands.test.255");
     expect(getLastClientStorageError()).toBeNull();
     warn.mockRestore();
   });

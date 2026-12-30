@@ -47,6 +47,7 @@ describe("InboxLandscape", () => {
     const drawings = new Set<string>();
     for (let scene = 0; scene < INBOX_LANDSCAPE_SCENES.length; scene += 1) {
       const entry = INBOX_LANDSCAPE_SCENES[scene];
+      if (!entry) throw new Error(`expected landscape scene ${scene}`);
       const { unmount } = render(<InboxLandscape scene={scene} now={at(12)} />);
       expect(svg().getAttribute("data-scene")).toBe(String(scene));
       expect(detail(), `scene ${scene}`).toBe(SCENE_DETAILS[scene]);
@@ -72,6 +73,7 @@ describe("InboxLandscape", () => {
       const palettes = new Set<string>();
       for (let scene = 0; scene < INBOX_LANDSCAPE_SCENES.length; scene++) {
         const entry = INBOX_LANDSCAPE_SCENES[scene];
+        if (!entry) throw new Error(`expected landscape scene ${scene}`);
         const { unmount } = render(<InboxLandscape scene={scene} now={at(hour)} />);
         const art = svg();
         if (!entry.meteor) expect(art.querySelector(".vista-meteor")).toBeNull();
@@ -82,11 +84,17 @@ describe("InboxLandscape", () => {
           }
         }
         expect(art.querySelector("animate, animateTransform, animateMotion")).toBeNull();
-        const pigments = new Set([...art.innerHTML.matchAll(/var\((--landscape-[a-z-]+)\)/g)].map(match => match[1]));
+        const pigments = new Set([...art.innerHTML.matchAll(/var\((--landscape-[a-z-]+)\)/g)].map(match => {
+          const pigment = match[1];
+          if (!pigment) throw new Error("expected a landscape pigment");
+          return pigment;
+        }));
         for (const pigment of pigments) used.add(pigment);
         palettes.add([...pigments].sort().join());
         const ids = new Set([...art.querySelectorAll("[id]")].map(node => node.id));
-        for (const [, ref] of art.innerHTML.matchAll(/url\(#([^)]+)\)/g)) {
+        for (const match of art.innerHTML.matchAll(/url\(#([^)]+)\)/g)) {
+          const ref = match[1];
+          if (!ref) throw new Error("expected a paint reference");
           expect(ids.has(ref)).toBe(true);
         }
         if (hour === 23) expect(art.querySelector(".landscape-birds"), `scene ${scene} night birds`).toBeNull();
@@ -224,13 +232,17 @@ describe("InboxLandscape", () => {
       const duration = parseFloat(flock.style.getPropertyValue("--duration-vista-flight"));
       durations.add(duration);
       const delays = birds.map(bird => parseFloat(bird.style.getPropertyValue("--takeoff")));
-      expect(delays[0]).toBeGreaterThanOrEqual(pass ? 20_000 : 2000);
-      expect(delays[0]).toBeLessThanOrEqual(pass ? 45_000 : 5000);
+      const firstDelay = delays[0];
+      if (firstDelay === undefined) throw new Error("expected a bird delay");
+      expect(firstDelay).toBeGreaterThanOrEqual(pass ? 20_000 : 2000);
+      expect(firstDelay).toBeLessThanOrEqual(pass ? 45_000 : 5000);
       expect(duration).toBeGreaterThanOrEqual(12_000);
-      expect(duration + delays.at(-1)! - delays[0]).toBeLessThanOrEqual(22_000);
+      expect(duration + delays.at(-1)! - firstDelay).toBeLessThanOrEqual(22_000);
       trailing ||= birds.length > 1 && delays.at(-1)! - delays.at(-2)! > 1500;
       finish(flock.querySelector(".vista-wings")!, "vista-flap");
-      if (birds.length > 1) finish(birds[0], "vista-cross");
+      const firstBird = birds[0];
+      if (!firstBird) throw new Error("expected a bird");
+      if (birds.length > 1) finish(firstBird, "vista-cross");
       expect(flock.isConnected).toBe(true);
       finish(birds.at(-1)!, "vista-cross");
       expect(flock.isConnected).toBe(false);

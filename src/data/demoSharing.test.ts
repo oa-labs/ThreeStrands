@@ -69,8 +69,10 @@ describe("demo sharing client", () => {
     await expect(sharing.reissueShareLink(link.id, null)).rejects.toThrow("has been stopped");
     const rows = await sharing.listSharedLinks();
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ id: link.id, filename: "report.pdf" });
-    expect(rows[0].deletedAt).not.toBeNull();
+    const row = rows[0];
+    if (!row) throw new Error("expected one shared link");
+    expect(row).toMatchObject({ id: link.id, filename: "report.pdf" });
+    expect(row.deletedAt).not.toBeNull();
   });
 
   it("lists newest first", async () => {

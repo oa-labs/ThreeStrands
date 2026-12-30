@@ -78,8 +78,8 @@ describe("AI buttons", () => {
     expect(styles).toContain(".btn:not(.btn-primary) > .lucide-sparkles { color:var(--accent); }");
     // A section-specific tint would let one AI button drift from the others.
     const tints = [...styles.matchAll(/^([^{}\n]*)\{[^}]*\bcolor:/gm)]
-      .map((match) => match[1].trim())
-      .filter((selector) => /sparkles|thread-assist-run|ai-run/.test(selector) && selector !== ".btn:not(.btn-primary) > .lucide-sparkles");
+      .map((match) => match[1]?.trim())
+      .filter((selector): selector is string => selector !== undefined && /sparkles|thread-assist-run|ai-run/.test(selector) && selector !== ".btn:not(.btn-primary) > .lucide-sparkles");
     expect(tints).toEqual([]);
   });
 });

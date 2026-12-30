@@ -26,7 +26,9 @@ function place(group: SVGGElement) {
   const match = group.getAttribute("transform")!.match(
     /^translate\(([-\d.]+) ([-\d.]+)\) scale\((-?\d+) 1\)$/);
   expect(match, group.getAttribute("transform") ?? "").toBeTruthy();
-  return { x: parseFloat(match![1]), y: parseFloat(match![2]), direction: parseInt(match![3]) };
+  const [, x, y, direction] = match ?? [];
+  if (!x || !y || !direction) throw new Error("expected transform coordinates");
+  return { x: parseFloat(x), y: parseFloat(y), direction: parseInt(direction) };
 }
 
 function expectRoute(group: SVGGElement) {
@@ -44,8 +46,10 @@ describe("LakeFish", () => {
     const fish = container.querySelector(".lake-fish")!;
     const paths = fish.querySelectorAll("path");
     expect(paths).toHaveLength(1);
-    expect(paths[0]).toHaveAttribute("fill", FILL);
-    const numbers = paths[0].getAttribute("d")!.match(/-?\d*\.?\d+/g)!.map(Number);
+    const firstPath = paths[0];
+    if (!firstPath) throw new Error("expected a fish path");
+    expect(firstPath).toHaveAttribute("fill", FILL);
+    const numbers = firstPath.getAttribute("d")!.match(/-?\d*\.?\d+/g)!.map(Number);
     const xs = numbers.filter((_, i) => i % 2 === 0);
     // Length ~24 SVG units, nose (rightmost point) at +12, fork tips at -12.
     expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThanOrEqual(22);

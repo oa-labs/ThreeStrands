@@ -324,7 +324,9 @@ describe("bulk sender decisions in the context panel", () => {
       within(dialog).getByRole("button", { name: "Mute Sender" }).click();
     });
     await waitFor(() => expect(mute).toHaveBeenCalledWith(expect.any(String), "address", email, ["welcome", "roadmap"]));
-    const result = await mute.mock.results[0].value;
+    const muteResult = mute.mock.results[0];
+    if (!muteResult) throw new Error("expected mute result");
+    const result = await muteResult.value;
     expect(result.archivedThreadIds).toEqual(["welcome", "roadmap"]);
     expect(await screen.findByRole("status")).toHaveTextContent(`Muted ${email} and archived 2 conversations`);
     expect(screen.queryByRole("dialog", { name: "Mute Sender" })).not.toBeInTheDocument();
@@ -385,7 +387,9 @@ describe("bulk sender decisions in the context panel", () => {
     await waitFor(() => expect(create).toHaveBeenCalledWith(expect.any(String), "pattern", expect.stringContaining("@"), expect.any(String)));
     expect(await screen.findByRole("status")).toHaveTextContent(/^Created the .+ split$/);
     expect(screen.queryByRole("dialog", { name: "New Split" })).not.toBeInTheDocument();
-    const created = await create.mock.results[0].value;
+    const createResult = create.mock.results[0];
+    if (!createResult) throw new Error("expected createSplitInbox result");
+    const created = await createResult.value;
     await mailClient.deleteSplitInbox(created.id);
   });
 });

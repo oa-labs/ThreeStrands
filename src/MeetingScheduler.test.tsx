@@ -12,6 +12,12 @@ import type { AvailabilityCandidate, AvailabilityPreferences, OfferedTimeHold } 
 import { OFFERED_HOLDS_CHANGED } from "./offeredHolds";
 import { searchedRange, shiftedRange, SLOTS_PER_DAY, TIGHT_BREAK_MINUTES, type SchedulePlan } from "./scheduling";
 
+function callArgs<A extends unknown[]>(mock: { mock: { calls: readonly A[] } }, index = 0): A {
+  const call = mock.mock.calls[index];
+  if (!call) throw new Error(`expected call ${index}`);
+  return call;
+}
+
 const preferences: AvailabilityPreferences = {
   timeZone: "America/New_York",
   workingWindows: [1, 2, 3, 4, 5].map((weekday) => ({ weekday, start: "09:00", end: "17:00" })),
@@ -262,15 +268,19 @@ describe("MeetingScheduler", () => {
     // Offered times are proposals; nothing is booked until the other side picks one.
     expect(screen.queryByRole("button", { name: "Add to Calendar" })).not.toBeInTheDocument();
 
-    fireEvent.click(slots[1]);
-    fireEvent.click(slots[2]);
+    const firstSlot = slots[0];
+    const secondSlot = slots[1];
+    const thirdSlot = slots[2];
+    if (!firstSlot || !secondSlot || !thirdSlot) throw new Error("expected three slots");
+    fireEvent.click(secondSlot);
+    fireEvent.click(thirdSlot);
     expect(slots[0]).toBeChecked();
     expect(slots[1]).not.toBeChecked();
     fireEvent.click(screen.getByRole("button", { name: "Draft Reply With 1 Time" }));
     expect(handlers.onReplyWithTimes).toHaveBeenCalledWith([days[0]]);
     expect(handlers.onAddToCalendar).not.toHaveBeenCalled();
 
-    fireEvent.click(slots[0]);
+    fireEvent.click(firstSlot);
     expect(screen.getByRole("button", { name: "Draft Reply With Times" })).toBeDisabled();
 
     // A different length searches again at that length.
@@ -768,7 +778,7 @@ describe("MeetingScheduler", () => {
       fireEvent.click(screen.getByRole("button", { name: "Later" }));
       await waitFor(() => expect(find).toHaveBeenCalledTimes(2));
       expect(second).toHaveBeenCalledTimes(1);
-      expect(second.mock.calls[0][0].query.start).not.toBe(range.query!.start);
+      expect(callArgs(second)[0].query.start).not.toBe(range.query!.start);
       expect(first).toHaveBeenCalledTimes(1);
     });
 
@@ -812,7 +822,9 @@ describe("MeetingScheduler", () => {
       ]);
       expect(within(group).getAllByRole("button")[0]).toHaveTextContent("Sep 30");
       expect(within(group).getAllByRole("button")[2]).toHaveTextContent("Oct 1");
-      expect(within(group).getAllByRole("button")[0].textContent?.match(/[AP]M/g)).toHaveLength(1);
+      const firstButton = within(group).getAllByRole("button")[0];
+      if (!firstButton) throw new Error("expected a time button");
+      expect(firstButton.textContent?.match(/[AP]M/g)).toHaveLength(1);
       // Picked times are checked, so a full list still reads as chosen.
       expect(within(group).getAllByRole("checkbox").every((box) => (box as HTMLInputElement).checked)).toBe(true);
       // The button says how many more it adds, so it reads as more of these times rather than a new search.
@@ -860,13 +872,13 @@ describe("MeetingScheduler", () => {
       find.mockClear();
       renderScheduler(week);
       await screen.findByRole("group", { name: "Open times" });
-      expect(find.mock.calls[0][0]).not.toHaveProperty("inPerson");
+      expect(callArgs(find)[0]).not.toHaveProperty("inPerson");
       cleanup();
       find.mockClear();
       // A plan that names no meeting type is not in person either.
       renderScheduler({ ...week, meetingType: null });
       await screen.findByRole("group", { name: "Open times" });
-      expect(find.mock.calls[0][0]).not.toHaveProperty("inPerson");
+      expect(callArgs(find)[0]).not.toHaveProperty("inPerson");
     });
 
     it("keeps the empty state when only days after the range are open", async () => {
@@ -893,8 +905,9 @@ describe("MeetingScheduler", () => {
       // The range is read once, to flag tight breaks, before any day is asked for.
       await waitFor(() => expect(events).toHaveBeenCalledTimes(1));
       // It covers the later days Show More can offer too.
-      expect(events.mock.calls[0].slice(0, 2)).toEqual([week.query!.start, "2026-10-14T04:00:00.000Z"]);
+      expect(callArgs(events).slice(0, 2)).toEqual([week.query!.start, "2026-10-14T04:00:00.000Z"]);
       const [first, second] = within(group).getAllByRole("button");
+      if (!first || !second) throw new Error("expected two time buttons");
       expect(first).toHaveAttribute("aria-expanded", "false");
       expect(first).toHaveAccessibleDescription();
       fireEvent.click(first);
@@ -911,7 +924,9 @@ describe("MeetingScheduler", () => {
       expect(await within(await screen.findByRole("region", { name: /October 1/ })).findByText("Design review")).toBeInTheDocument();
 
       // And including a time leaves its day open.
-      fireEvent.click(within(group).getAllByRole("checkbox")[1]);
+      const secondBox = within(group).getAllByRole("checkbox")[1];
+      if (!secondBox) throw new Error("expected a second checkbox");
+      fireEvent.click(secondBox);
       expect(second).toHaveAttribute("aria-expanded", "true");
       fireEvent.click(second);
       expect(screen.queryByRole("region", { name: /October 1/ })).not.toBeInTheDocument();
@@ -923,7 +938,7 @@ describe("MeetingScheduler", () => {
       const find = vi.spyOn(mailClient, "findAvailability").mockResolvedValue({ candidates: [slotAt(30, 9)], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });
       renderScheduler(week);
       await screen.findByRole("group", { name: "Open times" });
-      const windowsOf = (call: number) => find.mock.calls[call][0].preferences.workingWindows;
+      const windowsOf = (call: number) => callArgs(find, call)[0].preferences.workingWindows;
       expect(windowsOf(0)[0]).toEqual({ weekday: 1, start: "09:00", end: "17:00" });
 
       fireEvent.click(screen.getByRole("button", { name: "Afternoons" }));
@@ -950,7 +965,7 @@ describe("MeetingScheduler", () => {
       expect(await screen.findByText(`Wed, Sep 30 – Tue, Oct 6 · from ${label(15)}`)).toBeInTheDocument();
       expect(screen.getByText(/^Only Thu and Fri/)).toBeInTheDocument();
       // Thursday and Friday from 3 PM: other days' windows are left out.
-      expect(find.mock.calls[0][0].preferences.workingWindows).toEqual([
+      expect(callArgs(find)[0].preferences.workingWindows).toEqual([
         { weekday: 4, start: "15:00", end: "17:00" },
         { weekday: 5, start: "15:00", end: "17:00" },
       ]);
@@ -960,7 +975,7 @@ describe("MeetingScheduler", () => {
 
       fireEvent.click(screen.getByRole("button", { name: "Mornings" }));
       expect(await screen.findByText(`Wed, Sep 30 – Tue, Oct 6 · until ${label(12)}`)).toBeInTheDocument();
-      expect(find.mock.calls[1][0].preferences.workingWindows).toEqual([
+      expect(callArgs(find, 1)[0].preferences.workingWindows).toEqual([
         { weekday: 4, start: "09:00", end: "12:00" },
         { weekday: 5, start: "09:00", end: "12:00" },
       ]);
@@ -981,11 +996,11 @@ describe("MeetingScheduler", () => {
       renderScheduler({ ...week, bounds: { weekdays: [2, 4], dayStart: null, dayEnd: null } });
       expect(await screen.findByText("Wed, Sep 30 – Tue, Oct 6")).toBeInTheDocument();
       expect(screen.getByText(/^Only Tue and Thu/)).toBeInTheDocument();
-      expect(find.mock.calls[0][0].preferences.workingWindows.map((window) => window.weekday)).toEqual([2, 4]);
+      expect(callArgs(find)[0].preferences.workingWindows.map((window) => window.weekday)).toEqual([2, 4]);
 
       fireEvent.click(screen.getByRole("button", { name: "Show All Days" }));
       await waitFor(() => expect(find).toHaveBeenCalledTimes(2));
-      expect(find.mock.calls[1][0].preferences.workingWindows.map((window) => window.weekday)).toEqual([1, 2, 3, 4, 5]);
+      expect(callArgs(find, 1)[0].preferences.workingWindows.map((window) => window.weekday)).toEqual([1, 2, 3, 4, 5]);
       expect(screen.queryByText(/^Only /)).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Show All Days" })).not.toBeInTheDocument();
     });
@@ -1095,8 +1110,11 @@ describe("MeetingScheduler", () => {
         vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [], errors: [] });
         renderScheduler(week);
         let group = await screen.findByRole("group", { name: "Open times" });
-        fireEvent.click(within(group).getAllByRole("checkbox")[1]);
-        fireEvent.click(within(group).getAllByRole("button")[0]);
+        const secondBox = within(group).getAllByRole("checkbox")[1];
+        const firstButton = within(group).getAllByRole("button")[0];
+        if (!secondBox || !firstButton) throw new Error("expected a time and a day button");
+        fireEvent.click(secondBox);
+        fireEvent.click(firstButton);
         cleanup();
 
         // The check again is still on its way; the kept times show without waiting for it.
@@ -1218,7 +1236,9 @@ describe("MeetingScheduler offered-time holds", () => {
     fireEvent.click(await screen.findByRole("button", { name: "More actions" }));
     const items = within(screen.getByRole("menu", { name: "More actions" })).getAllByRole("menuitem");
     expect(items).toHaveLength(2);
-    fireEvent.click(items[1]);
+    const secondItem = items[1];
+    if (!secondItem) throw new Error("expected a second menu item");
+    fireEvent.click(secondItem);
     await waitFor(() => expect(release).toHaveBeenLastCalledWith({ threadId: "me@example.com:stan", reason: "manual", holdIds: ["two"] }));
     window.removeEventListener(OFFERED_HOLDS_CHANGED, changed);
   });

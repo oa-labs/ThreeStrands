@@ -39,6 +39,7 @@ describe("DoneCard", () => {
     const view = render(<DoneCard {...defaults} entries={entries} />);
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["All", "Tasks", "Emails", "Meetings", "Notes"]);
     for (const [filter, title] of [["Tasks", "A task"], ["Emails", "An email"], ["Meetings", "A meeting"], ["Notes", "A note"]]) {
+      if (filter === undefined || title === undefined) throw new Error("expected filter and title");
       fireEvent.click(screen.getByRole("tab", { name: filter }));
       expect(screen.getByRole("tabpanel")).toHaveAccessibleName(filter);
       expect(within(screen.getByRole("tabpanel")).getAllByRole("button")).toHaveLength(1);

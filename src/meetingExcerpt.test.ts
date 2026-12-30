@@ -12,17 +12,23 @@ const fixtures = JSON.parse(readFileSync("fixtures/meeting-excerpts.json", "utf8
 
 // Longest names first, so `{A}` doesn't match inside `{A_OTHER_CALENDAR}`.
 const fill = (text: string) => Object.keys(fixtures.events).sort((a, b) => b.length - a.length)
-  .reduce((out, name) => out.replaceAll(`{${name}}`, noteReferenceHref(fixtures.events[name])), text);
+  .reduce((out, name) => {
+    const event = fixtures.events[name];
+    if (!event) throw new Error(`missing event fixture ${name}`);
+    return out.replaceAll(`{${name}}`, noteReferenceHref(event));
+  }, text);
+const target = fixtures.events[fixtures.target];
+if (!target) throw new Error("missing target event fixture");
 
 describe("meeting excerpts", () => {
   it.each(fixtures.cases)("$name", ({ body, blocks }) => {
     const filled = fill(body);
-    const actual = occurrenceBlocks(filled, fixtures.events[fixtures.target]).map((block) => ({ kind: block.kind, text: filled.slice(block.start, block.end) }));
+    const actual = occurrenceBlocks(filled, target).map((block) => ({ kind: block.kind, text: filled.slice(block.start, block.end) }));
     expect(actual).toEqual(blocks.map((block) => ({ kind: block.kind, text: fill(block.text) })));
   });
 
   it.each(fixtures.prep)("prep task: $name", ({ body, meeting, expected }) => {
-    const result = insertPrepTask(fill(body), fixtures.events[fixtures.target], meeting);
+    const result = insertPrepTask(fill(body), target, meeting);
     expect(result === "existing" ? "EXISTING" : result === "noMeetingLine" ? "NO_LINE" : result).toBe(fill(expected));
   });
 
@@ -31,7 +37,9 @@ describe("meeting excerpts", () => {
     const body = `- [Series](${noteReferenceHref({ ...occurrence, id: "series", series: undefined })})\n- [This one](${noteReferenceHref(occurrence)})\n`;
     const blocks = occurrenceBlocks(body, occurrence);
     expect(blocks).toHaveLength(1);
-    expect(body.slice(blocks[0].start, blocks[0].end)).toMatch(/^- \[This one\]/);
+    const [block] = blocks;
+    if (!block) throw new Error("expected one block");
+    expect(body.slice(block.start, block.end)).toMatch(/^- \[This one\]/);
   });
 
   it("cuts text below, at, and above the byte limit on character boundaries", () => {

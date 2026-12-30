@@ -132,7 +132,9 @@ describe("native AI request controls", () => {
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
     view.rerender(<AiCancelButton command={command} owner="A" />);
     expect(screen.getByRole("button",{name:"Cancel AI Request"})).toBeInTheDocument();
-    await act(async()=>{releases[0]();await a;});
+    const release = releases[0];
+    if (!release) throw new Error("expected a pending request");
+    await act(async()=>{release();await a;});
   });
   it("requests history only while expanded without resetting an edited budget", async () => {
     const snapshot={policy:{dailyBudgetUsd:null},day:"day",chargedUsd:0,active:[],records:[],maxConcurrent:2,maxPending:8};

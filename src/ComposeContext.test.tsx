@@ -122,17 +122,21 @@ describe("ComposeContext", () => {
     [{ role: null, company: null, notes: "  Prefers mornings  " }, null, "Prefers mornings"],
     [{ role: null, company: null, notes: "   " }, null, null],
   ])("shows only the saved details that exist (%o)", (fields, role, notes) => {
-    render(<PersonSummary email={ann.addresses[0]} name={null} profile={{ ...ann, ...fields }} />);
+    const email = ann.addresses[0];
+    if (!email) throw new Error("expected a contact address");
+    render(<PersonSummary email={email} name={null} profile={{ ...ann, ...fields }} />);
     const about = screen.getByRole("region", { name: "About Ann Lee" });
     expect(within(about).getByRole("heading", { name: "Ann Lee" })).toBeInTheDocument();
     expect(about.querySelector(".context-person-role")?.textContent ?? null).toBe(role);
     expect(about.querySelector(".context-person-notes")?.textContent ?? null).toBe(notes);
     // Without a role, the address stands in, so the second line always says who this is.
-    if (!role) expect(about.querySelector(".context-person-email")).toHaveTextContent(ann.addresses[0]);
+    if (!role) expect(about.querySelector(".context-person-email")).toHaveTextContent(email);
   });
 
   it("shows an initial avatar and the detail line without a contact link", () => {
-    render(<PersonSummary email={ann.addresses[0]} name={null} profile={ann} />);
+    const email = ann.addresses[0];
+    if (!email) throw new Error("expected a contact address");
+    render(<PersonSummary email={email} name={null} profile={ann} />);
     const about = screen.getByRole("region", { name: "About Ann Lee" });
     const avatar = about.querySelector(".contact-avatar.context-person-avatar");
     expect(avatar).toHaveAttribute("aria-hidden", "true");
@@ -143,7 +147,9 @@ describe("ComposeContext", () => {
   });
 
   it("shows an initial avatar and notes but no detail line when the name opens the contact card", () => {
-    render(<PersonSummary email={ann.addresses[0]} name={null} profile={ann} onOpenContact={vi.fn()} />);
+    const email = ann.addresses[0];
+    if (!email) throw new Error("expected a contact address");
+    render(<PersonSummary email={email} name={null} profile={ann} onOpenContact={vi.fn()} />);
     const about = screen.getByRole("region", { name: "About Ann Lee" });
     const avatar = about.querySelector(".contact-avatar.context-person-avatar");
     expect(avatar).toHaveAttribute("aria-hidden", "true");
@@ -157,7 +163,9 @@ describe("ComposeContext", () => {
   });
 
   it("shows the saved photo in the avatar when there is one", () => {
-    render(<PersonSummary email={ann.addresses[0]} name={null} profile={{ ...ann, photoData: "abc123" }} onOpenContact={vi.fn()} />);
+    const email = ann.addresses[0];
+    if (!email) throw new Error("expected a contact address");
+    render(<PersonSummary email={email} name={null} profile={{ ...ann, photoData: "abc123" }} onOpenContact={vi.fn()} />);
     const about = screen.getByRole("region", { name: "About Ann Lee" });
     const avatar = about.querySelector(".contact-avatar.context-person-avatar");
     expect(avatar).toHaveAttribute("aria-hidden", "true");
@@ -410,7 +418,9 @@ describe("Find Times with AI", () => {
 
     expect(await within(section()).findByText(search.reason)).toBeInTheDocument();
     await waitFor(() => expect(mailClient.findAvailability).toHaveBeenCalled());
-    const request = vi.mocked(mailClient.findAvailability).mock.calls[0][0];
+    const findAvailabilityCall = vi.mocked(mailClient.findAvailability).mock.calls[0];
+    if (!findAvailabilityCall) throw new Error("expected a findAvailability call");
+    const request = findAvailabilityCall[0];
     expect(request.rangeStart).toBe(search.rangeStart);
     // The range the conversation asked for is searched alone, with nothing past it for Show More.
     expect(request.rangeEnd).toBe(new Date(search.rangeEnd).toISOString());
@@ -447,7 +457,9 @@ describe("Find Times with AI", () => {
     fireEvent.click(within(section()).getByRole("button", { name: "Adjust" }));
 
     expect(await within(section()).findByText("Thursday afternoon, as you asked.")).toBeInTheDocument();
-    expect(vi.mocked(mailClient.findTimes).mock.calls[1][0]).toEqual({
+    const adjustCall = vi.mocked(mailClient.findTimes).mock.calls[1];
+    if (!adjustCall) throw new Error("expected an adjust call");
+    expect(adjustCall[0]).toEqual({
       sourceMessageId: "message-9", draftSubject: "Re: Planning", draftText: "Here are some times that work for me:",
       instruction: "only Thursday",
       current: {
@@ -474,7 +486,9 @@ describe("Find Times with AI", () => {
 
     expect(await within(section()).findByRole("alert")).toHaveTextContent("No AI API key configured. Showing the coming week instead.");
     await waitFor(() => expect(mailClient.findAvailability).toHaveBeenCalledTimes(1));
-    const request = vi.mocked(mailClient.findAvailability).mock.calls[0][0];
+    const findAvailabilityCall = vi.mocked(mailClient.findAvailability).mock.calls[0];
+    if (!findAvailabilityCall) throw new Error("expected a findAvailability call");
+    const request = findAvailabilityCall[0];
     expect(Date.parse(request.rangeEnd) - Date.parse(request.rangeStart)).toBe(14 * day);
     expect(request.preferences.workingWindows).toEqual(preferences.workingWindows);
 
@@ -545,7 +559,9 @@ describe("Find Times with AI", () => {
     fireEvent.click(again);
     expect(await within(section()).findByText("A fresh read.")).toBeInTheDocument();
     expect(mailClient.findTimes).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(mailClient.findTimes).mock.calls[0][0]).toEqual(expect.objectContaining({ draftText: `${reply.body} Thursday works best.` }));
+    const findTimesCall = vi.mocked(mailClient.findTimes).mock.calls[0];
+    if (!findTimesCall) throw new Error("expected a findTimes call");
+    expect(findTimesCall[0]).toEqual(expect.objectContaining({ draftText: `${reply.body} Thursday works best.` }));
     // Read from the current draft, so there is nothing new to read until it changes again.
     expect(within(section()).queryByRole("button", { name: "Re-read" })).not.toBeInTheDocument();
   });
@@ -595,7 +611,9 @@ describe("Find Times with AI", () => {
     fireEvent.click(within(section()).getByRole("button", { name: "Find Times" }));
     await waitFor(() => expect(mailClient.findTimes).toHaveBeenCalledTimes(1));
     // A new message has no conversation; only its own subject and text are read.
-    expect(vi.mocked(mailClient.findTimes).mock.calls[0][0]).toEqual(expect.objectContaining({ sourceMessageId: null, draftSubject: "Lunch next week?", draftText: "Free next week?" }));
+    const firstFindTimesCall = vi.mocked(mailClient.findTimes).mock.calls[0];
+    if (!firstFindTimesCall) throw new Error("expected a findTimes call");
+    expect(firstFindTimesCall[0]).toEqual(expect.objectContaining({ sourceMessageId: null, draftSubject: "Lunch next week?", draftText: "Free next week?" }));
     first(search);
     expect(await within(section()).findByText(search.reason)).toBeInTheDocument();
     expect(within(section()).queryByRole("button", { name: "Re-read" })).not.toBeInTheDocument();
@@ -603,7 +621,9 @@ describe("Find Times with AI", () => {
     fireEvent.click(within(section()).getByRole("button", { name: "Re-read" }));
     expect(await within(section()).findByText("Second look.")).toBeInTheDocument();
     expect(mailClient.findTimes).toHaveBeenCalledTimes(2);
-    expect(vi.mocked(mailClient.findTimes).mock.calls[1][0]).toEqual(expect.objectContaining({ instruction: null, current: null }));
+    const secondFindTimesCall = vi.mocked(mailClient.findTimes).mock.calls[1];
+    if (!secondFindTimesCall) throw new Error("expected a second findTimes call");
+    expect(secondFindTimesCall[0]).toEqual(expect.objectContaining({ instruction: null, current: null }));
   });
 });
 

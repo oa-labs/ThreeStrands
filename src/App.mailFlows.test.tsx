@@ -233,6 +233,7 @@ describe("Drafts folder", () => {
     expect(screen.queryByRole("heading", { name: "Welcome to ThreeStrands" })).not.toBeInTheDocument();
 
     const [first] = screen.getAllByRole("option", { name: /\(no subject\)/ });
+    if (!first) throw new Error("expected draft option");
     first.focus();
     fireEvent.keyDown(first, { key: "#", code: "Digit3", shiftKey: true });
     expect(await screen.findByRole("heading", { name: "1 draft" })).toBeInTheDocument();
@@ -262,9 +263,12 @@ describe("Drafts folder", () => {
     expect(rows).toHaveLength(3);
     for (const row of rows) expect(row).toHaveClass("thread-row");
     expect(rows[0]).toHaveTextContent("To Jane");
+    const firstRow = rows[0];
+    const thirdRow = rows[2];
+    if (!firstRow || !thirdRow) throw new Error("expected draft rows");
 
-    fireEvent.click(rows[0], { metaKey: true });
-    fireEvent.click(rows[2], { shiftKey: true });
+    fireEvent.click(firstRow, { metaKey: true });
+    fireEvent.click(thirdRow, { shiftKey: true });
     const toolbar = screen.getByRole("toolbar", { name: "Batch actions" });
     expect(toolbar).toHaveTextContent("3 selected");
     expect(screen.queryByRole("textbox", { name: "Subject" })).not.toBeInTheDocument();
@@ -294,7 +298,9 @@ describe("Drafts folder", () => {
     await findOpenConversation("Welcome to ThreeStrands");
     selectFolder("Drafts");
     expect(await screen.findByRole("heading", { name: "2 drafts" })).toBeInTheDocument();
-    fireEvent.click(screen.getAllByRole("option")[0], { metaKey: true });
+    const firstDraft = screen.getAllByRole("option")[0];
+    if (!firstDraft) throw new Error("expected draft option");
+    fireEvent.click(firstDraft, { metaKey: true });
     const selectAll = screen.getByRole("checkbox", { name: "Select All Drafts" });
     expect(selectAll).toBePartiallyChecked();
     fireEvent.click(selectAll);
@@ -384,6 +390,7 @@ describe("Drafts folder", () => {
     selectFolder("Outbox");
     await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
     const [queued] = await mailClient.listOutbox();
+    if (!queued) throw new Error("expected queued outbox item");
     expect(get).toHaveBeenCalledWith(queued.id);
     selectFolder("Inbox");
     await findOpenConversation("Welcome to ThreeStrands");
@@ -716,6 +723,7 @@ describe("empty mail states", () => {
 
   it("offers Clear Filters when filters hide every conversation, and the reader asks for nothing", async () => {
     const [thread] = await mailClient.listThreads();
+    if (!thread) throw new Error("expected a thread");
     vi.spyOn(mailClient, "listThreadsPage").mockImplementation(async (_accountId, _offset, _limit, filters) => ({
       threads: filters?.includes("starred") ? [] : [{ ...thread, starred: false }],
       hasMore: false,

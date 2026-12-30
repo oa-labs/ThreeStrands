@@ -37,17 +37,20 @@ describe("AiActivityList", () => {
       "Activity / Conversation", "When", "Provider / Model", "Messages", "Tokens",
     ]);
     const rows = within(table).getAllByRole("row").slice(1);
-    expect(within(rows[0]).getAllByRole("cell").map((cell) => cell.textContent)).toEqual([
+    const firstRow = rows[0];
+    const secondRow = rows[1];
+    if (!firstRow || !secondRow) throw new Error("expected two activity rows");
+    expect(within(firstRow).getAllByRole("cell").map((cell) => cell.textContent)).toEqual([
       "BriefWebsite setup", formatDateTime(new Date("2026-10-22T14:05:00Z")), "Anthropicclaude-sonnet-5", "3", "1.3K",
     ]);
-    expect(within(rows[0]).getByLabelText("3 messages")).toBeInTheDocument();
-    expect(within(rows[0]).getByLabelText("1.3K tokens")).toBeInTheDocument();
+    expect(within(firstRow).getByLabelText("3 messages")).toBeInTheDocument();
+    expect(within(firstRow).getByLabelText("1.3K tokens")).toBeInTheDocument();
     // A request that sent no messages doesn't claim a count.
     expect(within(section).getByText("Draft Review")).toBeInTheDocument();
-    expect(within(rows[1]).getByText("Custom Endpoint")).toBeInTheDocument();
-    expect(within(rows[1]).getByText("local")).toBeInTheDocument();
-    expect(within(rows[1]).getByLabelText("Not applicable")).toHaveTextContent("—");
-    expect(within(rows[1]).getByLabelText("1K tokens")).toBeInTheDocument();
+    expect(within(secondRow).getByText("Custom Endpoint")).toBeInTheDocument();
+    expect(within(secondRow).getByText("local")).toBeInTheDocument();
+    expect(within(secondRow).getByLabelText("Not applicable")).toHaveTextContent("—");
+    expect(within(secondRow).getByLabelText("1K tokens")).toBeInTheDocument();
     expect(section.querySelector("pre")).toBeNull();
   });
 
@@ -61,20 +64,24 @@ describe("AiActivityList", () => {
     render(<AiActivityList />);
     const table = await screen.findByRole("table", { name: "Recent AI requests" });
     const rows = within(table).getAllByRole("row").slice(1);
-    expect(within(rows[0]).getByText(subject.trim())).toHaveTextContent(subject.trim());
-    expect(within(rows[0]).getByText(model)).toBeInTheDocument();
-    expect(within(rows[1]).getAllByRole("cell")[0]).toHaveTextContent(/^Enhance With AI$/);
-    expect(within(rows[1]).getByLabelText("0 messages")).toHaveTextContent("0");
-    expect(within(rows[1]).getByLabelText("0 tokens")).toHaveTextContent("0");
+    const firstRow = rows[0];
+    const secondRow = rows[1];
+    if (!firstRow || !secondRow) throw new Error("expected two activity rows");
+    expect(within(firstRow).getByText(subject.trim())).toHaveTextContent(subject.trim());
+    expect(within(firstRow).getByText(model)).toBeInTheDocument();
+    expect(within(secondRow).getAllByRole("cell")[0]).toHaveTextContent(/^Enhance With AI$/);
+    expect(within(secondRow).getByLabelText("0 messages")).toHaveTextContent("0");
+    expect(within(secondRow).getByLabelText("0 tokens")).toHaveTextContent("0");
     expect(screen.getByRole("region", { name: "Activity table" })).toHaveAttribute("tabindex", "0");
   });
 
   it("names every feature the native side tags, and unknown ones as Other", () => {
-    for (const [feature, label] of [
+    const cases: [string, string][] = [
       ["brief", "Brief"], ["summary", "Brief"], ["suggestions", "Suggestions"], ["chat", "Ask About This Conversation"],
       ["contact", "Enhance With AI"], ["reply", "Draft Reply"], ["draft_review", "Draft Review"], ["find_times", "Find Times"],
       ["other", "Other"], ["something-new", "Other"],
-    ]) expect(aiActivityFeatureLabel(feature)).toBe(label);
+    ];
+    for (const [feature, label] of cases) expect(aiActivityFeatureLabel(feature)).toBe(label);
   });
 
   it("shows the latest few until asked for more, and says when nothing was sent", async () => {

@@ -65,7 +65,10 @@ describe("MeetingFollowThroughDialog", () => {
     // Cancel and Save sit on the Save To row.
     expect(dialog.getByRole("button", { name: "Save Follow-through" }).parentElement).toContainElement(dialog.getByRole("combobox", { name: "Save To" }));
 
-    fireEvent.click(within(dialog.getByRole("list", { name: "Lines in the source" })).getAllByRole("button", { name: "Add as Decision" })[0]);
+    const addDecision = within(dialog.getByRole("list", { name: "Lines in the source" })).getAllByRole("button", { name: "Add as Decision" })[0];
+    expect(addDecision).toBeDefined();
+    if (!addDecision) throw new Error("expected Add as Decision button");
+    fireEvent.click(addDecision);
     fireEvent.click(dialog.getByRole("button", { name: "Add Action" }));
     expect(dialog.getByRole("textbox", { name: "Item 2" })).toHaveFocus();
     // An empty item asks for its text, which also keeps its field look (see the stylesheet test below).
@@ -392,8 +395,14 @@ describe("MeetingFollowThroughDialog", () => {
     const save = vi.spyOn(mailClient, "saveMeetingFollowThrough").mockImplementation(async (_ref, _dest, _rev, operationId) => saved(operationId));
     const { dialog, onSaved } = renderReview({ taskAccounts: ["other@example.com"] });
     fireEvent.click(dialog.getByRole("button", { name: "Others' Actions (2)" }));
-    fireEvent.click(dialog.getAllByRole("button", { name: "Waiting On" })[0]);
-    fireEvent.click(dialog.getAllByRole("button", { name: "Waiting On" })[0]);
+    const waitingOn = () => {
+      const button = dialog.getAllByRole("button", { name: "Waiting On" })[0];
+      expect(button).toBeDefined();
+      if (!button) throw new Error("expected Waiting On button");
+      return button;
+    };
+    fireEvent.click(waitingOn());
+    fireEvent.click(waitingOn());
     expect(dialog.getByRole("textbox", { name: "Item 1" })).toHaveValue("Dana: Check pricing");
     expect(dialog.getByRole("textbox", { name: "Item 2" })).toHaveValue("Send the invoice");
 

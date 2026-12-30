@@ -12,6 +12,15 @@ import type { CalendarAccount, CalendarOption, ContactSuggestion, ScheduleEvent 
 
 const accounts: CalendarAccount[] = [{ email: "you@example.com", connectedAt: "2026-09-01T00:00:00Z", status: "connected" }];
 const calendars: CalendarOption[] = [{ id: "primary", accountId: "you@example.com", name: "You", primary: true, selected: true, writable: true }];
+const account = requiredAt(accounts, 0);
+const primaryCalendar = requiredAt(calendars, 0);
+
+function requiredAt<T>(items: readonly T[], index: number): T {
+  const item = items[index];
+  if (item === undefined) throw new Error(`expected an item at index ${index}`);
+  return item;
+}
+
 const person = (email: string, displayName: string | null, relatedTo: string[] = []): ContactSuggestion =>
   ({ email, displayName, sentCount: 0, receivedCount: 0, lastInteractedAt: "", pinned: false, relatedTo });
 
@@ -25,7 +34,7 @@ describe("EditCalendarEventDialog", () => {
   afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
   const event: ScheduleEvent = {
-    id: "meeting", accountId: accounts[0].email, calendarId: "primary", title: "Planning",
+    id: "meeting", accountId: account.email, calendarId: "primary", title: "Planning",
     start: "2026-10-01T09:00:00", end: "2026-10-01T10:30:00", allDay: false,
   };
 
@@ -77,7 +86,7 @@ describe("EditCalendarEventDialog", () => {
       expect(respond).toHaveBeenCalledWith(expect.objectContaining({ id: event.id }), "declined");
       // The answer is sent on its own; nothing is saved until Save Changes.
       expect(update).not.toHaveBeenCalled();
-      const you = within(screen.getByRole("region", { name: /guests?/ })).getAllByRole("listitem")[0];
+      const you = requiredAt(within(screen.getByRole("region", { name: /guests?/ })).getAllByRole("listitem"), 0);
       expect(within(you).getByText("You")).toBeInTheDocument();
       expect(within(you).getByText("Not going")).toBeInTheDocument();
     });
@@ -127,7 +136,7 @@ describe("EditCalendarEventDialog", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Title" }), { target: { value: "Updated occurrence" } });
     fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({ eventId: event.id, title: "Updated occurrence" })));
-    expect(update.mock.calls[0][0]).not.toHaveProperty("scope");
+    expect(requiredAt(update.mock.calls, 0)[0]).not.toHaveProperty("scope");
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith(event, "instance"));
   });
 
@@ -157,7 +166,7 @@ describe("EditCalendarEventDialog", () => {
     expect(screen.queryByRole("button", { name: "All Events" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     await waitFor(() => expect(update).toHaveBeenCalledOnce());
-    expect(update.mock.calls[0][0]).not.toHaveProperty("scope");
+    expect(requiredAt(update.mock.calls, 0)[0]).not.toHaveProperty("scope");
   });
 
   it("shows the duration in the time line and hides it for an invalid range", () => {
@@ -243,7 +252,7 @@ describe("EditCalendarEventDialog", () => {
     const column = screen.getByRole("region", { name: "5 guests" });
     const rows = within(column).getAllByRole("listitem");
     expect(rows).toHaveLength(5);
-    fireEvent.click(within(rows[4]).getByRole("button", { name: "Remove four@example.com" }));
+    fireEvent.click(within(requiredAt(rows, 4)).getByRole("button", { name: "Remove four@example.com" }));
     expect(screen.getByRole("heading", { name: "4 guests" })).toBeInTheDocument();
     expect(within(column).queryByText("four@example.com")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
@@ -256,7 +265,7 @@ describe("EditCalendarEventDialog", () => {
     expect(screen.getByRole("heading", { name: "3 guests" })).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Invite People" })).toBeVisible();
     const rows = within(screen.getByRole("region", { name: "3 guests" })).getAllByRole("listitem");
-    expect(within(rows[2]).getByRole("button", { name: "Remove two@example.com" })).toBeVisible();
+    expect(within(requiredAt(rows, 2)).getByRole("button", { name: "Remove two@example.com" })).toBeVisible();
   });
 
   it("shows the event's guests with their names, answers, and organizer in the guest column", () => {
@@ -270,13 +279,16 @@ describe("EditCalendarEventDialog", () => {
     const column = screen.getByRole("region", { name: "3 guests" });
     expect(column).toHaveTextContent("1 going, 1 not going, 1 awaiting");
     const rows = within(column).getAllByRole("listitem");
-    expect(within(rows[0]).getByText("You")).toBeInTheDocument();
-    expect(within(rows[0]).getByText("Not going")).toBeInTheDocument();
-    expect(within(rows[1]).getByText("Boss Lady")).toBeInTheDocument();
-    expect(within(rows[1]).getByText("Organizer")).toBeInTheDocument();
-    expect(within(rows[1]).getByText("Going")).toBeInTheDocument();
-    expect(within(rows[2]).getByText("Ana Diaz")).toBeInTheDocument();
-    expect(within(rows[2]).getByText("Awaiting")).toBeInTheDocument();
+    const you = requiredAt(rows, 0);
+    const boss = requiredAt(rows, 1);
+    const ana = requiredAt(rows, 2);
+    expect(within(you).getByText("You")).toBeInTheDocument();
+    expect(within(you).getByText("Not going")).toBeInTheDocument();
+    expect(within(boss).getByText("Boss Lady")).toBeInTheDocument();
+    expect(within(boss).getByText("Organizer")).toBeInTheDocument();
+    expect(within(boss).getByText("Going")).toBeInTheDocument();
+    expect(within(ana).getByText("Ana Diaz")).toBeInTheDocument();
+    expect(within(ana).getByText("Awaiting")).toBeInTheDocument();
   });
 
   it("says guests are notified only when the event has guests", () => {
@@ -375,7 +387,7 @@ describe("EditCalendarEventDialog", () => {
     render(<EditCalendarEventDialog event={{ ...event, attendees: ["priya@harborlight.example"] }} onClose={vi.fn()} onSaved={vi.fn()} />);
     fireEvent.change(screen.getByRole("combobox", { name: "Location" }), { target: { value: "priya" } });
     expect(await screen.findByRole("option", { name: "140 Kriess Rd, Butler, PA" })).toHaveAccessibleDescription("Priya Natarajan");
-    expect(lookup).toHaveBeenCalledWith(accounts[0].email, expect.anything());
+    expect(lookup).toHaveBeenCalledWith(account.email, expect.anything());
   });
 
   it("ranks Invite People suggestions by the event's account", async () => {
@@ -651,12 +663,12 @@ describe("CreateCalendarEventDialog", () => {
       initialInvitees={["priya@harborlight.example"]} onClose={vi.fn()} onCreated={vi.fn()} />);
     fireEvent.change(screen.getByRole("combobox", { name: "Location" }), { target: { value: "priya" } });
     expect(await screen.findByRole("option", { name: "140 Kriess Rd, Butler, PA" })).toHaveAccessibleDescription("Priya Natarajan");
-    expect(lookup).toHaveBeenCalledWith(accounts[0].email, expect.anything());
+    expect(lookup).toHaveBeenCalledWith(account.email, expect.anything());
   });
 
   it("saves a location chosen from the calendar's places", async () => {
     vi.spyOn(mailClient, "searchEventLocations").mockResolvedValue(["Alloy 26, 100 S Commons, Pittsburgh, PA"]);
-    const create = vi.spyOn(mailClient, "createCalendarEvent").mockResolvedValue({ id: "saved", accountId: accounts[0].email, title: "Cowork",
+    const create = vi.spyOn(mailClient, "createCalendarEvent").mockResolvedValue({ id: "saved", accountId: account.email, title: "Cowork",
       start: new Date(2026, 9, 1, 9).toISOString(), end: new Date(2026, 9, 1, 10).toISOString(), allDay: false });
     render(<CreateCalendarEventDialog start={new Date(2026, 9, 1, 9)} end={new Date(2026, 9, 1, 10)} accounts={accounts} calendars={calendars}
       initialTitle="Cowork" onClose={vi.fn()} onCreated={vi.fn()} />);
@@ -667,7 +679,7 @@ describe("CreateCalendarEventDialog", () => {
   });
 
   it("starts from a meeting suggestion's details and still creates only on submit", async () => {
-    const saved: ScheduleEvent = { id: "saved", accountId: accounts[0].email, calendarId: "primary", title: "Website kickoff",
+    const saved: ScheduleEvent = { id: "saved", accountId: account.email, calendarId: "primary", title: "Website kickoff",
       start: new Date(2026, 9, 1, 15, 0).toISOString(), end: new Date(2026, 9, 1, 15, 30).toISOString(), allDay: false };
     const create = vi.spyOn(mailClient, "createCalendarEvent").mockResolvedValue(saved);
     const onCreated = vi.fn();
@@ -706,7 +718,7 @@ describe("CreateCalendarEventDialog", () => {
   });
 
   it("keeps a date-only suggestion timed, preserves its dates, and requires both times", async () => {
-    const saved: ScheduleEvent = { id: "saved", accountId: accounts[0].email, title: "Lunch",
+    const saved: ScheduleEvent = { id: "saved", accountId: account.email, title: "Lunch",
       start: new Date(2026, 10, 7, 12).toISOString(), end: new Date(2026, 10, 7, 13).toISOString(), allDay: false };
     const create = vi.spyOn(mailClient, "createCalendarEvent").mockResolvedValue(saved);
     render(<CreateCalendarEventDialog start={new Date(2026, 10, 7)} end={new Date(2026, 10, 7)}
@@ -737,7 +749,7 @@ describe("CreateCalendarEventDialog", () => {
   });
 
   it("lets the user explicitly choose all day for an unknown time without inventing times when switching back", async () => {
-    const create = vi.spyOn(mailClient, "createCalendarEvent").mockResolvedValue({ id: "saved", accountId: accounts[0].email,
+    const create = vi.spyOn(mailClient, "createCalendarEvent").mockResolvedValue({ id: "saved", accountId: account.email,
       title: "Lunch", start: "2026-11-07", end: "2026-11-08", allDay: true });
     render(<CreateCalendarEventDialog start={new Date(2026, 10, 7)} end={new Date(2026, 10, 7)}
       accounts={accounts} calendars={calendars} initialTitle="Lunch" initialTimeUnspecified
@@ -755,7 +767,7 @@ describe("CreateCalendarEventDialog", () => {
   });
 
   it("creates an explicitly all-day event with a location", async () => {
-    const saved: ScheduleEvent = { id: "saved", accountId: accounts[0].email, calendarId: "primary", title: "Girls group bonfire",
+    const saved: ScheduleEvent = { id: "saved", accountId: account.email, calendarId: "primary", title: "Girls group bonfire",
       start: "2026-11-07", end: "2026-11-08", allDay: true };
     const create = vi.spyOn(mailClient, "createCalendarEvent").mockResolvedValue(saved);
     render(<CreateCalendarEventDialog
@@ -780,11 +792,11 @@ describe("CreateCalendarEventDialog", () => {
     await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({
       start: "2026-11-07", end: "2026-11-08", allDay: true, location: "Glenn's house", attendees: [],
     })));
-    expect(create.mock.calls[0][0]).not.toHaveProperty("sourceMessageId");
+    expect(requiredAt(create.mock.calls, 0)[0]).not.toHaveProperty("sourceMessageId");
   });
 
   it("switches between all-day and timed before creating", async () => {
-    const create = vi.spyOn(mailClient, "createCalendarEvent").mockResolvedValue({ id: "saved", accountId: accounts[0].email, title: "Planning",
+    const create = vi.spyOn(mailClient, "createCalendarEvent").mockResolvedValue({ id: "saved", accountId: account.email, title: "Planning",
       start: "2026-10-01", end: "2026-10-02", allDay: true });
     render(<CreateCalendarEventDialog start={new Date(2026, 9, 1, 15, 0)} end={new Date(2026, 9, 1, 15, 30)} accounts={accounts}
       calendars={calendars} initialTitle="Planning" onClose={vi.fn()} onCreated={vi.fn()} />);
@@ -806,7 +818,7 @@ describe("CreateCalendarEventDialog", () => {
 
   it("shows invitees as badges, commits an unfinished address on Cmd+Enter, and keeps text that isn't an address out of the badges", async () => {
     vi.spyOn(mailClient, "listInviteeSuggestions").mockResolvedValue([]);
-    const saved: ScheduleEvent = { id: "saved", accountId: accounts[0].email, calendarId: "primary", title: "Sync",
+    const saved: ScheduleEvent = { id: "saved", accountId: account.email, calendarId: "primary", title: "Sync",
       start: new Date(2026, 9, 1, 15, 0).toISOString(), end: new Date(2026, 9, 1, 15, 30).toISOString(), allDay: false };
     const create = vi.spyOn(mailClient, "createCalendarEvent").mockResolvedValue(saved);
     render(<CreateCalendarEventDialog start={new Date(2026, 9, 1, 15, 0)} end={new Date(2026, 9, 1, 15, 30)} accounts={accounts}
@@ -859,7 +871,7 @@ describe("CreateCalendarEventDialog", () => {
 
   it("marks a suggested invitee that isn't an address and refuses to create until it's removed", async () => {
     vi.spyOn(mailClient, "listInviteeSuggestions").mockResolvedValue([]);
-    const saved: ScheduleEvent = { id: "saved", accountId: accounts[0].email, calendarId: "primary", title: "Sync",
+    const saved: ScheduleEvent = { id: "saved", accountId: account.email, calendarId: "primary", title: "Sync",
       start: new Date(2026, 9, 1, 15, 0).toISOString(), end: new Date(2026, 9, 1, 15, 30).toISOString(), allDay: false };
     const create = vi.spyOn(mailClient, "createCalendarEvent").mockResolvedValue(saved);
     render(<CreateCalendarEventDialog start={new Date(2026, 9, 1, 15, 0)} end={new Date(2026, 9, 1, 15, 30)} accounts={accounts}
@@ -885,7 +897,7 @@ describe("CreateCalendarEventDialog", () => {
       person("jane.doe@work.example", "Jane Doe"),
       person("janet@example.com", null),
     ]);
-    const saved: ScheduleEvent = { id: "saved", accountId: accounts[0].email, calendarId: "primary", title: "Sync",
+    const saved: ScheduleEvent = { id: "saved", accountId: account.email, calendarId: "primary", title: "Sync",
       start: new Date(2026, 9, 1, 15, 0).toISOString(), end: new Date(2026, 9, 1, 15, 30).toISOString(), allDay: false };
     const create = vi.spyOn(mailClient, "createCalendarEvent").mockResolvedValue(saved);
     const onClose = vi.fn();
@@ -944,7 +956,7 @@ describe("CreateCalendarEventDialog", () => {
       ] },
       { id: "empty", name: "Boardgames", members: [] },
     ]);
-    const saved: ScheduleEvent = { id: "saved", accountId: accounts[0].email, calendarId: "primary", title: "Sync",
+    const saved: ScheduleEvent = { id: "saved", accountId: account.email, calendarId: "primary", title: "Sync",
       start: new Date(2026, 9, 1, 15, 0).toISOString(), end: new Date(2026, 9, 1, 15, 30).toISOString(), allDay: false };
     const create = vi.spyOn(mailClient, "createCalendarEvent").mockResolvedValue(saved);
     render(<CreateCalendarEventDialog start={new Date(2026, 9, 1, 15, 0)} end={new Date(2026, 9, 1, 15, 30)} accounts={accounts}
@@ -975,9 +987,9 @@ describe("CreateCalendarEventDialog", () => {
       person("omar@example.com", "Omar Ali", ["jane@example.com"]),
     ]);
     vi.spyOn(mailClient, "listContactGroupRecipients").mockResolvedValue([]);
-    const work: CalendarOption = { ...calendars[0], id: "team", accountId: "work@example.com", name: "Team", primary: false };
+    const work: CalendarOption = { ...primaryCalendar, id: "team", accountId: "work@example.com", name: "Team", primary: false };
     render(<CreateCalendarEventDialog start={new Date(2026, 9, 1, 15, 0)} end={new Date(2026, 9, 1, 15, 30)}
-      accounts={[...accounts, { ...accounts[0], email: "work@example.com" }]} calendars={[...calendars, work]}
+      accounts={[...accounts, { ...account, email: "work@example.com" }]} calendars={[...calendars, work]}
       initialInvitees={["jane@example.com"]} onClose={vi.fn()} onCreated={vi.fn()} />);
     const input = screen.getByRole("textbox", { name: "Invite People" });
 
@@ -1009,7 +1021,7 @@ describe("CreateCalendarEventDialog", () => {
 
   it("defaults to a visible writable calendar ahead of a hidden primary", () => {
     render(<CreateCalendarEventDialog start={new Date(2026, 9, 1, 9)} end={new Date(2026, 9, 1, 10)} accounts={accounts}
-      calendars={[{ ...calendars[0], selected: false }, { ...calendars[0], id: "classes", primary: false }]}
+      calendars={[{ ...primaryCalendar, selected: false }, { ...primaryCalendar, id: "classes", primary: false }]}
       onClose={vi.fn()} onCreated={vi.fn()} />);
     expect(screen.getByLabelText("Calendar")).toHaveValue("you@example.com\nclasses");
   });
@@ -1018,8 +1030,8 @@ describe("CreateCalendarEventDialog", () => {
     const twoAccounts: CalendarAccount[] = [...accounts, { email: "work@example.com", connectedAt: "2026-09-01T00:00:00Z", status: "connected" }];
     render(<CreateCalendarEventDialog start={new Date(2026, 9, 1, 9)} end={new Date(2026, 9, 1, 10)} accounts={twoAccounts}
       calendars={[
-        { ...calendars[0], id: "family", name: "Family", primary: false },
-        calendars[0],
+        { ...primaryCalendar, id: "family", name: "Family", primary: false },
+        primaryCalendar,
         { id: "team", accountId: "work@example.com", name: "Team", primary: false, selected: true, writable: true },
         { id: "work", accountId: "work@example.com", name: "Work", primary: true, selected: true, writable: true },
       ]}
@@ -1028,8 +1040,8 @@ describe("CreateCalendarEventDialog", () => {
     expect(select).toHaveValue("work@example.com\nwork");
     const groups = within(select).getAllByRole("group");
     expect(groups.map((group) => group.getAttribute("label"))).toEqual(["Primary Calendars", "Other Calendars"]);
-    expect(within(groups[0]).getAllByRole("option").map((option) => option.textContent)).toEqual(["You · you@example.com", "Work · work@example.com"]);
-    expect(within(groups[1]).getAllByRole("option").map((option) => option.textContent)).toEqual(["Family · you@example.com", "Team · work@example.com"]);
+    expect(within(requiredAt(groups, 0)).getAllByRole("option").map((option) => option.textContent)).toEqual(["You · you@example.com", "Work · work@example.com"]);
+    expect(within(requiredAt(groups, 1)).getAllByRole("option").map((option) => option.textContent)).toEqual(["Family · you@example.com", "Team · work@example.com"]);
   });
 
   it("lists calendars without headings when none or all are primary", () => {
@@ -1046,8 +1058,8 @@ describe("CreateCalendarEventDialog", () => {
     const create = vi.spyOn(mailClient, "createCalendarEvent").mockResolvedValue({} as ScheduleEvent);
     const onCreated = vi.fn();
     render(<CreateCalendarEventDialog start={new Date(2026, 9, 1, 9)} end={new Date(2026, 9, 1, 10)} accounts={accounts}
-      calendars={[...calendars, { ...calendars[0], id: "classes", primary: false, selected: false },
-        { ...calendars[0], id: "other-account", accountId: "someone@example.com" }]}
+      calendars={[...calendars, { ...primaryCalendar, id: "classes", primary: false, selected: false },
+        { ...primaryCalendar, id: "other-account", accountId: "someone@example.com" }]}
       initialTitle="Class" onClose={vi.fn()} onCreated={onCreated} />);
     fireEvent.change(screen.getByLabelText("Calendar"), { target: { value: "you@example.com\nclasses" } });
     expect(screen.getByText("This calendar will be shown in your schedule.")).toBeInTheDocument();
@@ -1064,7 +1076,7 @@ describe("CreateCalendarEventDialog", () => {
     const create = vi.spyOn(mailClient, "createCalendarEvent");
     const onCreated = vi.fn();
     render(<CreateCalendarEventDialog start={new Date(2026, 9, 1, 9)} end={new Date(2026, 9, 1, 10)} accounts={accounts}
-      calendars={[{ ...calendars[0], selected: false }]} initialTitle="Class" onClose={vi.fn()} onCreated={onCreated} />);
+      calendars={[{ ...primaryCalendar, selected: false }]} initialTitle="Class" onClose={vi.fn()} onCreated={onCreated} />);
     fireEvent.click(screen.getByRole("button", { name: "Create Event" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Calendar selection failed");
     expect(create).not.toHaveBeenCalled();
