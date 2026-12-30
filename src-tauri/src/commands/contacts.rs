@@ -8,8 +8,8 @@ use tauri::State;
 
 use crate::{contact_interchange, db, models, sender_trust};
 use crate::{
-    database_result, kick_replicated_sync, record_synced_value, run_database_task, AppError,
-    AppResult, AppState,
+    database_result, kick_replicated_sync, record_local_entity_write_with, run_database_task,
+    AppError, AppResult, AppState,
 };
 
 #[tauri::command]
@@ -116,37 +116,39 @@ pub(crate) async fn get_contact_time_zone(
     run_database_task(move || database.contact_time_zone(&email)).await
 }
 
-#[tauri::command(async)]
-pub(crate) fn set_contact_time_zone(
+#[tauri::command]
+pub(crate) async fn set_contact_time_zone(
     email: String,
     display_name: Option<String>,
     time_zone: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    if let Some(profile) = state.database.set_contact_time_zone(
-        &email,
-        display_name.as_deref(),
-        time_zone.as_deref(),
-    )? {
-        record_synced_contact(&state, &profile)?;
-    }
-    Ok(())
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    run_database_task(move || -> AppResult<()> {
+        if let Some(profile) =
+            database.set_contact_time_zone(&email, display_name.as_deref(), time_zone.as_deref())?
+        {
+            record_synced_contact_with(&database, &replicated, &profile)?;
+        }
+        Ok(())
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub(crate) fn save_contact_profile(
+#[tauri::command]
+pub(crate) async fn save_contact_profile(
     request: SaveContactRequest,
     state: State<'_, AppState>,
 ) -> AppResult<ContactProfile> {
-    let profile = state.database.save_contact_profile(&request)?;
-    record_synced_value(
-        &state,
-        threestrands_sync_protocol::EntityType::Contact,
-        &profile.id,
-        &ContactRecord::from(&profile),
-        None,
-    )?;
-    Ok(profile)
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    run_database_task(move || -> AppResult<ContactProfile> {
+        let profile = database.save_contact_profile(&request)?;
+        record_synced_contact_with(&database, &replicated, &profile)?;
+        Ok(profile)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -278,9 +280,14 @@ pub(crate) async fn list_keep_in_touch(
     run_database_task(move || database.list_keep_in_touch()).await
 }
 
-fn record_synced_contact(state: &State<'_, AppState>, profile: &ContactProfile) -> AppResult<()> {
-    record_synced_value(
-        state,
+fn record_synced_contact_with(
+    database: &crate::db::Database,
+    replicated: &crate::replicated_sync::ReplicatedSync,
+    profile: &ContactProfile,
+) -> AppResult<()> {
+    record_local_entity_write_with(
+        database,
+        replicated,
         threestrands_sync_protocol::EntityType::Contact,
         &profile.id,
         &ContactRecord::from(profile),
@@ -288,67 +295,95 @@ fn record_synced_contact(state: &State<'_, AppState>, profile: &ContactProfile) 
     )
 }
 
-#[tauri::command(async)]
-pub(crate) fn set_keep_in_touch(
+#[tauri::command]
+pub(crate) async fn set_keep_in_touch(
     ids: Vec<String>,
     interval_days: Option<i64>,
     state: State<'_, AppState>,
 ) -> AppResult<Vec<ContactProfile>> {
-    let profiles = state.database.set_keep_in_touch(&ids, interval_days)?;
-    for profile in &profiles {
-        record_synced_contact(&state, profile)?;
-    }
-    Ok(profiles)
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    run_database_task(move || -> AppResult<Vec<ContactProfile>> {
+        let profiles = database.set_keep_in_touch(&ids, interval_days)?;
+        for profile in &profiles {
+            record_synced_contact_with(&database, &replicated, profile)?;
+        }
+        Ok(profiles)
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub(crate) fn snooze_keep_in_touch(
+#[tauri::command]
+pub(crate) async fn snooze_keep_in_touch(
     id: String,
     until: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<ContactProfile> {
-    let profile = state.database.snooze_keep_in_touch(&id, until.as_deref())?;
-    record_synced_contact(&state, &profile)?;
-    Ok(profile)
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    run_database_task(move || -> AppResult<ContactProfile> {
+        let profile = database.snooze_keep_in_touch(&id, until.as_deref())?;
+        record_synced_contact_with(&database, &replicated, &profile)?;
+        Ok(profile)
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub(crate) fn mark_contacted(id: String, state: State<'_, AppState>) -> AppResult<ContactProfile> {
-    let profile = state.database.mark_contacted(&id)?;
-    record_synced_contact(&state, &profile)?;
-    Ok(profile)
+#[tauri::command]
+pub(crate) async fn mark_contacted(
+    id: String,
+    state: State<'_, AppState>,
+) -> AppResult<ContactProfile> {
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    run_database_task(move || -> AppResult<ContactProfile> {
+        let profile = database.mark_contacted(&id)?;
+        record_synced_contact_with(&database, &replicated, &profile)?;
+        Ok(profile)
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub(crate) fn delete_contact_profile(id: String, state: State<'_, AppState>) -> AppResult<()> {
-    let groups = state.database.contact_group_ids_for_contact(&id)?;
-    state.database.delete_contact_profile(&id)?;
-    state
-        .database
-        .record_local_entity_deletion(threestrands_sync_protocol::EntityType::Contact, &id)?;
-    for group_id in groups {
-        let fields = std::collections::BTreeSet::from([db::contact_groups::member_field(&id)]);
-        record_contact_group_fields(&state, &group_id, fields)?;
-    }
+#[tauri::command]
+pub(crate) async fn delete_contact_profile(
+    id: String,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    run_database_task(move || -> AppResult<()> {
+        let groups = database.contact_group_ids_for_contact(&id)?;
+        database.delete_contact_profile(&id)?;
+        database
+            .record_local_entity_deletion(threestrands_sync_protocol::EntityType::Contact, &id)?;
+        for group_id in groups {
+            let fields = std::collections::BTreeSet::from([db::contact_groups::member_field(&id)]);
+            record_contact_group_fields_with(&database, &replicated, &group_id, fields)?;
+        }
+        Ok(())
+    })
+    .await?;
     kick_replicated_sync(&state);
     Ok(())
 }
 
 /// Replicates the named fields of a group's sync record. A removed member
 /// is absent from the record, so naming its field unsets it.
-fn record_contact_group_fields(
-    state: &State<'_, AppState>,
+fn record_contact_group_fields_with(
+    database: &crate::db::Database,
+    replicated: &crate::replicated_sync::ReplicatedSync,
     id: &str,
     fields: std::collections::BTreeSet<String>,
 ) -> AppResult<()> {
     if fields.is_empty() {
         return Ok(());
     }
-    let Some(record) = state.database.contact_group_record(id)? else {
+    let Some(record) = database.contact_group_record(id)? else {
         return Ok(());
     };
-    record_synced_value(
-        state,
+    record_local_entity_write_with(
+        database,
+        replicated,
         threestrands_sync_protocol::EntityType::ContactGroup,
         id,
         &record,
@@ -356,14 +391,15 @@ fn record_contact_group_fields(
     )
 }
 
-fn record_contact_group_write(
-    state: &State<'_, AppState>,
+fn record_contact_group_write_with(
+    database: &crate::db::Database,
+    replicated: &crate::replicated_sync::ReplicatedSync,
     write: db::contact_groups::ContactGroupWrite,
 ) -> AppResult<ContactGroup> {
     for profile in &write.saved_contacts {
-        record_synced_contact(state, profile)?;
+        record_synced_contact_with(database, replicated, profile)?;
     }
-    record_contact_group_fields(state, &write.group.id, write.fields)?;
+    record_contact_group_fields_with(database, replicated, &write.group.id, write.fields)?;
     Ok(write.group)
 }
 
@@ -383,8 +419,8 @@ pub(crate) async fn list_contact_group_recipients(
     run_database_task(move || database.list_contact_group_recipients()).await
 }
 
-#[tauri::command(async)]
-pub(crate) fn create_contact_group(
+#[tauri::command]
+pub(crate) async fn create_contact_group(
     name: String,
     contact_ids: Vec<String>,
     emails: Vec<String>,
@@ -392,72 +428,96 @@ pub(crate) fn create_contact_group(
     icon: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<ContactGroup> {
-    let write = state.database.create_contact_group(
-        &name,
-        &contact_ids,
-        &emails,
-        color.as_deref(),
-        icon.as_deref(),
-    )?;
-    record_contact_group_write(&state, write)
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    run_database_task(move || -> AppResult<ContactGroup> {
+        let write = database.create_contact_group(
+            &name,
+            &contact_ids,
+            &emails,
+            color.as_deref(),
+            icon.as_deref(),
+        )?;
+        record_contact_group_write_with(&database, &replicated, write)
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub(crate) fn rename_contact_group(
+#[tauri::command]
+pub(crate) async fn rename_contact_group(
     id: String,
     name: String,
     state: State<'_, AppState>,
 ) -> AppResult<ContactGroup> {
-    let write = state.database.rename_contact_group(&id, &name)?;
-    record_contact_group_write(&state, write)
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    run_database_task(move || -> AppResult<ContactGroup> {
+        let write = database.rename_contact_group(&id, &name)?;
+        record_contact_group_write_with(&database, &replicated, write)
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub(crate) fn update_contact_group(
+#[tauri::command]
+pub(crate) async fn update_contact_group(
     id: String,
     name: String,
     color: Option<String>,
     icon: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<ContactGroup> {
-    let write =
-        state
-            .database
-            .update_contact_group(&id, &name, color.as_deref(), icon.as_deref())?;
-    record_contact_group_write(&state, write)
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    run_database_task(move || -> AppResult<ContactGroup> {
+        let write = database.update_contact_group(&id, &name, color.as_deref(), icon.as_deref())?;
+        record_contact_group_write_with(&database, &replicated, write)
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub(crate) fn add_contact_group_members(
+#[tauri::command]
+pub(crate) async fn add_contact_group_members(
     id: String,
     contact_ids: Vec<String>,
     emails: Vec<String>,
     state: State<'_, AppState>,
 ) -> AppResult<ContactGroup> {
-    let write = state
-        .database
-        .add_contact_group_members(&id, &contact_ids, &emails)?;
-    record_contact_group_write(&state, write)
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    run_database_task(move || -> AppResult<ContactGroup> {
+        let write = database.add_contact_group_members(&id, &contact_ids, &emails)?;
+        record_contact_group_write_with(&database, &replicated, write)
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub(crate) fn remove_contact_group_members(
+#[tauri::command]
+pub(crate) async fn remove_contact_group_members(
     id: String,
     contact_ids: Vec<String>,
     state: State<'_, AppState>,
 ) -> AppResult<ContactGroup> {
-    let write = state
-        .database
-        .remove_contact_group_members(&id, &contact_ids)?;
-    record_contact_group_write(&state, write)
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    run_database_task(move || -> AppResult<ContactGroup> {
+        let write = database.remove_contact_group_members(&id, &contact_ids)?;
+        record_contact_group_write_with(&database, &replicated, write)
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub(crate) fn delete_contact_group(id: String, state: State<'_, AppState>) -> AppResult<()> {
-    state.database.delete_contact_group(&id)?;
-    state
-        .database
-        .record_local_entity_deletion(threestrands_sync_protocol::EntityType::ContactGroup, &id)?;
+#[tauri::command]
+pub(crate) async fn delete_contact_group(id: String, state: State<'_, AppState>) -> AppResult<()> {
+    let database = state.database.clone();
+    run_database_task(move || -> AppResult<()> {
+        database.delete_contact_group(&id)?;
+        database.record_local_entity_deletion(
+            threestrands_sync_protocol::EntityType::ContactGroup,
+            &id,
+        )?;
+        Ok(())
+    })
+    .await?;
     kick_replicated_sync(&state);
     Ok(())
 }
@@ -613,67 +673,59 @@ pub(crate) async fn list_contact_tasks(
     run_database_task(move || database.list_contact_tasks(&id)).await
 }
 
-#[tauri::command(async)]
-pub(crate) fn pin_contact(
+#[tauri::command]
+pub(crate) async fn pin_contact(
     account_id: String,
     email: String,
     display_name: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    database_result(
-        state
-            .database
-            .pin_contact(&account_id, &email, display_name.as_deref()),
-    )?;
-    if let Some(profile) = state
-        .database
-        .list_contact_profiles(&email, 100)?
-        .into_iter()
-        .find(|profile| {
-            profile
-                .addresses
-                .iter()
-                .any(|address| address.eq_ignore_ascii_case(&email))
-        })
-    {
-        record_synced_value(
-            &state,
-            threestrands_sync_protocol::EntityType::Contact,
-            &profile.id,
-            &ContactRecord::from(&profile),
-            None,
-        )?;
-    }
-    Ok(())
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    run_database_task(move || -> AppResult<()> {
+        database_result(database.pin_contact(&account_id, &email, display_name.as_deref()))?;
+        if let Some(profile) = database
+            .list_contact_profiles(&email, 100)?
+            .into_iter()
+            .find(|profile| {
+                profile
+                    .addresses
+                    .iter()
+                    .any(|address| address.eq_ignore_ascii_case(&email))
+            })
+        {
+            record_synced_contact_with(&database, &replicated, &profile)?;
+        }
+        Ok(())
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub(crate) fn unpin_contact(
+#[tauri::command]
+pub(crate) async fn unpin_contact(
     account_id: String,
     email: String,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    database_result(state.database.unpin_contact(&account_id, &email))?;
-    if let Some(profile) = state
-        .database
-        .list_contact_profiles(&email, 100)?
-        .into_iter()
-        .find(|profile| {
-            profile
-                .addresses
-                .iter()
-                .any(|address| address.eq_ignore_ascii_case(&email))
-        })
-    {
-        if !profile.id.starts_with("derived:") {
-            record_synced_value(
-                &state,
-                threestrands_sync_protocol::EntityType::Contact,
-                &profile.id,
-                &ContactRecord::from(&profile),
-                None,
-            )?;
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    run_database_task(move || -> AppResult<()> {
+        database_result(database.unpin_contact(&account_id, &email))?;
+        if let Some(profile) = database
+            .list_contact_profiles(&email, 100)?
+            .into_iter()
+            .find(|profile| {
+                profile
+                    .addresses
+                    .iter()
+                    .any(|address| address.eq_ignore_ascii_case(&email))
+            })
+        {
+            if !profile.id.starts_with("derived:") {
+                record_synced_contact_with(&database, &replicated, &profile)?;
+            }
         }
-    }
-    Ok(())
+        Ok(())
+    })
+    .await
 }

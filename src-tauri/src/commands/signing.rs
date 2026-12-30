@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use serde::Serialize;
 use tauri::State;
 
-use crate::{AppError, AppResult, AppState};
+use crate::{run_database_task, AppError, AppResult, AppState};
 
 /// One signable certificate for an address, as the UI shows it.
 /// Carries metadata only — never key material or certificate bytes
@@ -108,7 +108,14 @@ pub(crate) async fn get_signing_preferences(
     let signing_route = signing_route::inspect(&state.database, &account)
         .await
         .map_err(AppError::message)?;
-    let preference = match state.database.signing_preference(&account, &address)? {
+    let database = state.database.clone();
+    let account_for_read = account.clone();
+    let address_for_read = address.clone();
+    let preference = match run_database_task(move || {
+        database.signing_preference(&account_for_read, &address_for_read)
+    })
+    .await?
+    {
         Some(preference) => preference,
         None => crate::db::SigningPreference {
             account_id: account,
@@ -126,35 +133,38 @@ pub(crate) async fn get_signing_preferences(
 /// Stores the signing preference for one sending identity (sign by
 /// default, and optionally the pinned certificate fingerprint) and
 /// returns what was stored.
-#[tauri::command(async)]
-pub(crate) fn set_signing_preferences(
+#[tauri::command]
+pub(crate) async fn set_signing_preferences(
     account: String,
     address: String,
     sign_by_default: bool,
     certificate_fingerprint: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<SigningView> {
-    let signing_route =
-        signing_route::current(&state.database, &account).map_err(AppError::message)?;
-    if sign_by_default
-        && signing_route == Route::ProtonBridge
-        && !state
-            .database
-            .signing_preference(&account, &address)?
-            .is_some_and(|p| p.sign_by_default)
-    {
-        return Err(AppError::message(signing_route::BLOCKED));
-    }
-    let preference = state.database.set_signing_preference(
-        &account,
-        &address,
-        sign_by_default,
-        certificate_fingerprint.as_deref(),
-    )?;
-    Ok(SigningView {
-        preference,
-        signing_route,
+    let database = state.database.clone();
+    run_database_task(move || -> AppResult<SigningView> {
+        let signing_route =
+            signing_route::current(&database, &account).map_err(AppError::message)?;
+        if sign_by_default
+            && signing_route == Route::ProtonBridge
+            && !database
+                .signing_preference(&account, &address)?
+                .is_some_and(|p| p.sign_by_default)
+        {
+            return Err(AppError::message(signing_route::BLOCKED));
+        }
+        let preference = database.set_signing_preference(
+            &account,
+            &address,
+            sign_by_default,
+            certificate_fingerprint.as_deref(),
+        )?;
+        Ok(SigningView {
+            preference,
+            signing_route,
+        })
     })
+    .await
 }
 
 /// Largest PKCS#12 file the picker accepts, matching the parser's
@@ -337,7 +347,8 @@ pub(crate) async fn remove_signing_identity(
         .map_err(|error| {
             AppError::message(format!("Removing the signing identity failed: {error}"))
         })??;
-        state.database.clear_signing_certificate_pin(&fingerprint)?;
+        let database = state.database.clone();
+        run_database_task(move || database.clear_signing_certificate_pin(&fingerprint)).await?;
         Ok(())
     }
     #[cfg(not(any(target_os = "linux", test)))]

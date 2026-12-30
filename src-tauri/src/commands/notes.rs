@@ -39,24 +39,26 @@ pub(crate) async fn list_published_notes(
     run_database_task(move || database.list_published_notes(limit)).await
 }
 
-#[tauri::command(async)]
-pub(crate) fn set_note_starred(
+#[tauri::command]
+pub(crate) async fn set_note_starred(
     id: String,
     starred: bool,
     state: State<'_, AppState>,
 ) -> AppResult<Note> {
-    let note = state.database.set_note_starred(&id, starred)?;
+    let database = state.database.clone();
+    let note = run_database_task(move || database.set_note_starred(&id, starred)).await?;
     kick_replicated_sync(&state);
     Ok(note)
 }
 
-#[tauri::command(async)]
-pub(crate) fn set_note_exclude_from_ai(
+#[tauri::command]
+pub(crate) async fn set_note_exclude_from_ai(
     id: String,
     excluded: bool,
     state: State<'_, AppState>,
 ) -> AppResult<Note> {
-    let note = state.database.set_note_exclude_from_ai(&id, excluded)?;
+    let database = state.database.clone();
+    let note = run_database_task(move || database.set_note_exclude_from_ai(&id, excluded)).await?;
     kick_replicated_sync(&state);
     Ok(note)
 }
@@ -107,65 +109,75 @@ pub(crate) async fn get_daily_note(
     run_database_task(move || database.get_daily_note(&date)).await
 }
 
-#[tauri::command(async)]
-pub(crate) fn create_note(
+#[tauri::command]
+pub(crate) async fn create_note(
     request: CreateNoteRequest,
     state: State<'_, AppState>,
 ) -> AppResult<Note> {
-    let note = state.database.create_note(&request.title, &request.body)?;
+    let database = state.database.clone();
+    let note =
+        run_database_task(move || database.create_note(&request.title, &request.body)).await?;
     kick_replicated_sync(&state);
     Ok(note)
 }
 
-#[tauri::command(async)]
-pub(crate) fn update_note(
+#[tauri::command]
+pub(crate) async fn update_note(
     request: UpdateNoteRequest,
     state: State<'_, AppState>,
 ) -> AppResult<NoteSave> {
-    let outcome = state.database.save_note(
-        &request.id,
-        &request.title,
-        &request.body,
-        &request.expected_updated_at,
-    )?;
+    let database = state.database.clone();
+    let outcome = run_database_task(move || {
+        database.save_note(
+            &request.id,
+            &request.title,
+            &request.body,
+            &request.expected_updated_at,
+        )
+    })
+    .await?;
     // Text saves while typing ride the next periodic sync (every 30
     // seconds) instead of each re-uploading the snapshot; quitting syncs
     // once more (`finish_exit`).
     Ok(outcome)
 }
 
-#[tauri::command(async)]
-pub(crate) fn save_daily_note(
+#[tauri::command]
+pub(crate) async fn save_daily_note(
     date: String,
     body: String,
     expected_updated_at: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<NoteSave> {
-    let outcome =
-        state
-            .database
-            .save_daily_note_edit(&date, &body, expected_updated_at.as_deref())?;
+    let database = state.database.clone();
+    let outcome = run_database_task(move || {
+        database.save_daily_note_edit(&date, &body, expected_updated_at.as_deref())
+    })
+    .await?;
     // Like `update_note`, this waits for the next periodic sync.
     Ok(outcome)
 }
 
-#[tauri::command(async)]
-pub(crate) fn trash_note(id: String, state: State<'_, AppState>) -> AppResult<Note> {
-    let note = state.database.trash_note(&id)?;
+#[tauri::command]
+pub(crate) async fn trash_note(id: String, state: State<'_, AppState>) -> AppResult<Note> {
+    let database = state.database.clone();
+    let note = run_database_task(move || database.trash_note(&id)).await?;
     kick_replicated_sync(&state);
     Ok(note)
 }
 
-#[tauri::command(async)]
-pub(crate) fn restore_note(id: String, state: State<'_, AppState>) -> AppResult<Note> {
-    let note = state.database.restore_note(&id)?;
+#[tauri::command]
+pub(crate) async fn restore_note(id: String, state: State<'_, AppState>) -> AppResult<Note> {
+    let database = state.database.clone();
+    let note = run_database_task(move || database.restore_note(&id)).await?;
     kick_replicated_sync(&state);
     Ok(note)
 }
 
-#[tauri::command(async)]
-pub(crate) fn delete_note(id: String, state: State<'_, AppState>) -> AppResult<()> {
-    state.database.delete_note(&id)?;
+#[tauri::command]
+pub(crate) async fn delete_note(id: String, state: State<'_, AppState>) -> AppResult<()> {
+    let database = state.database.clone();
+    run_database_task(move || database.delete_note(&id)).await?;
     kick_replicated_sync(&state);
     Ok(())
 }

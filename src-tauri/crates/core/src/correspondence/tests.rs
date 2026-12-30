@@ -664,7 +664,7 @@ async fn bridge_probe_blocks_default_signing_before_key_access_until_smtp_change
         signing_route::{inspect, Route},
     };
     use crate::test_util::smtp_server::{start_with_org, Script};
-    let db = database();
+    let db = std::sync::Arc::new(database());
     let account = db.compose_identity().unwrap();
     let server = start_with_org(Script::Accept, false, Some("Proton AG")).await;
     let mut settings = crate::test_util::fixtures::imap_settings();

@@ -30,7 +30,7 @@ use crate::org_channels::{
     OrgSecretStore, S3SourceConfig, DEFAULT_MANIFEST_FILENAME,
 };
 use crate::s3_transport::{S3Config, S3Credentials, S3Transport};
-use crate::{AppError, AppResult, AppState};
+use crate::{run_database_task, AppError, AppResult, AppState};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -535,11 +535,12 @@ fn export_managed_org_join_code_with(
     encode_org_code(&org_code).map_err(|err| AppError::message(err.to_string()))
 }
 
-#[tauri::command(async)]
-pub(crate) fn list_org_subscriptions(
+#[tauri::command]
+pub(crate) async fn list_org_subscriptions(
     state: State<'_, AppState>,
 ) -> AppResult<Vec<OrgSubscriptionSummary>> {
-    let records = state.database.list_org_subscriptions()?;
+    let database = state.database.clone();
+    let records = run_database_task(move || database.list_org_subscriptions()).await?;
     Ok(records.into_iter().map(subscription_summary).collect())
 }
 
@@ -558,16 +559,24 @@ pub(crate) async fn poll_org_subscription_now(
     )
     .await
     .map_err(AppError::message)?;
-    let record = state
-        .database
-        .get_org_subscription(&org_id)?
+    let database = state.database.clone();
+    let record = run_database_task(move || database.get_org_subscription(&org_id))
+        .await?
         .ok_or_else(|| AppError::message("Organization subscription not found."))?;
     Ok(subscription_summary(record))
 }
 
-#[tauri::command(async)]
-pub(crate) fn unsubscribe_org_channel(org_id: String, state: State<'_, AppState>) -> AppResult<()> {
-    unsubscribe_org_channel_with(&state.database, &KeychainOrgSecretStore, &org_id)
+#[tauri::command]
+pub(crate) async fn unsubscribe_org_channel(
+    org_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    let database = state.database.clone();
+    run_database_task(move || {
+        let secrets = KeychainOrgSecretStore;
+        unsubscribe_org_channel_with(&database, &secrets, &org_id)
+    })
+    .await
 }
 
 fn unsubscribe_org_channel_with(
@@ -593,11 +602,12 @@ fn unsubscribe_org_channel_with(
     Ok(())
 }
 
-#[tauri::command(async)]
-pub(crate) fn list_managed_org_channels(
+#[tauri::command]
+pub(crate) async fn list_managed_org_channels(
     state: State<'_, AppState>,
 ) -> AppResult<Vec<ManagedOrgChannelSummary>> {
-    let records = state.database.list_managed_org_channels()?;
+    let database = state.database.clone();
+    let records = run_database_task(move || database.list_managed_org_channels()).await?;
     Ok(records.into_iter().map(managed_summary).collect())
 }
 
@@ -635,7 +645,6 @@ pub(crate) async fn publish_managed_org_channel(
     rotate_signing_key: bool,
     state: State<'_, AppState>,
 ) -> AppResult<PublishOrgManifestResult> {
-    let secrets = KeychainOrgSecretStore;
     let (
         channel,
         envelope_bytes,
@@ -643,14 +652,23 @@ pub(crate) async fn publish_managed_org_channel(
         effective_client_ids,
         next_signing_key,
         next_verify_hex,
-    ) = prepare_manifest_for_publish(
-        &state.database,
-        &state.auth_config,
-        &secrets,
-        &org_id,
-        client_ids,
-        rotate_signing_key,
-    )?;
+    ) = {
+        let database = state.database.clone();
+        let auth_config = state.auth_config.clone();
+        let org_id_for_prepare = org_id.clone();
+        run_database_task(move || -> AppResult<_> {
+            let secrets = KeychainOrgSecretStore;
+            prepare_manifest_for_publish(
+                &database,
+                &auth_config,
+                &secrets,
+                &org_id_for_prepare,
+                client_ids,
+                rotate_signing_key,
+            )
+        })
+        .await?
+    };
 
     let target_path: PathBuf = match channel.sources.first().map(|s| s.kind.as_str()) {
         Some("folder") => {
@@ -659,13 +677,15 @@ pub(crate) async fn publish_managed_org_channel(
                     AppError::message("Invalid folder source configuration for this channel.")
                 })?;
             let path = PathBuf::from(cfg.path.trim());
-            if path.is_dir() || !cfg.path.trim().ends_with(".cbor") {
-                if !path.exists() {
+            let metadata = tokio::fs::metadata(&path).await;
+            let is_dir = metadata.as_ref().is_ok_and(|meta| meta.is_dir());
+            if is_dir || !cfg.path.trim().ends_with(".cbor") {
+                if metadata.is_err() {
                     tokio::fs::create_dir_all(&path).await.map_err(|err| {
                         AppError::message(format!("Could not create folder: {err}"))
                     })?;
                 }
-                if path.is_dir() {
+                if is_dir {
                     path.join(DEFAULT_MANIFEST_FILENAME)
                 } else {
                     path
@@ -697,22 +717,30 @@ pub(crate) async fn publish_managed_org_channel(
             ))
         })?;
 
-    if let Some(new_key) = next_signing_key.as_ref() {
-        secrets
-            .set(
-                &admin_signing_key_slot(&org_id),
-                &hex_encode(&new_key.to_bytes()),
-            )
-            .map_err(AppError::message)?;
-    }
-
-    let updated = state.database.record_managed_org_publish(
-        &org_id,
-        &channel.org_name,
-        &next_verify_hex,
-        revision,
-        &effective_client_ids,
-    )?;
+    let updated = {
+        let database = state.database.clone();
+        let org_id_for_record = org_id.clone();
+        let org_name_for_record = channel.org_name.clone();
+        run_database_task(move || -> AppResult<_> {
+            if let Some(new_key) = next_signing_key.as_ref() {
+                let secrets = KeychainOrgSecretStore;
+                secrets
+                    .set(
+                        &admin_signing_key_slot(&org_id_for_record),
+                        &hex_encode(&new_key.to_bytes()),
+                    )
+                    .map_err(AppError::message)?;
+            }
+            Ok(database.record_managed_org_publish(
+                &org_id_for_record,
+                &org_name_for_record,
+                &next_verify_hex,
+                revision,
+                &effective_client_ids,
+            )?)
+        })
+        .await?
+    };
 
     Ok(PublishOrgManifestResult {
         channel: managed_summary(updated),
@@ -720,27 +748,38 @@ pub(crate) async fn publish_managed_org_channel(
     })
 }
 
-#[tauri::command(async)]
-pub(crate) fn export_managed_org_join_code(
+#[tauri::command]
+pub(crate) async fn export_managed_org_join_code(
     org_id: String,
     include_inline_oauth: bool,
     state: State<'_, AppState>,
 ) -> AppResult<String> {
-    export_managed_org_join_code_with(
-        &state.database,
-        &state.auth_config,
-        &KeychainOrgSecretStore,
-        &org_id,
-        include_inline_oauth,
-    )
+    let database = state.database.clone();
+    let auth_config = state.auth_config.clone();
+    run_database_task(move || {
+        let secrets = KeychainOrgSecretStore;
+        export_managed_org_join_code_with(
+            &database,
+            &auth_config,
+            &secrets,
+            &org_id,
+            include_inline_oauth,
+        )
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub(crate) fn delete_managed_org_channel(
+#[tauri::command]
+pub(crate) async fn delete_managed_org_channel(
     org_id: String,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    delete_managed_org_channel_with(&state.database, &KeychainOrgSecretStore, &org_id)
+    let database = state.database.clone();
+    run_database_task(move || {
+        let secrets = KeychainOrgSecretStore;
+        delete_managed_org_channel_with(&database, &secrets, &org_id)
+    })
+    .await
 }
 
 fn delete_managed_org_channel_with(

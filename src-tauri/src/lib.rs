@@ -153,7 +153,7 @@ struct AppState {
     authorize_slot: AuthorizeSlot,
     exiting: std::sync::atomic::AtomicBool,
     image_cache: image_proxy::ImageCache,
-    attachment_reader: attachment_reader::ReaderCache,
+    attachment_reader: Arc<attachment_reader::ReaderCache>,
     /// Scratch space for Quick Look previews in Files.
     file_previews: file_preview::PreviewRoot,
     /// Attachment text recently shared with Thread Chat.
@@ -442,20 +442,24 @@ fn kick_replicated_sync(state: &State<'_, AppState>) {
     services::kick_if_active(&state.database, Some(&state.replicated_sync));
 }
 
-fn record_synced_value<T: serde::Serialize>(
-    state: &State<'_, AppState>,
+/// Records a local entity write for replicated sync over explicit handles,
+/// for async commands that group the entity write and this sync record in
+/// one `run_database_task`.
+pub(crate) fn record_local_entity_write_with<T: serde::Serialize>(
+    database: &Database,
+    replicated: &replicated_sync::ReplicatedSync,
     entity_type: threestrands_sync_protocol::EntityType,
     entity_id: &str,
     value: &T,
     fields: Option<std::collections::BTreeSet<String>>,
 ) -> AppResult<()> {
-    state.database.record_local_entity_write(
+    database.record_local_entity_write(
         entity_type,
         entity_id,
         serde_json::to_value(value).map_err(AppError::message)?,
         fields,
     )?;
-    kick_replicated_sync(state);
+    services::kick_if_active(database, Some(replicated));
     Ok(())
 }
 
@@ -642,7 +646,9 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     spawn_badge_loop(core.database.clone(), app.handle().clone());
     system_contacts::spawn(core.database.clone(), events.clone());
     let attachment_root = data_dir.join("attachments");
-    let attachment_reader = attachment_reader::ReaderCache::new(attachment_root.join("reader"))?;
+    let attachment_reader = Arc::new(attachment_reader::ReaderCache::new(
+        attachment_root.join("reader"),
+    )?);
     let file_previews = file_preview::PreviewRoot::new(attachment_root.join("previews"))?;
     let recording = start_recording_runtime(
         &core.profile.base_data_dir,
@@ -662,7 +668,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             if settings.show_upcoming_meetings_in_tray || settings.record_meetings {
                 commands::calendar::refresh_tray_schedule_cache(
                     &tray_auth,
-                    &tray_database,
+                    tray_database.clone(),
                     &tray_recording,
                 )
                 .await;

@@ -88,8 +88,16 @@ pub fn current(db: &crate::db::Database, account: &str) -> Result<Route, String>
         .unwrap_or(Route::Other))
 }
 
-pub async fn inspect(db: &crate::db::Database, account: &str) -> Result<Route, String> {
-    let Some(server) = endpoint(db, account)? else {
+pub async fn inspect(
+    db: &std::sync::Arc<crate::db::Database>,
+    account: &str,
+) -> Result<Route, String> {
+    let db = db.clone();
+    let account = account.to_string();
+    let server = crate::run_database_task(move || endpoint(&db, &account))
+        .await
+        .map_err(|error| error.to_string())?;
+    let Some(server) = server else {
         return Ok(Route::Other);
     };
     // Existing profiles may predate this check. Probe only a configured,

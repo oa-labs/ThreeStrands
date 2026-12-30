@@ -13,12 +13,24 @@ pub(crate) async fn synced_preferences(
     run_database_task(move || database.synced_preferences()).await
 }
 
-#[tauri::command(async)]
-pub(crate) fn update_synced_preferences(
+/// The enabled-build gate several commands check before delegating to the
+/// replicated-sync engine.
+async fn require_replicated_sync_active(
+    database: std::sync::Arc<crate::db::Database>,
+) -> AppResult<()> {
+    if !run_database_task(move || database.replicated_sync_active()).await? {
+        return Err("Replicated sync is not enabled in this build".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn update_synced_preferences(
     preferences: serde_json::Value,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    if state.database.update_synced_preferences(preferences)? {
+    let database = state.database.clone();
+    if run_database_task(move || database.update_synced_preferences(preferences)).await? {
         kick_replicated_sync(&state);
     }
     Ok(())
@@ -36,12 +48,13 @@ pub(crate) async fn replicated_sync_beta_enabled(state: State<'_, AppState>) -> 
     run_database_task(move || database.beta_features_enabled()).await
 }
 
-#[tauri::command(async)]
-pub(crate) fn replicated_sync_set_beta_enabled(
+#[tauri::command]
+pub(crate) async fn replicated_sync_set_beta_enabled(
     on: bool,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    state.database.set_beta_features_enabled(on)?;
+    let database = state.database.clone();
+    run_database_task(move || database.set_beta_features_enabled(on)).await?;
     kick_replicated_sync(&state);
     Ok(())
 }
@@ -57,9 +70,7 @@ pub(crate) async fn replicated_sync_status(
 pub(crate) async fn replicated_sync_add_folder(
     state: State<'_, AppState>,
 ) -> AppResult<Option<replicated_sync::ReplicatedSyncTransportStatus>> {
-    if !state.database.replicated_sync_active()? {
-        return Err("Replicated sync is not enabled in this build".into());
-    }
+    require_replicated_sync_active(state.database.clone()).await?;
     let Some(folder) = rfd::AsyncFileDialog::new()
         .set_title("Select a folder to sync through")
         .pick_folder()
@@ -68,9 +79,11 @@ pub(crate) async fn replicated_sync_add_folder(
         return Ok(None);
     };
     let instance_id = format!("folder-{}", uuid::Uuid::new_v4());
-    state
-        .database
-        .add_folder_transport(&instance_id, folder.path())?;
+    let database = state.database.clone();
+    let folder_path = folder.path().to_path_buf();
+    let instance_id_for_insert = instance_id.clone();
+    run_database_task(move || database.add_folder_transport(&instance_id_for_insert, &folder_path))
+        .await?;
     kick_replicated_sync(&state);
     let statuses = state.replicated_sync.status().await?;
     Ok(statuses
@@ -84,9 +97,7 @@ pub(crate) async fn replicated_sync_probe_s3(
     credentials: s3_transport::S3Credentials,
     state: State<'_, AppState>,
 ) -> AppResult<replicated_sync::S3ConnectionTest> {
-    if !state.database.replicated_sync_active()? {
-        return Err("Replicated sync is not enabled in this build".into());
-    }
+    require_replicated_sync_active(state.database.clone()).await?;
     state.replicated_sync.probe_s3(&config, &credentials).await
 }
 
@@ -96,13 +107,14 @@ pub(crate) async fn replicated_sync_add_s3(
     credentials: s3_transport::S3Credentials,
     state: State<'_, AppState>,
 ) -> AppResult<Option<replicated_sync::ReplicatedSyncTransportStatus>> {
-    if !state.database.replicated_sync_active()? {
-        return Err("Replicated sync is not enabled in this build".into());
-    }
+    require_replicated_sync_active(state.database.clone()).await?;
     let instance_id = format!("s3-{}", uuid::Uuid::new_v4());
-    state
-        .database
-        .add_s3_transport(&instance_id, &config, &credentials)?;
+    let database = state.database.clone();
+    let instance_id_for_insert = instance_id.clone();
+    run_database_task(move || {
+        database.add_s3_transport(&instance_id_for_insert, &config, &credentials)
+    })
+    .await?;
     kick_replicated_sync(&state);
     let statuses = state.replicated_sync.status().await?;
     Ok(statuses
@@ -117,12 +129,13 @@ pub(crate) async fn replicated_sync_update_connector(
     credentials: Option<sync_connectors::ConnectorCredentials>,
     state: State<'_, AppState>,
 ) -> AppResult<Option<replicated_sync::ReplicatedSyncTransportStatus>> {
-    if !state.database.replicated_sync_active()? {
-        return Err("Replicated sync is not enabled in this build".into());
-    }
-    state
-        .replicated_sync
-        .update_connector(&instance_id, label.as_deref(), credentials)?;
+    require_replicated_sync_active(state.database.clone()).await?;
+    let engine = state.replicated_sync.clone();
+    let instance_id_for_update = instance_id.clone();
+    run_database_task(move || {
+        engine.update_connector(&instance_id_for_update, label.as_deref(), credentials)
+    })
+    .await?;
     kick_replicated_sync(&state);
     let statuses = state.replicated_sync.status().await?;
     Ok(statuses
@@ -136,9 +149,7 @@ pub(crate) async fn replicated_sync_create_join_code(
     connectors: Vec<enrollment::JoinCodeConnectorChoice>,
     state: State<'_, AppState>,
 ) -> AppResult<String> {
-    if !state.database.replicated_sync_active()? {
-        return Err("Replicated sync is not enabled in this build".into());
-    }
+    require_replicated_sync_active(state.database.clone()).await?;
     state
         .replicated_sync
         .create_join_code(&connectors, expires_in_hours)
@@ -158,9 +169,7 @@ pub(crate) async fn replicated_sync_cancel_join_code(
     invitation_cid: String,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    if !state.database.replicated_sync_active()? {
-        return Err("Replicated sync is not enabled in this build".into());
-    }
+    require_replicated_sync_active(state.database.clone()).await?;
     state
         .replicated_sync
         .cancel_join_code(&invitation_cid)
@@ -212,12 +221,13 @@ pub(crate) async fn replicated_sync_join_code_notices(
     run_database_task(move || database.join_code_notices()).await
 }
 
-#[tauri::command(async)]
-pub(crate) fn replicated_sync_dismiss_join_code_notice(
+#[tauri::command]
+pub(crate) async fn replicated_sync_dismiss_join_code_notice(
     redemption_cid: String,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    Ok(state.database.dismiss_join_code_notice(&redemption_cid)?)
+    let database = state.database.clone();
+    run_database_task(move || database.dismiss_join_code_notice(&redemption_cid)).await
 }
 
 #[tauri::command]
@@ -339,13 +349,14 @@ pub(crate) async fn replicated_sync_rotate_epoch(
         .await
 }
 
-#[tauri::command(async)]
-pub(crate) fn replicated_sync_set_device_label(
+#[tauri::command]
+pub(crate) async fn replicated_sync_set_device_label(
     device_id: String,
     label: String,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    state.database.set_device_label(&device_id, &label)?;
+    let database = state.database.clone();
+    run_database_task(move || database.set_device_label(&device_id, &label)).await?;
     kick_replicated_sync(&state);
     Ok(())
 }
@@ -380,12 +391,18 @@ pub(crate) async fn replicated_sync_remove_transport(
     state: State<'_, AppState>,
 ) -> AppResult<()> {
     if delete_data {
-        if let Some(row) = state
-            .database
-            .configured_transports()?
-            .into_iter()
-            .find(|row| row.instance_id == instance_id)
-        {
+        let database = state.database.clone();
+        let instance_id_for_lookup = instance_id.clone();
+        let row = run_database_task(move || {
+            Ok::<_, crate::db::DatabaseError>(
+                database
+                    .configured_transports()?
+                    .into_iter()
+                    .find(|row| row.instance_id == instance_id_for_lookup),
+            )
+        })
+        .await?;
+        if let Some(row) = row {
             if row
                 .config()
                 .is_some_and(|config| config.supports_delete_data())
@@ -396,10 +413,8 @@ pub(crate) async fn replicated_sync_remove_transport(
             }
         }
     }
-    state
-        .database
-        .remove_transport(&instance_id)
-        .map_err(AppError::from)
+    let database = state.database.clone();
+    run_database_task(move || database.remove_transport(&instance_id)).await
 }
 
 #[tauri::command]
@@ -419,8 +434,8 @@ pub(crate) async fn replicated_sync_conflicts(
     run_database_task(move || database.list_frontier_conflicts()).await
 }
 
-#[tauri::command(async)]
-pub(crate) fn replicated_sync_resolve_conflict(
+#[tauri::command]
+pub(crate) async fn replicated_sync_resolve_conflict(
     entity_type: String,
     entity_id: String,
     field: String,
@@ -429,9 +444,11 @@ pub(crate) fn replicated_sync_resolve_conflict(
 ) -> AppResult<()> {
     let entity_type: threestrands_sync_protocol::EntityType =
         entity_type.parse().map_err(|error: String| error)?;
-    state
-        .database
-        .resolve_frontier_conflict(entity_type, &entity_id, &field, &operation_id)?;
+    let database = state.database.clone();
+    run_database_task(move || {
+        database.resolve_frontier_conflict(entity_type, &entity_id, &field, &operation_id)
+    })
+    .await?;
     kick_replicated_sync(&state);
     Ok(())
 }
