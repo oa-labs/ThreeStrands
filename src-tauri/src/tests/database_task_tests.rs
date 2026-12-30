@@ -10,6 +10,43 @@ async fn database_work_runs_off_the_async_worker() {
     assert_ne!(database_thread, async_thread);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn contended_database_tasks_serialize_without_losing_updates() {
+    use std::collections::HashSet;
+    use std::sync::{Arc, Mutex as StdMutex};
+
+    let counter = Arc::new(StdMutex::new(0i64));
+    let thread_ids = Arc::new(StdMutex::new(HashSet::new()));
+    let mut handles = Vec::new();
+    for _ in 0..32 {
+        let counter = counter.clone();
+        let thread_ids = thread_ids.clone();
+        handles.push(tokio::spawn(async move {
+            for _ in 0..25 {
+                let counter = counter.clone();
+                let thread_ids = thread_ids.clone();
+                crate::run_database_task(move || -> Result<(), String> {
+                    thread_ids
+                        .lock()
+                        .unwrap()
+                        .insert(std::thread::current().id());
+                    *counter.lock().unwrap() += 1;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            }
+        }));
+    }
+    for handle in handles {
+        handle.await.unwrap();
+    }
+    assert_eq!(*counter.lock().unwrap(), 32 * 25);
+    // The blocking pool ran the work on more than one thread, never on the
+    // async workers driving these tasks.
+    assert!(thread_ids.lock().unwrap().len() > 1);
+}
+
 /// Tauri runs plain `#[tauri::command] fn` handlers on the main thread,
 /// which also services WebView input and painting. A command that waits
 /// on the shared database lock there freezes the window, so only

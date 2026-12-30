@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use crate::models::{
     ActionAnalysis, ActionProposal, AiActivity, AiUsageDay, ChatAttachmentRef,
     ChatAttachmentSource, ChatSource, OpenPromise, ReplyAssistContext, ReplyAssistResult,
-    SummaryResult, ThreadBriefResult, ThreadChatReply, ThreadChatRequest, ThreadDetail, ThreadTask,
+    SummaryResult, ThreadBriefResult, ThreadChatReply, ThreadChatRequest, ThreadTask,
 };
 use chrono::Utc;
 use tauri::State;
@@ -182,44 +182,56 @@ pub(crate) fn ai_model_prices_snapshot() -> AppResult<ai::requests::AiModelPrice
 
 /// Saves (or with `price: null`, clears) the user's own price for one model.
 /// Returns the updated price tables.
-#[tauri::command(async)]
-pub(crate) fn set_ai_model_price(
+#[tauri::command]
+pub(crate) async fn set_ai_model_price(
     provider: ai::AiProvider,
     custom_endpoint_id: Option<String>,
     model: String,
     price: Option<ai::requests::ModelPrice>,
 ) -> AppResult<ai::requests::AiModelPricesSnapshot> {
-    ai::requests::RUNTIME
-        .set_user_price(provider.id(), custom_endpoint_id.as_deref(), &model, price)
-        .and_then(|()| ai::requests::RUNTIME.prices_snapshot())
-        .map_err(AppError::from)
+    tokio::task::spawn_blocking(move || {
+        ai::requests::RUNTIME
+            .set_user_price(provider.id(), custom_endpoint_id.as_deref(), &model, price)
+            .and_then(|()| ai::requests::RUNTIME.prices_snapshot())
+    })
+    .await
+    .map_err(|error| AppError::message(error.to_string()))?
+    .map_err(AppError::from)
 }
 
 /// Replaces one provider slot's catalog prices (keyed by price key) with a
 /// fresh listing. Returns the updated price tables.
-#[tauri::command(async)]
-pub(crate) fn set_ai_catalog_prices(
+#[tauri::command]
+pub(crate) async fn set_ai_catalog_prices(
     provider: ai::AiProvider,
     custom_endpoint_id: Option<String>,
     prices: std::collections::HashMap<String, ai::requests::ModelPrice>,
 ) -> AppResult<ai::requests::AiModelPricesSnapshot> {
-    ai::requests::RUNTIME
-        .set_catalog_prices(provider.id(), custom_endpoint_id.as_deref(), prices)
-        .and_then(|()| ai::requests::RUNTIME.prices_snapshot())
-        .map_err(AppError::from)
+    tokio::task::spawn_blocking(move || {
+        ai::requests::RUNTIME
+            .set_catalog_prices(provider.id(), custom_endpoint_id.as_deref(), prices)
+            .and_then(|()| ai::requests::RUNTIME.prices_snapshot())
+    })
+    .await
+    .map_err(|error| AppError::message(error.to_string()))?
+    .map_err(AppError::from)
 }
 
 /// Imports price entries a legacy webview store still holds, without
 /// clobbering native entries. Returns the updated price tables.
-#[tauri::command(async)]
-pub(crate) fn sync_ai_model_prices(
+#[tauri::command]
+pub(crate) async fn sync_ai_model_prices(
     user_prices: std::collections::HashMap<String, ai::requests::ModelPrice>,
     catalog_prices: std::collections::HashMap<String, ai::requests::ModelPrice>,
 ) -> AppResult<ai::requests::AiModelPricesSnapshot> {
-    ai::requests::RUNTIME
-        .sync_prices(user_prices, catalog_prices)
-        .and_then(|()| ai::requests::RUNTIME.prices_snapshot())
-        .map_err(AppError::from)
+    tokio::task::spawn_blocking(move || {
+        ai::requests::RUNTIME
+            .sync_prices(user_prices, catalog_prices)
+            .and_then(|()| ai::requests::RUNTIME.prices_snapshot())
+    })
+    .await
+    .map_err(|error| AppError::message(error.to_string()))?
+    .map_err(AppError::from)
 }
 
 #[tauri::command]
@@ -231,8 +243,31 @@ pub(crate) async fn ai_summarize_thread(
     let api_key = config.required_api_key()?;
     let detail = thread_detail(&state, &thread_id).await?;
     let revision = detail.thread.last_message_at.clone();
-    let user_addresses = account_addresses(&state, &detail.thread.account_id)?;
-    let focus_from = brief_focus(&state, &detail, &user_addresses)?;
+    let database = state.database.clone();
+    let account_id = detail.thread.account_id.clone();
+    let summary_revision = detail.thread.summary_revision.clone();
+    let summary_focus_from = detail.thread.summary_focus_from.clone();
+    let last_message_at = detail.thread.last_message_at.clone();
+    let times_senders: Vec<(String, String)> = detail
+        .messages
+        .iter()
+        .map(|message| (message.sent_at.clone(), message.sender.clone()))
+        .collect();
+    let thread_id_for_focus = thread_id.clone();
+    let focus_from = run_database_task(move || -> AppResult<_> {
+        let user_addresses = account_addresses(&database, &account_id)?;
+        let focus_from = brief_focus(
+            &database,
+            &thread_id_for_focus,
+            summary_revision.as_deref(),
+            summary_focus_from.as_deref(),
+            &last_message_at,
+            &times_senders,
+            &user_addresses,
+        )?;
+        Ok(focus_from)
+    })
+    .await?;
     let mut purpose = ai::RequestPurpose::about(
         "summary",
         &detail.thread.subject,
@@ -264,21 +299,24 @@ pub(crate) async fn ai_summarize_thread(
     };
     let (summary, provenance) =
         ai::with_purpose_recorded(purpose, ai::summarize(request, &api_key)).await?;
-    save_thread_summary(
-        &state,
-        &thread_id,
-        summary,
-        &revision,
-        focus_from.as_deref(),
-        provenance.as_ref(),
-        Vec::new(),
-    )
+    let database = state.database.clone();
+    run_database_task(move || {
+        save_thread_summary(
+            &database,
+            &thread_id,
+            summary,
+            &revision,
+            focus_from.as_deref(),
+            provenance.as_ref(),
+            Vec::new(),
+        )
+    })
+    .await
 }
 
 /// The account's own sending addresses, bounded for a prompt.
-fn account_addresses(state: &AppState, account_id: &str) -> AppResult<Vec<String>> {
-    Ok(state
-        .database
+fn account_addresses(database: &crate::db::Database, account_id: &str) -> AppResult<Vec<String>> {
+    Ok(database
         .account_sending_identities(account_id)?
         .into_iter()
         .take(ai::MAX_PROMPT_USER_ADDRESSES)
@@ -289,14 +327,13 @@ fn account_addresses(state: &AppState, account_id: &str) -> AppResult<Vec<String
 /// The names the user goes by in this thread's account, so a brief can tell
 /// when a message names the reader; see `ai::user_names`.
 fn account_names(
-    state: &AppState,
-    detail: &ThreadDetail,
+    database: &crate::db::Database,
+    account_id: &str,
+    senders: &[String],
     user_addresses: &[String],
 ) -> AppResult<Vec<String>> {
-    let account = state.database.get_account(&detail.thread.account_id)?;
-    let identities = state
-        .database
-        .account_sending_identities(&detail.thread.account_id)?;
+    let account = database.get_account(account_id)?;
+    let identities = database.account_sending_identities(account_id)?;
     let known = account
         .iter()
         .filter_map(|account| account.display_name.as_deref())
@@ -305,26 +342,30 @@ fn account_names(
                 .iter()
                 .filter_map(|identity| identity.display_name.as_deref()),
         );
-    let senders = detail
-        .messages
-        .iter()
-        .map(|message| message.sender.as_str());
-    Ok(ai::user_names(known, senders, user_addresses))
+    Ok(ai::user_names(
+        known,
+        senders.iter().map(String::as_str),
+        user_addresses,
+    ))
 }
 
 /// Where the messages a brief, summary, or suggestions should focus on
 /// start; see `ai::brief_focus_start`.
 fn brief_focus(
-    state: &AppState,
-    detail: &ThreadDetail,
+    database: &crate::db::Database,
+    thread_id: &str,
+    summary_revision: Option<&str>,
+    summary_focus_from: Option<&str>,
+    last_message_at: &str,
+    message_times_senders: &[(String, String)],
     user_addresses: &[String],
 ) -> AppResult<Option<String>> {
-    let analysis = state.database.thread_analysis_coverage(&detail.thread.id)?;
+    let analysis = database.thread_analysis_coverage(thread_id)?;
     let mut prior = Vec::new();
-    if let Some(revision) = detail.thread.summary_revision.as_deref() {
+    if let Some(revision) = summary_revision {
         prior.push(ai::PriorCoverage {
             revision,
-            focus_from: detail.thread.summary_focus_from.as_deref(),
+            focus_from: summary_focus_from,
         });
     }
     if let Some((revision, focus_from)) = &analysis {
@@ -333,15 +374,14 @@ fn brief_focus(
             focus_from: focus_from.as_deref(),
         });
     }
-    let messages: Vec<(&str, &str)> = detail
-        .messages
+    let messages: Vec<(&str, &str)> = message_times_senders
         .iter()
-        .map(|message| (message.sent_at.as_str(), message.sender.as_str()))
+        .map(|(sent_at, sender)| (sent_at.as_str(), sender.as_str()))
         .collect();
     Ok(ai::brief_focus_start(
         &messages,
         user_addresses,
-        &detail.thread.last_message_at,
+        last_message_at,
         &prior,
     ))
 }
@@ -350,7 +390,7 @@ fn brief_focus(
 /// for a newer revision already saved its summary, that one stays and is
 /// returned instead, so the caller shows what is stored.
 fn save_thread_summary(
-    state: &AppState,
+    database: &crate::db::Database,
     thread_id: &str,
     summary: String,
     revision: &str,
@@ -359,7 +399,7 @@ fn save_thread_summary(
     evidence: Vec<crate::models::BriefEvidence>,
 ) -> AppResult<SummaryResult> {
     let generated_at = Utc::now().to_rfc3339();
-    if !state.database.set_thread_summary_with_provenance(
+    if !database.set_thread_summary_with_provenance(
         thread_id,
         &summary,
         &generated_at,
@@ -368,7 +408,7 @@ fn save_thread_summary(
         provenance,
         &evidence,
     )? {
-        if let Ok(detail) = state.database.get_thread(thread_id) {
+        if let Ok(detail) = database.get_thread(thread_id) {
             let thread = detail.thread;
             if let (Some(summary), Some(generated_at), Some(revision)) = (
                 thread.summary,
@@ -433,9 +473,36 @@ async fn thread_analysis_request(
             period: goal.period,
         })
         .collect();
-    let user_addresses = account_addresses(state, &detail.thread.account_id)?;
-    let focus_from = brief_focus(state, &detail, &user_addresses)?;
-    let user_names = account_names(state, &detail, &user_addresses)?;
+    let database = state.database.clone();
+    let account_id = detail.thread.account_id.clone();
+    let summary_revision = detail.thread.summary_revision.clone();
+    let summary_focus_from = detail.thread.summary_focus_from.clone();
+    let last_message_at = detail.thread.last_message_at.clone();
+    let times_senders: Vec<(String, String)> = detail
+        .messages
+        .iter()
+        .map(|message| (message.sent_at.clone(), message.sender.clone()))
+        .collect();
+    let thread_id_owned = thread_id.to_string();
+    let (user_addresses, focus_from, user_names) = run_database_task(move || -> AppResult<_> {
+        let user_addresses = account_addresses(&database, &account_id)?;
+        let focus_from = brief_focus(
+            &database,
+            &thread_id_owned,
+            summary_revision.as_deref(),
+            summary_focus_from.as_deref(),
+            &last_message_at,
+            &times_senders,
+            &user_addresses,
+        )?;
+        let senders: Vec<String> = times_senders
+            .iter()
+            .map(|(_, sender)| sender.clone())
+            .collect();
+        let user_names = account_names(&database, &account_id, &senders, &user_addresses)?;
+        Ok((user_addresses, focus_from, user_names))
+    })
+    .await?;
     let request = ai::AnalyzeRequest {
         provider: config.provider,
         model: config.model.clone(),
@@ -473,7 +540,7 @@ async fn thread_analysis_request(
 /// already saved its result, possibly with suggestions the user has since
 /// handled, and that saved set is returned instead.
 fn cache_thread_analysis(
-    state: &AppState,
+    database: &crate::db::Database,
     thread_id: &str,
     revision: &str,
     analysis: ActionAnalysis,
@@ -481,10 +548,10 @@ fn cache_thread_analysis(
     focus_from: Option<&str>,
     provenance: Option<&ai::requests::RequestRecord>,
 ) -> AppResult<ActionAnalysis> {
-    let messages = state.database.get_thread(thread_id)?.messages;
-    let tasks = state.database.list_tasks_for_thread(thread_id)?;
+    let messages = database.get_thread(thread_id)?.messages;
+    let tasks = database.list_tasks_for_thread(thread_id)?;
     let analysis = without_tracked_tasks(without_invitation_meetings(analysis, &messages), &tasks);
-    let saved = database_result(state.database.save_thread_analysis_with_provenance(
+    let saved = database_result(database.save_thread_analysis_with_provenance(
         thread_id,
         revision,
         &analysis,
@@ -496,8 +563,7 @@ fn cache_thread_analysis(
     if saved {
         return Ok(analysis);
     }
-    let saved = state
-        .database
+    let saved = database
         .thread_analysis(thread_id, revision)?
         .unwrap_or(analysis);
     Ok(without_tracked_tasks(
@@ -636,15 +702,19 @@ pub(crate) async fn ai_analyze_thread(
         analysis.proposals.len(),
         analysis.hidden_count
     );
-    cache_thread_analysis(
-        &state,
-        &thread_id,
-        &revision,
-        analysis,
-        false,
-        focus_from.as_deref(),
-        provenance.as_ref(),
-    )
+    let database = state.database.clone();
+    run_database_task(move || {
+        cache_thread_analysis(
+            &database,
+            &thread_id,
+            &revision,
+            analysis,
+            false,
+            focus_from.as_deref(),
+            provenance.as_ref(),
+        )
+    })
+    .await
 }
 
 /// Drops a handled suggestion from the thread's saved suggestions for
@@ -1277,8 +1347,8 @@ pub(crate) async fn ai_thread_chat(
 const MAX_AI_USAGE_SUMMARY_DAYS: u32 = 31;
 
 /// AI provider usage for the last `days` local days, including today.
-#[tauri::command(async)]
-pub(crate) fn ai_usage_summary(
+#[tauri::command]
+pub(crate) async fn ai_usage_summary(
     days: u32,
     state: State<'_, AppState>,
 ) -> AppResult<Vec<AiUsageDay>> {
@@ -1286,11 +1356,10 @@ pub(crate) fn ai_usage_summary(
         return Err(format!("Usage can be shown for 1 to {MAX_AI_USAGE_SUMMARY_DAYS} days").into());
     }
     let since = chrono::Local::now().date_naive() - chrono::Days::new(u64::from(days - 1));
-    database_result(
-        state
-            .database
-            .ai_usage_since(&since.format("%Y-%m-%d").to_string()),
-    )
+    let since = since.format("%Y-%m-%d").to_string();
+    let database = state.database.clone();
+    let rows = run_database_task(move || database.ai_usage_since(&since)).await?;
+    Ok(rows)
 }
 
 /// Summarizes the thread and extracts proposals in one provider call. Always
@@ -1345,30 +1414,34 @@ pub(crate) async fn ai_brief_thread(
         brief.analysis.proposals.len(),
         brief.analysis.hidden_count
     );
-    let summary = save_thread_summary(
-        &state,
-        &thread_id,
-        brief.summary,
-        &revision,
-        focus_from.as_deref(),
-        provenance.as_ref(),
-        brief.evidence,
-    )?;
-    let analysis = cache_thread_analysis(
-        &state,
-        &thread_id,
-        &revision,
-        brief.analysis,
-        true,
-        focus_from.as_deref(),
-        provenance.as_ref(),
-    )?;
-    Ok(ThreadBriefResult {
-        summary,
-        analysis,
-        offered_times: brief.offered_times,
-        offered_times_error: brief.offered_times_error,
+    let database = state.database.clone();
+    run_database_task(move || -> AppResult<ThreadBriefResult> {
+        let summary = save_thread_summary(
+            &database,
+            &thread_id,
+            brief.summary,
+            &revision,
+            focus_from.as_deref(),
+            provenance.as_ref(),
+            brief.evidence,
+        )?;
+        let analysis = cache_thread_analysis(
+            &database,
+            &thread_id,
+            &revision,
+            brief.analysis,
+            true,
+            focus_from.as_deref(),
+            provenance.as_ref(),
+        )?;
+        Ok(ThreadBriefResult {
+            summary,
+            analysis,
+            offered_times: brief.offered_times,
+            offered_times_error: brief.offered_times_error,
+        })
     })
+    .await
 }
 
 #[tauri::command]
@@ -1380,16 +1453,35 @@ pub(crate) async fn ai_enrich_contact(
     account_id: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<ai::ContactEnrichmentResult> {
-    let profile = state
-        .database
-        .get_contact_profile(&id)?
-        .ok_or_else(|| "Contact could not be found".to_string())?;
-    // Inspect more conversations locally so the first provider batch can
-    // favor messages that the contact opened, even if those are less recent.
-    let timeline =
-        state
-            .database
-            .contact_timeline_for_account(&id, 0, 30, account_id.as_deref())?;
+    let database = state.database.clone();
+    let account_for_reads = account_id.clone();
+    let id_for_reads = id.clone();
+    let (profile, timeline) = run_database_task(move || -> AppResult<_> {
+        // Inspect more conversations locally so the first provider batch can
+        // favor messages that the contact opened, even if those are less recent.
+        let profile = database
+            .get_contact_profile(&id_for_reads)?
+            .ok_or_else(|| "Contact could not be found".to_string())?;
+        let timeline = database.contact_timeline_for_account(
+            &id_for_reads,
+            0,
+            30,
+            account_for_reads.as_deref(),
+        )?;
+        Ok((profile, timeline))
+    })
+    .await?;
+    // Fetch every timeline thread in one blocking section; the address
+    // matching below is pure and stays on the async worker.
+    let thread_ids: Vec<String> = timeline.iter().map(|item| item.thread_id.clone()).collect();
+    let database = state.database.clone();
+    let details = run_database_task(move || {
+        thread_ids
+            .iter()
+            .map(|thread_id| database.get_thread(thread_id))
+            .collect::<crate::db::DbResult<Vec<_>>>()
+    })
+    .await?;
     let addresses = profile
         .addresses
         .iter()
@@ -1397,8 +1489,7 @@ pub(crate) async fn ai_enrich_contact(
         .collect::<HashSet<_>>();
     let mut messages = Vec::new();
     let mut source_accounts = HashSet::new();
-    for item in timeline {
-        let detail = state.database.get_thread(&item.thread_id)?;
+    for (item, detail) in timeline.into_iter().zip(details) {
         for (index, message) in detail.messages.into_iter().enumerate() {
             let sender_matches = crate::correspondence::stored_addresses(&message.sender)
                 .iter()
@@ -1451,19 +1542,29 @@ pub(crate) async fn ai_enrich_contact(
     .map_err(AppError::from)
 }
 
-#[tauri::command(async)]
-pub(crate) fn ai_reply_assist_context(
+#[tauri::command]
+pub(crate) async fn ai_reply_assist_context(
     draft_id: String,
     state: State<'_, AppState>,
 ) -> AppResult<ReplyAssistContext> {
-    let draft = state.correspondence.database.draft(&draft_id)?;
-    if !matches!(draft.mode.as_str(), "reply" | "replyAll") {
-        return Err("Reply Assist is only available for reply drafts".into());
-    }
+    let database = state.correspondence.database.clone();
+    let draft_id_for_read = draft_id.clone();
+    let (draft, detail) = run_database_task(move || -> AppResult<_> {
+        let draft = database.draft(&draft_id_for_read)?;
+        if !matches!(draft.mode.as_str(), "reply" | "replyAll") {
+            return Err("Reply Assist is only available for reply drafts".into());
+        }
+        let source_id = draft
+            .source_id
+            .clone()
+            .ok_or_else(|| "Reply draft has no source message".to_string())?;
+        Ok((draft, database.get_thread_for_message(&source_id)?))
+    })
+    .await?;
     let source_id = draft
         .source_id
+        .clone()
         .ok_or_else(|| "Reply draft has no source message".to_string())?;
-    let detail = state.database.get_thread_for_message(&source_id)?;
     Ok(ai::reply_context_for_message(
         detail.thread.subject,
         detail
@@ -1515,7 +1616,10 @@ pub(crate) async fn ai_find_times(
             let database = state.database.clone();
             let detail =
                 run_database_task(move || database.get_thread_for_message(&source_id)).await?;
-            let user_addresses = account_addresses(&state, &detail.thread.account_id)?;
+            let account_id = detail.thread.account_id.clone();
+            let database = state.database.clone();
+            let user_addresses =
+                run_database_task(move || account_addresses(&database, &account_id)).await?;
             let messages = detail
                 .messages
                 .into_iter()
@@ -1655,13 +1759,14 @@ pub(crate) async fn ai_suggest_note_layout(
 }
 
 /// Recent AI provider requests, newest first, for Settings → AI.
-#[tauri::command(async)]
-pub(crate) fn ai_activity(
+#[tauri::command]
+pub(crate) async fn ai_activity(
     limit: Option<u32>,
     state: State<'_, AppState>,
 ) -> AppResult<Vec<AiActivity>> {
     let limit = limit.unwrap_or(100).min(500) as usize;
-    Ok(state.database.ai_activity(limit)?)
+    let database = state.database.clone();
+    run_database_task(move || database.ai_activity(limit)).await
 }
 
 #[tauri::command]
@@ -1719,18 +1824,25 @@ pub(crate) fn set_ai_diagnostic_capture(enabled: bool) -> ai::diagnostics::Snaps
     ai::diagnostics::set_capture(enabled)
 }
 
-#[tauri::command(async)]
-pub(crate) fn clear_ai_diagnostics() -> AppResult<ai::diagnostics::Snapshot> {
-    ai::diagnostics::clear().map_err(AppError::from)
+#[tauri::command]
+pub(crate) async fn clear_ai_diagnostics() -> AppResult<ai::diagnostics::Snapshot> {
+    tokio::task::spawn_blocking(ai::diagnostics::clear)
+        .await
+        .map_err(|error| AppError::message(error.to_string()))?
+        .map_err(AppError::from)
 }
 
-#[tauri::command(async)]
-pub(crate) fn open_logs_folder(app: tauri::AppHandle) -> AppResult<()> {
+#[tauri::command]
+pub(crate) async fn open_logs_folder(app: tauri::AppHandle) -> AppResult<()> {
     use tauri::Manager;
     let path = app.path().app_log_dir().map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
-    crate::open_external::open_path_detached(&path, None).map_err(|e| e.to_string())?;
-    Ok(())
+    tokio::task::spawn_blocking(move || {
+        std::fs::create_dir_all(&path)?;
+        crate::open_external::open_path_detached(&path, None)
+    })
+    .await
+    .map_err(|error| AppError::message(error.to_string()))?
+    .map_err(|error| AppError::message(error.to_string()))
 }
 
 #[tauri::command(async)]
@@ -1745,10 +1857,11 @@ pub(crate) fn ai_request_snapshot(
         })
         .map_err(AppError::from)
 }
-#[tauri::command(async)]
-pub(crate) fn set_ai_request_policy(policy: ai::requests::RequestPolicy) -> AppResult<()> {
-    ai::requests::RUNTIME
-        .configure(policy)
+#[tauri::command]
+pub(crate) async fn set_ai_request_policy(policy: ai::requests::RequestPolicy) -> AppResult<()> {
+    tokio::task::spawn_blocking(move || ai::requests::RUNTIME.configure(policy))
+        .await
+        .map_err(|error| AppError::message(error.to_string()))?
         .map_err(AppError::from)
 }
 #[tauri::command(async)]
@@ -1758,9 +1871,12 @@ pub(crate) fn cancel_ai_request(request_id: String) -> AppResult<()> {
         .map_err(AppError::from)
 }
 
-#[tauri::command(async)]
-pub(crate) fn recover_ai_requests() -> AppResult<()> {
-    ai::requests::RUNTIME.recover().map_err(AppError::from)
+#[tauri::command]
+pub(crate) async fn recover_ai_requests() -> AppResult<()> {
+    tokio::task::spawn_blocking(|| ai::requests::RUNTIME.recover())
+        .await
+        .map_err(|error| AppError::message(error.to_string()))?
+        .map_err(AppError::from)
 }
 
 #[tauri::command]

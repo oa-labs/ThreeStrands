@@ -246,7 +246,14 @@ pub(crate) async fn mcp_setup_info(slot: State<'_, Arc<McpHostSlot>>) -> AppResu
         (Some(path.display().to_string()), None)
     };
 
-    let cli_status = threestrands_cli::install_cli::current_cli_status();
+    let (cli_status, claude_desktop_installed) = tokio::task::spawn_blocking(|| {
+        (
+            threestrands_cli::install_cli::current_cli_status(),
+            bundle::detect_claude_desktop().is_some(),
+        )
+    })
+    .await
+    .map_err(|error| crate::AppError::from(format!("could not inspect CLI setup: {error}")))?;
     let http_endpoint = slot.http_endpoint_url().await;
 
     Ok(McpSetupInfo {
@@ -254,7 +261,7 @@ pub(crate) async fn mcp_setup_info(slot: State<'_, Arc<McpHostSlot>>) -> AppResu
         socket_path,
         pipe_name,
         is_windows: cfg!(windows),
-        claude_desktop_installed: bundle::detect_claude_desktop().is_some(),
+        claude_desktop_installed,
         can_install_cli: cfg!(target_os = "macos"),
         cli_installed_path: cli_status.installed_path,
         cli_in_path: cli_status.in_path,
@@ -264,9 +271,13 @@ pub(crate) async fn mcp_setup_info(slot: State<'_, Arc<McpHostSlot>>) -> AppResu
 
 /// Symlinks the running `threestrands` binary into `~/.local/bin/threestrands`
 /// (macOS/Linux only, never overwriting a non-symlink file).
-#[tauri::command(async)]
-pub(crate) fn mcp_install_cli() -> AppResult<threestrands_cli::install_cli::CliInstallResult> {
-    threestrands_cli::install_cli::install_default_cli().map_err(crate::AppError::from)
+#[tauri::command]
+pub(crate) async fn mcp_install_cli() -> AppResult<threestrands_cli::install_cli::CliInstallResult>
+{
+    tokio::task::spawn_blocking(threestrands_cli::install_cli::install_default_cli)
+        .await
+        .map_err(|error| crate::AppError::from(format!("installing the CLI failed: {error}")))?
+        .map_err(crate::AppError::from)
 }
 
 /// Returns the embedded `skills/threestrands/SKILL.md` guide so Settings can
@@ -289,8 +300,14 @@ pub(crate) struct McpClaudeDesktopInstall {
 /// Claude Desktop so it shows its install dialog. The previous bundle,
 /// if any, is removed first. Returns `installed: false` when Claude Desktop is
 /// not found; the bundle is not built in that case.
-#[tauri::command(async)]
-pub(crate) fn mcp_add_to_claude_desktop() -> AppResult<McpClaudeDesktopInstall> {
+#[tauri::command]
+pub(crate) async fn mcp_add_to_claude_desktop() -> AppResult<McpClaudeDesktopInstall> {
+    tokio::task::spawn_blocking(add_to_claude_desktop_blocking)
+        .await
+        .map_err(|error| crate::AppError::from(format!("could not build bundle: {error}")))?
+}
+
+fn add_to_claude_desktop_blocking() -> AppResult<McpClaudeDesktopInstall> {
     let Some(claude_app) = bundle::detect_claude_desktop() else {
         return Ok(McpClaudeDesktopInstall {
             installed: false,

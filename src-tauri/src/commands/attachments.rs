@@ -160,9 +160,10 @@ pub(crate) async fn open_attachment(
             return Ok(());
         }
     }
-    let path = state
-        .attachment_reader
-        .write(&filename, &bytes)
+    let reader = state.attachment_reader.clone();
+    let path = tokio::task::spawn_blocking(move || reader.write(&filename, &bytes))
+        .await
+        .map_err(|error| AppError::message(format!("Unable to prepare attachment: {error}")))?
         .map_err(|error| format!("Unable to prepare attachment: {error}"))?;
     open::that(path)
         .map_err(|error| AppError::message(format!("Unable to open attachment: {error}")))
@@ -277,8 +278,11 @@ pub(crate) async fn save_bytes_with_download_settings(
     })
     .await?;
     let os_download_dir = app.path().download_dir().ok();
-    let target_dir =
-        resolve_download_target(custom_dir.as_deref(), os_download_dir, prompt_each_time)?;
+    let target_dir = tokio::task::spawn_blocking(move || {
+        resolve_download_target(custom_dir.as_deref(), os_download_dir, prompt_each_time)
+    })
+    .await
+    .map_err(|error| AppError::message(error.to_string()))??;
     let safe_name = attachment_security::normalize_filename(filename);
 
     if prompt_each_time {
@@ -289,7 +293,11 @@ pub(crate) async fn save_bytes_with_download_settings(
         let Some(destination) = dialog.save_file().await else {
             return Ok(());
         };
-        write_and_quarantine_file(destination.path(), &bytes)
+        let destination = destination.path().to_path_buf();
+        tokio::task::spawn_blocking(move || write_and_quarantine_file(&destination, &bytes))
+            .await
+            .map_err(|error| AppError::message(error.to_string()))??;
+        Ok(())
     } else {
         let dir = target_dir.ok_or_else(|| {
             AppError::message(

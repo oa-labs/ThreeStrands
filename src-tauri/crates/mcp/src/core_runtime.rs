@@ -57,7 +57,7 @@ pub struct CoreRuntimeOptions {
 #[allow(dead_code)]
 pub struct CoreRuntime {
     pub profile: ActiveProfile,
-    pub _profile_lock: ProfileLock,
+    pub _profile_lock: Arc<ProfileLock>,
     pub database: Arc<Database>,
     pub recovery: Option<crate::db::RecoveryOutcome>,
     pub auth_config: AuthConfig,
@@ -165,17 +165,25 @@ impl CoreRuntime {
         }
         let shutdown_token = CancellationToken::new();
         let mut background_tasks = Vec::new();
-        background_tasks.push(tokio::spawn(correspondence.clone().run_draft_pushes()));
+        let profile_lock = Arc::new(profile_lock);
+        background_tasks.push(tokio::spawn(
+            threestrands_core::mail_work::with_storage_guard(
+                profile_lock.clone(),
+                correspondence.clone().run_draft_pushes(),
+            ),
+        ));
         let outbox_worker = correspondence.clone();
-        background_tasks.push(tokio::spawn(async move {
-            if outbox_worker.is_connected().await {
-                log_failure(
-                    "refreshing account identity",
-                    outbox_worker.refresh_identity_if_unknown().await,
-                );
-            }
-            outbox_worker.run().await;
-        }));
+        background_tasks.push(tokio::spawn(
+            threestrands_core::mail_work::with_storage_guard(profile_lock.clone(), async move {
+                if outbox_worker.is_connected().await {
+                    log_failure(
+                        "refreshing account identity",
+                        outbox_worker.refresh_identity_if_unknown().await,
+                    );
+                }
+                outbox_worker.run().await;
+            }),
+        ));
         background_tasks.push(spawn_snooze_loop(
             database.clone(),
             accounts.clone(),
@@ -395,6 +403,8 @@ impl CoreRuntime {
         if let Err(error) = self.agent_runner.shutdown().await {
             log::warn!(target: "agents", "could not stop Inbox Assistants runner: {error}");
         }
+        let _drafts = self.correspondence.draft_pushes.lock().await;
+        let _outbox = self.correspondence.gate.write().await;
         let database = self.database.clone();
         match tokio::task::spawn_blocking(move || database.checkpoint_on_exit()).await {
             Ok(Ok(())) => {}

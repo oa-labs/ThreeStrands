@@ -1,8 +1,8 @@
 use std::time::Duration;
 
-use tauri::State;
+use tauri::{Manager, State};
 
-use super::{register_finished_imap_account, AccountAuth, MailProviderKind};
+use super::{register_finished_imap_account, run_account_change, AccountAuth, MailProviderKind};
 use crate::db::{GmailImapSwitchPreview, SplitLabelChoice};
 use crate::models::{Account, Label};
 use crate::provider::imap::{
@@ -11,7 +11,8 @@ use crate::provider::imap::{
     ImapSession as _, SecurityMode,
 };
 use crate::{
-    kick_replicated_sync, log_failure, spawn_synced_account, AppError, AppResult, AppState,
+    kick_replicated_sync, log_failure, run_database_task, spawn_synced_account, AppError,
+    AppResult, AppState,
 };
 
 #[tauri::command]
@@ -20,7 +21,11 @@ pub(crate) async fn preview_gmail_imap_switch(
     password: String,
     state: State<'_, AppState>,
 ) -> AppResult<GmailImapSwitchPreview> {
-    state.database.require_gmail_imap_switch(&email)?;
+    {
+        let database = state.database.clone();
+        let email_for_check = email.clone();
+        run_database_task(move || database.require_gmail_imap_switch(&email_for_check)).await?;
+    }
     let (_, labels) = test_connection(&email, &password).await?;
     // Refresh saved label names when OAuth still works. The app-password
     // switch also works with expired OAuth, using cached names or the user's
@@ -31,10 +36,16 @@ pub(crate) async fn preview_gmail_imap_switch(
         .await
         .get(&email)
         .map(|account| account.auth.clone());
-    let current = if let Some(provider) = previous
-        .filter(AccountAuth::available)
-        .and_then(|auth| auth.provider(&state.database).ok())
-    {
+    let current_provider = match previous.filter(AccountAuth::available) {
+        Some(auth) => {
+            let database = state.database.clone();
+            run_database_task(move || auth.provider(&database))
+                .await
+                .ok()
+        }
+        None => None,
+    };
+    let current = if let Some(provider) = current_provider {
         tokio::time::timeout(Duration::from_secs(5), provider.list_labels())
             .await
             .ok()
@@ -43,11 +54,15 @@ pub(crate) async fn preview_gmail_imap_switch(
         None
     };
     let _guard = state.correspondence.gate.write().await;
-    state.database.require_gmail_imap_switch(&email)?;
-    if let Some(current) = current {
-        crate::db::cache_label_listing(&state.database, &email, &current);
-    }
-    Ok(state.database.preview_gmail_imap_switch(&email, labels)?)
+    let database = state.database.clone();
+    run_database_task(move || -> AppResult<GmailImapSwitchPreview> {
+        database.require_gmail_imap_switch(&email)?;
+        if let Some(current) = &current {
+            crate::db::cache_label_listing(&database, &email, current);
+        }
+        Ok(database.preview_gmail_imap_switch(&email, labels)?)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -55,14 +70,38 @@ pub(crate) async fn switch_gmail_to_imap(
     email: String,
     password: String,
     choices: Vec<SplitLabelChoice>,
+    app: tauri::AppHandle,
+) -> AppResult<Account> {
+    run_account_change(async move {
+        let state = app.state::<AppState>();
+        switch_gmail_to_imap_internal(email, password, choices, state, app.clone()).await
+    })
+    .await
+}
+
+async fn switch_gmail_to_imap_internal(
+    email: String,
+    password: String,
+    choices: Vec<SplitLabelChoice>,
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> AppResult<Account> {
-    state.database.require_gmail_imap_switch(&email)?;
-    let old_client_id = state.database.account_oauth_client_id(&email)?;
+    let old_client_id = {
+        let database = state.database.clone();
+        let email_for_reads = email.clone();
+        run_database_task(move || -> AppResult<Option<String>> {
+            database.require_gmail_imap_switch(&email_for_reads)?;
+            Ok(database.account_oauth_client_id(&email_for_reads)?)
+        })
+        .await?
+    };
     let (settings, labels) = test_connection(&email, &password).await?;
     let _guard = state.correspondence.gate.write().await;
-    state.database.require_gmail_imap_switch(&email)?;
+    {
+        let database = state.database.clone();
+        let email_for_check = email.clone();
+        run_database_task(move || database.require_gmail_imap_switch(&email_for_check)).await?;
+    }
     let auth = state
         .auth_config
         .mail_account(MailProviderKind::Imap, &email)?;
@@ -80,31 +119,37 @@ pub(crate) async fn switch_gmail_to_imap(
     if let Some(service) = &old_service {
         service.retire().await;
     }
-    let previous_password = credential.load().ok();
     let schedule_owner = crate::scheduled_send::keychain_identity(false).ok();
-    let switched = (|| -> AppResult<Account> {
-        credential.save(&crate::credentials::ImapPassword {
-            imap: password,
-            smtp: None,
-        })?;
-        match state.database.switch_gmail_to_imap(
-            &email,
-            settings,
-            &labels,
-            &choices,
-            schedule_owner.as_deref(),
-        ) {
-            Ok(account) => Ok(account),
-            Err(error) => {
-                let restored = match previous_password {
-                    Some(previous) => credential.save(&previous),
-                    None => credential.disconnect(),
-                };
-                log_failure("restoring the previous IMAP credential", restored);
-                Err(error.into())
+    let switched = {
+        let database = state.database.clone();
+        let credential = credential.clone();
+        let email_for_switch = email.clone();
+        run_database_task(move || -> AppResult<Account> {
+            let previous_password = credential.load().ok();
+            credential.save(&crate::credentials::ImapPassword {
+                imap: password,
+                smtp: None,
+            })?;
+            match database.switch_gmail_to_imap(
+                &email_for_switch,
+                settings,
+                &labels,
+                &choices,
+                schedule_owner.as_deref(),
+            ) {
+                Ok(account) => Ok(account),
+                Err(error) => {
+                    let restored = match previous_password {
+                        Some(previous) => credential.save(&previous),
+                        None => credential.disconnect(),
+                    };
+                    log_failure("restoring the previous IMAP credential", restored);
+                    Err(error.into())
+                }
             }
-        }
-    })();
+        })
+        .await
+    };
     let account = match switched {
         Ok(account) => account,
         Err(error) => {
@@ -119,18 +164,27 @@ pub(crate) async fn switch_gmail_to_imap(
     })
     .await;
 
-    log_failure(
-        "clearing the old Gmail credential",
-        clear_previous_gmail_credential(
-            &email,
-            old_client_id.as_deref(),
-            crate::auth::delete_mail_oauth_keychain_entry,
-        ),
-    );
-    log_failure(
-        "clearing unused outgoing attachments",
-        state.correspondence.cleanup(),
-    );
+    let cleared = {
+        let email_for_clear = email.clone();
+        let old_client_id_for_clear = old_client_id.clone();
+        run_database_task(move || {
+            clear_previous_gmail_credential(
+                &email_for_clear,
+                old_client_id_for_clear.as_deref(),
+                crate::auth::delete_mail_oauth_keychain_entry,
+            )
+        })
+        .await
+    };
+    log_failure("clearing the old Gmail credential", cleared);
+    let cleaned = {
+        let correspondence = state.correspondence.clone();
+        tokio::task::spawn_blocking(move || correspondence.cleanup())
+            .await
+            .map_err(|error| AppError::message(error.to_string()))
+            .and_then(|result| result)
+    };
+    log_failure("clearing unused outgoing attachments", cleaned);
     kick_replicated_sync(&state);
     Ok(account)
 }

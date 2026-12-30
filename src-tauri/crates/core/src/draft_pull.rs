@@ -255,7 +255,10 @@ impl Correspondence {
         provider: &dyn MailProvider,
         listed: &[ServerDraft],
     ) -> Result<bool, String> {
-        let links = self.database.account_draft_links(account)?;
+        let account_name = account.to_string();
+        let links = self
+            .database_task(move |database| database.account_draft_links(&account_name))
+            .await?;
         let by_server: HashMap<&str, &Link> = links
             .iter()
             .filter_map(|link| link.server_id.as_deref().map(|id| (id, link)))
@@ -273,9 +276,17 @@ impl Correspondence {
                 Ok(Applied::Changed) => changed = true,
                 Ok(Applied::Conflict) => {
                     changed = true;
-                    if let Some(draft) = link
-                        .and_then(|link| self.database.local_draft(&link.draft_id).ok().flatten())
-                    {
+                    let local = match link {
+                        Some(link) => {
+                            let draft_id = link.draft_id.clone();
+                            self.database_task(move |database| database.local_draft(&draft_id))
+                                .await
+                                .ok()
+                                .flatten()
+                        }
+                        None => None,
+                    };
+                    if let Some(draft) = local {
                         self.notify_conflict(&draft);
                     }
                 }
@@ -286,12 +297,14 @@ impl Correspondence {
         }
         let listed_ids: std::collections::HashSet<&str> =
             listed.iter().map(|server| server.id.as_str()).collect();
-        for link in links.iter().filter(|link| {
+        for link in links.into_iter().filter(|link| {
             link.server_id
                 .as_deref()
                 .is_some_and(|id| !listed_ids.contains(id))
         }) {
-            changed |= self.database.server_copy_deleted(link)?;
+            changed |= self
+                .database_task(move |database| database.server_copy_deleted(&link))
+                .await?;
         }
         Ok(changed)
     }
@@ -309,40 +322,76 @@ impl Correspondence {
             Err(ProviderError::NotFound) => return Ok(Applied::Unchanged),
             Err(error) => return Err(error.to_string()),
         };
+        // Resolve the local draft id on a blocking thread: naming
+        // the copy parses its headers, and adopting it touches the
+        // database. A copy this device discarded still pulls as
+        // unchanged, exactly as before.
+        enum Named {
+            Draft(String),
+            Gone,
+        }
         let draft_id = match link {
             Some(link) => link.draft_id.clone(),
             None => {
-                let named = MessageParser::default()
-                    .parse_headers(&fetched.raw)
-                    .and_then(|message| message.message_id().and_then(draft_id_from_message_id));
-                match named {
-                    Some(id) if self.database.draft_left_this_device(&id)? => {
-                        return Ok(Applied::Unchanged)
-                    }
-                    Some(id) => {
-                        // This device's draft, created before it learned the server id.
-                        if self.database.local_draft(&id)?.is_some() {
-                            self.database.adopt_server_copy(&id, &server.id)?;
+                let database = self.database.clone();
+                let raw = fetched.raw.clone();
+                let server_id = server.id.clone();
+                let named = crate::run_database_task(move || -> Result<Named, String> {
+                    let named = MessageParser::default()
+                        .parse_headers(&raw)
+                        .and_then(|message| {
+                            message.message_id().and_then(draft_id_from_message_id)
+                        });
+                    match named {
+                        Some(id)
+                            if database
+                                .draft_left_this_device(&id)
+                                .map_err(|e| e.to_string())? =>
+                        {
+                            Ok(Named::Gone)
                         }
-                        id
+                        Some(id) => {
+                            // This device's draft, created before it learned the server id.
+                            let local = database.local_draft(&id).map_err(|e| e.to_string())?;
+                            if local.is_some() {
+                                database
+                                    .adopt_server_copy(&id, &server_id)
+                                    .map_err(|e| e.to_string())?;
+                            }
+                            Ok(Named::Draft(id))
+                        }
+                        None => Ok(Named::Draft(Uuid::new_v4().to_string())),
                     }
-                    None => Uuid::new_v4().to_string(),
+                })
+                .await
+                .map_err(|error| error.to_string())?;
+                match named {
+                    Named::Gone => return Ok(Applied::Unchanged),
+                    Named::Draft(id) => id,
                 }
             }
         };
-        // Discarded here; its copy is about to be deleted, or Undo restores it.
-        if self.database.draft_is_discarded(&draft_id)? {
-            return Ok(Applied::Unchanged);
-        }
-        let base = self.database.local_draft(&draft_id)?;
-        if base.as_ref().is_some_and(|base| base.account != account) {
-            return Ok(Applied::Unchanged);
-        }
-        let imported =
-            draft_from_server_copy(&fetched, account, &draft_id, base.as_ref(), &self.root)?;
-        Ok(self
-            .database
-            .apply_server_draft(&imported, &fetched.draft)?)
+        let service = self.clone();
+        let account = account.to_string();
+        self.run_edit_task(move || {
+            if service.database.draft_is_discarded(&draft_id)?
+                || service.database.draft_left_this_device(&draft_id)?
+            {
+                return Ok(Applied::Unchanged);
+            }
+            let base = service.database.local_draft(&draft_id)?;
+            if base.as_ref().is_some_and(|base| base.account != account) {
+                return Ok(Applied::Unchanged);
+            }
+            let imported =
+                draft_from_server_copy(&fetched, &account, &draft_id, base.as_ref(), &service.root)
+                    .map_err(crate::AppError::message)?;
+            Ok(service
+                .database
+                .apply_server_draft(&imported, &fetched.draft)?)
+        })
+        .await
+        .map_err(|error| error.to_string())
     }
 
     /// Fetches the server's version of `draft` and holds it for the user,
@@ -354,12 +403,26 @@ impl Correspondence {
         server_id: &str,
     ) -> ProviderResult<()> {
         let fetched = provider.fetch_server_draft(server_id).await?;
-        let imported =
-            draft_from_server_copy(&fetched, &draft.account, &draft.id, Some(draft), &self.root)
-                .map_err(ProviderError::Other)?;
-        self.database
-            .apply_server_draft(&imported, &fetched.draft)
-            .map_err(|error| ProviderError::Other(error.to_string()))?;
+        // Parsing the copy, writing its attachment files, and
+        // applying it run together on a blocking thread.
+        {
+            let database = self.database.clone();
+            let account = draft.account.clone();
+            let draft_id = draft.id.clone();
+            let base = draft.clone();
+            let root = self.root.clone();
+            tokio::task::spawn_blocking(move || -> Result<(), String> {
+                let imported =
+                    draft_from_server_copy(&fetched, &account, &draft_id, Some(&base), &root)?;
+                database
+                    .apply_server_draft(&imported, &fetched.draft)
+                    .map_err(|error| error.to_string())?;
+                Ok(())
+            })
+            .await
+            .map_err(|error| ProviderError::Other(error.to_string()))?
+            .map_err(ProviderError::Other)?;
+        }
         (self.draft_events)(DraftEvent::ListChanged);
         Ok(())
     }
@@ -387,7 +450,14 @@ impl Correspondence {
     ) -> Result<(), String> {
         let mut changed = false;
         for (account, provider) in providers {
-            if !provider.server_drafts() || self.database.account_needs_reauth(account)? {
+            if !provider.server_drafts() {
+                continue;
+            }
+            let account_name = account.clone();
+            let needs_reauth = self
+                .database_task(move |database| database.account_needs_reauth(&account_name))
+                .await?;
+            if needs_reauth {
                 continue;
             }
             let schedule = schedules.entry(account.clone()).or_default();

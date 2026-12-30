@@ -16,6 +16,7 @@ struct AccountWork {
 tokio::task_local! {
     static ACCOUNT_WORK: AccountWork;
     static DEADLINE_JOB: Arc<Mutex<()>>;
+    static STORAGE_GUARD: Arc<dyn Send + Sync>;
 }
 
 /// A started blocking job holds the account gate even if its awaiting future
@@ -36,6 +37,29 @@ pub async fn with_account_gate<T>(
         .await
 }
 
+/// The async operation and its blocking segments share the same guard.
+pub async fn with_storage_guard<T>(
+    guard: impl Send + Sync + 'static,
+    work: impl Future<Output = T>,
+) -> T {
+    let parent = current_storage_guard();
+    STORAGE_GUARD.scope(Arc::new((guard, parent)), work).await
+}
+
+pub(crate) fn current_storage_guard() -> Option<Arc<dyn Send + Sync>> {
+    STORAGE_GUARD.try_with(Arc::clone).ok()
+}
+
+pub(crate) async fn storage_guards() -> (Option<Arc<dyn Send + Sync>>, Option<OwnedMutexGuard<()>>)
+{
+    let guard = current_storage_guard();
+    let deadline = match DEADLINE_JOB.try_with(Arc::clone) {
+        Ok(job) => Some(job.lock_owned().await),
+        Err(_) => None,
+    };
+    (guard, deadline)
+}
+
 pub async fn run<T: Send + 'static>(
     work: impl FnOnce() -> ProviderResult<T> + Send + 'static,
 ) -> ProviderResult<T> {
@@ -49,12 +73,9 @@ pub async fn run<T: Send + 'static>(
         }
         Err(_) => None,
     };
-    let deadline_job = match DEADLINE_JOB.try_with(Arc::clone) {
-        Ok(job) => Some(job.lock_owned().await),
-        Err(_) => None,
-    };
+    let guards = storage_guards().await;
     let job = tokio::task::spawn_blocking(move || {
-        let (_account, _deadline_job) = (account, deadline_job);
+        let (_account, _guards) = (account, guards);
         work()
     });
     // On cancellation a queued job can be removed. Tokio lets a started
@@ -65,7 +86,7 @@ pub async fn run<T: Send + 'static>(
     })?
 }
 
-struct AbortIfQueued(tokio::task::AbortHandle);
+pub(crate) struct AbortIfQueued(pub(crate) tokio::task::AbortHandle);
 
 impl Drop for AbortIfQueued {
     fn drop(&mut self) {
@@ -91,6 +112,30 @@ pub async fn timeout_at<T>(deadline: Instant, work: impl Future<Output = T>) -> 
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn database_job_keeps_the_round_guard_after_caller_cancellation() {
+        let gate = Arc::new(Mutex::new(()));
+        let guard = gate.clone().lock_owned().await;
+        let (started, entered) = tokio::sync::oneshot::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let caller = tokio::spawn(with_storage_guard(
+            guard,
+            crate::run_database_task(move || {
+                started.send(()).unwrap();
+                blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+                Ok::<_, String>(())
+            }),
+        ));
+        entered.await.unwrap();
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+        assert!(gate.try_lock().is_err());
+        release.send(()).unwrap();
+        let _next = tokio::time::timeout(Duration::from_secs(1), gate.lock())
+            .await
+            .unwrap();
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_deadline_waits_for_a_started_job_before_the_caller_can_continue() {

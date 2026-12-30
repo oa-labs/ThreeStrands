@@ -22,7 +22,8 @@ use crate::services::calendar::{
 };
 use crate::{auth, availability, calendar, limits, models};
 use crate::{
-    authorize_interactively, database_result, record_synced_value, AppError, AppResult, AppState,
+    authorize_interactively, database_result, record_local_entity_write_with, run_database_task,
+    AppError, AppResult, AppState,
 };
 
 const DEFAULT_CALENDAR_CLIENT_NAME: &str = "ThreeStrands (default)";
@@ -102,13 +103,18 @@ fn resolve_calendar_reconnect_target(
     ))
 }
 
-#[tauri::command(async)]
-pub(crate) fn list_calendar_accounts(
+#[tauri::command]
+pub(crate) async fn list_calendar_accounts(
     state: State<'_, AppState>,
 ) -> AppResult<Vec<CalendarAccount>> {
-    let mut accounts = state.database.list_calendar_accounts()?;
-    annotate_calendar_accounts(&mut accounts, &state.auth_config);
-    Ok(accounts)
+    let database = state.database.clone();
+    let auth_config = state.auth_config.clone();
+    run_database_task(move || -> AppResult<Vec<CalendarAccount>> {
+        let mut accounts = database.list_calendar_accounts()?;
+        annotate_calendar_accounts(&mut accounts, &auth_config);
+        Ok(accounts)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -119,49 +125,61 @@ pub(crate) async fn add_calendar_account(
     let client_id = oauth_client_id
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty());
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
     let auth = state
         .auth_config
-        .pending_calendar_account_with_client(client_id)?;
+        .pending_calendar_account_with_client(client_id.as_deref())?;
     let email = authorize_interactively(&state, &auth).await?;
-    if let Err(message) = validate_calendar_client_for_email(&email, client_id, &state.auth_config)
+    if let Err(message) =
+        validate_calendar_client_for_email(&email, client_id.as_deref(), &state.auth_config)
     {
         let _ = auth.disconnect();
         return Err(AppError::message(message));
     }
-    state
-        .database
-        .adopt_calendar_account_with_client(&email, client_id)?;
-    let account = state
-        .database
-        .get_calendar_account(&email)?
-        .ok_or_else(|| "Calendar account was not saved".to_string())?;
-    record_synced_value(
-        &state,
-        threestrands_sync_protocol::EntityType::CalendarAccount,
-        &email.to_ascii_lowercase(),
-        &serde_json::json!({"email":email,"sortOrder":account.sort_order}),
-        None,
-    )?;
-    Ok(account)
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    let record_id = email.to_ascii_lowercase();
+    run_database_task(move || -> AppResult<CalendarAccount> {
+        database.adopt_calendar_account_with_client(&email, client_id.as_deref())?;
+        let account = database
+            .get_calendar_account(&email)?
+            .ok_or_else(|| "Calendar account was not saved".to_string())?;
+        record_local_entity_write_with(
+            &database,
+            &replicated,
+            threestrands_sync_protocol::EntityType::CalendarAccount,
+            &record_id,
+            &serde_json::json!({"email":email,"sortOrder":account.sort_order}),
+            None,
+        )?;
+        Ok(account)
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub(crate) fn reorder_calendar_accounts(
+#[tauri::command]
+pub(crate) async fn reorder_calendar_accounts(
     emails: Vec<String>,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    state.database.reorder_calendar_accounts(&emails)?;
-    for account in state.database.list_calendar_accounts()? {
-        record_synced_value(
-            &state,
-            threestrands_sync_protocol::EntityType::CalendarAccount,
-            &account.email.to_ascii_lowercase(),
-            &serde_json::json!({"email":account.email,"sortOrder":account.sort_order}),
-            Some(std::collections::BTreeSet::from(["sortOrder".to_string()])),
-        )?;
-    }
-    Ok(())
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    run_database_task(move || -> AppResult<()> {
+        database.reorder_calendar_accounts(&emails)?;
+        for account in database.list_calendar_accounts()? {
+            record_local_entity_write_with(
+                &database,
+                &replicated,
+                threestrands_sync_protocol::EntityType::CalendarAccount,
+                &account.email.to_ascii_lowercase(),
+                &serde_json::json!({"email":account.email,"sortOrder":account.sort_order}),
+                Some(std::collections::BTreeSet::from(["sortOrder".to_string()])),
+            )?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -171,7 +189,12 @@ pub(crate) async fn reconnect_calendar_account(
     use_default_client: Option<bool>,
     state: State<'_, AppState>,
 ) -> AppResult<CalendarAccount> {
-    let current_client_id = state.database.calendar_account_oauth_client_id(&email)?;
+    let current_client_id = {
+        let email_for_read = email.clone();
+        let database = state.database.clone();
+        run_database_task(move || database.calendar_account_oauth_client_id(&email_for_read))
+            .await?
+    };
     let requested_client_id = oauth_client_id
         .as_deref()
         .map(str::trim)
@@ -188,37 +211,38 @@ pub(crate) async fn reconnect_calendar_account(
         .auth_config
         .calendar_account_with_client(&email, target_client_id.as_deref())?;
     authorize_interactively(&state, &auth).await?;
-    if should_replace_client {
-        state
-            .database
-            .adopt_calendar_account_with_client(&email, target_client_id.as_deref())?;
-        if auth::scoped_keychain_account(&email, current_client_id.as_deref())
-            != auth::scoped_keychain_account(&email, target_client_id.as_deref())
-        {
-            if let Err(error) =
-                auth::delete_calendar_oauth_keychain_entry(&email, current_client_id.as_deref())
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    let record_id = email.to_ascii_lowercase();
+    run_database_task(move || -> AppResult<CalendarAccount> {
+        if should_replace_client {
+            database.adopt_calendar_account_with_client(&email, target_client_id.as_deref())?;
+            if auth::scoped_keychain_account(&email, current_client_id.as_deref())
+                != auth::scoped_keychain_account(&email, target_client_id.as_deref())
             {
-                log::warn!(
-                    target: "threestrands",
-                    "clearing replaced Google calendar token failed: {error}"
-                );
+                if let Err(error) = auth::delete_calendar_oauth_keychain_entry(
+                    &email, current_client_id.as_deref(),
+                ) {
+                    log::warn!(target: "threestrands", "clearing replaced Google calendar token failed: {error}");
+                }
             }
+        } else {
+            database.adopt_calendar_account(&email)?;
         }
-    } else {
-        state.database.adopt_calendar_account(&email)?;
-    }
-    let account = state
-        .database
-        .get_calendar_account(&email)?
-        .ok_or_else(|| "Calendar account was not saved".to_string())?;
-    record_synced_value(
-        &state,
-        threestrands_sync_protocol::EntityType::CalendarAccount,
-        &email.to_ascii_lowercase(),
-        &serde_json::json!({"email":email}),
-        None,
-    )?;
-    Ok(account)
+        let account = database
+            .get_calendar_account(&email)?
+            .ok_or_else(|| "Calendar account was not saved".to_string())?;
+        record_local_entity_write_with(
+            &database,
+            &replicated,
+            threestrands_sync_protocol::EntityType::CalendarAccount,
+            &record_id,
+            &serde_json::json!({"email":email}),
+            None,
+        )?;
+        Ok(account)
+    })
+    .await
 }
 
 /// Folds one result per account into the listing: loaded calendars keep
@@ -249,10 +273,15 @@ pub(crate) async fn list_calendar_options(
     // still fails the whole call; each account's own listing failure is
     // reported beside the calendars the other accounts loaded.
     let mut results = Vec::new();
-    for account in connected_calendar_accounts(&state.auth_config, &state.database)? {
+    let connected = {
+        let database = state.database.clone();
+        let auth_config = state.auth_config.clone();
+        run_database_task(move || connected_calendar_accounts(&auth_config, &database)).await?
+    };
+    for account in connected {
         let result = detailed_calendar_options_for_account(
             &state.auth_config,
-            &state.database,
+            state.database.clone(),
             &account.email,
         )
         .await;
@@ -290,8 +319,8 @@ pub(crate) async fn create_calendar_event(
 ) -> AppResult<ScheduleEvent> {
     create_calendar_event_with(
         &state.auth_config,
-        &state.database,
-        Some(&*state.recording),
+        state.database.clone(),
+        Some(state.recording.clone()),
         request,
     )
     .await
@@ -304,8 +333,8 @@ pub(crate) async fn update_calendar_event(
 ) -> AppResult<ScheduleEvent> {
     update_calendar_event_with(
         &state.auth_config,
-        &state.database,
-        Some(&*state.recording),
+        state.database.clone(),
+        Some(state.recording.clone()),
         request,
     )
     .await
@@ -327,12 +356,21 @@ pub(crate) async fn delete_calendar_event(
 ) -> AppResult<()> {
     let email = writable_calendar_account(
         &state.auth_config,
-        &state.database,
+        state.database.clone(),
         &account_id,
         &calendar_id,
     )
     .await?;
-    let credential = resolve_calendar_credential(&state.auth_config, &state.database, &email)?;
+    let credential = {
+        let database = state.database.clone();
+        let auth_config = state.auth_config.clone();
+        let email_for_resolve = email.clone();
+        run_database_task(move || {
+            resolve_calendar_credential(&auth_config, &database, &email_for_resolve)
+                .map_err(AppError::message)
+        })
+        .await?
+    };
     let series_id = calendar::delete_event(
         credential,
         &calendar_id,
@@ -340,14 +378,15 @@ pub(crate) async fn delete_calendar_event(
         delete_change_scope(scope),
     )
     .await?;
-    state
-        .database
-        .forget_note_event(&account_id, &calendar_id, &event_id)?;
-    if let Some(series_id) = series_id.as_deref() {
-        state
-            .database
-            .forget_note_events_for_series(&account_id, &calendar_id, series_id)?;
-    }
+    let database = state.database.clone();
+    run_database_task(move || -> AppResult<()> {
+        database.forget_note_event(&account_id, &calendar_id, &event_id)?;
+        if let Some(series_id) = series_id.as_deref() {
+            database.forget_note_events_for_series(&account_id, &calendar_id, series_id)?;
+        }
+        Ok(())
+    })
+    .await?;
     Ok(())
 }
 
@@ -357,7 +396,16 @@ pub(crate) async fn set_calendar_selection(
     calendar_ids: Vec<String>,
     state: State<'_, AppState>,
 ) -> AppResult<Vec<CalendarOption>> {
-    let credential = resolve_calendar_credential(&state.auth_config, &state.database, &account_id)?;
+    let credential = {
+        let database = state.database.clone();
+        let auth_config = state.auth_config.clone();
+        let account_for_resolve = account_id.clone();
+        run_database_task(move || {
+            resolve_calendar_credential(&auth_config, &database, &account_for_resolve)
+                .map_err(AppError::message)
+        })
+        .await?
+    };
     let mut available = calendar::list_calendar_options(credential, &account_id).await?;
     let available_ids = available
         .iter()
@@ -371,21 +419,28 @@ pub(crate) async fn set_calendar_selection(
     {
         return Err("Calendar selection contained an unknown or duplicate calendar".into());
     }
-    state
-        .database
-        .set_calendar_selection(&account_id, &calendar_ids)?;
-    record_synced_value(
-        &state,
-        threestrands_sync_protocol::EntityType::CalendarSelection,
-        &account_id.to_ascii_lowercase(),
-        &state.database.calendar_selection_payload(&account_id)?,
-        Some(std::collections::BTreeSet::from(
-            ["calendarIds".to_string()],
-        )),
-    )?;
-    let availability = state
-        .database
-        .availability_calendar_selection(&account_id)?;
+    let availability = {
+        let database = state.database.clone();
+        let replicated = state.replicated_sync.clone();
+        let record_id = account_id.to_ascii_lowercase();
+        let calendar_ids_for_selection = calendar_ids.clone();
+        run_database_task(move || -> AppResult<Option<Vec<String>>> {
+            database.set_calendar_selection(&account_id, &calendar_ids_for_selection)?;
+            let payload = database.calendar_selection_payload(&account_id)?;
+            record_local_entity_write_with(
+                &database,
+                &replicated,
+                threestrands_sync_protocol::EntityType::CalendarSelection,
+                &record_id,
+                &payload,
+                Some(std::collections::BTreeSet::from(
+                    ["calendarIds".to_string()],
+                )),
+            )?;
+            Ok(database.availability_calendar_selection(&account_id)?)
+        })
+        .await?
+    };
     apply_calendar_selections(&mut available, &calendar_ids, availability.as_deref());
     Ok(available)
 }
@@ -397,7 +452,8 @@ pub(crate) async fn set_availability_calendar_selection(
     state: State<'_, AppState>,
 ) -> AppResult<Vec<CalendarOption>> {
     let mut available =
-        calendar_options_for_account(&state.auth_config, &state.database, &account_id).await?;
+        calendar_options_for_account(&state.auth_config, state.database.clone(), &account_id)
+            .await?;
     let unique: HashSet<_> = calendar_ids.iter().collect();
     if unique.len() != calendar_ids.len()
         || calendar_ids
@@ -406,18 +462,28 @@ pub(crate) async fn set_availability_calendar_selection(
     {
         return Err("Availability selection contained an unknown or duplicate calendar".into());
     }
-    state
-        .database
-        .set_availability_calendar_selection(&account_id, &calendar_ids)?;
-    record_synced_value(
-        &state,
-        threestrands_sync_protocol::EntityType::CalendarSelection,
-        &account_id.to_ascii_lowercase(),
-        &state.database.calendar_selection_payload(&account_id)?,
-        Some(std::collections::BTreeSet::from([
-            "availabilityCalendarIds".to_string(),
-        ])),
-    )?;
+    {
+        let database = state.database.clone();
+        let replicated = state.replicated_sync.clone();
+        let record_id = account_id.to_ascii_lowercase();
+        let calendar_ids_for_selection = calendar_ids.clone();
+        run_database_task(move || -> AppResult<()> {
+            database
+                .set_availability_calendar_selection(&account_id, &calendar_ids_for_selection)?;
+            let payload = database.calendar_selection_payload(&account_id)?;
+            record_local_entity_write_with(
+                &database,
+                &replicated,
+                threestrands_sync_protocol::EntityType::CalendarSelection,
+                &record_id,
+                &payload,
+                Some(std::collections::BTreeSet::from([
+                    "availabilityCalendarIds".to_string(),
+                ])),
+            )
+        })
+        .await?;
+    }
     for option in &mut available {
         option.availability_selected =
             calendar::is_holiday_calendar(&option.id) || calendar_ids.contains(&option.id);
@@ -425,14 +491,61 @@ pub(crate) async fn set_availability_calendar_selection(
     Ok(available)
 }
 
+/// [`resolve_calendar_credential`] on a blocking thread.
+async fn resolve_credential_blocking(
+    auth_config: &auth::AuthConfig,
+    database: &std::sync::Arc<Database>,
+    email: &str,
+) -> Result<auth::OAuthCredential, String> {
+    let auth_config = auth_config.clone();
+    let database = database.clone();
+    let email = email.to_string();
+    run_database_task(move || resolve_calendar_credential(&auth_config, &database, &email))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// [`connected_calendar_accounts`] on a blocking thread.
+async fn connected_accounts_blocking(
+    auth_config: &auth::AuthConfig,
+    database: &std::sync::Arc<Database>,
+) -> AppResult<Vec<CalendarAccount>> {
+    let auth_config = auth_config.clone();
+    let database = database.clone();
+    run_database_task(move || connected_calendar_accounts(&auth_config, &database)).await
+}
+
+/// Disconnects the calendar credential (or clears its keychain entry when
+/// no credential can be built) on a blocking thread.
+fn disconnect_calendar_credential(
+    auth_config: &auth::AuthConfig,
+    email: &str,
+    calendar_client_id: Option<&str>,
+) -> AppResult<()> {
+    match auth_config.calendar_account_with_client(email, calendar_client_id) {
+        Ok(credential) => credential.disconnect()?,
+        Err(_) => auth::delete_calendar_oauth_keychain_entry(email, calendar_client_id)?,
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub(crate) async fn remove_calendar_account(
     email: String,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    let enrolled = state.database.cross_device_sync_enrolled()?;
-    let mail_client_id = state.database.account_oauth_client_id(&email)?;
-    let calendar_client_id = state.database.calendar_account_oauth_client_id(&email)?;
+    let (enrolled, mail_client_id, calendar_client_id) = {
+        let database = state.database.clone();
+        let email_for_reads = email.clone();
+        run_database_task(move || -> AppResult<_> {
+            Ok((
+                database.cross_device_sync_enrolled()?,
+                database.account_oauth_client_id(&email_for_reads)?,
+                database.calendar_account_oauth_client_id(&email_for_reads)?,
+            ))
+        })
+        .await?
+    };
     // Removing it from this device only keeps the grant other devices rely
     // on; see remove_account_internal.
     if !enrolled {
@@ -446,20 +559,17 @@ pub(crate) async fn remove_calendar_account(
             )
             .await?;
     }
-    match state
-        .auth_config
-        .calendar_account_with_client(&email, calendar_client_id.as_deref())
-    {
-        Ok(credential) => credential.disconnect()?,
-        Err(_) => {
-            auth::delete_calendar_oauth_keychain_entry(&email, calendar_client_id.as_deref())?
+    let auth_config = state.auth_config.clone();
+    let database = state.database.clone();
+    run_database_task(move || -> AppResult<()> {
+        disconnect_calendar_credential(&auth_config, &email, calendar_client_id.as_deref())?;
+        if enrolled {
+            database_result(database.disconnect_calendar_account_locally(&email))
+        } else {
+            database_result(database.remove_calendar_account(&email))
         }
-    }
-    if enrolled {
-        database_result(state.database.disconnect_calendar_account_locally(&email))
-    } else {
-        database_result(state.database.remove_calendar_account(&email))
-    }
+    })
+    .await
 }
 
 #[tauri::command]
@@ -467,11 +577,24 @@ pub(crate) async fn remove_synced_calendar_account(
     email: String,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    if !state.database.cross_device_sync_enrolled()? {
+    let enrolled = {
+        let database = state.database.clone();
+        run_database_task(move || database.cross_device_sync_enrolled()).await?
+    };
+    if !enrolled {
         return Err(NOT_SYNC_ENROLLED.into());
     }
-    let mail_client_id = state.database.account_oauth_client_id(&email)?;
-    let calendar_client_id = state.database.calendar_account_oauth_client_id(&email)?;
+    let (mail_client_id, calendar_client_id) = {
+        let database = state.database.clone();
+        let email_for_reads = email.clone();
+        run_database_task(move || -> AppResult<_> {
+            Ok((
+                database.account_oauth_client_id(&email_for_reads)?,
+                database.calendar_account_oauth_client_id(&email_for_reads)?,
+            ))
+        })
+        .await?
+    };
     state
         .auth_config
         .revoke_google_grant(
@@ -481,32 +604,36 @@ pub(crate) async fn remove_synced_calendar_account(
             GoogleConnection::Calendar,
         )
         .await?;
-    state.database.record_local_entity_deletion(
-        threestrands_sync_protocol::EntityType::CalendarAccount,
-        &email.to_ascii_lowercase(),
-    )?;
-    // Tasks and goals at this address are deleted with the calendar account
-    // unless a mail account shares the address, recorded the same way a
-    // mail-account removal records its tasks and goals.
-    state
-        .database
-        .record_calendar_account_task_goal_deletions(&email)?;
-    state.replicated_sync.sync_once().await?;
-    match state
-        .auth_config
-        .calendar_account_with_client(&email, calendar_client_id.as_deref())
     {
-        Ok(credential) => credential.disconnect()?,
-        Err(_) => {
-            auth::delete_calendar_oauth_keychain_entry(&email, calendar_client_id.as_deref())?
-        }
+        let database = state.database.clone();
+        let record_id = email.to_ascii_lowercase();
+        let email_for_deletion = email.clone();
+        run_database_task(move || -> AppResult<()> {
+            database.record_local_entity_deletion(
+                threestrands_sync_protocol::EntityType::CalendarAccount,
+                &record_id,
+            )?;
+            // Tasks and goals at this address are deleted with the calendar account
+            // unless a mail account shares the address, recorded the same way a
+            // mail-account removal records its tasks and goals.
+            database.record_calendar_account_task_goal_deletions(&email_for_deletion)?;
+            Ok(())
+        })
+        .await?;
     }
-    database_result(state.database.remove_calendar_account(&email))
+    state.replicated_sync.sync_once().await?;
+    let auth_config = state.auth_config.clone();
+    let database = state.database.clone();
+    run_database_task(move || -> AppResult<()> {
+        disconnect_calendar_credential(&auth_config, &email, calendar_client_id.as_deref())?;
+        database_result(database.remove_calendar_account(&email))
+    })
+    .await
 }
 
 pub(crate) async fn refresh_tray_schedule_cache(
     auth_config: &auth::AuthConfig,
-    database: &Database,
+    database: std::sync::Arc<Database>,
     recording: &crate::recording::runtime::RecordingRuntime,
 ) {
     if !auth_config.has_calendar_oauth() {
@@ -560,7 +687,7 @@ pub(crate) async fn list_schedule_events(
     }
     fetch_and_cache_schedule(
         &state.auth_config,
-        &state.database,
+        state.database.clone(),
         Some(&*state.recording),
         &time_min,
         &time_max,
@@ -588,26 +715,30 @@ pub(crate) async fn list_events_created_between(
             .unwrap_or_else(|| "Google Calendar OAuth is not configured.".to_string())
             .into());
     }
-    let accounts = connected_calendar_accounts(&state.auth_config, &state.database)?;
+    let accounts = connected_accounts_blocking(&state.auth_config, &state.database).await?;
     let mut merged: Vec<calendar::CreatedEvent> = Vec::new();
     let mut errors = Vec::new();
     for account in accounts {
-        let credential = match resolve_calendar_credential(
-            &state.auth_config,
-            &state.database,
-            &account.email,
-        ) {
-            Ok(credential) => credential,
-            Err(error) => {
-                errors.push(format!("{}: {error}", account.email));
-                continue;
-            }
+        let credential =
+            match resolve_credential_blocking(&state.auth_config, &state.database, &account.email)
+                .await
+            {
+                Ok(credential) => credential,
+                Err(error) => {
+                    errors.push(format!("{}: {error}", account.email));
+                    continue;
+                }
+            };
+        let selection = {
+            let database = state.database.clone();
+            let email_for_selection = account.email.clone();
+            run_database_task(move || database.calendar_selection(&email_for_selection)).await?
         };
-        let calendar_ids = match state.database.calendar_selection(&account.email)? {
+        let calendar_ids = match selection {
             Some(selected) => selected,
             None => match calendar_options_for_account(
                 &state.auth_config,
-                &state.database,
+                state.database.clone(),
                 &account.email,
             )
             .await
@@ -686,16 +817,19 @@ pub(crate) async fn search_event_locations(
         return Ok(Vec::new());
     }
     let mut searches = Vec::new();
-    for account in connected_calendar_accounts(&state.auth_config, &state.database)? {
+    let connected = connected_accounts_blocking(&state.auth_config, &state.database).await?;
+    for account in connected {
         let Ok(auth) =
-            resolve_calendar_credential(&state.auth_config, &state.database, &account.email)
+            resolve_credential_blocking(&state.auth_config, &state.database, &account.email).await
         else {
             continue;
         };
-        for calendar_id in location_search_calendar_ids(
-            state.database.calendar_selection(&account.email)?,
-            &account.email,
-        ) {
+        let selection = {
+            let database = state.database.clone();
+            let email_for_selection = account.email.clone();
+            run_database_task(move || database.calendar_selection(&email_for_selection)).await?
+        };
+        for calendar_id in location_search_calendar_ids(selection, &account.email) {
             let auth = auth.clone();
             let query = query.clone();
             searches.push(async move {
@@ -741,7 +875,7 @@ pub(crate) async fn update_calendar_response(
 ) -> AppResult<models::ScheduleEvent> {
     update_calendar_response_with(
         &state.auth_config,
-        &state.database,
+        state.database.clone(),
         &account_id,
         &calendar_id,
         &event_id,
@@ -759,15 +893,26 @@ pub(crate) async fn calendar_series_recurrence(
     series_id: String,
     state: State<'_, AppState>,
 ) -> AppResult<Vec<String>> {
-    if !state
-        .database
-        .list_calendar_accounts()?
-        .iter()
-        .any(|account| account.email == account_id)
-    {
-        return Err("Calendar account is not connected".into());
-    }
-    let credential = resolve_calendar_credential(&state.auth_config, &state.database, &account_id)?;
+    let credential = {
+        let database = state.database.clone();
+        let auth_config = state.auth_config.clone();
+        let account_for_resolve = account_id.clone();
+        run_database_task(move || -> AppResult<auth::OAuthCredential> {
+            if !database
+                .list_calendar_accounts()?
+                .iter()
+                .any(|account| account.email == account_for_resolve)
+            {
+                return Err("Calendar account is not connected".into());
+            }
+            Ok(resolve_calendar_credential(
+                &auth_config,
+                &database,
+                &account_for_resolve,
+            )?)
+        })
+        .await?
+    };
     calendar::fetch_series_recurrence(credential, &calendar_id, &series_id)
         .await
         .map_err(AppError::from)
@@ -786,18 +931,18 @@ pub(crate) async fn find_calendar_invitation(
         return Err("This invitation has no usable event ID".into());
     }
     let mut errors = Vec::new();
-    for account in connected_calendar_accounts(&state.auth_config, &state.database)? {
-        let credential = match resolve_calendar_credential(
-            &state.auth_config,
-            &state.database,
-            &account.email,
-        ) {
-            Ok(credential) => credential,
-            Err(error) => {
-                errors.push(format!("{}: {error}", account.email));
-                continue;
-            }
-        };
+    let connected = connected_accounts_blocking(&state.auth_config, &state.database).await?;
+    for account in connected {
+        let credential =
+            match resolve_credential_blocking(&state.auth_config, &state.database, &account.email)
+                .await
+            {
+                Ok(credential) => credential,
+                Err(error) => {
+                    errors.push(format!("{}: {error}", account.email));
+                    continue;
+                }
+            };
         match calendar::find_invitation(credential, &account.email, uid).await {
             Ok(Some(event)) => return Ok(Some(event)),
             Ok(None) => {}
@@ -900,12 +1045,14 @@ pub(crate) async fn meeting_availability(
     validate_meeting_availability(&request)?;
     let email = writable_calendar_account(
         &state.auth_config,
-        &state.database,
+        state.database.clone(),
         &request.account_id,
         &request.calendar_id,
     )
     .await?;
-    let credential = resolve_calendar_credential(&state.auth_config, &state.database, &email)?;
+    let credential = resolve_credential_blocking(&state.auth_config, &state.database, &email)
+        .await
+        .map_err(AppError::message)?;
     calendar::validate_rescheduling_event(
         credential.clone(),
         &request.calendar_id,
@@ -914,7 +1061,7 @@ pub(crate) async fn meeting_availability(
     .await?;
     let mut coverage = freebusy_coverage(
         &state.auth_config,
-        &state.database,
+        state.database.clone(),
         &request.range_start,
         &request.range_end,
         &request.preferences.time_zone,
@@ -980,7 +1127,7 @@ pub(crate) async fn find_availability(
     request: FindAvailabilityRequest,
     state: State<'_, AppState>,
 ) -> AppResult<models::AvailabilityResult> {
-    find_availability_with(&state.auth_config, &state.database, request).await
+    find_availability_with(&state.auth_config, state.database.clone(), request).await
 }
 
 /// Asks to release a conversation's offered-time holds.
@@ -1091,7 +1238,7 @@ pub(crate) async fn check_proposed_times(
     )? {
         let coverage = freebusy_coverage(
             &state.auth_config,
-            &state.database,
+            state.database.clone(),
             &start,
             &end,
             &request.preferences.time_zone,
@@ -1143,7 +1290,7 @@ pub(crate) async fn check_proposed_time(
         errors,
     } = freebusy_coverage(
         &state.auth_config,
-        &state.database,
+        state.database.clone(),
         &request.start,
         &request.end,
         &request.time_zone,

@@ -1553,8 +1553,8 @@ fn validate_export_size(size: u64) -> Result<(), String> {
 /// A decrypted, validated import waiting for the user to choose which of its
 /// accounts to set up on this device. Held in memory only, never on disk, and
 /// replaced by the next preview.
-#[derive(Default)]
-pub struct StagedImport(std::sync::Mutex<Option<TransferPayload>>);
+#[derive(Clone, Default)]
+pub struct StagedImport(std::sync::Arc<std::sync::Mutex<Option<TransferPayload>>>);
 
 /// One account in a staged import, as the import dialog lists it.
 #[derive(Debug, Serialize)]

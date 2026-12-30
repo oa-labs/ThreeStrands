@@ -438,8 +438,8 @@ pub async fn execute_calendar_invitation(
         Some(CalendarIntent::Create(request)) => {
             match crate::services::calendar::create_calendar_event_with(
                 &deps.auth_config,
-                &deps.database,
-                deps.recording_ref(),
+                deps.database.clone(),
+                deps.recording.clone(),
                 request,
             )
             .await
@@ -459,8 +459,8 @@ pub async fn execute_calendar_invitation(
                 Ok(true) => {
                     match crate::services::calendar::update_calendar_event_with(
                         &deps.auth_config,
-                        &deps.database,
-                        deps.recording_ref(),
+                        deps.database.clone(),
+                        deps.recording.clone(),
                         request,
                     )
                     .await
@@ -954,7 +954,7 @@ async fn list_events(context: &ToolContext, arguments: Option<JsonObject>) -> To
     let deps = CalendarDeps::from_context(context);
     let result = crate::services::calendar::fetch_and_cache_schedule(
         &deps.auth_config,
-        &deps.database,
+        deps.database.clone(),
         deps.recording_ref(),
         &input.time_min,
         &input.time_max,
@@ -1106,7 +1106,7 @@ async fn find_availability(context: &ToolContext, arguments: Option<JsonObject>)
     let deps = CalendarDeps::from_context(context);
     let result = crate::services::calendar::find_availability_with(
         &deps.auth_config,
-        &deps.database,
+        deps.database.clone(),
         request,
     )
     .await;
@@ -1207,8 +1207,8 @@ async fn create_event(context: &ToolContext, arguments: Option<JsonObject>) -> T
     if !invites {
         let created = crate::services::calendar::create_calendar_event_with(
             &deps.auth_config,
-            &deps.database,
-            deps.recording_ref(),
+            deps.database.clone(),
+            deps.recording.clone(),
             request,
         )
         .await;
@@ -1315,8 +1315,8 @@ async fn update_event(context: &ToolContext, arguments: Option<JsonObject>) -> T
     if !emails_guests(&snapshot.attendees, &requested) {
         let updated = crate::services::calendar::update_calendar_event_with(
             &deps.auth_config,
-            &deps.database,
-            deps.recording_ref(),
+            deps.database.clone(),
+            deps.recording.clone(),
             request,
         )
         .await;
@@ -1398,7 +1398,7 @@ async fn respond_to_event(context: &ToolContext, arguments: Option<JsonObject>) 
     let deps = CalendarDeps::from_context(context);
     let responded = crate::services::calendar::update_calendar_response_with(
         &deps.auth_config,
-        &deps.database,
+        deps.database.clone(),
         &account,
         &calendar,
         &input.event_id,

@@ -2116,13 +2116,24 @@ impl ReplicatedSync {
 
     /// Every configured transport's current status, for the Settings UI.
     pub async fn status(&self) -> Result<Vec<ReplicatedSyncTransportStatus>, String> {
-        let rows = self.database.configured_transports()?;
+        let database = self.database.clone();
+        let rows = crate::run_database_task(move || -> Result<_, String> {
+            let rows = database
+                .configured_transports()
+                .map_err(|error| error.to_string())?;
+            Ok(rows
+                .into_iter()
+                .map(|row| {
+                    let counts = database
+                        .delivery_counts(&row.instance_id)
+                        .unwrap_or((0, 0, 0));
+                    (row, counts)
+                })
+                .collect::<Vec<_>>())
+        })
+        .await?;
         let mut statuses = Vec::with_capacity(rows.len());
-        for row in rows {
-            let (pending, delivered, failed) = self
-                .database
-                .delivery_counts(&row.instance_id)
-                .unwrap_or((0, 0, 0));
+        for (row, (pending, delivered, failed)) in rows {
             let config = row.config();
 
             let mut health = "unavailable: not configured".to_string();

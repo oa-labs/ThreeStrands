@@ -33,6 +33,31 @@ pub(super) struct DueDeliveries {
     pub(super) by_account: HashMap<String, Vec<OutboxItem>>,
 }
 
+/// An attachment's fetched content, carried from the provider phase
+/// of `fetch_attachment` into its blocking commit phase: either the
+/// bytes themselves, or the source message they decode from.
+enum FetchedAttachment {
+    Bytes(Vec<u8>),
+    Source(Box<crate::mime::RawMessage>),
+}
+
+fn find_attachment_part(part: &MimePart, attachment: &Attachment) -> Option<String> {
+    let matches = if let Some(content_id) = &attachment.content_id {
+        header(part, "Content-ID")
+            .trim()
+            .trim_matches(['<', '>'])
+            .eq_ignore_ascii_case(content_id)
+    } else {
+        crate::attachment_security::normalize_filename(&part.filename) == attachment.name
+    };
+    if matches {
+        return part.body.data.clone();
+    }
+    part.parts
+        .iter()
+        .find_map(|p| find_attachment_part(p, attachment))
+}
+
 /// A short, plain-language note stored in `sent_copy_error` for a Sent-copy
 /// job that failed. The message WAS sent; only the sender's own copy to the
 /// Sent folder could not be saved. The transient transport/auth classes get a
@@ -109,6 +134,7 @@ pub struct Correspondence {
     /// Set to pull server drafts on the worker's next round.
     pub draft_pull_requested: Arc<std::sync::atomic::AtomicBool>,
 }
+
 impl Correspondence {
     pub fn resume_schedules(&self) -> AppResult<()> {
         let owner = self.schedule_owner(false).unwrap_or_default();
@@ -151,6 +177,42 @@ impl Correspondence {
         let service = self.clone();
         let id = id.to_string();
         crate::run_database_task(move || service.authorize_schedule(&id)).await
+    }
+    /// Runs an atomic compose edit on a blocking thread with the edit
+    /// lock held by an owned guard moved into the job. Cancelling the
+    /// caller cannot release the lock mid-operation: a job that has
+    /// not started is aborted, a started job runs to completion with
+    /// the guard still held, exactly as the operation would have
+    /// under the async lock.
+    pub(crate) async fn run_edit_task<T, F>(&self, operation: F) -> AppResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> AppResult<T> + Send + 'static,
+    {
+        self.run_edit_task_guarded(None, operation).await
+    }
+    /// `run_edit_task` for schedule edits, which also hold the
+    /// scheduling lock: the caller's owned scheduling guard moves
+    /// into the job beside the edit guard.
+    async fn run_edit_task_guarded<T, F>(
+        &self,
+        scheduling: Option<tokio::sync::OwnedMutexGuard<()>>,
+        operation: F,
+    ) -> AppResult<T>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> AppResult<T> + Send + 'static,
+    {
+        let edits = self.edits.clone().lock_owned().await;
+        let storage_guards = crate::mail_work::storage_guards().await;
+        let job = tokio::task::spawn_blocking(move || {
+            let _guards = (scheduling, edits, storage_guards);
+            operation()
+        });
+        let _abort_if_queued = crate::mail_work::AbortIfQueued(job.abort_handle());
+        job.await.map_err(|error| {
+            AppError::message(format!("Edit task stopped unexpectedly: {error}"))
+        })?
     }
     fn listed_outbox(&self) -> AppResult<Vec<OutboxItem>> {
         let owner = self.schedule_owner(false).ok();
@@ -211,47 +273,67 @@ impl Correspondence {
         crate::run_database_task(move || auth.provider(&database)).await
     }
     /// Caches a draft's source message so drafting from it works offline later.
+    /// Every database segment runs on a blocking thread; only the
+    /// provider fetch (`fetch_message`) waits on the async runtime.
     async fn ensure_source_metadata(&self, id: &str, account: &str) -> AppResult<()> {
         if let Some(outbox_id) = id.strip_prefix("outbox-") {
-            let item = self
-                .database
-                .outbox()?
-                .into_iter()
-                .find(|item| {
-                    item.id == outbox_id && item.draft.account == account && item.state == "sent"
-                })
-                .ok_or_else(|| {
-                    DatabaseError::invalid(
-                        "Only a confirmed sent message from this account can be used",
-                    )
-                })?;
-            let bytes = self.database.outbox_raw(outbox_id)?;
+            let database = self.database.clone();
+            let outbox_id = outbox_id.to_string();
+            let account = account.to_string();
+            let (thread_id, bytes) = crate::run_database_task(move || -> AppResult<_> {
+                let item = database
+                    .outbox()?
+                    .into_iter()
+                    .find(|item| {
+                        item.id == outbox_id
+                            && item.draft.account == account
+                            && item.state == "sent"
+                    })
+                    .ok_or_else(|| {
+                        DatabaseError::invalid(
+                            "Only a confirmed sent message from this account can be used",
+                        )
+                    })?;
+                let thread_id = item.draft.thread_id;
+                let bytes = database.outbox_raw(&outbox_id)?;
+                Ok((thread_id, bytes))
+            })
+            .await?;
             let mut source =
                 crate::provider::imap::rfc822::to_raw_message(&bytes, id, vec!["SENT".into()])
                     .map_err(AppError::message)?;
-            source.thread_id = item.draft.thread_id.unwrap_or_else(|| id.to_string());
-            self.database.put_message_metadata(id, &json(&source)?)?;
+            source.thread_id = thread_id.unwrap_or_else(|| id.to_string());
+            let database = self.database.clone();
+            let id = id.to_string();
+            let raw = json(&source)?;
+            crate::run_database_task(move || database.put_message_metadata(&id, &raw)).await?;
             return Ok(());
         }
-        let missing = !self.database.has_message_metadata(id)?;
+        let database = self.database.clone();
+        let lookup = id.to_string();
+        let missing =
+            !crate::run_database_task(move || database.has_message_metadata(&lookup)).await?;
         if missing {
             let source = self.provider_for(account).await?.fetch_message(id).await?;
-            self.database.put_message_metadata(id, &json(&source)?)?;
+            let database = self.database.clone();
+            let id = id.to_string();
+            let raw = json(&source)?;
+            crate::run_database_task(move || database.put_message_metadata(&id, &raw)).await?;
         }
         Ok(())
-    }
-    /// Read cached sending addresses without requiring a connected provider.
-    /// Gmail discovers these during sync or an explicit settings refresh;
-    /// delivery rechecks explicit Gmail aliases before claiming a send.
-    async fn source_identities(&self, account: &str) -> Vec<crate::provider::SendingIdentity> {
-        self.database
-            .account_sending_identities(account)
-            .unwrap_or_default()
     }
     /// The account the compose identity bootstrap runs against. Not the only
     /// account drafts can send from — see `auth_for`.
     async fn primary_auth(&self) -> Option<AccountAuth> {
-        self.auth_for(&self.database.primary_account_id()).await
+        let database = self.database.clone();
+        let account =
+            match crate::run_database_task(move || Ok::<_, String>(database.primary_account_id()))
+                .await
+            {
+                Ok(account) => account,
+                Err(_) => return None,
+            };
+        self.auth_for(&account).await
     }
     pub async fn is_connected(&self) -> bool {
         let Some(auth) = self.primary_auth().await else {
@@ -268,7 +350,12 @@ impl Correspondence {
         let Some(auth) = self.primary_auth().await else {
             return Ok(());
         };
-        if identity_known(&auth.key(), self.database.compose_identity().is_ok()) {
+        let database = self.database.clone();
+        let has_identity =
+            crate::run_database_task(move || database.compose_identity().map(|_| ()))
+                .await
+                .is_ok();
+        if identity_known(&auth.key(), has_identity) {
             return Ok(());
         }
         self.refresh_identity().await.map(|_| ())
@@ -279,11 +366,27 @@ impl Correspondence {
             .await
             .ok_or_else(|| AppError::message("No mail account is configured"))?;
         auth.prime().await;
-        let identity = auth.provider(&self.database)?.sender_identity().await?;
-        self.database.set_compose_identity(&identity)?;
-        auth.accept_identity(&identity)?;
-        self.database
-            .adopt_mail_account(&identity, auth.mail_provider())?;
+        let provider = {
+            let auth = auth.clone();
+            let database = self.database.clone();
+            crate::run_database_task(move || auth.provider(&database)).await?
+        };
+        let identity = provider.sender_identity().await?;
+        // Recording the identity touches SQLite and the keychain
+        // (accept_identity rekeys its entry): run all of it, in the
+        // original order, on a blocking thread together.
+        {
+            let auth = auth.clone();
+            let database = self.database.clone();
+            let identity = identity.clone();
+            crate::run_database_task(move || -> AppResult<()> {
+                database.set_compose_identity(&identity)?;
+                auth.accept_identity(&identity).map_err(AppError::message)?;
+                database.adopt_mail_account(&identity, auth.mail_provider())?;
+                Ok(())
+            })
+            .await?;
+        }
         // `accept_identity` rekeyed `auth` onto the real address; move its
         // registry entry so the map is keyed by that address too. Doing it
         // here covers every caller — startup, `connect_google`, and each
@@ -314,67 +417,80 @@ impl Correspondence {
         revision: i64,
         archive_on_send: bool,
     ) -> AppResult<OutboxItem> {
-        let _edits = self.edits.lock().await;
-        // Idempotent re-queue: if this draft is already in the outbox
-        // (its editable row removed), return the existing item without
-        // touching the provider — mirrors `Database::queue`'s own
-        // early return, and avoids `draft(&id)` erroring on a draft
-        // that was already consumed.
-        if let Some(item) = self
-            .database
-            .outbox()?
-            .into_iter()
-            .find(|o| o.draft.id == id && o.draft.revision == revision)
-        {
-            return Ok(item);
+        // Take the outbox and draft reads under the same edit guard, so
+        // a concurrent queue cannot consume the draft between the reads.
+        // An existing outbox revision returns before looking up the provider.
+        enum QueueSnapshot {
+            Existing(OutboxItem),
+            Draft(Draft),
         }
-        // Resolve the account's sending identities and the Message-ID
-        // domain from the provider BEFORE building the MIME, so the
-        // From is validated against the current identity list and the
-        // Message-ID carries the sender's domain (IMAP) or stays
-        // `threestrands.local` (Gmail, the provider default). Both come
-        // from the draft's own account's provider, not the active one.
-        let draft = self.database.draft(id)?;
+        let service = self.clone();
+        let snapshot_id = id.to_string();
+        let snapshot = self
+            .run_edit_task(move || -> AppResult<QueueSnapshot> {
+                if let Some(item) = service
+                    .database
+                    .outbox()?
+                    .into_iter()
+                    .find(|o| o.draft.id == snapshot_id && o.draft.revision == revision)
+                {
+                    return Ok(QueueSnapshot::Existing(item));
+                }
+                Ok(QueueSnapshot::Draft(service.database.draft(&snapshot_id)?))
+            })
+            .await?;
+        let draft = match snapshot {
+            QueueSnapshot::Existing(item) => return Ok(item),
+            QueueSnapshot::Draft(draft) => draft,
+        };
+        // Provider phase (no edit lock, so composing stays
+        // responsive during the network reads): resolve the account's
+        // sending identities and the Message-ID domain BEFORE building
+        // the MIME, so the From is validated against the current
+        // identity list and the Message-ID carries the sender's domain
+        // (IMAP) or stays `threestrands.local` (Gmail, the provider
+        // default). Both come from the draft's own account's provider,
+        // not the active one.
         let provider = self.provider_for(&draft.account).await?;
         let identities = provider.identities(&draft.account).await?;
         let message_id_domain = provider.message_id_domain(draft.sender_address())?;
-        if self.signing_requested(&draft) {
-            // Signing resolves the OS identity and signs, which can
-            // block on a system prompt: run it on a blocking thread.
-            // The compose edit lock stays held (it is not the database
-            // or accounts lock), so the draft cannot change under the
-            // queue; the database re-checks the revision regardless.
-            let database = self.database.clone();
-            let root = self.root.clone();
-            let id = id.to_string();
-            return tokio::task::spawn_blocking(move || {
+        // Commit phase: the edit guard moves into the blocking job
+        // that builds the MIME and queues the send. The database
+        // re-reads the draft and re-checks the revision there, so an
+        // edit made during the provider phase surfaces as a conflict
+        // instead of sending content the user has since changed.
+        // Signing runs inside the same job: resolving the OS identity
+        // can block on a system prompt, and `queue_with_signing` asks
+        // its callers to run it on a blocking thread.
+        let service = self.clone();
+        let id = id.to_string();
+        self.run_edit_task(move || {
+            if service.signing_requested(&draft) {
                 let store = crate::smime::platform_store();
-                database.queue_with_signing(
+                service.database.queue_with_signing(
                     &id,
                     revision,
                     archive_on_send,
                     &identities,
                     message_id_domain.as_deref(),
-                    &root,
+                    &service.root,
                     crate::correspondence::QueueSigning {
                         store: store.as_deref(),
                         now: std::time::SystemTime::now(),
                     },
                 )
-            })
-            .await
-            .map_err(|error| {
-                AppError::message(format!("Signing this message was interrupted: {error}"))
-            })?;
-        }
-        self.database.queue(
-            id,
-            revision,
-            archive_on_send,
-            &identities,
-            message_id_domain.as_deref(),
-            &self.root,
-        )
+            } else {
+                service.database.queue(
+                    &id,
+                    revision,
+                    archive_on_send,
+                    &identities,
+                    message_id_domain.as_deref(),
+                    &service.root,
+                )
+            }
+        })
+        .await
     }
 
     /// Whether sending `draft` should sign, for choosing the blocking
@@ -406,18 +522,41 @@ impl Correspondence {
         revision: i64,
         selection: &crate::scheduled_send::Selection,
     ) -> AppResult<OutboxItem> {
-        let _scheduling = self.scheduling.lock().await;
-        let owner = self.schedule_owner_for_draft(id, revision).await?;
-        let _edits = self.edits.lock().await;
-        if let Some(item) = self
-            .database
-            .outbox()?
-            .into_iter()
-            .find(|o| o.draft.id == id && o.draft.revision == revision)
-        {
-            return Ok(item);
+        // The scheduling lock stays held across the provider phase:
+        // it serializes first-time identity creation, so the owner
+        // resolved here cannot change under this schedule. The
+        // compose edit lock does not: composing stays responsive
+        // during the network reads, and the database re-checks the
+        // draft revision in the commit phase below.
+        let scheduling = self.scheduling.clone().lock_owned().await;
+        let (owner, scheduling) = self
+            .schedule_owner_for_draft(id, revision, scheduling)
+            .await?;
+        enum ScheduleSnapshot {
+            Existing(OutboxItem),
+            Draft(Draft),
         }
-        let draft = self.database.draft(id)?;
+        let service = self.clone();
+        let snapshot_id = id.to_string();
+        let snapshot = self
+            .run_edit_task(move || -> AppResult<ScheduleSnapshot> {
+                if let Some(item) = service
+                    .database
+                    .outbox()?
+                    .into_iter()
+                    .find(|o| o.draft.id == snapshot_id && o.draft.revision == revision)
+                {
+                    return Ok(ScheduleSnapshot::Existing(item));
+                }
+                Ok(ScheduleSnapshot::Draft(
+                    service.database.draft(&snapshot_id)?,
+                ))
+            })
+            .await?;
+        let draft = match snapshot {
+            ScheduleSnapshot::Existing(item) => return Ok(item),
+            ScheduleSnapshot::Draft(draft) => draft,
+        };
         let provider = self.provider_for(&draft.account).await?;
         if !provider.capabilities().send_supported {
             return Err(AppError::message(
@@ -426,75 +565,83 @@ impl Correspondence {
         }
         let identities = provider.identities(&draft.account).await?;
         let message_id_domain = provider.message_id_domain(draft.sender_address())?;
-        if self.signing_requested(&draft) {
-            // As in `queue`: signing happens now, on a blocking
-            // thread, with no database or accounts lock held; the
-            // signed bytes are stored for the scheduled send.
-            let database = self.database.clone();
-            let root = self.root.clone();
-            let id = id.to_string();
-            let selection = selection.clone();
-            return tokio::task::spawn_blocking(move || {
+        // Commit phase: both owned guards move into the blocking job
+        // that builds the MIME (and signs, when asked: signing can
+        // block on a system prompt, and the signed bytes are stored
+        // for the scheduled send) and inserts the scheduled send.
+        // `Database::schedule_draft` re-reads the draft and re-checks
+        // the revision there.
+        let service = self.clone();
+        let id = id.to_string();
+        let selection = selection.clone();
+        self.run_edit_task_guarded(Some(scheduling), move || {
+            if service.signing_requested(&draft) {
                 let store = crate::smime::platform_store();
-                database.schedule_draft_with_signing(
+                service.database.schedule_draft_with_signing(
                     &id,
                     revision,
                     &selection,
                     &owner,
                     &identities,
                     message_id_domain.as_deref(),
-                    &root,
+                    &service.root,
                     unix_millis(),
                     crate::correspondence::QueueSigning {
                         store: store.as_deref(),
                         now: std::time::SystemTime::now(),
                     },
                 )
-            })
-            .await
-            .map_err(|error| {
-                AppError::message(format!("Signing this message was interrupted: {error}"))
-            })?;
-        }
-        self.database.schedule_draft(
-            id,
-            revision,
-            selection,
-            &owner,
-            &identities,
-            message_id_domain.as_deref(),
-            &self.root,
-            unix_millis(),
-        )
+            } else {
+                service.database.schedule_draft(
+                    &id,
+                    revision,
+                    &selection,
+                    &owner,
+                    &identities,
+                    message_id_domain.as_deref(),
+                    &service.root,
+                    unix_millis(),
+                )
+            }
+        })
+        .await
     }
 
     /// Resolve ownership for an existing outbox revision, or obtain the sending
-    /// identity for a new schedule. The caller holds the scheduling lock.
-    async fn schedule_owner_for_draft(&self, id: &str, revision: i64) -> AppResult<String> {
+    /// identity for a new schedule. The job retains the scheduling guard
+    /// until identity creation finishes, including when the caller cancels.
+    async fn schedule_owner_for_draft(
+        &self,
+        id: &str,
+        revision: i64,
+        scheduling: tokio::sync::OwnedMutexGuard<()>,
+    ) -> AppResult<(String, tokio::sync::OwnedMutexGuard<()>)> {
         let service = self.clone();
         let id = id.to_string();
-        crate::run_database_task(move || {
-            if let Some(item) = service
+        crate::run_database_task(move || -> AppResult<_> {
+            let owner = if let Some(item) = service
                 .database
                 .outbox()?
                 .into_iter()
                 .find(|o| o.draft.id == id && o.draft.revision == revision)
             {
-                return service.authorize_schedule(&item.id);
-            }
-            service.schedule_owner(true)
+                service.authorize_schedule(&item.id)?
+            } else {
+                service.schedule_owner(true)?
+            };
+            Ok((owner, scheduling))
         })
         .await
     }
 
     pub async fn sender_identity(&self) -> AppResult<String> {
-        let _edits = self.edits.lock().await;
-        self.compose_identity()
+        let service = self.clone();
+        crate::run_database_task(move || service.compose_identity()).await
     }
 
     pub async fn scheduling_info(&self) -> AppResult<SchedulingInfo> {
-        let _edits = self.edits.lock().await;
-        self.scheduling_info_sync()
+        let service = self.clone();
+        crate::run_database_task(move || service.scheduling_info_sync()).await
     }
 
     pub async fn schedule_choices(
@@ -502,7 +649,8 @@ impl Correspondence {
         local_time: &str,
         time_zone: &str,
     ) -> AppResult<Vec<crate::scheduled_send::TimeChoice>> {
-        let _edits = self.edits.lock().await;
+        // A pure function of its arguments: no database, no draft
+        // state, so no edit lock and no blocking thread are needed.
         Ok(
             crate::scheduled_send::choices(local_time, time_zone)
                 .map_err(DatabaseError::invalid)?,
@@ -518,17 +666,26 @@ impl Correspondence {
         // Keep first-time identity creation serialized through the schedule
         // commit, and never cache this authority: authorize fresh each time
         // so a missing or replaced keychain entry still pauses persisted jobs.
-        let _scheduling = self.scheduling.lock().await;
+        let scheduling = self.scheduling.clone().lock_owned().await;
         let owner = self.authorize_schedule_async(id).await?;
-        let _edits = self.edits.lock().await;
-        self.reschedule_locked(id, revision, selection, &owner)
+        let service = self.clone();
+        let id = id.to_string();
+        let selection = selection.clone();
+        self.run_edit_task_guarded(Some(scheduling), move || {
+            service.reschedule_locked(&id, revision, &selection, &owner)
+        })
+        .await
     }
 
     pub async fn send_scheduled_now(&self, id: &str, revision: i64) -> AppResult<()> {
-        let _scheduling = self.scheduling.lock().await;
+        let scheduling = self.scheduling.clone().lock_owned().await;
         let owner = self.authorize_schedule_async(id).await?;
-        let _edits = self.edits.lock().await;
-        self.send_scheduled_now_locked(id, revision, &owner)
+        let service = self.clone();
+        let id = id.to_string();
+        self.run_edit_task_guarded(Some(scheduling), move || {
+            service.send_scheduled_now_locked(&id, revision, &owner)
+        })
+        .await
     }
 
     pub async fn list_scheduled_summaries(
@@ -544,8 +701,53 @@ impl Correspondence {
         source_id: Option<String>,
         account: Option<String>,
     ) -> AppResult<Draft> {
-        let _edits = self.edits.lock().await;
-        self.create_draft_inner(mode, source_id, account).await
+        if !matches!(mode.as_str(), "new" | "reply" | "replyAll" | "forward") {
+            return Err(DatabaseError::invalid("Unknown compose mode").into());
+        }
+        // Prepare phase (no edit lock): resolve the account, learning
+        // the compose identity over the provider when a new message
+        // needs it, and cache the source message for offline drafting.
+        // Both network waits stay off the edit lock; the commit phase
+        // below re-reads identities and the existing-reply check
+        // fresh, under the lock, so concurrent creates still converge
+        // on one reply draft.
+        let resolved_account = match account {
+            Some(account) => account,
+            None if mode == "new" => {
+                let database = self.database.clone();
+                let known =
+                    crate::run_database_task(move || database.compose_identity().map(|_| ()))
+                        .await
+                        .is_ok();
+                if !known {
+                    self.refresh_identity().await?;
+                }
+                let database = self.database.clone();
+                crate::run_database_task(move || database.compose_identity()).await?
+            }
+            None => return Err(DatabaseError::invalid("Reopen the thread before replying").into()),
+        };
+        if let Some(id) = &source_id {
+            self.ensure_source_metadata(id, &resolved_account).await?;
+        }
+        let service = self.clone();
+        self.run_edit_task(move || {
+            // Keep new-message defaults and addressed-alias replies local,
+            // including while the provider or keychain is unavailable.
+            let identities = service
+                .database
+                .account_sending_identities(&resolved_account)
+                .unwrap_or_default();
+            let draft =
+                service
+                    .database
+                    .create_draft(&mode, source_id, &resolved_account, &identities)?;
+            if mode == "new" {
+                let _ = service.database.set_compose_identity(&resolved_account);
+            }
+            Ok(draft)
+        })
+        .await
     }
 
     pub async fn draft_handoff(
@@ -556,7 +758,6 @@ impl Correspondence {
         source_id: Option<String>,
         seed: HandoffSeed,
     ) -> AppResult<crate::db::DraftHandoff> {
-        let _edits = self.edits.lock().await;
         self.open_handoff(handoff_id, account, mode, source_id, seed)
             .await
     }
@@ -565,36 +766,57 @@ impl Correspondence {
         &self,
         handoff_id: &str,
     ) -> AppResult<Option<crate::db::DraftHandoff>> {
-        let _edits = self.edits.lock().await;
-        self.handoff_status(handoff_id)
+        let service = self.clone();
+        let handoff_id = handoff_id.to_string();
+        crate::run_database_task(move || service.handoff_status(&handoff_id)).await
     }
 
     pub async fn create_draft_from_sent(&self, source_id: &str, account: &str) -> AppResult<Draft> {
-        let _edits = self.edits.lock().await;
-        self.create_from_sent(source_id, account).await
+        self.ensure_source_metadata(source_id, account).await?;
+        let service = self.clone();
+        let source_id = source_id.to_string();
+        let account = account.to_string();
+        self.run_edit_task(move || {
+            let identities = service
+                .database
+                .account_sending_identities(&account)
+                .unwrap_or_default();
+            service
+                .database
+                .create_draft_from_sent(&source_id, &account, &identities)
+        })
+        .await
     }
 
     pub async fn set_draft_account(&self, id: &str, account: &str) -> AppResult<Draft> {
-        let _edits = self.edits.lock().await;
-        Ok(self.database.set_draft_account(id, account)?)
+        let database = self.database.clone();
+        let id = id.to_string();
+        let account = account.to_string();
+        self.run_edit_task(move || Ok(database.set_draft_account(&id, &account)?))
+            .await
     }
 
     pub async fn list_identities(
         &self,
         account: &str,
     ) -> AppResult<Vec<crate::provider::SendingIdentity>> {
-        let _edits = self.edits.lock().await;
-        Ok(self.database.account_sending_identities(account)?)
+        let database = self.database.clone();
+        let account = account.to_string();
+        crate::run_database_task(move || database.account_sending_identities(&account)).await
     }
 
     pub async fn set_draft_from(&self, id: &str, from: Option<&str>) -> AppResult<Draft> {
-        let _edits = self.edits.lock().await;
-        Ok(self.database.set_draft_from(id, from)?)
+        let database = self.database.clone();
+        let id = id.to_string();
+        let from = from.map(str::to_string);
+        self.run_edit_task(move || Ok(database.set_draft_from(&id, from.as_deref())?))
+            .await
     }
 
     pub async fn save_draft(&self, draft: Draft) -> AppResult<Draft> {
-        let _edits = self.edits.lock().await;
-        self.save_draft_locked(draft)
+        let service = self.clone();
+        self.run_edit_task(move || service.save_draft_locked(draft))
+            .await
     }
 
     /// Every draft with its server-copy status. Does not take the compose
@@ -630,13 +852,17 @@ impl Correspondence {
     }
 
     pub async fn discard_draft(&self, id: &str) -> AppResult<()> {
-        let _edits = self.edits.lock().await;
-        self.discard_draft_locked(id)
+        let service = self.clone();
+        let id = id.to_string();
+        self.run_edit_task(move || service.discard_draft_locked(&id))
+            .await
     }
 
     pub async fn restore_draft(&self, id: &str) -> AppResult<Draft> {
-        let _edits = self.edits.lock().await;
-        self.restore_draft_locked(id)
+        let service = self.clone();
+        let id = id.to_string();
+        self.run_edit_task(move || service.restore_draft_locked(&id))
+            .await
     }
 
     /// Makes the draft's server push due now. Touches only the push queue,
@@ -648,8 +874,10 @@ impl Correspondence {
     }
 
     pub async fn resolve_draft_conflict(&self, id: &str, keep_server: bool) -> AppResult<Draft> {
-        let _edits = self.edits.lock().await;
-        Ok(self.database.resolve_draft_conflict(id, keep_server)?)
+        let database = self.database.clone();
+        let id = id.to_string();
+        self.run_edit_task(move || Ok(database.resolve_draft_conflict(&id, keep_server)?))
+            .await
     }
 
     /// Every outbox item with its schedule decorated for listing. Does not
@@ -673,17 +901,25 @@ impl Correspondence {
     }
 
     pub async fn cancel_send(&self, id: &str) -> AppResult<Draft> {
-        let _scheduling = self.scheduling.lock().await;
+        let scheduling = self.scheduling.clone().lock_owned().await;
         self.authorize_schedule_async(id).await?;
-        let _edits = self.edits.lock().await;
-        self.cancel_or_recover(id, false)
+        let service = self.clone();
+        let id = id.to_string();
+        self.run_edit_task_guarded(Some(scheduling), move || {
+            service.cancel_or_recover(&id, false)
+        })
+        .await
     }
 
     pub async fn recover_send(&self, id: &str) -> AppResult<Draft> {
-        let _scheduling = self.scheduling.lock().await;
+        let scheduling = self.scheduling.clone().lock_owned().await;
         self.authorize_schedule_async(id).await?;
-        let _edits = self.edits.lock().await;
-        self.cancel_or_recover(id, true)
+        let service = self.clone();
+        let id = id.to_string();
+        self.run_edit_task_guarded(Some(scheduling), move || {
+            service.cancel_or_recover(&id, true)
+        })
+        .await
     }
 
     /// Picks attachment files, then attaches them under the compose edit
@@ -694,10 +930,19 @@ impl Correspondence {
             .pick_files()
             .await
             .unwrap_or_default();
-        let _edits = self.edits.lock().await;
         #[cfg(desktop)]
         {
-            self.attach_files_with(id, selected_files).await
+            // Extract plain paths before the lock: the blocking job
+            // copies each file under the owned edit guard, removing
+            // the copies again if any step fails.
+            let files: Vec<(PathBuf, String)> = selected_files
+                .iter()
+                .map(|file| (file.path().to_path_buf(), file.file_name()))
+                .collect();
+            let service = self.clone();
+            let id = id.to_string();
+            self.run_edit_task(move || service.attach_files_with(&id, files))
+                .await
         }
         #[cfg(not(desktop))]
         {
@@ -715,70 +960,111 @@ impl Correspondence {
         mime: &str,
         data: &str,
     ) -> AppResult<Draft> {
-        let _edits = self.edits.lock().await;
-        self.attach_inline_locked(id, name, mime, data)
+        let service = self.clone();
+        let id = id.to_string();
+        let name = name.to_string();
+        let mime = mime.to_string();
+        let data = data.to_string();
+        self.run_edit_task(move || service.attach_inline_locked(&id, &name, &mime, &data))
+            .await
     }
 
     pub async fn read_inline_image(&self, id: &str, attachment_id: &str) -> AppResult<String> {
-        let _edits = self.edits.lock().await;
-        self.read_inline_locked(id, attachment_id)
+        let service = self.clone();
+        let id = id.to_string();
+        let attachment_id = attachment_id.to_string();
+        self.run_edit_task(move || service.read_inline_locked(&id, &attachment_id))
+            .await
     }
 
     pub async fn remove_attachment(&self, id: &str, attachment_id: &str) -> AppResult<Draft> {
-        let _edits = self.edits.lock().await;
-        self.remove_attachment_locked(id, attachment_id)
+        let service = self.clone();
+        let id = id.to_string();
+        let attachment_id = attachment_id.to_string();
+        self.run_edit_task(move || service.remove_attachment_locked(&id, &attachment_id))
+            .await
     }
 
     pub async fn fetch_attachment(&self, id: &str, attachment_id: &str) -> AppResult<Draft> {
-        let _edits = self.edits.lock().await;
-        self.fetch_attachment_locked(id, attachment_id).await
+        // Snapshot phase (no edit lock): the attachment's source and
+        // this draft's account, read once so the provider phase below
+        // needs no draft state.
+        struct AttachmentSource {
+            account: String,
+            message_id: String,
+            provider_id: Option<String>,
+        }
+        let database = self.database.clone();
+        let snapshot_id = id.to_string();
+        let snapshot_attachment = attachment_id.to_string();
+        let source = crate::run_database_task(move || -> AppResult<AttachmentSource> {
+            let draft = database.draft(&snapshot_id)?;
+            let attachment = draft
+                .attachments
+                .iter()
+                .find(|a| a.id == snapshot_attachment)
+                .ok_or(DatabaseError::NotFound("Attachment"))?;
+            let message_id = attachment
+                .message_id
+                .clone()
+                .ok_or_else(|| DatabaseError::invalid("No attachment source"))?;
+            Ok(AttachmentSource {
+                account: draft.account,
+                message_id,
+                provider_id: attachment.provider_id.clone(),
+            })
+        })
+        .await?;
+        // Provider phase (no edit lock): fetch the bytes, or the
+        // source message they are decoded from in the commit phase.
+        // A sent local copy has all attachment bytes in its prepared
+        // MIME; it must never be fetched by its synthetic ID at the
+        // provider.
+        let fetched = if source.message_id.starts_with("outbox-") {
+            self.ensure_source_metadata(&source.message_id, &source.account)
+                .await?;
+            let database = self.database.clone();
+            let message_id = source.message_id.clone();
+            crate::run_database_task(move || -> AppResult<FetchedAttachment> {
+                let raw = database
+                    .message_metadata(&message_id)?
+                    .ok_or_else(|| AppError::message("Attachment source unavailable"))?;
+                let source = serde_json::from_str(&raw).map_err(AppError::message)?;
+                Ok(FetchedAttachment::Source(Box::new(source)))
+            })
+            .await?
+        } else {
+            let provider = self.provider_for(&source.account).await?;
+            if provider.sender_identity().await? != source.account {
+                return Err(AppError::message("Reconnect the draft's account"));
+            }
+            if let Some(provider_id) = &source.provider_id {
+                FetchedAttachment::Bytes(
+                    provider
+                        .attachment_bytes(&source.message_id, provider_id)
+                        .await?,
+                )
+            } else {
+                FetchedAttachment::Source(Box::new(
+                    provider.fetch_message(&source.message_id).await?,
+                ))
+            }
+        };
+        // Commit phase: a fresh draft read under the owned edit
+        // guard, so an edit made during the provider phase merges
+        // instead of being overwritten; the file write and the
+        // revision-guarded save stay atomic inside the job.
+        let service = self.clone();
+        let id = id.to_string();
+        let attachment_id = attachment_id.to_string();
+        self.run_edit_task(move || service.fetch_attachment_commit(&id, &attachment_id, fetched))
+            .await
     }
 
     fn compose_identity(&self) -> AppResult<String> {
         self.database.compose_identity().map_err(|_| {
             AppError::message("Sender identity unavailable. Connect and refresh Gmail first.")
         })
-    }
-
-    async fn create_draft_inner(
-        &self,
-        mode: String,
-        source_id: Option<String>,
-        account: Option<String>,
-    ) -> AppResult<Draft> {
-        if !matches!(mode.as_str(), "new" | "reply" | "replyAll" | "forward") {
-            return Err(DatabaseError::invalid("Unknown compose mode").into());
-        }
-        let resolved_account = match account {
-            Some(account) => account,
-            None if mode == "new" => {
-                if self.database.compose_identity().is_err() {
-                    self.refresh_identity().await?;
-                }
-                self.database.compose_identity()?
-            }
-            None => return Err(DatabaseError::invalid("Reopen the thread before replying").into()),
-        };
-        if let Some(id) = &source_id {
-            self.ensure_source_metadata(id, &resolved_account).await?;
-        }
-        // Keep new-message defaults and addressed-alias replies local,
-        // including while the provider or keychain is unavailable.
-        let identities = self.source_identities(&resolved_account).await;
-        let draft = self
-            .database
-            .create_draft(&mode, source_id, &resolved_account, &identities)?;
-        if mode == "new" {
-            let _ = self.database.set_compose_identity(&resolved_account);
-        }
-        Ok(draft)
-    }
-
-    async fn create_from_sent(&self, source_id: &str, account: &str) -> AppResult<Draft> {
-        self.ensure_source_metadata(source_id, account).await?;
-        let identities = self.source_identities(account).await;
-        self.database
-            .create_draft_from_sent(source_id, account, &identities)
     }
 
     fn save_draft_locked(&self, draft: Draft) -> AppResult<Draft> {
@@ -852,11 +1138,15 @@ impl Correspondence {
         Ok(self.database.cancel_send(id, recover)?)
     }
 
+    /// Copies the picked files into attachment storage and saves the
+    /// draft. Runs inside the blocking edit job: every copied file is
+    /// removed again when any step fails, so storage never keeps
+    /// files no saved draft references.
     #[cfg(desktop)]
-    async fn attach_files_with(
+    fn attach_files_with(
         &self,
         id: &str,
-        selected_files: Vec<rfd::FileHandle>,
+        selected_files: Vec<(PathBuf, String)>,
     ) -> AppResult<Draft> {
         let mut d = self.database.draft(id)?;
         if selected_files.is_empty() {
@@ -864,8 +1154,8 @@ impl Correspondence {
         }
         let mut copied = Vec::new();
         let result = (|| -> AppResult<Draft> {
-            for file in selected_files {
-                let metadata = std::fs::metadata(file.path()).map_err(AppError::message)?;
+            for (path, name) in selected_files {
+                let metadata = std::fs::metadata(&path).map_err(AppError::message)?;
                 if !metadata.is_file() {
                     return Err(DatabaseError::invalid("Choose a regular file").into());
                 }
@@ -879,7 +1169,7 @@ impl Correspondence {
                 }
                 let attachment = Attachment {
                     id: Uuid::new_v4().to_string(),
-                    name: file.file_name(),
+                    name,
                     size,
                     mime: "application/octet-stream".into(),
                     ready: true,
@@ -893,7 +1183,7 @@ impl Correspondence {
                 // Limit the read even if the source grows after the metadata check.
                 use std::io::Read;
                 let mut bytes = Vec::new();
-                std::fs::File::open(file.path())
+                std::fs::File::open(&path)
                     .map_err(AppError::message)?
                     .take((MAX_ATTACHMENT_BYTES + 1) as u64)
                     .read_to_end(&mut bytes)
@@ -1017,77 +1307,33 @@ impl Correspondence {
         Ok(d)
     }
 
-    async fn fetch_attachment_locked(&self, id: &str, attachment_id: &str) -> AppResult<Draft> {
+    /// Stores a fetched attachment: fresh draft read, decode when
+    /// the provider phase fetched a source message, file write, and
+    /// the revision-guarded save, atomic inside the blocking edit
+    /// job. The file is written before the save exactly as before;
+    /// a failed save leaves the attachment not-ready in the draft,
+    /// and the next fetch overwrites the same storage path.
+    fn fetch_attachment_commit(
+        &self,
+        id: &str,
+        attachment_id: &str,
+        fetched: FetchedAttachment,
+    ) -> AppResult<Draft> {
         let mut d = self.database.draft(id)?;
         let a = d
             .attachments
             .iter_mut()
             .find(|a| a.id == attachment_id)
             .ok_or(DatabaseError::NotFound("Attachment"))?;
-        let message = a
-            .message_id
-            .as_ref()
-            .ok_or_else(|| DatabaseError::invalid("No attachment source"))?;
-        // A sent local copy has all attachment bytes in its prepared MIME.
-        // It must never be fetched using its synthetic ID at the provider.
-        let local_source = if message.starts_with("outbox-") {
-            self.ensure_source_metadata(message, &d.account).await?;
-            Some(
-                serde_json::from_str::<crate::mime::RawMessage>(
-                    &self
-                        .database
-                        .message_metadata(message)?
-                        .ok_or_else(|| AppError::message("Attachment source unavailable"))?,
-                )
-                .map_err(AppError::message)?,
-            )
-        } else {
-            None
-        };
-        let provider = if local_source.is_none() {
-            let provider = self.provider_for(&d.account).await?;
-            if provider.sender_identity().await? != d.account {
-                return Err(AppError::message("Reconnect the draft's account"));
-            }
-            Some(provider)
-        } else {
-            None
-        };
-        let data = if let (Some(provider), Some(provider_id)) = (&provider, &a.provider_id) {
-            provider.attachment_bytes(message, provider_id).await?
-        } else {
-            let source = match local_source {
-                Some(source) => source,
-                None => {
-                    provider
-                        .as_ref()
-                        .ok_or_else(|| AppError::message("Attachment source unavailable"))?
-                        .fetch_message(message)
-                        .await?
-                }
-            };
-            fn find(part: &MimePart, attachment: &Attachment) -> Option<String> {
-                let matches = if let Some(content_id) = &attachment.content_id {
-                    header(part, "Content-ID")
-                        .trim()
-                        .trim_matches(['<', '>'])
-                        .eq_ignore_ascii_case(content_id)
-                } else {
-                    crate::attachment_security::normalize_filename(&part.filename)
-                        == attachment.name
-                };
-                if matches {
-                    return part.body.data.clone();
-                }
-                part.parts.iter().find_map(|p| find(p, attachment))
-            }
-            URL_SAFE_NO_PAD
+        let data = match fetched {
+            FetchedAttachment::Bytes(bytes) => bytes,
+            FetchedAttachment::Source(source) => URL_SAFE_NO_PAD
                 .decode(
-                    find(&source.payload, a)
+                    find_attachment_part(&source.payload, a)
                         .ok_or_else(|| AppError::message("Attachment content unavailable"))?
                         .trim_end_matches('='),
                 )
-                .map_err(AppError::message)?
+                .map_err(AppError::message)?,
         };
         if data.len() > MAX_ATTACHMENT_BYTES {
             return Err(DatabaseError::invalid("Attachment exceeds the 18 MB local limit").into());
@@ -1113,19 +1359,35 @@ impl Correspondence {
     ) -> AppResult<crate::db::DraftHandoff> {
         uuid::Uuid::parse_str(handoff_id)
             .map_err(|_| DatabaseError::invalid("Invalid handoff id"))?;
-        if let Some(existing) = self.database.draft_handoff_status(handoff_id)? {
-            return Ok(existing);
-        }
-        if !self
-            .database
-            .list_accounts()?
-            .iter()
-            .any(|known| known.email.eq_ignore_ascii_case(account))
+        // Existing-record and account checks run together on a
+        // blocking thread, in the original order: a retry finds its
+        // record first, and only a first request needs a known
+        // account.
         {
-            return Err(DatabaseError::invalid(
-                "Choose a mail account on this device to draft from.",
-            )
-            .into());
+            let database = self.database.clone();
+            let handoff_id = handoff_id.to_string();
+            let account = account.to_string();
+            let existing =
+                crate::run_database_task(move || -> AppResult<Option<crate::db::DraftHandoff>> {
+                    if let Some(existing) = database.draft_handoff_status(&handoff_id)? {
+                        return Ok(Some(existing));
+                    }
+                    if !database
+                        .list_accounts()?
+                        .iter()
+                        .any(|known| known.email.eq_ignore_ascii_case(&account))
+                    {
+                        return Err(DatabaseError::invalid(
+                            "Choose a mail account on this device to draft from.",
+                        )
+                        .into());
+                    }
+                    Ok(None)
+                })
+                .await?;
+            if let Some(existing) = existing {
+                return Ok(existing);
+            }
         }
         seed.validate().map_err(DatabaseError::invalid)?;
         let source_id = match mode {
@@ -1138,53 +1400,70 @@ impl Correspondence {
             }
             _ => return Err(DatabaseError::invalid("Unknown compose mode").into()),
         };
-        if let Some(source) = &source_id {
-            // Never write a follow-up into a reply the user already started.
-            let thread = self
-                .database
-                .message_metadata(source)
-                .ok()
-                .flatten()
-                .and_then(|raw| serde_json::from_str::<crate::mime::RawMessage>(&raw).ok())
-                .map(|message| message.thread_id);
-            let started = self.database.drafts()?.into_iter().any(|draft| {
-                draft.account == account
-                    && matches!(draft.mode.as_str(), "reply" | "replyAll")
-                    && (draft.source_id.as_deref() == Some(source.as_str())
-                        || (thread.is_some() && draft.thread_id == thread))
-            });
-            if started {
-                return Err(DatabaseError::conflict(
-                    "A reply to this conversation is already in Drafts. Open it there, or choose New Message.",
-                )
-                .into());
+        // Commit phase: the started-reply check and the insert stay
+        // atomic under the owned edit guard in one blocking job, so
+        // a follow-up is never written into a reply the user has
+        // already started between the check and the insert.
+        let service = self.clone();
+        let handoff_id = handoff_id.to_string();
+        let account = account.to_string();
+        let mode = mode.to_string();
+        self.run_edit_task(move || -> AppResult<crate::db::DraftHandoff> {
+            if let Some(existing) = service.database.draft_handoff_status(&handoff_id)? {
+                return Ok(existing);
             }
-        }
-        let identities = self.source_identities(account).await;
-        let mut draft =
-            match self
-                .database
-                .build_draft(mode, source_id, account, &identities, false)?
-            {
-                super::model::BuiltDraft::New(draft) => draft,
-                super::model::BuiltDraft::Existing(_) => {
+            if let Some(source) = &source_id {
+                // Never write a follow-up into a reply the user already started.
+                let thread = service
+                    .database
+                    .message_metadata(source)
+                    .ok()
+                    .flatten()
+                    .and_then(|raw| serde_json::from_str::<crate::mime::RawMessage>(&raw).ok())
+                    .map(|message| message.thread_id);
+                let started = service.database.drafts()?.into_iter().any(|draft| {
+                    draft.account == account
+                        && matches!(draft.mode.as_str(), "reply" | "replyAll")
+                        && (draft.source_id.as_deref() == Some(source.as_str())
+                            || (thread.is_some() && draft.thread_id == thread))
+                });
+                if started {
                     return Err(DatabaseError::conflict(
-                        "A reply to this conversation is already in Drafts.",
+                        "A reply to this conversation is already in Drafts. Open it there, or choose New Message.",
                     )
                     .into());
                 }
-            };
-        seed.apply(&mut draft);
-        let created = self.database.insert_handoff_draft(handoff_id, &mut draft)?;
-        let mut handoff = self
-            .database
-            .draft_handoff_status(handoff_id)?
-            .ok_or_else(|| AppError::message("The follow-up draft couldn't be found"))?;
-        handoff.created = created;
-        if let Some(draft) = &mut handoff.draft {
-            draft.server_draft = self.database.server_draft_status(draft)?;
-        }
-        Ok(handoff)
+            }
+            let identities = service
+                .database
+                .account_sending_identities(&account)
+                .unwrap_or_default();
+            let mut draft =
+                match service
+                    .database
+                    .build_draft(&mode, source_id, &account, &identities, false)?
+                {
+                    super::model::BuiltDraft::New(draft) => draft,
+                    super::model::BuiltDraft::Existing(_) => {
+                        return Err(DatabaseError::conflict(
+                            "A reply to this conversation is already in Drafts.",
+                        )
+                        .into());
+                    }
+                };
+            seed.apply(&mut draft);
+            let created = service.database.insert_handoff_draft(&handoff_id, &mut draft)?;
+            let mut handoff = service
+                .database
+                .draft_handoff_status(&handoff_id)?
+                .ok_or_else(|| AppError::message("The follow-up draft couldn't be found"))?;
+            handoff.created = created;
+            if let Some(draft) = &mut handoff.draft {
+                draft.server_draft = service.database.server_draft_status(draft)?;
+            }
+            Ok(handoff)
+        })
+        .await
     }
 
     pub fn cleanup(&self) -> AppResult<()> {
@@ -1212,12 +1491,16 @@ impl Correspondence {
         Ok(())
     }
     pub async fn reconcile(&self, id: &str) -> AppResult<()> {
-        let item = self
-            .database
-            .outbox()?
-            .into_iter()
-            .find(|o| o.id == id)
-            .ok_or(DatabaseError::NotFound("Outbox item"))?;
+        let database = self.database.clone();
+        let lookup = id.to_string();
+        let item = crate::run_database_task(move || -> AppResult<OutboxItem> {
+            database
+                .outbox()?
+                .into_iter()
+                .find(|o| o.id == lookup)
+                .ok_or(DatabaseError::NotFound("Outbox item").into())
+        })
+        .await?;
         if item.state != "uncertain" {
             return Ok(());
         }
@@ -1240,14 +1523,27 @@ impl Correspondence {
             .await?
         {
             let owner = self.authorize_schedule_async(id).await?;
-            self.database.mark_uncertain_send_sent(
-                id,
-                &message.provider_message_id,
-                &owner,
-                unix_millis(),
-            )?;
+            {
+                let database = self.database.clone();
+                let id = id.clone();
+                let provider_message_id = message.provider_message_id.clone();
+                crate::run_database_task(move || {
+                    database.mark_uncertain_send_sent(
+                        &id,
+                        &provider_message_id,
+                        &owner,
+                        unix_millis(),
+                    )
+                })
+                .await?;
+            }
             if let Some(thread_id) = message.thread_id.as_deref() {
-                if self.database.archive_on_send(&item.id)? {
+                let archive = {
+                    let database = self.database.clone();
+                    let item_id = item.id.clone();
+                    crate::run_database_task(move || database.archive_on_send(&item_id)).await?
+                };
+                if archive {
                     let _ = provider
                         .modify_thread(thread_id, &[], &["INBOX".to_string()])
                         .await;
@@ -1258,8 +1554,10 @@ impl Correspondence {
                     .filter(|message| !crate::sync::is_draft_message(message))
                     .map(crate::mime::normalize)
                     .collect::<Result<Vec<_>, _>>()?;
-                self.database
-                    .upsert_thread(&item.draft.account, &normalized)?;
+                let database = self.database.clone();
+                let account = item.draft.account.clone();
+                crate::run_database_task(move || database.upsert_thread(&account, &normalized))
+                    .await?;
             }
         } else if provider.capabilities().verifiable_delivery {
             return Err(AppError::message("Delivery is still uncertain. No automatic retry was made. Check Sent Mail before composing another message."));
@@ -1271,16 +1569,21 @@ impl Correspondence {
             // expected terminal outcome here, not an error — resolve to the
             // design's `Unverifiable` state so the send stops being re-checked
             // and is shown as "may have been sent" rather than retried.
-            self.database.mark_unverifiable(id)?;
+            let database = self.database.clone();
+            let id = id.clone();
+            crate::run_database_task(move || database.mark_unverifiable(&id)).await?;
         }
         Ok(())
     }
     /// Take a fresh snapshot each round, including while another account
     /// is still delivering. Only accounts with due work get a worker.
     pub(super) async fn due_deliveries(&self) -> AppResult<DueDeliveries> {
-        let _guard = self.gate.read().await;
-        let service = self.clone();
-        crate::run_database_task(move || service.collect_due_deliveries()).await
+        let guard = self.gate.clone().read_owned().await;
+        crate::mail_work::with_storage_guard(guard, async {
+            let service = self.clone();
+            crate::run_database_task(move || service.collect_due_deliveries()).await
+        })
+        .await
     }
 
     fn collect_due_deliveries(&self) -> AppResult<DueDeliveries> {
@@ -1311,6 +1614,25 @@ impl Correspondence {
         Ok(DueDeliveries { owner, by_account })
     }
 
+    /// Records a schedule block on a blocking thread (background-loop
+    /// scheduling failures must not stall an async worker).
+    async fn block_schedule_task(
+        &self,
+        id: &str,
+        owner: &str,
+        reason: Option<&str>,
+        at: i64,
+    ) -> AppResult<()> {
+        let database = self.database.clone();
+        let id = id.to_string();
+        let owner = owner.to_string();
+        let reason = reason.map(str::to_string);
+        crate::run_database_task(move || {
+            database.block_schedule(&id, &owner, reason.as_deref(), at)
+        })
+        .await
+    }
+
     pub(super) async fn process_due_account(
         &self,
         items: Vec<OutboxItem>,
@@ -1320,12 +1642,15 @@ impl Correspondence {
         let Ok(provider) = provider else {
             for item in &items {
                 if item.schedule.is_some() {
-                    if let Err(error) = self.database.block_schedule(
-                        &item.id,
-                        owner.unwrap_or(""),
-                        Some("account_disconnected"),
-                        unix_millis(),
-                    ) {
+                    if let Err(error) = self
+                        .block_schedule_task(
+                            &item.id,
+                            owner.unwrap_or(""),
+                            Some("account_disconnected"),
+                            unix_millis(),
+                        )
+                        .await
+                    {
                         log::warn!(
                             "Outbox item {} failed to record disconnected schedule block: {error}",
                             item.id
@@ -1338,12 +1663,15 @@ impl Correspondence {
         let Ok(identity) = provider.sender_identity().await else {
             for item in &items {
                 if item.schedule.is_some() {
-                    if let Err(error) = self.database.block_schedule(
-                        &item.id,
-                        owner.unwrap_or(""),
-                        Some("authorization"),
-                        unix_millis(),
-                    ) {
+                    if let Err(error) = self
+                        .block_schedule_task(
+                            &item.id,
+                            owner.unwrap_or(""),
+                            Some("authorization"),
+                            unix_millis(),
+                        )
+                        .await
+                    {
                         log::warn!(
                             "Outbox item {} failed to record authorization schedule block: {error}",
                             item.id
@@ -1362,7 +1690,12 @@ impl Correspondence {
                 continue;
             }
             if item.draft.account != identity {
-                if let Err(error) = self.database.pause_send_for_other_sender(&item.id) {
+                let database = self.database.clone();
+                let item_id = item.id.clone();
+                if let Err(error) =
+                    crate::run_database_task(move || database.pause_send_for_other_sender(&item_id))
+                        .await
+                {
                     log::warn!(
                         "Outbox item {} failed to pause for mismatched sender: {error}",
                         item.id
@@ -1372,9 +1705,13 @@ impl Correspondence {
             }
             if item.state == "uncertain" {
                 if item.deadline <= unix_millis() {
-                    if let Err(error) = self
-                        .database
-                        .defer_uncertain_send(&item.id, unix_millis() + 60_000)
+                    let database = self.database.clone();
+                    let item_id = item.id.clone();
+                    let until = unix_millis() + 60_000;
+                    if let Err(error) = crate::run_database_task(move || {
+                        database.defer_uncertain_send(&item_id, until)
+                    })
+                    .await
                     {
                         log::warn!(
                             "Outbox item {} failed to defer uncertain send: {error}",
@@ -1434,38 +1771,55 @@ impl Correspondence {
         {
             Ok(permit) => permit,
             Err(_) if item.schedule.is_some() => {
-                self.database
-                    .block_schedule(&item.id, owner, Some("provider_unavailable"), at)?;
+                self.block_schedule_task(&item.id, owner, Some("provider_unavailable"), at)
+                    .await?;
                 return Ok(());
             }
             Err(e) => {
                 // A non-scheduled prepare failure must NOT abort the whole
                 // tick (which would wedge every other account's queue).
-                self.handle_prepare_failure(item, &e, owner, at)?;
+                self.handle_prepare_failure(item, &e, owner, at).await?;
                 return Ok(());
             }
         };
         let mut item = item.clone();
         if item.schedule.is_some() {
-            self.database.block_schedule(&item.id, owner, None, at)?;
-            item = self
-                .database
-                .outbox()?
-                .into_iter()
-                .find(|o| o.id == item.id)
-                .ok_or(DatabaseError::NotFound("Outbox item"))?;
-        }
-        let sent = self
-            .dispatch_due(
-                &item,
-                at,
-                provider.capabilities().client_saves_sent_copy,
-                |raw, thread| async move { permit.send_once(&raw, thread.as_deref()).await },
-            )
+            self.block_schedule_task(&item.id, owner, None, at).await?;
+            let database = self.database.clone();
+            let item_id = item.id.clone();
+            item = crate::run_database_task(move || -> AppResult<OutboxItem> {
+                database
+                    .outbox()?
+                    .into_iter()
+                    .find(|o| o.id == item_id)
+                    .ok_or(DatabaseError::NotFound("Outbox item").into())
+            })
             .await?;
+        }
+        // Keep the guard through this individual claim, delivery, and
+        // outcome record, even if the polling loop is cancelled.
+        let service = self.clone();
+        let dispatch_item = item.clone();
+        let seed_sent_copy = provider.capabilities().client_saves_sent_copy;
+        let guard = crate::mail_work::current_storage_guard();
+        let sent =
+            tokio::spawn(crate::mail_work::with_storage_guard(guard, async move {
+                service.dispatch_due(&dispatch_item, at, seed_sent_copy, |raw, thread| async move {
+                permit.send_once(&raw, thread.as_deref()).await
+            }).await
+            }))
+            .await
+            .map_err(|error| {
+                AppError::message(format!("Delivery task stopped unexpectedly: {error}"))
+            })??;
         if let Some(sent) = sent {
             if let Some(thread_id) = sent.thread_id.as_deref() {
-                if self.database.archive_on_send(&item.id)? {
+                let archive = {
+                    let database = self.database.clone();
+                    let item_id = item.id.clone();
+                    crate::run_database_task(move || database.archive_on_send(&item_id)).await?
+                };
+                if archive {
                     // Gmail attaches INBOX to the thread when the sent message
                     // lands, which would otherwise silently undo the archive
                     // done at queue time. Re-assert it here, before the refetch
@@ -1484,7 +1838,12 @@ impl Correspondence {
                         .map(crate::mime::normalize)
                         .collect::<Result<Vec<_>, _>>()
                     {
-                        self.database.upsert_thread(identity, &normalized)?;
+                        let database = self.database.clone();
+                        let identity = identity.to_string();
+                        crate::run_database_task(move || {
+                            database.upsert_thread(&identity, &normalized)
+                        })
+                        .await?;
                     }
                 }
             }
@@ -1496,7 +1855,7 @@ impl Correspondence {
     /// claiming the row or bumping `attempts`. A transient failure leaves the
     /// item queued with a short retry note; a definite permanent failure moves
     /// it to `failed` (draft restorable) via a state-guarded UPDATE.
-    fn handle_prepare_failure(
+    async fn handle_prepare_failure(
         &self,
         item: &OutboxItem,
         error: &crate::provider::ProviderError,
@@ -1512,7 +1871,7 @@ impl Correspondence {
             | ProviderError::OperationRefused(_)
             | ProviderError::PermanentClientRejection(_) => {
                 let message = error.to_string();
-                self.fail_prepare(item, owner, at, &message)
+                self.fail_prepare(item, owner, at, &message).await
             }
             // EVERYTHING ELSE stays queued with a plain note and is retried
             // behind the rate limiter, without claiming the row or bumping
@@ -1525,34 +1884,47 @@ impl Correspondence {
             // account with a rejected password the same rule means the message
             // goes out after the user reconnects, instead of needing to be
             // restored and re-sent.
-            ProviderError::ReauthenticationRequired(_) => self.note_prepare_retry(
-                item,
-                owner,
-                at,
-                "The mail server rejected the saved password. Reconnect this account and the message will be sent.",
-            ),
-            ProviderError::CertificateChanged(_) => self.note_prepare_retry(
-                item,
-                owner,
-                at,
-                "The mail server's security certificate changed. Review it in Settings → Mail Accounts and the message will be sent.",
-            ),
-            _ => self.note_prepare_retry(item, owner, at, "Can't reach the mail server. Will retry."),
+            ProviderError::ReauthenticationRequired(_) => self
+                .note_prepare_retry(
+                    item,
+                    owner,
+                    at,
+                    "The mail server rejected the saved password. Reconnect this account and the message will be sent.",
+                )
+                .await,
+            ProviderError::CertificateChanged(_) => self
+                .note_prepare_retry(
+                    item,
+                    owner,
+                    at,
+                    "The mail server's security certificate changed. Review it in Settings → Mail Accounts and the message will be sent.",
+                )
+                .await,
+            _ => {
+                self.note_prepare_retry(item, owner, at, "Can't reach the mail server. Will retry.")
+                    .await
+            }
         }
     }
 
     /// Leave a queued item queued: record a plain-language note and stamp
     /// `last_attempt_at` (NOT `attempts`, NOT `state`) so the retry gate
     /// rate-limits the next probe.
-    fn note_prepare_retry(
+    async fn note_prepare_retry(
         &self,
         item: &OutboxItem,
         owner: &str,
         at: i64,
         message: &str,
     ) -> AppResult<()> {
-        self.database
-            .note_send_prepare_retry(&item.id, message, owner, at)?;
+        let database = self.database.clone();
+        let id = item.id.clone();
+        let message = message.to_string();
+        let owner = owner.to_string();
+        crate::run_database_task(move || {
+            database.note_send_prepare_retry(&id, &message, &owner, at)
+        })
+        .await?;
         Ok(())
     }
 
@@ -1560,15 +1932,19 @@ impl Correspondence {
     /// UPDATE (the same path `dispatch_due` uses for a definite send failure),
     /// so the draft stays restorable and a concurrent transition is not
     /// clobbered.
-    fn fail_prepare(
+    async fn fail_prepare(
         &self,
         item: &OutboxItem,
         owner: &str,
         at: i64,
         message: &str,
     ) -> AppResult<()> {
-        self.database
-            .fail_queued_send(&item.id, message, owner, at)?;
+        let database = self.database.clone();
+        let id = item.id.clone();
+        let message = message.to_string();
+        let owner = owner.to_string();
+        crate::run_database_task(move || database.fail_queued_send(&id, &message, &owner, at))
+            .await?;
         Ok(())
     }
     /// Process due Sent-copy jobs oldest-first, even when there are no
@@ -1583,41 +1959,54 @@ impl Correspondence {
         F: FnMut(String) -> Fut,
         Fut: std::future::Future<Output = Option<Arc<dyn MailProvider>>>,
     {
-        let _guard = self.gate.read().await;
-        // Resolve availability before applying the work cap. Otherwise a full
-        // batch belonging to unavailable accounts can starve every later job.
-        let accounts = self.database.sent_copy_job_accounts(at)?;
-        let mut providers = HashMap::new();
-        for account in accounts {
-            if let Some(provider) = resolve(account.clone()).await {
-                providers.insert(account, provider);
+        let guard = self.gate.clone().read_owned().await;
+        crate::mail_work::with_storage_guard(guard, async {
+            // Resolve availability before applying the work cap. Otherwise a full
+            // batch belonging to unavailable accounts can starve every later job.
+            let accounts = {
+                let database = self.database.clone();
+                crate::run_database_task(move || database.sent_copy_job_accounts(at)).await?
+            };
+            let mut providers = HashMap::new();
+            for account in accounts {
+                if let Some(provider) = resolve(account.clone()).await {
+                    providers.insert(account, provider);
+                }
             }
-        }
-        if providers.is_empty() {
-            return Ok(());
-        }
-        let available: Vec<&str> = providers.keys().map(String::as_str).collect();
-        // Only eligible jobs load raw MIME, still oldest-first and bounded.
-        let due = self.database.due_sent_copy_jobs(
-            at,
-            &available,
-            crate::provider::imap::SENT_COPY_MAX_JOBS_PER_TICK as i64,
-        )?;
-        for job in due {
-            if let Some(provider) = providers.get(&job.account) {
-                self.run_sent_copy_job(
-                    provider.as_ref(),
-                    &job.id,
-                    &job.raw,
-                    &job.state,
-                    job.attempts,
-                    job.append_attempted,
-                    at,
-                )
-                .await?;
+            if providers.is_empty() {
+                return Ok(());
             }
-        }
-        Ok(())
+            let available: Vec<String> = providers.keys().cloned().collect();
+            // Only eligible jobs load raw MIME, still oldest-first and bounded.
+            let due = {
+                let database = self.database.clone();
+                crate::run_database_task(move || {
+                    let available: Vec<&str> = available.iter().map(String::as_str).collect();
+                    database.due_sent_copy_jobs(
+                        at,
+                        &available,
+                        crate::provider::imap::SENT_COPY_MAX_JOBS_PER_TICK as i64,
+                    )
+                })
+                .await?
+            };
+            for job in due {
+                if let Some(provider) = providers.get(&job.account) {
+                    self.run_sent_copy_job(
+                        provider.as_ref(),
+                        &job.id,
+                        &job.raw,
+                        &job.state,
+                        job.attempts,
+                        job.append_attempted,
+                        at,
+                    )
+                    .await?;
+                }
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// Run ONE Sent-copy job against `provider` and persist its outcome. Taken
@@ -1659,7 +2048,10 @@ impl Correspondence {
         // copy as the server's own (the evidence rule). The verify phase never
         // appends, so it does not re-flag.
         if phase == SentCopyPhase::Pending && !append_attempted {
-            self.database.mark_sent_copy_append_attempted(id, at)?;
+            let database = self.database.clone();
+            let id = id.to_string();
+            crate::run_database_task(move || database.mark_sent_copy_append_attempted(&id, at))
+                .await?;
         }
 
         let request = SentCopyRequest {
@@ -1671,11 +2063,16 @@ impl Correspondence {
 
         match provider.save_sent_copy(&request).await {
             Ok(SentCopyStep::Done) => {
-                self.database.complete_sent_copy_job(id, at)?;
+                let database = self.database.clone();
+                let id = id.to_string();
+                crate::run_database_task(move || database.complete_sent_copy_job(&id, at)).await?;
             }
             Ok(SentCopyStep::Recheck { after }) => {
                 let next_at = at + after.as_millis() as i64;
-                self.database.recheck_sent_copy_job(id, next_at, at)?;
+                let database = self.database.clone();
+                let id = id.to_string();
+                crate::run_database_task(move || database.recheck_sent_copy_job(&id, next_at, at))
+                    .await?;
             }
             Err(err) => {
                 let permanent = matches!(
@@ -1686,30 +2083,42 @@ impl Correspondence {
                 );
                 let message = sent_copy_error_message(&err);
                 if permanent {
-                    self.database.abandon_sent_copy_job(id, &message, at)?;
+                    let database = self.database.clone();
+                    let id = id.to_string();
+                    let message = message.clone();
+                    crate::run_database_task(move || {
+                        database.abandon_sent_copy_job(&id, &message, at)
+                    })
+                    .await?;
                 } else {
                     // Transient: count the attempt and reschedule from the
                     // backoff (floored at the settle window), or abandon at the
                     // cap. The state is KEPT (a verify stays verify).
                     let new_attempts = attempts + 1;
                     if new_attempts as u32 >= crate::provider::imap::SENT_COPY_MAX_ATTEMPTS {
-                        self.database.abandon_sent_copy_job_after_attempts(
-                            id,
-                            new_attempts,
-                            &message,
-                            at,
-                        )?;
+                        let database = self.database.clone();
+                        let id = id.to_string();
+                        let message = message.clone();
+                        crate::run_database_task(move || {
+                            database.abandon_sent_copy_job_after_attempts(
+                                &id,
+                                new_attempts,
+                                &message,
+                                at,
+                            )
+                        })
+                        .await?;
                     } else {
                         let next_at = at
                             + crate::provider::imap::sent_copy_backoff(attempts as u32).as_millis()
                                 as i64;
-                        self.database.retry_sent_copy_job(
-                            id,
-                            new_attempts,
-                            next_at,
-                            &message,
-                            at,
-                        )?;
+                        let database = self.database.clone();
+                        let id = id.to_string();
+                        let message = message.clone();
+                        crate::run_database_task(move || {
+                            database.retry_sent_copy_job(&id, new_attempts, next_at, &message, at)
+                        })
+                        .await?;
                     }
                 }
             }
@@ -1728,19 +2137,36 @@ impl Correspondence {
         F: FnOnce(Vec<u8>, Option<String>) -> Fut,
         Fut: std::future::Future<Output = Result<DeliveryReceipt, (bool, String)>>,
     {
-        let raw = self.database.outbox_raw(&item.id)?;
+        // The raw MIME load, the durable claim, and the outcome
+        // recording are separate blocking segments around the
+        // provider delivery await: the claim row carries the
+        // in-flight state across that await, as before.
+        let raw = {
+            let database = self.database.clone();
+            let item_id = item.id.clone();
+            crate::run_database_task(move || database.outbox_raw(&item_id)).await?
+        };
         let owner = if item.schedule.is_some() {
             self.authorize_schedule_async(&item.id).await?
         } else {
             String::new()
         };
-        let claimed = self.database.claim_due_send(
-            &item.id,
-            at,
-            at.saturating_sub(crate::scheduled_send::DISPATCH_GRACE_MS),
-            item.schedule.as_ref().map(|s| s.report.report_revision),
-            &owner,
-        )?;
+        let claimed = {
+            let database = self.database.clone();
+            let item_id = item.id.clone();
+            let report_revision = item.schedule.as_ref().map(|s| s.report.report_revision);
+            let owner = owner.clone();
+            crate::run_database_task(move || {
+                database.claim_due_send(
+                    &item_id,
+                    at,
+                    at.saturating_sub(crate::scheduled_send::DISPATCH_GRACE_MS),
+                    report_revision,
+                    &owner,
+                )
+            })
+            .await?
+        };
         if claimed != 1 {
             return Ok(None);
         }
@@ -1758,18 +2184,30 @@ impl Correspondence {
                 // NULL/default.
                 let sent_copy_next_at = seed_sent_copy
                     .then(|| at + crate::provider::imap::SENT_COPY_SETTLE.as_millis() as i64);
-                self.database.record_send_accepted(
-                    &item.id,
-                    &sent.provider_message_id,
-                    sent_copy_next_at,
-                    &owner,
-                    at,
-                )?;
+                {
+                    let database = self.database.clone();
+                    let item_id = item.id.clone();
+                    let provider_message_id = sent.provider_message_id.clone();
+                    crate::run_database_task(move || {
+                        database.record_send_accepted(
+                            &item_id,
+                            &provider_message_id,
+                            sent_copy_next_at,
+                            &owner,
+                            at,
+                        )
+                    })
+                    .await?;
+                }
                 Ok(Some(sent))
             }
             Err((definite, message)) => {
-                self.database
-                    .record_send_failed(&item.id, definite, &message, &owner, at)?;
+                let database = self.database.clone();
+                let item_id = item.id.clone();
+                crate::run_database_task(move || {
+                    database.record_send_failed(&item_id, definite, &message, &owner, at)
+                })
+                .await?;
                 Ok(None)
             }
         }
@@ -1820,13 +2258,17 @@ impl Correspondence {
                             let service = self.clone();
                             let provider_for = provider_for.clone();
                             let owner = owner.clone();
+                            let profile = crate::mail_work::current_storage_guard();
                             workers
                                 .spawn(async move {
-                                    let _guard = service.gate.read().await;
-                                    let provider = provider_for(account).await;
-                                    service
-                                        .process_due_account(items, owner.as_deref(), provider)
-                                        .await;
+                                    let guard = service.gate.clone().read_owned().await;
+                                    crate::mail_work::with_storage_guard((guard, profile), async {
+                                        let provider = provider_for(account).await;
+                                        service
+                                            .process_due_account(items, owner.as_deref(), provider)
+                                            .await;
+                                    })
+                                    .await;
                                 })
                                 .id()
                         });

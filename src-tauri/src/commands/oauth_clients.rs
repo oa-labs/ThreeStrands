@@ -38,8 +38,10 @@ pub(crate) enum StagedOAuthImport {
     OrgCode(OrgJoinCode),
 }
 
-#[derive(Default)]
-pub(crate) struct StagedGoogleOAuthClient(pub(crate) std::sync::Mutex<Option<StagedOAuthImport>>);
+#[derive(Clone, Default)]
+pub(crate) struct StagedGoogleOAuthClient(
+    pub(crate) std::sync::Arc<std::sync::Mutex<Option<StagedOAuthImport>>>,
+);
 
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,13 +89,6 @@ pub(crate) fn summarize_record_with(
         mail_accounts,
         calendar_accounts,
     })
-}
-
-fn summarize_record(
-    state: &AppState,
-    record: GoogleOAuthClientRecord,
-) -> AppResult<GoogleOAuthClientSummary> {
-    summarize_record_with(&state.database, &state.auth_config, record)
 }
 
 async fn read_bounded_oauth_json(path: &std::path::Path) -> AppResult<Vec<u8>> {
@@ -717,16 +712,21 @@ fn export_google_oauth_org_code_with(
     encode_org_code(&org_code).map_err(|err| AppError::message(err.to_string()))
 }
 
-#[tauri::command(async)]
-pub(crate) fn list_google_oauth_clients(
+#[tauri::command]
+pub(crate) async fn list_google_oauth_clients(
     state: State<'_, AppState>,
 ) -> AppResult<Vec<GoogleOAuthClientSummary>> {
-    let records = state.database.list_google_oauth_clients()?;
-    let mut summaries = Vec::with_capacity(records.len());
-    for record in records {
-        summaries.push(summarize_record(&state, record)?);
-    }
-    Ok(summaries)
+    let database = state.database.clone();
+    let auth_config = state.auth_config.clone();
+    run_database_task(move || -> AppResult<Vec<GoogleOAuthClientSummary>> {
+        let records = database.list_google_oauth_clients()?;
+        let mut summaries = Vec::with_capacity(records.len());
+        for record in records {
+            summaries.push(summarize_record_with(&database, &auth_config, record)?);
+        }
+        Ok(summaries)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -768,15 +768,21 @@ pub(crate) async fn pick_google_oauth_client_file(
     };
     let bytes = read_bounded_oauth_json(file.path()).await?;
     let parsed = parse_desktop_client_json(&bytes).map_err(AppError::message)?;
-    stage_json_client_with(&state.database, &state.staged_oauth_client, parsed).map(Some)
+    let database = state.database.clone();
+    let staged = state.staged_oauth_client.clone();
+    run_database_task(move || stage_json_client_with(&database, &staged, parsed))
+        .await
+        .map(Some)
 }
 
-#[tauri::command(async)]
-pub(crate) fn stage_google_oauth_org_code(
+#[tauri::command]
+pub(crate) async fn stage_google_oauth_org_code(
     code: String,
     state: State<'_, AppState>,
 ) -> AppResult<ParsedGoogleOAuthFile> {
-    stage_google_oauth_org_code_with(&state.database, &state.staged_oauth_client, &code)
+    let database = state.database.clone();
+    let staged = state.staged_oauth_client.clone();
+    run_database_task(move || stage_google_oauth_org_code_with(&database, &staged, &code)).await
 }
 
 #[tauri::command]
@@ -823,28 +829,35 @@ pub(crate) fn cancel_staged_google_oauth_client(state: State<'_, AppState>) {
     *state.staged_oauth_client.0.lock().unwrap() = None;
 }
 
-#[tauri::command(async)]
-pub(crate) fn rename_google_oauth_client(
+#[tauri::command]
+pub(crate) async fn rename_google_oauth_client(
     client_id: String,
     display_name: String,
     state: State<'_, AppState>,
 ) -> AppResult<GoogleOAuthClientSummary> {
-    let record = state
-        .database
-        .rename_google_oauth_client(&client_id, &display_name)?;
-    summarize_record(&state, record)
+    let database = state.database.clone();
+    let auth_config = state.auth_config.clone();
+    run_database_task(move || -> AppResult<GoogleOAuthClientSummary> {
+        let record = database.rename_google_oauth_client(&client_id, &display_name)?;
+        summarize_record_with(&database, &auth_config, record)
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub(crate) fn delete_google_oauth_client(
+#[tauri::command]
+pub(crate) async fn delete_google_oauth_client(
     client_id: String,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    state.database.delete_google_oauth_client(&client_id)?;
-    state
-        .auth_config
-        .remove_imported_client(&client_id)
-        .map_err(AppError::from)
+    let database = state.database.clone();
+    let auth_config = state.auth_config.clone();
+    run_database_task(move || -> AppResult<()> {
+        database.delete_google_oauth_client(&client_id)?;
+        auth_config
+            .remove_imported_client(&client_id)
+            .map_err(AppError::from)
+    })
+    .await
 }
 
 #[cfg(test)]

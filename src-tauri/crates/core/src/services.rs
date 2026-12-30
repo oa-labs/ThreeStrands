@@ -67,21 +67,20 @@ pub async fn mutate_threads(
     undo_blocks: Option<Vec<String>>,
     restore_blocks: Option<Vec<SenderRule>>,
 ) -> AppResult<ThreadMutationsResult> {
-    let database = db.clone();
     let changes = crate::run_database_task(move || {
         let undo = match (&undo_blocks, &restore_blocks) {
             (Some(ids), _) => crate::db::sender_rules::BlockUndo::MarkSpam(ids),
             (None, Some(rules)) => crate::db::sender_rules::BlockUndo::NotSpam(rules),
             (None, None) => crate::db::sender_rules::BlockUndo::None,
         };
-        let changes = database.apply_user_mutations_with(&mutations, undo)?;
-        database.record_sender_block_changes(&changes)?;
+        let changes = db.apply_user_mutations_with(&mutations, undo)?;
+        db.record_sender_block_changes(&changes)?;
+        if !changes.is_empty() || changes.snooze_cancelled {
+            kick_if_active(&db, replicated.as_ref());
+        }
         Ok::<_, DatabaseError>(changes)
     })
     .await?;
-    if !changes.is_empty() || changes.snooze_cancelled {
-        kick_if_active(&db, replicated.as_ref());
-    }
     Ok(ThreadMutationsResult {
         blocks_changed: !changes.is_empty(),
         created_block_ids: changes.created_ids,
@@ -97,10 +96,12 @@ pub async fn snooze_threads(
     ids: Vec<String>,
     until: String,
 ) -> AppResult<Vec<ConversationSnooze>> {
-    let database = db.clone();
-    let result = crate::run_database_task(move || database.snooze_threads(&ids, &until)).await?;
-    kick_if_active(&db, replicated.as_ref());
-    Ok(result)
+    crate::run_database_task(move || {
+        let result = db.snooze_threads(&ids, &until)?;
+        kick_if_active(&db, replicated.as_ref());
+        Ok::<_, DatabaseError>(result)
+    })
+    .await
 }
 
 /// Returns snoozed threads to the inbox.
@@ -109,10 +110,12 @@ pub async fn return_snoozed_threads(
     replicated: Option<ReplicatedSync>,
     ids: Vec<String>,
 ) -> AppResult<()> {
-    let database = db.clone();
-    crate::run_database_task(move || database.return_snoozed_threads(&ids)).await?;
-    kick_if_active(&db, replicated.as_ref());
-    Ok(())
+    crate::run_database_task(move || {
+        db.return_snoozed_threads(&ids)?;
+        kick_if_active(&db, replicated.as_ref());
+        Ok::<_, DatabaseError>(())
+    })
+    .await
 }
 
 /// Restores prior snooze schedules and original archive states (for Undo).
@@ -122,10 +125,12 @@ pub async fn restore_snoozes(
     records: Vec<ConversationSnooze>,
     archived_ids: Vec<String>,
 ) -> AppResult<()> {
-    let database = db.clone();
-    crate::run_database_task(move || database.restore_snoozes(&records, &archived_ids)).await?;
-    kick_if_active(&db, replicated.as_ref());
-    Ok(())
+    crate::run_database_task(move || {
+        db.restore_snoozes(&records, &archived_ids)?;
+        kick_if_active(&db, replicated.as_ref());
+        Ok::<_, DatabaseError>(())
+    })
+    .await
 }
 
 /// Creates a task, optionally already completed, and kicks replicated sync.

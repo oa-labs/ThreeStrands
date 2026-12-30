@@ -18,39 +18,50 @@ pub(crate) struct OrganizationSummary {
     mail_accounts: Vec<String>,
 }
 
-#[tauri::command(async)]
-pub(crate) fn list_organizations(
+#[tauri::command]
+pub(crate) async fn list_organizations(
     state: State<'_, AppState>,
 ) -> AppResult<Vec<OrganizationSummary>> {
-    Ok(state
-        .database
-        .list_organizations()?
-        .into_iter()
-        .map(|org| OrganizationSummary {
-            org_id: org.org_id,
-            org_name: org.org_name,
-            logo_data_url: org
-                .logo_png
-                .map(|logo| format!("data:image/png;base64,{}", STANDARD.encode(logo))),
-            manages_updates: org.manages_updates,
-            receives_updates: org.receives_updates,
-            mail_accounts: org.mail_accounts,
-        })
-        .collect())
+    let database = state.database.clone();
+    run_database_task(move || {
+        Ok::<_, crate::db::DatabaseError>(
+            database
+                .list_organizations()?
+                .into_iter()
+                .map(|org| OrganizationSummary {
+                    org_id: org.org_id,
+                    org_name: org.org_name,
+                    logo_data_url: org
+                        .logo_png
+                        .map(|logo| format!("data:image/png;base64,{}", STANDARD.encode(logo))),
+                    manages_updates: org.manages_updates,
+                    receives_updates: org.receives_updates,
+                    mail_accounts: org.mail_accounts,
+                })
+                .collect(),
+        )
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub(crate) fn add_organization(name: String, state: State<'_, AppState>) -> AppResult<()> {
-    let name = clean_organization_name(&name).map_err(AppError::message)?;
-    state
-        .database
-        .insert_organization(&hex_encode(&generate_org_id()), name)?;
+#[tauri::command]
+pub(crate) async fn add_organization(name: String, state: State<'_, AppState>) -> AppResult<()> {
+    let name = clean_organization_name(&name)
+        .map_err(AppError::message)?
+        .to_string();
+    let database = state.database.clone();
+    run_database_task(move || database.insert_organization(&hex_encode(&generate_org_id()), &name))
+        .await?;
     Ok(())
 }
 
-#[tauri::command(async)]
-pub(crate) fn remove_organization(org_id: String, state: State<'_, AppState>) -> AppResult<()> {
-    state.database.delete_local_organization(&org_id)?;
+#[tauri::command]
+pub(crate) async fn remove_organization(
+    org_id: String,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    let database = state.database.clone();
+    run_database_task(move || database.delete_local_organization(&org_id)).await?;
     Ok(())
 }
 
@@ -93,23 +104,24 @@ async fn pick_logo_png() -> AppResult<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-#[tauri::command(async)]
-pub(crate) fn remove_organization_logo(
+#[tauri::command]
+pub(crate) async fn remove_organization_logo(
     org_id: String,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    state.database.set_organization_logo(&org_id, None)?;
+    let database = state.database.clone();
+    run_database_task(move || database.set_organization_logo(&org_id, None)).await?;
     Ok(())
 }
 
-#[tauri::command(async)]
-pub(crate) fn set_mail_account_organization(
+#[tauri::command]
+pub(crate) async fn set_mail_account_organization(
     email: String,
     org_id: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    state
-        .database
-        .set_mail_account_organization(&email, org_id.as_deref())?;
+    let database = state.database.clone();
+    run_database_task(move || database.set_mail_account_organization(&email, org_id.as_deref()))
+        .await?;
     Ok(())
 }

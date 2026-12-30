@@ -20,7 +20,7 @@ use crate::provider::imap::labels::merge_label_sets;
 use crate::provider::imap::plan::{self, CatalogMailbox, SyncPlan};
 use crate::provider::imap::policy::{self, SyncLimits};
 use crate::provider::imap::rfc822;
-use crate::provider::imap::session::{with_session, ImapSession};
+use crate::provider::imap::session::{with_session, ImapSession, MailboxEntry};
 use crate::provider::imap::threading::{self, ThreadState, ThreadingInput};
 use crate::provider::imap::{
     BodyCache, ImapAccountSettings, ImapLocation, ImapStateStore, SyncRoundWrite,
@@ -434,21 +434,38 @@ impl ImapProvider {
             .collect();
         Ok(merge_label_sets(&per_copy))
     }
-    fn validate_cursor(&self, cursor: &SyncCursor) -> ProviderResult<u64> {
+    async fn validate_cursor(&self, cursor: &SyncCursor) -> ProviderResult<u64> {
         let generation = cursor.generation().ok_or(ProviderError::InvalidCursor)?;
-        let current = self.store.generation().map_err(db_err)?;
+        let current = self.current_generation().await?;
         if !policy::journal_cursor_is_answerable(generation, current) {
             return Err(ProviderError::InvalidCursor);
         }
         Ok(generation)
     }
 
-    fn changes_since(&self, before: u64, generation: u64) -> ProviderResult<SyncBatch> {
-        Ok(SyncBatch {
-            changed_threads: self.store.journal_since(before).map_err(db_err)?,
-            cursor: SyncCursor::from_generation(generation),
-            more: false,
+    async fn current_generation(&self) -> ProviderResult<u64> {
+        let store = self.store.clone();
+        mail_work::run(move || store.generation().map_err(db_err)).await
+    }
+
+    async fn changes_since(
+        &self,
+        before: u64,
+        generation: Option<u64>,
+    ) -> ProviderResult<SyncBatch> {
+        let store = self.store.clone();
+        mail_work::run(move || {
+            let generation = match generation {
+                Some(generation) => generation,
+                None => store.generation().map_err(db_err)?,
+            };
+            Ok(SyncBatch {
+                changed_threads: store.journal_since(before).map_err(db_err)?,
+                cursor: SyncCursor::from_generation(generation),
+                more: false,
+            })
         })
+        .await
     }
 
     async fn inbox_baseline_from(&self, generation: u64) -> ProviderResult<SyncCursor> {
@@ -507,9 +524,9 @@ impl ImapProvider {
         &self,
         session: &mut dyn ImapSession,
     ) -> ProviderResult<Refreshed> {
-        self.store
-            .set_native_labels(session.supports_label_extensions())
-            .map_err(db_err)?;
+        let store = self.store.clone();
+        let native_labels = session.supports_label_extensions();
+        mail_work::run(move || store.set_native_labels(native_labels).map_err(db_err)).await?;
         // Catalog refresh (item 3): at baseline and whenever the account's
         // periodic sweep is due, LIST the server and upsert NAME/DELIMITER/
         // SPECIAL_USE so a mailbox created after setup (a new Sent/Trash/Junk)
@@ -537,7 +554,7 @@ impl ImapProvider {
         session: &mut dyn ImapSession,
         background: bool,
     ) -> ProviderResult<Refreshed> {
-        let mut generation = self.store.generation().map_err(db_err)?;
+        let mut generation = self.current_generation().await?;
         let plan = self.sync_plan().await?;
         // Background batches rotate all roles by durable attempt order.
         // A complete walk still visits system roles before rotating user
@@ -548,26 +565,26 @@ impl ImapProvider {
         // Candidates for the cap + scheduler, carrying each mailbox's persisted
         // attempt order, successful visit clock and coverage stamp. Attempts
         // rotate even on failure; only successful visits count toward coverage.
-        let current_epoch = self.store.complete_walks().map_err(db_err)? as i64;
-        let mut candidates: Vec<policy::ScheduleCandidate> = Vec::new();
-        for entry in &synced_non_inbox {
-            candidates.push(policy::ScheduleCandidate {
-                mailbox: entry.mailbox.clone(),
-                last_attempt: self
-                    .store
-                    .mailbox_last_attempt(&entry.mailbox)
-                    .map_err(db_err)?,
-                last_visited_at: self
-                    .store
-                    .mailbox_last_visited_at(&entry.mailbox)
-                    .map_err(db_err)?,
-                visited_in_epoch: self
-                    .store
-                    .mailbox_visited_in_epoch(&entry.mailbox)
-                    .map_err(db_err)?,
-                is_system_role: entry.role.is_some(),
-            });
-        }
+        let tracked_mailboxes: Vec<_> = synced_non_inbox
+            .iter()
+            .map(|entry| (entry.mailbox.clone(), entry.role.is_some()))
+            .collect();
+        let store = self.store.clone();
+        let (current_epoch, mut candidates) = mail_work::run(move || {
+            let epoch = store.complete_walks().map_err(db_err)? as i64;
+            let mut candidates = Vec::with_capacity(tracked_mailboxes.len());
+            for (mailbox, is_system_role) in tracked_mailboxes {
+                candidates.push(policy::ScheduleCandidate {
+                    last_attempt: store.mailbox_last_attempt(&mailbox).map_err(db_err)?,
+                    last_visited_at: store.mailbox_last_visited_at(&mailbox).map_err(db_err)?,
+                    visited_in_epoch: store.mailbox_visited_in_epoch(&mailbox).map_err(db_err)?,
+                    mailbox,
+                    is_system_role,
+                });
+            }
+            Ok((epoch, candidates))
+        })
+        .await?;
         // TEST KNOB: inject synthetic synced candidates so a fairness test can
         // exercise the scheduler with many user folders without a huge plan.
         // Never set in production.
@@ -619,9 +636,9 @@ impl ImapProvider {
             .filter_map(|name| entry_by_name.get(name.as_str()).copied())
             .collect();
         for entry in scheduled_real {
-            self.store
-                .record_mailbox_attempt(&entry.mailbox)
-                .map_err(db_err)?;
+            let store = self.store.clone();
+            let mailbox = entry.mailbox.clone();
+            mail_work::run(move || store.record_mailbox_attempt(&mailbox).map_err(db_err)).await?;
             // A failed folder keeps its prior coverage stamp. Rotate it behind
             // other folders and retry it on a later batch. A dropped connection
             // ends this session, and a credential rejection pauses the account.
@@ -672,10 +689,13 @@ impl ImapProvider {
                 .filter(|e| allowed_set.contains(e.mailbox.as_str()))
                 .map(|e| e.mailbox.clone()),
         );
-        let (after_epoch, outstanding) = self
-            .store
-            .advance_coverage_epoch_if_complete(&synced_all)
-            .map_err(db_err)?;
+        let store = self.store.clone();
+        let (after_epoch, outstanding) = mail_work::run(move || {
+            store
+                .advance_coverage_epoch_if_complete(&synced_all)
+                .map_err(db_err)
+        })
+        .await?;
         generation = generation.max(after_epoch);
         if !outstanding.is_empty() {
             // Coverage still open this epoch: the emptied-thread grace cannot
@@ -709,7 +729,7 @@ impl ImapProvider {
                     "imap sync: Gmail conversation repair timed out; keeping the existing grouping"
                 ),
             }
-            generation = generation.max(self.store.generation().map_err(db_err)?);
+            generation = generation.max(self.current_generation().await?);
         }
         Ok(Refreshed { last: generation })
     }
@@ -1006,10 +1026,15 @@ impl ImapProvider {
     /// poll: if it did, a transient `LIST` error would stop INBOX mail flowing.
     pub(super) async fn refresh_catalog_if_due(&self, session: &mut dyn ImapSession) {
         let now = (self.now)();
-        match self.store.catalog_refresh_due(now) {
+        let store = self.store.clone();
+        let due = mail_work::run(move || {
+            Ok(store.catalog_refresh_due(now).map_err(db_err)?
+                || store.pending_label_edit().ok().flatten().is_some())
+        })
+        .await;
+        match due {
             Ok(true) => {}
-            Ok(false) if self.store.pending_label_edit().ok().flatten().is_none() => return,
-            Ok(false) => {}
+            Ok(false) => return,
             Err(error) => {
                 log::warn!("imap sync: catalog refresh skipped (state read failed): {error}");
                 return;
@@ -1030,6 +1055,18 @@ impl ImapProvider {
             log::warn!("imap sync: verifying renamed labels: {error}");
             return;
         }
+        let store = self.store.clone();
+        let saved = mail_work::run(move || {
+            Self::persist_live_catalog(&store, &entries, now);
+            Ok(())
+        })
+        .await;
+        if let Err(error) = saved {
+            log::warn!("imap sync: catalog refresh write interrupted: {error}");
+        }
+    }
+
+    fn persist_live_catalog(store: &ImapStateStore, entries: &[MailboxEntry], now: i64) {
         // The SELECTABLE mailboxes the server reported this LIST (the catalog
         // only ever holds selectable rows; `\Noselect` containers are never
         // catalog locations). This is both the upsert set and the "present"
@@ -1039,11 +1076,11 @@ impl ImapProvider {
             .filter(|entry| !entry.no_select)
             .map(|entry| entry.name.clone())
             .collect();
-        for entry in &entries {
+        for entry in entries {
             if entry.no_select {
                 continue; // \Noselect containers are never catalog locations.
             }
-            if let Err(error) = self.store.upsert_mailbox_catalog(
+            if let Err(error) = store.upsert_mailbox_catalog(
                 &entry.name,
                 entry.delimiter.as_deref(),
                 entry.special_use.as_deref(),
@@ -1068,7 +1105,7 @@ impl ImapProvider {
                  treating as a failure and retiring nothing this poll"
             );
         } else {
-            match self.store.retire_vanished_mailboxes(&present) {
+            match store.retire_vanished_mailboxes(&present) {
                 Ok(retired) if !retired.is_empty() => {
                     log::info!(
                         "imap sync: retired {} vanished mailbox(es) from the catalog: {:?}",
@@ -1084,7 +1121,7 @@ impl ImapProvider {
                 }
             }
         }
-        if let Err(error) = self.store.record_catalog_refresh(now) {
+        if let Err(error) = store.record_catalog_refresh(now) {
             log::warn!("imap sync: catalog refresh clock not recorded: {error}");
         }
     }
@@ -1190,31 +1227,58 @@ impl ImapProvider {
         // reset test mirrors the decision's, as before), and a chunked
         // mailbox's backfill read happens only while chunked.
         let now = (self.now)();
-        // The COVERAGE EPOCH this successful visit belongs to (Slice 5b-2):
-        // stable during a poll — only the end-of-poll
-        // `advance_coverage_epoch_if_complete` changes it.
-        let epoch = self.store.complete_walks().map_err(db_err)? as i64;
-        let local_uidvalidity_pre = self.store.location_uidvalidity(mailbox).map_err(db_err)?;
-        let uidvalidity_changed =
-            matches!(local_uidvalidity_pre, Some(stored) if stored != server_uidvalidity);
-        let stored = self.store.mailbox_sync_state(mailbox).map_err(db_err)?;
-        let backfill_incomplete = is_chunked
-            && policy::sent_backfill_incomplete(
-                self.store.sent_backfill_low_uid(mailbox).map_err(db_err)?,
-            );
-        let has_expired_pins = !uidvalidity_changed
-            && !self
-                .store
-                .expired_pins(mailbox, server_uidvalidity, policy::search_pin_cutoff(now))
-                .map_err(db_err)?
-                .is_empty();
         // The server's HIGHESTMODSEQ (see `decide_mailbox_sweep`).
         let server_modseq = status
             .highest_modseq
             .filter(|_| session.supports_condstore())
             .and_then(|modseq| i64::try_from(modseq).ok())
             .filter(|modseq| *modseq > 0);
-        let stored_modseq = self.store.mailbox_modseq(mailbox).map_err(db_err)?;
+        // The sweep-facts store reads run as one blocking job, in the
+        // original read order and with the same short-circuits: the epoch
+        // (the COVERAGE EPOCH this visit belongs to — stable during a poll,
+        // only the end-of-poll `advance_coverage_epoch_if_complete` changes
+        // it), local UIDVALIDITY/cadence state, the chunked-backfill flag
+        // (chunked mailboxes only) and the expired-pin probe (skipped on a
+        // UIDVALIDITY reset), then the stored modseq.
+        let store = self.store.clone();
+        let name = mailbox.to_owned();
+        let (
+            epoch,
+            local_uidvalidity_pre,
+            stored,
+            backfill_incomplete,
+            has_expired_pins,
+            stored_modseq,
+        ) = mail_work::run(move || {
+            let epoch = store.complete_walks().map_err(db_err)? as i64;
+            let local_uidvalidity_pre = store.location_uidvalidity(&name).map_err(db_err)?;
+            let reset = matches!(
+                local_uidvalidity_pre,
+                Some(stored_uidvalidity) if stored_uidvalidity != server_uidvalidity
+            );
+            let stored = store.mailbox_sync_state(&name).map_err(db_err)?;
+            let backfill_incomplete = is_chunked
+                && policy::sent_backfill_incomplete(
+                    store.sent_backfill_low_uid(&name).map_err(db_err)?,
+                );
+            let has_expired_pins = !reset
+                && !store
+                    .expired_pins(&name, server_uidvalidity, policy::search_pin_cutoff(now))
+                    .map_err(db_err)?
+                    .is_empty();
+            let stored_modseq = store.mailbox_modseq(&name).map_err(db_err)?;
+            Ok((
+                epoch,
+                local_uidvalidity_pre,
+                stored,
+                backfill_incomplete,
+                has_expired_pins,
+                stored_modseq,
+            ))
+        })
+        .await?;
+        let uidvalidity_changed =
+            matches!(local_uidvalidity_pre, Some(stored) if stored != server_uidvalidity);
         let facts = MailboxSweepFacts {
             now,
             epoch,
@@ -1283,50 +1347,53 @@ impl ImapProvider {
         // and, once released, no longer protects its UID — it drops from the
         // effective set, so an out-of-window evicting location ages out
         // normally. Re-acquiring (the acquire path) refreshes `pinned_at`.
-        let mut pin_releases: Vec<(String, i64, i64)> = Vec::new();
-        let effective_pins: std::collections::BTreeSet<u32> = if uidvalidity_changed {
-            // Reset: drop every pin under the OLD incarnation. The local UID's
-            // uidvalidity (what we stored) is the incarnation whose pins die.
-            if let Some(old_uidvalidity) = local_uidvalidity {
-                for uid in self
-                    .store
-                    .pinned_uids(mailbox, old_uidvalidity)
-                    .map_err(db_err)?
-                {
-                    pin_releases.push((mailbox.to_string(), old_uidvalidity, uid as i64));
+        // The pin reads run as one blocking job, in the original order:
+        // a UIDVALIDITY reset drops every pin under the OLD incarnation
+        // (the local UID's uidvalidity — what we stored — is the incarnation
+        // whose pins die) and the effective set is empty; otherwise expired
+        // pins are released, and the effective set is the live pins plus
+        // active snoozes (which retain their locations independently of
+        // search-pin TTLs/caps; expunges still remove a location, and
+        // cancellation or return releases this workflow hold next round).
+        let store = self.store.clone();
+        let name = mailbox.to_owned();
+        let (pin_releases, effective_pins) = mail_work::run(move || {
+            let mut pin_releases: Vec<(String, i64, i64)> = Vec::new();
+            let effective_pins = if uidvalidity_changed {
+                if let Some(old_uidvalidity) = local_uidvalidity {
+                    for uid in store.pinned_uids(&name, old_uidvalidity).map_err(db_err)? {
+                        pin_releases.push((name.clone(), old_uidvalidity, uid as i64));
+                    }
                 }
-            }
-            std::collections::BTreeSet::new()
-        } else {
-            let cutoff = policy::search_pin_cutoff(now);
-            let expired: std::collections::BTreeSet<u32> = self
-                .store
-                .expired_pins(mailbox, server_uidvalidity, cutoff)
-                .map_err(db_err)?
-                .into_iter()
-                .collect();
-            for uid in &expired {
-                pin_releases.push((mailbox.to_string(), server_uidvalidity, *uid as i64));
-            }
-            let all_pins: std::collections::BTreeSet<u32> = self
-                .store
-                .pinned_uids(mailbox, server_uidvalidity)
-                .map_err(db_err)?
-                .into_iter()
-                .collect();
-            // Effective = pinned AND not expired.
-            let mut effective: std::collections::BTreeSet<u32> =
-                all_pins.difference(&expired).copied().collect();
-            // Active snoozes retain their locations independently of search
-            // pin TTLs/caps. Expunges still remove a location; cancellation or
-            // return releases this workflow hold on the next round.
-            effective.extend(
-                self.store
-                    .snoozed_uids(mailbox, server_uidvalidity)
-                    .map_err(db_err)?,
-            );
-            effective
-        };
+                std::collections::BTreeSet::new()
+            } else {
+                let cutoff = policy::search_pin_cutoff(now);
+                let expired: std::collections::BTreeSet<u32> = store
+                    .expired_pins(&name, server_uidvalidity, cutoff)
+                    .map_err(db_err)?
+                    .into_iter()
+                    .collect();
+                for uid in &expired {
+                    pin_releases.push((name.clone(), server_uidvalidity, *uid as i64));
+                }
+                let all_pins: std::collections::BTreeSet<u32> = store
+                    .pinned_uids(&name, server_uidvalidity)
+                    .map_err(db_err)?
+                    .into_iter()
+                    .collect();
+                // Effective = pinned AND not expired, plus active snoozes.
+                let mut effective: std::collections::BTreeSet<u32> =
+                    all_pins.difference(&expired).copied().collect();
+                effective.extend(
+                    store
+                        .snoozed_uids(&name, server_uidvalidity)
+                        .map_err(db_err)?,
+                );
+                effective
+            };
+            Ok((pin_releases, effective_pins))
+        })
+        .await?;
 
         // 3. The server's UIDs. With CONDSTORE and unchanged EXISTS/UIDNEXT
         // no message arrived or was expunged since the last round, so the
@@ -1447,7 +1514,10 @@ impl ImapProvider {
                 let prior = if delta.uidvalidity_reset {
                     None
                 } else {
-                    self.store.sent_backfill_low_uid(mailbox).map_err(db_err)?
+                    let store = self.store.clone();
+                    let name = mailbox.to_owned();
+                    mail_work::run(move || store.sent_backfill_low_uid(&name).map_err(db_err))
+                        .await?
                 };
                 sent_backfill_write = Some(Some(chunked_backfill_low_uid(
                     prior,
@@ -2394,26 +2464,27 @@ impl MailSync for ImapProvider {
     }
 
     async fn poll(&self, cursor: &SyncCursor) -> ProviderResult<SyncBatch> {
-        let before = self.validate_cursor(cursor)?;
+        let before = self.validate_cursor(cursor).await?;
         let refreshed = self.refresh_all().await?;
-        self.changes_since(before, refreshed.last)
+        self.changes_since(before, Some(refreshed.last)).await
     }
 
     async fn poll_inbox(&self, cursor: &SyncCursor) -> ProviderResult<SyncBatch> {
-        let before = self.validate_cursor(cursor)?;
+        let before = self.validate_cursor(cursor).await?;
         let generation = self.refresh_inbox().await?;
-        self.changes_since(before, generation)
+        self.changes_since(before, Some(generation)).await
     }
 
     async fn poll_folders(&self, cursor: &SyncCursor) -> ProviderResult<SyncBatch> {
-        let before = self.validate_cursor(cursor)?;
+        let before = self.validate_cursor(cursor).await?;
         let mut session = self.open_session().await?;
         // Folder visits precede the catalog refresh so a slow LIST or label
         // verification cannot prevent all known folders from making progress.
         self.refresh_folders_with(session.as_mut(), true).await?;
         self.refresh_catalog_if_due(session.as_mut()).await;
         drop(session);
-        self.changes_since(before, self.store.generation().map_err(db_err)?)
+        // Catalog retirement may have advanced the generation after the folder batch.
+        self.changes_since(before, None).await
     }
 
     fn take_labels_changed(&self) -> Option<bool> {
@@ -2423,11 +2494,15 @@ impl MailSync for ImapProvider {
     async fn list_inbox(&self, _page: Option<&str>) -> ProviderResult<ThreadPage> {
         // A single page from the local store: thread ids with an INBOX
         // location. next = None (no server paging this slice).
-        let thread_ids = self.store.inbox_thread_ids().map_err(db_err)?;
-        Ok(ThreadPage {
-            thread_ids,
-            next: None,
+        let store = self.store.clone();
+        mail_work::run(move || {
+            let thread_ids = store.inbox_thread_ids().map_err(db_err)?;
+            Ok(ThreadPage {
+                thread_ids,
+                next: None,
+            })
         })
+        .await
     }
 
     async fn prepare_snoozed_thread(&self, id: &str, references: &[String]) -> ProviderResult<()> {
