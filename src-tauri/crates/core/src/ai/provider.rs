@@ -156,8 +156,11 @@ impl AiProvider {
     }
 }
 
-pub fn configured() -> bool {
-    matches!(keychain::get(KeychainDomain::Mail, KEY), Ok(Some(_)))
+/// Whether the legacy single API key is saved in the OS keychain. A keychain
+/// failure (for example a locked keychain) is an error, never reported as
+/// "no key saved".
+pub fn configured() -> Result<bool, String> {
+    Ok(keychain::get(KeychainDomain::Mail, KEY)?.is_some())
 }
 
 pub fn set(key: &str) -> Result<(), String> {
@@ -210,12 +213,15 @@ fn keychain_account_for(
 
 /// Whether a dedicated API key is saved in the OS keychain for this provider
 /// (or custom endpoint). Does not fall back to the legacy single-key slot so
-/// unconfigured providers do not appear configured.
-pub fn configured_for(provider: AiProvider, custom_endpoint_id: Option<&str>) -> bool {
-    let Ok(account) = keychain_account_for(provider, custom_endpoint_id) else {
-        return false;
-    };
-    matches!(keychain::get(KeychainDomain::Mail, &account), Ok(Some(_)))
+/// unconfigured providers do not appear configured; there is intentionally
+/// no legacy single-key fallback. An invalid provider or a keychain failure
+/// (for example a locked keychain) is an error, never reported as false.
+pub fn configured_for(
+    provider: AiProvider,
+    custom_endpoint_id: Option<&str>,
+) -> Result<bool, String> {
+    let account = keychain_account_for(provider, custom_endpoint_id)?;
+    Ok(keychain::get(KeychainDomain::Mail, &account)?.is_some())
 }
 
 /// Saves or clears the API key for a specific provider (or custom endpoint).
@@ -2249,5 +2255,10 @@ mod tests {
         assert!(keychain_account_for(AiProvider::None, None).is_err());
         assert!(keychain_account_for(AiProvider::Custom, Some("../bad")).is_err());
         assert!(keychain_account_for(AiProvider::Custom, Some(&"a".repeat(65))).is_err());
+    }
+
+    #[test]
+    fn configured_for_rejects_the_none_provider_without_touching_the_keychain() {
+        assert!(configured_for(AiProvider::None, None).is_err());
     }
 }

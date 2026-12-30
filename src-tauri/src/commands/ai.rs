@@ -38,11 +38,12 @@ impl<Model, Reasoning> AiInvocationConfig<Model, Reasoning> {
 pub(crate) fn ai_api_key_configured(
     provider: Option<ai::AiProvider>,
     custom_endpoint_id: Option<String>,
-) -> bool {
+) -> AppResult<bool> {
     match provider {
         Some(provider) => ai::configured_for(provider, custom_endpoint_id.as_deref()),
         None => ai::configured(),
     }
+    .map_err(AppError::from)
 }
 
 #[tauri::command]
@@ -75,7 +76,7 @@ pub(crate) async fn ai_migrate_legacy_api_key(
 pub(crate) async fn ai_configured_providers(
     custom_endpoint_ids: Option<Vec<String>>,
 ) -> AppResult<Vec<String>> {
-    tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || -> Result<Vec<String>, String> {
         let mut found = Vec::new();
         for provider in [
             ai::AiProvider::OpenAi,
@@ -84,24 +85,25 @@ pub(crate) async fn ai_configured_providers(
             ai::AiProvider::Fireworks,
             ai::AiProvider::Straitly,
         ] {
-            if ai::configured_for(provider, None) {
+            if ai::configured_for(provider, None)? {
                 found.push(provider.id().to_string());
             }
         }
-        if ai::configured_for(ai::AiProvider::Custom, None) {
+        if ai::configured_for(ai::AiProvider::Custom, None)? {
             found.push("custom".to_string());
         }
         if let Some(ids) = custom_endpoint_ids {
             for id in ids {
-                if ai::configured_for(ai::AiProvider::Custom, Some(&id)) {
+                if ai::configured_for(ai::AiProvider::Custom, Some(&id))? {
                     found.push(format!("custom:{id}"));
                 }
             }
         }
-        found
+        Ok(found)
     })
     .await
-    .map_err(|error| AppError::from(error.to_string()))
+    .map_err(|error| AppError::from(error.to_string()))?
+    .map_err(AppError::from)
 }
 
 #[tauri::command]

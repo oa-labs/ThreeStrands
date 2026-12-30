@@ -84,6 +84,8 @@ export function AiModelsSettings({
   const [features, setFeatures] = useState<AiFeatureFlags>(readAiFeatures);
   const featuresRef = useRef(features);
   const [keyConfigured, setKeyConfigured] = useState<boolean | null>(null);
+  const [keyError, setKeyError] = useState<string | null>(null);
+  const [keyCheckAttempt, setKeyCheckAttempt] = useState(0);
   const [testingConnection, setTestingConnection] = useState(false);
   const [connectionTested, setConnectionTested] = useState(false);
   const [connectionError, setConnectionError] = useState<string | null>(null);
@@ -131,9 +133,11 @@ export function AiModelsSettings({
     clearModels();
     if (provider === "none") {
       setKeyConfigured(false);
+      setKeyError(null);
       return;
     }
     setKeyConfigured(null);
+    setKeyError(null);
     void migrateLegacyAiApiKey(provider, customEndpointId)
       .then(() => isAiApiKeyConfigured(provider, customEndpointId))
       .then((configured) => {
@@ -141,13 +145,16 @@ export function AiModelsSettings({
         setKeyConfigured(configured);
         loadModels(provider, configured, customEndpointId);
       })
-      .catch(() => {
+      .catch((reason: unknown) => {
         if (!active) return;
-        setKeyConfigured(false);
+        // A failed keychain check is unknown, not "no key saved": keep
+        // keyConfigured null so no missing-key note renders.
+        setKeyConfigured(null);
+        setKeyError(errorMessage(reason));
         clearModels();
       });
     return () => { active = false; };
-  }, [provider, customEndpointId, loadModels, clearModels]);
+  }, [provider, customEndpointId, loadModels, clearModels, keyCheckAttempt]);
 
   const chatModels = models.filter((entry) => isLikelyChatModel(entry.id));
   const pickerModels: AiModelInfo[] =
@@ -231,6 +238,14 @@ export function AiModelsSettings({
 
       {provider !== "none" ? (
         <>
+          {keyError !== null ? (
+            <p className="form-error" role="alert">
+              Couldn’t check whether an API key is saved for {providerDisplayName}. {keyError}{" "}
+              <button type="button" className="btn-link" onClick={() => setKeyCheckAttempt((attempt) => attempt + 1)}>
+                Retry
+              </button>
+            </p>
+          ) : null}
           {keyConfigured === false ? (
             <p className="settings-inline-note" role="note">
               No API key saved for {providerDisplayName}.

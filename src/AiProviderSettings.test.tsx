@@ -211,6 +211,47 @@ describe("AI Providers settings tab", () => {
       { id: "company-gateway", name: "Company Gateway", endpoint: "https://llm.corp.example/v1" },
     ]);
   });
+
+  it("shows an error instead of Not configured when the configured-providers check fails initially", async () => {
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "ai_migrate_legacy_api_key") return false;
+      if (command === "ai_configured_providers") throw new Error("Could not access the macOS Keychain. Unlock your login keychain");
+      return undefined;
+    });
+    render(<AiProvidersSettings />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not access the macOS Keychain. Unlock your login keychain");
+    expect(screen.queryAllByText("Not configured")).toHaveLength(0);
+  });
+
+  it("keeps a known configured slot when the refresh after a save fails, without blaming the save", async () => {
+    const savedKeys = new Set<string>(["straitly"]);
+    let failConfigured = false;
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "ai_migrate_legacy_api_key") return false;
+      if (command === "set_ai_api_key") {
+        const { provider, key } = args as { provider: string; key: string };
+        if (key) savedKeys.add(provider);
+        return undefined;
+      }
+      if (command === "ai_configured_providers") {
+        if (failConfigured) throw new Error("Could not access the macOS Keychain. Unlock your login keychain");
+        return [...savedKeys];
+      }
+      return undefined;
+    });
+    render(<AiProvidersSettings />);
+    const straitlyItem = screen.getByText("Straitly").closest("[role='listitem']") as HTMLElement;
+    await waitFor(() => expect(within(straitlyItem).getByRole("status")).toHaveTextContent("API key saved"));
+
+    fireEvent.click(screen.getByRole("button", { name: "Manage Straitly" }));
+    fireEvent.change(within(straitlyItem).getByLabelText("API Key"), { target: { value: "straitly-secret" } });
+    failConfigured = true;
+    fireEvent.click(within(straitlyItem).getByRole("button", { name: "Save Key" }));
+
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Unlock your login keychain"));
+    expect(within(straitlyItem).getByRole("status")).toHaveTextContent("API key saved");
+    expect(within(straitlyItem).queryByRole("alert")).not.toBeInTheDocument();
+  });
 });
 
 describe("AI Settings & Models tab", () => {
@@ -552,6 +593,75 @@ describe("AI Settings & Models tab", () => {
     fireEvent.click(toggle);
     expect(toggle).toBeChecked();
     expect(readAiFeatures().commitmentVerification).toBe(true);
+  });
+
+  it("shows an error with Retry instead of a missing key when the key check fails", async () => {
+    let configured: boolean | Error = new Error("Could not access the macOS Keychain. Unlock your login keychain");
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "ai_request_snapshot") {
+        return { policy: { dailyBudgetUsd: null }, day: "", chargedUsd: 0, active: [], records: [], maxConcurrent: 2, maxPending: 8 };
+      }
+      if (command === "ai_api_key_configured") {
+        if (configured instanceof Error) throw configured;
+        return configured;
+      }
+      if (command === "ai_list_models") return [];
+      return false;
+    });
+    render(<AiModelsSettings onOpenProvidersSettings={vi.fn()} />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t check whether an API key is saved for OpenAI");
+    expect(screen.getByRole("alert")).toHaveTextContent("Unlock your login keychain");
+    expect(screen.queryByText(/No API key saved/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Save an API key in Providers/)).not.toBeInTheDocument();
+
+    configured = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText(/No API key saved for OpenAI/)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("loads models after Retry recovers a failed key check to a saved key", async () => {
+    let failConfigured = true;
+    vi.mocked(invoke).mockImplementation(async (command) => {
+      if (command === "ai_request_snapshot") {
+        return { policy: { dailyBudgetUsd: null }, day: "", chargedUsd: 0, active: [], records: [], maxConcurrent: 2, maxPending: 8 };
+      }
+      if (command === "ai_api_key_configured") {
+        if (failConfigured) throw new Error("Could not access the macOS Keychain. Unlock your login keychain");
+        return true;
+      }
+      if (command === "ai_list_models") return [{ id: "gpt-4.1", label: null }];
+      return false;
+    });
+    render(<AiModelsSettings />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Unlock your login keychain");
+
+    failConfigured = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(listCalls()).toEqual(["openai"]));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByText(/No API key saved/)).not.toBeInTheDocument();
+  });
+
+  it("clears a stale key-check error when switching providers", async () => {
+    vi.mocked(invoke).mockImplementation(async (command, args) => {
+      if (command === "ai_request_snapshot") {
+        return { policy: { dailyBudgetUsd: null }, day: "", chargedUsd: 0, active: [], records: [], maxConcurrent: 2, maxPending: 8 };
+      }
+      if (command === "ai_api_key_configured") {
+        const provider = (args as { provider?: string } | undefined)?.provider ?? "openai";
+        if (provider === "openai") throw new Error("Could not access the macOS Keychain. Unlock your login keychain");
+        return false;
+      }
+      if (command === "ai_list_models") return [];
+      return false;
+    });
+    render(<AiModelsSettings />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Unlock your login keychain");
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Provider" }), { target: { value: "anthropic" } });
+    expect(await screen.findByText(/No API key saved for Anthropic/)).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });
 

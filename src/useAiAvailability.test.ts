@@ -19,15 +19,43 @@ describe("useAiAvailability", () => {
     expect(result.current.aiContactFeatureEnabled).toBe(true);
   });
 
-  it.each([false, "error"])("keeps setup actions enabled when the key check returns %s", async (status) => {
-    if (status === "error") vi.mocked(isAiApiKeyConfigured).mockRejectedValue(Error("offline"));
-    else vi.mocked(isAiApiKeyConfigured).mockResolvedValue(false);
+  it("keeps setup actions enabled when the key check returns false", async () => {
+    vi.mocked(isAiApiKeyConfigured).mockResolvedValue(false);
     const { result } = renderHook(() => useAiAvailability(false));
     await act(async () => {});
     expect(result.current.aiDraftFeatureEnabled).toBe(true);
     expect(result.current.aiContactFeatureEnabled).toBe(true);
     expect(result.current.aiDraftAvailable).toBe(false);
     expect(result.current.aiContactAvailable).toBe(false);
+  });
+
+  it("keeps enabled availability when the key check fails", async () => {
+    vi.mocked(isAiApiKeyConfigured).mockRejectedValue(Error("Could not access the macOS Keychain"));
+    const { result } = renderHook(() => useAiAvailability(false));
+    await waitFor(() => expect(result.current.aiDraftAvailable).toBe(true));
+    expect(result.current.aiContactAvailable).toBe(true);
+    expect(result.current.aiDraftFeatureEnabled).toBe(true);
+    expect(result.current.aiContactFeatureEnabled).toBe(true);
+  });
+
+  it("recovers from a failed key check when a later check answers", async () => {
+    vi.mocked(isAiApiKeyConfigured).mockResolvedValue(false);
+    vi.mocked(isAiApiKeyConfigured).mockRejectedValueOnce(Error("offline"));
+    const { result } = renderHook(() => useAiAvailability(false));
+    await waitFor(() => expect(result.current.aiDraftAvailable).toBe(true));
+    await act(async () => { result.current.refreshAiAvailability(); });
+    await waitFor(() => expect(result.current.aiDraftAvailable).toBe(false));
+    expect(result.current.aiContactAvailable).toBe(false);
+    expect(result.current.aiDraftFeatureEnabled).toBe(true);
+  });
+
+  it("keeps disabled features unavailable when the key check fails", async () => {
+    vi.mocked(readAiFeatures).mockReturnValue({ ...DEFAULT_AI_FEATURES, draftAssist: false, contactEnrichment: true });
+    vi.mocked(isAiApiKeyConfigured).mockRejectedValue(Error("offline"));
+    const { result } = renderHook(() => useAiAvailability(false));
+    await waitFor(() => expect(result.current.aiContactAvailable).toBe(true));
+    expect(result.current.aiDraftFeatureEnabled).toBe(false);
+    expect(result.current.aiDraftAvailable).toBe(false);
   });
 
   it("ignores an older key check after settings disable the provider", async () => {
