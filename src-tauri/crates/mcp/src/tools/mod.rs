@@ -632,6 +632,45 @@ mod tests {
     }
 
     #[test]
+    fn advertised_schemas_constrain_mode_and_response_to_their_enums() {
+        let tools = tool_definitions();
+        let find = |name: &str| {
+            tools
+                .iter()
+                .find(|tool| tool.name == name)
+                .unwrap_or_else(|| panic!("{name} advertised"))
+        };
+        let modes = json!(["new", "reply", "replyAll", "forward"]);
+
+        let create_input = find("create_draft").input_schema.clone();
+        assert_eq!(
+            create_input["properties"]["mode"]["enum"], modes,
+            "create_draft input mode"
+        );
+
+        let list_output = find("list_drafts").output_schema.clone().unwrap();
+        assert_eq!(
+            list_output["properties"]["drafts"]["items"]["properties"]["mode"]["enum"], modes,
+            "list_drafts output mode"
+        );
+
+        for name in ["get_draft", "create_draft"] {
+            let output = find(name).output_schema.clone().unwrap();
+            assert_eq!(
+                output["properties"]["draft"]["properties"]["mode"]["enum"], modes,
+                "{name} output mode"
+            );
+        }
+
+        let respond_input = find("respond_to_event").input_schema.clone();
+        assert_eq!(
+            respond_input["properties"]["response"]["enum"],
+            json!(["accepted", "declined", "tentative"]),
+            "respond_to_event input response"
+        );
+    }
+
+    #[test]
     fn mail_changed_flags_follow_the_tool_kind() {
         let accounts = vec!["a@example.com".to_string(), "b@example.com".to_string()];
         let update = mail_changed_for(&accounts, OrganizeKind::Update);

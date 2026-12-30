@@ -13,8 +13,8 @@ use crate::html_escape::escape_html;
 use crate::mcp::host::ToolContext;
 use crate::mcp::policy;
 use crate::mcp::schema::{
-    CreateDraftIn, CreateDraftOut, DiscardDraftIn, DiscardDraftOut, DraftDetail, EmptyIn,
-    ListSnippetsOut, SnippetSummary, UpdateDraftIn, UpdateDraftOut,
+    CreateDraftIn, CreateDraftOut, DiscardDraftIn, DiscardDraftOut, DraftDetail, DraftMode,
+    EmptyIn, ListSnippetsOut, SnippetSummary, UpdateDraftIn, UpdateDraftOut,
 };
 use crate::signatures::utf16_byte_offset;
 use rmcp::model::{JsonObject, Tool};
@@ -100,9 +100,18 @@ pub async fn dispatch(
 
 // ---- shared draft helpers -------------------------------------------------
 
-fn draft_detail(draft: &Draft) -> DraftDetail {
+fn draft_detail(draft: &Draft) -> Result<DraftDetail, ToolReturn> {
+    let mode = DraftMode::try_from(draft.mode.as_str()).map_err(|error| {
+        fail(
+            format!("invalid draft mode {:?}: {error}", draft.mode),
+            McpActivityOutcome::Refused,
+            Some(&draft.account),
+            draft.thread_id.as_deref(),
+            Some(&draft.id),
+        )
+    })?;
     let (body_text, truncated) = policy::truncate_chars(&draft.body, policy::MESSAGE_BODY_CHARS);
-    DraftDetail {
+    Ok(DraftDetail {
         attachments: draft
             .attachments
             .iter()
@@ -117,7 +126,7 @@ fn draft_detail(draft: &Draft) -> DraftDetail {
         revision: draft.revision,
         account: draft.account.clone(),
         from: draft.from.clone(),
-        mode: draft.mode.clone(),
+        mode,
         thread_id: draft.thread_id.clone(),
         to: draft.to.clone(),
         cc: draft.cc.clone(),
@@ -126,7 +135,7 @@ fn draft_detail(draft: &Draft) -> DraftDetail {
         body_text,
         truncated,
         updated_at: draft.updated_at,
-    }
+    })
 }
 
 async fn correspondence_draft<F>(
@@ -475,15 +484,6 @@ async fn create_draft(context: &ToolContext, arguments: Option<JsonObject>) -> T
         Ok(input) => input,
         Err(ret) => return ret,
     };
-    if !["new", "reply", "replyAll", "forward"].contains(&input.mode.as_str()) {
-        return fail(
-            "mode must be \"new\", \"reply\", \"replyAll\", or \"forward\"",
-            McpActivityOutcome::Refused,
-            None,
-            None,
-            None,
-        );
-    }
     let format = match body_format_of(&input.body_format) {
         Ok(format) => format,
         Err(ret) => return ret,
@@ -526,7 +526,7 @@ async fn create_draft(context: &ToolContext, arguments: Option<JsonObject>) -> T
         );
     }
 
-    let account = if input.mode == "new" {
+    let account = if input.mode == DraftMode::New {
         match &input.account_id {
             Some(account) => {
                 if !context.is_account_visible(account).await {
@@ -625,7 +625,7 @@ async fn create_draft(context: &ToolContext, arguments: Option<JsonObject>) -> T
         }
     };
 
-    let source_id: Option<String> = if input.mode == "new" {
+    let source_id: Option<String> = if input.mode == DraftMode::New {
         None
     } else {
         match &input.message_id {
@@ -677,7 +677,7 @@ async fn create_draft(context: &ToolContext, arguments: Option<JsonObject>) -> T
     let mut draft = match correspondence_draft(
         context,
         context.correspondence.create_draft(
-            input.mode.clone(),
+            input.mode.as_str().to_string(),
             source_id.clone(),
             Some(account.clone()),
         ),
@@ -762,7 +762,10 @@ async fn create_draft(context: &ToolContext, arguments: Option<JsonObject>) -> T
         };
     }
 
-    let detail = draft_detail(&draft);
+    let detail = match draft_detail(&draft) {
+        Ok(detail) => detail,
+        Err(ret) => return ret,
+    };
     ok(
         CreateDraftOut { draft: detail },
         Some(&account),
@@ -879,7 +882,10 @@ async fn update_draft(context: &ToolContext, arguments: Option<JsonObject>) -> T
     };
     let account = draft.account.clone();
     let thread_id = draft.thread_id.clone();
-    let detail = draft_detail(&draft);
+    let detail = match draft_detail(&draft) {
+        Ok(detail) => detail,
+        Err(ret) => return ret,
+    };
     ok(
         UpdateDraftOut { draft: detail },
         Some(&account),
@@ -976,8 +982,30 @@ async fn list_snippets(context: &ToolContext) -> ToolReturn {
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_authored_body, markdown_to_html, validate_draft_lengths};
+    use super::{apply_authored_body, draft_detail, markdown_to_html, validate_draft_lengths};
     use crate::correspondence::{plain_text_html, Draft};
+    use crate::db::mcp::McpActivityOutcome;
+    use crate::mcp::schema::DraftMode;
+    use rmcp::model::ContentBlock;
+
+    #[test]
+    fn draft_detail_maps_valid_modes_and_refuses_invalid_ones() {
+        let mut draft = reply_draft_with_signature("body", "<p>body</p>");
+        match draft_detail(&draft) {
+            Ok(detail) => assert_eq!(detail.mode, DraftMode::Reply),
+            Err(_) => panic!("valid reply mode must convert"),
+        }
+        draft.mode = "bogus".to_string();
+        let refused = draft_detail(&draft).unwrap_err();
+        assert_eq!(refused.result.is_error, Some(true));
+        assert_eq!(refused.outcome, McpActivityOutcome::Refused);
+        let text = match refused.result.content.first() {
+            Some(ContentBlock::Text(text)) => text.text.clone(),
+            other => panic!("expected refusal text, got {other:?}"),
+        };
+        assert!(text.contains("invalid draft mode"), "{text}");
+        assert_eq!(refused.draft_id.as_deref(), Some("d1"));
+    }
 
     #[test]
     fn plain_text_html_escapes_and_breaks_lines() {

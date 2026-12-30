@@ -315,6 +315,72 @@ pub struct ListSplitsOut {
 
 // ---- list_drafts ----------------------------------------------------------
 
+/// How a draft was composed. The wire strings are the stored draft
+/// modes (`crate::correspondence::Draft::mode`), so conversions from
+/// stored strings go through `TryFrom`/`FromStr` and refuse unknown
+/// values instead of panicking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum DraftMode {
+    New,
+    Reply,
+    ReplyAll,
+    Forward,
+}
+
+impl Default for DraftMode {
+    fn default() -> Self {
+        Self::New
+    }
+}
+
+impl DraftMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::New => "new",
+            Self::Reply => "reply",
+            Self::ReplyAll => "replyAll",
+            Self::Forward => "forward",
+        }
+    }
+}
+
+impl std::fmt::Display for DraftMode {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for DraftMode {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "new" => Ok(Self::New),
+            "reply" => Ok(Self::Reply),
+            "replyAll" => Ok(Self::ReplyAll),
+            "forward" => Ok(Self::Forward),
+            other => Err(format!("unknown draft mode {other:?}")),
+        }
+    }
+}
+
+impl TryFrom<&str> for DraftMode {
+    type Error = String;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        value.parse()
+    }
+}
+
+impl TryFrom<String> for DraftMode {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::try_from(value.as_str())
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ListDraftsIn {
@@ -330,7 +396,7 @@ pub struct DraftSummary {
     pub revision: i64,
     pub account: String,
     pub from: Option<String>,
-    pub mode: String,
+    pub mode: DraftMode,
     pub thread_id: Option<String>,
     pub to: String,
     pub cc: String,
@@ -363,7 +429,7 @@ pub struct DraftDetail {
     pub revision: i64,
     pub account: String,
     pub from: Option<String>,
-    pub mode: String,
+    pub mode: DraftMode,
     pub thread_id: Option<String>,
     pub to: String,
     pub cc: String,
@@ -450,7 +516,7 @@ pub struct UnsnoozeThreadsOut {
 #[serde(rename_all = "camelCase")]
 pub struct CreateDraftIn {
     /// `new`, `reply`, `replyAll`, or `forward`.
-    pub mode: String,
+    pub mode: DraftMode,
     /// Thread the reply or forward belongs to, when the client knows it.
     pub thread_id: Option<String>,
     /// Source message for reply/forward. When omitted with `thread_id`, the
@@ -510,6 +576,99 @@ pub struct DiscardDraftIn {
 #[serde(rename_all = "camelCase")]
 pub struct DiscardDraftOut {
     pub discarded_id: String,
+}
+
+// ---- shared tool status vocabulary -----------------------------------------
+
+/// The status strings the send and calendar tools report. One shared
+/// vocabulary replaces the per-family `STATUS_*` constants; the wire
+/// strings are unchanged, and unknown outbox states pass through
+/// verbatim (see `send_status_for_outbox`) rather than through this
+/// enum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolStatus {
+    AwaitingApproval,
+    StagedForReview,
+    Declined,
+    EditedByUser,
+    Voided,
+    Failed,
+    UndoPending,
+    Scheduled,
+    Sent,
+    Uncertain,
+    Canceled,
+    Expired,
+    Created,
+    Updated,
+}
+
+impl ToolStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::AwaitingApproval => "awaiting_approval",
+            Self::StagedForReview => "staged_for_review",
+            Self::Declined => "declined",
+            Self::EditedByUser => "edited_by_user",
+            Self::Voided => "voided",
+            Self::Failed => "failed",
+            Self::UndoPending => "undo_pending",
+            Self::Scheduled => "scheduled",
+            Self::Sent => "sent",
+            Self::Uncertain => "uncertain",
+            Self::Canceled => "canceled",
+            Self::Expired => "expired",
+            Self::Created => "created",
+            Self::Updated => "updated",
+        }
+    }
+}
+
+impl std::fmt::Display for ToolStatus {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for ToolStatus {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "awaiting_approval" => Ok(Self::AwaitingApproval),
+            "staged_for_review" => Ok(Self::StagedForReview),
+            "declined" => Ok(Self::Declined),
+            "edited_by_user" => Ok(Self::EditedByUser),
+            "voided" => Ok(Self::Voided),
+            "failed" => Ok(Self::Failed),
+            "undo_pending" => Ok(Self::UndoPending),
+            "scheduled" => Ok(Self::Scheduled),
+            "sent" => Ok(Self::Sent),
+            "uncertain" => Ok(Self::Uncertain),
+            "canceled" => Ok(Self::Canceled),
+            "expired" => Ok(Self::Expired),
+            "created" => Ok(Self::Created),
+            "updated" => Ok(Self::Updated),
+            other => Err(format!("unknown tool status {other:?}")),
+        }
+    }
+}
+
+impl TryFrom<&str> for ToolStatus {
+    type Error = String;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        value.parse()
+    }
+}
+
+impl TryFrom<String> for ToolStatus {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::try_from(value.as_str())
+    }
 }
 
 // ---- send_draft / get_send_status / cancel_send ----------------------------
@@ -1074,6 +1233,66 @@ pub struct UpdateEventIn {
     pub reason: Option<String>,
 }
 
+/// An RSVP answer to `respond_to_event`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum EventResponse {
+    Accepted,
+    Declined,
+    Tentative,
+}
+
+impl Default for EventResponse {
+    fn default() -> Self {
+        Self::Accepted
+    }
+}
+
+impl EventResponse {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Accepted => "accepted",
+            Self::Declined => "declined",
+            Self::Tentative => "tentative",
+        }
+    }
+}
+
+impl std::fmt::Display for EventResponse {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl std::str::FromStr for EventResponse {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "accepted" => Ok(Self::Accepted),
+            "declined" => Ok(Self::Declined),
+            "tentative" => Ok(Self::Tentative),
+            other => Err(format!("unknown event response {other:?}")),
+        }
+    }
+}
+
+impl TryFrom<&str> for EventResponse {
+    type Error = String;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        value.parse()
+    }
+}
+
+impl TryFrom<String> for EventResponse {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::try_from(value.as_str())
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct RespondToEventIn {
@@ -1081,7 +1300,7 @@ pub struct RespondToEventIn {
     pub calendar_id: Option<String>,
     pub event_id: String,
     /// `accepted`, `declined`, or `tentative`.
-    pub response: String,
+    pub response: EventResponse,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -1111,5 +1330,78 @@ impl serde::Serialize for WorkingWindowIn {
         map.serialize_entry("start", &self.start)?;
         map.serialize_entry("end", &self.end)?;
         map.end()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DraftMode, EventResponse, ToolStatus};
+
+    #[test]
+    fn draft_mode_round_trips_wire_strings_and_rejects_unknown() {
+        for mode in [
+            DraftMode::New,
+            DraftMode::Reply,
+            DraftMode::ReplyAll,
+            DraftMode::Forward,
+        ] {
+            assert_eq!(mode.as_str().parse::<DraftMode>().unwrap(), mode);
+            assert_eq!(
+                DraftMode::try_from(mode.as_str().to_string()).unwrap(),
+                mode
+            );
+            assert_eq!(
+                serde_json::from_value::<DraftMode>(serde_json::json!(mode.as_str())).unwrap(),
+                mode
+            );
+        }
+        assert_eq!(DraftMode::default(), DraftMode::New);
+        assert!("bogus".parse::<DraftMode>().is_err());
+        assert!(DraftMode::try_from("bogus".to_string()).is_err());
+        assert!(serde_json::from_value::<DraftMode>(serde_json::json!("bogus")).is_err());
+    }
+
+    #[test]
+    fn event_response_round_trips_wire_strings_and_rejects_unknown() {
+        for response in [
+            EventResponse::Accepted,
+            EventResponse::Declined,
+            EventResponse::Tentative,
+        ] {
+            assert_eq!(
+                response.as_str().parse::<EventResponse>().unwrap(),
+                response
+            );
+            assert_eq!(
+                EventResponse::try_from(response.as_str().to_string()).unwrap(),
+                response
+            );
+        }
+        assert!("maybe".parse::<EventResponse>().is_err());
+        assert!(EventResponse::try_from("maybe".to_string()).is_err());
+    }
+
+    #[test]
+    fn tool_status_strings_are_the_wire_vocabulary() {
+        for (status, wire) in [
+            (ToolStatus::AwaitingApproval, "awaiting_approval"),
+            (ToolStatus::StagedForReview, "staged_for_review"),
+            (ToolStatus::Declined, "declined"),
+            (ToolStatus::EditedByUser, "edited_by_user"),
+            (ToolStatus::Voided, "voided"),
+            (ToolStatus::Failed, "failed"),
+            (ToolStatus::UndoPending, "undo_pending"),
+            (ToolStatus::Scheduled, "scheduled"),
+            (ToolStatus::Sent, "sent"),
+            (ToolStatus::Uncertain, "uncertain"),
+            (ToolStatus::Canceled, "canceled"),
+            (ToolStatus::Expired, "expired"),
+            (ToolStatus::Created, "created"),
+            (ToolStatus::Updated, "updated"),
+        ] {
+            assert_eq!(status.as_str(), wire);
+            assert_eq!(wire.parse::<ToolStatus>().unwrap(), status);
+        }
+        assert!("mystery_state".parse::<ToolStatus>().is_err());
     }
 }

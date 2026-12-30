@@ -13,11 +13,12 @@ use crate::db::mcp::McpActivityOutcome;
 use crate::mcp::host::ToolContext;
 use crate::mcp::policy;
 use crate::mcp::schema::{
-    AccountSummary, DraftDetail, DraftSummary, EmptyIn, FullMessage, GetAttachmentTextIn,
-    GetAttachmentTextOut, GetDraftIn, GetDraftOut, GetMessageIn, GetMessageOut, GetThreadIn,
-    GetThreadOut, LabelSummary, ListAccountsOut, ListDraftsIn, ListDraftsOut, ListLabelsIn,
-    ListLabelsOut, ListSplitsOut, ListThreadsIn, ListThreadsOut, MessageHeader, SearchThreadsIn,
-    SearchThreadsOut, ServerSearchSummary, SplitSummary, ThreadMessage, ThreadSummary,
+    AccountSummary, DraftDetail, DraftMode, DraftSummary, EmptyIn, FullMessage,
+    GetAttachmentTextIn, GetAttachmentTextOut, GetDraftIn, GetDraftOut, GetMessageIn,
+    GetMessageOut, GetThreadIn, GetThreadOut, LabelSummary, ListAccountsOut, ListDraftsIn,
+    ListDraftsOut, ListLabelsIn, ListLabelsOut, ListSplitsOut, ListThreadsIn, ListThreadsOut,
+    MessageHeader, SearchThreadsIn, SearchThreadsOut, ServerSearchSummary, SplitSummary,
+    ThreadMessage, ThreadSummary,
 };
 use rmcp::model::{JsonObject, Tool};
 
@@ -1132,15 +1133,29 @@ async fn list_drafts(context: &ToolContext, arguments: Option<JsonObject>) -> To
     };
     let visible: std::collections::HashSet<String> =
         std::collections::HashSet::from_iter(scoped.clone());
-    let mut drafts: Vec<DraftSummary> = summaries
+    let mut drafts: Vec<DraftSummary> = Vec::new();
+    for draft in summaries
         .into_iter()
         .filter(|draft| visible.contains(&draft.account))
-        .map(|draft| DraftSummary {
+    {
+        let mode = match DraftMode::try_from(draft.mode.as_str()) {
+            Ok(mode) => mode,
+            Err(error) => {
+                return fail(
+                    format!("invalid draft mode {:?}: {error}", draft.mode),
+                    McpActivityOutcome::Refused,
+                    Some(&draft.account),
+                    draft.thread_id.as_deref(),
+                    Some(&draft.id),
+                )
+            }
+        };
+        drafts.push(DraftSummary {
             id: draft.id,
             revision: draft.revision,
             account: draft.account,
             from: draft.from,
-            mode: draft.mode,
+            mode,
             thread_id: draft.thread_id,
             to: draft.to,
             cc: draft.cc,
@@ -1149,8 +1164,8 @@ async fn list_drafts(context: &ToolContext, arguments: Option<JsonObject>) -> To
             updated_at: draft.updated_at,
             preview: draft.preview,
             has_attachments: draft.has_attachments,
-        })
-        .collect();
+        });
+    }
     let total = drafts.len();
     let start = offset.min(total);
     let end = offset.saturating_add(limit).min(total);
@@ -1198,6 +1213,18 @@ async fn get_draft(context: &ToolContext, arguments: Option<JsonObject>) -> Tool
             Some(&input.draft_id),
         );
     }
+    let mode = match DraftMode::try_from(draft.mode.as_str()) {
+        Ok(mode) => mode,
+        Err(error) => {
+            return fail(
+                format!("invalid draft mode {:?}: {error}", draft.mode),
+                McpActivityOutcome::Refused,
+                Some(&draft.account),
+                draft.thread_id.as_deref(),
+                Some(&input.draft_id),
+            )
+        }
+    };
     let (body_text, truncated) = policy::truncate_chars(&draft.body, policy::MESSAGE_BODY_CHARS);
     let detail = DraftDetail {
         attachments: draft
@@ -1214,7 +1241,7 @@ async fn get_draft(context: &ToolContext, arguments: Option<JsonObject>) -> Tool
         revision: draft.revision,
         account: draft.account.clone(),
         from: draft.from.clone(),
-        mode: draft.mode.clone(),
+        mode,
         thread_id: draft.thread_id.clone(),
         to: draft.to.clone(),
         cc: draft.cc.clone(),
@@ -1471,5 +1498,53 @@ mod tests {
         assert_eq!(all_err.status, "unavailable");
         assert_eq!(all_err.fetched, 0);
         assert_eq!(all_err.error.as_deref(), Some("acct1: offline"));
+    }
+
+    #[tokio::test]
+    async fn stored_invalid_draft_mode_is_refused_not_panicked() {
+        use rmcp::model::ContentBlock;
+
+        let context = seeded_context();
+        let mut draft = crate::correspondence::Draft {
+            id: "d-bogus".into(),
+            revision: 1,
+            account: VISIBLE.into(),
+            from: None,
+            sign: None,
+            mode: "bogus".into(),
+            source_id: None,
+            thread_id: None,
+            reply_id: None,
+            references: vec![],
+            to: "friend@example.com".into(),
+            cc: String::new(),
+            bcc: String::new(),
+            subject: "Hi".into(),
+            body: "hello".into(),
+            body_html: String::new(),
+            signature: None,
+            forwarded_content: None,
+            forwarded_edit: None,
+            follow_up_task_id: None,
+            completes_task_id: None,
+            offered_times: vec![],
+            attachments: vec![],
+            updated_at: 1,
+            server_draft: None,
+        };
+        context.database.insert_draft(&mut draft).unwrap();
+
+        for (tool, request) in [
+            ("list_drafts", json!({})),
+            ("get_draft", json!({ "draftId": "d-bogus" })),
+        ] {
+            let result = dispatch(&context, tool, args(request)).await;
+            assert_eq!(result.result.is_error, Some(true), "{tool}");
+            let text = match result.result.content.first() {
+                Some(ContentBlock::Text(text)) => text.text.clone(),
+                other => panic!("{tool}: expected refusal text, got {other:?}"),
+            };
+            assert!(text.contains("invalid draft mode"), "{tool}: {text}");
+        }
     }
 }

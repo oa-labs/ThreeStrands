@@ -1826,7 +1826,7 @@ async fn drafts_markdown_reply_via_cached_message_and_hidden_refused() {
         )
         .await,
     );
-    assert_eq!(reply.draft.mode, "reply");
+    assert_eq!(reply.draft.mode, crate::mcp::schema::DraftMode::Reply);
     assert!(
         reply.draft.body_text.starts_with("Thanks"),
         "{}",
