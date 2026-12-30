@@ -5082,3 +5082,118 @@ async fn draft_handoff_status_refuses_a_malformed_id() {
         .unwrap();
     assert!(missing.is_none());
 }
+
+/// A started edit job holds the owned edit guard until it finishes,
+/// even when its caller is cancelled: the next edit must not start
+/// (and must not interleave with the cancelled job's work) until the
+/// gated first job is released. Deterministic: the first job signals
+/// that it started, then blocks on a channel the test controls.
+#[tokio::test]
+async fn a_cancelled_edit_caller_cannot_release_the_edit_lock_mid_job() {
+    let service = service();
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let first = service.clone();
+    let first_events = events.clone();
+    let first_task = tokio::spawn(async move {
+        first
+            .run_edit_task(move || -> crate::AppResult<()> {
+                first_events.lock().unwrap().push("first-start");
+                let _ = started_tx.send(());
+                let _ = release_rx.recv();
+                first_events.lock().unwrap().push("first-end");
+                Ok(())
+            })
+            .await
+    });
+    started_rx.await.unwrap();
+    let second = service.clone();
+    let second_events = events.clone();
+    let mut second_task = tokio::spawn(async move {
+        second
+            .run_edit_task(move || -> crate::AppResult<()> {
+                second_events.lock().unwrap().push("second");
+                Ok(())
+            })
+            .await
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut second_task)
+            .await
+            .is_err(),
+        "second edit started while the first job was gated"
+    );
+    assert_eq!(*events.lock().unwrap(), vec!["first-start"]);
+    // Cancelling the first caller drops its future, but the started
+    // job keeps the owned guard: the second edit still cannot start.
+    first_task.abort();
+    assert!(first_task.await.unwrap_err().is_cancelled());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut second_task)
+            .await
+            .is_err(),
+        "second edit started after the first caller was cancelled"
+    );
+    assert_eq!(*events.lock().unwrap(), vec!["first-start"]);
+    release_tx.send(()).unwrap();
+    second_task.await.unwrap().unwrap();
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec!["first-start", "first-end", "second"]
+    );
+}
+
+/// An edit whose database work waits behind the writer lock runs on
+/// a blocking thread: the async worker (this test's only thread)
+/// stays responsive, the edit lock is held throughout, and the save
+/// lands atomically once the writer is released. The writer hold is
+/// signalled over a channel, so no assertion depends on timing
+/// beyond bounded polls.
+#[tokio::test]
+async fn save_draft_waits_off_the_async_worker_while_the_writer_lock_is_held() {
+    let service = service();
+    let draft = saved(&service.database);
+    let (acquired, acquired_rx) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    let holder_database = service.database.clone();
+    let holder = std::thread::spawn(move || holder_database.test_hold_writer(acquired, release_rx));
+    acquired_rx.recv().unwrap();
+    let mut edited = draft.clone();
+    edited.body = "Edited while the database was held".into();
+    let saving = service.clone();
+    let save = tokio::spawn(async move { saving.save_draft(edited).await });
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while service.edits.try_lock().is_ok() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "save never took the edit lock"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(
+        !save.is_finished(),
+        "save completed while the writer lock was held"
+    );
+    let (ping_tx, ping_rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let _ = ping_tx.send(());
+    });
+    tokio::time::timeout(Duration::from_secs(1), ping_rx)
+        .await
+        .expect("async worker stalled behind the database")
+        .unwrap();
+    assert!(
+        !save.is_finished(),
+        "save completed while the writer lock was held"
+    );
+    release.send(()).unwrap();
+    let saved_draft = save.await.unwrap().unwrap();
+    holder.join().unwrap();
+    assert_eq!(saved_draft.body, "Edited while the database was held");
+    assert_eq!(saved_draft.revision, draft.revision + 1);
+    assert_eq!(
+        service.database.draft(&draft.id).unwrap().body,
+        saved_draft.body
+    );
+}

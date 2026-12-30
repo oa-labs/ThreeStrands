@@ -145,7 +145,11 @@ impl Correspondence {
     /// Drafts that don't make it stay saved locally and push on next launch.
     pub async fn push_drafts_before_exit(&self) {
         let at = unix_millis();
-        if self.database.push_drafts_now(None, at).is_err() {
+        if self
+            .database_task(move |database| database.push_drafts_now(None, at))
+            .await
+            .is_err()
+        {
             return;
         }
         let _ = tokio::time::timeout(EXIT_PUSH_TIMEOUT, self.push_due_drafts(at)).await;
@@ -153,9 +157,10 @@ impl Correspondence {
 
     pub async fn push_due_drafts(&self, at: i64) -> Result<(), String> {
         let _guard = self.draft_pushes.lock().await;
-        let providers = self
-            .draft_providers(self.database.due_draft_accounts(at)?)
-            .await;
+        let accounts = self
+            .database_task(move |database| database.due_draft_accounts(at))
+            .await?;
+        let providers = self.draft_providers(accounts).await;
         self.push_due_drafts_with(at, &providers).await
     }
 
@@ -173,7 +178,10 @@ impl Correspondence {
     ) -> Result<(), String> {
         let _guard = self.draft_pushes.lock().await;
         let mut accounts: Vec<String> = self.accounts.lock().await.keys().cloned().collect();
-        accounts.extend(self.database.due_draft_accounts(at)?);
+        accounts.extend(
+            self.database_task(move |database| database.due_draft_accounts(at))
+                .await?,
+        );
         accounts.sort();
         accounts.dedup();
         let providers = self.draft_providers(accounts).await;
@@ -205,14 +213,33 @@ impl Correspondence {
         at: i64,
         providers: &HashMap<String, Arc<dyn MailProvider>>,
     ) -> Result<(), String> {
-        for link in self.database.due_draft_links(at)? {
-            self.push_link(&link, providers.get(&link.account)).await?;
+        let links = self
+            .database_task(move |database| database.due_draft_links(at))
+            .await?;
+        for link in &links {
+            self.push_link(link, providers.get(&link.account)).await?;
         }
-        for deletion in self.database.due_draft_deletions(at)? {
+        let deletions = self
+            .database_task(move |database| database.due_draft_deletions(at))
+            .await?;
+        for deletion in &deletions {
             self.delete_server_copy(&deletion, providers.get(&deletion.account))
                 .await?;
         }
         Ok(())
+    }
+
+    /// Runs one database segment on a blocking thread, preserving
+    /// the `String` error shape this worker's callers return.
+    pub(super) async fn database_task<T, F>(&self, operation: F) -> Result<T, String>
+    where
+        T: Send + 'static,
+        F: FnOnce(Arc<crate::db::Database>) -> crate::db::DbResult<T> + Send + 'static,
+    {
+        let database = self.database.clone();
+        crate::run_database_task(move || operation(database))
+            .await
+            .map_err(|error| error.to_string())
     }
 
     async fn push_link(
@@ -220,12 +247,36 @@ impl Correspondence {
         link: &Link,
         provider: Option<&Arc<dyn MailProvider>>,
     ) -> Result<(), String> {
-        let Some(draft) = self.database.local_draft(&link.draft_id)? else {
-            match self.database.removed_draft_outcome(&link.draft_id)? {
-                RemovedDraft::Delete => self.database.retire_draft_link(link, unix_millis())?,
-                RemovedDraft::Wait => self
-                    .database
-                    .defer_draft_link(&link.draft_id, unix_millis() + SEND_PENDING_RECHECK_MS)?,
+        let draft_id = link.draft_id.clone();
+        let draft = self
+            .database_task(move |database| database.local_draft(&draft_id))
+            .await?;
+        let Some(draft) = draft else {
+            let draft_id = link.draft_id.clone();
+            let outcome = self
+                .database_task(move |database| database.removed_draft_outcome(&draft_id))
+                .await?;
+            match outcome {
+                RemovedDraft::Delete => {
+                    let link = Link {
+                        draft_id: link.draft_id.clone(),
+                        account: link.account.clone(),
+                        server_id: link.server_id.clone(),
+                        server_version: link.server_version.clone(),
+                        pushed_revision: link.pushed_revision,
+                        attempts: link.attempts,
+                        sender: link.sender.clone(),
+                    };
+                    let at = unix_millis();
+                    self.database_task(move |database| database.retire_draft_link(&link, at))
+                        .await?;
+                }
+                RemovedDraft::Wait => {
+                    let draft_id = link.draft_id.clone();
+                    let at = unix_millis() + SEND_PENDING_RECHECK_MS;
+                    self.database_task(move |database| database.defer_draft_link(&draft_id, at))
+                        .await?;
+                }
             }
             return Ok(());
         };
@@ -242,8 +293,12 @@ impl Correspondence {
                 id: server_id.clone(),
                 version: None,
             };
-            self.database
-                .record_draft_pushed(&draft.id, &server, draft.revision)?;
+            let draft_id = draft.id.clone();
+            let revision = draft.revision;
+            self.database_task(move |database| {
+                database.record_draft_pushed(&draft_id, &server, revision)
+            })
+            .await?;
             return Ok(());
         }
         let provider = match provider {
@@ -251,13 +306,19 @@ impl Correspondence {
             None => {
                 let attempts = link.attempts + 1;
                 let message = format!("{} isn't connected on this device.", draft.account);
-                self.database.record_draft_push_failure(
-                    &draft.id,
-                    "retrying",
-                    &message,
-                    Some(retry_at(attempts, unix_millis())),
-                    attempts,
-                )?;
+                let draft_id = draft.id.clone();
+                let retry_message = message.clone();
+                let due = retry_at(attempts, unix_millis());
+                self.database_task(move |database| {
+                    database.record_draft_push_failure(
+                        &draft_id,
+                        "retrying",
+                        &retry_message,
+                        Some(due),
+                        attempts,
+                    )
+                })
+                .await?;
                 self.notify_draft(&draft, "retrying", Some(message));
                 return Ok(());
             }
@@ -265,43 +326,58 @@ impl Correspondence {
         if !provider.server_drafts() {
             // No server drafts on this account, such as an IMAP account
             // without a Drafts mailbox: the draft stays on this device.
-            self.database.forget_server_draft_link(&draft.id)?;
+            let draft_id = draft.id.clone();
+            self.database_task(move |database| database.forget_server_draft_link(&draft_id))
+                .await?;
             self.notify_draft(&draft, "local", None);
             return Ok(());
         }
         // Record the sender before the copy exists, so a deletion queued at any
         // later point can rebuild the Message-ID the copy was created with.
-        self.database
-            .record_draft_sender(&draft.id, draft.sender_address())?;
+        {
+            let draft_id = draft.id.clone();
+            let sender = draft.sender_address().to_string();
+            self.database_task(move |database| database.record_draft_sender(&draft_id, &sender))
+                .await?;
+        }
         match self.push_to_provider(provider.as_ref(), &draft, link).await {
             Ok(None) => {
                 // Changed on the server too: the user picks a version first.
                 self.notify_draft(&draft, "conflict", None);
             }
             Ok(Some(server)) => {
-                let current =
-                    self.database
-                        .record_draft_pushed(&draft.id, &server, draft.revision)?;
+                let draft_id = draft.id.clone();
+                let revision = draft.revision;
+                let current = self
+                    .database_task(move |database| {
+                        database.record_draft_pushed(&draft_id, &server, revision)
+                    })
+                    .await?;
                 if current <= draft.revision {
                     self.notify_draft(&draft, "saved", None);
                 }
             }
             Err(PushError::Message(message)) => {
-                self.database.record_draft_push_failure(
-                    &draft.id,
-                    "failed",
-                    &message,
-                    None,
-                    link.attempts,
-                )?;
+                let draft_id = draft.id.clone();
+                let failure = message.clone();
+                let attempts = link.attempts;
+                self.database_task(move |database| {
+                    database
+                        .record_draft_push_failure(&draft_id, "failed", &failure, None, attempts)
+                })
+                .await?;
                 self.notify_draft(&draft, "failed", Some(message));
             }
             Err(PushError::Provider(error)) => {
                 let (state, message, retries) = classify_push_error(&error, &draft.account);
                 let attempts = link.attempts + 1;
                 let due = retries.then(|| retry_at(attempts, unix_millis()));
-                self.database
-                    .record_draft_push_failure(&draft.id, state, &message, due, attempts)?;
+                let draft_id = draft.id.clone();
+                let failure = message.clone();
+                self.database_task(move |database| {
+                    database.record_draft_push_failure(&draft_id, state, &failure, due, attempts)
+                })
+                .await?;
                 self.notify_draft(&draft, state, Some(message));
             }
         }
@@ -348,19 +424,36 @@ impl Correspondence {
         let domain = provider
             .message_id_domain(draft.sender_address())
             .map_err(PushError::Provider)?;
+        let account = draft.account.clone();
         let display_name = self
-            .database
-            .get_account(&draft.account)
+            .database_task(move |database| {
+                database
+                    .get_account(&account)
+                    .map(|account| account.and_then(|account| account.display_name))
+            })
+            .await
+            .map_err(PushError::Message)?;
+        // Building the MIME reads every attachment file: blocking
+        // thread, with owned clones of the draft and identities.
+        let raw = {
+            let draft = draft.clone();
+            let identities = identities.clone();
+            let display_name = display_name.clone();
+            let domain = domain.clone();
+            let root = self.root.clone();
+            tokio::task::spawn_blocking(move || {
+                build_draft_mime(
+                    &draft,
+                    &identities,
+                    display_name.as_deref(),
+                    domain.as_deref(),
+                    &root,
+                )
+            })
+            .await
             .map_err(|error| PushError::Message(error.to_string()))?
-            .and_then(|account| account.display_name);
-        let raw = build_draft_mime(
-            draft,
-            &identities,
-            display_name.as_deref(),
-            domain.as_deref(),
-            &self.root,
-        )
-        .map_err(PushError::Message)?;
+            .map_err(PushError::Message)?
+        };
         let thread = draft.thread_id.as_deref();
         let existing = match server_id {
             Some(id) => Some(id.to_string()),
@@ -397,19 +490,20 @@ impl Correspondence {
         deletion: &Deletion,
         provider: Option<&Arc<dyn MailProvider>>,
     ) -> Result<(), String> {
-        let retry = |attempts: u32| {
-            self.database.defer_draft_deletion(
-                deletion.id,
-                attempts,
-                retry_at(attempts, unix_millis()),
-            )
+        let retry = |service: &Correspondence, attempts: u32| {
+            let database = service.database.clone();
+            let id = deletion.id;
+            let due = retry_at(attempts, unix_millis());
+            crate::run_database_task(move || database.defer_draft_deletion(id, attempts, due))
         };
         let Some(provider) = provider else {
-            retry(deletion.attempts + 1)?;
+            retry(self, deletion.attempts + 1).await?;
             return Ok(());
         };
         if !provider.server_drafts() {
-            self.database.finish_draft_deletion(deletion.id)?;
+            let id = deletion.id;
+            self.database_task(move |database| database.finish_draft_deletion(id))
+                .await?;
             return Ok(());
         }
         let server_id = match &deletion.server_id {
@@ -424,7 +518,7 @@ impl Correspondence {
                     // Searching with a guessed domain would miss the copy and
                     // let the deletion finish with it still on the server.
                     Err(_) => {
-                        retry(deletion.attempts + 1)?;
+                        retry(self, deletion.attempts + 1).await?;
                         return Ok(());
                     }
                 };
@@ -433,7 +527,7 @@ impl Correspondence {
                 match provider.find_server_draft(&message_id).await {
                     Ok(found) => found.map(|found| found.id),
                     Err(_) => {
-                        retry(deletion.attempts + 1)?;
+                        retry(self, deletion.attempts + 1).await?;
                         return Ok(());
                     }
                 }
@@ -445,15 +539,19 @@ impl Correspondence {
         };
         match result {
             Ok(()) | Err(ProviderError::NotFound) => {
-                self.database.finish_draft_deletion(deletion.id)?
+                let id = deletion.id;
+                self.database_task(move |database| database.finish_draft_deletion(id))
+                    .await?
             }
             Err(error) if error.retry_mutation() || error.requires_reauthentication() => {
-                retry(deletion.attempts + 1)?
+                retry(self, deletion.attempts + 1).await?
             }
             // The server refused for good; leaving the copy is safer than retrying forever.
             Err(error) => {
                 log::warn!(target: "drafts", "server draft deletion refused: {error}");
-                self.database.finish_draft_deletion(deletion.id)?;
+                let id = deletion.id;
+                self.database_task(move |database| database.finish_draft_deletion(id))
+                    .await?;
             }
         }
         Ok(())
