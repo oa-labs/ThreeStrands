@@ -3806,14 +3806,10 @@ async fn edit_as_new_opens_from_a_cached_message_while_its_account_is_not_connec
         .database
         .put_message_metadata("cached-sent", &source.to_string())
         .unwrap();
-    let value = service
-        .request(Request::CreateFromSent {
-            source_id: "cached-sent".into(),
-            account: "you@example.com".into(),
-        })
+    let draft = service
+        .create_draft_from_sent("cached-sent", "you@example.com")
         .await
         .expect("a cached sent message must open as a new draft without a connected provider");
-    let draft: Draft = serde_json::from_value(value).unwrap();
     assert_eq!(
         (
             draft.mode.as_str(),
@@ -4038,15 +4034,14 @@ async fn confirmed_local_sent_messages_support_responses_without_a_provider_copy
     let raw = service.database.outbox_raw(&item.id).unwrap();
     let parsed = MessageParser::default().parse(&raw).unwrap();
     for mode in ["reply", "replyAll", "forward"] {
-        let value = service
-            .request(Request::Create {
-                mode: mode.into(),
-                source_id: Some(source_id.clone()),
-                account: Some(d.account.clone()),
-            })
+        let draft = service
+            .create_draft(
+                mode.into(),
+                Some(source_id.clone()),
+                Some(d.account.clone()),
+            )
             .await
             .expect("sent MIME is available even with no connected provider");
-        let draft: Draft = serde_json::from_value(value).unwrap();
         assert_eq!(draft.thread_id.as_deref(), Some("original-thread"));
         assert_eq!(draft.reply_id.as_deref(), parsed.message_id());
         assert!(draft.references.contains(&draft.reply_id.clone().unwrap()));
@@ -4073,11 +4068,11 @@ async fn confirmed_local_sent_messages_support_responses_without_a_provider_copy
     }
     // Cached metadata cannot bypass the account or confirmed-send checks.
     assert!(service
-        .request(Request::Create {
-            mode: "replyAll".into(),
-            source_id: Some(source_id.clone()),
-            account: Some("other@example.com".into())
-        })
+        .create_draft(
+            "replyAll".into(),
+            Some(source_id.clone()),
+            Some("other@example.com".into()),
+        )
         .await
         .is_err());
     for state in ["undo_pending", "sending", "failed", "uncertain", "canceled"] {
@@ -4092,11 +4087,11 @@ async fn confirmed_local_sent_messages_support_responses_without_a_provider_copy
             .unwrap();
         assert!(
             service
-                .request(Request::Create {
-                    mode: "replyAll".into(),
-                    source_id: Some(source_id.clone()),
-                    account: Some(d.account.clone())
-                })
+                .create_draft(
+                    "replyAll".into(),
+                    Some(source_id.clone()),
+                    Some(d.account.clone()),
+                )
                 .await
                 .is_err(),
             "{state} must not be treated as sent"
@@ -4131,24 +4126,20 @@ async fn forwarding_a_local_sent_copy_reads_attachments_from_its_mime_offline() 
         )
         .unwrap();
     }
-    let value = service
-        .request(Request::Create {
-            mode: "forward".into(),
-            source_id: Some(format!("outbox-{}", item.id)),
-            account: Some(d.account),
-        })
+    let draft = service
+        .create_draft(
+            "forward".into(),
+            Some(format!("outbox-{}", item.id)),
+            Some(d.account),
+        )
         .await
         .unwrap();
-    let draft: Draft = serde_json::from_value(value).unwrap();
     assert_eq!(draft.attachments.len(), 1);
-    let value = service
-        .request(Request::FetchAttachment {
-            id: draft.id,
-            attachment_id: draft.attachments[0].id.clone(),
-        })
+    let attachment_id = draft.attachments[0].id.clone();
+    let fetched = service
+        .fetch_attachment(&draft.id, &attachment_id)
         .await
         .unwrap();
-    let fetched: Draft = serde_json::from_value(value).unwrap();
     assert!(fetched.attachments[0].ready);
     assert_eq!(
         std::fs::read(root.join(&fetched.attachments[0].id)).unwrap(),
@@ -4172,15 +4163,14 @@ async fn reply_to_a_cached_message_opens_while_its_account_is_not_connected() {
             [source.to_string()],
         )
         .unwrap();
-    let value = service
-        .request(Request::Create {
-            mode: "reply".into(),
-            source_id: Some("cached".into()),
-            account: Some("you@example.com".into()),
-        })
+    let draft = service
+        .create_draft(
+            "reply".into(),
+            Some("cached".into()),
+            Some("you@example.com".into()),
+        )
         .await
         .expect("a cached reply must open without a connected provider");
-    let draft: Draft = serde_json::from_value(value).unwrap();
     assert_eq!(draft.account, "you@example.com");
     assert_eq!(draft.from, None, "falls back to the primary identity");
 }
@@ -4423,32 +4413,23 @@ async fn blocked_keychain_poll_and_schedule_edit_leave_compose_responsive() {
                 .unwrap();
             Ok("00000000-0000-4000-8000-000000000001".into())
         });
-        let background = service.clone();
-        let request = if polling {
-            Request::ListOutbox
-        } else {
-            Request::Cancel { id: item.id }
-        };
-        let background = tokio::spawn(async move { background.request(request).await });
+        let background_service = service.clone();
+        let item_id = item.id.clone();
+        let background = tokio::spawn(async move {
+            if polling {
+                background_service.list_outbox().await.map(|_| ())
+            } else {
+                background_service.cancel_send(&item_id).await.map(|_| ())
+            }
+        });
         tokio::time::timeout(Duration::from_secs(2), waiting)
             .await
             .unwrap()
             .unwrap();
         let editing = tokio::time::timeout(Duration::from_secs(1), async {
-            let value = service
-                .request(Request::Create {
-                    mode: "new".into(),
-                    source_id: None,
-                    account: None,
-                })
-                .await?;
-            let mut draft: Draft = serde_json::from_value(value).map_err(error)?;
+            let mut draft = service.create_draft("new".into(), None, None).await?;
             draft.body = "Typed while the keychain was locked".into();
-            service
-                .request(Request::Save {
-                    draft: Box::new(draft),
-                })
-                .await
+            service.save_draft(draft).await
         })
         .await;
         // Always release the worker before asserting, so failures cannot strand it.
@@ -4457,7 +4438,7 @@ async fn blocked_keychain_poll_and_schedule_edit_leave_compose_responsive() {
         let saved = editing
             .expect("keychain must not delay create/save")
             .unwrap();
-        assert_eq!(saved["body"], "Typed while the keychain was locked");
+        assert_eq!(saved.body, "Typed while the keychain was locked");
     }
 }
 
@@ -4479,36 +4460,39 @@ async fn schedule_requests_reject_foreign_or_missing_identity_before_any_mutatio
             time_zone: "America/New_York".into(),
             offset_seconds: None,
         };
-        for request in [
-            Request::Cancel {
-                id: item.id.clone(),
-            },
-            Request::Recover {
-                id: item.id.clone(),
-            },
-            Request::SendScheduledNow {
-                id: item.id.clone(),
-                revision,
-            },
-            Request::Reschedule {
-                id: item.id.clone(),
-                revision,
-                selection: selection(),
-            },
-            Request::Schedule {
-                id: item.draft.id.clone(),
-                revision: item.draft.revision,
-                selection: selection(),
-            },
-        ] {
-            assert!(service.request(request).await.is_err());
+        let assert_unchanged = |service: &Correspondence| {
             let current = service.database.outbox().unwrap().remove(0);
             assert_eq!(current.state, "scheduled");
             assert_eq!(current.deadline, item.deadline);
             assert_eq!(current.schedule.unwrap().report.report_revision, revision);
-        }
-        let listed = service.request(Request::ListOutbox).await.unwrap();
-        assert_eq!(listed[0]["schedule"]["canManage"], false);
+        };
+        assert!(service.cancel_send(&item.id).await.is_err());
+        assert_unchanged(&service);
+        assert!(service.recover_send(&item.id).await.is_err());
+        assert_unchanged(&service);
+        assert!(service
+            .send_scheduled_now(&item.id, revision)
+            .await
+            .is_err());
+        assert_unchanged(&service);
+        let reschedule_selection = selection();
+        assert!(service
+            .reschedule_send(&item.id, revision, &reschedule_selection)
+            .await
+            .is_err());
+        assert_unchanged(&service);
+        let schedule_selection = selection();
+        assert!(service
+            .schedule(&item.draft.id, item.draft.revision, &schedule_selection)
+            .await
+            .is_err());
+        assert_unchanged(&service);
+        let listed = service.list_outbox().await.unwrap();
+        assert_eq!(listed[0].schedule.as_ref().unwrap().can_manage, false);
+        assert_eq!(
+            serde_json::to_value(&listed[0]).unwrap()["schedule"]["canManage"],
+            false
+        );
     }
 }
 
@@ -4609,12 +4593,7 @@ async fn scheduled_reschedule_cancel_and_missing_identity_block_stale_delivery()
         .unwrap()
         .is_none());
     owner.sending_identity = Arc::new(|_| Err("missing identity".into()));
-    assert!(owner
-        .request(Request::Cancel {
-            id: item.id.clone()
-        })
-        .await
-        .is_err());
+    assert!(owner.cancel_send(&item.id).await.is_err());
     let current = owner.database.outbox().unwrap().remove(0);
     assert!(owner
         .dispatch_due(&current, current.deadline, false, |_, _| async {
@@ -4623,12 +4602,7 @@ async fn scheduled_reschedule_cancel_and_missing_identity_block_stale_delivery()
         .await
         .is_err());
     owner.sending_identity = Arc::new(|_| Ok("00000000-0000-4000-8000-000000000001".into()));
-    owner
-        .request(Request::Cancel {
-            id: item.id.clone(),
-        })
-        .await
-        .unwrap();
+    owner.cancel_send(&item.id).await.unwrap();
     assert_eq!(owner.database.drafts().unwrap()[0].body, item.draft.body);
     assert!(owner
         .dispatch_due(&current, current.deadline, false, |_, _| async {
@@ -4852,34 +4826,65 @@ async fn summary_and_detail_reads_do_not_wait_for_compose_edits() {
     let service = service();
     let draft = saved(&service.database);
     let _editing = service.edits.lock().await;
-    for request in [
-        Request::ListDraftSummaries,
-        Request::ListOutboxSummaries,
-        Request::GetDraft {
-            id: draft.id.clone(),
-        },
-    ] {
-        let response = tokio::time::timeout(Duration::from_secs(1), service.request(request))
+    // Lock-free reads complete while the compose edit lock is held.
+    let summaries = tokio::time::timeout(Duration::from_secs(1), service.list_draft_summaries())
+        .await
+        .expect("reads bypass edits")
+        .unwrap();
+    assert_eq!(summaries.len(), 1);
+    let outbox_summaries =
+        tokio::time::timeout(Duration::from_secs(1), service.list_outbox_summaries())
             .await
             .expect("reads bypass edits")
             .unwrap();
-        assert!(!response.is_null());
-    }
+    assert!(outbox_summaries.is_empty());
     let typed = tokio::time::timeout(Duration::from_secs(1), service.get_draft(&draft.id))
         .await
         .expect("typed reads bypass edits")
         .unwrap();
     assert_eq!(typed.body, draft.body);
-    let detail = service
-        .request(Request::GetDraft {
-            id: draft.id.clone(),
-        })
+    // The remaining lock-free reads also bypass the edit lock.
+    let drafts = tokio::time::timeout(Duration::from_secs(1), service.list_drafts())
         .await
+        .expect("reads bypass edits")
         .unwrap();
-    assert_eq!(detail["body"], draft.body);
-    let summary = service.request(Request::ListDraftSummaries).await.unwrap();
-    assert!(summary[0].get("body").is_none());
-    assert_eq!(summary[0]["preview"], draft.body);
+    assert_eq!(drafts.len(), 1);
+    let outbox = tokio::time::timeout(Duration::from_secs(1), service.list_outbox())
+        .await
+        .expect("reads bypass edits")
+        .unwrap();
+    assert!(outbox.is_empty());
+    let scheduled =
+        tokio::time::timeout(Duration::from_secs(1), service.list_scheduled_summaries())
+            .await
+            .expect("reads bypass edits")
+            .unwrap();
+    assert!(scheduled.is_empty());
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), service.get_outbox_item("missing"))
+            .await
+            .expect("reads bypass edits")
+            .is_err()
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), service.push_draft(&draft.id))
+            .await
+            .expect("reads bypass edits")
+            .is_ok()
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), service.reconcile("missing"))
+            .await
+            .expect("reads bypass edits")
+            .is_err()
+    );
+    // Wire shapes: the summary carries no body, the detail does.
+    let detail = service.get_draft(&draft.id).await.unwrap();
+    assert_eq!(serde_json::to_value(&detail).unwrap()["body"], draft.body);
+    let summary = service.list_draft_summaries().await.unwrap();
+    let summary_json = serde_json::to_value(&summary[0]).unwrap();
+    assert!(summary_json.get("body").is_none());
+    assert_eq!(summary_json["preview"], draft.body);
 }
 
 #[test]
@@ -4983,18 +4988,14 @@ async fn draft_and_outbox_errors_preserve_typed_variants() {
         Err(DatabaseError::Conflict(_))
     ));
 
-    // cancel_send / Request::Cancel return NotFound for a missing row and
-    // Validation for an already-sent or uncertain row.
+    // cancel_send returns NotFound for a missing row and Validation for an
+    // already-sent or uncertain row.
     assert!(matches!(
         db.cancel_send("missing-outbox", false),
         Err(DatabaseError::NotFound("Outbox item"))
     ));
     assert!(matches!(
-        service
-            .request(Request::Cancel {
-                id: "missing-outbox".into(),
-            })
-            .await,
+        service.cancel_send("missing-outbox").await,
         Err(AppError::Database(DatabaseError::NotFound("Outbox item")))
     ));
 
@@ -5018,14 +5019,59 @@ async fn draft_and_outbox_errors_preserve_typed_variants() {
         );
         assert!(
             matches!(
-                service
-                    .request(Request::Cancel {
-                        id: queued.id.clone(),
-                    })
-                    .await,
+                service.cancel_send(&queued.id).await,
                 Err(AppError::Database(DatabaseError::Validation(_)))
             ),
             "expected AppError::Database(Validation) for state={state}"
         );
     }
+}
+
+#[tokio::test]
+async fn scheduling_info_reports_the_device_label_and_sharing() {
+    let service = service();
+    let info = service.scheduling_info().await.unwrap();
+    assert!(!info.device_name.is_empty());
+    assert!(!info.sharing, "a fresh database is not enrolled in sharing");
+    let value = serde_json::to_value(&info).unwrap();
+    assert_eq!(value["deviceName"], info.device_name);
+    assert_eq!(value["sharing"], false);
+}
+
+#[tokio::test]
+async fn schedule_choices_validates_the_timezone() {
+    let service = service();
+    let choices = service
+        .schedule_choices("2030-01-02T09:00", "America/New_York")
+        .await
+        .unwrap();
+    assert_eq!(choices.len(), 1);
+    assert!(choices[0].scheduled_at > 0);
+    assert_eq!(choices[0].offset_seconds, -5 * 3600);
+    let refused = service
+        .schedule_choices("2030-01-02T09:00", "Not/AZone")
+        .await;
+    assert!(matches!(
+        refused,
+        Err(crate::AppError::Database(
+            crate::db::DatabaseError::Validation(_)
+        ))
+    ));
+}
+
+#[tokio::test]
+async fn draft_handoff_status_refuses_a_malformed_id() {
+    let service = service();
+    let refused = service.draft_handoff_status("not-a-uuid").await;
+    assert!(matches!(
+        refused,
+        Err(crate::AppError::Database(
+            crate::db::DatabaseError::Validation(_)
+        ))
+    ));
+    let missing = service
+        .draft_handoff_status(&Uuid::new_v4().to_string())
+        .await
+        .unwrap();
+    assert!(missing.is_none());
 }

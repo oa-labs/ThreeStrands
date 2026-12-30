@@ -52,6 +52,19 @@ pub struct Selection {
     pub offset_seconds: Option<i32>,
 }
 
+/// A scheduled-send summary as listed on this device: the replicated
+/// report flattened at the top level, plus the owner's current label and
+/// last-contact time when this device knows them. The `Option`s always
+/// serialize (null when unknown) so clients see stable keys.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduledSendSummary {
+    #[serde(flatten)]
+    pub report: ScheduledSendReport,
+    pub owner_name: Option<String>,
+    pub last_contact_at: Option<i64>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TimeChoice {
@@ -240,5 +253,41 @@ mod tests {
         }
         assert!(choices("2026-02-30T12:00", "UTC").is_err());
         assert!(choices("2026-11-01T12:00", "invalid").is_err());
+    }
+
+    #[test]
+    fn summary_flattens_the_report_and_always_serializes_owner_fields() {
+        let report = ScheduledSendReport {
+            operation_id: "00000000-0000-4000-8000-000000000001".into(),
+            owner_installation_id: "00000000-0000-4000-8000-000000000002".into(),
+            owner_sync_device_id: None,
+            owner_name_at_creation: "This computer".into(),
+            account: "me@example.com".into(),
+            subject: "Later".into(),
+            scheduled_at: 1_800_000_000_000,
+            time_zone: "UTC".into(),
+            state: "scheduled".into(),
+            blocked_reason: None,
+            report_revision: 1,
+            status_changed_at: 1_700_000_000_000,
+        };
+        let unknown = ScheduledSendSummary {
+            report: report.clone(),
+            owner_name: None,
+            last_contact_at: None,
+        };
+        let value = serde_json::to_value(&unknown).unwrap();
+        assert_eq!(value["state"], "scheduled", "report fields flatten");
+        assert_eq!(value["ownerName"], serde_json::Value::Null);
+        assert_eq!(value["lastContactAt"], serde_json::Value::Null);
+        let known = ScheduledSendSummary {
+            report,
+            owner_name: Some("Work laptop".into()),
+            last_contact_at: Some(1_700_000_000_000),
+        };
+        let value = serde_json::to_value(&known).unwrap();
+        assert_eq!(value["ownerName"], "Work laptop");
+        assert_eq!(value["lastContactAt"], 1_700_000_000_000_i64);
+        assert_eq!(value["state"], "scheduled");
     }
 }

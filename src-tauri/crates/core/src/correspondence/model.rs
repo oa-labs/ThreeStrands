@@ -1,5 +1,5 @@
-//! Drafts, queued sends, and the requests the composer makes, with the
-//! database operations that create, save, and queue drafts.
+//! Drafts and queued sends, with the database operations that create,
+//! save, and queue them.
 
 use crate::clock::unix_millis;
 use crate::{
@@ -242,146 +242,13 @@ pub struct SentCopyStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
-#[derive(Deserialize)]
-#[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
-pub enum Request {
-    Identity,
-    ListDrafts,
-    ListDraftSummaries,
-    GetDraft {
-        id: String,
-    },
-    ListOutboxSummaries,
-    GetOutboxItem {
-        id: String,
-    },
-    ListOutbox,
-    ListScheduledSummaries,
-    SchedulingInfo,
-    ScheduleChoices {
-        local_time: String,
-        time_zone: String,
-    },
-    Schedule {
-        id: String,
-        revision: i64,
-        selection: crate::scheduled_send::Selection,
-    },
-    Reschedule {
-        id: String,
-        revision: i64,
-        selection: crate::scheduled_send::Selection,
-    },
-    SendScheduledNow {
-        id: String,
-        revision: i64,
-    },
-    Create {
-        mode: String,
-        source_id: Option<String>,
-        /// The sending account. Required for reply/replyAll/forward (the
-        /// source thread's owning account); optional for "new", which falls
-        /// back to the most-recently-used account.
-        account: Option<String>,
-    },
-    /// Opens the one draft of a follow-up handoff: created with the
-    /// reviewed values the first time, resumed after that. Never sends.
-    Handoff {
-        handoff_id: String,
-        account: String,
-        /// "new", or "reply"/"replyAll" to `source_id`.
-        mode: String,
-        source_id: Option<String>,
-        to: String,
-        cc: String,
-        subject: String,
-        body: String,
-    },
-    /// Where a follow-up handoff's draft stands, without creating one.
-    HandoffStatus {
-        handoff_id: String,
-    },
-    /// "Edit as New": a new, unaddressed draft copied from a message the
-    /// account sent.
-    CreateFromSent {
-        source_id: String,
-        account: String,
-    },
-    SetAccount {
-        id: String,
-        account: String,
-    },
-    /// The sending identities (address + optional display name) available on
-    /// `account`, in order. Offline-safe: read from the stored list, no
-    /// provider call. Used by the compose From picker.
-    Identities {
-        account: String,
-    },
-    /// Set a draft's chosen sending identity. `from` must be one of the
-    /// account's identities, or `null` / the primary address (which stores
-    /// `from = None`). Allowed for every compose mode.
-    SetFrom {
-        id: String,
-        #[serde(default)]
-        from: Option<String>,
-    },
-    Save {
-        draft: Box<Draft>,
-    },
-    Discard {
-        id: String,
-    },
-    /// Brings back a draft discarded within the last hour (Undo).
-    RestoreDraft {
-        id: String,
-    },
-    /// Pushes the draft to the server without waiting for the push delay,
-    /// because the composer closed.
-    PushDraft {
-        id: String,
-    },
-    /// Settles a draft changed both here and on the server: `keepServer`
-    /// adopts the server's version, otherwise this one replaces it.
-    ResolveConflict {
-        id: String,
-        keep_server: bool,
-    },
-    Queue {
-        id: String,
-        revision: i64,
-        #[serde(default)]
-        archive_on_send: bool,
-    },
-    Cancel {
-        id: String,
-    },
-    Recover {
-        id: String,
-    },
-    Reconcile {
-        id: String,
-    },
-    Attach {
-        id: String,
-    },
-    AttachInline {
-        id: String,
-        name: String,
-        mime: String,
-        data: String,
-    },
-    ReadInline {
-        id: String,
-        attachment_id: String,
-    },
-    RemoveAttachment {
-        id: String,
-        attachment_id: String,
-    },
-    FetchAttachment {
-        id: String,
-        attachment_id: String,
-    },
+/// What the schedule picker shows before a send is scheduled: this
+/// device's label and whether cross-device sync sharing is enrolled.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchedulingInfo {
+    pub device_name: String,
+    pub sharing: bool,
 }
 
 /// A draft [`Database::build_draft`] made, or the existing one it found.

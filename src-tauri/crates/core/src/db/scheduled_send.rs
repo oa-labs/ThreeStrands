@@ -3,7 +3,9 @@
 
 use super::{serialization_error, Database, DatabaseError, DbResult};
 use crate::correspondence::Draft;
-use crate::scheduled_send::{resolve, Schedule, ScheduledSendReport, Selection, DISPATCH_GRACE_MS};
+use crate::scheduled_send::{
+    resolve, Schedule, ScheduledSendReport, ScheduledSendSummary, Selection, DISPATCH_GRACE_MS,
+};
 use rusqlite::{params, OptionalExtension, Transaction};
 use std::collections::BTreeSet;
 use threestrands_sync_protocol::EntityType;
@@ -368,7 +370,7 @@ impl Database {
         })
     }
 
-    pub fn scheduled_summaries(&self) -> DbResult<Vec<serde_json::Value>> {
+    pub fn scheduled_summaries(&self) -> DbResult<Vec<ScheduledSendSummary>> {
         self.with_read_snapshot(|c| {
             let mut q =
                 c.prepare("SELECT report FROM scheduled_send_summaries ORDER BY rowid DESC")?;
@@ -395,10 +397,11 @@ impl Database {
                         )
                         .optional()?
                         .flatten();
-                    let mut value = serde_json::to_value(report).map_err(serialization_error)?;
-                    value["ownerName"] = serde_json::json!(label);
-                    value["lastContactAt"] = serde_json::json!(contact);
-                    Ok(value)
+                    Ok(ScheduledSendSummary {
+                        report,
+                        owner_name: label,
+                        last_contact_at: contact,
+                    })
                 })
                 .collect()
         })
