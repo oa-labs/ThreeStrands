@@ -7,8 +7,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    fail, input_schema, ok, organize_access_ok, output_schema, parse, read_annotations,
-    scoped_accounts, ToolReturn, UNTRUSTED_GUARD,
+    fail, input_schema, ok, organize_access_ok, output_schema, parse, read_access_ok,
+    read_annotations, scoped_accounts, ToolReturn, UNTRUSTED_GUARD,
 };
 use crate::db::mcp::McpActivityOutcome;
 use crate::mcp::host::ToolContext;
@@ -148,35 +148,39 @@ fn accounts_view(accounts: Vec<(String, SyncStatus)>) -> Vec<AccountSyncStatusVi
 
 // ---- definitions ----------------------------------------------------------
 
-pub fn tool_definitions() -> Vec<Tool> {
-    vec![
-        Tool::new(
-            "sync_status",
-            format!(
-                "Report combined and per-account mail sync status for the visible accounts \
-                 (pending and failed mutations, quarantined messages, last sync, and errors). \
-                 {UNTRUSTED_GUARD}"
-            ),
-            std::sync::Arc::new(input_schema::<SyncStatusIn>()),
-        )
-        .with_raw_output_schema(std::sync::Arc::new(output_schema::<SyncStatusOut>()))
-        .with_annotations(read_annotations(false)),
-        define_write(
-            "sync_now",
-            "Sync mail now for the visible accounts, or for one visible account with \
-             `accountId`. With `catchUp: true`, accounts synced moments ago are skipped.",
-            input_schema::<SyncNowIn>(),
-            output_schema::<SyncStatusOut>(),
+fn define_sync_status() -> Tool {
+    Tool::new(
+        "sync_status",
+        format!(
+            "Report combined and per-account mail sync status for the visible accounts \
+             (pending and failed mutations, quarantined messages, last sync, and errors). \
+             {UNTRUSTED_GUARD}"
         ),
-        define_write(
-            "flush_mutations",
-            "Send pending mail mutations (archive, trash, read, star, labels) to the mail \
-             server now for every connected visible account, or for one visible account \
-             with `accountId`.",
-            input_schema::<FlushMutationsIn>(),
-            output_schema::<SyncStatusOut>(),
-        ),
-    ]
+        std::sync::Arc::new(input_schema::<SyncStatusIn>()),
+    )
+    .with_raw_output_schema(std::sync::Arc::new(output_schema::<SyncStatusOut>()))
+    .with_annotations(read_annotations(false))
+}
+
+fn define_sync_now() -> Tool {
+    define_write(
+        "sync_now",
+        "Sync mail now for the visible accounts, or for one visible account with \
+         `accountId`. With `catchUp: true`, accounts synced moments ago are skipped.",
+        input_schema::<SyncNowIn>(),
+        output_schema::<SyncStatusOut>(),
+    )
+}
+
+fn define_flush_mutations() -> Tool {
+    define_write(
+        "flush_mutations",
+        "Send pending mail mutations (archive, trash, read, star, labels) to the mail \
+         server now for every connected visible account, or for one visible account \
+         with `accountId`.",
+        input_schema::<FlushMutationsIn>(),
+        output_schema::<SyncStatusOut>(),
+    )
 }
 
 fn define_write(
@@ -196,38 +200,21 @@ fn define_write(
         )
 }
 
-const KNOWN_TOOLS: &[&str] = &["sync_status", "sync_now", "flush_mutations"];
+crate::mcp_handler!(handle_sync_status, sync_status);
+crate::mcp_handler!(handle_sync_now, sync_now);
+crate::mcp_handler!(handle_flush_mutations, flush_mutations);
 
-pub fn is_known_tool(name: &str) -> bool {
-    KNOWN_TOOLS.contains(&name)
-}
+pub(super) const TOOLS: &[super::ToolSpec] = &[
+    crate::mcp_tool_spec!("sync_status", define_sync_status, handle_sync_status),
+    crate::mcp_tool_spec!("sync_now", define_sync_now, handle_sync_now),
+    crate::mcp_tool_spec!(
+        "flush_mutations",
+        define_flush_mutations,
+        handle_flush_mutations
+    ),
+];
 
 // ---- dispatch -------------------------------------------------------------
-
-pub async fn dispatch(
-    context: &ToolContext,
-    name: &str,
-    arguments: Option<JsonObject>,
-) -> ToolReturn {
-    match name {
-        "sync_status" => sync_status(context, arguments).await,
-        "sync_now" => sync_now(context, arguments).await,
-        "flush_mutations" => flush_mutations(context, arguments).await,
-        other => fail(
-            format!("unknown tool: {other}"),
-            McpActivityOutcome::Refused,
-            None,
-            None,
-            None,
-        ),
-    }
-}
-
-fn read_access_ok(context: &ToolContext) -> Result<(), ToolReturn> {
-    context
-        .require_access(crate::db::mcp::McpAccessLevel::ReadOnly)
-        .map_err(|error| fail(error, McpActivityOutcome::Refused, None, None, None))
-}
 
 /// The scoped combined status plus per-account statuses, read off the
 /// database worker like the Tauri commands read them.
@@ -385,7 +372,6 @@ async fn flush_mutations(context: &ToolContext, arguments: Option<JsonObject>) -
 
 #[cfg(test)]
 mod tests {
-    use super::dispatch;
     use crate::db::mcp::{McpAccessLevel, McpSettings};
     use crate::db::Database;
     use crate::mcp::host::{SessionAuth, ToolContext};
@@ -488,7 +474,7 @@ mod tests {
     #[tokio::test]
     async fn sync_status_reports_only_visible_accounts() {
         let context = context(seeded_database(), visible_only(), McpAccessLevel::ReadOnly);
-        let result = dispatch(&context, "sync_status", args(json!({}))).await;
+        let result = crate::mcp::tools::dispatch(&context, "sync_status", args(json!({}))).await;
         assert!(!is_error(&result), "{}", text_of(&result));
         let value = structured(&result);
         let serialized = value.to_string();
@@ -511,7 +497,7 @@ mod tests {
             Some(BTreeSet::new()),
             McpAccessLevel::ReadOnly,
         );
-        let result = dispatch(&context, "sync_status", args(json!({}))).await;
+        let result = crate::mcp::tools::dispatch(&context, "sync_status", args(json!({}))).await;
         assert!(!is_error(&result), "{}", text_of(&result));
         let value = structured(&result);
         assert_eq!(value["status"]["state"], json!("idle"));
@@ -525,7 +511,7 @@ mod tests {
     #[tokio::test]
     async fn sync_now_refuses_read_only_access() {
         let context = context(seeded_database(), visible_only(), McpAccessLevel::ReadOnly);
-        let result = dispatch(&context, "sync_now", args(json!({}))).await;
+        let result = crate::mcp::tools::dispatch(&context, "sync_now", args(json!({}))).await;
         assert!(is_error(&result));
         assert!(result.result.structured_content.is_none());
     }
@@ -533,7 +519,8 @@ mod tests {
     #[tokio::test]
     async fn flush_mutations_refuses_read_only_access() {
         let context = context(seeded_database(), visible_only(), McpAccessLevel::ReadOnly);
-        let result = dispatch(&context, "flush_mutations", args(json!({}))).await;
+        let result =
+            crate::mcp::tools::dispatch(&context, "flush_mutations", args(json!({}))).await;
         assert!(is_error(&result));
         assert!(result.result.structured_content.is_none());
     }
@@ -545,7 +532,9 @@ mod tests {
             visible_only(),
             McpAccessLevel::ReadOrganize,
         );
-        let result = dispatch(&context, "sync_now", args(json!({ "accountId": HIDDEN }))).await;
+        let result =
+            crate::mcp::tools::dispatch(&context, "sync_now", args(json!({ "accountId": HIDDEN })))
+                .await;
         assert!(is_error(&result));
         assert!(text_of(&result).contains("account not visible"));
     }
@@ -557,7 +546,7 @@ mod tests {
             visible_only(),
             McpAccessLevel::ReadOrganize,
         );
-        let result = dispatch(
+        let result = crate::mcp::tools::dispatch(
             &context,
             "flush_mutations",
             args(json!({ "accountId": HIDDEN })),
@@ -574,7 +563,7 @@ mod tests {
             visible_only(),
             McpAccessLevel::ReadOrganize,
         );
-        let result = dispatch(
+        let result = crate::mcp::tools::dispatch(
             &context,
             "flush_mutations",
             args(json!({ "accountId": VISIBLE })),
@@ -597,7 +586,12 @@ mod tests {
             visible_only(),
             McpAccessLevel::ReadOrganize,
         );
-        let result = dispatch(&context, "sync_now", args(json!({ "accountId": VISIBLE }))).await;
+        let result = crate::mcp::tools::dispatch(
+            &context,
+            "sync_now",
+            args(json!({ "accountId": VISIBLE })),
+        )
+        .await;
         assert!(is_error(&result));
         let text = text_of(&result);
         assert!(text.contains(VISIBLE), "{text}");

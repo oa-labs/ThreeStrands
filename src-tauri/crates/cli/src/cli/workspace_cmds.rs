@@ -2932,9 +2932,9 @@ pub fn parse_meetings(args: &[String]) -> Result<CliAction, CliError> {
 mod tests {
     use super::*;
     use crate::mcp::schema::{
-        CreateEventIn, CreateTaskIn, FindAvailabilityIn, GetNoteIn, GetTodayIn, ListEventsIn,
-        ListOpenPromisesIn, RespondToEventIn, SearchContactsIn, SearchNotesIn, UpdateEventIn,
-        UpdateTaskIn,
+        CreateEventIn, CreateTaskIn, EventResponse, FindAvailabilityIn, GetNoteIn, GetTodayIn,
+        ListEventsIn, ListOpenPromisesIn, RespondToEventIn, SearchContactsIn, SearchNotesIn,
+        UpdateEventIn, UpdateTaskIn,
     };
     use crate::mcp::tools::contacts::{GetContactTimelineIn, ListKeepInTouchIn};
     use crate::mcp::tools::meetings::{
@@ -3605,7 +3605,7 @@ mod tests {
         );
         let parsed: RespondToEventIn = serde_json::from_value(args.clone()).unwrap();
         assert_eq!(parsed.event_id, "primary:ev1");
-        assert_eq!(parsed.response, "accepted");
+        assert_eq!(parsed.response, EventResponse::Accepted);
         assert_eq!(parsed.account_id.as_deref(), Some("a@x.io"));
         assert_keys(&args, &["accountId", "eventId", "response"]);
         assert_usage(parse_calendar(&s(&["respond", "primary:ev1", "maybe"])));

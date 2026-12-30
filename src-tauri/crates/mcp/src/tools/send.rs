@@ -21,34 +21,27 @@ use crate::mcp::host::{SessionAuth, ToolContext};
 use crate::mcp::policy;
 use crate::mcp::schema::{
     CancelSendIn, CancelSendOut, GetSendStatusIn, GetSendStatusOut, ScheduleSelection, SendDraftIn,
-    SendDraftOut,
+    SendDraftOut, ToolStatus,
 };
 use crate::AppError;
 use rmcp::model::{JsonObject, Tool, ToolAnnotations};
-
-/// Status vocabulary shared by `send_draft` and `get_send_status`.
-const STATUS_AWAITING: &str = "awaiting_approval";
-const STATUS_STAGED: &str = "staged_for_review";
-const STATUS_DECLINED: &str = "declined";
-const STATUS_EDITED: &str = "edited_by_user";
-const STATUS_VOIDED: &str = "voided";
-const STATUS_FAILED: &str = "failed";
+use serde::{Deserialize, Serialize};
 
 // ---- definitions -----------------------------------------------------------
 
-pub fn tool_definitions() -> Vec<Tool> {
-    vec![
-        define_send_draft(),
-        define_get_send_status(),
-        define_cancel_send(),
-    ]
-}
+crate::mcp_handler!(handle_send_draft, send_draft);
+crate::mcp_handler!(handle_get_send_status, get_send_status);
+crate::mcp_handler!(handle_cancel_send, cancel_send);
 
-const KNOWN_TOOLS: &[&str] = &["send_draft", "get_send_status", "cancel_send"];
-
-pub fn is_known_tool(name: &str) -> bool {
-    KNOWN_TOOLS.contains(&name)
-}
+pub(super) const TOOLS: &[super::ToolSpec] = &[
+    crate::mcp_tool_spec!("send_draft", define_send_draft, handle_send_draft),
+    crate::mcp_tool_spec!(
+        "get_send_status",
+        define_get_send_status,
+        handle_get_send_status
+    ),
+    crate::mcp_tool_spec!("cancel_send", define_cancel_send, handle_cancel_send),
+];
 
 fn define_send_draft() -> Tool {
     Tool::new(
@@ -86,6 +79,72 @@ fn define_cancel_send() -> Tool {
 
 // ---- shared send helpers ---------------------------------------------------
 
+/// The schedule recorded in send-approval metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendScheduleMetadata {
+    pub local_time: String,
+    pub time_zone: String,
+    pub offset_seconds: Option<i32>,
+}
+
+/// The approval sheet's metadata: the exact message being sent,
+/// without bytes or bodies beyond the reading cap. This one typed
+/// shape is written by `send_metadata` and parsed back by every
+/// reader (`send_intent_from_metadata`, `resolve_send_decision`,
+/// `get_send_status`, `cancel_send`, `staged_send_status`, and
+/// `cancel_staged_send`), so the JSON keys the approval sheet and
+/// the Inbox Assistants UI consume cannot drift from the parser.
+/// Fields other than `draftId`/`revision` default when absent, so
+/// a minimal recorded payload still parses exactly as the old
+/// hand-written readers accepted it; `send_intent_from_metadata`
+/// additionally refuses a blank `draftId`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendApprovalMetadata {
+    pub draft_id: String,
+    pub revision: i64,
+    #[serde(default)]
+    pub from: String,
+    #[serde(default)]
+    pub to: String,
+    #[serde(default)]
+    pub cc: String,
+    #[serde(default)]
+    pub bcc: String,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub body_text: String,
+    #[serde(default)]
+    pub body_truncated: bool,
+    #[serde(default)]
+    pub attachment_names: Vec<String>,
+    #[serde(default)]
+    pub schedule_summary: Option<String>,
+    #[serde(default)]
+    pub archive_on_send: bool,
+    #[serde(default)]
+    pub new_recipients: Vec<String>,
+    #[serde(default)]
+    pub thread_id: Option<String>,
+    #[serde(default)]
+    pub schedule: Option<SendScheduleMetadata>,
+}
+
+/// Parses recorded send metadata once, as [`SendApprovalMetadata`].
+/// `None` for anything malformed (not an object, a missing or
+/// mistyped `draftId`/`revision`, a mistyped present field, or a
+/// blank `draftId`); callers treat that as voided/none, exactly as
+/// the hand-written field readers did.
+fn parse_send_metadata(metadata: &serde_json::Value) -> Option<SendApprovalMetadata> {
+    let parsed: SendApprovalMetadata = serde_json::from_value(metadata.clone()).ok()?;
+    if parsed.draft_id.trim().is_empty() {
+        return None;
+    }
+    Some(parsed)
+}
+
 /// One approved send: which draft revision goes out, through which
 /// request. Built by the tool, and rebuilt by the resolve command from
 /// the approval's metadata, so both paths queue with the same intent.
@@ -97,40 +156,26 @@ pub struct SendIntent {
     pub schedule: Option<crate::scheduled_send::Selection>,
 }
 
+fn send_intent_from_parsed(parsed: SendApprovalMetadata) -> SendIntent {
+    SendIntent {
+        draft_id: parsed.draft_id,
+        revision: parsed.revision,
+        archive_on_send: parsed.archive_on_send,
+        schedule: parsed
+            .schedule
+            .map(|schedule| crate::scheduled_send::Selection {
+                local_time: schedule.local_time,
+                time_zone: schedule.time_zone,
+                offset_seconds: schedule.offset_seconds,
+            }),
+    }
+}
+
 /// Rebuilds the intent from the approval's metadata. `None` when the
 /// metadata is malformed, which the caller treats as voided: it can
 /// never queue.
 pub fn send_intent_from_metadata(metadata: &serde_json::Value) -> Option<SendIntent> {
-    let draft_id = metadata.get("draftId")?.as_str()?;
-    let revision = metadata.get("revision")?.as_i64()?;
-    if draft_id.trim().is_empty() {
-        return None;
-    }
-    let archive_on_send = metadata
-        .get("archiveOnSend")
-        .and_then(|value| value.as_bool())
-        .unwrap_or(false);
-    let schedule = match metadata.get("schedule") {
-        Some(value) if !value.is_null() => {
-            let local_time = value.get("localTime")?.as_str()?;
-            let time_zone = value.get("timeZone")?.as_str()?;
-            let offset_seconds = value
-                .get("offsetSeconds")
-                .and_then(|offset| offset.as_i64().map(|offset| offset as i32));
-            Some(crate::scheduled_send::Selection {
-                local_time: local_time.to_string(),
-                time_zone: time_zone.to_string(),
-                offset_seconds,
-            })
-        }
-        _ => None,
-    };
-    Some(SendIntent {
-        draft_id: draft_id.to_string(),
-        revision,
-        archive_on_send,
-        schedule,
-    })
+    parse_send_metadata(metadata).map(send_intent_from_parsed)
 }
 
 /// Why a queued send did not happen.
@@ -193,14 +238,17 @@ pub async fn execute_send(
 }
 
 /// Maps an outbox row's state to the tool's status vocabulary.
-pub fn send_status_for_outbox(state: &str) -> &'static str {
+/// Known states map exhaustively; any unrecognized state passes
+/// through verbatim instead of being silently reported as `failed`.
+pub fn send_status_for_outbox(state: &str) -> &str {
     match state {
-        "undo_pending" | "ready" | "sending" => "undo_pending",
-        "scheduled" | "overdue" => "scheduled",
-        "sent" => "sent",
-        "uncertain" | "unverifiable" => "uncertain",
-        "canceled" => "canceled",
-        _ => "failed",
+        "undo_pending" | "ready" | "sending" => ToolStatus::UndoPending.as_str(),
+        "scheduled" | "overdue" => ToolStatus::Scheduled.as_str(),
+        "sent" => ToolStatus::Sent.as_str(),
+        "uncertain" | "unverifiable" => ToolStatus::Uncertain.as_str(),
+        "canceled" => ToolStatus::Canceled.as_str(),
+        "failed" => ToolStatus::Failed.as_str(),
+        _ => state,
     }
 }
 
@@ -219,16 +267,12 @@ pub async fn resolve_send_decision(
     decision: crate::mcp::approval::ApprovalDecision,
 ) -> Result<(), String> {
     use crate::mcp::approval::ApprovalDecision;
-    let metadata = &taken.request.metadata;
-    let draft_id = metadata
-        .get("draftId")
-        .and_then(|value| value.as_str())
-        .unwrap_or_default()
-        .to_string();
-    let revision = metadata
-        .get("revision")
-        .and_then(|value| value.as_i64())
-        .unwrap_or(0);
+    let parsed = parse_send_metadata(&taken.request.metadata);
+    let draft_id = parsed
+        .as_ref()
+        .map(|metadata| metadata.draft_id.clone())
+        .unwrap_or_default();
+    let revision = parsed.as_ref().map_or(0, |metadata| metadata.revision);
     let approval_id = taken.request.id.clone();
     let record = |status: &str, outbox_id: Option<String>| {
         approvals.record_send_completion(
@@ -242,33 +286,36 @@ pub async fn resolve_send_decision(
         );
     };
     let result = match decision {
-        ApprovalDecision::Approved => match send_intent_from_metadata(metadata) {
+        ApprovalDecision::Approved => match parsed {
             None => {
-                record(STATUS_VOIDED, None);
+                record(ToolStatus::Voided.as_str(), None);
                 Err("This approval is incomplete; nothing was queued.".to_string())
             }
-            Some(intent) => match execute_send(correspondence, &intent).await {
-                Ok(item) => {
-                    record(send_status_for_outbox(&item.state), Some(item.id.clone()));
-                    log::info!(target: "mcp", "approved send queued as {}", item.id);
-                    Ok(())
+            Some(parsed) => {
+                let intent = send_intent_from_parsed(parsed);
+                match execute_send(correspondence, &intent).await {
+                    Ok(item) => {
+                        record(send_status_for_outbox(&item.state), Some(item.id.clone()));
+                        log::info!(target: "mcp", "approved send queued as {}", item.id);
+                        Ok(())
+                    }
+                    Err(SendError::Voided(message)) => {
+                        record(ToolStatus::Voided.as_str(), None);
+                        Err(message)
+                    }
+                    Err(SendError::Failed(message)) => {
+                        record(ToolStatus::Failed.as_str(), None);
+                        Err(message)
+                    }
                 }
-                Err(SendError::Voided(message)) => {
-                    record(STATUS_VOIDED, None);
-                    Err(message)
-                }
-                Err(SendError::Failed(message)) => {
-                    record(STATUS_FAILED, None);
-                    Err(message)
-                }
-            },
+            }
         },
         ApprovalDecision::Declined => {
-            record(STATUS_DECLINED, None);
+            record(ToolStatus::Declined.as_str(), None);
             Ok(())
         }
         ApprovalDecision::EditInComposer => {
-            record(STATUS_EDITED, None);
+            record(ToolStatus::EditedByUser.as_str(), None);
             Ok(())
         }
     };
@@ -360,27 +407,31 @@ pub fn send_metadata(
             selection.local_time, selection.time_zone
         )
     });
-    serde_json::json!({
-        "draftId": draft.id,
-        "revision": draft.revision,
-        "from": draft.sender_address(),
-        "to": draft.to,
-        "cc": draft.cc,
-        "bcc": draft.bcc,
-        "subject": draft.subject,
-        "bodyText": body_text,
-        "bodyTruncated": truncated,
-        "attachmentNames": attachment_names,
-        "scheduleSummary": schedule_summary,
-        "archiveOnSend": archive_on_send,
-        "newRecipients": fresh,
-        "threadId": draft.thread_id,
-        "schedule": schedule.as_ref().map(|selection| serde_json::json!({
-            "localTime": selection.local_time,
-            "timeZone": selection.time_zone,
-            "offsetSeconds": selection.offset_seconds,
-        })),
-    })
+    let metadata = SendApprovalMetadata {
+        draft_id: draft.id.clone(),
+        revision: draft.revision,
+        from: draft.sender_address().to_string(),
+        to: draft.to.clone(),
+        cc: draft.cc.clone(),
+        bcc: draft.bcc.clone(),
+        subject: draft.subject.clone(),
+        body_text,
+        body_truncated: truncated,
+        attachment_names,
+        schedule_summary,
+        archive_on_send,
+        new_recipients: fresh.to_vec(),
+        thread_id: draft.thread_id.clone(),
+        schedule: schedule.as_ref().map(|selection| SendScheduleMetadata {
+            local_time: selection.local_time.clone(),
+            time_zone: selection.time_zone.clone(),
+            offset_seconds: selection.offset_seconds,
+        }),
+    };
+    // Serializing this plain struct cannot fail on outside data; a
+    // failure would only mean a programming error, and every reader
+    // treats the resulting null as malformed (voided) metadata.
+    serde_json::to_value(&metadata).unwrap_or(serde_json::Value::Null)
 }
 
 fn schedule_summary_of(schedule: &Option<ScheduleSelection>) -> Option<String> {
@@ -449,25 +500,6 @@ pub fn send_request(
 }
 
 // ---- dispatch --------------------------------------------------------------
-
-pub async fn dispatch(
-    context: &ToolContext,
-    name: &str,
-    arguments: Option<JsonObject>,
-) -> ToolReturn {
-    match name {
-        "send_draft" => send_draft(context, arguments).await,
-        "get_send_status" => get_send_status(context, arguments).await,
-        "cancel_send" => cancel_send(context, arguments).await,
-        other => fail(
-            format!("unknown tool: {other}"),
-            McpActivityOutcome::Refused,
-            None,
-            None,
-            None,
-        ),
-    }
-}
 
 async fn draft_or_refuse(context: &ToolContext, draft_id: &str) -> Result<Draft, ToolReturn> {
     if let Err(ret) = check_id("draftId", draft_id) {
@@ -683,7 +715,7 @@ async fn send_draft(context: &ToolContext, arguments: Option<JsonObject>) -> Too
                     McpActivityOutcome::Approved,
                     Some(&draft.id),
                 ),
-                Some(completion) if completion.status == STATUS_VOIDED => fail(
+                Some(completion) if completion.status == ToolStatus::Voided.as_str() => fail(
                     "the draft changed after the approval was opened; nothing was queued",
                     McpActivityOutcome::Refused,
                     Some(&draft.account),
@@ -706,13 +738,13 @@ async fn send_draft(context: &ToolContext, arguments: Option<JsonObject>) -> Too
                     draft_id: draft.id.clone(),
                     revision: draft.revision,
                     outbox_id: None,
-                    status: STATUS_DECLINED.to_string(),
+                    status: ToolStatus::Declined.as_str().to_string(),
                 },
             );
             let draft_id = draft.id.clone();
             ok_with_outcome(
                 SendDraftOut {
-                    status: STATUS_DECLINED.to_string(),
+                    status: ToolStatus::Declined.as_str().to_string(),
                     approval_id: Some(shown.id),
                     proposal_id: None,
                     outbox_id: None,
@@ -729,13 +761,13 @@ async fn send_draft(context: &ToolContext, arguments: Option<JsonObject>) -> Too
                     draft_id: draft.id.clone(),
                     revision: draft.revision,
                     outbox_id: None,
-                    status: STATUS_EDITED.to_string(),
+                    status: ToolStatus::EditedByUser.as_str().to_string(),
                 },
             );
             let draft_id = draft.id.clone();
             ok_with_outcome(
                 SendDraftOut {
-                    status: STATUS_EDITED.to_string(),
+                    status: ToolStatus::EditedByUser.as_str().to_string(),
                     approval_id: Some(shown.id),
                     proposal_id: None,
                     outbox_id: None,
@@ -749,7 +781,7 @@ async fn send_draft(context: &ToolContext, arguments: Option<JsonObject>) -> Too
             let draft_id = draft.id.clone();
             ok_with_outcome(
                 SendDraftOut {
-                    status: STATUS_AWAITING.to_string(),
+                    status: ToolStatus::AwaitingApproval.as_str().to_string(),
                     approval_id: Some(shown.id),
                     proposal_id: None,
                     outbox_id: None,
@@ -842,7 +874,7 @@ async fn stage_send_for_review(
             let id = created.id;
             ok_with_outcome(
                 SendDraftOut {
-                    status: STATUS_STAGED.to_string(),
+                    status: ToolStatus::StagedForReview.as_str().to_string(),
                     approval_id: Some(id.clone()),
                     proposal_id: Some(id),
                     outbox_id: None,
@@ -882,11 +914,7 @@ async fn staged_send_status(context: &ToolContext, approval_id: &str) -> Option<
     if !context.is_account_visible(&proposal.account_id).await {
         return None;
     }
-    let draft_id = proposal
-        .payload_json
-        .get("draftId")
-        .and_then(|value| value.as_str())
-        .map(str::to_string);
+    let draft_id = parse_send_metadata(&proposal.payload_json).map(|metadata| metadata.draft_id);
     let recorded_outbox = proposal
         .result_json
         .as_ref()
@@ -913,19 +941,19 @@ async fn staged_send_status(context: &ToolContext, approval_id: &str) -> Option<
         }
     }
     let status = match proposal.state {
-        McpProposalState::Pending => STATUS_AWAITING,
-        McpProposalState::Declined => STATUS_DECLINED,
-        McpProposalState::EditedByUser => STATUS_EDITED,
-        McpProposalState::Voided => STATUS_VOIDED,
-        McpProposalState::Failed => STATUS_FAILED,
-        McpProposalState::Canceled => "canceled",
-        McpProposalState::Expired => "expired",
+        McpProposalState::Pending => ToolStatus::AwaitingApproval.as_str(),
+        McpProposalState::Declined => ToolStatus::Declined.as_str(),
+        McpProposalState::EditedByUser => ToolStatus::EditedByUser.as_str(),
+        McpProposalState::Voided => ToolStatus::Voided.as_str(),
+        McpProposalState::Failed => ToolStatus::Failed.as_str(),
+        McpProposalState::Canceled => ToolStatus::Canceled.as_str(),
+        McpProposalState::Expired => ToolStatus::Expired.as_str(),
         McpProposalState::Approved => proposal
             .result_json
             .as_ref()
             .and_then(|result| result.get("status"))
             .and_then(|value| value.as_str())
-            .unwrap_or("undo_pending"),
+            .unwrap_or(ToolStatus::UndoPending.as_str()),
     };
     Some(ok(
         GetSendStatusOut {
@@ -958,11 +986,7 @@ async fn cancel_staged_send(context: &ToolContext, approval_id: &str) -> Option<
     if !context.is_account_visible(&proposal.account_id).await {
         return None;
     }
-    let draft_id = proposal
-        .payload_json
-        .get("draftId")
-        .and_then(|value| value.as_str())
-        .map(str::to_string);
+    let draft_id = parse_send_metadata(&proposal.payload_json).map(|metadata| metadata.draft_id);
     let visible = vec![proposal.account_id.clone()];
     let database = context.database.clone();
     let id = approval_id.to_string();
@@ -971,7 +995,7 @@ async fn cancel_staged_send(context: &ToolContext, approval_id: &str) -> Option<
             crate::proposals::emit_proposals_changed(&context.events);
             Some(ok(
                 CancelSendOut {
-                    status: "canceled".to_string(),
+                    status: ToolStatus::Canceled.as_str().to_string(),
                     outbox_id: None,
                     draft_id: draft_id.clone(),
                 },
@@ -1112,14 +1136,10 @@ async fn get_send_status(context: &ToolContext, arguments: Option<JsonObject>) -
     if has_send_access {
         let pending = context.approvals.pending();
         if let Some(request) = pending.iter().find(|request| request.id == approval_id) {
-            let draft_id = request
-                .metadata
-                .get("draftId")
-                .and_then(|value| value.as_str())
-                .map(str::to_string);
+            let draft_id = parse_send_metadata(&request.metadata).map(|metadata| metadata.draft_id);
             return ok(
                 GetSendStatusOut {
-                    status: STATUS_AWAITING.to_string(),
+                    status: ToolStatus::AwaitingApproval.as_str().to_string(),
                     approval_id: Some(approval_id.to_string()),
                     outbox_id: None,
                     draft_id,
@@ -1238,7 +1258,7 @@ async fn cancel_send(context: &ToolContext, arguments: Option<JsonObject>) -> To
                 Ok(draft) => {
                     return ok(
                         CancelSendOut {
-                            status: "canceled".to_string(),
+                            status: ToolStatus::Canceled.as_str().to_string(),
                             outbox_id: Some(outbox_id.to_string()),
                             draft_id: Some(draft.id.clone()),
                         },
@@ -1277,17 +1297,12 @@ async fn cancel_send(context: &ToolContext, arguments: Option<JsonObject>) -> To
     if has_send_access {
         let pending = context.approvals.pending();
         if let Some(request) = pending.iter().find(|request| request.id == approval_id) {
-            let draft_id = request
-                .metadata
-                .get("draftId")
-                .and_then(|value| value.as_str())
-                .unwrap_or_default()
-                .to_string();
-            let revision = request
-                .metadata
-                .get("revision")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0);
+            let parsed = parse_send_metadata(&request.metadata);
+            let draft_id = parsed
+                .as_ref()
+                .map(|metadata| metadata.draft_id.clone())
+                .unwrap_or_default();
+            let revision = parsed.as_ref().map_or(0, |metadata| metadata.revision);
             context.approvals.resolve(
                 approval_id,
                 crate::mcp::approval::ApprovalDecision::Declined,
@@ -1298,12 +1313,12 @@ async fn cancel_send(context: &ToolContext, arguments: Option<JsonObject>) -> To
                     draft_id: draft_id.clone(),
                     revision,
                     outbox_id: None,
-                    status: STATUS_DECLINED.to_string(),
+                    status: ToolStatus::Declined.as_str().to_string(),
                 },
             );
             return ok(
                 CancelSendOut {
-                    status: "canceled".to_string(),
+                    status: ToolStatus::Canceled.as_str().to_string(),
                     outbox_id: None,
                     draft_id: Some(draft_id),
                 },
@@ -1319,7 +1334,7 @@ async fn cancel_send(context: &ToolContext, arguments: Option<JsonObject>) -> To
                     Ok(draft) => {
                         return ok(
                             CancelSendOut {
-                                status: "canceled".to_string(),
+                                status: ToolStatus::Canceled.as_str().to_string(),
                                 outbox_id: Some(outbox_id.clone()),
                                 draft_id: Some(draft.id.clone()),
                             },
@@ -1399,6 +1414,12 @@ mod tests {
             ("unverifiable", "uncertain"),
             ("canceled", "canceled"),
             ("failed", "failed"),
+            // Unknown states pass through verbatim, never as `failed`.
+            ("mystery_state", "mystery_state"),
+            (
+                "pending_provider_confirmation",
+                "pending_provider_confirmation",
+            ),
         ] {
             assert_eq!(send_status_for_outbox(state), status, "{state}");
         }
@@ -1440,6 +1461,91 @@ mod tests {
         assert!(intent.schedule.is_none());
         assert!(send_intent_from_metadata(&serde_json::json!("junk")).is_none());
         assert!(send_intent_from_metadata(&serde_json::json!({"draftId": "x"})).is_none());
+        // Malformed variants the typed parser must refuse (voided),
+        // where the old field readers also refused or defaulted.
+        for malformed in [
+            serde_json::json!({"draftId": "  ", "revision": 1}),
+            serde_json::json!({"draftId": "d1", "revision": "1"}),
+            serde_json::json!({"draftId": "d1", "revision": 1, "schedule": {"timeZone": "UTC"}}),
+            serde_json::json!({"draftId": "d1", "revision": 1, "archiveOnSend": "yes"}),
+        ] {
+            assert!(
+                send_intent_from_metadata(&malformed).is_none(),
+                "{malformed}"
+            );
+        }
+        // A minimal recorded payload (draftId + revision only) still
+        // parses, as the old readers accepted it.
+        let minimal =
+            send_intent_from_metadata(&serde_json::json!({"draftId": "d1", "revision": 7}))
+                .unwrap();
+        assert_eq!(minimal.revision, 7);
+        assert!(!minimal.archive_on_send);
+        assert!(minimal.schedule.is_none());
+    }
+
+    #[test]
+    fn metadata_round_trips_as_the_typed_struct_with_schedule() {
+        use super::SendApprovalMetadata;
+        let selection = crate::scheduled_send::Selection {
+            local_time: "2026-12-28T09:00".to_string(),
+            time_zone: "America/New_York".to_string(),
+            offset_seconds: Some(-18_000),
+        };
+        let value = draft("jane@example.com", Some("t1"));
+        let metadata = send_metadata(
+            &value,
+            true,
+            &Some(selection),
+            &["ops@example.com".to_string()],
+        );
+        // The writer emits exactly the established JSON keys.
+        let object = metadata.as_object().unwrap();
+        let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec![
+                "archiveOnSend",
+                "attachmentNames",
+                "bcc",
+                "bodyText",
+                "bodyTruncated",
+                "cc",
+                "draftId",
+                "from",
+                "newRecipients",
+                "revision",
+                "schedule",
+                "scheduleSummary",
+                "subject",
+                "threadId",
+                "to",
+            ]
+        );
+        let parsed: SendApprovalMetadata = serde_json::from_value(metadata.clone()).unwrap();
+        assert_eq!(parsed.draft_id, "d1");
+        assert_eq!(parsed.revision, 3);
+        assert_eq!(parsed.from, "you@example.com");
+        assert_eq!(parsed.to, "jane@example.com");
+        assert_eq!(parsed.subject, "Hi");
+        assert_eq!(parsed.body_text, "hello");
+        assert!(parsed.archive_on_send);
+        assert_eq!(parsed.new_recipients, vec!["ops@example.com".to_string()]);
+        assert_eq!(parsed.thread_id.as_deref(), Some("t1"));
+        assert_eq!(
+            parsed.schedule_summary.as_deref(),
+            Some("Scheduled for 2026-12-28T09:00 (America/New_York)")
+        );
+        let schedule = parsed.schedule.expect("schedule");
+        assert_eq!(schedule.local_time, "2026-12-28T09:00");
+        assert_eq!(schedule.time_zone, "America/New_York");
+        assert_eq!(schedule.offset_seconds, Some(-18_000));
+        let intent = send_intent_from_metadata(&metadata).unwrap();
+        let scheduled = intent.schedule.expect("intent schedule");
+        assert_eq!(scheduled.local_time, "2026-12-28T09:00");
+        assert_eq!(scheduled.time_zone, "America/New_York");
+        assert_eq!(scheduled.offset_seconds, Some(-18_000));
     }
 
     #[test]
@@ -1587,7 +1693,7 @@ mod tests {
 
     async fn call(context: &ToolContext, name: &str, args: serde_json::Value) -> ToolReturn {
         let object = args.as_object().cloned().expect("args object");
-        super::dispatch(context, name, Some(object)).await
+        crate::mcp::tools::dispatch(context, name, Some(object)).await
     }
 
     fn structured<T: serde::de::DeserializeOwned>(ret: &ToolReturn) -> T {

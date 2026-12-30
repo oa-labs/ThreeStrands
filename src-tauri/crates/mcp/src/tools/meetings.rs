@@ -13,8 +13,9 @@
 //! that is excluded, trashed, or missing refuses as "note not found".
 
 use super::{
-    check_id, emit_workspace_changed, fail, input_schema, map_db_error, ok, organize_access_ok,
-    organize_annotations, output_schema, parse, read_annotations, WorkspaceKind, UNTRUSTED_GUARD,
+    calendar_tool_enabled, check_id, emit_workspace_changed, fail, input_schema, map_db_error, ok,
+    organize_access_ok, organize_annotations, output_schema, parse, read_access_ok,
+    read_annotations, WorkspaceKind, UNTRUSTED_GUARD,
 };
 use crate::db::mcp::McpActivityOutcome;
 use crate::db::meeting_follow_through::{AcceptedFollowThrough, FollowThroughDestination};
@@ -442,45 +443,72 @@ pub struct SaveMeetingFollowThroughOut {
 
 // ---- definitions -----------------------------------------------------------
 
-pub fn tool_definitions() -> Vec<Tool> {
-    vec![
-        define_read(
-            "list_recordings",
-            "List meeting recordings for one event, or recent recordings across the visible accounts (ad-hoc recordings with no event included). Recordings of hidden calendar accounts are never listed.",
-            input_schema::<ListRecordingsIn>(),
-            output_schema::<ListRecordingsOut>(),
-        ),
-        define_read(
-            "get_recording_transcript",
-            "Read one recording's transcript page by page (speaker labels included when the recording has them). Each line's text is capped at 60,000 characters. A recording of a hidden calendar account answers as not found.",
-            input_schema::<GetRecordingTranscriptIn>(),
-            output_schema::<GetRecordingTranscriptOut>(),
-        ),
-        define_read(
-            "get_meeting_context",
-            "Read everything on this device about one meeting occurrence: its notes, earlier occurrences, related mail, open commitments, promises, and files. Mail is scoped to the visible accounts and notes marked Exclude from AI are stripped from every section.",
-            input_schema::<GetMeetingContextIn>(),
-            output_schema::<GetMeetingContextOut>(),
-        ),
-        define_write(
-            "save_meeting_follow_through",
-            "Save the reviewed follow-through for a meeting into one of its occurrence notes: decisions, round tasks, checklist items, and waiting-for tasks. Retrying with the same operationId returns the first result without writing again. A destination note that is missing, trashed, or marked Exclude from AI answers as not found.",
-            input_schema::<SaveMeetingFollowThroughIn>(),
-            output_schema::<SaveMeetingFollowThroughOut>(),
-        ),
-    ]
+fn define_list_recordings() -> Tool {
+    define_read(
+        "list_recordings",
+        "List meeting recordings for one event, or recent recordings across the visible accounts (ad-hoc recordings with no event included). Recordings of hidden calendar accounts are never listed.",
+        input_schema::<ListRecordingsIn>(),
+        output_schema::<ListRecordingsOut>(),
+    )
 }
 
-const KNOWN_TOOLS: &[&str] = &[
-    "list_recordings",
-    "get_recording_transcript",
-    "get_meeting_context",
-    "save_meeting_follow_through",
+fn define_get_recording_transcript() -> Tool {
+    define_read(
+        "get_recording_transcript",
+        "Read one recording's transcript page by page (speaker labels included when the recording has them). Each line's text is capped at 60,000 characters. A recording of a hidden calendar account answers as not found.",
+        input_schema::<GetRecordingTranscriptIn>(),
+        output_schema::<GetRecordingTranscriptOut>(),
+    )
+}
+
+fn define_get_meeting_context() -> Tool {
+    define_read(
+        "get_meeting_context",
+        "Read everything on this device about one meeting occurrence: its notes, earlier occurrences, related mail, open commitments, promises, and files. Mail is scoped to the visible accounts and notes marked Exclude from AI are stripped from every section.",
+        input_schema::<GetMeetingContextIn>(),
+        output_schema::<GetMeetingContextOut>(),
+    )
+}
+
+fn define_save_meeting_follow_through() -> Tool {
+    define_write(
+        "save_meeting_follow_through",
+        "Save the reviewed follow-through for a meeting into one of its occurrence notes: decisions, round tasks, checklist items, and waiting-for tasks. Retrying with the same operationId returns the first result without writing again. A destination note that is missing, trashed, or marked Exclude from AI answers as not found.",
+        input_schema::<SaveMeetingFollowThroughIn>(),
+        output_schema::<SaveMeetingFollowThroughOut>(),
+    )
+}
+
+crate::mcp_handler!(handle_list_recordings, list_recordings);
+crate::mcp_handler!(handle_get_recording_transcript, get_recording_transcript);
+crate::mcp_handler!(handle_get_meeting_context, get_meeting_context);
+crate::mcp_handler!(
+    handle_save_meeting_follow_through,
+    save_meeting_follow_through
+);
+
+pub(super) const TOOLS: &[super::ToolSpec] = &[
+    crate::mcp_tool_spec!(
+        "list_recordings",
+        define_list_recordings,
+        handle_list_recordings
+    ),
+    crate::mcp_tool_spec!(
+        "get_recording_transcript",
+        define_get_recording_transcript,
+        handle_get_recording_transcript
+    ),
+    crate::mcp_tool_spec!(
+        "get_meeting_context",
+        define_get_meeting_context,
+        handle_get_meeting_context
+    ),
+    crate::mcp_tool_spec!(
+        "save_meeting_follow_through",
+        define_save_meeting_follow_through,
+        handle_save_meeting_follow_through
+    ),
 ];
-
-pub fn is_known_tool(name: &str) -> bool {
-    KNOWN_TOOLS.contains(&name)
-}
 
 fn define_read(
     name: &'static str,
@@ -510,28 +538,6 @@ fn define_write(
 }
 
 // ---- helpers ---------------------------------------------------------------
-
-fn read_ok(context: &ToolContext) -> Result<(), super::ToolReturn> {
-    context
-        .require_access(crate::db::mcp::McpAccessLevel::ReadOnly)
-        .map_err(|error| fail(error, McpActivityOutcome::Refused, None, None, None))
-}
-
-/// Every meetings tool honors the calendar toggle in Settings →
-/// Connected Assistants.
-fn calendar_tool_enabled(context: &ToolContext) -> Result<(), super::ToolReturn> {
-    if context.settings_snapshot().calendar_enabled {
-        Ok(())
-    } else {
-        Err(fail(
-            "calendar is turned off in Settings → Connected Assistants",
-            McpActivityOutcome::Refused,
-            None,
-            None,
-            None,
-        ))
-    }
-}
 
 fn notes_tool_enabled(context: &ToolContext) -> Result<(), super::ToolReturn> {
     if context.settings_snapshot().notes_enabled {
@@ -575,27 +581,13 @@ async fn recording_event_visible(context: &ToolContext, recording: &MeetingRecor
 
 // ---- dispatch --------------------------------------------------------------
 
-pub async fn dispatch(
-    context: &ToolContext,
-    name: &str,
-    arguments: Option<JsonObject>,
-) -> super::ToolReturn {
-    match name {
-        "list_recordings" => list_recordings(context, arguments).await,
-        "get_recording_transcript" => get_recording_transcript(context, arguments).await,
-        "get_meeting_context" => get_meeting_context(context, arguments).await,
-        "save_meeting_follow_through" => save_meeting_follow_through(context, arguments).await,
-        other => refused(format!("unknown tool: {other}")),
-    }
-}
-
 // ---- list_recordings ---------------------------------------------------------
 
 async fn list_recordings(
     context: &ToolContext,
     arguments: Option<JsonObject>,
 ) -> super::ToolReturn {
-    if let Err(ret) = read_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     if let Err(ret) = calendar_tool_enabled(context) {
@@ -694,7 +686,7 @@ async fn get_recording_transcript(
     context: &ToolContext,
     arguments: Option<JsonObject>,
 ) -> super::ToolReturn {
-    if let Err(ret) = read_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     if let Err(ret) = calendar_tool_enabled(context) {
@@ -965,7 +957,7 @@ async fn get_meeting_context(
     context: &ToolContext,
     arguments: Option<JsonObject>,
 ) -> super::ToolReturn {
-    if let Err(ret) = read_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     if let Err(ret) = calendar_tool_enabled(context) {
@@ -1347,7 +1339,7 @@ mod tests {
         args: serde_json::Value,
     ) -> super::super::ToolReturn {
         let object = args.as_object().cloned().unwrap_or_default();
-        dispatch(context, name, Some(object)).await
+        crate::mcp::tools::dispatch(context, name, Some(object)).await
     }
 
     fn structured(ret: &super::super::ToolReturn) -> serde_json::Value {

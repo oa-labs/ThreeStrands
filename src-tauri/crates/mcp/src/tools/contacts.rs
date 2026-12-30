@@ -14,8 +14,8 @@
 //! (`docs/mail-safety-invariants.md`).
 
 use super::{
-    check_id, fail, input_schema, map_db_error, ok, output_schema, parse, read_annotations,
-    scoped_accounts, ToolReturn, UNTRUSTED_GUARD,
+    check_id, fail, input_schema, map_db_error, ok, output_schema, parse, read_access_ok,
+    read_annotations, scoped_accounts, ToolReturn, UNTRUSTED_GUARD,
 };
 use crate::db::mcp::McpActivityOutcome;
 use crate::mcp::host::ToolContext;
@@ -194,45 +194,69 @@ pub struct GetMessageTrustOut {
 
 // ---- definitions -----------------------------------------------------------
 
-pub fn tool_definitions() -> Vec<Tool> {
-    vec![
-        define_read(
-            "get_contact_timeline",
-            "Read one contact's conversation timeline, newest first, scoped to the visible accounts (or one visible accountId).",
-            input_schema::<GetContactTimelineIn>(),
-            output_schema::<GetContactTimelineOut>(),
-        ),
-        define_read(
-            "list_keep_in_touch",
-            "List saved contacts with keep-in-touch reminders or birthdays, soonest reminder first. Contact photos are omitted.",
-            input_schema::<ListKeepInTouchIn>(),
-            output_schema::<ListKeepInTouchOut>(),
-        ),
-        define_read(
-            "get_sender_history",
-            "Read one account's stored history with a sender address: counts, inbox conversations, and the newest conversations outside Trash.",
-            input_schema::<GetSenderHistoryIn>(),
-            output_schema::<SenderHistoryView>(),
-        ),
-        define_read(
-            "get_message_trust",
-            "Read a message's cached sender-trust signals (From domain, Reply-To, and any stored DKIM or S/MIME verdicts) from local storage only. Nothing is verified or fetched.",
-            input_schema::<GetMessageTrustIn>(),
-            output_schema::<GetMessageTrustOut>(),
-        ),
-    ]
+fn define_get_contact_timeline() -> Tool {
+    define_read(
+        "get_contact_timeline",
+        "Read one contact's conversation timeline, newest first, scoped to the visible accounts (or one visible accountId).",
+        input_schema::<GetContactTimelineIn>(),
+        output_schema::<GetContactTimelineOut>(),
+    )
 }
 
-const KNOWN_TOOLS: &[&str] = &[
-    "get_contact_timeline",
-    "list_keep_in_touch",
-    "get_sender_history",
-    "get_message_trust",
+fn define_list_keep_in_touch() -> Tool {
+    define_read(
+        "list_keep_in_touch",
+        "List saved contacts with keep-in-touch reminders or birthdays, soonest reminder first. Contact photos are omitted.",
+        input_schema::<ListKeepInTouchIn>(),
+        output_schema::<ListKeepInTouchOut>(),
+    )
+}
+
+fn define_get_sender_history() -> Tool {
+    define_read(
+        "get_sender_history",
+        "Read one account's stored history with a sender address: counts, inbox conversations, and the newest conversations outside Trash.",
+        input_schema::<GetSenderHistoryIn>(),
+        output_schema::<SenderHistoryView>(),
+    )
+}
+
+fn define_get_message_trust() -> Tool {
+    define_read(
+        "get_message_trust",
+        "Read a message's cached sender-trust signals (From domain, Reply-To, and any stored DKIM or S/MIME verdicts) from local storage only. Nothing is verified or fetched.",
+        input_schema::<GetMessageTrustIn>(),
+        output_schema::<GetMessageTrustOut>(),
+    )
+}
+
+crate::mcp_handler!(handle_get_contact_timeline, get_contact_timeline);
+crate::mcp_handler!(handle_list_keep_in_touch, list_keep_in_touch);
+crate::mcp_handler!(handle_get_sender_history, get_sender_history);
+crate::mcp_handler!(handle_get_message_trust, get_message_trust);
+
+pub(super) const TOOLS: &[super::ToolSpec] = &[
+    crate::mcp_tool_spec!(
+        "get_contact_timeline",
+        define_get_contact_timeline,
+        handle_get_contact_timeline
+    ),
+    crate::mcp_tool_spec!(
+        "list_keep_in_touch",
+        define_list_keep_in_touch,
+        handle_list_keep_in_touch
+    ),
+    crate::mcp_tool_spec!(
+        "get_sender_history",
+        define_get_sender_history,
+        handle_get_sender_history
+    ),
+    crate::mcp_tool_spec!(
+        "get_message_trust",
+        define_get_message_trust,
+        handle_get_message_trust
+    ),
 ];
-
-pub fn is_known_tool(name: &str) -> bool {
-    KNOWN_TOOLS.contains(&name)
-}
 
 fn define_read(
     name: &'static str,
@@ -250,12 +274,6 @@ fn define_read(
 }
 
 // ---- helpers ---------------------------------------------------------------
-
-fn read_ok(context: &ToolContext) -> Result<(), ToolReturn> {
-    context
-        .require_access(crate::db::mcp::McpAccessLevel::ReadOnly)
-        .map_err(|error| fail(error, McpActivityOutcome::Refused, None, None, None))
-}
 
 /// The two contact tools honor the Settings → Connected Assistants toggle;
 /// the two mail tools do not check it.
@@ -407,24 +425,10 @@ fn check_email(email: &str) -> Result<(), ToolReturn> {
 
 // ---- dispatch --------------------------------------------------------------
 
-pub async fn dispatch(
-    context: &ToolContext,
-    name: &str,
-    arguments: Option<JsonObject>,
-) -> ToolReturn {
-    match name {
-        "get_contact_timeline" => get_contact_timeline(context, arguments).await,
-        "list_keep_in_touch" => list_keep_in_touch(context, arguments).await,
-        "get_sender_history" => get_sender_history(context, arguments).await,
-        "get_message_trust" => get_message_trust(context, arguments).await,
-        other => refused(format!("unknown tool: {other}")),
-    }
-}
-
 // ---- get_contact_timeline ----------------------------------------------------
 
 async fn get_contact_timeline(context: &ToolContext, arguments: Option<JsonObject>) -> ToolReturn {
-    if let Err(ret) = read_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     if let Err(ret) = contacts_enabled(context) {
@@ -476,7 +480,7 @@ async fn get_contact_timeline(context: &ToolContext, arguments: Option<JsonObjec
 // ---- list_keep_in_touch ------------------------------------------------------
 
 async fn list_keep_in_touch(context: &ToolContext, arguments: Option<JsonObject>) -> ToolReturn {
-    if let Err(ret) = read_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     if let Err(ret) = contacts_enabled(context) {
@@ -514,7 +518,7 @@ async fn list_keep_in_touch(context: &ToolContext, arguments: Option<JsonObject>
 // ---- get_sender_history ------------------------------------------------------
 
 async fn get_sender_history(context: &ToolContext, arguments: Option<JsonObject>) -> ToolReturn {
-    if let Err(ret) = read_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     let input: GetSenderHistoryIn = match parse(arguments) {
@@ -562,7 +566,7 @@ async fn get_sender_history(context: &ToolContext, arguments: Option<JsonObject>
 // ---- get_message_trust -------------------------------------------------------
 
 async fn get_message_trust(context: &ToolContext, arguments: Option<JsonObject>) -> ToolReturn {
-    if let Err(ret) = read_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     let input: GetMessageTrustIn = match parse(arguments) {
@@ -695,7 +699,7 @@ mod tests {
         args: serde_json::Value,
     ) -> super::super::ToolReturn {
         let object = args.as_object().cloned().unwrap_or_default();
-        dispatch(context, name, Some(object)).await
+        crate::mcp::tools::dispatch(context, name, Some(object)).await
     }
 
     fn structured(ret: &super::super::ToolReturn) -> serde_json::Value {

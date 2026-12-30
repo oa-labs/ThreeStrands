@@ -1826,7 +1826,7 @@ async fn drafts_markdown_reply_via_cached_message_and_hidden_refused() {
         )
         .await,
     );
-    assert_eq!(reply.draft.mode, "reply");
+    assert_eq!(reply.draft.mode, crate::mcp::schema::DraftMode::Reply);
     assert!(
         reply.draft.body_text.starts_with("Thanks"),
         "{}",
@@ -2499,6 +2499,10 @@ async fn calendar_off_hides_tools_and_refuses_calls() {
         "create_event",
         "update_event",
         "respond_to_event",
+        "list_recordings",
+        "get_recording_transcript",
+        "get_meeting_context",
+        "save_meeting_follow_through",
     ] {
         assert!(!names.contains(&hidden), "{hidden} must be hidden");
     }
@@ -2519,6 +2523,25 @@ async fn calendar_off_hides_tools_and_refuses_calls() {
         "{}",
         text_of(&refused)
     );
+    for tool in [
+        "list_recordings",
+        "get_recording_transcript",
+        "get_meeting_context",
+        "save_meeting_follow_through",
+    ] {
+        let refused = call_json(&client, tool, serde_json::json!({})).await;
+        assert_eq!(
+            refused.is_error,
+            Some(true),
+            "{tool} must refuse while the calendar feature is off"
+        );
+        assert!(
+            text_of(&refused).contains("turned off in Settings"),
+            "{}: {}",
+            tool,
+            text_of(&refused)
+        );
+    }
     shutdown(client, handle).await;
 }
 
