@@ -38,7 +38,7 @@ export function AiUsageSummary({
 }) {
   const [rows, setRows] = useState<AiUsageDay[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const { effectivePrices: prices } = useAiPrices();
+  const { effectivePrices: prices, syncError } = useAiPrices();
   const models = [...new Set([model, fastModel.trim()].filter(Boolean))];
 
   useEffect(() => {
@@ -57,6 +57,7 @@ export function AiUsageSummary({
     `${plural(totals.requests, "request")} · ${formatTokens(totals.inputTokens + totals.outputTokens)} tokens · ${formatUsd(totals.costUsd)}${totals.unpricedRequests > 0 ? "+" : ""}`;
 
   return <section className="ai-usage" aria-label={showTotals ? "AI usage" : "AI model prices"}>
+    {syncError ? <p className="form-error" role="alert">{syncError}</p> : null}
     {showTotals ? <>
       <h3>Usage</h3>
       {error ? <p className="form-error" role="alert">{error}</p> : null}
@@ -82,7 +83,7 @@ function ModelPrices({ provider, model, customEndpointId }: { provider: AiProvid
   const hintId = useId();
   // Subscribe so a catalog arriving asynchronously (or a saved override)
   // re-renders this group; the read helpers below then see fresh tables.
-  useAiPrices();
+  const { syncErrorSeq } = useAiPrices();
   const userPrice = readAiUserPrice(provider, model, customEndpointId);
   const catalogPrice = catalogAiPrice(provider, model, customEndpointId);
   const fromCatalog = catalogPrice !== undefined;
@@ -126,6 +127,18 @@ function ModelPrices({ provider, model, customEndpointId }: { provider: AiProvid
     }
   }, [identity, catalogRateKey, hasUserPrice, provider, model, customEndpointId]);
 
+  // A failed native save rolls the stored price back; resync the fields to
+  // the authoritative value whenever a new sync failure is reported (the
+  // effect above cannot see a 5 -> 2 rollback while an override stays set).
+  const lastSyncErrorSeqRef = useRef(syncErrorSeq);
+  useEffect(() => {
+    if (lastSyncErrorSeqRef.current === syncErrorSeq) return;
+    lastSyncErrorSeqRef.current = syncErrorSeq;
+    const shownNow = readAiUserPrice(provider, model, customEndpointId) ?? catalogAiPrice(provider, model, customEndpointId);
+    setInputPrice(priceInputValue(shownNow?.inputPerMillion));
+    setOutputPrice(priceInputValue(shownNow?.outputPerMillion));
+  }, [syncErrorSeq, provider, model, customEndpointId]);
+
   const clearOverride = () => {
     saveAiPrice(provider, model, null, customEndpointId);
     if (provider === "custom" && customEndpointId?.trim() && readAiPrices()[aiPriceKey("custom", model)] !== undefined) {
@@ -137,7 +150,7 @@ function ModelPrices({ provider, model, customEndpointId }: { provider: AiProvid
     const parse = (value: string) => value.trim() === "" ? null : Number(value);
     const input = parse(nextInput);
     const output = parse(nextOutput);
-    const valid = (value: number | null) => value === null || (Number.isFinite(value) && value >= 0);
+    const valid = (value: number | null) => value === null || (Number.isFinite(value) && value >= 0 && value <= 1_000_000);
     if (!valid(input) || !valid(output)) return;
     if (input === null && output === null) clearOverride();
     else saveAiPrice(provider, model, { inputPerMillion: input ?? 0, outputPerMillion: output ?? 0 }, customEndpointId);
