@@ -211,43 +211,24 @@ pub(crate) async fn reconnect_calendar_account(
         .auth_config
         .calendar_account_with_client(&email, target_client_id.as_deref())?;
     authorize_interactively(&state, &auth).await?;
-    if should_replace_client {
-        let database = state.database.clone();
-        let target_for_adopt = target_client_id.clone();
-        let email_for_adopt = email.clone();
-        run_database_task(move || {
-            database
-                .adopt_calendar_account_with_client(&email_for_adopt, target_for_adopt.as_deref())
-        })
-        .await?;
-        if auth::scoped_keychain_account(&email, current_client_id.as_deref())
-            != auth::scoped_keychain_account(&email, target_client_id.as_deref())
-        {
-            let email_for_delete = email.clone();
-            let current_for_delete = current_client_id.clone();
-            if let Err(error) = run_database_task(move || {
-                auth::delete_calendar_oauth_keychain_entry(
-                    &email_for_delete,
-                    current_for_delete.as_deref(),
-                )
-            })
-            .await
-            {
-                log::warn!(
-                    target: "threestrands",
-                    "clearing replaced Google calendar token failed: {error}"
-                );
-            }
-        }
-    } else {
-        let database = state.database.clone();
-        let email_for_adopt = email.clone();
-        run_database_task(move || database.adopt_calendar_account(&email_for_adopt)).await?;
-    }
     let database = state.database.clone();
     let replicated = state.replicated_sync.clone();
     let record_id = email.to_ascii_lowercase();
     run_database_task(move || -> AppResult<CalendarAccount> {
+        if should_replace_client {
+            database.adopt_calendar_account_with_client(&email, target_client_id.as_deref())?;
+            if auth::scoped_keychain_account(&email, current_client_id.as_deref())
+                != auth::scoped_keychain_account(&email, target_client_id.as_deref())
+            {
+                if let Err(error) = auth::delete_calendar_oauth_keychain_entry(
+                    &email, current_client_id.as_deref(),
+                ) {
+                    log::warn!(target: "threestrands", "clearing replaced Google calendar token failed: {error}");
+                }
+            }
+        } else {
+            database.adopt_calendar_account(&email)?;
+        }
         let account = database
             .get_calendar_account(&email)?
             .ok_or_else(|| "Calendar account was not saved".to_string())?;
@@ -339,7 +320,7 @@ pub(crate) async fn create_calendar_event(
     create_calendar_event_with(
         &state.auth_config,
         state.database.clone(),
-        Some(&*state.recording),
+        Some(state.recording.clone()),
         request,
     )
     .await
@@ -353,7 +334,7 @@ pub(crate) async fn update_calendar_event(
     update_calendar_event_with(
         &state.auth_config,
         state.database.clone(),
-        Some(&*state.recording),
+        Some(state.recording.clone()),
         request,
     )
     .await
@@ -536,21 +517,16 @@ async fn connected_accounts_blocking(
 
 /// Disconnects the calendar credential (or clears its keychain entry when
 /// no credential can be built) on a blocking thread.
-async fn disconnect_calendar_credential(
-    auth_config: auth::AuthConfig,
-    email: String,
-    calendar_client_id: Option<String>,
+fn disconnect_calendar_credential(
+    auth_config: &auth::AuthConfig,
+    email: &str,
+    calendar_client_id: Option<&str>,
 ) -> AppResult<()> {
-    run_database_task(move || -> AppResult<()> {
-        match auth_config.calendar_account_with_client(&email, calendar_client_id.as_deref()) {
-            Ok(credential) => credential.disconnect()?,
-            Err(_) => {
-                auth::delete_calendar_oauth_keychain_entry(&email, calendar_client_id.as_deref())?
-            }
-        }
-        Ok(())
-    })
-    .await
+    match auth_config.calendar_account_with_client(email, calendar_client_id) {
+        Ok(credential) => credential.disconnect()?,
+        Err(_) => auth::delete_calendar_oauth_keychain_entry(email, calendar_client_id)?,
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -583,14 +559,10 @@ pub(crate) async fn remove_calendar_account(
             )
             .await?;
     }
-    disconnect_calendar_credential(
-        state.auth_config.clone(),
-        email.clone(),
-        calendar_client_id.clone(),
-    )
-    .await?;
+    let auth_config = state.auth_config.clone();
     let database = state.database.clone();
     run_database_task(move || -> AppResult<()> {
+        disconnect_calendar_credential(&auth_config, &email, calendar_client_id.as_deref())?;
         if enrolled {
             database_result(database.disconnect_calendar_account_locally(&email))
         } else {
@@ -650,14 +622,13 @@ pub(crate) async fn remove_synced_calendar_account(
         .await?;
     }
     state.replicated_sync.sync_once().await?;
-    disconnect_calendar_credential(
-        state.auth_config.clone(),
-        email.clone(),
-        calendar_client_id.clone(),
-    )
-    .await?;
+    let auth_config = state.auth_config.clone();
     let database = state.database.clone();
-    run_database_task(move || database_result(database.remove_calendar_account(&email))).await
+    run_database_task(move || -> AppResult<()> {
+        disconnect_calendar_credential(&auth_config, &email, calendar_client_id.as_deref())?;
+        database_result(database.remove_calendar_account(&email))
+    })
+    .await
 }
 
 pub(crate) async fn refresh_tray_schedule_cache(

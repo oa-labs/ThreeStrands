@@ -273,11 +273,16 @@ pub(crate) async fn task_attachment_open(
             return Ok(());
         }
     }
-    let path = state
-        .attachment_reader
-        .write(&filename, &bytes)
-        .map_err(|error| format!("Unable to prepare the file: {error}"))?;
-    open::that(path).map_err(|error| AppError::message(format!("Unable to open the file: {error}")))
+    let reader = state.attachment_reader.clone();
+    tokio::task::spawn_blocking(move || {
+        let path = reader
+            .write(&filename, &bytes)
+            .map_err(|error| AppError::message(format!("Unable to prepare the file: {error}")))?;
+        open::that(path)
+            .map_err(|error| AppError::message(format!("Unable to open the file: {error}")))
+    })
+    .await
+    .map_err(|error| AppError::message(format!("Unable to prepare the file: {error}")))?
 }
 
 /// Saves a copy of a task's file to the configured downloads folder (or

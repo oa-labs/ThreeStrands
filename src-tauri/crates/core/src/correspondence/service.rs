@@ -135,16 +135,6 @@ pub struct Correspondence {
     pub draft_pull_requested: Arc<std::sync::atomic::AtomicBool>,
 }
 
-/// Aborts a blocking job that has not started yet when the awaiting
-/// future is dropped; aborting a started blocking job is a no-op in
-/// Tokio, so a running job finishes with its guards still held.
-struct AbortIfQueued(tokio::task::AbortHandle);
-
-impl Drop for AbortIfQueued {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
 impl Correspondence {
     pub fn resume_schedules(&self) -> AppResult<()> {
         let owner = self.schedule_owner(false).unwrap_or_default();
@@ -194,7 +184,7 @@ impl Correspondence {
     /// not started is aborted, a started job runs to completion with
     /// the guard still held, exactly as the operation would have
     /// under the async lock.
-    pub(super) async fn run_edit_task<T, F>(&self, operation: F) -> AppResult<T>
+    pub(crate) async fn run_edit_task<T, F>(&self, operation: F) -> AppResult<T>
     where
         T: Send + 'static,
         F: FnOnce() -> AppResult<T> + Send + 'static,
@@ -214,11 +204,12 @@ impl Correspondence {
         F: FnOnce() -> AppResult<T> + Send + 'static,
     {
         let edits = self.edits.clone().lock_owned().await;
+        let storage_guards = crate::mail_work::storage_guards().await;
         let job = tokio::task::spawn_blocking(move || {
-            let _guards = (scheduling, edits);
+            let _guards = (scheduling, edits, storage_guards);
             operation()
         });
-        let _abort_if_queued = AbortIfQueued(job.abort_handle());
+        let _abort_if_queued = crate::mail_work::AbortIfQueued(job.abort_handle());
         job.await.map_err(|error| {
             AppError::message(format!("Edit task stopped unexpectedly: {error}"))
         })?
@@ -1034,12 +1025,14 @@ impl Correspondence {
                 .await?;
             let database = self.database.clone();
             let message_id = source.message_id.clone();
-            let raw = crate::run_database_task(move || database.message_metadata(&message_id))
-                .await?
-                .ok_or_else(|| AppError::message("Attachment source unavailable"))?;
-            FetchedAttachment::Source(Box::new(
-                serde_json::from_str::<crate::mime::RawMessage>(&raw).map_err(AppError::message)?,
-            ))
+            crate::run_database_task(move || -> AppResult<FetchedAttachment> {
+                let raw = database
+                    .message_metadata(&message_id)?
+                    .ok_or_else(|| AppError::message("Attachment source unavailable"))?;
+                let source = serde_json::from_str(&raw).map_err(AppError::message)?;
+                Ok(FetchedAttachment::Source(Box::new(source)))
+            })
+            .await?
         } else {
             let provider = self.provider_for(&source.account).await?;
             if provider.sender_identity().await? != source.account {
@@ -1416,6 +1409,9 @@ impl Correspondence {
         let account = account.to_string();
         let mode = mode.to_string();
         self.run_edit_task(move || -> AppResult<crate::db::DraftHandoff> {
+            if let Some(existing) = service.database.draft_handoff_status(&handoff_id)? {
+                return Ok(existing);
+            }
             if let Some(source) = &source_id {
                 // Never write a follow-up into a reply the user already started.
                 let thread = service
@@ -1582,9 +1578,12 @@ impl Correspondence {
     /// Take a fresh snapshot each round, including while another account
     /// is still delivering. Only accounts with due work get a worker.
     pub(super) async fn due_deliveries(&self) -> AppResult<DueDeliveries> {
-        let _guard = self.gate.read().await;
-        let service = self.clone();
-        crate::run_database_task(move || service.collect_due_deliveries()).await
+        let guard = self.gate.clone().read_owned().await;
+        crate::mail_work::with_storage_guard(guard, async {
+            let service = self.clone();
+            crate::run_database_task(move || service.collect_due_deliveries()).await
+        })
+        .await
     }
 
     fn collect_due_deliveries(&self) -> AppResult<DueDeliveries> {
@@ -1797,14 +1796,22 @@ impl Correspondence {
             })
             .await?;
         }
-        let sent = self
-            .dispatch_due(
-                &item,
-                at,
-                provider.capabilities().client_saves_sent_copy,
-                |raw, thread| async move { permit.send_once(&raw, thread.as_deref()).await },
-            )
-            .await?;
+        // Keep the guard through this individual claim, delivery, and
+        // outcome record, even if the polling loop is cancelled.
+        let service = self.clone();
+        let dispatch_item = item.clone();
+        let seed_sent_copy = provider.capabilities().client_saves_sent_copy;
+        let guard = crate::mail_work::current_storage_guard();
+        let sent =
+            tokio::spawn(crate::mail_work::with_storage_guard(guard, async move {
+                service.dispatch_due(&dispatch_item, at, seed_sent_copy, |raw, thread| async move {
+                permit.send_once(&raw, thread.as_deref()).await
+            }).await
+            }))
+            .await
+            .map_err(|error| {
+                AppError::message(format!("Delivery task stopped unexpectedly: {error}"))
+            })??;
         if let Some(sent) = sent {
             if let Some(thread_id) = sent.thread_id.as_deref() {
                 let archive = {
@@ -1952,51 +1959,54 @@ impl Correspondence {
         F: FnMut(String) -> Fut,
         Fut: std::future::Future<Output = Option<Arc<dyn MailProvider>>>,
     {
-        let _guard = self.gate.read().await;
-        // Resolve availability before applying the work cap. Otherwise a full
-        // batch belonging to unavailable accounts can starve every later job.
-        let accounts = {
-            let database = self.database.clone();
-            crate::run_database_task(move || database.sent_copy_job_accounts(at)).await?
-        };
-        let mut providers = HashMap::new();
-        for account in accounts {
-            if let Some(provider) = resolve(account.clone()).await {
-                providers.insert(account, provider);
+        let guard = self.gate.clone().read_owned().await;
+        crate::mail_work::with_storage_guard(guard, async {
+            // Resolve availability before applying the work cap. Otherwise a full
+            // batch belonging to unavailable accounts can starve every later job.
+            let accounts = {
+                let database = self.database.clone();
+                crate::run_database_task(move || database.sent_copy_job_accounts(at)).await?
+            };
+            let mut providers = HashMap::new();
+            for account in accounts {
+                if let Some(provider) = resolve(account.clone()).await {
+                    providers.insert(account, provider);
+                }
             }
-        }
-        if providers.is_empty() {
-            return Ok(());
-        }
-        let available: Vec<String> = providers.keys().cloned().collect();
-        // Only eligible jobs load raw MIME, still oldest-first and bounded.
-        let due = {
-            let database = self.database.clone();
-            crate::run_database_task(move || {
-                let available: Vec<&str> = available.iter().map(String::as_str).collect();
-                database.due_sent_copy_jobs(
-                    at,
-                    &available,
-                    crate::provider::imap::SENT_COPY_MAX_JOBS_PER_TICK as i64,
-                )
-            })
-            .await?
-        };
-        for job in due {
-            if let Some(provider) = providers.get(&job.account) {
-                self.run_sent_copy_job(
-                    provider.as_ref(),
-                    &job.id,
-                    &job.raw,
-                    &job.state,
-                    job.attempts,
-                    job.append_attempted,
-                    at,
-                )
-                .await?;
+            if providers.is_empty() {
+                return Ok(());
             }
-        }
-        Ok(())
+            let available: Vec<String> = providers.keys().cloned().collect();
+            // Only eligible jobs load raw MIME, still oldest-first and bounded.
+            let due = {
+                let database = self.database.clone();
+                crate::run_database_task(move || {
+                    let available: Vec<&str> = available.iter().map(String::as_str).collect();
+                    database.due_sent_copy_jobs(
+                        at,
+                        &available,
+                        crate::provider::imap::SENT_COPY_MAX_JOBS_PER_TICK as i64,
+                    )
+                })
+                .await?
+            };
+            for job in due {
+                if let Some(provider) = providers.get(&job.account) {
+                    self.run_sent_copy_job(
+                        provider.as_ref(),
+                        &job.id,
+                        &job.raw,
+                        &job.state,
+                        job.attempts,
+                        job.append_attempted,
+                        at,
+                    )
+                    .await?;
+                }
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// Run ONE Sent-copy job against `provider` and persist its outcome. Taken
@@ -2248,13 +2258,17 @@ impl Correspondence {
                             let service = self.clone();
                             let provider_for = provider_for.clone();
                             let owner = owner.clone();
+                            let profile = crate::mail_work::current_storage_guard();
                             workers
                                 .spawn(async move {
-                                    let _guard = service.gate.read().await;
-                                    let provider = provider_for(account).await;
-                                    service
-                                        .process_due_account(items, owner.as_deref(), provider)
-                                        .await;
+                                    let guard = service.gate.clone().read_owned().await;
+                                    crate::mail_work::with_storage_guard((guard, profile), async {
+                                        let provider = provider_for(account).await;
+                                        service
+                                            .process_due_account(items, owner.as_deref(), provider)
+                                            .await;
+                                    })
+                                    .await;
                                 })
                                 .id()
                         });

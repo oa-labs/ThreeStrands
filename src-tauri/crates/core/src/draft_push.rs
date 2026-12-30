@@ -152,16 +152,23 @@ impl Correspondence {
         {
             return;
         }
-        let _ = tokio::time::timeout(EXIT_PUSH_TIMEOUT, self.push_due_drafts(at)).await;
+        let _ = crate::mail_work::timeout_at(
+            tokio::time::Instant::now() + EXIT_PUSH_TIMEOUT,
+            self.push_due_drafts(at),
+        )
+        .await;
     }
 
     pub async fn push_due_drafts(&self, at: i64) -> Result<(), String> {
-        let _guard = self.draft_pushes.lock().await;
-        let accounts = self
-            .database_task(move |database| database.due_draft_accounts(at))
-            .await?;
-        let providers = self.draft_providers(accounts).await;
-        self.push_due_drafts_with(at, &providers).await
+        let guard = self.draft_pushes.clone().lock_owned().await;
+        crate::mail_work::with_storage_guard(guard, async {
+            let accounts = self
+                .database_task(move |database| database.due_draft_accounts(at))
+                .await?;
+            let providers = self.draft_providers(accounts).await;
+            self.push_due_drafts_with(at, &providers).await
+        })
+        .await
     }
 
     /// Asks the worker to pull every account's server drafts on its next
@@ -176,21 +183,24 @@ impl Correspondence {
         at: i64,
         schedules: &mut HashMap<String, crate::draft_pull::DraftPullSchedule>,
     ) -> Result<(), String> {
-        let _guard = self.draft_pushes.lock().await;
-        let mut accounts: Vec<String> = self.accounts.lock().await.keys().cloned().collect();
-        accounts.extend(
-            self.database_task(move |database| database.due_draft_accounts(at))
-                .await?,
-        );
-        accounts.sort();
-        accounts.dedup();
-        let providers = self.draft_providers(accounts).await;
-        let force = self
-            .draft_pull_requested
-            .swap(false, std::sync::atomic::Ordering::SeqCst);
-        self.push_due_drafts_with(at, &providers).await?;
-        self.pull_due_accounts(at, &providers, schedules, force)
-            .await
+        let guard = self.draft_pushes.clone().lock_owned().await;
+        crate::mail_work::with_storage_guard(guard, async {
+            let mut accounts: Vec<String> = self.accounts.lock().await.keys().cloned().collect();
+            accounts.extend(
+                self.database_task(move |database| database.due_draft_accounts(at))
+                    .await?,
+            );
+            accounts.sort();
+            accounts.dedup();
+            let providers = self.draft_providers(accounts).await;
+            let force = self
+                .draft_pull_requested
+                .swap(false, std::sync::atomic::Ordering::SeqCst);
+            self.push_due_drafts_with(at, &providers).await?;
+            self.pull_due_accounts(at, &providers, schedules, force)
+                .await
+        })
+        .await
     }
 
     async fn draft_providers(

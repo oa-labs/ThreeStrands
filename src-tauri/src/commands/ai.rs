@@ -1415,27 +1415,17 @@ pub(crate) async fn ai_brief_thread(
         brief.analysis.hidden_count
     );
     let database = state.database.clone();
-    let summary = run_database_task({
-        let database = database.clone();
-        let thread_id = thread_id.clone();
-        let revision = revision.clone();
-        let focus_from = focus_from.clone();
-        let provenance = provenance.clone();
-        move || {
-            save_thread_summary(
-                &database,
-                &thread_id,
-                brief.summary,
-                &revision,
-                focus_from.as_deref(),
-                provenance.as_ref(),
-                brief.evidence,
-            )
-        }
-    })
-    .await?;
-    let analysis = run_database_task(move || {
-        cache_thread_analysis(
+    run_database_task(move || -> AppResult<ThreadBriefResult> {
+        let summary = save_thread_summary(
+            &database,
+            &thread_id,
+            brief.summary,
+            &revision,
+            focus_from.as_deref(),
+            provenance.as_ref(),
+            brief.evidence,
+        )?;
+        let analysis = cache_thread_analysis(
             &database,
             &thread_id,
             &revision,
@@ -1443,15 +1433,15 @@ pub(crate) async fn ai_brief_thread(
             true,
             focus_from.as_deref(),
             provenance.as_ref(),
-        )
+        )?;
+        Ok(ThreadBriefResult {
+            summary,
+            analysis,
+            offered_times: brief.offered_times,
+            offered_times_error: brief.offered_times_error,
+        })
     })
-    .await?;
-    Ok(ThreadBriefResult {
-        summary,
-        analysis,
-        offered_times: brief.offered_times,
-        offered_times_error: brief.offered_times_error,
-    })
+    .await
 }
 
 #[tauri::command]

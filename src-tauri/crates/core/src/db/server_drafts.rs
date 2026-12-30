@@ -390,6 +390,9 @@ impl Database {
             let pushed: Option<i64> = tx
                 .query_row("SELECT pushed_revision FROM draft_server_links WHERE draft_id=?1", [&imported.id], |row| row.get(0))
                 .optional()?;
+            if local.is_none() && pushed.is_some() {
+                return Ok(Applied::Unchanged);
+            }
             if let (Some(local), Some(pushed)) = (local, pushed) {
                 if local > pushed {
                     let held = serde_json::to_string(imported).map_err(serialization_error)?;

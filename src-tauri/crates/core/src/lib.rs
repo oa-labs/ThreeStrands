@@ -151,8 +151,16 @@ where
     E: Into<AppError> + Send + 'static,
     F: FnOnce() -> Result<T, E> + Send + 'static,
 {
-    tokio::task::spawn_blocking(operation)
-        .await
+    let guards = mail_work::storage_guards().await;
+    // Scoped correspondence work may record an already accepted provider
+    // operation. Retain its guards until the queued write finishes.
+    let abort_if_queued = guards.0.is_none() && guards.1.is_some();
+    let job = tokio::task::spawn_blocking(move || {
+        let _guards = guards;
+        operation()
+    });
+    let _abort_if_queued = abort_if_queued.then(|| mail_work::AbortIfQueued(job.abort_handle()));
+    job.await
         .map_err(|error| AppError::message(format!("Database task stopped unexpectedly: {error}")))?
         .map_err(Into::into)
 }

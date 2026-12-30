@@ -183,30 +183,34 @@ pub(crate) async fn add_account(
         .auth_config
         .pending_mail_account_with_client(provider, client_id.as_deref())?;
     let email = authorize_interactively(&state, auth.require_oauth_credential()?).await?;
-    let account = {
+    run_account_change(async move {
+        let state = app.state::<AppState>();
+        let account = {
+            let database = state.database.clone();
+            let email_for_adopt = email.clone();
+            run_database_task(move || {
+                database.adopt_mail_account_with_client(
+                    &email_for_adopt,
+                    provider,
+                    client_id.as_deref(),
+                )
+            })
+            .await?
+        };
+        let connected = spawn_synced_account(state.database.clone(), auth, true, app.clone());
+        if let Some(previous) = state.accounts.lock().await.insert(email, connected) {
+            previous.poll_task.abort();
+        }
         let database = state.database.clone();
-        let email_for_adopt = email.clone();
+        let replicated = state.replicated_sync.clone();
+        let account_for_record = account.clone();
         run_database_task(move || {
-            database.adopt_mail_account_with_client(
-                &email_for_adopt,
-                provider,
-                client_id.as_deref(),
-            )
+            record_mail_account_with(&database, &replicated, &account_for_record)
         })
-        .await?
-    };
-    let connected = spawn_synced_account(state.database.clone(), auth, true, app);
-    if let Some(previous) = state.accounts.lock().await.insert(email, connected) {
-        previous.poll_task.abort();
-    }
-    let database = state.database.clone();
-    let replicated = state.replicated_sync.clone();
-    let account_for_record = account.clone();
-    run_database_task(move || {
-        record_mail_account_with(&database, &replicated, &account_for_record)
+        .await?;
+        Ok(account)
     })
-    .await?;
-    Ok(account)
+    .await
 }
 
 /// Autodiscover IMAP/SMTP settings for an email address. Returns `None` when
@@ -400,39 +404,28 @@ pub(crate) async fn test_and_save_imap_account(
     )
     .await?;
 
-    let _guard = state.correspondence.gate.write().await;
-    let auth = state
-        .auth_config
-        .mail_account(MailProviderKind::Imap, &request.email)?;
-    let AccountAuth::Imap(credential) = &auth else {
-        return Err("expected an IMAP credential for an IMAP account".into());
-    };
-    let account = {
-        let database = state.database.clone();
-        let credential = credential.clone();
-        run_database_task(move || -> AppResult<Account> {
-            let previous_password = credential.load().ok();
-            persist_with_imap_password(
-                &credential,
-                Some(&password),
-                previous_password.as_ref(),
-                || save_tested_imap_settings(&database, &request, imap_pinned, smtp_pinned),
-            )
-        })
-        .await?
-    };
-
-    // Polling starts when the mapping review finishes, so the first sync
-    // uses the user's confirmed role destinations.
-
+    let guard = state.correspondence.gate.clone().write_owned().await;
+    let auth_config = state.auth_config.clone();
     let database = state.database.clone();
     let replicated = state.replicated_sync.clone();
-    let account_for_record = account.clone();
-    run_database_task(move || {
-        record_mail_account_with(&database, &replicated, &account_for_record)
+    run_database_task(move || -> AppResult<Account> {
+        let _guard = guard;
+        let auth = auth_config.mail_account(MailProviderKind::Imap, &request.email)?;
+        let AccountAuth::Imap(credential) = &auth else {
+            return Err("expected an IMAP credential for an IMAP account".into());
+        };
+        let previous_password = credential.load().ok();
+        let account = persist_with_imap_password(
+            credential,
+            Some(&password),
+            previous_password.as_ref(),
+            || save_tested_imap_settings(&database, &request, imap_pinned, smtp_pinned),
+        )?;
+        // Polling starts when the mapping review finishes.
+        record_mail_account_with(&database, &replicated, &account)?;
+        Ok(account)
     })
-    .await?;
-    Ok(account)
+    .await
 }
 
 // Persist first; finish_imap_account_setup activates the saved account after

@@ -5100,6 +5100,75 @@ async fn draft_handoff_status_refuses_a_malformed_id() {
     assert!(missing.is_none());
 }
 
+#[tokio::test]
+async fn concurrent_reply_handoffs_return_the_same_draft() {
+    let service = service();
+    let source = serde_json::json!({
+        "id": "handoff-source",
+        "threadId": "handoff-thread",
+        "payload": {
+            "mimeType": "text/plain",
+            "headers": [
+                {"name": "From", "value": "sender@example.net"},
+                {"name": "To", "value": "you@example.com"},
+                {"name": "Subject", "value": "A follow-up"},
+                {"name": "Message-ID", "value": "<handoff@example.net>"}
+            ],
+            "body": {"data": URL_SAFE_NO_PAD.encode("Testing a follow-up")}
+        }
+    });
+    service
+        .database
+        .put_message_metadata("handoff-source", &source.to_string())
+        .unwrap();
+    let handoff = Uuid::new_v4().to_string();
+    let open = || {
+        service.draft_handoff(
+            &handoff,
+            "you@example.com",
+            "reply",
+            Some("handoff-source".into()),
+            HandoffSeed {
+                to: String::new(),
+                cc: String::new(),
+                subject: String::new(),
+                body: "Follow-up from this test.".into(),
+            },
+        )
+    };
+    let (first, second) = tokio::try_join!(open(), open()).unwrap();
+    assert_eq!(first.draft_id, second.draft_id);
+    assert_ne!(first.created, second.created);
+    assert_eq!(service.database.drafts().unwrap().len(), 1);
+}
+
+#[test]
+fn pulling_a_linked_server_copy_does_not_restore_a_queued_draft() {
+    let db = database();
+    let draft = saved(&db);
+    let server = crate::provider::ServerDraft {
+        id: "scheduled-server-draft".into(),
+        version: Some("1".into()),
+    };
+    db.record_draft_pushed(&draft.id, &server, draft.revision)
+        .unwrap();
+    db.queue(
+        &draft.id,
+        draft.revision,
+        false,
+        &[],
+        None,
+        Path::new("/unused"),
+    )
+    .unwrap();
+
+    assert!(matches!(
+        db.apply_server_draft(&draft, &server).unwrap(),
+        crate::draft_pull::Applied::Unchanged
+    ));
+    assert!(db.local_draft(&draft.id).unwrap().is_none());
+}
+
 /// A started edit job holds the owned edit guard until it finishes,
 /// even when its caller is cancelled: the next edit must not start
 /// (and must not interleave with the cancelled job's work) until the

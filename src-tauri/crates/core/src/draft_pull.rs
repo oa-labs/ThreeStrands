@@ -371,46 +371,24 @@ impl Correspondence {
                 }
             }
         };
-        // Discarded here; its copy is about to be deleted, or Undo restores it.
-        enum Base {
-            Import(Option<Draft>),
-            Skip,
-        }
-        let base = {
-            let database = self.database.clone();
-            let lookup = draft_id.clone();
-            let lookup_account = account.to_string();
-            let checked = crate::run_database_task(move || -> Result<Base, String> {
-                if database
-                    .draft_is_discarded(&lookup)
-                    .map_err(|e| e.to_string())?
-                {
-                    return Ok(Base::Skip);
-                }
-                let base = database.local_draft(&lookup).map_err(|e| e.to_string())?;
-                if base.as_ref().is_some_and(|b| b.account != lookup_account) {
-                    return Ok(Base::Skip);
-                }
-                Ok(Base::Import(base))
-            })
-            .await
-            .map_err(|error| error.to_string())?;
-            match checked {
-                Base::Import(base) => base,
-                Base::Skip => return Ok(Applied::Unchanged),
-            }
-        };
-        // Parsing the copy and writing its attachment files, then
-        // applying it, run together on a blocking thread.
-        let database = self.database.clone();
+        let service = self.clone();
         let account = account.to_string();
-        let root = self.root.clone();
-        crate::run_database_task(move || -> Result<Applied, String> {
+        self.run_edit_task(move || {
+            if service.database.draft_is_discarded(&draft_id)?
+                || service.database.draft_left_this_device(&draft_id)?
+            {
+                return Ok(Applied::Unchanged);
+            }
+            let base = service.database.local_draft(&draft_id)?;
+            if base.as_ref().is_some_and(|base| base.account != account) {
+                return Ok(Applied::Unchanged);
+            }
             let imported =
-                draft_from_server_copy(&fetched, &account, &draft_id, base.as_ref(), &root)?;
-            database
-                .apply_server_draft(&imported, &fetched.draft)
-                .map_err(|e| e.to_string())
+                draft_from_server_copy(&fetched, &account, &draft_id, base.as_ref(), &service.root)
+                    .map_err(crate::AppError::message)?;
+            Ok(service
+                .database
+                .apply_server_draft(&imported, &fetched.draft)?)
         })
         .await
         .map_err(|error| error.to_string())

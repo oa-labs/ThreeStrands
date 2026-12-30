@@ -676,23 +676,7 @@ pub(crate) async fn publish_managed_org_channel(
                 .map_err(|_| {
                     AppError::message("Invalid folder source configuration for this channel.")
                 })?;
-            let path = PathBuf::from(cfg.path.trim());
-            let metadata = tokio::fs::metadata(&path).await;
-            let is_dir = metadata.as_ref().is_ok_and(|meta| meta.is_dir());
-            if is_dir || !cfg.path.trim().ends_with(".cbor") {
-                if metadata.is_err() {
-                    tokio::fs::create_dir_all(&path).await.map_err(|err| {
-                        AppError::message(format!("Could not create folder: {err}"))
-                    })?;
-                }
-                if is_dir {
-                    path.join(DEFAULT_MANIFEST_FILENAME)
-                } else {
-                    path
-                }
-            } else {
-                path
-            }
+            folder_manifest_target(cfg.path.trim()).await?
         }
         _ => {
             let Some(file) = rfd::AsyncFileDialog::new()
@@ -805,6 +789,20 @@ fn delete_managed_org_channel_with(
     Ok(())
 }
 
+async fn folder_manifest_target(configured: &str) -> AppResult<PathBuf> {
+    let path = PathBuf::from(configured);
+    match tokio::fs::metadata(&path).await {
+        Ok(metadata) if metadata.is_dir() => Ok(path.join(DEFAULT_MANIFEST_FILENAME)),
+        Err(_) if !configured.ends_with(".cbor") => {
+            tokio::fs::create_dir_all(&path)
+                .await
+                .map_err(|error| AppError::message(format!("Could not create folder: {error}")))?;
+            Ok(path.join(DEFAULT_MANIFEST_FILENAME))
+        }
+        _ => Ok(path),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -814,6 +812,17 @@ mod tests {
 
     use super::*;
     use crate::auth::OAuthApp;
+
+    #[tokio::test]
+    async fn missing_manifest_folder_is_created_and_uses_the_default_filename() {
+        let temp = crate::test_util::TempDir::new();
+        let folder = temp.join("new-manifest-folder");
+        let target = folder_manifest_target(folder.to_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(target, folder.join(DEFAULT_MANIFEST_FILENAME));
+        assert!(tokio::fs::metadata(folder).await.unwrap().is_dir());
+    }
 
     #[derive(Default)]
     struct MemSecrets(Mutex<HashMap<String, String>>);

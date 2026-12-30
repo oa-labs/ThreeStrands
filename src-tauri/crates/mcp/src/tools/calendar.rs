@@ -451,7 +451,7 @@ pub async fn execute_calendar_invitation(
             match crate::services::calendar::create_calendar_event_with(
                 &deps.auth_config,
                 deps.database.clone(),
-                deps.recording_ref(),
+                deps.recording.clone(),
                 request,
             )
             .await
@@ -472,7 +472,7 @@ pub async fn execute_calendar_invitation(
                     match crate::services::calendar::update_calendar_event_with(
                         &deps.auth_config,
                         deps.database.clone(),
-                        deps.recording_ref(),
+                        deps.recording.clone(),
                         request,
                     )
                     .await
@@ -1253,7 +1253,7 @@ async fn create_event(context: &ToolContext, arguments: Option<JsonObject>) -> T
         let created = crate::services::calendar::create_calendar_event_with(
             &deps.auth_config,
             deps.database.clone(),
-            deps.recording_ref(),
+            deps.recording.clone(),
             request,
         )
         .await;
@@ -1361,7 +1361,7 @@ async fn update_event(context: &ToolContext, arguments: Option<JsonObject>) -> T
         let updated = crate::services::calendar::update_calendar_event_with(
             &deps.auth_config,
             deps.database.clone(),
-            deps.recording_ref(),
+            deps.recording.clone(),
             request,
         )
         .await;

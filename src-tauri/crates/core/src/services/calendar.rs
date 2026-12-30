@@ -630,7 +630,7 @@ pub fn validate_calendar_event_fields(
 pub async fn create_calendar_event_with(
     auth_config: &auth::AuthConfig,
     database: Arc<Database>,
-    recording: Option<&crate::recording::runtime::RecordingRuntime>,
+    recording: Option<Arc<crate::recording::runtime::RecordingRuntime>>,
     request: CreateCalendarEventRequest,
 ) -> AppResult<ScheduleEvent> {
     validate_calendar_event_request(&request)?;
@@ -646,43 +646,28 @@ pub async fn create_calendar_event_with(
         return Err("Choose a calendar where you can create events".into());
     }
     let event = calendar::create_event(credential, &request).await?;
-    // An event from a conversation books it: its other offered times are
-    // released. The event already exists, so a hold problem never fails it.
-    if let Some(message_id) = request.source_message_id.as_deref() {
-        // Only a timed event can overlap another conversation's held time.
-        let timed = !event.all_day
-            && chrono::DateTime::parse_from_rfc3339(&event.start).is_ok()
-            && chrono::DateTime::parse_from_rfc3339(&event.end).is_ok();
-        let booked = timed.then(|| crate::db::offered_holds::HoldConflict {
-            title: event.title.clone(),
-            start: event.start.clone(),
-            end: event.end.clone(),
-        });
-        let database_for_release = database.clone();
-        let message_id = message_id.to_string();
-        if let Err(error) = crate::run_database_task(move || {
-            database_for_release.release_offered_holds_for_message(&message_id, booked.as_ref())
-        })
-        .await
-        {
-            log::warn!(target: "offered_holds", "booking did not release offered times: {error}");
-        }
-    }
-    let database_for_cache = database.clone();
     let event_for_cache = event.clone();
-    crate::run_database_task(move || {
-        database_for_cache.cache_note_events(
-            &event_for_cache.account_id,
-            &[],
-            "",
-            "",
-            std::slice::from_ref(&event_for_cache),
-        )
-    })
-    .await?;
-    if let Some(recording) = recording {
-        recording.invalidate_calendar_offers();
-    }
+    crate::run_database_task(move || -> AppResult<()> {
+        // Booking from a conversation releases its other offers.
+        if let Some(message_id) = request.source_message_id.as_deref() {
+            let timed = !event_for_cache.all_day
+                && chrono::DateTime::parse_from_rfc3339(&event_for_cache.start).is_ok()
+                && chrono::DateTime::parse_from_rfc3339(&event_for_cache.end).is_ok();
+            let booked = timed.then(|| crate::db::offered_holds::HoldConflict {
+                title: event_for_cache.title.clone(),
+                start: event_for_cache.start.clone(),
+                end: event_for_cache.end.clone(),
+            });
+            if let Err(error) = database.release_offered_holds_for_message(message_id, booked.as_ref()) {
+                log::warn!(target: "offered_holds", "booking did not release offered times: {error}");
+            }
+        }
+        database.cache_note_events(&event_for_cache.account_id, &[], "", "", std::slice::from_ref(&event_for_cache))?;
+        if let Some(recording) = recording {
+            recording.invalidate_calendar_offers();
+        }
+        Ok(())
+    }).await?;
     Ok(event)
 }
 
@@ -714,7 +699,7 @@ pub async fn writable_calendar_account(
 pub async fn update_calendar_event_with(
     auth_config: &auth::AuthConfig,
     database: Arc<Database>,
-    recording: Option<&crate::recording::runtime::RecordingRuntime>,
+    recording: Option<Arc<crate::recording::runtime::RecordingRuntime>>,
     request: UpdateCalendarEventRequest,
 ) -> AppResult<ScheduleEvent> {
     validate_calendar_event_update(&request)?;
@@ -749,12 +734,12 @@ pub async fn update_calendar_event_with(
                 std::slice::from_ref(&event_for_cache),
             )?;
         }
+        if let Some(recording) = recording {
+            recording.invalidate_calendar_offers();
+        }
         Ok(())
     })
     .await?;
-    if let Some(recording) = recording {
-        recording.invalidate_calendar_offers();
-    }
     Ok(event)
 }
 
