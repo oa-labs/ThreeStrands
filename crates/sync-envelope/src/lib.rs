@@ -267,20 +267,31 @@ where
     if chunks.is_empty() {
         return Err(EnvelopeError::IncompleteMessage);
     }
+    if chunks.len() > limits::MAX_CHUNKS_PER_MESSAGE {
+        return Err(EnvelopeError::TooManyChunks);
+    }
 
     let aead_key =
         crypto::derive_epoch_aead_key(params.k_epoch, params.sync_space_id, params.key_epoch);
 
     let mut seen_message_id: Option<[u8; MESSAGE_ID_LEN]> = None;
     let mut seen_chunk_count: Option<u16> = None;
-    let mut plaintexts_by_index: BTreeMap<u16, Vec<u8>> = BTreeMap::new();
+    let mut expected_hash: Option<[u8; chunk::MESSAGE_HASH_LEN]> = None;
+    let mut total_payload_bytes: usize = 0;
+    let mut payloads_by_index: BTreeMap<u16, Vec<u8>> = BTreeMap::new();
 
     for raw in chunks {
         if raw.len() < HEADER_LEN + NONCE_LEN + TAG_LEN {
             return Err(EnvelopeError::Truncated);
         }
+        if raw.len() > limits::MAX_CHUNK_WIRE_BYTES {
+            return Err(EnvelopeError::ChunkTooLarge);
+        }
         let header_bytes: [u8; HEADER_LEN] = raw[0..HEADER_LEN].try_into().unwrap();
         let header = EnvelopeHeader::decode(&header_bytes)?;
+        if header.chunk_count as usize > limits::MAX_CHUNKS_PER_MESSAGE {
+            return Err(EnvelopeError::TooManyChunks);
+        }
 
         if header.key_epoch != params.key_epoch {
             return Err(EnvelopeError::DecryptionFailed);
@@ -298,7 +309,10 @@ where
             Some(count) if count == header.chunk_count => {}
             Some(_) => return Err(EnvelopeError::IncompleteMessage),
         }
-        if plaintexts_by_index.contains_key(&header.chunk_index) {
+        if chunks.len() != header.chunk_count as usize {
+            return Err(EnvelopeError::IncompleteMessage);
+        }
+        if payloads_by_index.contains_key(&header.chunk_index) {
             return Err(EnvelopeError::IncompleteMessage);
         }
 
@@ -306,22 +320,32 @@ where
         let ciphertext = &raw[HEADER_LEN + NONCE_LEN..];
         let aad = build_aad(&header_bytes, params.sync_space_id);
         let plaintext = crypto::aead_decrypt(&aead_key, &nonce, &aad, ciphertext)?;
-        plaintexts_by_index.insert(header.chunk_index, plaintext);
+        let (hash, payload) = chunk::parse_chunk_plaintext(&plaintext)?;
+        match expected_hash {
+            None => expected_hash = Some(hash),
+            Some(existing) if existing == hash => {}
+            Some(_) => return Err(EnvelopeError::CrossMessageChunk),
+        }
+        total_payload_bytes = total_payload_bytes
+            .checked_add(payload.len())
+            .filter(|&total| total <= limits::MAX_REASSEMBLED_BYTES)
+            .ok_or(EnvelopeError::ReassembledTooLarge)?;
+        payloads_by_index.insert(header.chunk_index, payload.to_vec());
     }
 
     let chunk_count = seen_chunk_count.ok_or(EnvelopeError::IncompleteMessage)?;
-    if plaintexts_by_index.len() != chunk_count as usize {
+    let expected_hash = expected_hash.ok_or(EnvelopeError::IncompleteMessage)?;
+    if payloads_by_index.len() != chunk_count as usize {
         return Err(EnvelopeError::IncompleteMessage);
     }
-    let ordered: Vec<Vec<u8>> = (0..chunk_count)
-        .map(|index| {
-            plaintexts_by_index
-                .remove(&index)
-                .expect("length equality checked above guarantees every index is present")
-        })
-        .collect();
-
-    let full_plaintext = chunk::reassemble_chunks(&ordered)?;
+    let mut full_plaintext = Vec::with_capacity(total_payload_bytes);
+    for index in 0..chunk_count {
+        let payload = payloads_by_index
+            .remove(&index)
+            .expect("length equality checked above guarantees every index is present");
+        full_plaintext.extend_from_slice(&payload);
+    }
+    chunk::verify_reassembled_hash(&full_plaintext, &expected_hash)?;
     let canonical_body = chunk::parse_full_plaintext(&full_plaintext)?;
     let signed: SignedObject<T> = decode_canonical_dag_cbor(&canonical_body)?;
 
@@ -474,5 +498,58 @@ mod canonicality_tests {
             validate_cid_reference("not-a-cid"),
             Err(EnvelopeError::InvalidCidReference)
         ));
+    }
+
+    #[test]
+    fn open_object_rejects_decrypted_payloads_exceeding_max_reassembled_bytes() {
+        let signing_key = SigningKey::generate(&mut os_rng());
+        let verifying_key = signing_key.verifying_key();
+        let sync_space_id = b"space";
+        let k_epoch = [0x42u8; 32];
+        let key_epoch = 1;
+        let aead_key = crypto::derive_epoch_aead_key(&k_epoch, sync_space_id, key_epoch);
+        let payload_len = limits::MAX_CHUNK_PLAINTEXT_BYTES - chunk::MESSAGE_HASH_LEN - 4;
+        let chunk_count = limits::MAX_REASSEMBLED_BYTES / payload_len + 1;
+        assert!(chunk_count <= limits::MAX_CHUNKS_PER_MESSAGE);
+
+        let message_hash = [0x99u8; chunk::MESSAGE_HASH_LEN];
+        let mut plaintext = Vec::with_capacity(limits::MAX_CHUNK_PLAINTEXT_BYTES);
+        plaintext.extend_from_slice(&message_hash);
+        plaintext.extend_from_slice(&(payload_len as u32).to_be_bytes());
+        plaintext.resize(limits::MAX_CHUNK_PLAINTEXT_BYTES, 0);
+
+        let mut chunks = Vec::with_capacity(chunk_count);
+        for index in 0..chunk_count {
+            let header = EnvelopeHeader {
+                object_kind: ObjectKind::Snapshot,
+                cipher_suite: CipherSuite::XChaCha20Poly1305Hkdf,
+                key_epoch,
+                chunk_index: index as u16,
+                chunk_count: chunk_count as u16,
+                message_id: [0x11u8; MESSAGE_ID_LEN],
+            };
+            let header_bytes = header.encode();
+            let aad = build_aad(&header_bytes, sync_space_id);
+            let nonce = [index as u8; NONCE_LEN];
+            let ciphertext = crypto::aead_encrypt(&aead_key, &nonce, &aad, &plaintext);
+            let mut wire = Vec::with_capacity(HEADER_LEN + NONCE_LEN + ciphertext.len());
+            wire.extend_from_slice(&header_bytes);
+            wire.extend_from_slice(&nonce);
+            wire.extend_from_slice(&ciphertext);
+            assert!(wire.len() <= limits::MAX_CHUNK_WIRE_BYTES);
+            chunks.push(wire);
+        }
+
+        let result = open_object::<ReplicaSnapshot>(
+            &chunks,
+            &OpenParams {
+                sync_space_id,
+                k_epoch: &k_epoch,
+                key_epoch,
+                verifying_key: &verifying_key,
+            },
+            ObjectKind::Snapshot,
+        );
+        assert_eq!(result, Err(EnvelopeError::ReassembledTooLarge));
     }
 }

@@ -7,7 +7,8 @@ use threestrands_sync_envelope::limits::{
 };
 use threestrands_sync_envelope::{
     decode_signed_key_rotation, is_valid_mlkem_public_key, seal_to_recipient, try_open_sealed_box,
-    verify_key_rotation, KemRecipient, RosterEntry, SealedEpochKey, VerifyingKey,
+    verify_key_rotation, KemRecipient, RosterEntry, SealedEpochKey, SignedKeyRotation,
+    VerifyingKey,
 };
 
 use super::{EnrollmentError, EnrollmentResult};
@@ -181,24 +182,26 @@ pub fn store_earlier_epoch_keys(
     Ok(())
 }
 
+/// Decodes and verifies a rotation against its own initiator's roster entry —
+/// the same self-consistency check a grant gets. This never establishes trust
+/// in the space; it only keeps arbitrary bytes that happen to decode from
+/// steering the setup choice.
+pub(super) fn decode_self_consistent_rotation(bytes: &[u8]) -> Option<SignedKeyRotation> {
+    let signed = decode_signed_key_rotation(bytes).ok()?;
+    let initiator = signed
+        .rotation
+        .roster
+        .iter()
+        .find(|entry| entry.device_id == signed.rotation.initiator_device_id)?;
+    let verifying_key = roster_entry_verifying_key(initiator).ok()?;
+    verify_key_rotation(&verifying_key, &signed).ok()?;
+    Some(signed)
+}
+
 /// A rotation counts as evidence of a space only when it verifies against
 /// its own initiator's roster entry — the same self-consistency check a
 /// grant gets. This never establishes trust in the space; it only keeps
 /// arbitrary bytes that happen to decode from steering the setup choice.
 pub(super) fn is_self_consistent_rotation(bytes: &[u8]) -> bool {
-    let Ok(signed) = decode_signed_key_rotation(bytes) else {
-        return false;
-    };
-    let Some(initiator) = signed
-        .rotation
-        .roster
-        .iter()
-        .find(|entry| entry.device_id == signed.rotation.initiator_device_id)
-    else {
-        return false;
-    };
-    let Ok(verifying_key) = roster_entry_verifying_key(initiator) else {
-        return false;
-    };
-    verify_key_rotation(&verifying_key, &signed).is_ok()
+    decode_self_consistent_rotation(bytes).is_some()
 }

@@ -124,43 +124,66 @@ fn pad_to_bucket(buf: &mut Vec<u8>) -> Result<(), EnvelopeError> {
     Ok(())
 }
 
+/// Parses one decrypted chunk plaintext into its authenticated message hash
+/// and unpadded payload slice.
+pub(crate) fn parse_chunk_plaintext(
+    plaintext: &[u8],
+) -> Result<([u8; MESSAGE_HASH_LEN], &[u8]), EnvelopeError> {
+    if plaintext.len() < MESSAGE_HASH_LEN + CHUNK_LEN_PREFIX {
+        return Err(EnvelopeError::Malformed);
+    }
+    let hash: [u8; MESSAGE_HASH_LEN] = plaintext[0..MESSAGE_HASH_LEN].try_into().unwrap();
+    let len_start = MESSAGE_HASH_LEN;
+    let len_end = len_start + CHUNK_LEN_PREFIX;
+    let payload_len =
+        u32::from_be_bytes(plaintext[len_start..len_end].try_into().unwrap()) as usize;
+    let payload = plaintext
+        .get(len_end..len_end + payload_len)
+        .ok_or(EnvelopeError::Malformed)?;
+    Ok((hash, payload))
+}
+
+/// Verifies that a reassembled full plaintext matches the hash authenticated
+/// by every chunk.
+pub(crate) fn verify_reassembled_hash(
+    reassembled: &[u8],
+    expected_hash: &[u8; MESSAGE_HASH_LEN],
+) -> Result<(), EnvelopeError> {
+    let actual_hash: [u8; MESSAGE_HASH_LEN] = Sha256::digest(reassembled).into();
+    if actual_hash != *expected_hash {
+        return Err(EnvelopeError::MessageHashMismatch);
+    }
+    Ok(())
+}
+
 /// Reassembles a full plaintext from chunk plaintexts already ordered by
 /// chunk index. Every chunk must authenticate the same message hash; the
 /// reconstructed bytes must themselves hash to that same value.
+#[cfg(test)]
 pub fn reassemble_chunks(ordered_chunk_plaintexts: &[Vec<u8>]) -> Result<Vec<u8>, EnvelopeError> {
     let mut expected_hash: Option<[u8; MESSAGE_HASH_LEN]> = None;
     let mut out = Vec::new();
 
     for plaintext in ordered_chunk_plaintexts {
-        if plaintext.len() < MESSAGE_HASH_LEN + CHUNK_LEN_PREFIX {
-            return Err(EnvelopeError::Malformed);
-        }
-        let hash: [u8; MESSAGE_HASH_LEN] = plaintext[0..MESSAGE_HASH_LEN].try_into().unwrap();
+        let (hash, payload) = parse_chunk_plaintext(plaintext)?;
         match expected_hash {
             None => expected_hash = Some(hash),
             Some(existing) if existing == hash => {}
             Some(_) => return Err(EnvelopeError::CrossMessageChunk),
         }
 
-        let len_start = MESSAGE_HASH_LEN;
-        let len_end = len_start + CHUNK_LEN_PREFIX;
-        let payload_len =
-            u32::from_be_bytes(plaintext[len_start..len_end].try_into().unwrap()) as usize;
-        let payload = plaintext
-            .get(len_end..len_end + payload_len)
-            .ok_or(EnvelopeError::Malformed)?;
-
-        if out.len() + payload.len() > MAX_REASSEMBLED_BYTES {
+        if out
+            .len()
+            .checked_add(payload.len())
+            .is_none_or(|total| total > MAX_REASSEMBLED_BYTES)
+        {
             return Err(EnvelopeError::ReassembledTooLarge);
         }
         out.extend_from_slice(payload);
     }
 
     let expected_hash = expected_hash.ok_or(EnvelopeError::IncompleteMessage)?;
-    let actual_hash: [u8; MESSAGE_HASH_LEN] = Sha256::digest(&out).into();
-    if actual_hash != expected_hash {
-        return Err(EnvelopeError::MessageHashMismatch);
-    }
+    verify_reassembled_hash(&out, &expected_hash)?;
     Ok(out)
 }
 

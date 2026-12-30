@@ -475,3 +475,66 @@ fn random_nonce() -> [u8; 24] {
     rand::Rng::fill_bytes(&mut os_rng(), &mut nonce);
     nonce
 }
+
+#[test]
+fn snapshot_state_sequence_and_lamport_are_bounded_to_i64_max() {
+    use threestrands_sync_envelope::limits::MAX_LOGICAL_CLOCK;
+
+    let (signing_key, k_epoch, sync_space_id, key_epoch) = keys_and_epoch();
+    let verifying_key = signing_key.verifying_key();
+    let s_params = seal_params(
+        &signing_key,
+        &k_epoch,
+        sync_space_id,
+        key_epoch,
+        ObjectKind::Snapshot,
+    );
+    let o_params = open_params(&verifying_key, &k_epoch, sync_space_id, key_epoch);
+
+    let mut at_max = sample_snapshot();
+    at_max.state_sequence = MAX_LOGICAL_CLOCK;
+    at_max.fields[0].values[0].lamport = MAX_LOGICAL_CLOCK;
+    let sealed = seal_snapshot(at_max.clone(), &s_params).unwrap();
+    at_max.canonicalize();
+    assert_eq!(open_snapshot(&sealed.chunks, &o_params).unwrap(), at_max);
+
+    for invalid in [MAX_LOGICAL_CLOCK + 1, u64::MAX] {
+        let mut bad_seq = sample_snapshot();
+        bad_seq.state_sequence = invalid;
+        assert_eq!(
+            seal_snapshot(bad_seq.clone(), &s_params).err(),
+            Some(EnvelopeError::LimitExceeded("snapshot state sequence"))
+        );
+        bad_seq.canonicalize();
+        let (_, sealed_bad_seq) = seal_object(
+            &bad_seq,
+            message_id_for_snapshot(&bad_seq.device_id, bad_seq.state_sequence),
+            &s_params,
+            || [1u8; 24],
+        )
+        .unwrap();
+        assert_eq!(
+            open_snapshot(&sealed_bad_seq.chunks, &o_params),
+            Err(EnvelopeError::LimitExceeded("snapshot state sequence"))
+        );
+
+        let mut bad_lamport = sample_snapshot();
+        bad_lamport.fields[0].values[0].lamport = invalid;
+        assert_eq!(
+            seal_snapshot(bad_lamport.clone(), &s_params).err(),
+            Some(EnvelopeError::LimitExceeded("value lamport"))
+        );
+        bad_lamport.canonicalize();
+        let (_, sealed_bad_lamport) = seal_object(
+            &bad_lamport,
+            message_id_for_snapshot(&bad_lamport.device_id, bad_lamport.state_sequence),
+            &s_params,
+            || [1u8; 24],
+        )
+        .unwrap();
+        assert_eq!(
+            open_snapshot(&sealed_bad_lamport.chunks, &o_params),
+            Err(EnvelopeError::LimitExceeded("value lamport"))
+        );
+    }
+}

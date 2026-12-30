@@ -53,14 +53,35 @@ pub const MAX_CHUNKS_PER_MESSAGE: usize = 4_096;
 /// entry in [`PADDING_BUCKETS`].
 pub const MAX_CHUNK_PLAINTEXT_BYTES: usize = 256 * 1024;
 
+/// Largest wire byte length of a single encrypted envelope chunk:
+/// header, nonce, largest padded plaintext bucket, and AEAD tag.
+pub const MAX_CHUNK_WIRE_BYTES: usize = crate::header::HEADER_LEN
+    + crate::header::NONCE_LEN
+    + MAX_CHUNK_PLAINTEXT_BYTES
+    + crate::header::TAG_LEN;
+
 /// Padding buckets a chunk's plaintext is rounded up into, ascending and
 /// terminating at [`MAX_CHUNK_PLAINTEXT_BYTES`]. Padding hides the exact
 /// content length from anyone observing object sizes in a transport.
 pub const PADDING_BUCKETS: &[usize] = &[4_096, 16_384, 65_536, MAX_CHUNK_PLAINTEXT_BYTES];
 
+/// Largest logical clock value (sequence-vector counter, snapshot value
+/// counter, Lamport clock, or snapshot state sequence) accepted on the wire.
+/// Bounded to `i64::MAX` so signed 64-bit SQLite storage never wraps negative
+/// or disagrees with unsigned in-memory ordering.
+pub const MAX_LOGICAL_CLOCK: u64 = i64::MAX as u64;
+
 /// Most devices one snapshot's causal context may name. Far above any real
 /// sync group; bounds the work a hostile snapshot can cause.
 pub const MAX_SEQUENCE_VECTOR_ENTRIES: usize = 1_024;
+
+/// Most devices one enrollment grant, invitation, or key rotation's roster
+/// may carry. Bounds unauthenticated decode work and key-wrapping fan-out.
+pub const MAX_ROSTER_ENTRIES: usize = 256;
+
+/// Most sealed epoch-key stanzas one key rotation may carry: one per active
+/// device in the roster plus one for the recovery key.
+pub const MAX_SEALED_STANZAS: usize = MAX_ROSTER_ENTRIES + 1;
 
 /// Most earlier-epoch keys one enrollment grant or invitation may carry.
 /// Every join code rotates the epoch, so this bounds how many rotations a

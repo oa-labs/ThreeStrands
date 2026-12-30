@@ -5,11 +5,13 @@
 
 use ed25519_dalek::SigningKey;
 use serde_json::json;
-use threestrands_sync_envelope::header::{HEADER_LEN, NONCE_LEN};
+use threestrands_sync_envelope::header::{EnvelopeHeader, HEADER_LEN, NONCE_LEN, TAG_LEN};
+use threestrands_sync_envelope::limits::{MAX_CHUNKS_PER_MESSAGE, MAX_CHUNK_WIRE_BYTES};
 use threestrands_sync_envelope::os_rng;
 use threestrands_sync_envelope::{
-    open_snapshot, seal_snapshot, DeviceId, EntityType, EnvelopeError, ObjectKind, OpenParams,
-    ReplicaSnapshot, SealParams, SequenceEntry, SnapshotField, SnapshotValue, PROTOCOL_VERSION,
+    open_snapshot, seal_snapshot, CipherSuite, DeviceId, EntityType, EnvelopeError, ObjectKind,
+    OpenParams, ReplicaSnapshot, SealParams, SequenceEntry, SnapshotField, SnapshotValue,
+    PROTOCOL_VERSION,
 };
 
 #[path = "support/mod.rs"]
@@ -362,4 +364,36 @@ fn incomplete_chunk_set_never_applies() {
         },
     );
     assert_eq!(result, Err(EnvelopeError::IncompleteMessage));
+}
+
+#[test]
+fn oversize_chunk_set_and_chunk_wire_bytes_fail_before_decrypting() {
+    let fixture = sealed_fixture();
+    let too_many_chunks = vec![fixture.chunks[0].clone(); MAX_CHUNKS_PER_MESSAGE + 1];
+    assert_eq!(
+        open(&fixture, &too_many_chunks),
+        Err(EnvelopeError::TooManyChunks)
+    );
+
+    let mut oversized_chunk = vec![0u8; MAX_CHUNK_WIRE_BYTES + 1];
+    oversized_chunk[..HEADER_LEN].copy_from_slice(&fixture.chunks[0][..HEADER_LEN]);
+    assert_eq!(
+        open(&fixture, &[oversized_chunk]),
+        Err(EnvelopeError::ChunkTooLarge)
+    );
+
+    let forged_header = EnvelopeHeader {
+        object_kind: ObjectKind::Snapshot,
+        cipher_suite: CipherSuite::XChaCha20Poly1305Hkdf,
+        key_epoch: fixture.key_epoch,
+        chunk_index: 0,
+        chunk_count: (MAX_CHUNKS_PER_MESSAGE + 1) as u16,
+        message_id: [1u8; 8],
+    };
+    let mut forged_chunk = vec![0u8; HEADER_LEN + NONCE_LEN + TAG_LEN];
+    forged_chunk[..HEADER_LEN].copy_from_slice(&forged_header.encode());
+    assert_eq!(
+        open(&fixture, &[forged_chunk]),
+        Err(EnvelopeError::TooManyChunks)
+    );
 }

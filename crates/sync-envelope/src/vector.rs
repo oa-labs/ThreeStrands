@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::EnvelopeError;
 use crate::ids::DeviceId;
-use crate::limits::MAX_SEQUENCE_VECTOR_ENTRIES;
+use crate::limits::{MAX_LOGICAL_CLOCK, MAX_SEQUENCE_VECTOR_ENTRIES};
 
 /// One device's position in a sequence vector: every write `1..=sequence`
 /// from `device_id`. A device absent from a vector is at sequence 0.
@@ -27,6 +27,9 @@ pub fn validate_sequence_vector(entries: &[SequenceEntry]) -> Result<(), Envelop
     for entry in entries {
         if entry.sequence == 0 || previous.is_some_and(|previous| entry.device_id <= *previous) {
             return Err(EnvelopeError::LimitExceeded("sequence vector order"));
+        }
+        if entry.sequence > MAX_LOGICAL_CLOCK {
+            return Err(EnvelopeError::LimitExceeded("sequence vector counter"));
         }
         previous = Some(&entry.device_id);
     }
@@ -77,5 +80,18 @@ mod tests {
             validate_sequence_vector(&vector(MAX_SEQUENCE_VECTOR_ENTRIES + 1)),
             Err(EnvelopeError::LimitExceeded("sequence vector size"))
         ));
+    }
+
+    #[test]
+    fn sequence_counters_are_bounded_to_i64_max() {
+        assert!(validate_sequence_vector(&[entry(1, MAX_LOGICAL_CLOCK)]).is_ok());
+        assert_eq!(
+            validate_sequence_vector(&[entry(1, MAX_LOGICAL_CLOCK + 1)]),
+            Err(EnvelopeError::LimitExceeded("sequence vector counter"))
+        );
+        assert_eq!(
+            validate_sequence_vector(&[entry(1, u64::MAX)]),
+            Err(EnvelopeError::LimitExceeded("sequence vector counter"))
+        );
     }
 }

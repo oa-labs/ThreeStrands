@@ -47,6 +47,9 @@ fn validate_head(head: &DeviceHead) -> Result<(), EnvelopeError> {
     if let Some(cid) = &head.state_cid {
         validate_cid_reference(cid)?;
     }
+    if head.state_sequence > crate::limits::MAX_LOGICAL_CLOCK {
+        return Err(EnvelopeError::LimitExceeded("head state sequence"));
+    }
     if head.state_cid.is_some() != (head.state_sequence > 0) {
         return Err(EnvelopeError::Malformed);
     }
@@ -210,5 +213,33 @@ mod tests {
             verify_device_head(&other.verifying_key(), &signed),
             Err(EnvelopeError::SignatureInvalid)
         );
+    }
+
+    #[test]
+    fn state_sequence_is_bounded_to_i64_max() {
+        let signing_key = SigningKey::generate(&mut os_rng());
+        let mut at_max = sample_head();
+        at_max.state_sequence = crate::limits::MAX_LOGICAL_CLOCK;
+        let signed = sign_device_head(&signing_key, at_max).unwrap();
+        let bytes = encode_signed_head(&signed).unwrap();
+        assert_eq!(decode_signed_head(&bytes).unwrap(), signed);
+
+        for invalid in [crate::limits::MAX_LOGICAL_CLOCK + 1, u64::MAX] {
+            let mut over = sample_head();
+            over.state_sequence = invalid;
+            assert_eq!(
+                sign_device_head(&signing_key, over.clone()),
+                Err(EnvelopeError::LimitExceeded("head state sequence"))
+            );
+            let bytes = canonical_dag_cbor(&SignedDeviceHead {
+                head: over,
+                signature: Signature([0u8; 64]),
+            })
+            .unwrap();
+            assert_eq!(
+                decode_signed_head(&bytes),
+                Err(EnvelopeError::LimitExceeded("head state sequence"))
+            );
+        }
     }
 }

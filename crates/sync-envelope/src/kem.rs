@@ -45,7 +45,7 @@ impl KemRecipient {
 /// enters, not discovered when something is sealed to it.
 pub fn is_valid_mlkem_public_key(bytes: &[u8]) -> bool {
     <[u8; MLKEM_PUBLIC_KEY_LEN]>::try_from(bytes)
-        .is_ok_and(|key| mlkem_encapsulate(&key, &[0u8; 32]).is_some())
+        .is_ok_and(|key| EncapsulationKey::<MlKem768>::new(&key.into()).is_ok())
 }
 
 /// A fresh, random 64-byte ML-KEM seed for a device. Stored beside the

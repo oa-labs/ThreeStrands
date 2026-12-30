@@ -92,6 +92,9 @@ pub fn validate_snapshot(snapshot: &ReplicaSnapshot) -> Result<(), EnvelopeError
     if snapshot.protocol_version != PROTOCOL_VERSION {
         return Err(EnvelopeError::UnsupportedProtocolVersion);
     }
+    if snapshot.state_sequence > limits::MAX_LOGICAL_CLOCK {
+        return Err(EnvelopeError::LimitExceeded("snapshot state sequence"));
+    }
     validate_sequence_vector(&snapshot.context)?;
     if snapshot.fields.len() > limits::MAX_SNAPSHOT_FIELDS {
         return Err(EnvelopeError::LimitExceeded("snapshot field count"));
@@ -122,6 +125,9 @@ pub fn validate_snapshot(snapshot: &ReplicaSnapshot) -> Result<(), EnvelopeError
             }
             if value.counter == 0 || value.counter > seen(&value.device_id) {
                 return Err(EnvelopeError::LimitExceeded("value outside context"));
+            }
+            if value.lamport > limits::MAX_LOGICAL_CLOCK {
+                return Err(EnvelopeError::LimitExceeded("value lamport"));
             }
             if let Some(json) = &value.value {
                 if threestrands_sync_protocol::json_value_bytes(json) > limits::MAX_VALUE_BYTES {

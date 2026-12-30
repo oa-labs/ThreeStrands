@@ -118,7 +118,10 @@ impl ReplicaState {
             if values.windows(2).any(|pair| pair[0].dot == pair[1].dot) {
                 return Err(StateError::DuplicateDot);
             }
-            if values.iter().any(|value| !state.has_seen(value.dot)) {
+            if values
+                .iter()
+                .any(|value| value.dot.counter == 0 || !state.has_seen(value.dot))
+            {
                 return Err(StateError::ValueOutsideContext);
             }
             if state.fields.insert(key, values).is_some() {
@@ -157,7 +160,9 @@ impl ReplicaState {
         values: impl IntoIterator<Item = (String, Option<Value>)>,
     ) -> Dot {
         let counter = self.context.entry(device_id).or_insert(0);
-        *counter += 1;
+        *counter = counter
+            .checked_add(1)
+            .expect("device write counter exhausted");
         let dot = Dot {
             device_id,
             counter: *counter,
@@ -419,6 +424,10 @@ mod tests {
         assert_eq!(
             ReplicaState::from_parts(context.clone(), [(key("title"), vec![])]),
             Err(StateError::EmptyField)
+        );
+        assert_eq!(
+            ReplicaState::from_parts(context.clone(), [(key("title"), vec![value(0)])]),
+            Err(StateError::ValueOutsideContext)
         );
         assert!(ReplicaState::from_parts(context, [(key("title"), vec![value(1)])]).is_ok());
     }

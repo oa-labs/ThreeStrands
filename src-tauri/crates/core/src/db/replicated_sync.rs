@@ -20,6 +20,21 @@ use crate::replicated_sync::{
     decode_id, encode_id, random_id, ChunkIndex, ConfiguredTransport, DeliveryItem, SPACE_ID,
 };
 
+fn state_sequence_to_i64(value: u64) -> DbResult<i64> {
+    if value > threestrands_sync_envelope::limits::MAX_LOGICAL_CLOCK {
+        return Err(DatabaseError::invalid(
+            "Sync state sequence exceeds the protocol limit",
+        ));
+    }
+    i64::try_from(value)
+        .map_err(|_| DatabaseError::invalid("Sync state sequence exceeds the protocol limit"))
+}
+
+fn i64_to_state_sequence(value: i64) -> DbResult<u64> {
+    u64::try_from(value)
+        .map_err(|_| DatabaseError::corrupt("Stored sync state sequence is negative"))
+}
+
 pub fn ensure_space_and_device(tx: &Transaction) -> DbResult<[u8; 16]> {
     tx.execute(
         "INSERT OR IGNORE INTO sync_spaces(id, active_epoch, lamport, enabled) VALUES (?1, 0, 0, 1)",
@@ -238,7 +253,9 @@ impl Database {
                 )
                 .optional()?;
             Ok(match row {
-                Some((sequence, 0, Some(index_cid))) => Some((sequence as u64, index_cid)),
+                Some((sequence, 0, Some(index_cid))) => {
+                    Some((i64_to_state_sequence(sequence)?, index_cid))
+                }
                 _ => None,
             })
         })
@@ -254,17 +271,18 @@ impl Database {
                     |row| row.get(0),
                 )
                 .optional()?;
-            Ok(sequence.unwrap_or(0) as u64)
+            i64_to_state_sequence(sequence.unwrap_or(0))
         })
     }
 
     pub fn record_merged_state(&self, device_id_hex: &str, state_sequence: u64) -> DbResult<()> {
+        let sequence = state_sequence_to_i64(state_sequence)?;
         self.with_connection(|connection| {
             connection.execute(
                 "INSERT INTO sync_remote_states(device_id, state_sequence, merged_at) VALUES (?1, ?2, ?3)
                  ON CONFLICT(device_id) DO UPDATE SET state_sequence=excluded.state_sequence, merged_at=excluded.merged_at
                  WHERE excluded.state_sequence > sync_remote_states.state_sequence",
-                params![device_id_hex, state_sequence as i64, Utc::now().to_rfc3339()],
+                params![device_id_hex, sequence, Utc::now().to_rfc3339()],
             )?;
             Ok(())
         })
@@ -606,6 +624,7 @@ impl Database {
         transports: &[TransportInstanceId],
         snapshot_generation: i64,
     ) -> DbResult<()> {
+        let next = state_sequence_to_i64(next)?;
         self.with_transaction(|tx| {
             // The previous snapshot stays on each transport that has it
             // until that transport's head names this one; see
@@ -638,7 +657,7 @@ impl Database {
             for (cid, kind, chunk_index, chunk_count, bytes) in objects {
                 tx.execute(
                     "INSERT OR IGNORE INTO sync_objects(cid,object_kind,state_sequence,chunk_index,chunk_count,bytes) VALUES (?1,?2,?3,?4,?5,?6)",
-                    params![cid, kind, next as i64, chunk_index, chunk_count, bytes],
+                    params![cid, kind, next, chunk_index, chunk_count, bytes],
                 )?;
                 for transport_id in transports {
                     tx.execute(
@@ -651,7 +670,7 @@ impl Database {
                 "UPDATE sync_local_state
                  SET state_sequence=?1, sealed_epoch=?2
                  WHERE id=1",
-                params![next as i64, key_epoch],
+                params![next, key_epoch],
             )?;
             super::sync_state::clear_dirty_if_generation(tx, snapshot_generation)?;
             Ok(())
@@ -665,11 +684,12 @@ impl Database {
         transport_instance_id: &str,
         head_sequence: u64,
     ) -> DbResult<Vec<String>> {
+        let head_sequence = state_sequence_to_i64(head_sequence)?;
         self.with_connection(|connection| {
             let mut statement = connection
                 .prepare("SELECT cid FROM sync_retired_objects WHERE transport_instance_id=?1 AND state_sequence < ?2")?;
             let rows = statement
-                .query_map(params![transport_instance_id, head_sequence as i64], |row| row.get(0))?
+                .query_map(params![transport_instance_id, head_sequence], |row| row.get(0))?
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(rows)
         })

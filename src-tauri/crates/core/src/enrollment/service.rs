@@ -31,8 +31,8 @@ use crate::replicated_sync::{
 };
 
 use super::crypto::{
-    adopt_epoch_key, is_self_consistent_rotation, kem_recipient_from_bytes,
-    open_earlier_epoch_keys, roster_entry_mlkem, roster_entry_recipient,
+    adopt_epoch_key, decode_self_consistent_rotation, is_self_consistent_rotation,
+    kem_recipient_from_bytes, open_earlier_epoch_keys, roster_entry_mlkem, roster_entry_recipient,
     roster_entry_verifying_key, roster_entry_x25519, seal_earlier_epoch_keys, seal_to,
     store_earlier_epoch_keys, EpochKeyStore,
 };
@@ -1516,10 +1516,7 @@ pub async fn join_with_recovery_phrase(
                 let Ok(bytes) = transport.get_object(&locator.cid).await else {
                     continue;
                 };
-                if !is_self_consistent_rotation(&bytes) {
-                    continue;
-                }
-                let Ok(signed) = decode_signed_key_rotation(&bytes) else {
+                let Some(signed) = decode_self_consistent_rotation(&bytes) else {
                     continue;
                 };
                 if signed.rotation.recovery_ed25519_public.as_slice()

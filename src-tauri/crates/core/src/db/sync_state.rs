@@ -70,6 +70,21 @@ fn entity_has_values(tx: &Transaction, entity_type: EntityType, entity_id: &str)
     )?)
 }
 
+fn clock_to_i64(value: u64, label: &str) -> DbResult<i64> {
+    if value > limits::MAX_LOGICAL_CLOCK {
+        return Err(DatabaseError::invalid(format!(
+            "Sync {label} exceeds the protocol limit"
+        )));
+    }
+    i64::try_from(value)
+        .map_err(|_| DatabaseError::invalid(format!("Sync {label} exceeds the protocol limit")))
+}
+
+fn i64_to_clock(value: i64, label: &str) -> DbResult<u64> {
+    u64::try_from(value)
+        .map_err(|_| DatabaseError::corrupt(format!("Stored sync {label} is negative")))
+}
+
 fn store_value(tx: &Transaction, key: &FieldKey, value: &StateValue) -> DbResult<()> {
     tx.execute(
         "INSERT INTO sync_values(entity_type, entity_id, field, device_id, counter, lamport, value) VALUES (?1,?2,?3,?4,?5,?6,?7)",
@@ -78,8 +93,8 @@ fn store_value(tx: &Transaction, key: &FieldKey, value: &StateValue) -> DbResult
             key.entity_id,
             key.field,
             encode_id(&value.dot.device_id),
-            value.dot.counter as i64,
-            value.lamport as i64,
+            clock_to_i64(value.dot.counter, "counter")?,
+            clock_to_i64(value.lamport, "lamport")?,
             value.value.as_ref().map(Value::to_string),
         ],
     )?;
@@ -110,7 +125,7 @@ fn load_state(tx: &Transaction) -> DbResult<ReplicaState> {
             .map(|(device, counter)| {
                 Ok((
                     decode_id(&device).map_err(DatabaseError::Corrupt)?,
-                    counter as u64,
+                    i64_to_clock(counter, "counter")?,
                 ))
             })
             .collect::<DbResult<_>>()?
@@ -145,9 +160,9 @@ fn load_state(tx: &Transaction) -> DbResult<ReplicaState> {
         fields.entry(key).or_default().push(StateValue {
             dot: Dot {
                 device_id: decode_id(&device).map_err(DatabaseError::Corrupt)?,
-                counter: counter as u64,
+                counter: i64_to_clock(counter, "counter")?,
             },
-            lamport: lamport as u64,
+            lamport: i64_to_clock(lamport, "lamport")?,
             value: value
                 .map(|json| serde_json::from_str(&json))
                 .transpose()
@@ -235,14 +250,32 @@ pub fn record_replicated_write_in_transaction(
         "INSERT OR IGNORE INTO sync_context(device_id, counter) VALUES (?1, 0)",
         params![device_hex],
     )?;
+    let current_counter: i64 = tx.query_row(
+        "SELECT counter FROM sync_context WHERE device_id=?1",
+        params![device_hex],
+        |row| row.get(0),
+    )?;
+    if current_counter < 0 || current_counter as u64 >= limits::MAX_LOGICAL_CLOCK {
+        return Err(DatabaseError::corrupt(
+            "Local sync write counter has reached the protocol limit",
+        ));
+    }
     let counter: i64 = tx.query_row(
         "UPDATE sync_context SET counter = counter + 1 WHERE device_id=?1 RETURNING counter",
         params![device_hex],
         |row| row.get(0),
     )?;
+    let max_lamport = limits::MAX_LOGICAL_CLOCK as i64;
     let lamport: i64 = tx.query_row(
-        "UPDATE sync_spaces SET lamport = lamport + 1 WHERE id=?1 RETURNING lamport",
-        params![crate::replicated_sync::SPACE_ID],
+        "UPDATE sync_spaces
+         SET lamport = CASE
+             WHEN lamport < 0 THEN 1
+             WHEN lamport < ?2 THEN lamport + 1
+             ELSE ?2
+         END
+         WHERE id=?1
+         RETURNING lamport",
+        params![crate::replicated_sync::SPACE_ID, max_lamport],
         |row| row.get(0),
     )?;
     let dot = Dot {
@@ -349,6 +382,13 @@ impl Database {
         remote: &ReplicaState,
     ) -> DbResult<Vec<(EntityType, String)>> {
         self.with_transaction(|tx| {
+            for counter in remote.context().values() {
+                clock_to_i64(*counter, "counter")?;
+            }
+            for value in remote.fields().values().flatten() {
+                clock_to_i64(value.dot.counter, "counter")?;
+                clock_to_i64(value.lamport, "lamport")?;
+            }
             let mut local = load_state(tx)?;
             let context_before = local.context().clone();
             let changed = local.merge(remote);
@@ -376,14 +416,14 @@ impl Database {
                     tx.execute(
                         "INSERT INTO sync_context(device_id, counter) VALUES (?1, ?2)
                          ON CONFLICT(device_id) DO UPDATE SET counter = MAX(counter, excluded.counter)",
-                        params![encode_id(device), *counter as i64],
+                        params![encode_id(device), clock_to_i64(*counter, "counter")?],
                     )?;
                 }
             }
             let newest_lamport = remote.fields().values().flatten().map(|value| value.lamport).max().unwrap_or(0);
             tx.execute(
                 "UPDATE sync_spaces SET lamport = MAX(lamport, ?2) WHERE id=?1",
-                params![crate::replicated_sync::SPACE_ID, newest_lamport as i64],
+                params![crate::replicated_sync::SPACE_ID, clock_to_i64(newest_lamport, "lamport")?],
             )?;
             if !changed.is_empty() || local.context() != &context_before {
                 mark_changed(tx, false)?;
@@ -651,17 +691,16 @@ impl Database {
     pub fn local_state_status(&self) -> DbResult<(bool, u64, Option<u32>)> {
         self.with_transaction(|tx| {
             tx.execute("INSERT OR IGNORE INTO sync_local_state(id) VALUES (1)", [])?;
-            Ok(tx.query_row(
+            let (dirty, state_sequence, sealed_epoch): (bool, i64, Option<u32>) = tx.query_row(
                 "SELECT dirty, state_sequence, sealed_epoch FROM sync_local_state WHERE id=1",
                 [],
-                |row| {
-                    Ok((
-                        row.get::<_, bool>(0)?,
-                        row.get::<_, i64>(1)? as u64,
-                        row.get(2)?,
-                    ))
-                },
-            )?)
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            Ok((
+                dirty,
+                i64_to_clock(state_sequence, "state sequence")?,
+                sealed_epoch,
+            ))
         })
     }
 }
@@ -862,5 +901,148 @@ mod tests {
                 .unwrap(),
             Some(json!("hello"))
         );
+    }
+
+    #[test]
+    fn logical_clock_boundaries_saturate_lamport_and_refuse_overflow() {
+        let db = Database::open_memory();
+        db.set_beta_features_enabled(true).unwrap();
+        db.record_replicated_write(
+            EntityType::Snippet,
+            "s1",
+            &BTreeSet::from(["name".to_string()]),
+            &json!({"name": "local"}),
+        )
+        .unwrap();
+
+        let peer = [0xabu8; 16];
+        let key = FieldKey {
+            entity_type: EntityType::Snippet,
+            entity_id: "s1".to_string(),
+            field: "name".to_string(),
+        };
+
+        // Direct merge with counter or lamport above MAX_LOGICAL_CLOCK is
+        // refused cleanly without mutating SQLite.
+        let bad_counter = ReplicaState::from_parts(
+            BTreeMap::from([(peer, limits::MAX_LOGICAL_CLOCK + 1)]),
+            [(
+                key.clone(),
+                vec![StateValue {
+                    dot: Dot {
+                        device_id: peer,
+                        counter: limits::MAX_LOGICAL_CLOCK + 1,
+                    },
+                    lamport: 1,
+                    value: Some(json!("bad")),
+                }],
+            )],
+        )
+        .unwrap();
+        assert!(matches!(
+            db.merge_replica_state(&bad_counter),
+            Err(DatabaseError::Validation(_))
+        ));
+        assert!(!db
+            .load_replica_state()
+            .unwrap()
+            .context()
+            .contains_key(&peer));
+
+        let bad_lamport = ReplicaState::from_parts(
+            BTreeMap::from([(peer, 1)]),
+            [(
+                key.clone(),
+                vec![StateValue {
+                    dot: Dot {
+                        device_id: peer,
+                        counter: 1,
+                    },
+                    lamport: u64::MAX,
+                    value: Some(json!("bad")),
+                }],
+            )],
+        )
+        .unwrap();
+        assert!(matches!(
+            db.merge_replica_state(&bad_lamport),
+            Err(DatabaseError::Validation(_))
+        ));
+        assert!(!db
+            .load_replica_state()
+            .unwrap()
+            .context()
+            .contains_key(&peer));
+
+        // Merging a peer value at lamport = i64::MAX saturates local lamport
+        // instead of overflowing SQLite INTEGER to REAL, and snapshots still validate.
+        let max_lamport = ReplicaState::from_parts(
+            BTreeMap::from([(peer, 1)]),
+            [(
+                key.clone(),
+                vec![StateValue {
+                    dot: Dot {
+                        device_id: peer,
+                        counter: 1,
+                    },
+                    lamport: limits::MAX_LOGICAL_CLOCK,
+                    value: Some(json!("from-peer")),
+                }],
+            )],
+        )
+        .unwrap();
+        db.merge_replica_state(&max_lamport).unwrap();
+
+        db.record_replicated_write(
+            EntityType::Snippet,
+            "s1",
+            &BTreeSet::from(["name".to_string()]),
+            &json!({"name": "resolved"}),
+        )
+        .unwrap();
+        let (lamport_type, lamport_val): (String, i64) = db
+            .test_connection()
+            .unwrap()
+            .query_row(
+                "SELECT typeof(lamport), lamport FROM sync_spaces WHERE id=?1",
+                params![crate::replicated_sync::SPACE_ID],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(lamport_type, "integer");
+        assert_eq!(lamport_val, i64::MAX);
+        let (snapshot, _) = db
+            .take_local_snapshot(EnvelopeDeviceId::from_bytes([1u8; 16]), 1, 0)
+            .unwrap();
+        threestrands_sync_envelope::validate_snapshot(&snapshot).unwrap();
+        assert_eq!(
+            db.resolve_field_winner(EntityType::Snippet, "s1", "name")
+                .unwrap(),
+            Some(json!("resolved"))
+        );
+
+        // Local counter at MAX_LOGICAL_CLOCK refuses further writes cleanly.
+        db.test_connection()
+            .unwrap()
+            .execute(
+                "UPDATE sync_context SET counter=?1 WHERE device_id IN (SELECT device_id FROM sync_devices WHERE is_self=1)",
+                params![i64::MAX],
+            )
+            .unwrap();
+        assert!(matches!(
+            db.record_replicated_write(
+                EntityType::Snippet,
+                "s1",
+                &BTreeSet::from(["name".to_string()]),
+                &json!({"name": "overflow"}),
+            ),
+            Err(DatabaseError::Corrupt(_))
+        ));
+
+        // record_merged_state refuses state_sequence above MAX_LOGICAL_CLOCK.
+        assert!(matches!(
+            db.record_merged_state(&encode_id(&peer), limits::MAX_LOGICAL_CLOCK + 1),
+            Err(DatabaseError::Validation(_))
+        ));
     }
 }

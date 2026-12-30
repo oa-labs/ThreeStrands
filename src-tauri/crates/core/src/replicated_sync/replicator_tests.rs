@@ -108,6 +108,68 @@ fn conflicted_contact_does_not_block_other_entities_and_is_retried_later() {
     assert_eq!(remote.addresses, vec!["shared@example.com"]);
 }
 
+#[tokio::test]
+async fn pull_device_state_rejects_oversized_chunk_index_and_chunk() {
+    let database = Database::open_memory();
+    let keys = test_keys(&database);
+    let peer_db = Database::open_memory();
+    let peer_keys = test_keys(&peer_db);
+    let transport = FakeTransport::new("shared");
+
+    let index_bytes = serde_json::to_vec(&ChunkIndex {
+        chunk_cids: (0..=MAX_CHUNKS_PER_SNAPSHOT)
+            .map(|i| compute_cid(format!("missing-{i}").as_bytes()))
+            .collect(),
+    })
+    .unwrap();
+    let index_cid = compute_cid(&index_bytes);
+    transport
+        .put_object(&TransportCid(index_cid.clone()), &index_bytes)
+        .await
+        .unwrap();
+    let head = signed_head_for(&peer_keys, 1, Some(index_cid));
+    let err = pull_device_state(
+        &database,
+        &transport,
+        &peer_keys.signing_key.verifying_key(),
+        &keys,
+        &head,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err, "A snapshot's chunk index is malformed");
+
+    let huge_chunk = vec![0u8; threestrands_sync_envelope::limits::MAX_CHUNK_WIRE_BYTES + 1];
+    let huge_cid = compute_cid(&huge_chunk);
+    transport
+        .put_object(&TransportCid(huge_cid.clone()), &huge_chunk)
+        .await
+        .unwrap();
+    let index_bytes = serde_json::to_vec(&ChunkIndex {
+        chunk_cids: vec![huge_cid],
+    })
+    .unwrap();
+    let index_cid = compute_cid(&index_bytes);
+    transport
+        .put_object(&TransportCid(index_cid.clone()), &index_bytes)
+        .await
+        .unwrap();
+    let head = signed_head_for(&peer_keys, 2, Some(index_cid));
+    let err = pull_device_state(
+        &database,
+        &transport,
+        &peer_keys.signing_key.verifying_key(),
+        &keys,
+        &head,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        err,
+        "A fetched snapshot chunk exceeds the maximum chunk size"
+    );
+}
+
 #[test]
 fn a_contact_record_from_an_older_build_keeps_local_birthday_and_keep_in_touch() {
     let db = Database::open_memory();

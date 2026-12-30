@@ -1113,4 +1113,54 @@ mod tests {
             "a v2 device redemption signature must not verify under v1"
         );
     }
+
+    #[test]
+    fn invitation_roster_size_is_bounded_on_sign_and_decode() {
+        let inviter = SigningKey::from_bytes(&[2u8; 32]);
+        let oversized_roster = (0..=crate::limits::MAX_ROSTER_ENTRIES)
+            .map(|index| {
+                let mut id = [0u8; 16];
+                id[..8].copy_from_slice(&(index as u64).to_be_bytes());
+                RosterEntry {
+                    device_id: DeviceId::from_bytes(id),
+                    ed25519_public: ByteBuf::from(vec![1u8; 32]),
+                    x25519_public: ByteBuf::from(vec![2u8; 32]),
+                    mlkem_public: ByteBuf::from(vec![0xffu8; 16]),
+                    status: "active".to_string(),
+                }
+            })
+            .collect();
+        let invitation = Invitation {
+            inviter_device_id: DeviceId::from_bytes([1; 16]),
+            invite_ed25519_public: ByteBuf::from(vec![3u8; 32]),
+            invite_x25519_public: ByteBuf::from(vec![4u8; 32]),
+            invite_mlkem_public: ByteBuf::from(
+                crate::kem::mlkem_encapsulation_key_from_seed(&[0x83; 64]).to_vec(),
+            ),
+            key_epoch: 2,
+            sealed_epoch_key: ByteBuf::from(vec![5u8; 72]),
+            roster: oversized_roster,
+            recovery_ed25519_public: ByteBuf::from(vec![6u8; 32]),
+            recovery_x25519_public: ByteBuf::from(vec![7u8; 32]),
+            recovery_mlkem_public: ByteBuf::from(
+                crate::kem::mlkem_encapsulation_key_from_seed(&[0x84; 64]).to_vec(),
+            ),
+            created_at_ms: 10,
+            expires_at_ms: 20,
+            earlier_epoch_keys: vec![],
+        };
+        assert_eq!(
+            sign_invitation(&inviter, invitation.clone()).unwrap_err(),
+            EnvelopeError::LimitExceeded("roster size")
+        );
+        let bytes = canonical_dag_cbor(&SignedInvitation {
+            invitation,
+            signature: Signature([0u8; 64]),
+        })
+        .unwrap();
+        assert_eq!(
+            decode_signed_invitation(&bytes),
+            Err(EnvelopeError::LimitExceeded("roster size"))
+        );
+    }
 }

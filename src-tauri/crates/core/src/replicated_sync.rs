@@ -704,6 +704,10 @@ pub fn store_epoch_key(key_epoch: u32, key: &[u8; 32]) -> Result<(), String> {
 /// plaintext, and the reassembled snapshot carries its author's signature —
 /// a forged or corrupted index can only ever make `open_snapshot` fail,
 /// never make a wrong snapshot succeed.
+/// Most chunks one sealed snapshot may list. A snapshot holds at most
+/// `MAX_COMPRESSED_BYTES` (about 17 chunks of `MAX_CHUNK_PLAINTEXT_BYTES`).
+const MAX_CHUNKS_PER_SNAPSHOT: usize = 64;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ChunkIndex {
     pub chunk_cids: Vec<String>,
@@ -725,7 +729,12 @@ impl Database {
         if !dirty && sequence > 0 && sealed_epoch == Some(keys.key_epoch) {
             return Ok(false);
         }
-        let next = sequence + 1;
+        let next = sequence
+            .checked_add(1)
+            .filter(|&n| n <= threestrands_sync_envelope::limits::MAX_LOGICAL_CLOCK)
+            .ok_or_else(|| {
+                "Local snapshot state sequence has reached the protocol limit".to_string()
+            })?;
         let (snapshot, snapshot_generation) =
             self.take_local_snapshot(keys.device_id, next, crate::sync_policy::now_ms())?;
         let sealed = match seal_snapshot(
@@ -1114,12 +1123,18 @@ async fn pull_device_state(
         return Err("Fetched chunk index bytes do not match the requested CID".to_string());
     }
     let index: ChunkIndex = serde_json::from_slice(&index_bytes).map_err(display)?;
+    if index.chunk_cids.is_empty() || index.chunk_cids.len() > MAX_CHUNKS_PER_SNAPSHOT {
+        return Err("A snapshot's chunk index is malformed".to_string());
+    }
     let mut chunks = Vec::with_capacity(index.chunk_cids.len());
     for chunk_cid in &index.chunk_cids {
         let bytes = transport
             .get_object(&TransportCid(chunk_cid.clone()))
             .await
             .map_err(display)?;
+        if bytes.len() > threestrands_sync_envelope::limits::MAX_CHUNK_WIRE_BYTES {
+            return Err("A fetched snapshot chunk exceeds the maximum chunk size".to_string());
+        }
         if &compute_cid(&bytes) != chunk_cid {
             return Err("Fetched chunk bytes do not match the requested CID".to_string());
         }
@@ -1338,7 +1353,11 @@ async fn fetch_attachment(
     for (position, cids) in index.parts.iter().enumerate() {
         let mut chunks = Vec::with_capacity(cids.len());
         for cid in cids {
-            chunks.push(fetch_verified_object(transports, cid).await?);
+            let bytes = fetch_verified_object(transports, cid).await?;
+            if bytes.len() > threestrands_sync_envelope::limits::MAX_CHUNK_WIRE_BYTES {
+                return Err("A fetched file chunk exceeds the maximum chunk size".to_string());
+            }
+            chunks.push(bytes);
         }
         let key_epoch = message_key_epoch(&chunks[0]).map_err(display)?;
         let k_epoch = keys.epoch_key(key_epoch).ok_or_else(|| {

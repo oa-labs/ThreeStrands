@@ -13,7 +13,9 @@ use crate::crypto;
 use crate::error::EnvelopeError;
 use crate::ids::{DeviceId, RequestId, Signature};
 use crate::kem::is_valid_mlkem_public_key;
-use crate::limits::{MAX_EARLIER_EPOCH_KEYS, MLKEM_PUBLIC_KEY_LEN};
+use crate::limits::{
+    MAX_EARLIER_EPOCH_KEYS, MAX_ROSTER_ENTRIES, MAX_SEALED_STANZAS, MLKEM_PUBLIC_KEY_LEN,
+};
 use crate::{canonical_dag_cbor, decode_canonical_dag_cbor, SigningKey, VerifyingKey};
 
 const REQUEST_SIGNATURE_DOMAIN: &[u8] =
@@ -57,6 +59,9 @@ pub(crate) fn validate_roster_entry(entry: &RosterEntry) -> Result<(), EnvelopeE
 }
 
 pub(crate) fn validate_roster(roster: &[RosterEntry]) -> Result<(), EnvelopeError> {
+    if roster.len() > MAX_ROSTER_ENTRIES {
+        return Err(EnvelopeError::LimitExceeded("roster size"));
+    }
     for entry in roster {
         validate_roster_entry(entry)?;
     }
@@ -332,6 +337,9 @@ pub struct KeyRotation {
 }
 
 pub(crate) fn validate_key_rotation_body(rotation: &KeyRotation) -> Result<(), EnvelopeError> {
+    if rotation.sealed_stanzas.len() > MAX_SEALED_STANZAS {
+        return Err(EnvelopeError::LimitExceeded("sealed stanza count"));
+    }
     validate_roster(&rotation.roster)?;
     validate_mlkem_public_key(&rotation.recovery_mlkem_public)?;
     Ok(())
@@ -1519,5 +1527,140 @@ mod tests {
             .is_err(),
             "a v2 link must not verify under v1"
         );
+    }
+
+    fn roster_of(count: usize, mlkem: ByteBuf) -> Vec<RosterEntry> {
+        (0..count)
+            .map(|index| {
+                let mut id = [0u8; 16];
+                id[..8].copy_from_slice(&(index as u64).to_be_bytes());
+                RosterEntry {
+                    device_id: DeviceId::from_bytes(id),
+                    ed25519_public: ByteBuf::from(vec![1u8; 32]),
+                    x25519_public: ByteBuf::from(vec![2u8; 32]),
+                    mlkem_public: mlkem.clone(),
+                    status: "active".to_string(),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn roster_size_is_bounded_on_sign_and_decode_before_key_checks() {
+        let signer = SigningKey::generate(&mut os_rng());
+        let good_mlkem = valid_mlkem(0x61);
+
+        for (count, ok) in [
+            (MAX_ROSTER_ENTRIES - 1, true),
+            (MAX_ROSTER_ENTRIES, true),
+            (MAX_ROSTER_ENTRIES + 1, false),
+        ] {
+            let mut grant = sample_grant(&signer, 4, vec![]);
+            grant.roster = roster_of(count, good_mlkem.clone());
+            assert_eq!(
+                sign_enrollment_grant(&signer, grant.clone()).is_ok(),
+                ok,
+                "grant sign roster {count}"
+            );
+            let grant_bytes = canonical_dag_cbor(&SignedEnrollmentGrant {
+                grant,
+                signature: Signature([0u8; 64]),
+            })
+            .unwrap();
+            let decoded_grant = decode_signed_enrollment_grant(&grant_bytes);
+            assert_eq!(decoded_grant.is_ok(), ok, "grant decode roster {count}");
+            if !ok {
+                assert_eq!(
+                    decoded_grant.unwrap_err(),
+                    EnvelopeError::LimitExceeded("roster size")
+                );
+            }
+
+            let mut rotation = sample_rotation(0);
+            rotation.roster = roster_of(count, good_mlkem.clone());
+            assert_eq!(
+                sign_key_rotation(
+                    &signer,
+                    rotation.clone(),
+                    RotationProof::Genesis {
+                        recovery_signing_key: &signer
+                    }
+                )
+                .is_ok(),
+                ok,
+                "rotation sign roster {count}"
+            );
+            let rotation_bytes = canonical_dag_cbor(&SignedKeyRotation {
+                rotation,
+                signature: Signature([0u8; 64]),
+                recovery_anchor: Some(Signature([0u8; 64])),
+                epoch_link: None,
+            })
+            .unwrap();
+            let decoded_rotation = decode_signed_key_rotation(&rotation_bytes);
+            assert_eq!(
+                decoded_rotation.is_ok(),
+                ok,
+                "rotation decode roster {count}"
+            );
+            if !ok {
+                assert_eq!(
+                    decoded_rotation.unwrap_err(),
+                    EnvelopeError::LimitExceeded("roster size")
+                );
+            }
+        }
+
+        // Oversized roster with invalid ML-KEM keys still fails with the
+        // roster limit, proving the bound fires before key validation.
+        let mut oversized_bad = sample_rotation(0);
+        oversized_bad.roster = roster_of(MAX_ROSTER_ENTRIES + 1, ByteBuf::from(vec![0xffu8; 16]));
+        let bytes = canonical_dag_cbor(&SignedKeyRotation {
+            rotation: oversized_bad,
+            signature: Signature([0u8; 64]),
+            recovery_anchor: Some(Signature([0u8; 64])),
+            epoch_link: None,
+        })
+        .unwrap();
+        assert_eq!(
+            decode_signed_key_rotation(&bytes),
+            Err(EnvelopeError::LimitExceeded("roster size"))
+        );
+    }
+
+    #[test]
+    fn rotation_sealed_stanzas_are_bounded_on_sign_and_decode() {
+        let signer = SigningKey::generate(&mut os_rng());
+        for (count, ok) in [
+            (MAX_SEALED_STANZAS - 1, true),
+            (MAX_SEALED_STANZAS, true),
+            (MAX_SEALED_STANZAS + 1, false),
+        ] {
+            let mut rotation = sample_rotation(1);
+            rotation.sealed_stanzas = vec![ByteBuf::from(vec![7u8; 8]); count];
+            let signed = sign_key_rotation(
+                &signer,
+                rotation.clone(),
+                RotationProof::Successor {
+                    previous_k_epoch: &[9u8; 32],
+                },
+            );
+            assert_eq!(signed.is_ok(), ok, "sign sealed_stanzas {count}");
+            let bytes = canonical_dag_cbor(&SignedKeyRotation {
+                rotation,
+                signature: Signature([0u8; 64]),
+                recovery_anchor: None,
+                epoch_link: Some(Signature([0u8; 64])),
+            })
+            .unwrap();
+            let decoded = decode_signed_key_rotation(&bytes);
+            assert_eq!(decoded.is_ok(), ok, "decode sealed_stanzas {count}");
+            if !ok {
+                assert_eq!(
+                    decoded.unwrap_err(),
+                    EnvelopeError::LimitExceeded("sealed stanza count")
+                );
+            }
+        }
     }
 }
