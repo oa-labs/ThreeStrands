@@ -125,6 +125,10 @@ fn write_payload(tx: &Transaction<'_>, note: &Note, changed: &BTreeSet<String>) 
 /// This changes neither the replica nor bodies: title-only links cannot
 /// identify which independently-created note their author meant.
 pub fn reconcile_titles(tx: &Transaction<'_>) -> DbResult<()> {
+    reconcile_changed_titles(tx).map(|_| ())
+}
+
+fn reconcile_changed_titles(tx: &Transaction<'_>) -> DbResult<Vec<String>> {
     let notes = {
         let mut query =
             tx.prepare("SELECT id, title, authored_title FROM notes WHERE trashed=0 ORDER BY id")?;
@@ -142,6 +146,7 @@ pub fn reconcile_titles(tx: &Transaction<'_>) -> DbResult<()> {
     let mut reserved: HashSet<String> =
         notes.iter().map(|(_, _, title)| title_key(title)).collect();
     let mut claimed = HashSet::new();
+    let mut changed = Vec::new();
     for (id, displayed, authored) in notes {
         let mut title = authored.clone();
         if !claimed.insert(title_key(&authored)) {
@@ -168,9 +173,10 @@ pub fn reconcile_titles(tx: &Transaction<'_>) -> DbResult<()> {
                 params![note.id, note.title, title_key(&note.title), note.updated_at],
             )?;
             index(tx, &note)?;
+            changed.push(id);
         }
     }
-    Ok(())
+    Ok(changed)
 }
 
 fn payload_bytes(payload: &Value) -> DbResult<i64> {
@@ -239,7 +245,7 @@ fn store(
     note: &Note,
     sync_bytes: i64,
     changed: Option<&BTreeSet<String>>,
-) -> DbResult<()> {
+) -> DbResult<Vec<String>> {
     let pending = match changed {
         Some(changed) => {
             let mut fields = dirty_fields(tx, &note.id)?;
@@ -315,9 +321,10 @@ fn store(
         )?;
     }
     if titles_changed {
-        reconcile_titles(tx)?;
+        reconcile_changed_titles(tx)
+    } else {
+        Ok(Vec::new())
     }
-    Ok(())
 }
 
 fn index(tx: &Transaction<'_>, note: &Note) -> DbResult<()> {
@@ -1534,7 +1541,7 @@ impl Database {
     /// haven't been recorded yet keeps them. Sync records those changes
     /// before it pulls (see `ReplicatedSync::sync_once`), so this only
     /// guards against a merge that reaches the note first.
-    pub fn upsert_synced_note(&self, id: &str, payload: &Value) -> DbResult<()> {
+    pub fn upsert_synced_note(&self, id: &str, payload: &Value) -> DbResult<Vec<String>> {
         if note_field(payload, "id") != Some(id) {
             return Err(DatabaseError::invalid("Note identity mismatch"));
         }
@@ -1553,7 +1560,7 @@ impl Database {
             .unwrap_or(false);
         self.with_transaction(|tx| {
             if !dirty_fields(tx, id)?.is_empty() {
-                return Ok(());
+                return Ok(Vec::new());
             }
             let now = Utc::now().to_rfc3339();
             let existing = get(tx, id)?;
@@ -1597,7 +1604,7 @@ impl Database {
                 trashed,
             };
             if authored_existing.as_ref() == Some(&note) {
-                return Ok(());
+                return Ok(Vec::new());
             }
             let bytes = payload_bytes(&sync_payload(&note))?;
             store(tx, &note, bytes, None)
@@ -1605,10 +1612,10 @@ impl Database {
     }
 
     /// Removes a note another device deleted.
-    pub fn delete_synced_note(&self, id: &str) -> DbResult<()> {
+    pub fn delete_synced_note(&self, id: &str) -> DbResult<Vec<String>> {
         self.with_transaction(|tx| {
             remove(tx, id)?;
-            reconcile_titles(tx)
+            reconcile_changed_titles(tx)
         })
     }
 

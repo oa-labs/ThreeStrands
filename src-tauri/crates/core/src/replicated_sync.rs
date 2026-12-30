@@ -1007,6 +1007,16 @@ impl Database {
         &self,
         touched: &[(EntityType, String)],
     ) -> Result<Vec<ProjectedEntity>, String> {
+        let mut projected = Vec::new();
+        self.collect_materialized_entities(touched, &mut projected)?;
+        Ok(projected)
+    }
+
+    fn collect_materialized_entities(
+        &self,
+        touched: &[(EntityType, String)],
+        projected: &mut Vec<ProjectedEntity>,
+    ) -> Result<(), String> {
         // A merged snapshot is acknowledged even when an individual local
         // projection cannot yet be applied. Keep those entities durable and
         // retry them on every pull cycle, even when the peer has no newer
@@ -1016,7 +1026,7 @@ impl Database {
         pending.sort_by(|a, b| a.1.cmp(&b.1));
         pending.dedup();
         if pending.is_empty() {
-            return Ok(Vec::new());
+            return Ok(());
         }
         // Contact merges transfer unique email ownership. Apply deleted
         // profiles before retained profiles, regardless of identifier order.
@@ -1038,7 +1048,6 @@ impl Database {
             // Two passes: a dependency that materializes within this same
             // batch (e.g. a calendar account and its selection arriving
             // together) becomes ready on the second pass.
-            let mut projected = Vec::new();
             let mut failed_this_batch = Vec::<(EntityType, String)>::new();
             for _ in 0..2 {
                 let mut still_pending = Vec::new();
@@ -1049,15 +1058,20 @@ impl Database {
                         continue;
                     }
                     match self.materialize_one_entity(*entity_type, entity_id) {
-                        Ok((ProjectionReadiness::Ready, note_id)) => {
-                            self.clear_pending_entity_materialization(*entity_type,entity_id)?;
+                        Ok((ProjectionReadiness::Ready, note_id, renamed_notes)) => {
                             projected.push(ProjectedEntity {
                                 entity_type: *entity_type,
                                 entity_id: entity_id.clone(),
                                 note_id,
                             });
+                            projected.extend(renamed_notes.into_iter().filter(|id| id != entity_id).map(|id| ProjectedEntity {
+                                entity_type: EntityType::Note,
+                                entity_id: id,
+                                note_id: None,
+                            }));
+                            self.clear_pending_entity_materialization(*entity_type,entity_id)?;
                         }
-                        Ok((ProjectionReadiness::Pending { reason }, _)) => {
+                        Ok((ProjectionReadiness::Pending { reason }, _, _)) => {
                             self.remember_pending_entity_materialization(*entity_type,entity_id,&reason)?;
                             still_pending.push(key);
                         }
@@ -1075,7 +1089,7 @@ impl Database {
                     break;
                 }
             }
-            Ok(projected)
+            Ok(())
         })
     }
 
@@ -1083,7 +1097,7 @@ impl Database {
         &self,
         entity_type: EntityType,
         entity_id: &str,
-    ) -> Result<(ProjectionReadiness, Option<String>), String> {
+    ) -> Result<(ProjectionReadiness, Option<String>, Vec<String>), String> {
         let exists = self
             .resolve_field_winner(entity_type, entity_id, ENTITY_EXISTENCE_FIELD)?
             .and_then(|value| value.as_bool())
@@ -1099,8 +1113,9 @@ impl Database {
             } else {
                 None
             };
-            self.materialize_entity(entity_type, entity_id, None, true)?;
-            return Ok((ProjectionReadiness::Ready, note_id));
+            let renamed =
+                self.materialize_entity_with_note_changes(entity_type, entity_id, None, true)?;
+            return Ok((ProjectionReadiness::Ready, note_id, renamed));
         }
 
         let mut payload = serde_json::Map::new();
@@ -1118,9 +1133,16 @@ impl Database {
             _ => payload,
         };
         let readiness = self.check_projection_readiness(entity_type, &payload)?;
-        if readiness == ProjectionReadiness::Ready {
-            self.materialize_entity(entity_type, entity_id, Some(&payload), false)?;
-        }
+        let renamed = if readiness == ProjectionReadiness::Ready {
+            self.materialize_entity_with_note_changes(
+                entity_type,
+                entity_id,
+                Some(&payload),
+                false,
+            )?
+        } else {
+            Vec::new()
+        };
         let note_id = if entity_type == EntityType::NoteAttachment {
             payload
                 .get("noteId")
@@ -1129,7 +1151,7 @@ impl Database {
         } else {
             None
         };
-        Ok((readiness, note_id))
+        Ok((readiness, note_id, renamed))
     }
 }
 
@@ -1146,7 +1168,8 @@ async fn pull_device_state(
     verifying_key: &VerifyingKey,
     keys: &LocalKeys,
     signed_head: &SignedDeviceHead,
-) -> Result<Vec<ProjectedEntity>, String> {
+    projected: &mut Vec<ProjectedEntity>,
+) -> Result<(), String> {
     let head = &signed_head.head;
     let author_hex = encode_id(head.device_id.as_bytes());
     let index_cid = head
@@ -1203,7 +1226,7 @@ async fn pull_device_state(
     let remote = crate::db::sync_state::snapshot_to_state(&snapshot)?;
     let touched = database.merge_replica_state(&remote)?;
     database.record_merged_state(&author_hex, snapshot.state_sequence)?;
-    database.materialize_touched_entities(&touched)
+    database.collect_materialized_entities(&touched, projected)
 }
 
 // ============================ Note attachments ==============================
@@ -1598,6 +1621,17 @@ pub async fn pull_from_transports(
     keys: &LocalKeys,
     transports: &[Arc<dyn SyncTransport>],
 ) -> Result<PullOutcome, String> {
+    let mut outcome = PullOutcome::default();
+    pull_with_projection(database, keys, transports, &mut outcome).await?;
+    Ok(outcome)
+}
+
+async fn pull_with_projection(
+    database: &Database,
+    keys: &LocalKeys,
+    transports: &[Arc<dyn SyncTransport>],
+    outcome: &mut PullOutcome,
+) -> Result<(), String> {
     let roster = database.known_device_roster()?;
     let locators: Vec<HeadLocator> = roster
         .iter()
@@ -1607,14 +1641,11 @@ pub async fn pull_from_transports(
         })
         .collect();
 
-    let mut merged_states = 0usize;
-    let mut failed_transports = 0usize;
-    let mut projected: Vec<ProjectedEntity> = Vec::new();
     for transport in transports {
         let heads = match transport.resolve_heads(&locators).await {
             Ok(heads) => heads,
             Err(_) => {
-                failed_transports += 1;
+                outcome.failed_transports += 1;
                 continue;
             }
         };
@@ -1645,20 +1676,18 @@ pub async fn pull_from_transports(
                 verifying_key,
                 keys,
                 &signed_head,
+                &mut outcome.projected,
             )
             .await
             {
-                Ok(projected_now) => {
-                    merged_states += 1;
-                    projected.extend(projected_now);
-                }
+                Ok(()) => outcome.merged_states += 1,
                 Err(error) => {
                     log::warn!(
                         target: "replicated_sync",
                         "pulling device {author_hex}'s snapshot from transport {} failed: {error}",
                         transport.instance_id().0
                     );
-                    failed_transports += 1;
+                    outcome.failed_transports += 1;
                 }
             }
         }
@@ -1667,18 +1696,14 @@ pub async fn pull_from_transports(
     // Retry projections left pending by an earlier merged snapshot. This is
     // independent of head sequence so an unchanged peer can still converge
     // after a local ownership conflict is resolved.
-    projected.extend(database.materialize_touched_entities(&[])?);
+    database.collect_materialized_entities(&[], &mut outcome.projected)?;
 
     let instance_ids: Vec<TransportInstanceId> = transports
         .iter()
         .map(|transport| transport.instance_id())
         .collect();
     database.enqueue_repair_deliveries(&instance_ids)?;
-    Ok(PullOutcome {
-        merged_states,
-        failed_transports,
-        projected,
-    })
+    Ok(())
 }
 
 // ================================= Health ===================================
@@ -2290,7 +2315,8 @@ impl ReplicatedSync {
         self.database.ensure_protocol_marker_object()?;
 
         let push_result = push_local_state(&self.database, &keys, &transports).await;
-        let pull_result = pull_from_transports(&self.database, &keys, &transports).await;
+        let mut pull = PullOutcome::default();
+        let pull_result = pull_with_projection(&self.database, &keys, &transports, &mut pull).await;
         // Files whose note was deleted on another device while they were
         // being added go before anything downloads them.
         match self.database.delete_orphaned_note_attachments() {
@@ -2351,17 +2377,14 @@ impl ReplicatedSync {
         // these notes and tasks. An idle pull projects nothing and emits
         // nothing here; the periodic loop's status heartbeat in `spawn`
         // is separate and unchanged.
-        if let Ok(pull) = &pull_result {
-            let (note_ids, tasks_changed) =
-                workspace_change_sets(&pull.projected, &fetched_note_ids, task_files_fetched);
-            let events = self.event_sink();
-            emit_workspace_data_changed(&events, &note_ids, tasks_changed);
-        }
+        let (note_ids, tasks_changed) =
+            workspace_change_sets(&pull.projected, &fetched_note_ids, task_files_fetched);
+        emit_workspace_data_changed(&self.event_sink(), &note_ids, tasks_changed);
         let _push = push_result?;
-        let _pull = pull_result?;
+        pull_result?;
         #[cfg(target_os = "android")]
         {
-            if _pull.failed_transports > 0 {
+            if pull.failed_transports > 0 {
                 return Err("Some changes could not be downloaded. Retry sync and check that both apps are up to date.".into());
             }
             if _push.failed > 0 {

@@ -139,6 +139,18 @@ impl Database {
         payload: Option<&Value>,
         deleted: bool,
     ) -> DbResult<()> {
+        self.materialize_entity_with_note_changes(entity_type, entity_id, payload, deleted)
+            .map(|_| ())
+    }
+
+    /// Also reports notes whose display titles changed during reconciliation.
+    pub(crate) fn materialize_entity_with_note_changes(
+        &self,
+        entity_type: EntityType,
+        entity_id: &str,
+        payload: Option<&Value>,
+        deleted: bool,
+    ) -> DbResult<Vec<String>> {
         if deleted {
             match entity_type {
                 EntityType::ScheduledSendSummary => self.delete_scheduled_summary(entity_id)?,
@@ -150,7 +162,7 @@ impl Database {
                 // a device that hasn't updated can't remove a draft here.
                 EntityType::Draft => {}
                 EntityType::Snippet => self.delete_synced_snippet(entity_id)?,
-                EntityType::Note => self.delete_synced_note(entity_id)?,
+                EntityType::Note => return self.delete_synced_note(entity_id),
                 EntityType::NoteAttachment => self.delete_synced_note_attachment(entity_id)?,
                 EntityType::TaskAttachment => self.delete_synced_task_attachment(entity_id)?,
                 EntityType::SplitInbox => self.delete_synced_split(entity_id)?,
@@ -227,7 +239,7 @@ impl Database {
                     }
                     self.upsert_synced_snippet(item)?
                 }
-                EntityType::Note => self.upsert_synced_note(entity_id, payload)?,
+                EntityType::Note => return self.upsert_synced_note(entity_id, payload),
                 EntityType::NoteAttachment => {
                     self.upsert_synced_note_attachment(entity_id, payload)?
                 }
@@ -316,7 +328,7 @@ impl Database {
                 }
             }
         }
-        Ok(())
+        Ok(Vec::new())
     }
 
     pub fn upsert_synced_contact(&self, value: &Value) -> DbResult<()> {

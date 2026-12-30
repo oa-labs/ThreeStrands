@@ -134,6 +134,7 @@ async fn pull_device_state_rejects_oversized_chunk_index_and_chunk() {
         &peer_keys.signing_key.verifying_key(),
         &keys,
         &head,
+        &mut Vec::new(),
     )
     .await
     .unwrap_err();
@@ -161,6 +162,7 @@ async fn pull_device_state_rejects_oversized_chunk_index_and_chunk() {
         &peer_keys.signing_key.verifying_key(),
         &keys,
         &head,
+        &mut Vec::new(),
     )
     .await
     .unwrap_err();
@@ -790,6 +792,13 @@ async fn pull_reports_projected_notes_and_tasks_then_idle_pull_reports_none() {
         .await
         .unwrap();
 
+    let local_id = "zz-local";
+    database_a
+        .upsert_synced_note(
+            local_id,
+            &json!({ "id": local_id, "title": "From B", "body": "" }),
+        )
+        .unwrap();
     let keys_a = test_keys(&database_a);
     trust(&database_a, &keys_b);
     let outcome = pull_from_transports(&database_a, &keys_a, &transports)
@@ -804,6 +813,13 @@ async fn pull_reports_projected_notes_and_tasks_then_idle_pull_reports_none() {
         .projected
         .iter()
         .any(|entity| { entity.entity_type == EntityType::Task && entity.entity_id == task.id }));
+
+    assert_eq!(
+        database_a.get_note(local_id).unwrap().unwrap().title,
+        "From B 2"
+    );
+    let (note_ids, _) = workspace_change_sets(&outcome.projected, &[], false);
+    assert_eq!(note_ids, BTreeSet::from([note.id, local_id.to_string()]));
 
     // Idle: the same snapshot is not merged or projected again.
     let outcome = pull_from_transports(&database_a, &keys_a, &transports)

@@ -662,7 +662,7 @@ describe("TodayWorkspace", () => {
       let checked = false;
       let revision = "r1";
       const reference = { version: 1 as const, kind: "task" as const, id: "m1", note: "n" };
-      vi.mocked(mailClient.listNoteTasks).mockImplementation(async () => [{ id: "note:n:m1", markerId: "m1", noteId: "n", noteTitle: "Project Notes", title: "Prepare proposal", checked, completedAt: checked ? new Date().toISOString() : null, updatedAt: revision, conflicted: false }]);
+      vi.mocked(mailClient.listNoteTasks).mockImplementation(async (completed) => completed && !checked ? [] : [{ id: "note:n:m1", markerId: "m1", noteId: "n", noteTitle: "Project Notes", title: "Prepare proposal", checked, completedAt: checked ? new Date().toISOString() : null, updatedAt: revision, conflicted: false }]);
       vi.mocked(mailClient.planSources).mockImplementation(async (_date, source) => ({ next: null, candidates: source === "notes" && !checked ? [{
         key: planItemKey(reference), title: "Prepare proposal", reason: "noteTask", detail: "Project Notes", accountId: null, due: null, taskId: "note:n:m1", threadId: null,
         contactId: null, goal: null, plannedDays: [], openTasks: null, planned: false, action: { kind: "link", addition: { kind: "link", reference, label: "Prepare proposal" } },
