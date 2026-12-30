@@ -261,6 +261,7 @@ describe("SafeMessage", () => {
     const doc = loadFrameWithHead(frame);
     const srcdoc = frame.srcdoc;
     const [body, signature] = Array.from(doc.querySelectorAll("p"));
+    if (!body || !signature) throw new Error("expected body and signature paragraphs");
     // Improve Contrast is the default.
     expect(body.style.color).not.toBe("rgb(0, 0, 238)");
     expect(body.style.getPropertyPriority("color")).toBe("important");
@@ -333,6 +334,7 @@ describe("SafeMessage", () => {
   it("keeps <font> typography so header-cell text does not fall back to bold", () => {
     const body = parseSanitized("fontStyledHeaderColumns");
     const [figure, copy] = Array.from(body.querySelectorAll<HTMLElement>("th > font"));
+    if (!figure || !copy) throw new Error("expected figure and copy fonts");
     expect(figure.style.fontSize).toBe("72px");
     expect(figure.style.fontWeight).toBe("normal");
     expect(figure.style.color).toBe("rgb(148, 110, 58)");
@@ -344,6 +346,7 @@ describe("SafeMessage", () => {
 
   it("keeps <font> face, color and size attributes in paragraph flow", () => {
     const [details, dates] = Array.from(parseSanitized("fontAttributesInFlow").querySelectorAll("p > font"));
+    if (!details || !dates) throw new Error("expected details and dates fonts");
     expect(details.getAttribute("face")).toBe("georgia, serif");
     expect(details.getAttribute("color")).toBe("#336699");
     expect(details.getAttribute("size")).toBe("2");
@@ -386,6 +389,7 @@ describe("SafeMessage", () => {
     expect(card.style.getPropertyPriority("padding")).toBe("important");
     expect(card.style.getPropertyPriority("background-color")).toBe("");
     const [first, second] = Array.from(body.querySelectorAll("p"));
+    if (!first || !second) throw new Error("expected two paragraphs");
     expect(first.style.margin).toBe("0px 0px 16px");
     expect(first.style.getPropertyPriority("margin")).toBe("important");
     expect(second.hasAttribute("style")).toBe(false);
@@ -575,6 +579,7 @@ describe("SafeMessage", () => {
     const container = document.createElement("div");
     container.innerHTML = sanitized;
     const [tdA, tdB] = Array.from(container.querySelectorAll("td"));
+    if (!tdA || !tdB) throw new Error("expected two cells");
     expect(tdA.style.paddingRight).toBe("4px");
     expect(tdA.style.paddingTop).toBe("");
     expect(tdA.style.paddingLeft).toBe("");
@@ -636,10 +641,12 @@ describe("SafeMessage", () => {
     container.innerHTML = sanitized;
     const paragraphs = [...container.querySelectorAll("p")];
     expect(paragraphs).toHaveLength(3);
-    expect(paragraphs[0].style.marginBottom).toBe("0.0001pt");
-    expect(paragraphs[1].style.margin).toBe("0in");
-    expect(paragraphs[2].style.marginBottom).toBe("8pt");
-    expect(paragraphs[2].style.fontSize).toBe("11pt");
+    const [first, second, third] = paragraphs;
+    if (!first || !second || !third) throw new Error("expected three paragraphs");
+    expect(first.style.marginBottom).toBe("0.0001pt");
+    expect(second.style.margin).toBe("0in");
+    expect(third.style.marginBottom).toBe("8pt");
+    expect(third.style.fontSize).toBe("11pt");
   });
 
   it("keeps zeroed paragraph margins and pt spacing on plain markup that has no Word class names", () => {
@@ -652,9 +659,11 @@ describe("SafeMessage", () => {
     `);
     const paragraphs = [...container.querySelectorAll("p")];
     expect(paragraphs).toHaveLength(3);
-    expect(paragraphs[0].style.marginBottom).toBe("0.0001pt");
-    expect(paragraphs[1].style.margin).toBe("0in");
-    expect(paragraphs[2].style.marginBottom).toBe("8pt");
+    const [first, second, third] = paragraphs;
+    if (!first || !second || !third) throw new Error("expected three paragraphs");
+    expect(first.style.marginBottom).toBe("0.0001pt");
+    expect(second.style.margin).toBe("0in");
+    expect(third.style.marginBottom).toBe("8pt");
     const cell = container.querySelector("td")!;
     expect(container.querySelector("table")?.style.width).toBe("6.5in");
     expect(cell.style.paddingLeft).toBe("5.4pt");
@@ -706,10 +715,10 @@ describe("SafeMessage", () => {
     expect(container.querySelector("div")?.hidden).toBe(true);
     expect(container.querySelector("table")?.getAttribute("width")).toBe("100%");
     expect(container.querySelector("td")?.getAttribute("width")).toBe("550");
-    expect(container.querySelectorAll("img")[0].getAttribute("width")).toBe("40");
-    expect(container.querySelectorAll("img")[0].getAttribute("height")).toBe("40");
-    expect(container.querySelectorAll("img")[1].getAttribute("width")).toBe("550");
-    expect(container.querySelectorAll("img")[1].getAttribute("height")).toBe("183.207");
+    expect(container.querySelectorAll("img")[0]?.getAttribute("width")).toBe("40");
+    expect(container.querySelectorAll("img")[0]?.getAttribute("height")).toBe("40");
+    expect(container.querySelectorAll("img")[1]?.getAttribute("width")).toBe("550");
+    expect(container.querySelectorAll("img")[1]?.getAttribute("height")).toBe("183.207");
   });
 
   it("keeps px-suffixed column widths so a fixed-layout header keeps its gutters", () => {
@@ -729,9 +738,9 @@ describe("SafeMessage", () => {
     const outerCells = container.querySelectorAll(":scope > table > tbody > tr > td");
 
     expect(outerCells).toHaveLength(3);
-    expect(outerCells[0].getAttribute("width")).toBe("20");
-    expect(outerCells[1].hasAttribute("width")).toBe(false);
-    expect(outerCells[2].getAttribute("width")).toBe("20");
+    expect(outerCells[0]?.getAttribute("width")).toBe("20");
+    expect(outerCells[1]?.hasAttribute("width")).toBe(false);
+    expect(outerCells[2]?.getAttribute("width")).toBe("20");
   });
 
   it("keeps <col> widths that size a zero-width fixed-layout table", () => {
@@ -742,6 +751,7 @@ describe("SafeMessage", () => {
   it("keeps <colgroup> and <col> widths when the column structure mixes both", () => {
     const body = parseSanitized("colgroupWidthFixedTable");
     const [sized, wrapper] = Array.from(body.querySelectorAll("colgroup"));
+    if (!sized || !wrapper) throw new Error("expected two colgroups");
     const cols = Array.from(body.querySelectorAll("col"));
     expect(sized.getAttribute("width")).toBe("160");
     expect(wrapper.hasAttribute("width")).toBe(false);
@@ -765,12 +775,12 @@ describe("SafeMessage", () => {
 
     // Past the limit or unparseable: removed, never clamped.
     expect(colgroup.hasAttribute("width")).toBe(false);
-    expect(cols[0].getAttribute("width")).toBe(String(EMAIL_CSS_LIMITS.maxAbsolutePx));
+    expect(cols[0]?.getAttribute("width")).toBe(String(EMAIL_CSS_LIMITS.maxAbsolutePx));
     // Trailing text cannot smuggle CSS: only the number is written back.
-    expect(cols[1].getAttribute("width")).toBe("120");
-    expect(cols[2].hasAttribute("width")).toBe(false);
-    expect(cols[3].getAttribute("width")).toBe("25%");
-    expect(cols[4].hasAttribute("width")).toBe(false);
+    expect(cols[1]?.getAttribute("width")).toBe("120");
+    expect(cols[2]?.hasAttribute("width")).toBe(false);
+    expect(cols[3]?.getAttribute("width")).toBe("25%");
+    expect(cols[4]?.hasAttribute("width")).toBe(false);
     // Height means nothing on a column and stays stripped.
     expect(container.querySelector("[height]")).toBeNull();
     expect(sanitized).not.toContain("url(");
@@ -815,11 +825,13 @@ describe("SafeMessage", () => {
     const container = document.createElement("div");
     container.innerHTML = sanitized;
     const [spacerCard, dataTable] = Array.from(container.querySelectorAll("table"));
+    if (!spacerCard || !dataTable) throw new Error("expected two tables");
 
     expect(Array.from(spacerCard.querySelectorAll("tr")).map((row) => row.getAttribute("height"))).toEqual([null, "16", null, "8", null]);
     // Empty spacer cells are layout structure and stay in place.
     expect(spacerCard.querySelectorAll("tr[height] > td:empty")).toHaveLength(2);
     const [header, data] = Array.from(dataTable.querySelectorAll("tr"));
+    if (!header || !data) throw new Error("expected header and data rows");
     expect(header.getAttribute("height")).toBe("32");
     expect(data.getAttribute("height")).toBe("24.5");
     // Width means nothing on a row and stays stripped.
@@ -861,6 +873,7 @@ describe("SafeMessage", () => {
     container.innerHTML = sanitized;
     const [first, second] = Array.from(container.querySelectorAll("table"));
     const [a, b, c] = Array.from(container.querySelectorAll("td"));
+    if (!first || !second || !a || !b || !c) throw new Error("expected two tables and three cells");
 
     // Past the limit or ignored by browsers: removed, never clamped.
     expect(first.hasAttribute("width")).toBe(false);
@@ -911,7 +924,7 @@ describe("SafeMessage", () => {
     const minWidths = Array.from(container.querySelectorAll("img"), (image) => image.style.minWidth);
 
     expect(minWidths).toEqual(["18px", "24px", `${max}px`, "", "", "", "4px"]);
-    expect(container.querySelectorAll("img")[0].getAttribute("width")).toBe("18");
+    expect(container.querySelectorAll("img")[0]?.getAttribute("width")).toBe("18");
     expect(container.querySelector("table[width]")?.getAttribute("style")).toBeNull();
     expect(container.querySelector("td[width]")?.getAttribute("style")).toBeNull();
   });
@@ -952,6 +965,7 @@ describe("SafeMessage", () => {
     `);
     const doc = new DOMParser().parseFromString(sanitized, "text/html");
     const [image, unsafe, hidden] = doc.querySelectorAll("img");
+    if (!image || !unsafe || !hidden) throw new Error("expected three images");
 
     expect(image.getAttribute("style")).toBe("max-width: min(100%, 500px) !important");
     expect(image.getAttribute("src")).toBeNull();
@@ -1117,7 +1131,7 @@ describe("SafeMessage", () => {
     });
 
     expect(shortcut).toHaveBeenCalledTimes(1);
-    expect(shortcut.mock.calls[0][0]).toMatchObject({
+    expect(shortcut.mock.calls[0]?.[0]).toMatchObject({
       key: "K",
       code: "KeyK",
       metaKey: true,
@@ -1317,6 +1331,7 @@ describe("legacy background attribute", () => {
     container.innerHTML = sanitized;
     const cell = container.querySelector("td")!;
     const table = container.querySelectorAll("table")[1];
+    if (!table) throw new Error("expected a second table");
     expect(container.querySelector("[background]")).toBeNull();
     expect(cell.getAttribute("data-blocked-src")).toBe(cellUrl);
     expect(cell.getAttribute("bgcolor")).toBe("#123456");
@@ -1386,10 +1401,10 @@ it("fillResolvedImages fills in an <img> src and a background-image once resolve
   container.innerHTML = sanitized;
   fillResolvedImages(container, resolved);
 
-  expect(container.querySelectorAll("img")[0].getAttribute("src")).toBe("data:image/png;base64,AAA=");
+  expect(container.querySelectorAll("img")[0]?.getAttribute("src")).toBe("data:image/png;base64,AAA=");
   expect(container.querySelector("div")?.style.backgroundImage).toBe('url("data:image/png;base64,BBB=")');
-  expect(container.querySelectorAll("img")[1].hasAttribute("src")).toBe(false);
-  expect(container.querySelectorAll("img")[1].getAttribute("data-blocked-src")).toBe("https://example.com/still-pending.png");
+  expect(container.querySelectorAll("img")[1]?.hasAttribute("src")).toBe(false);
+  expect(container.querySelectorAll("img")[1]?.getAttribute("data-blocked-src")).toBe("https://example.com/still-pending.png");
 });
 
 it("fillResolvedImages never admits a resolved value that is not a data: URI", () => {
@@ -1516,6 +1531,7 @@ it("preserves mix-blend-mode so layered blend compositing keeps canceling out", 
   const container = document.createElement("div");
   container.innerHTML = sanitized;
   const [outer, inner] = Array.from(container.querySelectorAll("div"));
+  if (!outer || !inner) throw new Error("expected outer and inner divs");
   expect(outer.style.mixBlendMode).toBe("screen");
   expect(inner.style.mixBlendMode).toBe("difference");
 
@@ -1805,6 +1821,7 @@ describe("link destination status", () => {
       const { rerender } = render(<SafeMessage html={html} />);
       const frameDoc = loadFrame(screen.getByTestId("message-body") as HTMLIFrameElement);
       const [plain, styled] = [...frameDoc.querySelectorAll("a")];
+      if (!plain || !styled) throw new Error("expected two links");
       styled.style.outline = "1px dotted red";
       const scrolled = vi.fn();
       for (const anchor of frameDoc.querySelectorAll("a")) anchor.scrollIntoView = scrolled;
@@ -1961,6 +1978,7 @@ it("resolves embedded cid images automatically while remote images remain blocke
   expect(resolveImage).not.toHaveBeenCalledWith("https://tracker.invalid/pixel.gif");
   const live = loadFrame(screen.getByTestId("message-body") as HTMLIFrameElement);
   const [embedded, remote] = live.querySelectorAll("img");
+  if (!embedded || !remote) throw new Error("expected embedded and remote images");
   await waitFor(() => expect(embedded.getAttribute("src")).toBe(`data:image/png;base64,${btoa("cid:signature.logo")}`));
   expect(remote.getAttribute("data-blocked-src")).toBe("https://tracker.invalid/pixel.gif");
   expect(remote.hasAttribute("src")).toBe(false);
@@ -2209,8 +2227,8 @@ it("gives linked images a pointer cursor fallback after zoom-in while keeping CS
 
   const anchors = parsed.body.querySelectorAll("a");
   expect(anchors).toHaveLength(2);
-  expect(anchors[0].getAttribute("href")).toBe("https://example.com");
-  expect(anchors[1].hasAttribute("href")).toBe(false);
+  expect(anchors[0]?.getAttribute("href")).toBe("https://example.com");
+  expect(anchors[1]?.hasAttribute("href")).toBe(false);
 });
 
 it("opens the link instead of the lightbox for a linked image, and opens the lightbox when an unsafe href was stripped", async () => {
@@ -2250,7 +2268,7 @@ it("leaves an image blocked when resolveImage rejects, rather than crashing", as
 
   await waitFor(() => expect(resolveImage).toHaveBeenCalled());
   // Let the rejection settle before judging the result.
-  await expect(resolveImage.mock.results[0].value).rejects.toThrow("network error");
+  await expect(resolveImage.mock.results[0]?.value).rejects.toThrow("network error");
   await act(async () => {});
   const srcdoc = (screen.getByTestId("message-body") as HTMLIFrameElement).srcdoc;
   expect(srcdoc).toContain('data-blocked-src="https://example.com/broken.png"');
@@ -2267,10 +2285,10 @@ it("opens web links separately and rejects unsafe or relative navigation", () =>
   // below), and setting target="_blank" on an anchor inside this sandboxed
   // iframe (no allow-popups) makes WKWebView treat it as a popup request
   // that can swallow the click before that handler's preventDefault runs.
-  expect(links[0].hasAttribute("target")).toBe(false);
-  expect(links[0].rel).toBe("noopener noreferrer");
-  expect(links[1].hasAttribute("href")).toBe(false);
-  expect(links[2].hasAttribute("href")).toBe(false);
+  expect(links[0]?.hasAttribute("target")).toBe(false);
+  expect(links[0]?.rel).toBe("noopener noreferrer");
+  expect(links[1]?.hasAttribute("href")).toBe(false);
+  expect(links[2]?.hasAttribute("href")).toBe(false);
 });
 
 it("keeps font-size (px, em, rem, %) and relative line-height so a sender's type hierarchy survives", () => {
@@ -2377,6 +2395,7 @@ describe("generated background fixtures", () => {
   it("preserves the angled table background and its layout", () => {
     const doc = new DOMParser().parseFromString(sanitizeMessageHtml(emailRenderingFixtures.gradientTable), "text/html");
     const panel = doc.querySelectorAll("table")[1];
+    if (!panel) throw new Error("expected a second table");
     expect(panel.style.backgroundImage).toContain("linear-gradient(-12deg");
     expect(panel.style.backgroundImage).toContain("35.3%");
     expect(panel.style.backgroundSize).toBe("auto 500px");

@@ -56,7 +56,7 @@ function buttonClassNames() {
   for (const { attributes } of buttonTags()) {
     const className = classNameOf(attributes) ?? "";
     for (const literal of className.matchAll(/["`]([^"`]*)["`]/g)) {
-      for (const name of literal[1].split(/[\s${}]+/)) if (/^[a-z][\w-]*$/.test(name)) names.add(name);
+      for (const name of (literal[1] ?? "").split(/[\s${}]+/)) if (/^[a-z][\w-]*$/.test(name)) names.add(name);
     }
   }
   return names;
@@ -76,7 +76,7 @@ function tokenPx(value: string | undefined): number {
   const reference = /^var\((--[\w-]+)\)$/.exec(value ?? "")?.[1];
   if (reference) return tokenPx(lastDeclaration(":root", reference));
   const calc = /^calc\(([\d.]+)px(?:\s*\*\s*var\((--[\w-]+)\))?\)$/.exec(value ?? "");
-  if (calc) return Number.parseFloat(calc[1]) * (calc[2] ? tokenPx(lastDeclaration(":root", calc[2])) : 1);
+  if (calc) return Number.parseFloat(calc[1] ?? "") * (calc[2] ? tokenPx(lastDeclaration(":root", calc[2])) : 1);
   return Number.parseFloat(value ?? "");
 }
 

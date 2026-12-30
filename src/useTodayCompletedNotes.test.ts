@@ -47,8 +47,8 @@ describe("useTodayCompletedNotes", () => {
     read.mockResolvedValueOnce([record("new day", { completedAt: new Date(2026, 10, 18, 10).toISOString() })]);
     view.rerender({ date: "2026-11-18", revision: "2" });
     expect(view.result.current.tasks).toEqual([]);
-    await waitFor(() => expect(view.result.current.tasks[0].title).toBe("new day"));
+    await waitFor(() => expect(view.result.current.tasks[0]?.title).toBe("new day"));
     await act(async () => finish([record("late")]));
-    expect(view.result.current.tasks[0].title).toBe("new day");
+    expect(view.result.current.tasks[0]?.title).toBe("new day");
   });
 });

@@ -22,7 +22,10 @@ describe("ScheduleSendPicker", () => {
     await waitFor(() => expect(send).toBeEnabled());
     fireEvent.click(send);
     await waitFor(() => expect(onSchedule).toHaveBeenCalledOnce());
-    expect(onSchedule.mock.calls[0][0]).toMatchObject({ offsetSeconds: 3600, timeZone: expect.any(String) });
+    const firstCall = onSchedule.mock.calls[0];
+    expect(firstCall).toBeDefined();
+    if (!firstCall) throw new Error("expected schedule call");
+    expect(firstCall[0]).toMatchObject({ offsetSeconds: 3600, timeZone: expect.any(String) });
   });
 
   it("requires choosing between the two offsets of a repeated time", async () => {

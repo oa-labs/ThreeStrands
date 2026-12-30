@@ -29,7 +29,10 @@ describe("ThreadDrafts", () => {
     const cards = screen.getAllByRole("group", { name: "Unsent draft" });
     expect(cards[0]).toHaveTextContent("Draft to jane@example.com");
     expect(cards[1]).toHaveTextContent("Draft with no recipients");
-    fireEvent.click(screen.getAllByRole("button", { name: "Resume Draft" })[0]);
+    const resume = screen.getAllByRole("button", { name: "Resume Draft" })[0];
+    expect(resume).toBeDefined();
+    if (!resume) throw new Error("expected a Resume Draft button");
+    fireEvent.click(resume);
     expect(onOpen).toHaveBeenCalledWith(summarizeDraft(reply));
   });
 

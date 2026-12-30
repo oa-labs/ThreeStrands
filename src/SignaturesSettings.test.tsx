@@ -70,8 +70,11 @@ describe("signature settings", () => {
     expect(root.querySelector("img[src]")).toBeNull(); expect(fetch).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(save).toHaveBeenCalled());
-    expect(save.mock.calls[0][0]).toEqual(expect.objectContaining({ html: sanitizeSignatureHtml(html), text: "Independent plain text" }));
-    view.unmount(); render(<SignatureEditor signature={save.mock.calls[0][0]} onSave={save} onClose={vi.fn()} />);
+    const firstSave = save.mock.calls[0];
+    expect(firstSave).toBeDefined();
+    if (!firstSave) throw new Error("expected save call");
+    expect(firstSave[0]).toEqual(expect.objectContaining({ html: sanitizeSignatureHtml(html), text: "Independent plain text" }));
+    view.unmount(); render(<SignatureEditor signature={firstSave[0]} onSave={save} onClose={vi.fn()} />);
     expect(readSignatureEditor(screen.getByRole("textbox", { name: "Signature Content" })).html).toBe(sanitizeSignatureHtml(html));
   });
 
@@ -89,7 +92,10 @@ describe("signature settings", () => {
     expect(body.innerHTML).toBe("<b>Thanks</b>");
     expect(within(dialog).getByLabelText("Name")).toHaveValue("Short");
     expect(state.save).toHaveBeenCalledWith(expect.objectContaining({ name: "Short", html: "<b>Thanks</b>", text: "Thanks" }));
-    expect(vi.mocked(state.save).mock.calls[0][0].id).not.toBe(signature.id);
+    const firstSave = vi.mocked(state.save).mock.calls[0];
+    expect(firstSave).toBeDefined();
+    if (!firstSave) throw new Error("expected save call");
+    expect(firstSave[0].id).not.toBe(signature.id);
   });
 
   it("preserves independently edited plain text through rich edits, failures and reopening", async () => {
@@ -107,9 +113,12 @@ describe("signature settings", () => {
     expect(plain).toHaveValue("Corrected alternative");
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
-    expect(save.mock.calls[1][0]).toEqual(expect.objectContaining({ html: "<p>Updated visual</p>", text: "Corrected alternative" }));
+    const secondSave = save.mock.calls[1];
+    expect(secondSave).toBeDefined();
+    if (!secondSave) throw new Error("expected second save call");
+    expect(secondSave[0]).toEqual(expect.objectContaining({ html: "<p>Updated visual</p>", text: "Corrected alternative" }));
     view.unmount();
-    render(<SignatureEditor signature={save.mock.calls[1][0]} onSave={save} onClose={vi.fn()} />);
+    render(<SignatureEditor signature={secondSave[0]} onSave={save} onClose={vi.fn()} />);
     expect(screen.getByLabelText("Plain Text")).toHaveValue("Corrected alternative");
     fireEvent.click(screen.getByRole("button", { name: "Regenerate from Signature" }));
     expect(screen.getByLabelText("Plain Text")).toHaveValue("Updated visual");
@@ -144,8 +153,11 @@ describe("signature settings", () => {
     expect(image).toHaveAttribute("src", png); expect(image).toHaveAttribute("width", "48");
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(save).toHaveBeenCalled());
-    expect(save.mock.calls[0][0].html).toContain('src="https://images.example/logo.png"');
-    expect(save.mock.calls[0][0].html).not.toMatch(/data:image|data-compose/);
+    const firstSave = save.mock.calls[0];
+    expect(firstSave).toBeDefined();
+    if (!firstSave) throw new Error("expected save call");
+    expect(firstSave[0].html).toContain('src="https://images.example/logo.png"');
+    expect(firstSave[0].html).not.toMatch(/data:image|data-compose/);
   });
 
   it.each(["data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=", "https://evil.example/image.png", "javascript:alert(1)"])("rejects unsafe editor proxy results: %s", async (data) => {
@@ -268,10 +280,12 @@ describe("signature settings", () => {
     expect(container.querySelector(".signature-defaults-columns")).toHaveAttribute("aria-hidden", "true");
     const rows = Array.from(container.querySelectorAll(".signature-default-row")) as HTMLElement[];
     expect(rows.map((row) => row.querySelector(".signature-default-identity")!.textContent)).toEqual(["Workme@example.com", "alias@example.comOverrides Work", "home@example.com"]);
-    expect(within(rows[0]).getByText("New messages").nextElementSibling).toHaveTextContent("Work");
-    expect(within(rows[0]).getByText("Replies and forwards").nextElementSibling).toHaveTextContent("None");
-    expect(within(rows[1]).getByText("Replies and forwards").nextElementSibling).toHaveTextContent("Short");
-    expect(within(rows[2]).getAllByText("None")).toHaveLength(2);
+    const [firstRow, secondRow, thirdRow] = rows;
+    if (!firstRow || !secondRow || !thirdRow) throw new Error("expected signature default rows");
+    expect(within(firstRow).getByText("New messages").nextElementSibling).toHaveTextContent("Work");
+    expect(within(firstRow).getByText("Replies and forwards").nextElementSibling).toHaveTextContent("None");
+    expect(within(secondRow).getByText("Replies and forwards").nextElementSibling).toHaveTextContent("Short");
+    expect(within(thirdRow).getAllByText("None")).toHaveLength(2);
     expect(screen.getByText("Used by Work (new messages)")).toBeInTheDocument();
     expect(screen.getByText("Used by alias@example.com (all messages)")).toBeInTheDocument();
     expect(container.querySelector("input,select,textarea,[contenteditable]")).toBeNull();
@@ -345,9 +359,12 @@ describe("signature import", () => {
     expect(fetch).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Import" }));
     await waitFor(() => expect(onImport).toHaveBeenCalled());
-    expect(onImport.mock.calls[0][0]).toContain("<td></td>");
-    expect(onImport.mock.calls[0][0]).not.toMatch(/script/);
-    expect(onImport.mock.calls[0][0]).toContain('src="https://images.example/logo.png"');
+    const firstImport = onImport.mock.calls[0];
+    expect(firstImport).toBeDefined();
+    if (!firstImport) throw new Error("expected import call");
+    expect(firstImport[0]).toContain("<td></td>");
+    expect(firstImport[0]).not.toMatch(/script/);
+    expect(firstImport[0]).toContain('src="https://images.example/logo.png"');
   });
 
   it("downloads opted-in images through the native proxy and keeps HTML when a source is blocked", async () => {
@@ -444,7 +461,10 @@ describe("signature import", () => {
     fireEvent.click(screen.getByRole("button", { name: "Import" }));
     if (size <= SIGNATURE_LIMITS.maxImageBytes) {
       await waitFor(() => expect(onImport).toHaveBeenCalled());
-      expect(onImport.mock.calls[0][0]).toContain(pngOfBytes(size));
+      const firstImport = onImport.mock.calls[0];
+      expect(firstImport).toBeDefined();
+      if (!firstImport) throw new Error("expected import call");
+      expect(firstImport[0]).toContain(pngOfBytes(size));
       expect(screen.queryByRole("alert")).toBeNull();
     } else {
       expect(await screen.findByRole("alert")).toHaveTextContent("larger than 128 KiB");
@@ -518,7 +538,10 @@ describe("Gmail signature import", () => {
     fireEvent.click(screen.getByLabelText("Use as Account Default for New Messages"));
     fireEvent.keyDown(name, { key: "Enter", metaKey: true });
     await waitFor(() => expect(save).toHaveBeenCalled());
-    const [email, signature, useDefault] = save.mock.calls[0];
+    const firstSave = save.mock.calls[0];
+    expect(firstSave).toBeDefined();
+    if (!firstSave) throw new Error("expected save call");
+    const [email, signature, useDefault] = firstSave;
     expect(email).toBe(gmail.email); expect(useDefault).toBe(true); expect(signature.name).toBe("Imported Work");
     expect(signature.html).toContain("<table>"); expect(signature.html).not.toMatch(/script|onclick|background-image/i);
     expect(signature.html).toContain('src="https://images.example/logo.png"');
@@ -541,8 +564,11 @@ describe("Gmail signature import", () => {
     expect(screen.getByLabelText("Use as Account Default for New Messages")).toBeChecked();
     fireEvent.click(screen.getByRole("button", { name: "Import" }));
     await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
-    expect(save.mock.calls[1]).toEqual(save.mock.calls[0]);
-    expect(save.mock.calls[0][1].text).toBe("Alias");
+    const firstSave = save.mock.calls[0];
+    expect(firstSave).toBeDefined();
+    if (!firstSave) throw new Error("expected first save call");
+    expect(save.mock.calls[1]).toEqual(firstSave);
+    expect(firstSave[1].text).toBe("Alias");
   });
 
   it("keeps embedding collapsed and saves corrected plain text without changing the visual signature", async () => {
@@ -566,7 +592,10 @@ describe("Gmail signature import", () => {
     expect(plain).toHaveValue("Alex");
     fireEvent.click(screen.getByRole("button", { name: "Import" }));
     await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
-    expect(save.mock.calls[1][1]).toEqual(expect.objectContaining({ text: "Alex", html: '<p><img src="data:image/png;base64,aA==" alt="Alex">Alex</p>' }));
+    const secondSave = save.mock.calls[1];
+    expect(secondSave).toBeDefined();
+    if (!secondSave) throw new Error("expected second save call");
+    expect(secondSave[1]).toEqual(expect.objectContaining({ text: "Alex", html: '<p><img src="data:image/png;base64,aA==" alt="Alex">Alex</p>' }));
   });
 
   it("regenerates plain text explicitly and resets it when selecting another signature", async () => {
@@ -606,7 +635,10 @@ describe("Gmail signature import", () => {
     expect(save).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Import" }));
     await waitFor(() => expect(save).toHaveBeenCalled());
-    expect(save.mock.calls[0][1].text).toBe("Alex Example");
+    const firstSave = save.mock.calls[0];
+    expect(firstSave).toBeDefined();
+    if (!firstSave) throw new Error("expected save call");
+    expect(firstSave[1].text).toBe("Alex Example");
   });
 
   it("offers retry for provider failures and empty results without writing anything", async () => {
@@ -640,9 +672,12 @@ describe("Gmail signature import", () => {
     expect(screen.getByRole("region", { name: "Plain Text Preview" })).toHaveTextContent("Logo");
     fireEvent.click(screen.getByRole("button", { name: "Import" }));
     await waitFor(() => expect(save).toHaveBeenCalled());
-    expect(save.mock.calls[0][1].html).toContain('src="data:image/png;base64,aA=="');
+    const firstSave = save.mock.calls[0];
+    expect(firstSave).toBeDefined();
+    if (!firstSave) throw new Error("expected save call");
+    expect(firstSave[1].html).toContain('src="data:image/png;base64,aA=="');
     expect(fetch.mock.calls).toEqual([["https://images.example/logo.png"], ["https://images.example/logo.png"]]);
-    expect(save.mock.calls[0][2]).toBe(false);
+    expect(firstSave[2]).toBe(false);
   });
 
   it("keeps a hosted image after an oversized embedding attempt and still allows importing its URL", async () => {
@@ -656,8 +691,11 @@ describe("Gmail signature import", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("larger than 128 KiB");
     fireEvent.click(screen.getByRole("button", { name: "Import" }));
     await waitFor(() => expect(save).toHaveBeenCalled());
-    expect(save.mock.calls[0][1].html).toContain(`src="${url}"`);
-    expect(save.mock.calls[0][1].html).not.toContain("data:image");
+    const firstSave = save.mock.calls[0];
+    expect(firstSave).toBeDefined();
+    if (!firstSave) throw new Error("expected save call");
+    expect(firstSave[1].html).toContain(`src="${url}"`);
+    expect(firstSave[1].html).not.toContain("data:image");
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 

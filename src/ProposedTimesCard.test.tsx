@@ -14,12 +14,20 @@ import { availabilityWithProfile, meetingAvailabilityProfileId } from "./setting
 const preferences: AvailabilityPreferences = { timeZone: "America/New_York", workingWindows: [1,2,3,4,5].map((weekday) => ({weekday, start:"09:00",end:"17:00"})), defaultDurationMinutes:30, slotIncrementMinutes:30, driveTimeBufferMinutes:15, minimumNoticeMinutes: 60, meetingBreakMinutes: 0, maxMeetingsPerDay: 0 };
 const locals = ["2026-10-31T14:00","2026-10-31T19:00","2026-11-01T16:00","2026-11-01T19:00","2026-11-02T19:00","2026-11-03T19:00","2026-11-04T19:00"];
 const times: ProposedTime[] = locals.map((localStart,index) => ({ sourceText: `${index+1}) ${localStart}`, localStart, durationMinutes:60, timeZone:null }));
-const row = (index: number, status = "free"): CheckedProposedTime => ({
-  start: `${locals[index]}:00${index < 2 ? "-04:00" : "-05:00"}`,
-  end: `${locals[index].slice(0,11)}${String(Number(locals[index].slice(11,13))+1).padStart(2,"0")}:00:00${index < 2 ? "-04:00" : "-05:00"}`,
-  issue:null, outsideWorkingHours:true,
-  check:{status:status as "free", conflicts:[], checkedCalendarCount:status === "unverified" ? 0 : 1, totalCalendarCount:2, uncheckedCalendars:status === "partiallyChecked" ? ["Personal"] : [], errors:[]},
-});
+function at<T>(items: readonly T[], index: number): T {
+  const item = items[index];
+  if (item === undefined) throw new Error(`expected item at index ${index}`);
+  return item;
+}
+const row = (index: number, status = "free"): CheckedProposedTime => {
+  const local = at(locals, index);
+  return {
+    start: `${local}:00${index < 2 ? "-04:00" : "-05:00"}`,
+    end: `${local.slice(0,11)}${String(Number(local.slice(11,13))+1).padStart(2,"0")}:00:00${index < 2 ? "-04:00" : "-05:00"}`,
+    issue:null, outsideWorkingHours:true,
+    check:{status:status as "free", conflicts:[], checkedCalendarCount:status === "unverified" ? 0 : 1, totalCalendarCount:2, uncheckedCalendars:status === "partiallyChecked" ? ["Personal"] : [], errors:[]},
+  };
+};
 const props = () => ({ times, preferences, calendarConnected:true, onReplyWithTimes:vi.fn(), onFindOtherTimes:vi.fn(), onOpenCalendarSettings:vi.fn() });
 const dinnerDates = ["2027-01-09","2027-01-15","2027-01-16","2027-02-04","2027-02-05","2027-02-06","2027-02-18","2027-02-19","2027-02-20"];
 const dinnerTimes: ProposedTime[] = ["Jan. 9","15","16","Feb. 4","5","6","18","19","20"].map((sourceText, index) => ({ sourceText, localStart:null, localDate:dinnerDates[index], durationMinutes:null, timeZone:null }));
@@ -148,10 +156,10 @@ describe("proposed times", () => {
     expect(screen.getByText("Conflict · Outside your usual hours")).toBeInTheDocument();
     expect(screen.getAllByRole("checkbox", {name:/^Include \d+\./})[0]).toBeDisabled();
     for (const input of screen.getAllByRole("checkbox", {name:/^Include \d+\./})) expect(input).not.toBeChecked();
-    fireEvent.click(screen.getAllByRole("checkbox", {name:/^Include \d+\./})[2]);
-    fireEvent.click(screen.getAllByRole("checkbox", {name:/^Include \d+\./})[6]);
+    fireEvent.click(at(screen.getAllByRole("checkbox", {name:/^Include \d+\./}), 2));
+    fireEvent.click(at(screen.getAllByRole("checkbox", {name:/^Include \d+\./}), 6));
     fireEvent.click(screen.getByRole("button",{name:"Draft Reply With Selected Times"}));
-    await waitFor(() => expect(current.onReplyWithTimes).toHaveBeenCalledWith([2,6].map((index) => ({start:rows[index].start,end:rows[index].end,status:"verified"}))));
+    await waitFor(() => expect(current.onReplyWithTimes).toHaveBeenCalledWith([2,6].map((index) => { const item = at(rows, index); return {start:item.start,end:item.end,status:"verified"}; })));
     expect(check).toHaveBeenCalledTimes(2);
   });
 
@@ -180,7 +188,7 @@ describe("proposed times", () => {
     expect(await screen.findAllByText("Free · Outside your usual hours · Assumes 30 min")).toHaveLength(2);
     // The assumption makes the times selectable instead of blocking them.
     for (const option of screen.getAllByRole("checkbox", {name:/^Include \d+\./})) expect(option).toBeEnabled();
-    fireEvent.click(screen.getAllByRole("checkbox", {name:/^Include \d+\./})[0]);
+    fireEvent.click(at(screen.getAllByRole("checkbox", {name:/^Include \d+\./}), 0));
     fireEvent.change(length,{target:{value:"60"}});
     await waitFor(() => expect(check).toHaveBeenCalledTimes(2));
     expect(check.mock.lastCall?.[0].times.map((time) => time.durationMinutes)).toEqual([60,60]);
@@ -242,11 +250,11 @@ describe("proposed times", () => {
     const toggles = screen.getAllByRole("button", { name: /^\d+\./ });
     expect(toggles).toHaveLength(2);
     expect(toggles[0]).toHaveAttribute("aria-expanded", "false");
-    fireEvent.click(toggles[0]);
+    fireEvent.click(at(toggles, 0));
     expect(await screen.findByText("This time")).toBeInTheDocument();
     expect(screen.getByText("Standup")).toBeInTheDocument();
     expect(toggles[0]).toHaveAttribute("aria-expanded", "true");
-    fireEvent.click(toggles[1]);
+    fireEvent.click(at(toggles, 1));
     expect(toggles[0]).toHaveAttribute("aria-expanded", "false");
     expect(toggles[1]).toHaveAttribute("aria-expanded", "true");
   });
@@ -278,7 +286,7 @@ describe("proposed times", () => {
     const check = vi.spyOn(mailClient,"checkProposedTimes").mockResolvedValue(times.map((_,index) => row(index)));
     const current = props(); const view = render(<ProposedTimesCard {...current} />);
     await screen.findAllByText("Free · Outside your usual hours");
-    fireEvent.click(screen.getAllByRole("checkbox", {name:/^Include \d+\./})[1]);
+    fireEvent.click(at(screen.getAllByRole("checkbox", {name:/^Include \d+\./}), 1));
     fireEvent.click(screen.getByRole("button",{name:"Change sender’s timezone"}));
     fireEvent.change(screen.getByRole("combobox",{name:"Sender’s timezone"}),{target:{value:"Europe/London"}});
     await waitFor(() => expect(check).toHaveBeenCalledTimes(2));
@@ -298,14 +306,14 @@ describe("proposed times", () => {
     await screen.findAllByText("Free · Outside your usual hours");
     expect(screen.queryByRole("button",{name:"Accept & Add to Calendar"})).not.toBeInTheDocument();
     const options = screen.getAllByRole("checkbox", {name:/^Include \d+\./});
-    fireEvent.click(options[2]);
+    fireEvent.click(at(options, 2));
     const accept = screen.getByRole("button",{name:"Accept & Add to Calendar"});
     expect(accept).toHaveClass("btn-primary");
     expect(screen.getByRole("button",{name:"Draft Reply With Selected Times"})).not.toHaveClass("btn-primary");
     // Two times are an offer back, not an acceptance.
-    fireEvent.click(options[4]);
+    fireEvent.click(at(options, 4));
     expect(screen.queryByRole("button",{name:"Accept & Add to Calendar"})).not.toBeInTheDocument();
-    fireEvent.click(options[4]);
+    fireEvent.click(at(options, 4));
     fireEvent.click(screen.getByRole("button",{name:"Accept & Add to Calendar"}));
     await waitFor(() => expect(onAcceptTime).toHaveBeenCalledWith({start:row(2).start,end:row(2).end}));
     expect(check).toHaveBeenCalledTimes(2);
@@ -317,13 +325,13 @@ describe("proposed times", () => {
     const onAcceptTime = vi.fn();
     const view = render(<ProposedTimesCard {...props()} onAcceptTime={onAcceptTime} />);
     await screen.findAllByText("Free · Outside your usual hours");
-    fireEvent.click(screen.getAllByRole("checkbox", {name:/^Include \d+\./})[1]);
+    fireEvent.click(at(screen.getAllByRole("checkbox", {name:/^Include \d+\./}), 1));
     check.mockResolvedValue(times.map((_,index) => row(index,index === 1 ? "conflicting" : "free")));
     fireEvent.click(screen.getByRole("button",{name:"Accept & Add to Calendar"}));
     await screen.findByRole("alert");
     expect(onAcceptTime).not.toHaveBeenCalled();
     view.rerender(<ProposedTimesCard {...props()} intoDraft onAcceptTime={onAcceptTime} />);
-    fireEvent.click(screen.getAllByRole("checkbox", {name:/^Include \d+\./})[2]);
+    fireEvent.click(at(screen.getAllByRole("checkbox", {name:/^Include \d+\./}), 2));
     expect(screen.queryByRole("button",{name:"Accept & Add to Calendar"})).not.toBeInTheDocument();
     expect(screen.getByRole("button",{name:"Insert Selected Times"})).toHaveClass("btn-primary");
   });
@@ -332,7 +340,7 @@ describe("proposed times", () => {
     const check = vi.spyOn(mailClient,"checkProposedTimes").mockResolvedValue(times.map((_,index) => row(index)));
     const current = props(); render(<ProposedTimesCard {...current} />);
     await screen.findAllByText("Free · Outside your usual hours");
-    fireEvent.click(screen.getAllByRole("checkbox", {name:/^Include \d+\./})[1]);
+    fireEvent.click(at(screen.getAllByRole("checkbox", {name:/^Include \d+\./}), 1));
     check.mockResolvedValue(times.map((_,index) => row(index,index === 1 ? "partiallyChecked" : "free")));
     fireEvent.click(screen.getByRole("button",{name:"Draft Reply With Selected Times"}));
     await screen.findByRole("alert");
@@ -499,13 +507,13 @@ describe("proposed times", () => {
       await screen.findByText(/Free 5:00\s*–\s*9:00 PM/);
       expect(screen.getByRole("combobox", { name: "Meeting length" })).toHaveValue("120");
       fireEvent.change(screen.getByRole("combobox", { name: "Hours" }), { target: { value: "work" } });
-      await waitFor(() => expect(check.mock.lastCall?.[0].times[0].durationMinutes).toBe(30));
+      await waitFor(() => expect(check.mock.lastCall?.[0]?.times[0]?.durationMinutes).toBe(30));
       expect(screen.getByRole("combobox", { name: "Meeting length" })).toHaveValue("30");
       fireEvent.change(screen.getByRole("combobox", { name: "Meeting length" }), { target: { value: "60" } });
-      await waitFor(() => expect(check.mock.lastCall?.[0].times[0].durationMinutes).toBe(60));
+      await waitFor(() => expect(check.mock.lastCall?.[0]?.times[0]?.durationMinutes).toBe(60));
       fireEvent.change(screen.getByRole("combobox", { name: "Hours" }), { target: { value: "dinner" } });
       await waitFor(() => expect(check.mock.calls.length).toBeGreaterThan(3));
-      expect(check.mock.lastCall?.[0].times[0].durationMinutes).toBe(60);
+      expect(check.mock.lastCall?.[0]?.times[0]?.durationMinutes).toBe(60);
       expect(screen.getByRole("combobox", { name: "Meeting length" })).toHaveValue("60");
     });
 
@@ -515,10 +523,10 @@ describe("proposed times", () => {
         sourceText: index === 0 ? "1) Jan. 9" : localDate, localStart: null, localDate, durationMinutes: 120, timeZone: null,
       }));
       const rows: CheckedProposedTime[] = [
-        dayRow(dates[0]),
-        dayRow(dates[1], { check: { status: "conflicting", conflicts: [], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] } }, []),
-        dayRow(dates[2], { check: { status: "partiallyChecked", conflicts: [], checkedCalendarCount: 1, totalCalendarCount: 2, uncheckedCalendars: ["Personal"], errors: [] } }),
-        dayRow(dates[3], { check: { status: "unverified", conflicts: [], checkedCalendarCount: 0, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] } }),
+        dayRow(at(dates, 0)),
+        dayRow(at(dates, 1), { check: { status: "conflicting", conflicts: [], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] } }, []),
+        dayRow(at(dates, 2), { check: { status: "partiallyChecked", conflicts: [], checkedCalendarCount: 1, totalCalendarCount: 2, uncheckedCalendars: ["Personal"], errors: [] } }),
+        dayRow(at(dates, 3), { check: { status: "unverified", conflicts: [], checkedCalendarCount: 0, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] } }),
       ];
       vi.spyOn(mailClient, "checkProposedTimes").mockResolvedValue(rows);
       const { container } = render(<ProposedTimesCard times={offered} preferences={preferences} calendarConnected
@@ -560,7 +568,7 @@ describe("proposed times", () => {
       view.unmount();
 
       vi.spyOn(mailClient, "checkProposedTimes").mockResolvedValue([{ ...row(0), start: row(0).start, end: row(0).end }, dayRow("2027-01-09")]);
-      render(<ProposedTimesCard times={[times[0], dinnerTimes[0]]} preferences={preferences} calendarConnected
+      render(<ProposedTimesCard times={[at(times, 0), at(dinnerTimes, 0)]} preferences={preferences} calendarConnected
         onReplyWithTimes={vi.fn()} onFindOtherTimes={vi.fn()} onOpenCalendarSettings={vi.fn()} />);
       await screen.findByText(/Free 5:00\s*–\s*9:00 PM/);
       expect(screen.getByText("2 proposed dates and times")).toBeInTheDocument();
@@ -635,15 +643,15 @@ describe("proposed times", () => {
     it("keeps the Times labels when a day is ticked together with an exact time", async () => {
       vi.spyOn(mailClient, "checkProposedTimes").mockResolvedValue([row(0), dayRow("2027-01-09")]);
       render(<MealProvider>
-        <ProposedTimesCard times={[times[0], dinnerTimes[0]]} preferences={preferences} meetingType="dinner" calendarConnected
+        <ProposedTimesCard times={[at(times, 0), at(dinnerTimes, 0)]} preferences={preferences} meetingType="dinner" calendarConnected
           onReplyWithTimes={vi.fn()} onAcceptTime={vi.fn()} onFindOtherTimes={vi.fn()} onOpenCalendarSettings={vi.fn()} />
       </MealProvider>);
       await screen.findByText(/Free 5:00\s*–\s*9:00 PM/);
       const boxes = screen.getAllByRole("checkbox", { name: /^Include / });
-      fireEvent.click(boxes[0]);
+      fireEvent.click(at(boxes, 0));
       expect(screen.getByRole("button", { name: "Accept & Add to Calendar" })).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Draft Reply With Selected Times" })).toBeEnabled();
-      fireEvent.click(boxes[1]);
+      fireEvent.click(at(boxes, 1));
       expect(screen.queryByRole("button", { name: "Accept & Add to Calendar" })).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Choose a Time & Add to Calendar" })).not.toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Draft Reply With Selected Times" })).toBeEnabled();

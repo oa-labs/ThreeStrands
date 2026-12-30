@@ -41,7 +41,9 @@ describe("useDraftAutosave server status", () => {
     act(() => hook.result.current.edit("subject", "Plans"));
     await act(async () => { await hook.result.current.flush(); });
     expect(hook.result.current.status.text).toBe("Saving…");
-    const handler = vi.mocked(listen).mock.calls[0][1] as (event: { payload: ServerDraftEvent }) => void;
+    const firstCall = vi.mocked(listen).mock.calls[0];
+    if (!firstCall) throw new Error("expected listen to be called");
+    const handler = firstCall[1] as (event: { payload: ServerDraftEvent }) => void;
     return { hook, stop, emit: (payload: ServerDraftEvent) => act(() => handler({ payload })) };
   }
 

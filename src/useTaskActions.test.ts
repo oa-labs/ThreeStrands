@@ -150,8 +150,11 @@ describe("useTaskActions: a new task for a caller", () => {
       act(() => result.current.setTaskEditor({ kind: "edit", task: task("existing") }));
       await act(async () => { await result.current.submitTaskEditor({ ...values, selectedAttachments }); });
       expect(updateTask).toHaveBeenCalledTimes(1);
-      expect(updateTask.mock.calls[0][0]).not.toHaveProperty("selectedAttachments");
-      expect(updateTask.mock.calls[0][0]).not.toHaveProperty("attachments");
+      const firstUpdate = updateTask.mock.calls[0];
+      expect(firstUpdate).toBeDefined();
+      if (!firstUpdate) throw new Error("expected update call");
+      expect(firstUpdate[0]).not.toHaveProperty("selectedAttachments");
+      expect(firstUpdate[0]).not.toHaveProperty("attachments");
       expect(changed).toHaveBeenCalledTimes(1);
     } finally {
       window.removeEventListener(TASK_ATTACHMENTS_CHANGED, changed);

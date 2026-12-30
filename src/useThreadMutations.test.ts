@@ -54,41 +54,41 @@ describe("mark read after opening", () => {
   it("marks the open conversation read once the delay passes", async () => {
     const { result } = setup(false, "unread");
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
-    expect(result.current.threads[0].unread).toBe(false);
+    expect(result.current.threads[0]?.unread).toBe(false);
   });
 
   it("keeps the conversation unread after an explicit unread action, instead of the timer reverting it", async () => {
     const { result } = setup(false, "unread");
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
-    expect(result.current.threads[0].unread).toBe(false);
+    expect(result.current.threads[0]?.unread).toBe(false);
 
     await act(async () => { await result.current.mutate(["unread"], { kind: "read", value: false }); });
-    expect(result.current.threads[0].unread).toBe(true);
+    expect(result.current.threads[0]?.unread).toBe(true);
     await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
 
-    expect(result.current.threads[0].unread).toBe(true);
+    expect(result.current.threads[0]?.unread).toBe(true);
   });
 
   it("reschedules when the delay changes, without reverting an explicit unread action", async () => {
     const options: ExtraOptions = { autoReadDelaySeconds: 60 };
     const { result, rerender } = setup(false, "unread", undefined, options);
     await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
-    expect(result.current.threads[0].unread).toBe(true);
+    expect(result.current.threads[0]?.unread).toBe(true);
 
     options.autoReadDelaySeconds = 1;
     rerender();
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
-    expect(result.current.threads[0].unread).toBe(false);
+    expect(result.current.threads[0]?.unread).toBe(false);
 
     await act(async () => { await result.current.mutate(["unread"], { kind: "read", value: false }); });
     await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
-    expect(result.current.threads[0].unread).toBe(true);
+    expect(result.current.threads[0]?.unread).toBe(true);
   });
 
   it("leaves the open conversation unread when set to Never", async () => {
     const { result } = setup(false, "unread", false);
     await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
-    expect(result.current.threads[0].unread).toBe(true);
+    expect(result.current.threads[0]?.unread).toBe(true);
     expect(mailClient.mutateThreads).not.toHaveBeenCalled();
   });
 });

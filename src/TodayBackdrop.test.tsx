@@ -215,10 +215,12 @@ describe("TodayBackdrop", () => {
       expect(viewport).toHaveAttribute("preserveAspectRatio", "xMidYMid meet");
       expect(viewport).toHaveAttribute("focusable", "false");
       const [, , sceneWidth, sceneHeight] = viewport.getAttribute("viewBox")!.split(" ").map(Number);
+      if (sceneWidth === undefined || sceneHeight === undefined) throw new Error("expected viewBox dimensions");
       const radius = Number(moon.getAttribute("r"));
       const cx = Number(moon.getAttribute("cx"));
       const cy = Number(moon.getAttribute("cy"));
       for (const [headerWidth, headerHeight] of [[360, 80], [1500, 88], [3440, 88], [5120, 88], [360, 160]]) {
+        if (headerWidth === undefined || headerHeight === undefined) throw new Error("expected header dimensions");
         // SVG meet preserves circles and letterboxes within the inset viewport.
         const height = headerHeight - 2 * inset;
         const scale = Math.min(width / sceneWidth, height / sceneHeight);
@@ -248,8 +250,11 @@ describe("TodayBackdrop", () => {
     const order = ["today", "calendar", "tasks", "notes", "contacts", "files", "agents"] as const;
     const offsets = order.map((name) => PANORAMA_OFFSETS[name]);
     for (let index = 1; index < offsets.length; index += 1) {
-      expect(offsets[index]).toBeGreaterThan(offsets[index - 1]);
-      expect(offsets[index] - offsets[index - 1]).toBeLessThan(1200);
+      const offset = offsets[index];
+      const previousOffset = offsets[index - 1];
+      if (offset === undefined || previousOffset === undefined) throw new Error("expected panorama offsets");
+      expect(offset).toBeGreaterThan(previousOffset);
+      expect(offset - previousOffset).toBeLessThan(1200);
     }
     for (const name of order) {
       const safeMinX = PANORAMA_OFFSETS[name] + 1200 * 0.42;

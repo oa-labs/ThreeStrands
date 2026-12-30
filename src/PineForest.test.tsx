@@ -7,6 +7,11 @@ afterEach(cleanup);
 const at = (hour: number, minute = 0) => new Date(2026, 10, 18, hour, minute);
 const forest = (hour: number, minute = 0) => <InboxLandscape scene={3} now={at(hour, minute)} />;
 
+function required<T>(value: T | undefined, what = "element"): T {
+  if (value === undefined) throw new Error(`expected ${what}`);
+  return value;
+}
+
 function finish(element: Element, animationName: string) {
   const end = "AnimationEvent" in window ? "animationend" : "webkitAnimationEnd";
   fireEvent(element, Object.assign(new Event(end, { bubbles: true }), { animationName }));
@@ -18,9 +23,9 @@ describe("Pine Forest", () => {
     const pines = [...container.querySelectorAll<SVGGElement>(".forest-pine")];
     expect(pines).toHaveLength(10);
     const waits = pines.map(pine => parseFloat(pine.style.getPropertyValue("--pine-wait")));
-    const lean = parseFloat(pines[0].style.getPropertyValue("--pine-lean"));
+    const lean = parseFloat(required(pines[0]).style.getPropertyValue("--pine-lean"));
     const ordered = lean < 0 ? waits : [...waits].reverse();
-    for (let i = 1; i < ordered.length; i++) expect(ordered[i]).toBeGreaterThan(ordered[i - 1]);
+    for (let i = 1; i < ordered.length; i++) expect(required(ordered[i])).toBeGreaterThan(required(ordered[i - 1]));
 
     const leaves = container.querySelectorAll(".forest-leaf-fall");
     expect(leaves.length).toBeGreaterThanOrEqual(1);
@@ -75,9 +80,9 @@ describe("Pine Forest", () => {
       const directions = new Set<boolean>();
       for (let pass = 0; pass < 10; pass++) {
         const pines = [...container.querySelectorAll<SVGGElement>(".forest-pine")];
-        const lean = parseFloat(pines[0].style.getPropertyValue("--pine-lean"));
-        const upwind = lean < 0 ? pines[0] : pines[pines.length - 1];
-        const downwind = lean < 0 ? pines[pines.length - 1] : pines[0];
+        const lean = parseFloat(required(pines[0]).style.getPropertyValue("--pine-lean"));
+        const upwind = lean < 0 ? required(pines[0]) : required(pines[pines.length - 1]);
+        const downwind = lean < 0 ? required(pines[pines.length - 1]) : required(pines[0]);
         const lead = parseFloat(upwind.style.getPropertyValue("--pine-wait"));
         expect(lead).toBeGreaterThanOrEqual(pass === 0 ? 1500 : laterMin);
         expect(lead).toBeLessThanOrEqual(pass === 0 ? 3500 : laterMax);
@@ -111,7 +116,7 @@ describe("Pine Forest", () => {
         expect(leaves.length).toBeGreaterThanOrEqual(1);
         expect(leaves.length).toBeLessThanOrEqual(maxCount);
         counts.add(leaves.length);
-        const wait = parseFloat(leaves[0].style.getPropertyValue("--leaf-wait"));
+        const wait = parseFloat(required(leaves[0]).style.getPropertyValue("--leaf-wait"));
         if (pass > 0) {
           expect(wait).toBeGreaterThanOrEqual(laterMin);
           expect(wait).toBeLessThanOrEqual(laterMax);
@@ -120,13 +125,13 @@ describe("Pine Forest", () => {
         rerender(forest(hour, pass + 1));
         expect(container.querySelector(".forest-leaves")).toBe(group);
         if (leaves.length > 1) {
-          finish(leaves[0], "forest-leaf-fall");
+          finish(required(leaves[0]), "forest-leaf-fall");
           expect(container.querySelector(".forest-leaves")).toBe(group);
         }
-        finish(leaves[leaves.length - 1], "forest-leaf-flutter");
+        finish(required(leaves[leaves.length - 1]), "forest-leaf-flutter");
         expect(container.querySelector(".forest-leaves")).toBe(group);
 
-        finish(leaves[leaves.length - 1], "forest-leaf-fall");
+        finish(required(leaves[leaves.length - 1]), "forest-leaf-fall");
         expect(group.isConnected).toBe(false);
       }
       expect(counts.size).toBeGreaterThan(1);
@@ -146,18 +151,18 @@ describe("Pine Forest", () => {
         const flies = [...group.querySelectorAll<SVGGElement>(".forest-gather-fly")];
         expect(flies).toHaveLength(7);
         places.add(group.getAttribute("transform"));
-        const wait = parseFloat(flies[0].style.getPropertyValue("--gather-wait"));
+        const wait = parseFloat(required(flies[0]).style.getPropertyValue("--gather-wait"));
         expect(wait).toBeGreaterThanOrEqual(pass === 0 ? firstMin : laterMin);
         expect(wait).toBeLessThanOrEqual(pass === 0 ? firstMax : laterMax);
 
         rerender(forest(hour, pass + 1));
         expect(container.querySelector(".forest-gathering")).toBe(group);
-        finish(flies[0], "forest-gather");
+        finish(required(flies[0]), "forest-gather");
         expect(container.querySelector(".forest-gathering")).toBe(group);
-        finish(flies[flies.length - 1], "unrelated-animation");
+        finish(required(flies[flies.length - 1]), "unrelated-animation");
         expect(container.querySelector(".forest-gathering")).toBe(group);
 
-        finish(flies[flies.length - 1], "forest-gather");
+        finish(required(flies[flies.length - 1]), "forest-gather");
         expect(group.isConnected).toBe(false);
       }
       expect(places.size).toBeGreaterThan(1);

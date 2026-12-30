@@ -301,7 +301,9 @@ describe("ThreadChat", () => {
       fireEvent.change(input, { target: { value: "@notes.txt and @" } });
       // Already-chosen files are not offered again.
       expect(options().map((option) => option.querySelector("span")?.textContent)).toEqual(["Q3 report.pdf", "budget.xlsx"]);
-      fireEvent.click(options()[0]);
+      const firstOption = options()[0];
+      if (!firstOption) throw new Error("expected an attachment option");
+      fireEvent.click(firstOption);
       expect(input).toHaveValue("@notes.txt and @Q3 report.pdf ");
 
       fireEvent.change(input, { target: { value: "@notes.txt and @Q3 report.pdf vs @b" } });

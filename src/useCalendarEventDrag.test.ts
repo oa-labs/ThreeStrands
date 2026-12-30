@@ -70,6 +70,12 @@ describe("useCalendarEventDrag", () => {
     vi.restoreAllMocks();
   });
 
+  function column(index: number): Element {
+    const element = columns[index];
+    if (!element) throw new Error(`expected column ${index}`);
+    return element;
+  }
+
   function renderDrag(overrides: Partial<Parameters<typeof useCalendarEventDrag>[0]> = {}) {
     const onDrop = vi.fn();
     const onRejectPast = vi.fn();
@@ -96,7 +102,7 @@ describe("useCalendarEventDrag", () => {
   it("preserves grab offset, shows preview, drops onto a future slot, and suppresses trailing click", () => {
     const ev = meeting();
     const { result, onDrop } = renderDrag();
-    document.elementFromPoint = vi.fn(() => columns[2]);
+    document.elementFromPoint = vi.fn(() => column(2));
 
     // Grab halfway down the 2-hour block (1 hour offset).
     const pointerDown = press(150, 11 * HOUR_HEIGHT, 10 * HOUR_HEIGHT, 2 * HOUR_HEIGHT);
@@ -131,7 +137,7 @@ describe("useCalendarEventDrag", () => {
   it("marks past destinations as invalid and rejects dropping on them", () => {
     const ev = meeting({ start: new Date(2026, 8, 23, 14, 0).toISOString(), end: new Date(2026, 8, 23, 15, 0).toISOString() });
     const { result, onDrop, onRejectPast } = renderDrag();
-    document.elementFromPoint = vi.fn(() => columns[0]);
+    document.elementFromPoint = vi.fn(() => column(0));
 
     act(() => result.current.startDrag(ev, press(250, 14 * HOUR_HEIGHT, 14 * HOUR_HEIGHT, HOUR_HEIGHT)));
     fireEvent.pointerMove(document.body, { pointerId: 1, clientX: 50, clientY: 9 * HOUR_HEIGHT });
@@ -152,7 +158,7 @@ describe("useCalendarEventDrag", () => {
   it("treats movement below the threshold as a click and unchanged drops as no-ops", () => {
     const ev = meeting({ start: new Date(2026, 8, 23, 14, 0).toISOString(), end: new Date(2026, 8, 23, 15, 0).toISOString() });
     const { result, onDrop, onRejectPast } = renderDrag();
-    document.elementFromPoint = vi.fn(() => columns[2]);
+    document.elementFromPoint = vi.fn(() => column(2));
 
     act(() => result.current.startDrag(ev, press(250, 14 * HOUR_HEIGHT, 14 * HOUR_HEIGHT, HOUR_HEIGHT)));
     fireEvent.pointerMove(document.body, { pointerId: 1, clientX: 250 + EVENT_DRAG_THRESHOLD - 1, clientY: 14 * HOUR_HEIGHT });
@@ -171,7 +177,7 @@ describe("useCalendarEventDrag", () => {
 
   it("ignores non-primary buttons, other pointers, disabled state, and non-draggable events", () => {
     const { result, onDrop } = renderDrag();
-    document.elementFromPoint = vi.fn(() => columns[2]);
+    document.elementFromPoint = vi.fn(() => column(2));
 
     act(() => result.current.startDrag(meeting({ canEdit: false }), press()));
     fireEvent.pointerMove(document.body, { pointerId: 1, clientX: 250, clientY: 15 * HOUR_HEIGHT });
@@ -190,7 +196,7 @@ describe("useCalendarEventDrag", () => {
 
   it("scrolls vertically near the top and bottom edges", () => {
     const { result } = renderDrag();
-    document.elementFromPoint = vi.fn(() => columns[1]);
+    document.elementFromPoint = vi.fn(() => column(1));
     grid.scrollTop = 100;
 
     act(() => result.current.startDrag(meeting(), press()));
@@ -204,7 +210,7 @@ describe("useCalendarEventDrag", () => {
   it("auto-pages near horizontal edges after dwell and restores the initial anchor on Escape", () => {
     vi.useFakeTimers();
     const { result, onNavigate, onRestoreAnchor } = renderDrag();
-    document.elementFromPoint = vi.fn(() => columns[2]);
+    document.elementFromPoint = vi.fn(() => column(2));
 
     act(() => result.current.startDrag(meeting(), press()));
     fireEvent.pointerMove(document.body, { pointerId: 1, clientX: 290, clientY: 200 });
@@ -228,7 +234,7 @@ describe("useCalendarEventDrag", () => {
 
   it("cleans up listeners and body classes on unmount", () => {
     const { result, unmount } = renderDrag();
-    document.elementFromPoint = vi.fn(() => columns[2]);
+    document.elementFromPoint = vi.fn(() => column(2));
     act(() => result.current.startDrag(meeting(), press()));
     fireEvent.pointerMove(document.body, { pointerId: 1, clientX: 250, clientY: 15 * HOUR_HEIGHT });
     expect(document.body).toHaveClass(EVENT_DRAG_BODY_CLASS);

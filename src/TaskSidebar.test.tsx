@@ -1010,7 +1010,9 @@ describe("TaskSidebar", () => {
       const main = grab("alpha");
       dragTo(main, "To Do", 75);
       expect(container.querySelectorAll(".task-insertion-line")).toHaveLength(1);
-      expect(within(screen.getByRole("region", { name: "To Do" })).getAllByRole("article")[1].previousElementSibling).toHaveClass("task-insertion-line");
+      const secondCard = within(screen.getByRole("region", { name: "To Do" })).getAllByRole("article")[1];
+      if (!secondCard) throw new Error("expected a second task card");
+      expect(secondCard.previousElementSibling).toHaveClass("task-insertion-line");
       fireEvent.keyDown(window, { key: "Escape" });
       expect(container.querySelector(".task-insertion-line")).toBeNull();
       fireEvent.pointerUp(main, { pointerId: 1, clientX: 300, clientY: 75 });
@@ -1199,10 +1201,14 @@ describe("TaskSidebar", () => {
     // The type change waits for the title save to finish before it is sent.
     await act(async () => { await Promise.resolve(); });
     expect(updateTask).toHaveBeenCalledTimes(1);
-    await act(async () => pending[0]());
+    const firstSave = pending[0];
+    if (!firstSave) throw new Error("expected a pending save");
+    await act(async () => firstSave());
     await waitFor(() => expect(updateTask).toHaveBeenCalledTimes(2));
     expect(updateTask).toHaveBeenLastCalledWith(expect.objectContaining({ id: "plan", kind: "waiting_for" }));
-    await act(async () => pending[1]());
+    const secondSave = pending[1];
+    if (!secondSave) throw new Error("expected a second pending save");
+    await act(async () => secondSave());
     expect(dialog.getByRole("textbox", { name: "Title" })).toHaveValue("Plan launch v2");
     expect(dialog.getByRole("combobox", { name: "Type" })).toHaveValue("waiting_for");
   });

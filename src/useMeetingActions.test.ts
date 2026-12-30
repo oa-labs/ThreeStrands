@@ -117,7 +117,10 @@ describe("useMeetingActions offered times", () => {
       formatConfirmationText({ start: "2099-12-03T20:00:00Z", end: "2099-12-03T21:00:00Z" }, "America/New_York"),
       "stan-message",
     );
-    const text = correspondence.replyWithText.mock.calls[0][0] as string;
+    const firstCall = correspondence.replyWithText.mock.calls[0];
+    expect(firstCall).toBeDefined();
+    if (!firstCall) throw new Error("expected a confirmation reply");
+    const text = firstCall[0] as string;
     expect(text).toContain("December 3, 2099");
     expect(text).not.toContain(formatConfirmationText({ start: lunch.start, end: lunch.end }, "America/New_York"));
   });
@@ -136,7 +139,10 @@ describe("useMeetingActions offered times", () => {
     const { result, correspondence } = setup(false);
     act(() => result.current.acceptOfferedTime({ start: lunch.start, end: lunch.end }, null, null, "stan-message"));
     act(() => result.current.meetingCreated(savedEvent({ start: "2099-12-03", end: "2099-12-04", allDay: true })));
-    const text = correspondence.replyWithText.mock.calls[0][0] as string;
+    const firstCall = correspondence.replyWithText.mock.calls[0];
+    expect(firstCall).toBeDefined();
+    if (!firstCall) throw new Error("expected a confirmation reply");
+    const text = firstCall[0] as string;
     expect(text).toMatch(/^That time works for me: \w+, December 3, 2099\.$/);
     expect(text).not.toMatch(/\d:\d\d/);
   });

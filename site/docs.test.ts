@@ -72,7 +72,8 @@ describe("docs", () => {
       ["keychain", "troubleshooting.html"],
       ["Connected Assistant proposal", "keyboard-shortcuts.html"],
     ]) {
-      expect(searchDocs(entries, query).some((match) => match.href.startsWith(target!)), query).toBe(true);
+      if (query === undefined || target === undefined) throw new Error("expected query and target");
+      expect(searchDocs(entries, query).some((match) => match.href.startsWith(target)), query).toBe(true);
     }
     expect(searchDocs(entries, "")).toEqual([]);
     expect(searchDocs(entries, "zzqnomatch")).toEqual([]);

@@ -66,7 +66,7 @@ describe("PlanningInbox", () => {
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["All", "Tasks", "Emails", "From Meetings", "Contacts", "Commitments"]);
     expect(screen.getAllByRole("article")).toHaveLength(3);
     expect(screen.getByLabelText("3 unscheduled items")).toHaveTextContent("3");
-    for (const [filter, title] of [["Tasks", "Task"], ["Emails", "Email"], ["Contacts", "Contact"]]) {
+    for (const [filter, title] of [["Tasks", "Task"], ["Emails", "Email"], ["Contacts", "Contact"]] as const) {
       fireEvent.click(screen.getByRole("tab", { name: filter }));
       expect(screen.getAllByRole("article")).toHaveLength(1);
       expect(screen.getByRole("tabpanel")).toHaveAccessibleName(filter);

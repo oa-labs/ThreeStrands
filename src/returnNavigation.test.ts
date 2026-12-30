@@ -37,7 +37,7 @@ describe("return steps", () => {
     let steps: ReturnStep[] = [];
     for (let index = 0; index <= RETURN_STEP_LIMIT; index++) steps = pushReturnStep(steps, step(`t${index}`, `t${index + 1}`));
     expect(steps).toHaveLength(RETURN_STEP_LIMIT);
-    expect(steps[0].origin.threadId).toBe("t1");
+    expect(steps[0]?.origin.threadId).toBe("t1");
     expect(steps.at(-1)?.target).toBe(`t${RETURN_STEP_LIMIT + 1}`);
   });
 });

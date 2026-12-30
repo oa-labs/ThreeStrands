@@ -199,7 +199,7 @@ describe("useThreadIntelligence", () => {
       expect(briefThread).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1_500);
       await waitFor(() => expect(briefThread).toHaveBeenCalledTimes(1));
-      expect(briefThread.mock.calls[0][0]).toBe("roadmap");
+      expect(briefThread.mock.calls[0]?.[0]).toBe("roadmap");
       await waitFor(() => expect(applyThreadSummary).toHaveBeenCalledWith("roadmap", briefResult.summary));
 
       await vi.advanceTimersByTimeAsync(dwell * 3);
@@ -254,6 +254,8 @@ describe("useThreadIntelligence", () => {
     it("does not brief a conversation right after the user's own reply", async () => {
       const briefThread = vi.spyOn(mailClient, "briefThread").mockResolvedValue(briefResult);
       const [account] = await mailClient.listAccounts();
+      expect(account).toBeDefined();
+      if (!account) throw new Error("expected an account");
       const newest = roadmap.messages.at(-1)!;
       const replied = { ...roadmap, messages: [...roadmap.messages,
         { ...newest, id: "my-reply", sender: `Me <${account.email.toUpperCase()}>`, bodyText: "Happy to talk. I am free Tuesday at 10am." }] };

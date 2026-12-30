@@ -50,7 +50,7 @@ describe("note scroll positions", () => {
       positions = updateNoteScrollPositions(positions, `note-${index}`, 400, index);
     }
     expect(positions).toHaveLength(NOTE_SCROLL_POSITION_LIMIT);
-    expect(positions[0].noteKey).toBe(`note-${NOTE_SCROLL_POSITION_LIMIT}`);
+    expect(positions[0]?.noteKey).toBe(`note-${NOTE_SCROLL_POSITION_LIMIT}`);
     expect(positions.some((entry) => entry.noteKey === "first")).toBe(false);
   });
 
