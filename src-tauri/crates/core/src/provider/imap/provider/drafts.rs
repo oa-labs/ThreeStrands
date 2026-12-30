@@ -20,6 +20,7 @@ use crate::provider::{
 
 use super::super::connection::DraftsListSnapshot;
 use super::{db_err, mutate::as_write_session, ImapProvider};
+use crate::provider::imap::session::with_session;
 
 /// A copy's place in the Drafts mailbox.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,9 +88,10 @@ impl ImapProvider {
         message_id: &str,
     ) -> ProviderResult<Option<ServerDraft>> {
         let mailbox = self.require_drafts_mailbox()?;
-        let mut session = self.open_session().await?;
-        let result = async {
-            let session = as_write_session(session.as_mut())?;
+        let session = self.open_session().await?;
+        with_session(session, |mut session| async move {
+            let session = &mut **session;
+            let session = as_write_session(session)?;
             let uidvalidity = examined_validity(session, &mailbox).await?;
             let located = find_by_message_id(session, message_id, uidvalidity).await?;
             Ok(located
@@ -97,10 +99,8 @@ impl ImapProvider {
                 .iter()
                 .max()
                 .map(|&uid| CopyId { uidvalidity, uid }.server_draft()))
-        }
-        .await;
-        let _ = session.logout().await;
-        result
+        })
+        .await
     }
 
     /// Stores `raw` as a new copy and, when given, removes `replaces` once the
@@ -117,10 +117,11 @@ impl ImapProvider {
             )
         })?;
         self.drafts_list_cache.clear();
-        let mut session = self.open_session().await?;
-        let result = async {
+        let session = self.open_session().await?;
+        let result = with_session(session, |mut session| async move {
+            let session = &mut **session;
             let capabilities = session.capabilities().await?;
-            let session = as_write_session(session.as_mut())?;
+            let session = as_write_session(session)?;
             let status = session.select(&mailbox).await?;
             let uidvalidity = status.uid_validity.ok_or_else(|| {
                 ProviderError::InvalidOperation("The Drafts mailbox reported no UIDVALIDITY".into())
@@ -158,9 +159,8 @@ impl ImapProvider {
                 remove_copies(session, &[old.uid], caps.has_uidplus).await?;
             }
             Ok(CopyId { uidvalidity, uid }.server_draft())
-        }
+        })
         .await;
-        let _ = session.logout().await;
         self.drafts_list_cache.clear();
         result
     }
@@ -169,10 +169,11 @@ impl ImapProvider {
         let mailbox = self.require_drafts_mailbox()?;
         let copy = CopyId::parse(id).ok_or(ProviderError::NotFound)?;
         self.drafts_list_cache.clear();
-        let mut session = self.open_session().await?;
-        let result = async {
+        let session = self.open_session().await?;
+        let result = with_session(session, |mut session| async move {
+            let session = &mut **session;
             let capabilities = session.capabilities().await?;
-            let session = as_write_session(session.as_mut())?;
+            let session = as_write_session(session)?;
             let status = session.select(&mailbox).await?;
             if status.uid_validity != Some(copy.uidvalidity)
                 || !copy_exists(session, copy.uid).await?
@@ -185,9 +186,8 @@ impl ImapProvider {
                 WriteCaps::derive(&capabilities, &status).has_uidplus,
             )
             .await
-        }
+        })
         .await;
-        let _ = session.logout().await;
         self.drafts_list_cache.clear();
         result
     }
@@ -197,8 +197,9 @@ impl ImapProvider {
     /// removed.
     pub(super) async fn list_draft_copies(&self) -> ProviderResult<Vec<ServerDraft>> {
         let mailbox = self.require_drafts_mailbox()?;
-        let mut session = self.open_session().await?;
-        let result = async {
+        let session = self.open_session().await?;
+        with_session(session, |mut session| async move {
+            let session = &mut **session;
             let status = session.examine(&mailbox).await?;
             let uidvalidity = status.uid_validity.ok_or_else(|| {
                 ProviderError::InvalidOperation("The Drafts mailbox reported no UIDVALIDITY".into())
@@ -279,7 +280,7 @@ impl ImapProvider {
                 }
             } else {
                 let capabilities = session.capabilities().await?;
-                let session = as_write_session(session.as_mut())?;
+                let session = as_write_session(session)?;
                 let select_status = session.select(&mailbox).await?;
                 if select_status.uid_validity == Some(uidvalidity) {
                     remove_copies(
@@ -293,20 +294,17 @@ impl ImapProvider {
             }
 
             Ok(drafts)
-        }
-        .await;
-        let _ = session.logout().await;
-        result
+        })
+        .await
     }
 
     pub(super) async fn fetch_draft_copy(&self, id: &str) -> ProviderResult<FetchedServerDraft> {
         let mailbox = self.require_drafts_mailbox()?;
         let copy = CopyId::parse(id).ok_or(ProviderError::NotFound)?;
-        let mut session = self.open_session().await?;
-        let result = async {
-            if examined_validity(as_write_session(session.as_mut())?, &mailbox).await?
-                != copy.uidvalidity
-            {
+        let session = self.open_session().await?;
+        with_session(session, |mut session| async move {
+            let session = &mut **session;
+            if examined_validity(as_write_session(session)?, &mailbox).await? != copy.uidvalidity {
                 return Err(ProviderError::NotFound);
             }
             let set = build_uid_set(&[copy.uid]).ok_or(ProviderError::NotFound)?;
@@ -328,10 +326,8 @@ impl ImapProvider {
                 thread_id,
                 raw,
             })
-        }
-        .await;
-        let _ = session.logout().await;
-        result
+        })
+        .await
     }
 
     pub(super) async fn draft_copy_version(&self, id: &str) -> ProviderResult<Option<String>> {
@@ -339,19 +335,18 @@ impl ImapProvider {
         let Some(copy) = CopyId::parse(id) else {
             return Ok(None);
         };
-        let mut session = self.open_session().await?;
-        let result = async {
-            let session = as_write_session(session.as_mut())?;
+        let session = self.open_session().await?;
+        with_session(session, |mut session| async move {
+            let session = &mut **session;
+            let session = as_write_session(session)?;
             if examined_validity(session, &mailbox).await? != copy.uidvalidity {
                 return Ok(None);
             }
             Ok(copy_exists(session, copy.uid)
                 .await?
                 .then(|| copy.server_draft().id))
-        }
-        .await;
-        let _ = session.logout().await;
-        result
+        })
+        .await
     }
 }
 

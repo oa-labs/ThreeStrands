@@ -20,7 +20,7 @@ use crate::provider::imap::labels::merge_label_sets;
 use crate::provider::imap::plan::{self, CatalogMailbox, SyncPlan};
 use crate::provider::imap::policy::{self, SyncLimits};
 use crate::provider::imap::rfc822;
-use crate::provider::imap::session::ImapSession;
+use crate::provider::imap::session::{with_session, ImapSession};
 use crate::provider::imap::threading::{self, ThreadState, ThreadingInput};
 use crate::provider::imap::{
     BodyCache, ImapAccountSettings, ImapLocation, ImapStateStore, SyncRoundWrite,
@@ -489,10 +489,12 @@ impl ImapProvider {
     /// failure in one mailbox leaves the others' committed work intact and the
     /// at-least-once cursor contract whole.
     pub(super) async fn refresh_all(&self) -> ProviderResult<Refreshed> {
-        let mut session = self.open_session().await?;
-        let result = self.refresh_all_with(session.as_mut()).await;
-        let _ = session.logout().await;
-        result
+        let session = self.open_session().await?;
+        with_session(session, |mut session| async move {
+            let session = &mut **session;
+            self.refresh_all_with(session).await
+        })
+        .await
     }
 
     /// The full plan walk against an already-open session. INBOX first (always
@@ -853,12 +855,12 @@ impl ImapProvider {
                                 .await
                         }
                         None => {
-                            let mut session = self.open_session().await?;
-                            let fetched = self
-                                .fetch_body_from_server(session.as_mut(), message_id)
-                                .await;
-                            let _ = session.logout().await;
-                            fetched
+                            let session = self.open_session().await?;
+                            with_session(session, |mut session| async move {
+                                let session = &mut **session;
+                                self.fetch_body_from_server(session, message_id).await
+                            })
+                            .await
                         }
                     };
                     match fetched {

@@ -24,7 +24,7 @@
 //! changed, and their observable behaviour is identical.
 
 use crate::provider::imap::connection::{self, ConnectionConfig};
-use crate::provider::imap::session::ImapSession;
+use crate::provider::imap::session::{with_session, ImapSession};
 use crate::provider::imap::settings::SecurityMode;
 use crate::provider::imap::tls::Sha256Fingerprint;
 use crate::provider::ProviderError;
@@ -112,12 +112,15 @@ pub async fn test_imap(
         tls_mode: security.tls_mode(),
         pinned_fingerprint: pinned,
     };
-    let mut session = connection::connect(&config, username, password).await?;
-    let capabilities = session.capabilities().await?;
-    let inbox = session.select("INBOX").await?;
-    let mailboxes = session.list_mailboxes().await?;
-    let _ = session.logout().await;
-    Ok((capabilities, mailboxes.len(), inbox.permanent_keywords))
+    let session = connection::connect(&config, username, password).await?;
+    with_session(session, |mut session| async move {
+        let session = &mut *session;
+        let capabilities = session.capabilities().await?;
+        let inbox = session.select("INBOX").await?;
+        let mailboxes = session.list_mailboxes().await?;
+        Ok((capabilities, mailboxes.len(), inbox.permanent_keywords))
+    })
+    .await
 }
 
 #[cfg(test)]

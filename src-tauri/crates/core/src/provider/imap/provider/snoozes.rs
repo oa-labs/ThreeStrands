@@ -1,6 +1,6 @@
 //! Reacquire snoozed conversations after a location cache rebuild or device join.
 use super::{db_err, ImapProvider};
-use crate::provider::imap::policy;
+use crate::provider::imap::{policy, session::with_session};
 use crate::provider::{ProviderError, ProviderResult};
 
 impl ImapProvider {
@@ -41,85 +41,87 @@ impl ImapProvider {
         // mailbox reset. Search only reference identifiers, then acquire via
         // the existing bounded, UIDVALIDITY-checked search path. Never assume
         // a cache miss means the provider deleted the email.
-        let mut session = self.open_session().await?;
-        let mut plan = self.build_sync_plan()?;
-        if plan.entries.is_empty() {
-            self.refresh_catalog_if_due(session.as_mut()).await;
-            plan = self.build_sync_plan()?;
-        }
-        let native_id = if session.supports_label_extensions() {
-            self.store
-                .gmail_thread_lookup_id(&resolved)
-                .map_err(db_err)?
-        } else {
-            None
-        };
-        let queries = if let Some(thread) = native_id {
-            vec![format!("X-GM-THRID {thread}")]
-        } else {
-            references
-                .iter()
-                .map(|reference| {
-                    if reference.len() > 2048
-                        || !reference.is_ascii()
-                        || reference.chars().any(char::is_control)
-                    {
-                        return Err(ProviderError::InvalidOperation(
-                            "Invalid snooze message reference".into(),
+        let session = self.open_session().await?;
+        with_session(session, |mut session| async move {
+            let session = &mut **session;
+            let mut plan = self.build_sync_plan()?;
+            if plan.entries.is_empty() {
+                self.refresh_catalog_if_due(session).await;
+                plan = self.build_sync_plan()?;
+            }
+            let native_id = if session.supports_label_extensions() {
+                self.store
+                    .gmail_thread_lookup_id(&resolved)
+                    .map_err(db_err)?
+            } else {
+                None
+            };
+            let queries = if let Some(thread) = native_id {
+                vec![format!("X-GM-THRID {thread}")]
+            } else {
+                references
+                    .iter()
+                    .map(|reference| {
+                        if reference.len() > 2048
+                            || !reference.is_ascii()
+                            || reference.chars().any(char::is_control)
+                        {
+                            return Err(ProviderError::InvalidOperation(
+                                "Invalid snooze message reference".into(),
+                            ));
+                        }
+                        Ok(format!(
+                            "HEADER Message-ID {}",
+                            super::super::search::quote_search_string(reference)
+                        ))
+                    })
+                    .collect::<ProviderResult<Vec<_>>>()?
+            };
+            use crate::provider::imap::MailboxRole;
+            let converted = native_id.is_some_and(|thread| format!("{thread:x}") == id);
+            let search_aggregate = converted
+                && plan
+                    .entries
+                    .iter()
+                    .any(|entry| entry.role == Some(MailboxRole::All));
+            for entry in plan.entries.iter().filter(|entry| {
+                entry.synced_now
+                    && (!search_aggregate
+                        || matches!(
+                            entry.role,
+                            Some(MailboxRole::All | MailboxRole::Trash | MailboxRole::Junk)
+                        ))
+            }) {
+                let status = session.examine(&entry.mailbox).await?;
+                let validity =
+                    crate::provider::imap::session::require_uidvalidity(&status, &entry.mailbox)?;
+                for query in &queries {
+                    let mut uids = session.uid_search(query).await?;
+                    if let Some(thread) = native_id {
+                        if uids.len() > policy::MAX_SEARCH_ACQUIRE {
+                            return Err(ProviderError::TransientTransport(
+                            "Recovering the conversation reached the account’s IMAP search limit."
+                                .into(),
                         ));
+                        }
+                        let verified = session.uid_gmail_threads(&uids).await?;
+                        uids.retain(|uid| verified.get(uid).is_some_and(|(_, id)| *id == thread));
                     }
-                    Ok(format!(
-                        "HEADER Message-ID {}",
-                        super::super::search::quote_search_string(reference)
-                    ))
-                })
-                .collect::<ProviderResult<Vec<_>>>()?
-        };
-        use crate::provider::imap::MailboxRole;
-        let converted = native_id.is_some_and(|thread| format!("{thread:x}") == id);
-        let search_aggregate = converted
-            && plan
-                .entries
-                .iter()
-                .any(|entry| entry.role == Some(MailboxRole::All));
-        for entry in plan.entries.iter().filter(|entry| {
-            entry.synced_now
-                && (!search_aggregate
-                    || matches!(
-                        entry.role,
-                        Some(MailboxRole::All | MailboxRole::Trash | MailboxRole::Junk)
-                    ))
-        }) {
-            let status = session.examine(&entry.mailbox).await?;
-            let validity =
-                crate::provider::imap::session::require_uidvalidity(&status, &entry.mailbox)?;
-            for query in &queries {
-                let mut uids = session.uid_search(query).await?;
-                if let Some(thread) = native_id {
-                    if uids.len() > policy::MAX_SEARCH_ACQUIRE {
+                    if uids.is_empty() {
+                        continue;
+                    }
+                    let acquired = self.acquire_uids(session, entry, &uids, validity).await?;
+                    if acquired.skipped_over_cap > 0 {
                         return Err(ProviderError::TransientTransport(
                             "Recovering the conversation reached the account’s IMAP search limit."
                                 .into(),
                         ));
                     }
-                    let verified = session.uid_gmail_threads(&uids).await?;
-                    uids.retain(|uid| verified.get(uid).is_some_and(|(_, id)| *id == thread));
-                }
-                if uids.is_empty() {
-                    continue;
-                }
-                let acquired = self
-                    .acquire_uids(session.as_mut(), entry, &uids, validity)
-                    .await?;
-                if acquired.skipped_over_cap > 0 {
-                    return Err(ProviderError::TransientTransport(
-                        "Recovering the conversation reached the account’s IMAP search limit."
-                            .into(),
-                    ));
                 }
             }
-        }
-        let _ = session.logout().await;
+            Ok(())
+        })
+        .await?;
         let resolved = self.store.resolve_thread_alias(id).map_err(db_err)?;
         for message in self.store.messages_in_thread(&resolved).map_err(db_err)? {
             if !self

@@ -50,7 +50,7 @@ mod write;
 #[cfg(test)]
 pub use connection::ConnectionRole;
 pub use connection::{CertificateProbe, ConnectionConfig, ImapConnectionManager};
-pub use session::ImapSession;
+pub use session::{with_session, ImapSession};
 #[cfg(any(test, feature = "test-support"))]
 pub use tls::CertificateInfo;
 pub use tls::{parse_sha256_fingerprint, Sha256Fingerprint};

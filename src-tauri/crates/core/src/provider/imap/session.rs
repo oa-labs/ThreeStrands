@@ -15,12 +15,15 @@
 //! slices. This is the authenticated-session abstraction they build on.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::sync::Arc;
 
 use async_imap::types::{Fetch, Mailbox};
 use async_imap::Session;
 use async_trait::async_trait;
 use futures::StreamExt;
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::provider::ProviderError;
 
@@ -190,6 +193,9 @@ pub trait ImapSession: Send {
     /// A pooled command session (the production `LeasedSession`) treats this as
     /// a release instead: it is handed back to the account's warm slot for the
     /// next operation and only really logs out when it expires or breaks.
+    ///
+    /// Prefer [`with_session`] around a scope of work: calling `logout` directly
+    /// has no timeout, and an early `?` or `return` skips it.
     async fn logout(&mut self) -> Result<(), ProviderError>;
 
     /// Own the connection while watching INBOX, renewing IDLE on a fixed deadline.
@@ -214,6 +220,106 @@ pub trait ImapSession: Send {
     fn as_write_session(&mut self) -> Option<&mut dyn super::write::ImapWriteSession> {
         None
     }
+}
+
+/// `Box<dyn ImapSession>` forwarding so `with_session` can own either a boxed
+/// session from `ImapSessionSource` or a concrete `ConnectedSession`.
+#[async_trait]
+impl ImapSession for Box<dyn ImapSession> {
+    fn supports_label_extensions(&self) -> bool {
+        (**self).supports_label_extensions()
+    }
+
+    fn supports_condstore(&self) -> bool {
+        (**self).supports_condstore()
+    }
+
+    async fn select(&mut self, mailbox: &str) -> Result<MailboxStatus, ProviderError> {
+        (**self).select(mailbox).await
+    }
+
+    async fn examine(&mut self, mailbox: &str) -> Result<MailboxStatus, ProviderError> {
+        (**self).examine(mailbox).await
+    }
+
+    async fn uid_search(&mut self, query: &str) -> Result<Vec<u32>, ProviderError> {
+        (**self).uid_search(query).await
+    }
+
+    async fn uid_fetch(&mut self, uid_set: &str, items: &str) -> Result<Vec<Fetch>, ProviderError> {
+        (**self).uid_fetch(uid_set, items).await
+    }
+
+    async fn uid_gmail_threads(
+        &mut self,
+        uids: &[u32],
+    ) -> Result<BTreeMap<u32, (u64, u64)>, ProviderError> {
+        (**self).uid_gmail_threads(uids).await
+    }
+
+    async fn capabilities(&mut self) -> Result<Vec<String>, ProviderError> {
+        (**self).capabilities().await
+    }
+
+    async fn list_mailboxes(&mut self) -> Result<Vec<MailboxEntry>, ProviderError> {
+        (**self).list_mailboxes().await
+    }
+
+    #[cfg(test)]
+    async fn run_command_capture_code(
+        &mut self,
+        command: &str,
+    ) -> Result<Option<String>, ProviderError> {
+        (**self).run_command_capture_code(command).await
+    }
+
+    async fn create_mailbox(&mut self, mailbox: &str) -> Result<(), ProviderError> {
+        (**self).create_mailbox(mailbox).await
+    }
+
+    async fn logout(&mut self) -> Result<(), ProviderError> {
+        (**self).logout().await
+    }
+
+    async fn watch_inbox(
+        self: Box<Self>,
+        watch: crate::provider::InboxWatch,
+    ) -> Result<(), ProviderError> {
+        let inner: Box<dyn ImapSession> = *self;
+        <dyn ImapSession as ImapSession>::watch_inbox(inner, watch).await
+    }
+
+    fn as_write_session(&mut self) -> Option<&mut dyn super::write::ImapWriteSession> {
+        (**self).as_write_session()
+    }
+}
+
+/// Own `session` for `body` and log out (or release a pooled session to the
+/// warm slot) before returning `body`'s result.
+///
+/// Teardown runs on every normal exit from `body` — `Ok`, `Err` propagated
+/// with `?`, and early `return` — and is bounded by
+/// [`super::policy::SESSION_LOGOUT_TIMEOUT`]. A logout error or timeout never
+/// replaces `body`'s result: teardown is best-effort. `session` is dropped
+/// before `with_session` returns, and also drops immediately if an outer
+/// `timeout` cancels the whole future mid-`body` (releasing the connection
+/// slot without sending `LOGOUT` on a possibly half-read stream).
+///
+/// `body` receives an owned guard rather than a borrowed `&mut`: stable Rust
+/// cannot lend `&mut` into a closure's future across `.await` and reuse it
+/// afterwards. Locking the uncontended guard once per scope keeps `session`
+/// owned by the scope and lets `body` borrow `&mut` from it freely.
+pub async fn with_session<S, T, F, Fut>(session: S, body: F) -> T
+where
+    S: ImapSession,
+    F: FnOnce(OwnedMutexGuard<S>) -> Fut,
+    Fut: Future<Output = T>,
+{
+    let slot = Arc::new(Mutex::new(session));
+    let result = body(Arc::clone(&slot).lock_owned().await).await;
+    let mut session = slot.lock().await;
+    let _ = tokio::time::timeout(super::policy::SESSION_LOGOUT_TIMEOUT, session.logout()).await;
+    result
 }
 
 /// The `async-imap`-backed [`ImapSession`]. Wraps an authenticated
@@ -1203,6 +1309,152 @@ mod tests {
             );
             server.await.unwrap();
         }
+    }
+
+    async fn logged_in_session(
+        responses: Vec<&'static str>,
+    ) -> (AsyncImapSession<DuplexStream>, JoinHandle<()>) {
+        let (client, server) = scripted_client(responses);
+        let session = client.login("user", "password").await.unwrap();
+        (AsyncImapSession::new(session), server)
+    }
+
+    #[tokio::test]
+    async fn with_session_logs_out_on_success_error_and_early_return() {
+        // Success: body value survives and LOGOUT reaches the server.
+        let (session, server) = logged_in_session(vec![
+            "{tag} OK logged in",
+            "* SEARCH 1 2 3\r\n{tag} OK SEARCH completed",
+            "{tag} OK logout",
+        ])
+        .await;
+        let result: Result<usize, ProviderError> =
+            with_session(session, |mut session| async move {
+                let uids = session.uid_search("ALL").await?;
+                Ok(uids.len())
+            })
+            .await;
+        assert_eq!(result.unwrap(), 3);
+        server.await.unwrap();
+
+        // `?` inside the body: error is preserved AND logout still runs.
+        let (session, server) = logged_in_session(vec![
+            "{tag} OK logged in",
+            "{tag} NO [NONEXISTENT] Missing",
+            "{tag} OK logout",
+        ])
+        .await;
+        let result: Result<(), ProviderError> = with_session(session, |mut session| async move {
+            session.examine("Missing").await?;
+            Ok(())
+        })
+        .await;
+        assert!(result.is_err());
+        server.await.unwrap();
+
+        // Early `return` inside the body: logout still runs.
+        let (session, server) =
+            logged_in_session(vec!["{tag} OK logged in", "{tag} OK logout"]).await;
+        let result: Result<u32, ProviderError> = with_session(session, |_session| async move {
+            return Ok(99);
+        })
+        .await;
+        assert_eq!(result.unwrap(), 99);
+        server.await.unwrap();
+
+        let (session, server) =
+            logged_in_session(vec!["{tag} OK logged in", "{tag} OK logout"]).await;
+        let result: Result<(), ProviderError> = with_session(session, |_session| async move {
+            return Err(ProviderError::NotFound);
+        })
+        .await;
+        assert!(matches!(result, Err(ProviderError::NotFound)));
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn with_session_never_lets_logout_failure_replace_the_body_result() {
+        let (session, server) = logged_in_session(vec![
+            "{tag} OK logged in",
+            "{tag} NO [SERVERBUG] logout refused",
+        ])
+        .await;
+        let result: Result<u32, ProviderError> =
+            with_session(session, |_session| async move { Ok(42) }).await;
+        assert_eq!(result.unwrap(), 42);
+        server.await.unwrap();
+
+        let (session, server) = logged_in_session(vec![
+            "{tag} OK logged in",
+            "{tag} NO [SERVERBUG] logout refused",
+        ])
+        .await;
+        let result: Result<u32, ProviderError> =
+            with_session(
+                session,
+                |_session| async move { Err(ProviderError::NotFound) },
+            )
+            .await;
+        assert!(matches!(result, Err(ProviderError::NotFound)));
+        server.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn with_session_bounds_a_stalled_logout_and_drops_the_connection() {
+        use tokio::io::AsyncReadExt;
+
+        let (client, server) = tokio::io::duplex(4096);
+        let task = tokio::spawn(async move {
+            let mut server = BufReader::new(server);
+            server
+                .get_mut()
+                .write_all(b"* OK test server ready\r\n")
+                .await
+                .unwrap();
+            let mut line = String::new();
+            server.read_line(&mut line).await.unwrap();
+            let tag = line.split_whitespace().next().unwrap().to_string();
+            server
+                .get_mut()
+                .write_all(format!("{tag} OK logged in\r\n").as_bytes())
+                .await
+                .unwrap();
+            line.clear();
+            server.read_line(&mut line).await.unwrap();
+            assert!(line.to_ascii_uppercase().contains("LOGOUT"));
+            // Stall on LOGOUT: read until the client gives up and closes.
+            let mut buf = [0u8; 64];
+            let mut saw_bytes_after_logout = false;
+            loop {
+                match server.get_mut().read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => saw_bytes_after_logout = true,
+                }
+            }
+            assert!(
+                !saw_bytes_after_logout,
+                "no further command should be written after a stalled LOGOUT"
+            );
+        });
+        let client = async_imap::Client::new(client);
+        let raw = client.login("user", "password").await.unwrap();
+        let session = AsyncImapSession::new(raw);
+
+        let started = tokio::time::Instant::now();
+        let result: Result<u32, ProviderError> =
+            with_session(session, |_session| async move { Ok(7) }).await;
+        assert_eq!(result.unwrap(), 7);
+        assert_eq!(
+            started.elapsed(),
+            super::super::policy::SESSION_LOGOUT_TIMEOUT
+        );
+
+        // `with_session` already dropped the session after the timed-out
+        // LOGOUT, closing the socket so the stalled server task sees EOF.
+        tokio::time::timeout(std::time::Duration::from_secs(1), task)
+            .await
+            .expect("server should see EOF once with_session returns")
+            .unwrap();
     }
 
     // `MailboxStatus` reads `\*` out of PERMANENTFLAGS as the keyword-storable

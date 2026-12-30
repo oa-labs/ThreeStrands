@@ -8,7 +8,7 @@ use crate::models::Label;
 use crate::provider::imap::{
     plan::{self, CatalogMailbox},
     policy,
-    session::{ImapSession, MailboxEntry},
+    session::{with_session, ImapSession, MailboxEntry},
     write::{build_wire_mailbox_arg, select_for_write, StoreOp},
     ImapLocation, MailboxRole, SyncRoundWrite,
 };
@@ -22,12 +22,13 @@ impl ImapProvider {
         let wire = crate::provider::imap::write::encode_modified_utf7(&clean);
         policy::check_mailbox_name_len(wire.len())?;
         let arg = crate::provider::imap::write::build_wire_mailbox_arg(&wire)?;
-        let mut session = self.open_session().await?;
-        let result = self
-            .create_native_label_on(session.as_mut(), &clean, &wire, &arg)
-            .await;
-        let _ = session.logout().await;
-        result
+        let session = self.open_session().await?;
+        with_session(session, |mut session| async move {
+            let session = &mut **session;
+            self.create_native_label_on(session, &clean, &wire, &arg)
+                .await
+        })
+        .await
     }
 
     async fn create_native_label_on(
@@ -171,12 +172,12 @@ impl ImapProvider {
         name: Option<&str>,
         native: bool,
     ) -> ProviderResult<Option<Label>> {
-        let mut session = self.open_session().await?;
-        let result = self
-            .edit_mailbox_label_on(session.as_mut(), id, name, native)
-            .await;
-        let _ = session.logout().await;
-        result
+        let session = self.open_session().await?;
+        with_session(session, |mut session| async move {
+            let session = &mut **session;
+            self.edit_mailbox_label_on(session, id, name, native).await
+        })
+        .await
     }
 
     async fn edit_mailbox_label_on(
@@ -775,74 +776,77 @@ impl ImapProvider {
                     })
             })
             .collect::<ProviderResult<Vec<_>>>()?;
-        let mut session = self.open_session().await?;
-        let result = async {
-            if !session.supports_label_extensions() {
-                return Err(invalid("The server no longer supports native label operations"));
-            }
-            // In particular, a renamed/deleted label must not be recreated by
-            // STORE against an old catalog entry.
-            self.verify_mailbox_for_label_write(session.as_mut(), label_id, &label.mailbox).await?;
-            for (id, server_id) in targets {
-                let old = self.store.locations_for_message(id).map_err(db_err)?;
-                // Prefer an aggregate/system mailbox. Never remove the label
-                // whose own UID is being used for subsequent verification.
-                let sources = plan.entries.iter().filter(|entry| entry.role == Some(MailboxRole::All))
-                    .map(|entry| entry.mailbox.clone())
-                    .chain(old.iter().filter(|location| location.mailbox != label.mailbox || add)
-                        .map(|location| location.mailbox.clone()));
-                let mut visited = std::collections::BTreeSet::new();
-                let mut source = None;
-                for mailbox in sources {
-                    if !visited.insert(mailbox.clone()) { continue; }
-                    if let Some((validity, row)) = self.label_location(session.as_mut(), &mailbox, server_id, id).await? {
-                        source = Some((mailbox, validity, row));
-                        break;
+        let session = self.open_session().await?;
+        with_session(session, |mut session| {
+            let plan = &plan;
+            async move {
+                let session = &mut **session;
+                if !session.supports_label_extensions() {
+                    return Err(invalid("The server no longer supports native label operations"));
+                }
+                // In particular, a renamed/deleted label must not be recreated by
+                // STORE against an old catalog entry.
+                self.verify_mailbox_for_label_write(session, label_id, &label.mailbox).await?;
+                for (id, server_id) in targets {
+                    let old = self.store.locations_for_message(id).map_err(db_err)?;
+                    // Prefer an aggregate/system mailbox. Never remove the label
+                    // whose own UID is being used for subsequent verification.
+                    let sources = plan.entries.iter().filter(|entry| entry.role == Some(MailboxRole::All))
+                        .map(|entry| entry.mailbox.clone())
+                        .chain(old.iter().filter(|location| location.mailbox != label.mailbox || add)
+                            .map(|location| location.mailbox.clone()));
+                    let mut visited = std::collections::BTreeSet::new();
+                    let mut source = None;
+                    for mailbox in sources {
+                        if !visited.insert(mailbox.clone()) { continue; }
+                        if let Some((validity, row)) = self.label_location(session, &mailbox, server_id, id).await? {
+                            source = Some((mailbox, validity, row));
+                            break;
+                        }
                     }
-                }
-                let (mailbox, validity, before) = source.ok_or_else(|| invalid(
-                    "No independent live message location is available; refresh this message before changing its labels"))?;
-                let original = before.labels.as_ref().expect("label_location validates membership");
-                if original.contains(&label.mailbox) != add {
-                    let writer = as_write_session(session.as_mut())?;
-                    select_for_write(writer, &self.store, &mailbox, validity as u32).await?;
-                    writer.uid_store_labels(&before.uid.to_string(), if add { StoreOp::Add } else { StoreOp::Remove },
-                        std::slice::from_ref(&label.mailbox)).await?;
-                }
-                let (verified_validity, verified) = self.label_location(session.as_mut(), &mailbox, server_id, id).await?
-                    .ok_or_else(|| ProviderError::TransientTransport("Message vanished while verifying its label change".into()))?;
-                let labels = verified.labels.as_ref().expect("label_location validates membership");
-                if verified_validity != validity || labels.contains(&label.mailbox) != add
-                    || original.iter().filter(|value| *value != &label.mailbox).any(|value| !labels.contains(value)) {
-                    return Err(ProviderError::TransientTransport("The server did not preserve the requested message labels".into()));
-                }
-                let mut round = SyncRoundWrite {
-                    label_snapshots: vec![(id.clone(), labels.clone())],
-                    locations: vec![ImapLocation {
-                        mailbox: mailbox.clone(), uidvalidity: validity, uid: verified.uid as i64,
-                        message_id: id.clone(), flags_json: serde_json::to_string(&verified.flags)
-                            .map_err(|error| ProviderError::Other(error.to_string()))?, modseq: None,
-                    }],
-                    ..Default::default()
-                };
-                for location in old {
-                    if (!add && location.mailbox == label.mailbox)
-                        || (location.mailbox == mailbox && (location.uidvalidity != validity || location.uid != verified.uid as i64)) {
-                        round.deletions.push((location.mailbox, location.uidvalidity, location.uid));
+                    let (mailbox, validity, before) = source.ok_or_else(|| invalid(
+                        "No independent live message location is available; refresh this message before changing its labels"))?;
+                    let original = before.labels.as_ref().expect("label_location validates membership");
+                    if original.contains(&label.mailbox) != add {
+                        let writer = as_write_session(session)?;
+                        select_for_write(writer, &self.store, &mailbox, validity as u32).await?;
+                        writer.uid_store_labels(&before.uid.to_string(), if add { StoreOp::Add } else { StoreOp::Remove },
+                            std::slice::from_ref(&label.mailbox)).await?;
                     }
+                    let (verified_validity, verified) = self.label_location(session, &mailbox, server_id, id).await?
+                        .ok_or_else(|| ProviderError::TransientTransport("Message vanished while verifying its label change".into()))?;
+                    let labels = verified.labels.as_ref().expect("label_location validates membership");
+                    if verified_validity != validity || labels.contains(&label.mailbox) != add
+                        || original.iter().filter(|value| *value != &label.mailbox).any(|value| !labels.contains(value)) {
+                        return Err(ProviderError::TransientTransport("The server did not preserve the requested message labels".into()));
+                    }
+                    let mut round = SyncRoundWrite {
+                        label_snapshots: vec![(id.clone(), labels.clone())],
+                        locations: vec![ImapLocation {
+                            mailbox: mailbox.clone(), uidvalidity: validity, uid: verified.uid as i64,
+                            message_id: id.clone(), flags_json: serde_json::to_string(&verified.flags)
+                                .map_err(|error| ProviderError::Other(error.to_string()))?, modseq: None,
+                        }],
+                        ..Default::default()
+                    };
+                    for location in old {
+                        if (!add && location.mailbox == label.mailbox)
+                            || (location.mailbox == mailbox && (location.uidvalidity != validity || location.uid != verified.uid as i64)) {
+                            round.deletions.push((location.mailbox, location.uidvalidity, location.uid));
+                        }
+                    }
+                    if let Some(thread) = self.store.thread_of_message(id).map_err(db_err)? {
+                        round.changed_threads.push(thread.clone());
+                        round.hot_threads.push(thread);
+                    }
+                    // Per-message verified commits make partial batches and lost
+                    // STORE replies safe to retry without repeating destructive work.
+                    self.commit_sync_round(round).await?;
                 }
-                if let Some(thread) = self.store.thread_of_message(id).map_err(db_err)? {
-                    round.changed_threads.push(thread.clone());
-                    round.hot_threads.push(thread);
-                }
-                // Per-message verified commits make partial batches and lost
-                // STORE replies safe to retry without repeating destructive work.
-                self.commit_sync_round(round).await?;
+                Ok(())
             }
-            Ok(())
-        }.await;
-        let _ = session.logout().await;
-        result
+        })
+        .await
     }
 }
 

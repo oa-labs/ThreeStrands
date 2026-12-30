@@ -6,7 +6,7 @@ use crate::provider::{ProviderError, ProviderResult};
 
 use crate::provider::imap::plan::{self, SyncPlan};
 use crate::provider::imap::policy::{self};
-use crate::provider::imap::session::ImapSession;
+use crate::provider::imap::session::{with_session, ImapSession};
 use crate::provider::imap::settings::LabelStorage;
 use crate::provider::imap::ImapLocation;
 
@@ -36,9 +36,9 @@ impl ImapProvider {
     /// Re-check the negotiated server model before any physical folder-label
     /// operation, including the first command after upgrading or importing.
     pub(super) async fn open_plain_session(&self) -> ProviderResult<Box<dyn ImapSession>> {
-        let mut session = self.open_session().await?;
+        let session = self.open_session().await?;
         if session.supports_label_extensions() {
-            let _ = session.logout().await;
+            with_session(session, |_| async {}).await;
             return Err(ProviderError::InvalidOperation(
                 "This server uses native labels. Refresh the account before applying labels or editing folders."
                     .into(),
@@ -197,8 +197,9 @@ impl ImapProvider {
             return Ok(());
         }
 
-        let mut session = self.open_plain_session().await?;
-        let result = async {
+        let session = self.open_plain_session().await?;
+        with_session(session, |mut session| async move {
+            let session = &mut **session;
             if self
                 .store
                 .label_bindings()
@@ -206,15 +207,13 @@ impl ImapProvider {
                 .iter()
                 .any(|binding| binding.label_id == label_id)
             {
-                self.verify_mailbox_for_label_write(session.as_mut(), label_id, label_mailbox)
+                self.verify_mailbox_for_label_write(session, label_id, label_mailbox)
                     .await?;
             }
-            self.apply_label_add_on(session.as_mut(), label_mailbox, by_source)
+            self.apply_label_add_on(session, label_mailbox, by_source)
                 .await
-        }
-        .await;
-        let _ = session.logout().await;
-        result
+        })
+        .await
     }
 
     /// The best source copy to COPY into a label mailbox, by the brief's
@@ -412,12 +411,13 @@ impl ImapProvider {
             ));
         }
 
-        let mut session = self.open_plain_session().await?;
-        let result = self
-            .apply_label_remove_on(session.as_mut(), label_mailbox, uidvalidity, &targets)
-            .await;
-        let _ = session.logout().await;
-        result
+        let session = self.open_plain_session().await?;
+        with_session(session, |mut session| async move {
+            let session = &mut **session;
+            self.apply_label_remove_on(session, label_mailbox, uidvalidity, &targets)
+                .await
+        })
+        .await
     }
 
     /// The REMOVE against an open session: select the label mailbox for write
@@ -576,43 +576,44 @@ impl ImapProvider {
         let label_mailbox = label_mailbox_name(&container, &delimiter, &wire_name);
         let arg = crate::provider::imap::write::build_wire_mailbox_arg(&label_mailbox)?;
 
-        let mut session = self.open_plain_session().await?;
-        let result = async {
-            if coordinating {
-                let before = session.list_mailboxes().await?;
-                if !before
-                    .iter()
-                    .any(|row| row.name.eq_ignore_ascii_case(INBOX) && !row.no_select)
-                {
-                    return Err(ProviderError::LabelBindingPending);
-                }
-                self.recover_mailbox_label_edit(session.as_mut(), &before)
-                    .await?;
-                self.verify_mailbox_label_bindings(session.as_mut(), &before)
-                    .await?;
-                if let Some(row) = before
-                    .iter()
-                    .find(|row| row.name.eq_ignore_ascii_case(&label_mailbox))
-                {
-                    let label =
-                        self.mailbox_label_from_listing(&before, &row.name, false, false)?;
-                    if label.kind != "user" {
-                        return Err(ProviderError::InvalidOperation(
-                            "This name is reserved for a system mailbox.".into(),
-                        ));
+        let session = self.open_plain_session().await?;
+        let result = with_session(session, |mut session| {
+            let label_mailbox = label_mailbox.clone();
+            async move {
+                let session = &mut **session;
+                if coordinating {
+                    let before = session.list_mailboxes().await?;
+                    if !before
+                        .iter()
+                        .any(|row| row.name.eq_ignore_ascii_case(INBOX) && !row.no_select)
+                    {
+                        return Err(ProviderError::LabelBindingPending);
                     }
-                    self.store
-                        .upsert_mailbox_catalog(&row.name, row.delimiter.as_deref(), None)
-                        .map_err(db_err)?;
-                    return Ok(Some(label));
+                    self.recover_mailbox_label_edit(session, &before).await?;
+                    self.verify_mailbox_label_bindings(session, &before).await?;
+                    if let Some(row) = before
+                        .iter()
+                        .find(|row| row.name.eq_ignore_ascii_case(&label_mailbox))
+                    {
+                        let label =
+                            self.mailbox_label_from_listing(&before, &row.name, false, false)?;
+                        if label.kind != "user" {
+                            return Err(ProviderError::InvalidOperation(
+                                "This name is reserved for a system mailbox.".into(),
+                            ));
+                        }
+                        self.store
+                            .upsert_mailbox_catalog(&row.name, row.delimiter.as_deref(), None)
+                            .map_err(db_err)?;
+                        return Ok(Some(label));
+                    }
                 }
+                self.create_label_folder_on(session, &container, &label_mailbox, &arg)
+                    .await?;
+                Ok(None)
             }
-            self.create_label_folder_on(session.as_mut(), &container, &label_mailbox, &arg)
-                .await?;
-            Ok(None)
-        }
+        })
         .await;
-        let _ = session.logout().await;
         if let Some(label) = result? {
             return Ok(label);
         }
@@ -674,8 +675,9 @@ impl ImapProvider {
     /// Folder creation verifies the new path against live LIST, including
     /// its hierarchy delimiter and configured system and label mailboxes.
     pub(super) async fn create_user_folder(&self, name: &str) -> ProviderResult<Label> {
-        let mut session = self.open_plain_session().await?;
-        let result = async {
+        let session = self.open_plain_session().await?;
+        with_session(session, |mut session| async move {
+            let session = &mut **session;
             let before = session.list_mailboxes().await?;
             if !before
                 .iter()
@@ -685,10 +687,8 @@ impl ImapProvider {
                     "The server has not confirmed the folder listing.".into(),
                 ));
             }
-            self.recover_mailbox_label_edit(session.as_mut(), &before)
-                .await?;
-            self.verify_mailbox_label_bindings(session.as_mut(), &before)
-                .await?;
+            self.recover_mailbox_label_edit(session, &before).await?;
+            self.verify_mailbox_label_bindings(session, &before).await?;
             let delimiter = before
                 .iter()
                 .find_map(|row| row.delimiter.as_deref())
@@ -703,7 +703,7 @@ impl ImapProvider {
             }
             if !before.iter().any(|row| row.name == wire) {
                 let arg = crate::provider::imap::write::build_wire_mailbox_arg(&wire)?;
-                let created = as_write_session(session.as_mut())?
+                let created = as_write_session(session)?
                     .create_mailbox_arg(&arg)
                     .await
                     .map_err(|error| error.into_provider_error());
@@ -728,10 +728,8 @@ impl ImapProvider {
                 .upsert_mailbox_catalog(&wire, row.delimiter.as_deref(), None)
                 .map_err(db_err)?;
             Ok(label)
-        }
-        .await;
-        let _ = session.logout().await;
-        result
+        })
+        .await
     }
 
     /// EXAMINE and SEARCH verify the exact UID coordinates before DELETE.

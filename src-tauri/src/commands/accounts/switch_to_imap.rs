@@ -176,14 +176,16 @@ async fn test_connection(
         server_saves_sent: false,
     };
     tokio::time::timeout(Duration::from_secs(45), async {
-        let mut session = imap::connect_with_settings(&settings, password).await.map_err(connection_error)?;
-        session.capabilities().await.map_err(connection_error)?;
-        if !session.supports_label_extensions() {
-            return Err("Gmail’s IMAP server did not offer the identities needed to preserve links to mail.".into());
-        }
-        session.examine("INBOX").await.map_err(connection_error)?;
-        let mailboxes = session.list_mailboxes().await.map_err(connection_error)?;
-        let _ = session.logout().await;
+        let session = imap::connect_with_settings(&settings, password).await.map_err(connection_error)?;
+        let mailboxes = imap::with_session(session, |mut session| async move {
+            let session = &mut *session;
+            session.capabilities().await.map_err(connection_error)?;
+            if !session.supports_label_extensions() {
+                return Err("Gmail’s IMAP server did not offer the identities needed to preserve links to mail.".into());
+            }
+            session.examine("INBOX").await.map_err(connection_error)?;
+            Ok::<_, AppError>(session.list_mailboxes().await.map_err(connection_error)?)
+        }).await?;
         let catalog: Vec<_> = mailboxes.iter().filter(|entry| !entry.no_select).map(|entry| {
             CatalogMailbox { name: entry.name.clone(), special_use: entry.special_use.clone() }
         }).collect();
