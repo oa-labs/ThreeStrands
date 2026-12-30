@@ -439,7 +439,11 @@ fn reconcile_account_registry(handle: &tauri::AppHandle) {
 }
 
 fn kick_replicated_sync(state: &State<'_, AppState>) {
-    services::kick_if_active(&state.database, Some(&state.replicated_sync));
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        services::kick_if_active(&database, Some(&replicated));
+    });
 }
 
 fn record_synced_value<T: serde::Serialize>(
