@@ -35,9 +35,51 @@ import { ComposeSendActions } from "./ComposeSendActions";
 import { signingWarning, useSigningInfo } from "./SigningSettings";
 import { formatShortcut } from "./shortcutLabels";
 
+export type ComposerCloseResult = { draft: Draft; discarded: boolean };
+
+/**
+ * True when a draft has no authored content and can be discarded on close
+ * rather than kept in Drafts.
+ */
+export function isEmptyOrUntouchedDraft(initial: Draft, saved: Draft, bodyUntouchedEmpty: boolean): boolean {
+  const isEmpty = !saved.to.trim()
+    && !saved.cc.trim()
+    && !saved.bcc.trim()
+    && !saved.subject.trim()
+    && !saved.body.trim()
+    && !saved.bodyHtml?.trim()
+    && saved.attachments.length === 0
+    && (!saved.signature?.html.trim() || saved.signature.automatic);
+  // A newly created reply/forward already has headers, history, and
+  // possibly inherited attachments. Those alone are not authored work.
+  // Keep reopened saved drafts: their headers may be intentional edits.
+  const untouchedResponse = initial.mode !== "new" && initial.revision === 0
+    && bodyUntouchedEmpty
+    && (["account", "from", "sign", "to", "cc", "bcc", "subject"] as const).every((field) => saved[field] === initial[field])
+    && saved.attachments.length === initial.attachments.length
+    && saved.attachments.every((attachment, index) => attachment.id === initial.attachments[index]?.id)
+    && (!saved.signature?.html.trim() || saved.signature.automatic);
+  return isEmpty || untouchedResponse;
+}
+
+/**
+ * Discards an empty/untouched draft or pushes an authored draft in the
+ * background after its edits have been flushed on close.
+ */
+export async function finalizeDraftClose(
+  initial: Draft,
+  saved: Draft,
+  bodyUntouchedEmpty: boolean,
+): Promise<ComposerCloseResult> {
+  const discarded = isEmptyOrUntouchedDraft(initial, saved, bodyUntouchedEmpty);
+  if (discarded) await mailClient.discardDraft(saved.id);
+  else void mailClient.pushDraft(saved.id).catch(logBackgroundFailure("Draft push on close"));
+  return { draft: saved, discarded };
+}
+
 export type ComposerHandle = {
   draftReview: DraftReviewActions;
-  schedule(): void; flush(): Promise<Draft>; prepareExit(): Promise<() => void>; send(afterQueued?: () => void, archiveOnSend?: boolean): void; attach(): void; close(): void; discard(): void; draftReplyWithAI(): void;
+  schedule(): void; flush(): Promise<Draft>; prepareExit(): Promise<() => void>; finishClose(): Promise<ComposerCloseResult>; send(afterQueued?: () => void, archiveOnSend?: boolean): void; attach(): void; discard(): void; draftReplyWithAI(): void;
   /** Inserts plain text where the caret last was in the body, or at the top when it never was. */
   insertText(text: string): void;
   /** Adds meeting times the draft offers, held once it is sent. Not parsed from the body: times later deleted from it stay held. */
@@ -64,6 +106,8 @@ export const Composer = forwardRef<ComposerHandle, {
   onUpdateSnippet(id: string, name: string, body: string): Promise<Snippet>;
   onDeleteSnippet(id: string): Promise<void>;
   onClose(): void;
+  /** Requests closing through the owner's unified close path (X button and Escape). */
+  onRequestClose?(): void;
   onQueued(item: OutboxItem): void;
   onSendAndArchive?: () => void;
   availabilityText?: string | null;
@@ -79,7 +123,7 @@ export const Composer = forwardRef<ComposerHandle, {
    * Follows AI settings while the draft is open.
    */
   review?: DraftReviewAvailability;
-}>(function Composer({ draft: initial, accounts, messageAppearance, signatures, snippets, onCreateSnippet, onUpdateSnippet, onDeleteSnippet, onClose, onQueued, onSendAndArchive, availabilityText = null, expandQuotedText = false, replyAssistInstruction = null, onDraftChange, onRemoteVersion, review }, ref) {
+}>(function Composer({ draft: initial, accounts, messageAppearance, signatures, snippets, onCreateSnippet, onUpdateSnippet, onDeleteSnippet, onClose, onRequestClose, onQueued, onSendAndArchive, availabilityText = null, expandQuotedText = false, replyAssistInstruction = null, onDraftChange, onRemoteVersion, review }, ref) {
   const bodyEditor = useRef<ComposeBodyEditorHandle>(null);
   const captureChanges = useCallback(() => bodyEditor.current?.captureChanges() ?? null, []);
   const [error, setError] = useState("");
@@ -159,30 +203,27 @@ export const Composer = forwardRef<ComposerHandle, {
     try { return await action(); } catch (e) { setError(String(e)); return undefined; }
     finally { busyRef.current = false; if (mounted.current) setBusy(false); }
   }
-  function close() {
-    void run(async () => {
+  async function finishClose(): Promise<ComposerCloseResult> {
+    if (busyRef.current) throw new Error("Finish the current composer action before closing.");
+    busyRef.current = true; setBusy(true); setError("");
+    try {
       const saved = await flush();
-      const isEmpty = !saved.to.trim()
-        && !saved.cc.trim()
-        && !saved.bcc.trim()
-        && !saved.subject.trim()
-        && !saved.body.trim()
-        && !saved.bodyHtml?.trim()
-        && saved.attachments.length === 0
-        && (!saved.signature?.html.trim() || saved.signature.automatic);
-      // A newly created reply/forward already has headers, history, and
-      // possibly inherited attachments. Those alone are not authored work.
-      // Keep reopened saved drafts: their headers may be intentional edits.
-      const untouchedResponse = initial.mode !== "new" && initial.revision === 0
-        && bodyEditor.current?.isUntouchedEmpty()
-        && (["account", "from", "sign", "to", "cc", "bcc", "subject"] as const).every((field) => saved[field] === initial[field])
-        && saved.attachments.length === initial.attachments.length
-        && saved.attachments.every((attachment, index) => attachment.id === initial.attachments[index]?.id)
-        && (!saved.signature?.html.trim() || saved.signature.automatic);
-      if (isEmpty || untouchedResponse) await mailClient.discardDraft(saved.id);
-      else void mailClient.pushDraft(saved.id).catch(logBackgroundFailure("Draft push on close"));
-      onClose();
-    });
+      return await finalizeDraftClose(initial, saved, Boolean(bodyEditor.current?.isUntouchedEmpty()));
+    } catch (e) {
+      if (mounted.current) setError(String(e));
+      throw e;
+    } finally {
+      busyRef.current = false;
+      if (mounted.current) setBusy(false);
+    }
+  }
+  function requestClose() {
+    if (busyRef.current) return;
+    if (onRequestClose) {
+      onRequestClose();
+      return;
+    }
+    void finishClose().then(() => onClose(), () => {});
   }
   function discard() { void run(async () => { await flush(); await mailClient.discardDraft(draft.id); onClose(); }); }
   // A recipient that isn't an address stops sending at its field, which says why.
@@ -465,7 +506,7 @@ export const Composer = forwardRef<ComposerHandle, {
       else onRemoteVersion(next);
     })().catch(logBackgroundFailure("Draft sync check"));
   }
-  useImperativeHandle(ref, () => ({ draftReview, flush, send, remoteChanged, schedule: openSchedule, attach, close, discard, draftReplyWithAI, insertText, offerTimes, replaceRecipient, moveRecipientsToBcc, switchAccount: changeAccount, focusBody, prepareExit: async () => {
+  useImperativeHandle(ref, () => ({ draftReview, flush, finishClose, send, remoteChanged, schedule: openSchedule, attach, discard, draftReplyWithAI, insertText, offerTimes, replaceRecipient, moveRecipientsToBcc, switchAccount: changeAccount, focusBody, prepareExit: async () => {
     if (busyRef.current) throw new Error("Finish the current composer action before closing.");
     busyRef.current = true; setBusy(true);
     const resume = () => {
@@ -539,7 +580,7 @@ export const Composer = forwardRef<ComposerHandle, {
       unlisten?.();
     };
   }, [draft.account]);
-  useEscapeDismiss(close, !scheduleOpen);
+  useEscapeDismiss(requestClose, !scheduleOpen);
   const isReply = initial.mode === "reply" || initial.mode === "replyAll";
   const writingTools = showSignaturePicker || replyAssistEnabled || reviewEnabled ? <div className="compose-writing-actions" role="group" aria-label="Writing tools">
     {showSignaturePicker && signatures ? <label className="compose-signature-picker"><span>Signature:</span><select aria-label="Signature" value={draft.signature?.id ?? ""} disabled={busy} onChange={(event) => {
@@ -601,7 +642,7 @@ export const Composer = forwardRef<ComposerHandle, {
           {fromAccountColor ? <span className="account-dot" aria-hidden="true" style={{ background: fromAccountColor }} /> : null}
           {" "}{draft.from ?? draft.account}
         </span>
-      )}</div><button className="btn-icon" aria-label="Save and Close Draft" onClick={close} disabled={busy}><X size={ICON_SIZE.lg} /></button></header>
+      )}</div><button className="btn-icon" aria-label="Save and Close Draft" onClick={requestClose} disabled={busy}><X size={ICON_SIZE.lg} /></button></header>
       {completing ? <p className="composer-completes">Completes: <strong>{completing.title}</strong> <button type="button" className="btn-link" aria-label={`Unlink ${completing.title}`} onClick={unlinkTask} disabled={busy}>Unlink</button></p> : null}
       <div className="composer-content">
         <RecipientField id="to" label="To" value={draft.to} context={recipientContext} onCommittedChange={reportCommittedRecipients} account={draft.account} disabled={busy} labelExpanded={showBlankCopies} onLabelClick={() => setShowBlankCopies((visible) => !visible)} onChange={(value) => edit("to", value)} />

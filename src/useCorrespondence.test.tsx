@@ -371,6 +371,245 @@ describe("useCorrespondence", () => {
     }
   });
 
+  it("discards untouched new and reply drafts on folder navigation just like X", async () => {
+    const emptyNew: Draft = { ...draft, id: "new-empty", revision: 0, mode: "new" };
+    const untouchedReply: Draft = {
+      ...draft,
+      id: "reply-untouched",
+      revision: 0,
+      mode: "reply",
+      to: "sender@example.com",
+      subject: "Re: Hello",
+      body: "\n\nOn Monday, Sender wrote:\n> Original message",
+    };
+    vi.spyOn(mailClient, "listDrafts").mockResolvedValue([emptyNew, untouchedReply]);
+    vi.spyOn(mailClient, "listOutbox").mockResolvedValue([]);
+    vi.spyOn(mailClient, "listScheduledSummaries").mockResolvedValue([]);
+    vi.spyOn(mailClient, "listIdentities").mockResolvedValue([]);
+    const discardDraft = vi.spyOn(mailClient, "discardDraft").mockResolvedValue();
+    const pushDraft = vi.spyOn(mailClient, "pushDraft").mockResolvedValue();
+    let state!: ReturnType<typeof useCorrespondence>;
+    function Harness() {
+      state = useCorrespondence([], undefined, undefined, ...snippetArgs, "thread-1");
+      return <>
+        <button onClick={() => state.openDraft(emptyNew)}>Open New</button>
+        <button onClick={() => state.openDraft(untouchedReply)}>Open Reply</button>
+        {state.renderComposer()}
+      </>;
+    }
+    try {
+      render(<Harness />);
+      await waitFor(() => expect(state.drafts).toHaveLength(2));
+
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Open New" })); });
+      await screen.findByRole("dialog", { name: "New Message" });
+      await act(async () => { await state.closeDraft(); });
+      expect(discardDraft).toHaveBeenCalledWith("new-empty");
+      expect(pushDraft).not.toHaveBeenCalled();
+      expect(state.activeDraft).toBeNull();
+      expect(state.parkedDraft).toBeNull();
+      expect(state.drafts.map((entry) => entry.id)).toEqual(["reply-untouched"]);
+
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Open Reply" })); });
+      await screen.findByRole("dialog", { name: "Reply Message" });
+      await act(async () => { state.context.openInbox(); });
+      await waitFor(() => expect(state.activeDraft).toBeNull());
+      expect(discardDraft).toHaveBeenCalledWith("reply-untouched");
+      expect(pushDraft).not.toHaveBeenCalled();
+      expect(state.parkedDraft).toBeNull();
+      expect(state.drafts).toEqual([]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it.each(["closeDraft", "button"] as const)("saves, pushes, and immediately parks an authored draft when closed via %s", async (trigger) => {
+    const written: Draft = { ...draft, id: "authored-1", subject: "Initial", body: "Hello" };
+    vi.spyOn(mailClient, "listDrafts").mockResolvedValue([written]);
+    vi.spyOn(mailClient, "listOutbox").mockResolvedValue([]);
+    vi.spyOn(mailClient, "listScheduledSummaries").mockResolvedValue([]);
+    vi.spyOn(mailClient, "listIdentities").mockResolvedValue([]);
+    const saveDraft = vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => ({ ...next, revision: next.revision + 1 }));
+    const discardDraft = vi.spyOn(mailClient, "discardDraft").mockResolvedValue();
+    const pushDraft = vi.spyOn(mailClient, "pushDraft").mockResolvedValue();
+    let state!: ReturnType<typeof useCorrespondence>;
+    function Harness() {
+      state = useCorrespondence([], undefined, undefined, ...snippetArgs, null);
+      return <>
+        <button onClick={() => state.openDraft(written)}>Open</button>
+        {state.renderComposer()}
+      </>;
+    }
+    try {
+      render(<Harness />);
+      await waitFor(() => expect(state.drafts).toEqual([summarizeDraft(written)]));
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Open" })); });
+      fireEvent.change(screen.getByRole("textbox", { name: "Subject" }), { target: { value: "Edited" } });
+      if (trigger === "closeDraft") {
+        await act(async () => { await state.closeDraft(); });
+      } else {
+        fireEvent.click(screen.getByRole("button", { name: "Save and Close Draft" }));
+        await waitFor(() => expect(state.activeDraft).toBeNull());
+      }
+      expect(saveDraft).toHaveBeenCalledWith(expect.objectContaining({ id: "authored-1", subject: "Edited" }));
+      expect(discardDraft).not.toHaveBeenCalled();
+      expect(pushDraft).toHaveBeenCalledExactlyOnceWith("authored-1");
+      expect(state.drafts).toEqual([expect.objectContaining({ id: "authored-1", subject: "Edited" })]);
+      expect(state.parkedDraft?.subject).toBe("Edited");
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("deduplicates concurrent openInbox and selectedThreadId changes for an authored reply", async () => {
+    const replyDraft: Draft = {
+      ...draft,
+      id: "reply-authored",
+      revision: 0,
+      mode: "reply",
+      to: "sender@example.com",
+      subject: "Re: Hello",
+      body: "\n\nOn Monday, Sender wrote:\n> Original message",
+    };
+    vi.spyOn(mailClient, "listDrafts").mockResolvedValue([]);
+    vi.spyOn(mailClient, "listOutbox").mockResolvedValue([]);
+    vi.spyOn(mailClient, "listScheduledSummaries").mockResolvedValue([]);
+    vi.spyOn(mailClient, "listIdentities").mockResolvedValue([]);
+    vi.spyOn(mailClient, "createDraft").mockResolvedValue(replyDraft);
+    let resolveSave!: (saved: Draft) => void;
+    const saveDraft = vi.spyOn(mailClient, "saveDraft").mockImplementation(() => new Promise<Draft>((resolve) => { resolveSave = resolve; }));
+    const discardDraft = vi.spyOn(mailClient, "discardDraft").mockResolvedValue();
+    const pushDraft = vi.spyOn(mailClient, "pushDraft").mockResolvedValue();
+    let state!: ReturnType<typeof useCorrespondence>;
+    function Harness({ threadId }: { threadId: string }) {
+      state = useCorrespondence([], "msg-1", "me@example.com", ...snippetArgs, threadId);
+      return <>{state.renderComposer()}{state.overlay}</>;
+    }
+    try {
+      const view = render(<Harness threadId="thread-1" />);
+      await act(async () => { state.context.reply("msg-1"); });
+      const subject = await screen.findByRole("textbox", { name: "Subject" });
+      fireEvent.change(subject, { target: { value: "Re: Updated" } });
+
+      act(() => {
+        state.context.openInbox();
+        view.rerender(<Harness threadId="thread-2" />);
+      });
+      await waitFor(() => expect(saveDraft).toHaveBeenCalledTimes(1));
+      expect(saveDraft).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolveSave({ ...replyDraft, subject: "Re: Updated", revision: 1 });
+      });
+      await waitFor(() => expect(state.activeDraft).toBeNull());
+      expect(saveDraft).toHaveBeenCalledTimes(1);
+      expect(pushDraft).toHaveBeenCalledExactlyOnceWith("reply-authored");
+      expect(discardDraft).not.toHaveBeenCalled();
+      expect(state.parkedDraft?.subject).toBe("Re: Updated");
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("deduplicates concurrent openInbox and selectedThreadId changes for an untouched reply", async () => {
+    const replyDraft: Draft = {
+      ...draft,
+      id: "reply-empty",
+      revision: 0,
+      mode: "reply",
+      to: "sender@example.com",
+      subject: "Re: Hello",
+      body: "\n\nOn Monday, Sender wrote:\n> Original message",
+    };
+    vi.spyOn(mailClient, "listDrafts").mockResolvedValue([]);
+    vi.spyOn(mailClient, "listOutbox").mockResolvedValue([]);
+    vi.spyOn(mailClient, "listScheduledSummaries").mockResolvedValue([]);
+    vi.spyOn(mailClient, "listIdentities").mockResolvedValue([]);
+    vi.spyOn(mailClient, "createDraft").mockResolvedValue(replyDraft);
+    let resolveDiscard!: () => void;
+    const discardDraft = vi.spyOn(mailClient, "discardDraft").mockImplementation(() => new Promise<void>((resolve) => { resolveDiscard = resolve; }));
+    const pushDraft = vi.spyOn(mailClient, "pushDraft").mockResolvedValue();
+    let state!: ReturnType<typeof useCorrespondence>;
+    function Harness({ threadId }: { threadId: string }) {
+      state = useCorrespondence([], "msg-1", "me@example.com", ...snippetArgs, threadId);
+      return <>{state.renderComposer()}{state.overlay}</>;
+    }
+    try {
+      const view = render(<Harness threadId="thread-1" />);
+      await act(async () => { state.context.reply("msg-1"); });
+      await screen.findByRole("dialog", { name: "Reply Message" });
+
+      act(() => {
+        state.context.openInbox();
+        view.rerender(<Harness threadId="thread-2" />);
+      });
+      await waitFor(() => expect(discardDraft).toHaveBeenCalledTimes(1));
+
+      await act(async () => { resolveDiscard(); });
+      await waitFor(() => expect(state.activeDraft).toBeNull());
+      expect(discardDraft).toHaveBeenCalledExactlyOnceWith("reply-empty");
+      expect(pushDraft).not.toHaveBeenCalled();
+      expect(state.parkedDraft).toBeNull();
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("delegates standalone selectedThreadId changes to closeComposer", async () => {
+    const untouchedReply: Draft = {
+      ...draft,
+      id: "reply-nav-untouched",
+      revision: 0,
+      mode: "reply",
+      to: "sender@example.com",
+      subject: "Re: First",
+      body: "\n\nOn Monday, Sender wrote:\n> First message",
+    };
+    const authoredReply: Draft = {
+      ...untouchedReply,
+      id: "reply-nav-authored",
+      subject: "Re: Second",
+    };
+    vi.spyOn(mailClient, "listDrafts").mockResolvedValue([]);
+    vi.spyOn(mailClient, "listOutbox").mockResolvedValue([]);
+    vi.spyOn(mailClient, "listScheduledSummaries").mockResolvedValue([]);
+    vi.spyOn(mailClient, "listIdentities").mockResolvedValue([]);
+    const createDraft = vi.spyOn(mailClient, "createDraft")
+      .mockResolvedValueOnce(untouchedReply)
+      .mockResolvedValueOnce(authoredReply);
+    const saveDraft = vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => ({ ...next, revision: next.revision + 1 }));
+    const discardDraft = vi.spyOn(mailClient, "discardDraft").mockResolvedValue();
+    const pushDraft = vi.spyOn(mailClient, "pushDraft").mockResolvedValue();
+    let state!: ReturnType<typeof useCorrespondence>;
+    function Harness({ threadId }: { threadId: string }) {
+      state = useCorrespondence([], "msg-1", "me@example.com", ...snippetArgs, threadId);
+      return <>{state.renderComposer()}</>;
+    }
+    try {
+      const view = render(<Harness threadId="thread-1" />);
+      await act(async () => { state.context.reply("msg-1"); });
+      await screen.findByRole("dialog", { name: "Reply Message" });
+      view.rerender(<Harness threadId="thread-2" />);
+      await waitFor(() => expect(state.activeDraft).toBeNull());
+      expect(discardDraft).toHaveBeenCalledExactlyOnceWith("reply-nav-untouched");
+      expect(pushDraft).not.toHaveBeenCalled();
+      expect(state.parkedDraft).toBeNull();
+
+      await act(async () => { state.context.reply("msg-2"); });
+      const subject = await screen.findByRole("textbox", { name: "Subject" });
+      fireEvent.change(subject, { target: { value: "Re: Edited reply" } });
+      view.rerender(<Harness threadId="thread-3" />);
+      await waitFor(() => expect(state.activeDraft).toBeNull());
+      expect(createDraft).toHaveBeenCalledTimes(2);
+      expect(saveDraft).toHaveBeenCalledWith(expect.objectContaining({ id: "reply-nav-authored", subject: "Re: Edited reply" }));
+      expect(pushDraft).toHaveBeenCalledExactlyOnceWith("reply-nav-authored");
+      expect(state.parkedDraft?.subject).toBe("Re: Edited reply");
+    } finally {
+      cleanup();
+    }
+  });
+
   it("opens a follow-up handoff only after saving the open draft, and keeps everything if that save fails", async () => {
     const written = { ...draft, subject: "Plans", body: "Started here" };
     const followUp: Draft = { ...draft, id: "follow-up", to: "ann@example.org", subject: "Follow-up: Sync", body: "Decisions:\n- Ship" };

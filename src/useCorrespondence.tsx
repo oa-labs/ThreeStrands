@@ -10,7 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type
 import { invoke } from "@tauri-apps/api/core";
 import { listenNativeEvent } from "./nativeEvents";
 import { Square, SquareCheckBig, X } from "lucide-react";
-import { Composer, type ComposerHandle } from "./Composer";
+import { Composer, finalizeDraftClose, type ComposerHandle } from "./Composer";
 import type { DraftReviewAvailability } from "./DraftReviewSection";
 import { mailClient } from "./data/client";
 import { summarizeDraft, summarizeOutbox, type DraftSummary, type OutboxSummary, type OutboxMetadata, type ComposeMode, type Draft, type OutboxItem, type ScheduledSendReport } from "./correspondence";
@@ -165,6 +165,7 @@ export function useCorrespondence(
   const editor = useRef<ComposerHandle>(null);
   const opening = useRef(false);
   const draftOpenRequest = useRef(0);
+  const closingComposer = useRef<Promise<void> | null>(null);
   const quitting = useRef(false);
   const [clock, setClock] = useState(Date.now());
   const [pendingOutboxActions, setPendingOutboxActions] = useState<ReadonlySet<string>>(new Set());
@@ -294,20 +295,47 @@ export function useCorrespondence(
     }
     finally { opening.current = false; }
   }, [sourceId, sourceAccountId, selectedThreadId, activeAccountId]);
-  useEffect(() => {
-    if (active && activeThreadId && selectedThreadId !== activeThreadId) editor.current?.close();
-  }, [active, activeThreadId, selectedThreadId]);
-  // Saves pending edits before the composer unmounts, so leaving a draft for
-  // another folder never drops what was typed since the last autosave.
-  const closeComposer = useCallback(async () => {
+  const clearComposerState = useCallback(() => {
+    setActive(null);
+    setLiveDraft(null);
+    setActiveThreadId(null);
+    setActiveAvailabilityText(null);
+    setActiveReplyAssistInstruction(null);
+  }, []);
+  // Single close path for the composer: flushes pending edits, discards
+  // empty/untouched drafts or pushes authored ones, updates Drafts/Return to
+  // Draft, and clears composer state. Concurrent callers share the in-flight close.
+  const closeComposer = useCallback((): Promise<void> => {
     draftOpenRequest.current++;
-    const saved = await editor.current?.flush();
-    // Publish the saved version before leaving: conversation draft cards and
-    // Return to Draft must not depend on opening Drafts or the next sync.
-    if (saved) setDrafts((current) => [summarizeDraft(saved), ...current.filter((draft) => draft.id !== saved.id)]);
-    if (activeRef.current) setParkedId(activeRef.current.id);
-    setActive(null); setLiveDraft(null); setActiveThreadId(null); setActiveAvailabilityText(null); setActiveReplyAssistInstruction(null);
-  }, [setDrafts]);
+    if (closingComposer.current) return closingComposer.current;
+    const current = activeRef.current;
+    if (!current) return Promise.resolve();
+    const closingId = current.id;
+    const pending = (async () => {
+      const result = editor.current
+        ? await editor.current.finishClose()
+        : await finalizeDraftClose(current, current, true);
+      if (result.discarded) {
+        setDrafts((list) => list.filter((entry) => entry.id !== result.draft.id));
+        setParkedId((parked) => parked === result.draft.id ? null : parked);
+      } else {
+        // Publish the saved version before leaving: conversation draft cards and
+        // Return to Draft must not depend on opening Drafts or the next sync.
+        setDrafts((list) => [summarizeDraft(result.draft), ...list.filter((entry) => entry.id !== result.draft.id)]);
+        setParkedId(result.draft.id);
+      }
+      if (activeRef.current?.id === closingId) clearComposerState();
+    })().finally(() => {
+      if (closingComposer.current === pending) closingComposer.current = null;
+    });
+    closingComposer.current = pending;
+    return pending;
+  }, [clearComposerState, setDrafts]);
+  useEffect(() => {
+    if (active && activeThreadId && selectedThreadId !== activeThreadId) {
+      void closeComposer().catch((e: unknown) => setError(String(e)));
+    }
+  }, [active, activeThreadId, selectedThreadId, closeComposer]);
   // Called when navigating to the inline Drafts/Outbox view: makes sure
   // whatever was being edited is saved and the lists are current.
   const openList = useCallback(async () => {
@@ -558,12 +586,14 @@ export function useCorrespondence(
       onRemoteVersion={(next) => { setActive(next); setActiveVersion((version) => version + 1); }}
       onSendAndArchive={onSendAndArchive}
       review={review}
+      onRequestClose={() => { void closeComposer().catch(() => {}); }}
       onClose={() => {
+        draftOpenRequest.current++;
         const closedId = active.id;
-        setActive(null); setLiveDraft(null); setActiveThreadId(null); setActiveAvailabilityText(null); setActiveReplyAssistInstruction(null);
-        // Park only after Drafts is current: closing an empty draft or the
-        // trash button discards it, and it must not be offered back meanwhile.
-        void refresh().then(() => setParkedId(closedId), logBackgroundFailure("Drafts refresh after closing the composer"));
+        setDrafts((list) => list.filter((entry) => entry.id !== closedId));
+        setParkedId((parked) => parked === closedId ? null : parked);
+        clearComposerState();
+        void refresh().catch(logBackgroundFailure("Drafts refresh after closing the composer"));
       }}
       onQueued={(item) => {
         setParkedId((current) => current === active.id ? null : current);
