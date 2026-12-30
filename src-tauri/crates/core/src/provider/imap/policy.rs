@@ -1484,6 +1484,10 @@ mod tests {
         assert!(MAX_SEARCH_TARGET_MAILBOXES > 0);
         // The search deadline is a positive wall-clock budget.
         assert!(SEARCH_DEADLINE.as_millis() > 0);
+        // Teardown fits inside a search-bounded operation's budget so a
+        // stalled LOGOUT cannot make an outer deadline discard the results.
+        assert!(SESSION_LOGOUT_TIMEOUT.as_millis() > 0);
+        assert!(SESSION_LOGOUT_TIMEOUT.as_millis() < SEARCH_DEADLINE.as_millis());
         // Limits whose literal value is the only guard. Changing one is a
         // deliberate edit here too.
         assert!(MAX_SMTP_ADDRESS_BYTES == 254); // RFC 5321 path cap
@@ -2590,6 +2594,13 @@ mod tests {
 pub const IDLE_RENEW_INTERVAL: std::time::Duration = std::time::Duration::from_secs(25 * 60);
 /// Bound the IDLE continuation and DONE handshakes; stalled streams are discarded.
 pub const IDLE_COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Bound best-effort `LOGOUT` when a session scope ends (an unpooled session,
+/// or a release on one that is not parked). Logout never changes the work's
+/// result, so a stalled `LOGOUT` only needs to be bounded — and kept shorter
+/// than `SEARCH_DEADLINE` so a surrounding deadline still lets the body's
+/// result through.
+pub const SESSION_LOGOUT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How long an idle, authenticated command session stays parked for the next
 /// operation before it is logged out. Servers commonly drop silent connections

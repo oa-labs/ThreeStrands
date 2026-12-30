@@ -7,6 +7,7 @@ use crate::provider::{Delivery, DeliveryReceipt, MailSend, ProviderError, Provid
 
 use super::mutate::as_write_session;
 use super::{db_err, ImapProvider};
+use crate::provider::imap::session::with_session;
 
 impl ImapProvider {
     pub(super) fn can_verify_smtp_delivery(&self) -> ProviderResult<bool> {
@@ -106,18 +107,16 @@ impl MailSend for ImapProvider {
         };
         let domain = crate::provider::imap::message_id_domain_for_address(expected_sender)?;
         let message_id = format!("{operation}@{domain}");
-        let mut session = self.open_session().await?;
-        let result = async {
+        let session = self.open_session().await?;
+        with_session(session, |mut session| async move {
+            let session = &mut **session;
             let status = session.examine(&mailbox).await?;
             let uidvalidity = status.uid_validity.ok_or_else(|| {
                 ProviderError::TransientTransport("The Sent mailbox reported no UIDVALIDITY".into())
             })?;
-            let located = crate::provider::imap::write::find_by_message_id(
-                session.as_mut(),
-                &message_id,
-                uidvalidity,
-            )
-            .await?;
+            let located =
+                crate::provider::imap::write::find_by_message_id(session, &message_id, uidvalidity)
+                    .await?;
             let [uid] = located.uids.as_slice() else {
                 return Ok(None);
             };
@@ -134,10 +133,8 @@ impl MailSend for ImapProvider {
             Ok(candidate.header().and_then(|headers| {
                 verified_sent_receipt(headers, &message_id, expected_sender, &self.account_id)
             }))
-        }
-        .await;
-        let _ = session.logout().await;
-        result
+        })
+        .await
     }
 
     /// Save the sender's own copy of a just-sent message into the Sent mailbox,
@@ -183,9 +180,10 @@ impl MailSend for ImapProvider {
 
         // Lease one session for the whole decision (the command slot, like
         // every other write path).
-        let mut session = self.open_session().await?;
-        let result = {
-            let write_session = as_write_session(session.as_mut())?;
+        let session = self.open_session().await?;
+        with_session(session, |mut session| async move {
+            let session = &mut **session;
+            let write_session = as_write_session(session)?;
             let mut io = crate::provider::imap::write::SessionSentCopyIo {
                 session: write_session,
                 store: &self.store,
@@ -202,9 +200,8 @@ impl MailSend for ImapProvider {
                 crate::provider::imap::SENT_COPY_VERIFY_DELAY,
             )
             .await
-        };
-        let _ = session.logout().await;
-        result
+        })
+        .await
     }
 
     fn server_drafts(&self) -> bool {

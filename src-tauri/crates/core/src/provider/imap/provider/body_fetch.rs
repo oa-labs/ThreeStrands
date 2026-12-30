@@ -9,7 +9,7 @@ use crate::{mail_work, mime::RawMessage};
 use crate::provider::imap::fetch::SessionBodyFetcher;
 use crate::provider::imap::labels::merge_label_sets;
 use crate::provider::imap::rfc822::attachment_bytes_from_raw;
-use crate::provider::imap::session::ImapSession;
+use crate::provider::imap::session::{with_session, ImapSession};
 
 use super::{db_err, ImapProvider, INBOX};
 
@@ -91,12 +91,13 @@ impl ImapProvider {
         match self.cached_body(message_id).await? {
             Some(raw) => Ok(raw),
             None => {
-                let mut session = self.open_session().await?;
-                let fetched = self
-                    .fetch_body_from_server(session.as_mut(), message_id)
-                    .await;
-                let _ = session.logout().await;
-                fetched?.ok_or(ProviderError::NotFound)
+                let session = self.open_session().await?;
+                with_session(session, |mut session| async move {
+                    let session = &mut **session;
+                    self.fetch_body_from_server(session, message_id).await
+                })
+                .await?
+                .ok_or(ProviderError::NotFound)
             }
         }
     }
@@ -153,10 +154,13 @@ impl MailFetch for ImapProvider {
         let raw = match self.cached_body(id).await? {
             Some(raw) => raw,
             None => {
-                let mut session = self.open_session().await?;
-                let fetched = self.fetch_body_from_server(session.as_mut(), id).await;
-                let _ = session.logout().await;
-                fetched?.ok_or(ProviderError::NotFound)?
+                let session = self.open_session().await?;
+                with_session(session, |mut session| async move {
+                    let session = &mut **session;
+                    self.fetch_body_from_server(session, id).await
+                })
+                .await?
+                .ok_or(ProviderError::NotFound)?
             }
         };
         let message_id = id.to_owned();

@@ -161,6 +161,9 @@ struct FakeMailbox {
     /// must never be added to the catalog).
     noselect: Vec<String>,
     logout_stalls: bool,
+    /// LOGOUT commands received, including stalled ones. Shared across
+    /// spawned server tasks so tests can assert teardown ran.
+    logout_count: Arc<std::sync::atomic::AtomicUsize>,
     /// Sessions opened against this mailbox, shared across clones (like
     /// `command_counts`) so a test can prove a cache hit opened none.
     session_opens: Arc<std::sync::atomic::AtomicUsize>,
@@ -180,6 +183,7 @@ impl FakeMailbox {
             list_fails: false,
             noselect: Vec::new(),
             logout_stalls: false,
+            logout_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             session_opens: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
     }
@@ -226,6 +230,7 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
     let list_fails = mailbox.list_fails;
     let noselect = mailbox.noselect.clone();
     let logout_stalls = mailbox.logout_stalls;
+    let logout_count = mailbox.logout_count.clone();
     let capabilities = mailbox.capabilities.clone();
     let search_log = mailbox.search_log.clone();
     let fetch_log = mailbox.fetch_log.clone();
@@ -434,6 +439,7 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
                 out.push_str(&format!("{tag} OK done\r\n"));
                 reply(&mut server, &out).await;
             } else if upper.starts_with("LOGOUT") {
+                logout_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 if logout_stalls {
                     // Keep the connection open without answering cleanup.
                     let mut byte = [0u8; 1];
@@ -5517,6 +5523,75 @@ async fn snoozed_mail_recovers_by_message_reference_after_locations_are_lost() {
         .unwrap()
         .iter()
         .all(|item| item.state == "active"));
+}
+
+#[tokio::test]
+async fn snoozed_recovery_logs_out_when_a_reference_is_rejected_early() {
+    let mut mb = FakeMailbox::new(100);
+    mb.add(&[], &message("<recover-early-logout@x>", "Recover me", ""));
+    let mailbox = Arc::new(Mutex::new(mb));
+    let (provider, store) = provider_with(mailbox.clone());
+    let db = store.database();
+    crate::sync::sync_with(db, "me@example.com", &provider)
+        .await
+        .unwrap();
+    let provider_id = provider.list_inbox(None).await.unwrap().thread_ids[0].clone();
+    db.test_connection()
+        .unwrap()
+        .execute("DELETE FROM imap_locations", [])
+        .unwrap();
+    assert!(store.locations_in_mailbox("INBOX").unwrap().is_empty());
+
+    // A non-ASCII reference fails validation with `?` after the session is
+    // already open: teardown must still LOGOUT rather than drop the socket.
+    let before = mailbox
+        .lock()
+        .unwrap()
+        .logout_count
+        .load(std::sync::atomic::Ordering::SeqCst);
+    let result = provider
+        .prepare_snoozed_thread(&provider_id, &["<non-ascii-é@x>".to_string()])
+        .await;
+    assert!(
+        matches!(result, Err(ProviderError::InvalidOperation(_))),
+        "expected invalid reference rejection, got {result:?}"
+    );
+    let after = mailbox
+        .lock()
+        .unwrap()
+        .logout_count
+        .load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(after - before, 1, "LOGOUT must run on the early error path");
+}
+
+#[tokio::test(start_paused = true)]
+async fn snoozed_recovery_returns_results_when_logout_stalls() {
+    let mut mb = FakeMailbox::new(100);
+    mb.add(&[], &message("<recover-slow-logout@x>", "Recover me", ""));
+    let mailbox = Arc::new(Mutex::new(mb));
+    let (provider, store) = provider_with(mailbox.clone());
+    let db = store.database();
+    crate::sync::sync_with(db, "me@example.com", &provider)
+        .await
+        .unwrap();
+    let provider_id = provider.list_inbox(None).await.unwrap().thread_ids[0].clone();
+    db.test_connection()
+        .unwrap()
+        .execute("DELETE FROM imap_locations", [])
+        .unwrap();
+
+    mailbox.lock().unwrap().logout_stalls = true;
+    let started = tokio::time::Instant::now();
+    provider
+        .prepare_snoozed_thread(&provider_id, &["recover-slow-logout@x".to_string()])
+        .await
+        .expect("a stalled LOGOUT must not discard the recovered conversation");
+    assert_eq!(
+        started.elapsed(),
+        policy::SESSION_LOGOUT_TIMEOUT,
+        "teardown should stop waiting at SESSION_LOGOUT_TIMEOUT, not SEARCH_DEADLINE"
+    );
+    assert!(!store.locations_in_mailbox("INBOX").unwrap().is_empty());
 }
 
 #[tokio::test]

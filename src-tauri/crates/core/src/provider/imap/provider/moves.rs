@@ -5,7 +5,7 @@ use crate::provider::{ProviderError, ProviderResult};
 
 use crate::provider::imap::fetch::fetch_identity;
 use crate::provider::imap::plan::SyncPlan;
-use crate::provider::imap::session::ImapSession;
+use crate::provider::imap::session::{with_session, ImapSession};
 use crate::provider::imap::ImapLocation;
 
 use super::mutate::as_write_session;
@@ -246,12 +246,13 @@ impl ImapProvider {
                 || self.store.message_labels(id).map_err(db_err)?.is_some();
         }
         if native {
-            let mut session = self.open_session().await?;
-            let result = self
-                .apply_label_move(session.as_mut(), message_ids, &sync_plan, op)
-                .await;
-            let _ = session.logout().await;
-            return result;
+            let session = self.open_session().await?;
+            return with_session(session, |mut session| async move {
+                let session = &mut **session;
+                self.apply_label_move(session, message_ids, &sync_plan, op)
+                    .await
+            })
+            .await;
         }
 
         // Resolve the destination mailbox up front (same for every message).
@@ -337,12 +338,13 @@ impl ImapProvider {
         }
 
         // One leased session for the whole move (the command slot).
-        let mut session = self.open_session().await?;
-        let result = self
-            .apply_system_move_on(session.as_mut(), op, &dest_mailbox, by_source)
-            .await;
-        let _ = session.logout().await;
-        result
+        let session = self.open_session().await?;
+        with_session(session, |mut session| async move {
+            let session = &mut **session;
+            self.apply_system_move_on(session, op, &dest_mailbox, by_source)
+                .await
+        })
+        .await
     }
 
     /// The system move against an already-open session, factored out so the

@@ -6,6 +6,7 @@ use super::{db_err, mutate::as_write_session, ImapProvider, INBOX};
 use crate::models::Label;
 use crate::provider::imap::{
     labels::keyword_label,
+    session::with_session,
     settings::LabelStorage,
     write::{select_for_write, store_and_fetch_flags, StoreOp, WriteCaps},
     SyncRoundWrite,
@@ -19,9 +20,10 @@ impl ImapProvider {
                 "Use an IMAP keyword with no spaces, non-ASCII characters, or reserved punctuation.".into(),
             )
         })?;
-        let mut session = self.open_plain_session().await?;
-        let result = async {
-            let writer = as_write_session(session.as_mut())?;
+        let session = self.open_plain_session().await?;
+        with_session(session, |mut session| async move {
+            let session = &mut **session;
+            let writer = as_write_session(session)?;
             let status = writer.select(INBOX).await?;
             let caps = WriteCaps::derive(&writer.capabilities().await?, &status);
             if !caps.can_store_flag(&label.name) {
@@ -36,10 +38,8 @@ impl ImapProvider {
                 .upsert_account_label(self.store.account_id(), &label)
                 .map_err(db_err)?;
             Ok(label)
-        }
-        .await;
-        let _ = session.logout().await;
-        result
+        })
+        .await
     }
 
     pub(super) async fn apply_keyword(
@@ -70,9 +70,10 @@ impl ImapProvider {
                     .push(location);
             }
         }
-        let mut session = self.open_plain_session().await?;
-        let result = async {
-            let writer = as_write_session(session.as_mut())?;
+        let session = self.open_plain_session().await?;
+        with_session(session, |mut session| async move {
+            let session = &mut **session;
+            let writer = as_write_session(session)?;
             // Validate every mailbox before starting a multi-mailbox edit.
             for (mailbox, validity) in mailboxes.keys() {
                 let ctx = select_for_write(writer, &self.store, mailbox, *validity as u32).await?;
@@ -108,8 +109,7 @@ impl ImapProvider {
                 self.commit_sync_round(round).await?;
             }
             Ok(())
-        }.await;
-        let _ = session.logout().await;
-        result
+        })
+        .await
     }
 }

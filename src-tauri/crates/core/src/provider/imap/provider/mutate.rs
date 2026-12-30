@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use crate::models::Label;
 use crate::provider::{MailMutate, ProviderError, ProviderResult};
 
-use crate::provider::imap::session::ImapSession;
+use crate::provider::imap::session::{with_session, ImapSession};
 use crate::provider::imap::settings::ImapAccountSettings;
 use crate::provider::imap::{ImapLocation, ImapStateStore};
 
@@ -277,12 +277,13 @@ impl ImapProvider {
 
         // Reuse ONE session for the whole mutation (the command slot; the
         // 2-connection cap is respected because we lease exactly one).
-        let mut session = self.open_session().await?;
-        let result = self
-            .apply_flag_mutation_on(session.as_mut(), &plan, by_mailbox)
-            .await;
-        let _ = session.logout().await;
-        result
+        let session = self.open_session().await?;
+        with_session(session, |mut session| async move {
+            let session = &mut **session;
+            self.apply_flag_mutation_on(session, &plan, by_mailbox)
+                .await
+        })
+        .await
     }
 
     /// The flag mutation against an already-open session, factored out so the

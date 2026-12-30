@@ -427,27 +427,31 @@ pub(crate) async fn discover_imap_mailboxes(
     let password = crate::auth::ImapCredential::for_account(&email)
         .load()?
         .imap;
-    let mut session = imap::connect_with_settings(&settings, &password)
+    let session = imap::connect_with_settings(&settings, &password)
         .await
         .map_err(|error| AppError::message(imap::plain_language(&error)))?;
     let store = imap::ImapStateStore::new(state.database.clone(), email.clone());
-    session
-        .capabilities()
-        .await
-        .map_err(|error| AppError::message(imap::plain_language(&error)))?;
-    store.set_native_labels(session.supports_label_extensions())?;
-    let mapping = imap::discover_and_persist(&mut session, &store)
-        .await
-        .map(|mut mapping| {
-            mapping.label_archive = session.supports_label_extensions()
-                && mapping
-                    .selectable
-                    .iter()
-                    .any(|entry| entry.special_use.as_deref() == Some("\\All"));
-            mapping
+    let mapping: AppResult<imap::MailboxMapping> =
+        imap::with_session(session, |mut session| async move {
+            let session = &mut *session;
+            session
+                .capabilities()
+                .await
+                .map_err(|error| AppError::message(imap::plain_language(&error)))?;
+            store.set_native_labels(session.supports_label_extensions())?;
+            imap::discover_and_persist(session, &store)
+                .await
+                .map(|mut mapping| {
+                    mapping.label_archive = session.supports_label_extensions()
+                        && mapping
+                            .selectable
+                            .iter()
+                            .any(|entry| entry.special_use.as_deref() == Some("\\All"));
+                    mapping
+                })
+                .map_err(|error| AppError::message(imap::plain_language(&error)))
         })
-        .map_err(|error| AppError::message(imap::plain_language(&error)));
-    let _ = session.logout().await;
+        .await;
     mapping
 }
 
@@ -530,17 +534,22 @@ pub(crate) async fn commit_imap_mailbox_mapping(
         let password = crate::auth::ImapCredential::for_account(&commit.email)
             .load()?
             .imap;
-        let mut session = imap::connect_with_settings(&settings, &password)
+        let session = imap::connect_with_settings(&settings, &password)
             .await
             .map_err(|error| AppError::message(imap::plain_language(&error)))?;
-        let checked = session.capabilities().await;
-        let label_archive = checked.is_ok()
-            && session.supports_label_extensions()
-            && imap::ImapStateStore::new(state.database.clone(), &commit.email)
-                .mailboxes()?
-                .iter()
-                .any(|mailbox| mailbox.special_use.as_deref() == Some("\\All"));
-        let _ = session.logout().await;
+        let store = imap::ImapStateStore::new(state.database.clone(), &commit.email);
+        let (checked, label_archive) = imap::with_session(session, |mut session| async move {
+            let session = &mut *session;
+            let checked = session.capabilities().await;
+            let label_archive = checked.is_ok()
+                && session.supports_label_extensions()
+                && store
+                    .mailboxes()?
+                    .iter()
+                    .any(|mailbox| mailbox.special_use.as_deref() == Some("\\All"));
+            Ok::<_, AppError>((checked, label_archive))
+        })
+        .await?;
         checked.map_err(|error| AppError::message(imap::plain_language(&error)))?;
         return save_imap_mailbox_mapping(&state.database, settings, commit, label_archive);
     }
@@ -553,14 +562,16 @@ pub(crate) async fn commit_imap_mailbox_mapping(
         let password = crate::auth::ImapCredential::for_account(&commit.email)
             .load()?
             .imap;
-        let mut session = imap::connect_with_settings(&settings, &password)
+        let session = imap::connect_with_settings(&settings, &password)
             .await
             .map_err(|error| AppError::message(imap::plain_language(&error)))?;
-        let created = imap::create_mailbox_tolerant(&mut session, archive)
-            .await
-            .map_err(|error| AppError::message(imap::plain_language(&error)));
-        let _ = session.logout().await;
-        created?;
+        imap::with_session(session, |mut session| async move {
+            let session = &mut *session;
+            imap::create_mailbox_tolerant(session, archive)
+                .await
+                .map_err(|error| AppError::message(imap::plain_language(&error)))
+        })
+        .await?;
     }
 
     save_imap_mailbox_mapping(&state.database, settings, commit, false)
