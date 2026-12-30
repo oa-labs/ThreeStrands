@@ -18,7 +18,8 @@ use crate::ids::DeviceId;
 use crate::limits;
 use crate::vector::{validate_sequence_vector, SequenceEntry};
 use crate::{
-    crypto, open_object, seal_object, EntityType, ObjectKind, OpenParams, SealParams, SealedMessage,
+    crypto, open_object, seal_object_with_nonces, EntityType, ObjectKind, OpenParams, SealParams,
+    SealedMessage,
 };
 
 /// The only sync protocol version this crate seals or opens. Version 3
@@ -154,9 +155,7 @@ pub fn message_id_for_snapshot(device_id: &DeviceId, state_sequence: u64) -> [u8
     id
 }
 
-/// Canonicalizes, validates, signs, and seals `snapshot`, drawing chunk
-/// nonces from `next_nonce` in order.
-pub fn seal_snapshot_with_nonces<F>(
+fn seal_snapshot_inner<F>(
     mut snapshot: ReplicaSnapshot,
     params: &SealParams,
     next_nonce: F,
@@ -170,8 +169,22 @@ where
     snapshot.canonicalize();
     validate_snapshot(&snapshot)?;
     let message_id = message_id_for_snapshot(&snapshot.device_id, snapshot.state_sequence);
-    let (_, sealed) = seal_object(&snapshot, message_id, params, next_nonce)?;
+    let (_, sealed) = seal_object_with_nonces(&snapshot, message_id, params, next_nonce)?;
     Ok(sealed)
+}
+
+/// Canonicalizes, validates, signs, and seals `snapshot`, drawing chunk
+/// nonces from `next_nonce` in order.
+#[cfg(any(test, feature = "test-support"))]
+pub fn seal_snapshot_with_nonces<F>(
+    snapshot: ReplicaSnapshot,
+    params: &SealParams,
+    next_nonce: F,
+) -> Result<SealedMessage, EnvelopeError>
+where
+    F: FnMut() -> [u8; NONCE_LEN],
+{
+    seal_snapshot_inner(snapshot, params, next_nonce)
 }
 
 /// Seals `snapshot` using fresh random nonces.
@@ -179,7 +192,7 @@ pub fn seal_snapshot(
     snapshot: ReplicaSnapshot,
     params: &SealParams,
 ) -> Result<SealedMessage, EnvelopeError> {
-    seal_snapshot_with_nonces(snapshot, params, crypto::random_nonce)
+    seal_snapshot_inner(snapshot, params, crypto::random_nonce)
 }
 
 /// Opens one snapshot's complete chunk set (in any order): everything

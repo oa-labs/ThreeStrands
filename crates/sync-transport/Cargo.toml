@@ -4,11 +4,16 @@ version = "0.1.0"
 edition = "2021"
 description = "Provider-neutral async transport abstraction, deterministic fake, and conformance suite for ThreeStrands replicated sync"
 
+[features]
+# Exposes the in-memory fault-injecting `fake` transport and the
+# `conformance` test suite for adapter and replicator tests.
+test-support = []
+
 [dependencies]
 async-trait = "0.1"
-rand = "0.10"
 thiserror = "2"
 threestrands-sync-envelope = { path = "../sync-envelope" }
 
 [dev-dependencies]
+threestrands-sync-transport = { path = ".", features = ["test-support"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

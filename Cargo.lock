@@ -1547,6 +1547,7 @@ dependencies = [
  "proptest",
  "rand 0.10.3",
  "serde_json",
+ "threestrands-sync-core",
  "threestrands-sync-protocol",
 ]
 
@@ -1570,6 +1571,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror",
+ "threestrands-sync-envelope",
  "threestrands-sync-protocol",
  "x25519-dalek",
  "zstd",
@@ -1589,9 +1591,9 @@ name = "threestrands-sync-transport"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "rand 0.10.3",
  "thiserror",
  "threestrands-sync-envelope",
+ "threestrands-sync-transport",
  "tokio",
 ]
 

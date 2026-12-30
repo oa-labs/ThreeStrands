@@ -111,4 +111,6 @@ rcgen = "0.14"
 rusqlite = { version = "0.41", features = ["hooks"] }
 tempfile = "3.27.0"
 threestrands-smime = { path = "../smime", features = ["pkcs12-import"] }
+threestrands-sync-core = { path = "../../../crates/sync-core", features = ["test-support"] }
+threestrands-sync-transport = { path = "../../../crates/sync-transport", features = ["test-support"] }
 tokio = { version = "1", features = ["test-util"] }

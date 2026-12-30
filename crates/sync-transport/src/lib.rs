@@ -17,6 +17,7 @@
 //!   it and are held only as `dyn SyncTransport` by callers.
 
 mod error;
+#[cfg(any(test, feature = "test-support"))]
 pub mod fake;
 pub mod types;
 
@@ -77,4 +78,5 @@ pub trait SyncTransport: Send + Sync {
     async fn health(&self) -> Result<TransportHealth, TransportError>;
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub mod conformance;

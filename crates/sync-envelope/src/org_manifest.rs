@@ -190,7 +190,7 @@ pub fn seal_org_manifest(
     read_key: Option<&[u8; ORG_READ_KEY_LEN]>,
     manifest: &OrgManifest,
 ) -> Result<Vec<u8>, OrgManifestError> {
-    seal_org_manifest_with_nonce(
+    seal_org_manifest_inner(
         signing_key,
         org_id,
         revision,
@@ -202,7 +202,19 @@ pub fn seal_org_manifest(
 
 /// Deterministic [`seal_org_manifest`] variant accepting an explicit 24-byte XChaCha20 nonce
 /// (used by frozen golden-vector tests).
+#[cfg(any(test, feature = "test-support"))]
 pub fn seal_org_manifest_with_nonce(
+    signing_key: &SigningKey,
+    org_id: [u8; ORG_ID_LEN],
+    revision: u64,
+    read_key: Option<&[u8; ORG_READ_KEY_LEN]>,
+    manifest: &OrgManifest,
+    nonce: [u8; NONCE_LEN],
+) -> Result<Vec<u8>, OrgManifestError> {
+    seal_org_manifest_inner(signing_key, org_id, revision, read_key, manifest, nonce)
+}
+
+fn seal_org_manifest_inner(
     signing_key: &SigningKey,
     org_id: [u8; ORG_ID_LEN],
     revision: u64,

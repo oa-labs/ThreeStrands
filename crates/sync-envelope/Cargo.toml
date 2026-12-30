@@ -4,6 +4,12 @@ version = "0.1.0"
 edition = "2021"
 description = "Pure, provider-neutral encrypted envelope format for ThreeStrands replicated sync"
 
+[features]
+# Exposes deterministic fixed-nonce sealing helpers (`seal_object`,
+# `seal_snapshot_with_nonces`, `seal_org_manifest_with_nonce`) for
+# golden-vector and round-trip tests. Never enable in production builds.
+test-support = []
+
 [dependencies]
 base64 = "0.22"
 bip39 = "2"
@@ -26,3 +32,4 @@ zstd = "0.13"
 
 [dev-dependencies]
 proptest = "1"
+threestrands-sync-envelope = { path = ".", features = ["test-support"] }

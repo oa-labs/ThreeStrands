@@ -20,7 +20,7 @@
 //!   its context and drops them too.
 //!
 //! Merge is commutative, associative, and idempotent, and gives the same
-//! surviving values as the operation graph in [`crate::OperationGraph`]
+//! surviving values as the operation graph in `OperationGraph`
 //! would for the same history, with each write naming the values it
 //! replaced as parents. That graph is kept as the reference model the
 //! property tests check this against.

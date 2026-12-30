@@ -77,19 +77,22 @@ pub use org_code::{
     OrgJoinCode, OrgSource, ORG_CODE_PREFIX, ORG_CODE_VERSION, ORG_ID_LEN, ORG_READ_KEY_LEN,
     ORG_VERIFY_KEY_LEN,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use org_manifest::seal_org_manifest_with_nonce;
 pub use org_manifest::{
     derive_manifest_aead_key, manifest_aead_aad, open_org_manifest, seal_org_manifest,
-    seal_org_manifest_with_nonce, OpenedOrgManifest, OrgManifest, OrgManifestEnvelope,
-    OrgManifestError, ORG_MANIFEST_VERSION,
+    OpenedOrgManifest, OrgManifest, OrgManifestEnvelope, OrgManifestError, ORG_MANIFEST_VERSION,
 };
 pub use recovery::{
     check_recovery_phrase, generate_recovery_seed, recovery_ed25519_signing_key,
     recovery_mlkem_seed, recovery_phrase_from_seed, recovery_seed_from_phrase,
     recovery_x25519_secret, RecoveryPhraseCheck, RECOVERY_PHRASE_WORDS, RECOVERY_SEED_LEN,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use snapshot::seal_snapshot_with_nonces;
 pub use snapshot::{
-    message_id_for_snapshot, open_snapshot, seal_snapshot, seal_snapshot_with_nonces,
-    validate_snapshot, ReplicaSnapshot, SnapshotField, SnapshotValue, PROTOCOL_VERSION,
+    message_id_for_snapshot, open_snapshot, seal_snapshot, validate_snapshot, ReplicaSnapshot,
+    SnapshotField, SnapshotValue, PROTOCOL_VERSION,
 };
 pub use threestrands_sync_protocol::EntityType;
 pub use vector::{validate_sequence_vector, SequenceEntry};
@@ -182,7 +185,7 @@ impl SealedMessage {
 /// Returns the signature (so a caller can keep a signed in-memory copy)
 /// and the wire bytes. `message_id` must be derived from the object's own
 /// identity so resealing after a crash reproduces the same header.
-pub fn seal_object<T, F>(
+pub(crate) fn seal_object_with_nonces<T, F>(
     body: &T,
     message_id: [u8; MESSAGE_ID_LEN],
     params: &SealParams,
@@ -233,6 +236,24 @@ where
     }
 
     Ok((signature, SealedMessage { message_id, chunks }))
+}
+
+/// Signs `body` and seals it as one chunked, encrypted object of
+/// `params.object_kind`, drawing chunk nonces from `next_nonce` in order.
+/// Test-support only: callers must never supply fixed or predictable nonces
+/// under shared epoch keys in production.
+#[cfg(any(test, feature = "test-support"))]
+pub fn seal_object<T, F>(
+    body: &T,
+    message_id: [u8; MESSAGE_ID_LEN],
+    params: &SealParams,
+    next_nonce: F,
+) -> Result<(Signature, SealedMessage), EnvelopeError>
+where
+    T: Serialize,
+    F: FnMut() -> [u8; NONCE_LEN],
+{
+    seal_object_with_nonces(body, message_id, params, next_nonce)
 }
 
 /// The key epoch a sealed chunk claims in its header, so a caller holding

@@ -14,7 +14,9 @@ use crate::error::EnvelopeError;
 use crate::header::MESSAGE_ID_LEN;
 use crate::limits::{MAX_ATTACHMENT_PARTS, MAX_ATTACHMENT_PART_BYTES};
 use crate::snapshot::PROTOCOL_VERSION;
-use crate::{crypto, open_object, seal_object, ObjectKind, OpenParams, SealParams, SealedMessage};
+use crate::{
+    crypto, open_object, seal_object_with_nonces, ObjectKind, OpenParams, SealParams, SealedMessage,
+};
 
 /// One part of one attachment's file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,7 +71,7 @@ pub fn seal_attachment_part(
     }
     validate(part)?;
     let message_id = message_id_for_attachment_part(&part.attachment_id, part.part);
-    let (_, sealed) = seal_object(part, message_id, params, crypto::random_nonce)?;
+    let (_, sealed) = seal_object_with_nonces(part, message_id, params, crypto::random_nonce)?;
     Ok(sealed)
 }
 
