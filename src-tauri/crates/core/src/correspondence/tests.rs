@@ -4832,7 +4832,24 @@ fn gmail_alias_reply_and_mime_keep_the_address_reply_to_and_signature() {
 async fn summary_and_detail_reads_do_not_wait_for_compose_edits() {
     let service = service();
     let draft = saved(&service.database);
+    service
+        .database
+        .set_compose_identity("you@example.com")
+        .unwrap();
     let _editing = service.edits.lock().await;
+    let (sender, _, _, handoff) = tokio::time::timeout(Duration::from_secs(1), async {
+        tokio::try_join!(
+            service.sender_identity(),
+            service.scheduling_info(),
+            service.list_identities("you@example.com"),
+            service.draft_handoff_status("00000000-0000-4000-8000-000000000002"),
+        )
+    })
+    .await
+    .expect("metadata reads bypass edits")
+    .unwrap();
+    assert_eq!(sender, "you@example.com");
+    assert!(handoff.is_none());
     // Lock-free reads complete while the compose edit lock is held.
     let summaries = tokio::time::timeout(Duration::from_secs(1), service.list_draft_summaries())
         .await

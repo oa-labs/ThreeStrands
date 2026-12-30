@@ -426,37 +426,33 @@ impl Correspondence {
         revision: i64,
         archive_on_send: bool,
     ) -> AppResult<OutboxItem> {
-        // Snapshot phase (no edit lock): an idempotent re-queue returns
-        // the existing item without touching the provider, and the
-        // signing decision reads the draft's stored preference.
-        // `Database::queue`'s own early return mirrors the existing
-        // check, and avoids `draft(&id)` erroring on a draft that was
-        // already consumed.
+        // Take the outbox and draft reads under the same edit guard, so
+        // a concurrent queue cannot consume the draft between the reads.
+        // An existing outbox revision returns before looking up the provider.
         enum QueueSnapshot {
             Existing(OutboxItem),
-            Draft(Draft, bool),
+            Draft(Draft),
         }
         let service = self.clone();
         let snapshot_id = id.to_string();
-        let snapshot = crate::run_database_task(move || -> AppResult<QueueSnapshot> {
-            if let Some(item) = service
-                .database
-                .outbox()?
-                .into_iter()
-                .find(|o| o.draft.id == snapshot_id && o.draft.revision == revision)
-            {
-                return Ok(QueueSnapshot::Existing(item));
-            }
-            let draft = service.database.draft(&snapshot_id)?;
-            let signing = service.signing_requested(&draft);
-            Ok(QueueSnapshot::Draft(draft, signing))
-        })
-        .await?;
-        let (draft, signing) = match snapshot {
+        let snapshot = self
+            .run_edit_task(move || -> AppResult<QueueSnapshot> {
+                if let Some(item) = service
+                    .database
+                    .outbox()?
+                    .into_iter()
+                    .find(|o| o.draft.id == snapshot_id && o.draft.revision == revision)
+                {
+                    return Ok(QueueSnapshot::Existing(item));
+                }
+                Ok(QueueSnapshot::Draft(service.database.draft(&snapshot_id)?))
+            })
+            .await?;
+        let draft = match snapshot {
             QueueSnapshot::Existing(item) => return Ok(item),
-            QueueSnapshot::Draft(draft, signing) => (draft, signing),
+            QueueSnapshot::Draft(draft) => draft,
         };
-        // Provider phase (still no edit lock, so composing stays
+        // Provider phase (no edit lock, so composing stays
         // responsive during the network reads): resolve the account's
         // sending identities and the Message-ID domain BEFORE building
         // the MIME, so the From is validated against the current
@@ -478,7 +474,7 @@ impl Correspondence {
         let service = self.clone();
         let id = id.to_string();
         self.run_edit_task(move || {
-            if signing {
+            if service.signing_requested(&draft) {
                 let store = crate::smime::platform_store();
                 service.database.queue_with_signing(
                     &id,
@@ -542,30 +538,33 @@ impl Correspondence {
         // during the network reads, and the database re-checks the
         // draft revision in the commit phase below.
         let scheduling = self.scheduling.clone().lock_owned().await;
-        let owner = self.schedule_owner_for_draft(id, revision).await?;
+        let (owner, scheduling) = self
+            .schedule_owner_for_draft(id, revision, scheduling)
+            .await?;
         enum ScheduleSnapshot {
             Existing(OutboxItem),
-            Draft(Draft, bool),
+            Draft(Draft),
         }
         let service = self.clone();
         let snapshot_id = id.to_string();
-        let snapshot = crate::run_database_task(move || -> AppResult<ScheduleSnapshot> {
-            if let Some(item) = service
-                .database
-                .outbox()?
-                .into_iter()
-                .find(|o| o.draft.id == snapshot_id && o.draft.revision == revision)
-            {
-                return Ok(ScheduleSnapshot::Existing(item));
-            }
-            let draft = service.database.draft(&snapshot_id)?;
-            let signing = service.signing_requested(&draft);
-            Ok(ScheduleSnapshot::Draft(draft, signing))
-        })
-        .await?;
-        let (draft, signing) = match snapshot {
+        let snapshot = self
+            .run_edit_task(move || -> AppResult<ScheduleSnapshot> {
+                if let Some(item) = service
+                    .database
+                    .outbox()?
+                    .into_iter()
+                    .find(|o| o.draft.id == snapshot_id && o.draft.revision == revision)
+                {
+                    return Ok(ScheduleSnapshot::Existing(item));
+                }
+                Ok(ScheduleSnapshot::Draft(
+                    service.database.draft(&snapshot_id)?,
+                ))
+            })
+            .await?;
+        let draft = match snapshot {
             ScheduleSnapshot::Existing(item) => return Ok(item),
-            ScheduleSnapshot::Draft(draft, signing) => (draft, signing),
+            ScheduleSnapshot::Draft(draft) => draft,
         };
         let provider = self.provider_for(&draft.account).await?;
         if !provider.capabilities().send_supported {
@@ -585,7 +584,7 @@ impl Correspondence {
         let id = id.to_string();
         let selection = selection.clone();
         self.run_edit_task_guarded(Some(scheduling), move || {
-            if signing {
+            if service.signing_requested(&draft) {
                 let store = crate::smime::platform_store();
                 service.database.schedule_draft_with_signing(
                     &id,
@@ -618,33 +617,40 @@ impl Correspondence {
     }
 
     /// Resolve ownership for an existing outbox revision, or obtain the sending
-    /// identity for a new schedule. The caller holds the scheduling lock.
-    async fn schedule_owner_for_draft(&self, id: &str, revision: i64) -> AppResult<String> {
+    /// identity for a new schedule. The job retains the scheduling guard
+    /// until identity creation finishes, including when the caller cancels.
+    async fn schedule_owner_for_draft(
+        &self,
+        id: &str,
+        revision: i64,
+        scheduling: tokio::sync::OwnedMutexGuard<()>,
+    ) -> AppResult<(String, tokio::sync::OwnedMutexGuard<()>)> {
         let service = self.clone();
         let id = id.to_string();
-        crate::run_database_task(move || {
-            if let Some(item) = service
+        crate::run_database_task(move || -> AppResult<_> {
+            let owner = if let Some(item) = service
                 .database
                 .outbox()?
                 .into_iter()
                 .find(|o| o.draft.id == id && o.draft.revision == revision)
             {
-                return service.authorize_schedule(&item.id);
-            }
-            service.schedule_owner(true)
+                service.authorize_schedule(&item.id)?
+            } else {
+                service.schedule_owner(true)?
+            };
+            Ok((owner, scheduling))
         })
         .await
     }
 
     pub async fn sender_identity(&self) -> AppResult<String> {
         let service = self.clone();
-        self.run_edit_task(move || service.compose_identity()).await
+        crate::run_database_task(move || service.compose_identity()).await
     }
 
     pub async fn scheduling_info(&self) -> AppResult<SchedulingInfo> {
         let service = self.clone();
-        self.run_edit_task(move || service.scheduling_info_sync())
-            .await
+        crate::run_database_task(move || service.scheduling_info_sync()).await
     }
 
     pub async fn schedule_choices(
@@ -771,8 +777,7 @@ impl Correspondence {
     ) -> AppResult<Option<crate::db::DraftHandoff>> {
         let service = self.clone();
         let handoff_id = handoff_id.to_string();
-        self.run_edit_task(move || service.handoff_status(&handoff_id))
-            .await
+        crate::run_database_task(move || service.handoff_status(&handoff_id)).await
     }
 
     pub async fn create_draft_from_sent(&self, source_id: &str, account: &str) -> AppResult<Draft> {
@@ -806,8 +811,7 @@ impl Correspondence {
     ) -> AppResult<Vec<crate::provider::SendingIdentity>> {
         let database = self.database.clone();
         let account = account.to_string();
-        self.run_edit_task(move || Ok(database.account_sending_identities(&account)?))
-            .await
+        crate::run_database_task(move || database.account_sending_identities(&account)).await
     }
 
     pub async fn set_draft_from(&self, id: &str, from: Option<&str>) -> AppResult<Draft> {
@@ -1020,7 +1024,7 @@ impl Correspondence {
             })
         })
         .await?;
-        // Provider phase (still no edit lock): fetch the bytes, or the
+        // Provider phase (no edit lock): fetch the bytes, or the
         // source message they are decoded from in the commit phase.
         // A sent local copy has all attachment bytes in its prepared
         // MIME; it must never be fetched by its synthetic ID at the
