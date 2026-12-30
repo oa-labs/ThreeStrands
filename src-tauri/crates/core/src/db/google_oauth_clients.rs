@@ -122,35 +122,16 @@ impl Database {
         project_id: Option<&str>,
         organization: Option<(&str, &str)>,
     ) -> DbResult<GoogleOAuthClientRecord> {
-        let client_id = normalize_client_id(client_id)?;
-        let display_name = normalize_display_name(display_name)?;
-        let project_id = project_id
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string);
-        let org_id = organization.map(|(org_id, _)| org_id);
         let now = Utc::now().to_rfc3339();
-        self.with_connection(|connection| {
-            let tx = connection.unchecked_transaction()?;
-            if let Some((org_id, org_name)) = organization {
-                ensure_organization(&tx, org_id, org_name)?;
-            }
-            tx.execute(
-                "INSERT INTO google_oauth_clients(client_id, display_name, project_id, created_at, org_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(client_id) DO UPDATE SET
-                     display_name = excluded.display_name,
-                     project_id = COALESCE(excluded.project_id, google_oauth_clients.project_id),
-                     org_id = COALESCE(excluded.org_id, google_oauth_clients.org_id)",
-                params![client_id, display_name, project_id, now, org_id],
-            )?;
-            let record = tx.query_row(
-                &format!("SELECT {CLIENT_COLUMNS} FROM google_oauth_clients WHERE client_id = ?1"),
-                [&client_id],
-                row_to_record,
-            )?;
-            tx.commit()?;
-            Ok(record)
+        self.with_transaction(|tx| {
+            upsert_google_oauth_client_in_tx(
+                tx,
+                client_id,
+                display_name,
+                project_id,
+                organization,
+                &now,
+            )
         })
     }
 
@@ -216,7 +197,42 @@ impl Database {
     }
 }
 
-fn google_oauth_client_usage_on(
+pub(super) fn upsert_google_oauth_client_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    client_id: &str,
+    display_name: &str,
+    project_id: Option<&str>,
+    organization: Option<(&str, &str)>,
+    now: &str,
+) -> DbResult<GoogleOAuthClientRecord> {
+    let client_id = normalize_client_id(client_id)?;
+    let display_name = normalize_display_name(display_name)?;
+    let project_id = project_id
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let org_id = organization.map(|(org_id, _)| org_id);
+    if let Some((org_id, org_name)) = organization {
+        ensure_organization(tx, org_id, org_name)?;
+    }
+    tx.execute(
+        "INSERT INTO google_oauth_clients(client_id, display_name, project_id, created_at, org_id)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(client_id) DO UPDATE SET
+             display_name = excluded.display_name,
+             project_id = COALESCE(excluded.project_id, google_oauth_clients.project_id),
+             org_id = COALESCE(excluded.org_id, google_oauth_clients.org_id)",
+        params![client_id, display_name, project_id, now, org_id],
+    )?;
+    tx.query_row(
+        &format!("SELECT {CLIENT_COLUMNS} FROM google_oauth_clients WHERE client_id = ?1"),
+        [&client_id],
+        row_to_record,
+    )
+    .map_err(DatabaseError::from)
+}
+
+pub(super) fn google_oauth_client_usage_on(
     connection: &rusqlite::Connection,
     client_id: &str,
 ) -> DbResult<(Vec<String>, Vec<String>)> {

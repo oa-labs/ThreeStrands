@@ -10,8 +10,38 @@ use chrono::Utc;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+use super::google_oauth_clients::{google_oauth_client_usage_on, upsert_google_oauth_client_in_tx};
 use super::organizations::ensure_organization;
 use super::{serialization_error, Database, DatabaseError, DbResult};
+
+#[derive(Debug, Clone, Copy)]
+pub struct OrgOAuthClientUpsert<'a> {
+    pub client_id: &'a str,
+    pub display_name: &'a str,
+    pub project_id: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum OrgSubscriptionImportOutcome<'a> {
+    Applied {
+        manifest_org_name: &'a str,
+        used_verify_key_hex: &'a str,
+        pending_verify_key_hex: Option<&'a str>,
+        revision: u64,
+        logo_png: Option<&'a [u8]>,
+        manifest_clients: &'a [OrgOAuthClientUpsert<'a>],
+    },
+    UpToDate {
+        inline_org_name: &'a str,
+        inline_client: Option<OrgOAuthClientUpsert<'a>>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrgSubscriptionCommitResult {
+    pub primary_client_id: Option<String>,
+    pub retired_client_ids: Vec<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -169,6 +199,186 @@ impl Database {
                     subscription_from_row,
                 )
                 .map_err(DatabaseError::from)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn commit_org_subscription_import(
+        &self,
+        org_id: &str,
+        org_name: &str,
+        verify_key_hex: &str,
+        has_read_key: bool,
+        sources: &[OrgSourceMeta],
+        poll_interval_secs: u32,
+        outcome: OrgSubscriptionImportOutcome<'_>,
+    ) -> DbResult<OrgSubscriptionCommitResult> {
+        let sources_json = serde_json::to_string(sources).map_err(serialization_error)?;
+        let now = Utc::now().to_rfc3339();
+        self.with_transaction(|tx| {
+            let existing = tx
+                .query_row(
+                    &format!("SELECT {SUB_COLUMNS} FROM org_subscriptions WHERE org_id = ?1"),
+                    [org_id],
+                    subscription_from_row,
+                )
+                .optional()?;
+
+            if let Some(sub) = existing.as_ref() {
+                if verify_key_hex != sub.verify_key_hex
+                    && sub.pending_verify_key_hex.as_deref() != Some(verify_key_hex)
+                {
+                    return Err(DatabaseError::invalid(
+                        "This join code has a different signing key from your saved organization.",
+                    ));
+                }
+                if let OrgSubscriptionImportOutcome::Applied { revision, .. } = outcome {
+                    if sub.last_revision > revision {
+                        return Err(DatabaseError::invalid(
+                            "The organization manifest revision is older than the last applied revision (possible rollback).",
+                        ));
+                    }
+                }
+            }
+
+            tx.execute(
+                "INSERT INTO org_subscriptions(
+                     org_id, org_name, verify_key_hex, pending_verify_key_hex, has_read_key, sources_json,
+                     poll_interval_secs, last_revision, last_polled_at, last_applied_at, last_error, created_at
+                 ) VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, 0, NULL, NULL, NULL, ?7)
+                 ON CONFLICT(org_id) DO UPDATE SET
+                     org_name = excluded.org_name,
+                     verify_key_hex = excluded.verify_key_hex,
+                     pending_verify_key_hex = CASE WHEN org_subscriptions.verify_key_hex = excluded.verify_key_hex
+                         THEN org_subscriptions.pending_verify_key_hex END,
+                     has_read_key = excluded.has_read_key,
+                     sources_json = excluded.sources_json,
+                     poll_interval_secs = excluded.poll_interval_secs,
+                     last_error = NULL",
+                params![
+                    org_id,
+                    org_name,
+                    verify_key_hex,
+                    i64::from(has_read_key),
+                    sources_json,
+                    i64::from(poll_interval_secs),
+                    now,
+                ],
+            )?;
+
+            let mut retired_client_ids = Vec::new();
+            let primary_client_id = match outcome {
+                OrgSubscriptionImportOutcome::Applied {
+                    manifest_org_name,
+                    used_verify_key_hex,
+                    pending_verify_key_hex,
+                    revision,
+                    logo_png,
+                    manifest_clients,
+                } if existing.as_ref().is_none_or(|sub| sub.last_revision < revision) => {
+                    let mut active_ids = Vec::with_capacity(manifest_clients.len());
+                    for client in manifest_clients {
+                        upsert_google_oauth_client_in_tx(
+                            tx,
+                            client.client_id,
+                            client.display_name,
+                            client.project_id,
+                            Some((org_id, manifest_org_name)),
+                            &now,
+                        )?;
+                        active_ids.push(client.client_id.to_string());
+                    }
+
+                    let existing_clients: Vec<String> = {
+                        let mut stmt = tx.prepare(
+                            "SELECT client_id FROM google_oauth_clients
+                             WHERE org_id = ?1
+                             ORDER BY created_at ASC, display_name ASC, client_id ASC",
+                        )?;
+                        let rows = stmt.query_map([org_id], |row| row.get(0))?;
+                        rows.collect::<Result<Vec<_>, _>>()?
+                    };
+                    for existing_id in existing_clients {
+                        if active_ids.contains(&existing_id) {
+                            continue;
+                        }
+                        let (mail, cal) = google_oauth_client_usage_on(tx, &existing_id)?;
+                        if mail.is_empty() && cal.is_empty() {
+                            tx.execute(
+                                "DELETE FROM google_oauth_clients WHERE client_id = ?1",
+                                [&existing_id],
+                            )?;
+                            retired_client_ids.push(existing_id);
+                        }
+                    }
+
+                    tx.execute(
+                        "UPDATE org_subscriptions
+                         SET org_name = ?1,
+                             verify_key_hex = ?2,
+                             pending_verify_key_hex = ?3,
+                             last_revision = ?4,
+                             last_polled_at = ?5,
+                             last_applied_at = ?5,
+                             last_error = NULL,
+                             logo_png = ?7
+                         WHERE org_id = ?6 AND last_revision < ?4",
+                        params![
+                            manifest_org_name,
+                            used_verify_key_hex,
+                            pending_verify_key_hex,
+                            revision as i64,
+                            now,
+                            org_id,
+                            logo_png,
+                        ],
+                    )?;
+                    ensure_organization(tx, org_id, manifest_org_name)?;
+                    active_ids.into_iter().next()
+                }
+                OrgSubscriptionImportOutcome::UpToDate {
+                    inline_org_name,
+                    inline_client: Some(client),
+                } => {
+                    upsert_google_oauth_client_in_tx(
+                        tx,
+                        client.client_id,
+                        client.display_name,
+                        client.project_id,
+                        Some((org_id, inline_org_name)),
+                        &now,
+                    )?;
+                    tx.execute(
+                        "UPDATE org_subscriptions SET last_polled_at = ?1, last_error = NULL WHERE org_id = ?2",
+                        params![now, org_id],
+                    )?;
+                    ensure_organization(tx, org_id, org_name)?;
+                    Some(client.client_id.to_string())
+                }
+                _ => {
+                    let first_client = tx
+                        .query_row(
+                            "SELECT client_id FROM google_oauth_clients
+                             WHERE org_id = ?1
+                             ORDER BY created_at ASC, display_name ASC, client_id ASC
+                             LIMIT 1",
+                            [org_id],
+                            |row| row.get::<_, String>(0),
+                        )
+                        .optional()?;
+                    tx.execute(
+                        "UPDATE org_subscriptions SET last_polled_at = ?1, last_error = NULL WHERE org_id = ?2",
+                        params![now, org_id],
+                    )?;
+                    ensure_organization(tx, org_id, org_name)?;
+                    first_client
+                }
+            };
+
+            Ok(OrgSubscriptionCommitResult {
+                primary_client_id,
+                retired_client_ids,
+            })
         })
     }
 
@@ -486,5 +696,60 @@ mod tests {
 
         database.delete_managed_org_channel("org-2").unwrap();
         assert!(database.list_managed_org_channels().unwrap().is_empty());
+    }
+
+    #[test]
+    fn commit_org_subscription_import_rolls_back_all_tables_on_client_insert_failure() {
+        let database = Database::open_memory();
+        database
+            .test_with_connection(|conn| {
+                conn.execute_batch(
+                    "CREATE TRIGGER fail_oauth_insert
+                     BEFORE INSERT ON google_oauth_clients
+                     BEGIN
+                         SELECT RAISE(ABORT, 'injected oauth client insert failure');
+                     END;",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let sources = vec![OrgSourceMeta {
+            kind: "folder".to_string(),
+            config_json: r#"{"path":"/tmp/org"}"#.to_string(),
+            has_secrets: false,
+        }];
+        let clients = [OrgOAuthClientUpsert {
+            client_id: "rollback-test.apps.googleusercontent.com",
+            display_name: "Acme",
+            project_id: Some("acme-proj"),
+        }];
+        let verify_hex = "aa".repeat(32);
+        let err = database
+            .commit_org_subscription_import(
+                "org-rollback",
+                "Acme",
+                &verify_hex,
+                false,
+                &sources,
+                900,
+                OrgSubscriptionImportOutcome::Applied {
+                    manifest_org_name: "Acme",
+                    used_verify_key_hex: &verify_hex,
+                    pending_verify_key_hex: None,
+                    revision: 1,
+                    logo_png: None,
+                    manifest_clients: &clients,
+                },
+            )
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("injected oauth client insert failure"),
+            "{err}"
+        );
+        assert!(database.list_org_subscriptions().unwrap().is_empty());
+        assert!(database.list_google_oauth_clients().unwrap().is_empty());
+        assert!(database.list_organizations().unwrap().is_empty());
     }
 }

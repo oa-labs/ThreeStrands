@@ -381,19 +381,12 @@ async fn fetch_from_folder(config_json: &str) -> Result<Vec<u8>, String> {
     read_capped_bytes(&PathBuf::from(trimmed)).await
 }
 
-pub async fn fetch_manifest_from_sources(
-    org_id: &str,
-    sources: &[OrgSourceMeta],
-    secrets: &dyn OrgSecretStore,
+pub async fn fetch_manifest_from_resolved_sources(
+    sources: &[(OrgSourceMeta, Option<String>)],
     allow_http_for_test: bool,
 ) -> Result<Vec<u8>, String> {
     let mut last_error = None;
-    for (idx, source) in sources.iter().enumerate() {
-        let source_secret = if source.has_secrets {
-            secrets.get(&sub_source_secret_slot(org_id, idx))?
-        } else {
-            None
-        };
+    for (source, source_secret) in sources {
         let attempt = match source.kind.as_str() {
             "https" => {
                 fetch_from_https(
@@ -413,6 +406,90 @@ pub async fn fetch_manifest_from_sources(
         }
     }
     Err(last_error.unwrap_or_else(|| "Organization channel has no usable source.".to_string()))
+}
+
+pub async fn fetch_manifest_from_sources(
+    org_id: &str,
+    sources: &[OrgSourceMeta],
+    secrets: &dyn OrgSecretStore,
+    allow_http_for_test: bool,
+) -> Result<Vec<u8>, String> {
+    let mut resolved = Vec::with_capacity(sources.len());
+    for (idx, source) in sources.iter().enumerate() {
+        let source_secret = if source.has_secrets {
+            secrets.get(&sub_source_secret_slot(org_id, idx))?
+        } else {
+            None
+        };
+        resolved.push((source.clone(), source_secret));
+    }
+    fetch_manifest_from_resolved_sources(&resolved, allow_http_for_test).await
+}
+
+pub enum VerifiedOrgManifest {
+    UpToDate,
+    Applied {
+        opened: threestrands_sync_envelope::OpenedOrgManifest,
+        used_verify_key_hex: String,
+    },
+}
+
+pub fn verify_and_open_org_manifest(
+    bytes: &[u8],
+    org_id_hex: &str,
+    verify_key_hex: &str,
+    pending_verify_key_hex: Option<&str>,
+    read_key: Option<&[u8; ORG_READ_KEY_LEN]>,
+    last_revision: u64,
+) -> Result<VerifiedOrgManifest, String> {
+    let org_id_bytes = hex_decode::<ORG_ID_LEN>(org_id_hex, "organization ID")?;
+    let verify_key_bytes =
+        hex_decode::<ORG_VERIFY_KEY_LEN>(verify_key_hex, "organization verify key")?;
+    let verify_key = VerifyingKey::from_bytes(&verify_key_bytes)
+        .map_err(|_| "Invalid stored organization verifying key.".to_string())?;
+    let pending_verify_key = match pending_verify_key_hex {
+        Some(hex) => {
+            let bytes = hex_decode::<ORG_VERIFY_KEY_LEN>(hex, "pending organization verify key")?;
+            Some(
+                VerifyingKey::from_bytes(&bytes)
+                    .map_err(|_| "Invalid pending organization verifying key.".to_string())?,
+            )
+        }
+        None => None,
+    };
+
+    let (opened, used_verify_key_hex) =
+        match open_org_manifest(bytes, &org_id_bytes, &verify_key, read_key, last_revision) {
+            Ok(opened) => (opened, verify_key_hex.to_string()),
+            Err(threestrands_sync_envelope::OrgManifestError::StaleRevision) => {
+                return Ok(VerifiedOrgManifest::UpToDate);
+            }
+            Err(threestrands_sync_envelope::OrgManifestError::SignatureInvalid)
+                if pending_verify_key.is_some() =>
+            {
+                let pending_vk = pending_verify_key.as_ref().expect("checked above");
+                match open_org_manifest(bytes, &org_id_bytes, pending_vk, read_key, last_revision) {
+                    Ok(opened) => (
+                        opened,
+                        pending_verify_key_hex.expect("checked above").to_string(),
+                    ),
+                    Err(threestrands_sync_envelope::OrgManifestError::StaleRevision) => {
+                        return Ok(VerifiedOrgManifest::UpToDate);
+                    }
+                    Err(err) => return Err(err.to_string()),
+                }
+            }
+            Err(err) => return Err(err.to_string()),
+        };
+
+    if let Some(logo) = opened.manifest.logo_png.as_deref().map(|b| b.as_slice()) {
+        validate_org_logo(logo)?;
+    }
+
+    Ok(VerifiedOrgManifest::Applied {
+        opened,
+        used_verify_key_hex,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -445,6 +522,7 @@ fn remove_client(
 ) -> Result<(), String> {
     #[cfg(any(test, feature = "test-support"))]
     if in_memory_for_test {
+        auth_config.remove_imported_client_in_memory_for_test(client_id);
         return Ok(());
     }
     auth_config.remove_imported_client(client_id)
@@ -462,21 +540,6 @@ pub async fn poll_and_apply_subscription(
         .get_org_subscription(org_id)
         .map_err(|err| err.to_string())?
         .ok_or_else(|| "Organization subscription not found.".to_string())?;
-    let org_id_bytes = hex_decode::<ORG_ID_LEN>(&sub.org_id, "organization ID")?;
-    let verify_key_bytes =
-        hex_decode::<ORG_VERIFY_KEY_LEN>(&sub.verify_key_hex, "organization verify key")?;
-    let verify_key = VerifyingKey::from_bytes(&verify_key_bytes)
-        .map_err(|_| "Invalid stored organization verifying key.".to_string())?;
-    let pending_verify_key = match sub.pending_verify_key_hex.as_deref() {
-        Some(hex) => {
-            let bytes = hex_decode::<ORG_VERIFY_KEY_LEN>(hex, "pending organization verify key")?;
-            Some(
-                VerifyingKey::from_bytes(&bytes)
-                    .map_err(|_| "Invalid pending organization verifying key.".to_string())?,
-            )
-        }
-        None => None,
-    };
     let read_key = if sub.has_read_key {
         let Some(key) = load_sub_read_key(secrets, &sub.org_id)? else {
             let msg = "Organization read key is missing from this device's keychain.".to_string();
@@ -499,50 +562,25 @@ pub async fn poll_and_apply_subscription(
             }
         };
 
-    let (opened, used_verify_key_hex) = match open_org_manifest(
+    let (opened, used_verify_key_hex) = match verify_and_open_org_manifest(
         &bytes,
-        &org_id_bytes,
-        &verify_key,
+        &sub.org_id,
+        &sub.verify_key_hex,
+        sub.pending_verify_key_hex.as_deref(),
         read_key.as_ref(),
         sub.last_revision,
     ) {
-        Ok(opened) => (opened, sub.verify_key_hex.clone()),
-        Err(threestrands_sync_envelope::OrgManifestError::StaleRevision) => {
+        Ok(VerifiedOrgManifest::UpToDate) => {
             database
                 .record_org_subscription_poll_ok(&sub.org_id)
                 .map_err(|err| err.to_string())?;
             return Ok(OrgPollOutcome::UpToDate);
         }
-        Err(threestrands_sync_envelope::OrgManifestError::SignatureInvalid)
-            if pending_verify_key.is_some() =>
-        {
-            let pending_vk = pending_verify_key.as_ref().expect("checked above");
-            match open_org_manifest(
-                &bytes,
-                &org_id_bytes,
-                pending_vk,
-                read_key.as_ref(),
-                sub.last_revision,
-            ) {
-                Ok(opened) => (
-                    opened,
-                    sub.pending_verify_key_hex.clone().expect("checked above"),
-                ),
-                Err(threestrands_sync_envelope::OrgManifestError::StaleRevision) => {
-                    database
-                        .record_org_subscription_poll_ok(&sub.org_id)
-                        .map_err(|err| err.to_string())?;
-                    return Ok(OrgPollOutcome::UpToDate);
-                }
-                Err(err) => {
-                    let msg = err.to_string();
-                    let _ = database.record_org_subscription_error(&sub.org_id, &msg);
-                    return Err(msg);
-                }
-            }
-        }
-        Err(err) => {
-            let msg = err.to_string();
+        Ok(VerifiedOrgManifest::Applied {
+            opened,
+            used_verify_key_hex,
+        }) => (opened, used_verify_key_hex),
+        Err(msg) => {
             let _ = database.record_org_subscription_error(&sub.org_id, &msg);
             return Err(msg);
         }
@@ -553,12 +591,6 @@ pub async fn poll_and_apply_subscription(
         .logo_png
         .as_deref()
         .map(|bytes| bytes.as_slice());
-    if let Some(logo) = logo_png {
-        if let Err(message) = validate_org_logo(logo) {
-            let _ = database.record_org_subscription_error(&sub.org_id, &message);
-            return Err(message);
-        }
-    }
 
     let mut active_ids = Vec::with_capacity(opened.manifest.google_oauth_clients.len());
     for oauth in &opened.manifest.google_oauth_clients {

@@ -558,10 +558,22 @@ impl AuthConfig {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn remove_imported_client_in_memory_for_test(&self, client_id: &str) {
+        self.imported.write().unwrap().remove(client_id);
+    }
+
     pub fn remove_imported_client(&self, client_id: &str) -> Result<(), String> {
         delete_oauth_client_secret(client_id)?;
         self.imported.write().unwrap().remove(client_id);
         Ok(())
+    }
+
+    pub fn imported_client_secret_from_keychain(
+        &self,
+        client_id: &str,
+    ) -> Result<Option<String>, String> {
+        load_oauth_client_secret(client_id)
     }
 
     pub fn has_imported_secret(&self, client_id: &str) -> bool {

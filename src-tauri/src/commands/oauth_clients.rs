@@ -6,6 +6,7 @@
 //! (`ParsedGoogleOAuthFile`), and persists secrets directly into the OS
 //! keychain on save.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use serde_bytes::ByteBuf;
@@ -19,17 +20,17 @@ use tokio::io::AsyncReadExt;
 
 use crate::auth::AuthConfig;
 use crate::db::google_oauth_clients::GoogleOAuthClientRecord;
-use crate::db::org_channels::OrgSourceMeta;
+use crate::db::org_channels::{OrgOAuthClientUpsert, OrgSourceMeta, OrgSubscriptionImportOutcome};
 use crate::db::Database;
 use crate::google_oauth_json::{
     parse_desktop_client_json, ParsedDesktopOAuthClient, MAX_OAUTH_JSON_BYTES,
 };
 use crate::org_channels::{
-    clamp_poll_interval, hex_encode, poll_and_apply_subscription, save_sub_read_key,
-    sub_source_secret_slot, summarize_sources, KeychainOrgSecretStore, OrgPollOutcome,
-    OrgSecretStore,
+    clamp_poll_interval, fetch_manifest_from_resolved_sources, hex_encode, sub_read_key_slot,
+    sub_source_secret_slot, summarize_sources, verify_and_open_org_manifest,
+    KeychainOrgSecretStore, OrgSecretStore, VerifiedOrgManifest,
 };
-use crate::{AppError, AppResult, AppState};
+use crate::{run_database_task, AppError, AppResult, AppState};
 
 #[derive(Clone)]
 pub(crate) enum StagedOAuthImport {
@@ -197,11 +198,170 @@ fn stage_google_oauth_org_code_with(
     Ok(summary)
 }
 
-async fn save_staged_import_with(
-    database: &Database,
+struct OrgSecretGuard<'a> {
+    secrets: &'a dyn OrgSecretStore,
+    prior: Vec<(String, Option<String>)>,
+    committed: bool,
+}
+
+impl<'a> OrgSecretGuard<'a> {
+    fn new(secrets: &'a dyn OrgSecretStore) -> Self {
+        Self {
+            secrets,
+            prior: Vec::new(),
+            committed: false,
+        }
+    }
+
+    fn apply(&mut self, slot: String, value: Option<&str>) -> AppResult<()> {
+        let previous = self.secrets.get(&slot).map_err(AppError::message)?;
+        match value {
+            Some(new_value) => self
+                .secrets
+                .set(&slot, new_value)
+                .map_err(AppError::message)?,
+            None => self.secrets.delete(&slot).map_err(AppError::message)?,
+        }
+        self.prior.push((slot, previous));
+        Ok(())
+    }
+
+    fn commit(mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for OrgSecretGuard<'_> {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        for (slot, previous) in self.prior.drain(..).rev() {
+            let result = match previous {
+                Some(old_value) => self.secrets.set(&slot, &old_value),
+                None => self.secrets.delete(&slot),
+            };
+            if let Err(err) = result {
+                log::warn!(
+                    target: "organization_setup",
+                    "failed to roll back organization secret slot `{slot}`: {err}"
+                );
+            }
+        }
+    }
+}
+
+fn register_imported_client_with(
     auth_config: &AuthConfig,
+    client_id: &str,
+    client_secret: &str,
+    #[allow(unused_variables)] in_memory_auth_for_test: bool,
+) -> Result<(), String> {
+    #[cfg(test)]
+    if in_memory_auth_for_test {
+        return auth_config.register_imported_client_in_memory_for_test(
+            client_id.to_string(),
+            client_secret.to_string(),
+        );
+    }
+    auth_config.register_imported_client(client_id.to_string(), client_secret.to_string())
+}
+
+fn remove_imported_client_with(
+    auth_config: &AuthConfig,
+    client_id: &str,
+    #[allow(unused_variables)] in_memory_auth_for_test: bool,
+) -> Result<(), String> {
+    #[cfg(test)]
+    if in_memory_auth_for_test {
+        auth_config.remove_imported_client_in_memory_for_test(client_id);
+        return Ok(());
+    }
+    auth_config.remove_imported_client(client_id)
+}
+
+struct AuthClientGuard<'a> {
+    auth_config: &'a AuthConfig,
+    in_memory_auth_for_test: bool,
+    prior: Vec<(String, Option<String>)>,
+    committed: bool,
+}
+
+impl<'a> AuthClientGuard<'a> {
+    fn new(auth_config: &'a AuthConfig, in_memory_auth_for_test: bool) -> Self {
+        Self {
+            auth_config,
+            in_memory_auth_for_test,
+            prior: Vec::new(),
+            committed: false,
+        }
+    }
+
+    fn register(&mut self, client_id: &str, client_secret: &str) -> AppResult<()> {
+        let previous = {
+            #[cfg(test)]
+            if self.in_memory_auth_for_test {
+                self.auth_config.imported_client_secret(client_id)
+            } else {
+                self.auth_config
+                    .imported_client_secret_from_keychain(client_id)
+                    .map_err(AppError::message)?
+            }
+            #[cfg(not(test))]
+            self.auth_config
+                .imported_client_secret_from_keychain(client_id)
+                .map_err(AppError::message)?
+        };
+        register_imported_client_with(
+            self.auth_config,
+            client_id,
+            client_secret,
+            self.in_memory_auth_for_test,
+        )
+        .map_err(AppError::message)?;
+        self.prior.push((client_id.to_string(), previous));
+        Ok(())
+    }
+
+    fn commit(mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for AuthClientGuard<'_> {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        for (client_id, previous) in self.prior.drain(..).rev() {
+            let result = match previous {
+                Some(old_secret) => register_imported_client_with(
+                    self.auth_config,
+                    &client_id,
+                    &old_secret,
+                    self.in_memory_auth_for_test,
+                ),
+                None => remove_imported_client_with(
+                    self.auth_config,
+                    &client_id,
+                    self.in_memory_auth_for_test,
+                ),
+            };
+            if let Err(err) = result {
+                log::warn!(
+                    target: "organization_setup",
+                    "failed to roll back Google OAuth client `{client_id}`: {err}"
+                );
+            }
+        }
+    }
+}
+
+async fn save_staged_import_with(
+    database: Arc<Database>,
+    auth_config: AuthConfig,
     staged_slot: &StagedGoogleOAuthClient,
-    secrets: &dyn OrgSecretStore,
+    secrets: Arc<dyn OrgSecretStore>,
     display_name: &str,
     allow_http_for_test: bool,
     in_memory_auth_for_test: bool,
@@ -210,149 +370,272 @@ async fn save_staged_import_with(
         staged_slot.0.lock().unwrap().take().ok_or_else(|| {
             "No OAuth JSON file or organization code is staged to save.".to_string()
         })?;
-    let trimmed_name = display_name.trim();
+    let result = save_taken_import_with(
+        database,
+        auth_config,
+        secrets,
+        staged.clone(),
+        display_name.to_string(),
+        allow_http_for_test,
+        in_memory_auth_for_test,
+    )
+    .await;
+    if result.is_err() {
+        let mut slot = staged_slot.0.lock().unwrap();
+        if slot.is_none() {
+            *slot = Some(staged);
+        }
+    }
+    result
+}
+
+async fn save_taken_import_with(
+    database: Arc<Database>,
+    auth_config: AuthConfig,
+    secrets: Arc<dyn OrgSecretStore>,
+    staged: StagedOAuthImport,
+    display_name: String,
+    allow_http_for_test: bool,
+    in_memory_auth_for_test: bool,
+) -> AppResult<Option<GoogleOAuthClientSummary>> {
+    let trimmed_name = display_name.trim().to_string();
     if trimmed_name.is_empty() {
-        *staged_slot.0.lock().unwrap() = Some(staged);
         return Err("Enter a name for this OAuth client.".into());
     }
 
     match staged {
-        StagedOAuthImport::JsonFile(parsed) => save_single_oauth_client_with(
-            database,
-            auth_config,
-            staged_slot,
-            StagedOAuthImport::JsonFile(parsed.clone()),
-            &parsed.client_id,
-            &parsed.client_secret,
-            parsed.project_id.as_deref(),
-            trimmed_name,
-            None,
-            in_memory_auth_for_test,
-        )
-        .map(Some),
+        StagedOAuthImport::JsonFile(parsed) => {
+            run_database_task(move || -> AppResult<Option<GoogleOAuthClientSummary>> {
+                save_single_oauth_client_with(
+                    &database,
+                    &auth_config,
+                    &parsed.client_id,
+                    &parsed.client_secret,
+                    parsed.project_id.as_deref(),
+                    &trimmed_name,
+                    None,
+                    in_memory_auth_for_test,
+                )
+                .map(Some)
+            })
+            .await
+        }
         StagedOAuthImport::OrgCode(code) => {
             if let Some(channel) = code.channel.clone() {
                 let org_id_hex = hex_encode(code.org_id.as_slice());
                 let verify_key_hex = hex_encode(channel.verify_key.as_slice());
-                let previous = database.get_org_subscription(&org_id_hex)?;
-                if previous.as_ref().is_some_and(|sub| {
-                    verify_key_hex != sub.verify_key_hex
-                        && sub.pending_verify_key_hex.as_deref() != Some(verify_key_hex.as_str())
-                }) {
-                    *staged_slot.0.lock().unwrap() = Some(StagedOAuthImport::OrgCode(code));
-                    return Err(AppError::message(
-                        "This join code has a different signing key from your saved organization.",
-                    ));
-                }
+                let read_key: Option<[u8; ORG_READ_KEY_LEN]> = channel.read_key();
+
+                // Phase 1: Check existing subscription and signing key off the async worker.
+                let previous = {
+                    let db = database.clone();
+                    let org_id = org_id_hex.clone();
+                    let verify_hex = verify_key_hex.clone();
+                    run_database_task(move || -> AppResult<_> {
+                        let previous = db.get_org_subscription(&org_id)?;
+                        if previous.as_ref().is_some_and(|sub| {
+                            verify_hex != sub.verify_key_hex
+                                && sub.pending_verify_key_hex.as_deref()
+                                    != Some(verify_hex.as_str())
+                        }) {
+                            return Err(AppError::message(
+                                "This join code has a different signing key from your saved organization.",
+                            ));
+                        }
+                        Ok(previous)
+                    })
+                    .await?
+                };
+                let effective_pending_verify_key_hex = previous.as_ref().and_then(|sub| {
+                    if verify_key_hex == sub.verify_key_hex {
+                        sub.pending_verify_key_hex.clone()
+                    } else {
+                        None
+                    }
+                });
+                let last_revision = previous.as_ref().map_or(0, |sub| sub.last_revision);
+
+                // Phase 2: Fetch and verify manifest before mutating DB or keychain.
+                let resolved_sources: Vec<(OrgSourceMeta, Option<String>)> = channel
+                    .sources
+                    .iter()
+                    .map(|source| {
+                        (
+                            OrgSourceMeta {
+                                kind: source.kind.clone(),
+                                config_json: source.config_json.clone(),
+                                has_secrets: source.secrets_json.is_some(),
+                            },
+                            source.secrets_json.clone(),
+                        )
+                    })
+                    .collect();
+                let bytes =
+                    fetch_manifest_from_resolved_sources(&resolved_sources, allow_http_for_test)
+                        .await
+                        .map_err(AppError::message)?;
+                let verified = verify_and_open_org_manifest(
+                    &bytes,
+                    &org_id_hex,
+                    &verify_key_hex,
+                    effective_pending_verify_key_hex.as_deref(),
+                    read_key.as_ref(),
+                    last_revision,
+                )
+                .map_err(AppError::message)?;
+
                 let sources_meta = sources_meta_from_channel(&channel.sources);
                 let poll_interval_secs = clamp_poll_interval(channel.poll_interval_secs);
 
-                let read_key: Option<[u8; ORG_READ_KEY_LEN]> = channel.read_key();
-                if let Err(err) = save_sub_read_key(secrets, &org_id_hex, read_key.as_ref()) {
-                    *staged_slot.0.lock().unwrap() = Some(StagedOAuthImport::OrgCode(code));
-                    return Err(AppError::message(err));
-                }
-                for (idx, source) in channel.sources.iter().enumerate() {
-                    if let Some(sec) = source.secrets_json.as_deref() {
-                        if let Err(err) =
-                            secrets.set(&sub_source_secret_slot(&org_id_hex, idx), sec)
+                // Phase 3: Apply keychain/auth writes with rollback guards and commit DB atomically.
+                run_database_task(move || -> AppResult<Option<GoogleOAuthClientSummary>> {
+                    let mut secret_guard = OrgSecretGuard::new(secrets.as_ref());
+                    let read_key_hex = read_key.as_ref().map(hex_encode);
+                    secret_guard.apply(sub_read_key_slot(&org_id_hex), read_key_hex.as_deref())?;
+                    for (idx, source) in channel.sources.iter().enumerate() {
+                        if let Some(sec) = source.secrets_json.as_deref() {
+                            secret_guard
+                                .apply(sub_source_secret_slot(&org_id_hex, idx), Some(sec))?;
+                        } else if previous
+                            .as_ref()
+                            .and_then(|sub| sub.sources.get(idx))
+                            .is_some_and(|src| src.has_secrets)
                         {
-                            *staged_slot.0.lock().unwrap() = Some(StagedOAuthImport::OrgCode(code));
-                            return Err(AppError::message(err));
+                            secret_guard.apply(sub_source_secret_slot(&org_id_hex, idx), None)?;
                         }
                     }
-                }
-                if let Err(err) = database.upsert_org_subscription(
-                    &org_id_hex,
-                    trimmed_name,
-                    &verify_key_hex,
-                    read_key.is_some(),
-                    &sources_meta,
-                    poll_interval_secs,
-                ) {
-                    *staged_slot.0.lock().unwrap() = Some(StagedOAuthImport::OrgCode(code));
-                    return Err(err.into());
-                }
+                    if let Some(prev) = previous.as_ref() {
+                        for idx in channel.sources.len()..prev.sources.len() {
+                            if prev.sources[idx].has_secrets {
+                                secret_guard
+                                    .apply(sub_source_secret_slot(&org_id_hex, idx), None)?;
+                            }
+                        }
+                    }
 
-                // Register inline OAuth client immediately if present.
-                let mut primary_client_id = None;
-                if let Some(oauth) = code.google_oauth.as_ref() {
-                    let record = save_single_oauth_client_with(
-                        database,
-                        auth_config,
-                        staged_slot,
-                        StagedOAuthImport::OrgCode(code.clone()),
+                    let mut auth_guard =
+                        AuthClientGuard::new(&auth_config, in_memory_auth_for_test);
+                    let commit_result = match verified {
+                        VerifiedOrgManifest::Applied {
+                            opened,
+                            used_verify_key_hex,
+                        } => {
+                            let manifest_org_name = {
+                                let trimmed = opened.manifest.org_name.trim();
+                                if trimmed.is_empty()
+                                    || trimmed.chars().count() > MAX_ORG_NAME_CHARS
+                                {
+                                    trimmed_name.clone()
+                                } else {
+                                    trimmed.to_string()
+                                }
+                            };
+                            let mut manifest_clients =
+                                Vec::with_capacity(opened.manifest.google_oauth_clients.len());
+                            for oauth in &opened.manifest.google_oauth_clients {
+                                let label = oauth
+                                    .display_name
+                                    .as_deref()
+                                    .filter(|name| !name.trim().is_empty())
+                                    .unwrap_or(&manifest_org_name);
+                                auth_guard.register(&oauth.client_id, &oauth.client_secret)?;
+                                manifest_clients.push(OrgOAuthClientUpsert {
+                                    client_id: &oauth.client_id,
+                                    display_name: label,
+                                    project_id: oauth.project_id.as_deref(),
+                                });
+                            }
+                            let pending_verify_key_hex =
+                                opened.manifest.next_verify_key.as_ref().map(hex_encode);
+                            let logo_png = opened.manifest.logo_png.as_deref().map(Vec::as_slice);
+                            database.commit_org_subscription_import(
+                                &org_id_hex,
+                                &trimmed_name,
+                                &verify_key_hex,
+                                read_key.is_some(),
+                                &sources_meta,
+                                poll_interval_secs,
+                                OrgSubscriptionImportOutcome::Applied {
+                                    manifest_org_name: &manifest_org_name,
+                                    used_verify_key_hex: &used_verify_key_hex,
+                                    pending_verify_key_hex: pending_verify_key_hex.as_deref(),
+                                    revision: opened.revision,
+                                    logo_png,
+                                    manifest_clients: &manifest_clients,
+                                },
+                            )?
+                        }
+                        VerifiedOrgManifest::UpToDate => {
+                            let inline_client = if let Some(oauth) = code.google_oauth.as_ref() {
+                                auth_guard.register(&oauth.client_id, &oauth.client_secret)?;
+                                Some(OrgOAuthClientUpsert {
+                                    client_id: &oauth.client_id,
+                                    display_name: &trimmed_name,
+                                    project_id: oauth.project_id.as_deref(),
+                                })
+                            } else {
+                                None
+                            };
+                            database.commit_org_subscription_import(
+                                &org_id_hex,
+                                &trimmed_name,
+                                &verify_key_hex,
+                                read_key.is_some(),
+                                &sources_meta,
+                                poll_interval_secs,
+                                OrgSubscriptionImportOutcome::UpToDate {
+                                    inline_org_name: &code.org_name,
+                                    inline_client,
+                                },
+                            )?
+                        }
+                    };
+
+                    auth_guard.commit();
+                    secret_guard.commit();
+
+                    for retired_id in &commit_result.retired_client_ids {
+                        if let Err(err) = remove_imported_client_with(
+                            &auth_config,
+                            retired_id,
+                            in_memory_auth_for_test,
+                        ) {
+                            log::warn!(
+                                target: "organization_setup",
+                                "could not remove retired OAuth client `{retired_id}`: {err}"
+                            );
+                        }
+                    }
+
+                    commit_result
+                        .primary_client_id
+                        .map(|id| {
+                            let record =
+                                database.get_google_oauth_client(&id)?.ok_or_else(|| {
+                                    AppError::message("Imported Google OAuth client not found.")
+                                })?;
+                            summarize_record_with(&database, &auth_config, record)
+                        })
+                        .transpose()
+                })
+                .await
+            } else if let Some(oauth) = code.google_oauth.clone() {
+                let org_id_hex = hex_encode(code.org_id.as_slice());
+                let org_name = code.org_name;
+                run_database_task(move || -> AppResult<Option<GoogleOAuthClientSummary>> {
+                    save_single_oauth_client_with(
+                        &database,
+                        &auth_config,
                         &oauth.client_id,
                         &oauth.client_secret,
                         oauth.project_id.as_deref(),
-                        trimmed_name,
-                        Some((&org_id_hex, &code.org_name)),
+                        &trimmed_name,
+                        Some((&org_id_hex, &org_name)),
                         in_memory_auth_for_test,
-                    )?;
-                    primary_client_id = Some(record.client_id);
-                }
-
-                // A published update can contain organization branding alone.
-                let client_id = match poll_and_apply_subscription(
-                    database,
-                    auth_config,
-                    secrets,
-                    &org_id_hex,
-                    allow_http_for_test,
-                    in_memory_auth_for_test,
-                )
+                    )
+                    .map(Some)
+                })
                 .await
-                {
-                    Ok(OrgPollOutcome::Applied {
-                        imported_client_ids,
-                        ..
-                    }) => imported_client_ids.into_iter().next().or(primary_client_id),
-                    Ok(OrgPollOutcome::UpToDate) => match primary_client_id {
-                        Some(id) => Some(id),
-                        None => database
-                            .list_google_oauth_clients_for_org(&org_id_hex)?
-                            .into_iter()
-                            .next()
-                            .map(|client| client.client_id),
-                    },
-                    Err(_) if primary_client_id.is_some() => primary_client_id,
-                    Err(err) => {
-                        if previous.is_none() {
-                            cleanup_subscription(
-                                database,
-                                secrets,
-                                &org_id_hex,
-                                channel.sources.len(),
-                            );
-                        }
-                        *staged_slot.0.lock().unwrap() = Some(StagedOAuthImport::OrgCode(code));
-                        return Err(AppError::message(err));
-                    }
-                };
-
-                client_id
-                    .map(|id| {
-                        let record = database.get_google_oauth_client(&id)?.ok_or_else(|| {
-                            AppError::message("Imported Google OAuth client not found.")
-                        })?;
-                        summarize_record_with(database, auth_config, record)
-                    })
-                    .transpose()
-            } else if let Some(oauth) = code.google_oauth.as_ref() {
-                let org_id_hex = hex_encode(code.org_id.as_slice());
-                save_single_oauth_client_with(
-                    database,
-                    auth_config,
-                    staged_slot,
-                    StagedOAuthImport::OrgCode(code.clone()),
-                    &oauth.client_id,
-                    &oauth.client_secret,
-                    oauth.project_id.as_deref(),
-                    trimmed_name,
-                    Some((&org_id_hex, &code.org_name)),
-                    in_memory_auth_for_test,
-                )
-                .map(Some)
             } else {
                 Err(AppError::message(
                     "Organization join code contains neither an OAuth client nor a channel.",
@@ -362,70 +645,27 @@ async fn save_staged_import_with(
     }
 }
 
-fn cleanup_subscription(
-    database: &Database,
-    secrets: &dyn OrgSecretStore,
-    org_id_hex: &str,
-    source_count: usize,
-) {
-    let _ = database.delete_org_subscription(org_id_hex);
-    let _ = save_sub_read_key(secrets, org_id_hex, None);
-    for idx in 0..source_count {
-        let _ = secrets.delete(&sub_source_secret_slot(org_id_hex, idx));
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn save_single_oauth_client_with(
     database: &Database,
     auth_config: &AuthConfig,
-    staged_slot: &StagedGoogleOAuthClient,
-    restore_value: StagedOAuthImport,
     client_id: &str,
     client_secret: &str,
     project_id: Option<&str>,
     display_name: &str,
     organization: Option<(&str, &str)>,
-    #[allow(unused_variables)] in_memory_auth_for_test: bool,
+    in_memory_auth_for_test: bool,
 ) -> AppResult<GoogleOAuthClientSummary> {
-    let existed_before = database.get_google_oauth_client(client_id)?.is_some();
-    let reg_result = {
-        #[cfg(test)]
-        if in_memory_auth_for_test {
-            auth_config.register_imported_client_in_memory_for_test(
-                client_id.to_string(),
-                client_secret.to_string(),
-            )
-        } else {
-            auth_config.register_imported_client(client_id.to_string(), client_secret.to_string())
-        }
-        #[cfg(not(test))]
-        auth_config.register_imported_client(client_id.to_string(), client_secret.to_string())
-    };
-    if let Err(error) = reg_result {
-        *staged_slot.0.lock().unwrap() = Some(restore_value);
-        return Err(error.into());
-    }
-    match database.upsert_google_oauth_client_for_org(
+    let mut auth_guard = AuthClientGuard::new(auth_config, in_memory_auth_for_test);
+    auth_guard.register(client_id, client_secret)?;
+    let record = database.upsert_google_oauth_client_for_org(
         client_id,
         display_name,
         project_id,
         organization,
-    ) {
-        Ok(record) => summarize_record_with(database, auth_config, record),
-        Err(error) => {
-            #[cfg(not(test))]
-            if !existed_before {
-                let _ = auth_config.remove_imported_client(client_id);
-            }
-            #[cfg(test)]
-            if !existed_before && !in_memory_auth_for_test {
-                let _ = auth_config.remove_imported_client(client_id);
-            }
-            *staged_slot.0.lock().unwrap() = Some(restore_value);
-            Err(error.into())
-        }
-    }
+    )?;
+    auth_guard.commit();
+    summarize_record_with(database, auth_config, record)
 }
 
 fn export_google_oauth_org_code_with(
@@ -567,10 +807,10 @@ pub(crate) async fn save_staged_google_oauth_client(
     state: State<'_, AppState>,
 ) -> AppResult<Option<GoogleOAuthClientSummary>> {
     save_staged_import_with(
-        &state.database,
-        &state.auth_config,
+        state.database.clone(),
+        state.auth_config.clone(),
         &state.staged_oauth_client,
-        &KeychainOrgSecretStore,
+        Arc::new(KeychainOrgSecretStore),
         &display_name,
         false,
         false,
@@ -733,10 +973,10 @@ mod tests {
         })
         .unwrap();
 
-        let database = Database::open_memory();
+        let database = Arc::new(Database::open_memory());
         let auth_config = AuthConfig::with_clients_for_test(None, None, vec![]);
         let staged = StagedGoogleOAuthClient::default();
-        let secrets = MemSecrets::default();
+        let secrets = Arc::new(MemSecrets::default());
 
         let staged_summary =
             stage_google_oauth_org_code_with(&database, &staged, &channel_only).unwrap();
@@ -748,10 +988,10 @@ mod tests {
             .is_some_and(|s| s.starts_with("Folder")));
 
         let saved = save_staged_import_with(
-            &database,
-            &auth_config,
+            database.clone(),
+            auth_config.clone(),
             &staged,
-            &secrets,
+            secrets.clone(),
             &staged_summary.suggested_name,
             false,
             true,
@@ -762,6 +1002,7 @@ mod tests {
         assert_eq!(saved.client_id, "ch-1.apps.googleusercontent.com");
         assert!(saved.secret_available);
         assert_eq!(database.list_org_subscriptions().unwrap().len(), 1);
+        assert!(staged.0.lock().unwrap().is_none());
 
         let logo = crate::org_channels::test_org_logo(3, 3);
         let logo_only = OrgManifest {
@@ -771,14 +1012,14 @@ mod tests {
         };
         let bytes = seal_org_manifest(&signer, org_id_bytes, 2, None, &logo_only).unwrap();
         std::fs::write(dir.join(DEFAULT_MANIFEST_FILENAME), bytes).unwrap();
-        let subscriber = Database::open_memory();
+        let subscriber = Arc::new(Database::open_memory());
         let staged_summary =
             stage_google_oauth_org_code_with(&subscriber, &staged, &channel_only).unwrap();
         let saved = save_staged_import_with(
-            &subscriber,
-            &auth_config,
+            subscriber.clone(),
+            auth_config,
             &staged,
-            &secrets,
+            secrets,
             &staged_summary.suggested_name,
             false,
             true,
@@ -791,6 +1032,656 @@ mod tests {
             Some(logo)
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct FailOnSetSecrets {
+        inner: Arc<MemSecrets>,
+        fail_slot: String,
+    }
+
+    impl OrgSecretStore for FailOnSetSecrets {
+        fn get(&self, account: &str) -> Result<Option<String>, String> {
+            self.inner.get(account)
+        }
+        fn set(&self, account: &str, value: &str) -> Result<(), String> {
+            if account == self.fail_slot {
+                return Err("simulated keychain write failure".to_string());
+            }
+            self.inner.set(account, value)
+        }
+        fn delete(&self, account: &str) -> Result<(), String> {
+            self.inner.delete(account)
+        }
+    }
+
+    struct ThreadRecordingSecrets {
+        inner: Arc<MemSecrets>,
+        threads: Mutex<Vec<std::thread::ThreadId>>,
+    }
+
+    impl OrgSecretStore for ThreadRecordingSecrets {
+        fn get(&self, account: &str) -> Result<Option<String>, String> {
+            self.threads
+                .lock()
+                .unwrap()
+                .push(std::thread::current().id());
+            self.inner.get(account)
+        }
+        fn set(&self, account: &str, value: &str) -> Result<(), String> {
+            self.threads
+                .lock()
+                .unwrap()
+                .push(std::thread::current().id());
+            self.inner.set(account, value)
+        }
+        fn delete(&self, account: &str) -> Result<(), String> {
+            self.threads
+                .lock()
+                .unwrap()
+                .push(std::thread::current().id());
+            self.inner.delete(account)
+        }
+    }
+
+    fn make_hybrid_org_code(
+        org_id_bytes: [u8; ORG_ID_LEN],
+        signer: &SigningKey,
+        read_key: Option<[u8; ORG_READ_KEY_LEN]>,
+        sources: Vec<OrgSource>,
+        inline_client_id: &str,
+        inline_client_secret: &str,
+    ) -> String {
+        encode_org_code(&OrgJoinCode {
+            version: ORG_CODE_VERSION,
+            org_id: ByteBuf::from(org_id_bytes.to_vec()),
+            org_name: "Hybrid Org".to_string(),
+            google_oauth: Some(OrgGoogleOAuth {
+                client_id: inline_client_id.to_string(),
+                client_secret: inline_client_secret.to_string(),
+                project_id: Some("hybrid-proj".to_string()),
+                display_name: Some("Hybrid Org".to_string()),
+                domains: vec![],
+            }),
+            channel: Some(OrgChannel {
+                verify_key: ByteBuf::from(signer.verifying_key().to_bytes().to_vec()),
+                read_key: read_key.map(|key| ByteBuf::from(key.to_vec())),
+                sources,
+                poll_interval_secs: None,
+            }),
+        })
+        .unwrap()
+    }
+
+    fn write_signed_manifest(
+        dir: &std::path::Path,
+        signer: &SigningKey,
+        org_id_bytes: [u8; ORG_ID_LEN],
+        revision: u64,
+        read_key: Option<&[u8; ORG_READ_KEY_LEN]>,
+        client_id: &str,
+        client_secret: &str,
+    ) {
+        let manifest = OrgManifest {
+            published_at_ms: 1_800_000_000_000 + revision as i64,
+            org_name: "Hybrid Org".to_string(),
+            google_oauth_clients: vec![OrgGoogleOAuth {
+                client_id: client_id.to_string(),
+                client_secret: client_secret.to_string(),
+                project_id: Some("hybrid-proj".to_string()),
+                display_name: Some("Hybrid Org".to_string()),
+                domains: vec![],
+            }],
+            next_verify_key: None,
+            logo_png: None,
+        };
+        let bytes = seal_org_manifest(signer, org_id_bytes, revision, read_key, &manifest).unwrap();
+        std::fs::write(dir.join(DEFAULT_MANIFEST_FILENAME), bytes).unwrap();
+    }
+
+    #[tokio::test]
+    async fn transient_db_error_preserves_staged_import_for_retry() {
+        let temp = crate::test_util::TempDir::named("org-transient-db");
+        let dir = temp.path().to_path_buf();
+        let org_id_bytes = [0x71; ORG_ID_LEN];
+        let signer = SigningKey::from_bytes(&[0x31; 32]);
+        write_signed_manifest(
+            &dir,
+            &signer,
+            org_id_bytes,
+            1,
+            None,
+            "retry-1.apps.googleusercontent.com",
+            "GOCSPX-retry-1",
+        );
+        let code = make_hybrid_org_code(
+            org_id_bytes,
+            &signer,
+            None,
+            vec![OrgSource {
+                kind: "folder".to_string(),
+                config_json: serde_json::json!({ "path": &dir }).to_string(),
+                secrets_json: None,
+            }],
+            "retry-1.apps.googleusercontent.com",
+            "GOCSPX-retry-1",
+        );
+
+        let database = Arc::new(Database::open_memory());
+        let auth_config = AuthConfig::with_clients_for_test(None, None, vec![]);
+        let staged = StagedGoogleOAuthClient::default();
+        let secrets = Arc::new(MemSecrets::default());
+        stage_google_oauth_org_code_with(&database, &staged, &code).unwrap();
+
+        database
+            .test_with_connection(|conn| {
+                conn.execute_batch(
+                    "ALTER TABLE org_subscriptions RENAME TO org_subscriptions_off;",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let err = save_staged_import_with(
+            database.clone(),
+            auth_config.clone(),
+            &staged,
+            secrets.clone(),
+            "Hybrid Org",
+            false,
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert!(!err.to_string().is_empty());
+        assert!(staged.0.lock().unwrap().is_some());
+
+        database
+            .test_with_connection(|conn| {
+                conn.execute_batch(
+                    "ALTER TABLE org_subscriptions_off RENAME TO org_subscriptions;",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let saved = save_staged_import_with(
+            database.clone(),
+            auth_config,
+            &staged,
+            secrets,
+            "Hybrid Org",
+            false,
+            true,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(saved.client_id, "retry-1.apps.googleusercontent.com");
+        assert!(staged.0.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn db_write_failure_rolls_back_db_keychain_auth_and_restores_staged_import() {
+        let temp = crate::test_util::TempDir::named("org-db-rollback");
+        let dir = temp.path().to_path_buf();
+        let org_id_bytes = [0x72; ORG_ID_LEN];
+        let org_id_hex = hex_encode(org_id_bytes.as_slice());
+        let signer = SigningKey::from_bytes(&[0x32; 32]);
+        let read_key = [0x99; ORG_READ_KEY_LEN];
+        write_signed_manifest(
+            &dir,
+            &signer,
+            org_id_bytes,
+            1,
+            Some(&read_key),
+            "db-rb.apps.googleusercontent.com",
+            "GOCSPX-db-rb",
+        );
+        let code = make_hybrid_org_code(
+            org_id_bytes,
+            &signer,
+            Some(read_key),
+            vec![OrgSource {
+                kind: "folder".to_string(),
+                config_json: serde_json::json!({ "path": &dir }).to_string(),
+                secrets_json: Some(r#"{"token":"s0"}"#.to_string()),
+            }],
+            "db-rb.apps.googleusercontent.com",
+            "GOCSPX-db-rb",
+        );
+
+        let database = Arc::new(Database::open_memory());
+        let auth_config = AuthConfig::with_clients_for_test(None, None, vec![]);
+        let staged = StagedGoogleOAuthClient::default();
+        let secrets = Arc::new(MemSecrets::default());
+        stage_google_oauth_org_code_with(&database, &staged, &code).unwrap();
+
+        database
+            .test_with_connection(|conn| {
+                conn.execute_batch(
+                    "CREATE TRIGGER fail_oauth_insert
+                     BEFORE INSERT ON google_oauth_clients
+                     BEGIN
+                         SELECT RAISE(ABORT, 'injected oauth insert failure');
+                     END;",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let err = save_staged_import_with(
+            database.clone(),
+            auth_config.clone(),
+            &staged,
+            secrets.clone(),
+            "Hybrid Org",
+            false,
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("injected oauth insert failure"),
+            "{err}"
+        );
+        assert!(staged.0.lock().unwrap().is_some());
+        assert!(database.list_org_subscriptions().unwrap().is_empty());
+        assert!(database.list_google_oauth_clients().unwrap().is_empty());
+        assert!(database.list_organizations().unwrap().is_empty());
+        assert!(secrets.0.lock().unwrap().is_empty());
+        assert!(auth_config
+            .imported_client_secret("db-rb.apps.googleusercontent.com")
+            .is_none());
+
+        database
+            .test_with_connection(|conn| {
+                conn.execute_batch("DROP TRIGGER fail_oauth_insert;")?;
+                Ok(())
+            })
+            .unwrap();
+
+        let saved = save_staged_import_with(
+            database.clone(),
+            auth_config.clone(),
+            &staged,
+            secrets.clone(),
+            "Hybrid Org",
+            false,
+            true,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(saved.client_id, "db-rb.apps.googleusercontent.com");
+        assert!(staged.0.lock().unwrap().is_none());
+        assert_eq!(database.list_org_subscriptions().unwrap().len(), 1);
+        assert!(secrets
+            .get(&sub_source_secret_slot(&org_id_hex, 0))
+            .unwrap()
+            .is_some());
+    }
+
+    #[tokio::test]
+    async fn json_file_db_update_failure_restores_previous_secret_and_staged_slot() {
+        let database = Arc::new(Database::open_memory());
+        let client_id = "existing.apps.googleusercontent.com";
+        database
+            .upsert_google_oauth_client(client_id, "Original", Some("proj"))
+            .unwrap();
+        let existing_app =
+            OAuthApp::google_with_credentials(client_id.to_string(), "GOCSPX-old".to_string())
+                .unwrap();
+        let auth_config = AuthConfig::with_clients_for_test(None, None, vec![existing_app]);
+        let staged = StagedGoogleOAuthClient::default();
+        let secrets = Arc::new(MemSecrets::default());
+
+        let parsed = ParsedDesktopOAuthClient {
+            client_id: client_id.to_string(),
+            client_secret: "GOCSPX-new".to_string(),
+            project_id: Some("proj".to_string()),
+            suggested_name: "Updated".to_string(),
+        };
+        stage_json_client_with(&database, &staged, parsed).unwrap();
+
+        database
+            .test_with_connection(|conn| {
+                conn.execute_batch(
+                    "CREATE TRIGGER fail_oauth_update
+                     BEFORE UPDATE ON google_oauth_clients
+                     BEGIN
+                         SELECT RAISE(ABORT, 'injected oauth update failure');
+                     END;",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        let err = save_staged_import_with(
+            database.clone(),
+            auth_config.clone(),
+            &staged,
+            secrets,
+            "Updated",
+            false,
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("injected oauth update failure"),
+            "{err}"
+        );
+        assert!(staged.0.lock().unwrap().is_some());
+        assert_eq!(
+            auth_config.imported_client_secret(client_id).as_deref(),
+            Some("GOCSPX-old")
+        );
+    }
+
+    #[tokio::test]
+    async fn keychain_write_failure_rolls_back_new_and_overwritten_slots() {
+        let temp = crate::test_util::TempDir::named("org-keychain-rb");
+        let dir = temp.path().to_path_buf();
+        let org_id_bytes = [0x73; ORG_ID_LEN];
+        let org_id_hex = hex_encode(org_id_bytes.as_slice());
+        let signer = SigningKey::from_bytes(&[0x33; 32]);
+        let new_read_key = [0x44; ORG_READ_KEY_LEN];
+        let old_read_key = [0x11; ORG_READ_KEY_LEN];
+        write_signed_manifest(
+            &dir,
+            &signer,
+            org_id_bytes,
+            1,
+            Some(&new_read_key),
+            "kc-rb.apps.googleusercontent.com",
+            "GOCSPX-kc-rb",
+        );
+
+        let code = make_hybrid_org_code(
+            org_id_bytes,
+            &signer,
+            Some(new_read_key),
+            vec![
+                OrgSource {
+                    kind: "folder".to_string(),
+                    config_json: serde_json::json!({ "path": &dir }).to_string(),
+                    secrets_json: Some(r#"{"token":"new-0"}"#.to_string()),
+                },
+                OrgSource {
+                    kind: "https".to_string(),
+                    config_json: r#"{"url":"https://org.example/org.cbor"}"#.to_string(),
+                    secrets_json: Some(r#"{"bearer":"new-1"}"#.to_string()),
+                },
+            ],
+            "kc-rb.apps.googleusercontent.com",
+            "GOCSPX-kc-rb",
+        );
+
+        // Case 1: New subscription — rollback deletes read_key and source:0.
+        let database = Arc::new(Database::open_memory());
+        let auth_config = AuthConfig::with_clients_for_test(None, None, vec![]);
+        let staged = StagedGoogleOAuthClient::default();
+        let mem = Arc::new(MemSecrets::default());
+        let fail_slot = sub_source_secret_slot(&org_id_hex, 1);
+        let failing = Arc::new(FailOnSetSecrets {
+            inner: mem.clone(),
+            fail_slot: fail_slot.clone(),
+        });
+        stage_google_oauth_org_code_with(&database, &staged, &code).unwrap();
+
+        let err = save_staged_import_with(
+            database.clone(),
+            auth_config.clone(),
+            &staged,
+            failing.clone(),
+            "Hybrid Org",
+            false,
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("simulated keychain write failure"),
+            "{err}"
+        );
+        assert!(staged.0.lock().unwrap().is_some());
+        assert!(mem.0.lock().unwrap().is_empty());
+        assert!(database.list_org_subscriptions().unwrap().is_empty());
+
+        // Case 2: Existing subscription — rollback restores exact prior values.
+        let read_slot = sub_read_key_slot(&org_id_hex);
+        let src0_slot = sub_source_secret_slot(&org_id_hex, 0);
+        mem.set(&read_slot, &hex_encode(old_read_key.as_slice()))
+            .unwrap();
+        mem.set(&src0_slot, r#"{"token":"old-0"}"#).unwrap();
+        database
+            .upsert_org_subscription(
+                &org_id_hex,
+                "Existing Org",
+                &hex_encode(signer.verifying_key().to_bytes().as_slice()),
+                true,
+                &[OrgSourceMeta {
+                    kind: "folder".to_string(),
+                    config_json: serde_json::json!({ "path": &dir }).to_string(),
+                    has_secrets: true,
+                }],
+                900,
+            )
+            .unwrap();
+
+        let err = save_staged_import_with(
+            database.clone(),
+            auth_config,
+            &staged,
+            failing,
+            "Hybrid Org",
+            false,
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("simulated keychain write failure"),
+            "{err}"
+        );
+        assert!(staged.0.lock().unwrap().is_some());
+        assert_eq!(
+            mem.get(&read_slot).unwrap().as_deref(),
+            Some(hex_encode(old_read_key.as_slice()).as_str())
+        );
+        assert_eq!(
+            mem.get(&src0_slot).unwrap().as_deref(),
+            Some(r#"{"token":"old-0"}"#)
+        );
+        assert!(mem.get(&fail_slot).unwrap().is_none());
+        let preserved = database.get_org_subscription(&org_id_hex).unwrap().unwrap();
+        assert_eq!(preserved.org_name, "Existing Org");
+        assert_eq!(preserved.sources.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn hybrid_org_code_fails_closed_on_poll_or_signature_failure() {
+        let temp = crate::test_util::TempDir::named("org-hybrid-fail");
+        let missing_dir = temp.path().join("missing");
+        let dir = temp.path().join("present");
+        std::fs::create_dir_all(&dir).unwrap();
+        let org_id_bytes = [0x74; ORG_ID_LEN];
+        let signer = SigningKey::from_bytes(&[0x34; 32]);
+        let wrong_signer = SigningKey::from_bytes(&[0x99; 32]);
+
+        let database = Arc::new(Database::open_memory());
+        let auth_config = AuthConfig::with_clients_for_test(None, None, vec![]);
+        let staged = StagedGoogleOAuthClient::default();
+        let secrets = Arc::new(MemSecrets::default());
+
+        // Unreachable folder source with inline OAuth client must return Err and write nothing.
+        let unreachable_code = make_hybrid_org_code(
+            org_id_bytes,
+            &signer,
+            None,
+            vec![OrgSource {
+                kind: "folder".to_string(),
+                config_json: serde_json::json!({ "path": &missing_dir }).to_string(),
+                secrets_json: None,
+            }],
+            "inline-fail.apps.googleusercontent.com",
+            "GOCSPX-inline-fail",
+        );
+        stage_google_oauth_org_code_with(&database, &staged, &unreachable_code).unwrap();
+        assert!(save_staged_import_with(
+            database.clone(),
+            auth_config.clone(),
+            &staged,
+            secrets.clone(),
+            "Hybrid Org",
+            false,
+            true,
+        )
+        .await
+        .is_err());
+        assert!(staged.0.lock().unwrap().is_some());
+        assert!(database.list_org_subscriptions().unwrap().is_empty());
+        assert!(database.list_google_oauth_clients().unwrap().is_empty());
+        assert!(secrets.0.lock().unwrap().is_empty());
+
+        // Tampered/wrong-signature manifest with inline OAuth client must return Err and write nothing.
+        write_signed_manifest(
+            &dir,
+            &wrong_signer,
+            org_id_bytes,
+            1,
+            None,
+            "inline-sig.apps.googleusercontent.com",
+            "GOCSPX-inline-sig",
+        );
+        let bad_sig_code = make_hybrid_org_code(
+            org_id_bytes,
+            &signer,
+            None,
+            vec![OrgSource {
+                kind: "folder".to_string(),
+                config_json: serde_json::json!({ "path": &dir }).to_string(),
+                secrets_json: None,
+            }],
+            "inline-sig.apps.googleusercontent.com",
+            "GOCSPX-inline-sig",
+        );
+        stage_google_oauth_org_code_with(&database, &staged, &bad_sig_code).unwrap();
+        let err = save_staged_import_with(
+            database.clone(),
+            auth_config.clone(),
+            &staged,
+            secrets.clone(),
+            "Hybrid Org",
+            false,
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.to_string().to_lowercase().contains("signature"),
+            "{err}"
+        );
+        assert!(staged.0.lock().unwrap().is_some());
+        assert!(database.list_org_subscriptions().unwrap().is_empty());
+        assert!(database.list_google_oauth_clients().unwrap().is_empty());
+        assert!(secrets.0.lock().unwrap().is_empty());
+
+        // Valid reachable manifest succeeds and clears the staged slot.
+        write_signed_manifest(
+            &dir,
+            &signer,
+            org_id_bytes,
+            1,
+            None,
+            "inline-ok.apps.googleusercontent.com",
+            "GOCSPX-inline-ok",
+        );
+        let valid_code = make_hybrid_org_code(
+            org_id_bytes,
+            &signer,
+            None,
+            vec![OrgSource {
+                kind: "folder".to_string(),
+                config_json: serde_json::json!({ "path": &dir }).to_string(),
+                secrets_json: None,
+            }],
+            "inline-ok.apps.googleusercontent.com",
+            "GOCSPX-inline-ok",
+        );
+        stage_google_oauth_org_code_with(&database, &staged, &valid_code).unwrap();
+        let saved = save_staged_import_with(
+            database.clone(),
+            auth_config,
+            &staged,
+            secrets,
+            "Hybrid Org",
+            false,
+            true,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(saved.client_id, "inline-ok.apps.googleusercontent.com");
+        assert!(staged.0.lock().unwrap().is_none());
+        assert_eq!(database.list_org_subscriptions().unwrap().len(), 1);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn save_staged_import_runs_secret_store_off_async_worker_thread() {
+        let temp = crate::test_util::TempDir::named("org-off-worker");
+        let dir = temp.path().to_path_buf();
+        let org_id_bytes = [0x75; ORG_ID_LEN];
+        let signer = SigningKey::from_bytes(&[0x35; 32]);
+        let read_key = [0x55; ORG_READ_KEY_LEN];
+        write_signed_manifest(
+            &dir,
+            &signer,
+            org_id_bytes,
+            1,
+            Some(&read_key),
+            "worker-test.apps.googleusercontent.com",
+            "GOCSPX-worker",
+        );
+        let code = make_hybrid_org_code(
+            org_id_bytes,
+            &signer,
+            Some(read_key),
+            vec![OrgSource {
+                kind: "folder".to_string(),
+                config_json: serde_json::json!({ "path": &dir }).to_string(),
+                secrets_json: Some(r#"{"token":"sec"}"#.to_string()),
+            }],
+            "worker-test.apps.googleusercontent.com",
+            "GOCSPX-worker",
+        );
+
+        let async_thread = std::thread::current().id();
+        let database = Arc::new(Database::open_memory());
+        let auth_config = AuthConfig::with_clients_for_test(None, None, vec![]);
+        let staged = StagedGoogleOAuthClient::default();
+        let recorder = Arc::new(ThreadRecordingSecrets {
+            inner: Arc::new(MemSecrets::default()),
+            threads: Mutex::new(Vec::new()),
+        });
+        stage_google_oauth_org_code_with(&database, &staged, &code).unwrap();
+
+        save_staged_import_with(
+            database,
+            auth_config,
+            &staged,
+            recorder.clone(),
+            "Hybrid Org",
+            false,
+            true,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+        let observed = recorder.threads.lock().unwrap();
+        assert!(!observed.is_empty());
+        assert!(observed.iter().all(|thread_id| *thread_id != async_thread));
     }
 
     #[test]
