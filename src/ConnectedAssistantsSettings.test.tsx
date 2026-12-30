@@ -841,7 +841,7 @@ describe("connected assistants settings", () => {
     delete malformed.visibleAccounts;
     let getPayload: unknown = malformed;
     installMocks({ getSettingsImpl: () => getPayload });
-    render(<ConnectedAssistantsSettings accounts={[mailAccount]} />);
+    render(<ConnectedAssistantsSettings accounts={[mailAccount, secondAccount]} />);
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(/invalid settings/i);
@@ -868,6 +868,7 @@ describe("connected assistants settings", () => {
       name: "me@example.com (me@example.com)",
     });
     expect(account).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "other@example.com (other@example.com)" })).not.toBeChecked();
     expect(screen.getByRole("radio", { name: "Read Only" })).toBeChecked();
     expect(screen.getByRole("checkbox", { name: "Calendar" })).not.toBeChecked();
   });
