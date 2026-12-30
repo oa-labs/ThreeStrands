@@ -1,7 +1,7 @@
 import type { SavedSearch } from "./savedSearches";
 import { SAVED_VIEW_PREFIX } from "./mailViews";
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { listenNativeEvent } from "./nativeEvents";
 import type { MailboxKind } from "./commands";
 import {
   mailChangeAffectsMailbox,
@@ -309,15 +309,16 @@ export function useMailboxThreads({
       }
     };
     const coalescer = createMailEventCoalescer(flush);
-    const unlisten = listen<MailChangedEvent | string>("unread-counts-changed", (event) => {
+    const unlisten = listenNativeEvent<unknown>("unread-counts-changed", (event) => {
       const change = normalizeMailChanged(event.payload);
+      if (!change) return;
       const previous = pending.get(change.accountId);
       pending.set(change.accountId, previous ? mergeMailChanged(previous, change) : change);
       coalescer.schedule();
     });
     return () => {
       coalescer.cancel();
-      void unlisten.then((fn) => fn());
+      unlisten();
     };
   }, []);
 

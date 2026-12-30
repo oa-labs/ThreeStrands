@@ -99,6 +99,18 @@ describe("useAppPreferences", () => {
     expect(localStorage.getItem("threestrands.settings.snoozeReturnsUnread")).toBe("false");
   });
 
+  it("reports a rejected sync-status listener instead of an unhandled rejection", async () => {
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const reason = new Error("listen failed");
+    listenMock.mockRejectedValueOnce(reason);
+    const { unmount } = renderHook(() => useAppPreferences());
+
+    await waitFor(() => expect(warn).toHaveBeenCalledWith("replicated-sync-status listener failed:", reason));
+    expect(() => unmount()).not.toThrow();
+    warn.mockRestore();
+  });
+
   it("does not call native commands outside the desktop app", () => {
     const { result } = renderHook(() => useAppPreferences());
     act(() => result.current.setSnoozeReturnsUnread(true));

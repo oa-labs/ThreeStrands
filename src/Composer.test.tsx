@@ -20,6 +20,10 @@ import {
 import { readStylesheet } from "./test/readStylesheet";
 import { baseDraft } from "./test/draftFixture";
 import { composerProps, renderComposer as renderComposerWith } from "./test/composerHarness";
+import { installTauriInternals } from "./test/tauriInternals";
+
+const listenMock = vi.hoisted(() => vi.fn(async (_event: string, _handler: (event: { payload: unknown }) => void) => () => {}));
+vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }));
 
 const draft: Draft = baseDraft({ id: "draft-1", account: "first@example.com" });
 
@@ -2818,5 +2822,56 @@ describe("Composer signing toggle", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Signing failed");
     expect(onQueued).not.toHaveBeenCalled();
     expect(screen.getByRole("textbox", { name: "Subject" })).toHaveValue("Quarterly numbers");
+  });
+});
+
+describe("Composer sending identity listener", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+    listenMock.mockReset();
+    listenMock.mockImplementation(async () => () => {});
+  });
+
+  it("reports a rejected unread-counts listener instead of an unhandled rejection", async () => {
+    installTauriInternals({ invoke: vi.fn().mockResolvedValue(undefined) });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const reason = new Error("listen failed");
+    listenMock.mockImplementation(async (event: string) =>
+      event === "unread-counts-changed" ? Promise.reject(reason) : () => {});
+    vi.spyOn(mailClient, "listIdentities").mockResolvedValue([{ address: draft.account }]);
+
+    const { unmount } = renderComposer({ draft });
+    await waitFor(() => expect(warn).toHaveBeenCalledWith("Sending identity listener failed:", reason));
+    expect(() => unmount()).not.toThrow();
+  });
+
+  it("ignores invalid unread-counts payloads and reloads identities for a valid inbox change", async () => {
+    installTauriInternals({ invoke: vi.fn().mockResolvedValue(undefined) });
+    let handler: ((event: { payload: unknown }) => void) | undefined;
+    listenMock.mockImplementation(async (event: string, callback: (event: { payload: unknown }) => void) => {
+      if (event === "unread-counts-changed") handler = callback;
+      return () => {};
+    });
+    const listIdentities = vi.spyOn(mailClient, "listIdentities").mockResolvedValue([{ address: draft.account }]);
+
+    renderComposer({ draft });
+    await waitFor(() => expect(listIdentities).toHaveBeenCalled());
+    await waitFor(() => expect(handler).toBeDefined());
+    listIdentities.mockClear();
+
+    expect(() => {
+      handler?.({ payload: null });
+      handler?.({ payload: {} });
+      handler?.({ payload: { accountId: 1 } });
+      handler?.({ payload: { accountId: draft.account, inbox: false, snoozed: false } });
+    }).not.toThrow();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 450)); });
+    expect(listIdentities).not.toHaveBeenCalled();
+
+    handler?.({ payload: { accountId: draft.account, inbox: true, sent: false, trash: false, allMail: false, snoozed: false } });
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 450)); });
+    expect(listIdentities).toHaveBeenCalledWith(draft.account);
   });
 });

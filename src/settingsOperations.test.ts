@@ -161,6 +161,30 @@ describe("useLiveStatus", () => {
     expect(unlisten).toHaveBeenCalledTimes(1);
   });
 
+  it("reports a rejected listener registration through onError and unmounts safely", async () => {
+    const reason = new Error("listen failed");
+    listenMock.mockRejectedValue(reason);
+    const refresh = vi.fn().mockResolvedValue(undefined);
+    const onError = vi.fn();
+
+    const { unmount } = renderHook(() => useLiveStatus("replicated-sync-status", refresh, onError));
+
+    await waitFor(() => expect(onError).toHaveBeenCalledWith(reason));
+    expect(() => unmount()).not.toThrow();
+  });
+
+  it("reports a synchronous listener throw through onError", async () => {
+    const reason = new Error("listen threw");
+    listenMock.mockImplementation(() => { throw reason; });
+    const refresh = vi.fn().mockResolvedValue(undefined);
+    const onError = vi.fn();
+
+    const { unmount } = renderHook(() => useLiveStatus("replicated-sync-status", refresh, onError));
+
+    await waitFor(() => expect(onError).toHaveBeenCalledWith(reason));
+    expect(() => unmount()).not.toThrow();
+  });
+
   it("does not subscribe outside the native app", () => {
     delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
     const refresh = vi.fn().mockResolvedValue(undefined);

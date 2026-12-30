@@ -8,6 +8,10 @@ import { mailClient } from "./data/client";
 import { clearAiApiKey, setAiApiKey } from "./aiSettings";
 import { expectPrimaryActionLast, expectSharedButtons } from "./test/sharedButtons";
 import { field, jane, newerContact, resetContactsMailClientMocks } from "./test/contactsWorkspaceHarness";
+import { installTauriInternals } from "./test/tauriInternals";
+
+const listenMock = vi.hoisted(() => vi.fn(async (_event: string, _handler: (event: { payload: unknown }) => void) => () => {}));
+vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }));
 
 vi.mock("./data/client",()=>({mailClient:{rankContactGroupCandidates:vi.fn().mockResolvedValue([]),searchEventLocations:vi.fn().mockResolvedValue([]),listContactProfiles:vi.fn(),getContactProfile:vi.fn(),saveContactProfile:vi.fn(),deleteContactProfile:vi.fn(),contactTimeline:vi.fn(),contactGroupTimeline:vi.fn(),enrichContact:vi.fn(),listKeepInTouch:vi.fn(),setKeepInTouch:vi.fn(),snoozeKeepInTouch:vi.fn(),markContacted:vi.fn(),contactFiles:vi.fn(),fileStars:vi.fn().mockResolvedValue([]),setFileStar:vi.fn().mockResolvedValue(undefined),openAttachment:vi.fn(),resolveContactIds:vi.fn(),listContactGroups:vi.fn(),createContactGroup:vi.fn(),updateContactGroup:vi.fn(),addContactGroupMembers:vi.fn(),removeContactGroupMembers:vi.fn(),deleteContactGroup:vi.fn(),mergeContacts:vi.fn(),listContactTasks:vi.fn().mockResolvedValue([]),listOpenPromises:vi.fn().mockResolvedValue([]),noteBacklinks:vi.fn()}}));
 
@@ -32,6 +36,27 @@ describe("ContactsWorkspace",()=>{
     fireEvent(window, new Event("threestrands:system-contacts-changed"));
     expect(await screen.findByRole("heading",{name:"Updated on Mac"})).toBeVisible();
     expect(screen.queryByRole("button", { name: "Delete Contact" })).not.toBeInTheDocument();
+  });
+
+  it("reports a rejected system-contacts listener while the window event still refreshes", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const reason = new Error("listen failed");
+    listenMock.mockImplementation(async (event: string) =>
+      event === "system-contacts-changed" ? Promise.reject(reason) : () => {});
+    installTauriInternals({ invoke: vi.fn().mockResolvedValue(undefined) });
+    try {
+      render(<ContactsWorkspace onOpenThread={vi.fn()} onSaved={vi.fn()}/>);
+      await screen.findByRole("heading",{name:"Jane Doe"});
+      await waitFor(() => expect(warn).toHaveBeenCalledWith("system-contacts-changed listener failed:", reason));
+      const calls = vi.mocked(mailClient.listContactProfiles).mock.calls.length;
+      fireEvent(window, new Event("threestrands:system-contacts-changed"));
+      await waitFor(() => expect(vi.mocked(mailClient.listContactProfiles).mock.calls.length).toBeGreaterThan(calls));
+      expect(() => cleanup()).not.toThrow();
+    } finally {
+      Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+      warn.mockRestore();
+      listenMock.mockImplementation(async () => () => {});
+    }
   });
 
   it("preserves unsaved contact edits during a background Mac refresh", async () => {

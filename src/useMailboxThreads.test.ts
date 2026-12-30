@@ -439,12 +439,12 @@ describe("useMailboxThreads", () => {
   });
 
   describe("background unread count updates", () => {
-    let emitUnreadCountsChanged: (payload: string | MailChangedEvent) => void;
+    let emitUnreadCountsChanged: (payload: unknown) => void;
 
     beforeEach(() => {
       emitUnreadCountsChanged = () => {};
       installTauriInternals();
-      listenMock.mockImplementation(async (event: string, handler: (event: { payload: string | MailChangedEvent }) => void) => {
+      listenMock.mockImplementation(async (event: string, handler: (event: { payload: unknown }) => void) => {
         if (event === "unread-counts-changed") emitUnreadCountsChanged = (payload) => handler({ payload });
         return vi.fn();
       });
@@ -613,6 +613,40 @@ describe("useMailboxThreads", () => {
       expect(refreshUnreadCounts).not.toHaveBeenCalled();
       // Starred counts archived mail, so All Mail changes still move its badge.
       expect(refreshMailboxUnreadCounts).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([null, {}, { accountId: 1 }, { accountId: "" }, []])("ignores invalid unread-counts payload %j without refreshing", async (payload) => {
+      const listThreadsPage = vi.spyOn(mailClient, "listThreadsPage").mockResolvedValue({ threads, hasMore: false });
+      const { refreshUnreadCounts, refreshMailboxUnreadCounts } = setup();
+      await flushReload();
+      listThreadsPage.mockClear();
+      refreshUnreadCounts.mockClear();
+      refreshMailboxUnreadCounts.mockClear();
+
+      expect(() => emitUnreadCountsChanged(payload)).not.toThrow();
+      await flushMailEvents();
+      expect(refreshUnreadCounts).not.toHaveBeenCalled();
+      expect(refreshMailboxUnreadCounts).not.toHaveBeenCalled();
+      expect(listThreadsPage).not.toHaveBeenCalled();
+
+      // A later valid event still refreshes exactly once, proving no bogus
+      // pending entry (e.g. under "undefined") poisoned the batch.
+      act(() => emitUnreadCountsChanged("first@example.com"));
+      await flushMailEvents();
+      expect(refreshUnreadCounts).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not surface an unhandled rejection when the unread-counts listener fails to register", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const reason = new Error("listen failed");
+      listenMock.mockRejectedValue(reason);
+      vi.spyOn(mailClient, "listThreadsPage").mockResolvedValue({ threads, hasMore: false });
+      const { unmount } = setup();
+      await flushReload();
+      await act(async () => { await Promise.resolve(); });
+
+      expect(warn).toHaveBeenCalledWith("unread-counts-changed listener failed:", reason);
+      expect(() => unmount()).not.toThrow();
     });
 
     it("reloads Sent when a Sent backfill commits and leaves the Inbox badge alone", async () => {
