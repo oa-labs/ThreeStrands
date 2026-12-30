@@ -9,6 +9,7 @@
 
 pub mod body_unsubscribe;
 pub mod filename;
+mod html;
 pub mod html_plain_text;
 pub mod mime;
 pub mod sender_trust;

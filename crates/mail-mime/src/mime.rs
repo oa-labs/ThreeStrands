@@ -1,7 +1,6 @@
 use crate::html_plain_text::{after_leading_stylesheet, html_to_text};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use mail_parser::{decoders::charsets::map::charset_decoder, MessageParser};
-use percent_encoding::percent_decode_str;
+use mail_parser::{decoders::charsets::map::charset_decoder, parsers::MessageStream};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use url::Url;
@@ -166,13 +165,15 @@ pub fn normalize(message: &RawMessage) -> Result<NormalizedMessage, String> {
         &mut decoded_body_bytes,
         message.decode_body_charset,
     )?;
+    let mut referenced_cids = if has_content_id(&message.payload) {
+        html.as_deref()
+            .map(crate::html::referenced_content_ids)
+            .unwrap_or_default()
+    } else {
+        HashSet::new()
+    };
     let mut attachments = Vec::new();
-    collect_attachments(
-        &message.payload,
-        "0",
-        html.as_deref().unwrap_or_default(),
-        &mut attachments,
-    );
+    collect_attachments(&message.payload, "0", &referenced_cids, &mut attachments);
     let mut body_html = html.unwrap_or_default();
     // An explicitly inline MIME image is itself sender-authored structure. If
     // it has no placement in the HTML, display it after the authored body so
@@ -181,7 +182,7 @@ pub fn normalize(message: &RawMessage) -> Result<NormalizedMessage, String> {
         let Some(content_id) = attachment.content_id.as_deref() else {
             continue;
         };
-        if body_references_content_id(&body_html, content_id) {
+        if !referenced_cids.insert(content_id.to_ascii_lowercase()) {
             continue;
         }
         body_html.push_str(&format!(
@@ -346,37 +347,41 @@ fn validate_mime_structure(root: &MimePart) -> Result<(), String> {
     Ok(())
 }
 
+fn has_content_id(root: &MimePart) -> bool {
+    let mut stack = vec![root];
+    while let Some(part) = stack.pop() {
+        if header(part, "Content-ID").is_some() {
+            return true;
+        }
+        stack.extend(part.parts.iter());
+    }
+    false
+}
+
 fn collect_attachments(
     part: &MimePart,
     path: &str,
-    body_html: &str,
+    referenced_cids: &HashSet<String>,
     attachments: &mut Vec<crate::types::MessageAttachment>,
 ) {
-    let content_id = header(part, "Content-ID")
-        .map(str::trim)
-        .map(|value| value.trim_start_matches('<').trim_end_matches('>'))
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
+    let content_id = header(part, "Content-ID").and_then(parse_content_id);
     let referenced_by_html = content_id
         .as_deref()
-        .is_some_and(|content_id| body_references_content_id(body_html, content_id));
+        .is_some_and(|cid| referenced_cids.contains(&cid.to_ascii_lowercase()));
     // Gmail preserves the sender's MIME disposition in the part headers. An
     // inline image can use an encoded cid: URL (or HTML that our deliberately
     // small matcher does not reinterpret), so the disposition is independent
     // semantic evidence that it belongs in the body instead of the download
     // tray. Requiring both an image media type and Content-ID keeps ordinary
     // files, including explicitly attached images, downloadable.
-    let declared_inline_image =
-        content_id.is_some()
-            && part.mime_type.split(';').next().is_some_and(|mime_type| {
-                mime_type.trim().to_ascii_lowercase().starts_with("image/")
-            })
-            && header(part, "Content-Disposition").is_some_and(|value| {
-                value
-                    .split(';')
-                    .next()
-                    .is_some_and(|disposition| disposition.trim().eq_ignore_ascii_case("inline"))
-            });
+    let declared_inline_image = content_id.is_some()
+        && with_content_type(&part.mime_type, |ct| {
+            ct.ctype().eq_ignore_ascii_case("image") && ct.subtype().is_some()
+        })
+        .unwrap_or(false)
+        && header(part, "Content-Disposition")
+            .and_then(|value| with_content_type(value, |cd| cd.is_inline()))
+            .unwrap_or(false);
     let inline = referenced_by_html || declared_inline_image;
     if !part.filename.is_empty() || inline {
         attachments.push(crate::types::MessageAttachment {
@@ -406,71 +411,92 @@ fn collect_attachments(
         if hide_root_signature && index == 1 && is_pkcs7_signature_part(child) {
             continue;
         }
-        collect_attachments(child, &format!("{path}.{index}"), body_html, attachments);
+        collect_attachments(
+            child,
+            &format!("{path}.{index}"),
+            referenced_cids,
+            attachments,
+        );
     }
+}
+
+/// Truncates before any bare `\r` (not followed by `\n`) and ensures a
+/// trailing `\n` so `mail_parser::parsers::MessageStream::parse_*` parses
+/// exactly one header field (preserving valid `\r\n` + WSP folding and
+/// stopping at bare line breaks).
+fn single_header_bytes(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let end = bytes
+        .iter()
+        .enumerate()
+        .find(|&(i, &b)| b == b'\r' && bytes.get(i + 1) != Some(&b'\n'))
+        .map_or(value.len(), |(i, _)| i);
+    let mut raw = String::with_capacity(end + 1);
+    raw.push_str(&value[..end]);
+    raw.push('\n');
+    raw
+}
+
+fn with_content_type<T>(
+    value: &str,
+    f: impl FnOnce(&mail_parser::ContentType<'_>) -> T,
+) -> Option<T> {
+    let raw = single_header_bytes(value);
+    let ct = MessageStream::new(raw.as_bytes())
+        .parse_content_type()
+        .into_content_type()?;
+    Some(f(&ct))
+}
+
+pub(crate) fn with_parsed_addresses<T>(
+    value: &str,
+    f: impl FnOnce(&mail_parser::Address<'_>) -> T,
+) -> Option<T> {
+    let raw = single_header_bytes(value);
+    let addresses = MessageStream::new(raw.as_bytes())
+        .parse_address()
+        .into_address()?;
+    Some(f(&addresses))
+}
+
+fn parse_content_id(value: &str) -> Option<String> {
+    let raw = single_header_bytes(value);
+    MessageStream::new(raw.as_bytes())
+        .parse_id()
+        .into_text_list()?
+        .into_iter()
+        .map(|id| id.trim().to_string())
+        .find(|id| !id.is_empty())
+}
+
+fn has_media_type(value: &str, media_type: &str, subtype: &str) -> bool {
+    with_content_type(value, |ct| {
+        ct.ctype().eq_ignore_ascii_case(media_type)
+            && ct
+                .subtype()
+                .is_some_and(|s| s.eq_ignore_ascii_case(subtype))
+    })
+    .unwrap_or(false)
 }
 
 /// Whether `part`'s media type (from its `mime_type`, falling back to its
 /// `Content-Type` header) is `media`.
 fn part_media_type(part: &MimePart, media: &str) -> bool {
-    let from_field = part
-        .mime_type
-        .split(';')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .eq_ignore_ascii_case(media);
-    from_field
-        || header(part, "Content-Type").is_some_and(|value| {
-            value
-                .split(';')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .eq_ignore_ascii_case(media)
-        })
+    let Some((media_type, subtype)) = media.split_once('/') else {
+        return false;
+    };
+    has_media_type(&part.mime_type, media_type, subtype)
+        || header(part, "Content-Type").is_some_and(|v| has_media_type(v, media_type, subtype))
 }
 
 /// The `name` parameter of `part`'s `Content-Type` header, if present.
-/// Quoted parameter values keep their inner `;`s.
+/// Delegates RFC 2045/2231 parsing (comments, quoted `;`, escapes,
+/// continuations) to `mail-parser`.
 fn content_type_param(part: &MimePart, name: &str) -> Option<String> {
-    let value = header(part, "Content-Type")?;
-    let mut segments: Vec<String> = Vec::new();
-    let mut current = String::new();
-    let mut in_quotes = false;
-    let mut escaped = false;
-    for character in value.chars() {
-        if escaped {
-            current.push(character);
-            escaped = false;
-            continue;
-        }
-        if in_quotes && character == '\\' {
-            escaped = true;
-            continue;
-        }
-        match character {
-            '"' => {
-                in_quotes = !in_quotes;
-                current.push(character);
-            }
-            ';' if !in_quotes => segments.push(std::mem::take(&mut current)),
-            _ => current.push(character),
-        }
-    }
-    segments.push(current);
-    segments.into_iter().skip(1).find_map(|segment| {
-        let (param_name, param_value) = segment.split_once('=')?;
-        if !param_name.trim().eq_ignore_ascii_case(name) {
-            return None;
-        }
-        let param_value = param_value.trim();
-        let param_value = param_value
-            .strip_prefix('"')
-            .and_then(|rest| rest.strip_suffix('"'))
-            .unwrap_or(param_value);
-        Some(param_value.to_string())
-    })
+    let lowered = name.to_ascii_lowercase();
+    with_content_type(header(part, "Content-Type")?, |ct| {
+        ct.attribute(&lowered).map(str::to_owned)
+    })?
 }
 
 /// Whether the root part is a detached S/MIME message: `multipart/signed`
@@ -489,33 +515,6 @@ fn is_pkcs7_signature_media(media: &str) -> bool {
 fn is_pkcs7_signature_part(part: &MimePart) -> bool {
     part_media_type(part, "application/pkcs7-signature")
         || part_media_type(part, "application/x-pkcs7-signature")
-}
-
-fn body_references_content_id(body_html: &str, content_id: &str) -> bool {
-    let lowercase_html = body_html.to_ascii_lowercase();
-    let mut offset = 0;
-    while let Some(relative_start) = lowercase_html[offset..].find("cid:") {
-        let value_start = offset + relative_start + 4;
-        let rest = body_html[value_start..]
-            .strip_prefix('<')
-            .unwrap_or(&body_html[value_start..]);
-        let value_end = rest
-            .find(|character: char| {
-                character.is_ascii_whitespace() || matches!(character, '\'' | '"' | '<' | '>' | ')')
-            })
-            .unwrap_or(rest.len());
-        if percent_decode_str(&rest[..value_end])
-            .decode_utf8_lossy()
-            .trim()
-            .trim_start_matches('<')
-            .trim_end_matches('>')
-            .eq_ignore_ascii_case(content_id)
-        {
-            return true;
-        }
-        offset = value_start;
-    }
-    false
 }
 
 fn escape_html_attribute(value: &str) -> String {
@@ -856,7 +855,7 @@ fn decode_body(
     )
 }
 
-fn header<'a>(part: &'a MimePart, name: &str) -> Option<&'a str> {
+pub(crate) fn header<'a>(part: &'a MimePart, name: &str) -> Option<&'a str> {
     part.headers
         .iter()
         .find(|header| header.name.eq_ignore_ascii_case(name))
@@ -940,29 +939,25 @@ fn has_userinfo(url: &Url) -> bool {
 }
 
 fn parse_list_urls(value: &str) -> Vec<Url> {
-    let mut urls = Vec::new();
-    let mut rest = value;
-    while let Some(start) = rest.find('<') {
-        let after_start = &rest[start + 1..];
-        let Some(end) = after_start.find('>') else {
-            break;
-        };
-        rest = &after_start[end + 1..];
-        let candidate: String = after_start[..end]
-            .chars()
-            .filter(|character| !character.is_ascii_whitespace())
-            .collect();
-        let Ok(url) = Url::parse(&candidate) else {
-            continue;
-        };
-        if matches!(
-            url.scheme().to_ascii_lowercase().as_str(),
-            "https" | "mailto"
-        ) {
-            urls.push(url);
-        }
-    }
-    urls
+    with_parsed_addresses(value, |addresses| {
+        addresses
+            .iter()
+            .filter_map(|address| {
+                let candidate: String = address
+                    .address()?
+                    .chars()
+                    .filter(|character| !character.is_ascii_whitespace())
+                    .collect();
+                let url = Url::parse(&candidate).ok()?;
+                matches!(
+                    url.scheme().to_ascii_lowercase().as_str(),
+                    "https" | "mailto"
+                )
+                .then_some(url)
+            })
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 fn is_https(url: &Url) -> bool {
@@ -974,28 +969,23 @@ fn is_https(url: &Url) -> bool {
 }
 
 fn split_addresses(value: &str) -> Vec<String> {
-    let raw = format!("To: {value}\r\n\r\n");
-    let Some(message) = MessageParser::default().parse(raw.as_bytes()) else {
-        return Vec::new();
-    };
-    let Some(list) = message.to() else {
-        return Vec::new();
-    };
-
-    list.iter()
-        .filter_map(|address| {
-            let email = address.address()?.trim();
-            if email.is_empty() {
-                return None;
-            }
-            let name = address.name().unwrap_or_default().trim();
-            Some(if name.is_empty() {
-                email.to_owned()
-            } else {
-                format!("{name} <{email}>")
+    with_parsed_addresses(value, |list| {
+        list.iter()
+            .filter_map(|address| {
+                let email = address.address()?.trim();
+                if email.is_empty() {
+                    return None;
+                }
+                let name = address.name().unwrap_or_default().trim();
+                Some(if name.is_empty() {
+                    email.to_owned()
+                } else {
+                    format!("{name} <{email}>")
+                })
             })
-        })
-        .collect()
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 fn millis_to_rfc3339(value: &str) -> Option<String> {
@@ -1017,6 +1007,10 @@ fn normalize_date(value: &str) -> Option<String> {
 mod tests {
     use super::*;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    fn body_references_content_id(body_html: &str, content_id: &str) -> bool {
+        crate::html::referenced_content_ids(body_html).contains(&content_id.to_ascii_lowercase())
+    }
 
     #[test]
     fn attachment_decoded_size_policy_includes_the_limit() {
@@ -2311,6 +2305,179 @@ mod tests {
         assert_eq!(
             metadata.web_url.as_deref(),
             Some("https://list.example/preferences")
+        );
+    }
+
+    #[test]
+    fn cid_in_comment_or_text_keeps_attachment_downloadable() {
+        let html = concat!(
+            "<p>Reference cid:logo.png in prose</p>",
+            "<!-- <img src=\"cid:logo.png\"> -->",
+            "<a href=\"cid:logo.png\">download</a>",
+            "<img alt=\"cid:logo.png\" src=\"https://example.com/other.png\">",
+        );
+        let message: RawMessage = serde_json::from_value(serde_json::json!({
+            "id": "m",
+            "threadId": "t",
+            "payload": {
+                "mimeType": "multipart/mixed",
+                "parts": [{
+                    "mimeType": "text/html",
+                    "body": { "data": URL_SAFE_NO_PAD.encode(html) }
+                }, {
+                    "mimeType": "image/png",
+                    "filename": "logo.png",
+                    "headers": [{ "name": "Content-ID", "value": "<logo.png>" }],
+                    "body": { "attachmentId": "logo-file", "size": 42 }
+                }]
+            }
+        }))
+        .unwrap();
+
+        let normalized = normalize(&message).unwrap();
+        assert_eq!(normalized.attachments.len(), 1);
+        assert!(!normalized.attachments[0].inline);
+        assert_eq!(normalized.body_html, html);
+    }
+
+    #[test]
+    fn duplicate_declared_inline_attachments_with_same_content_id_append_one_image() {
+        let inline_part = |id: &str| {
+            serde_json::json!({
+                "mimeType": "image/png",
+                "filename": "dup.png",
+                "headers": [
+                    { "name": "Content-ID", "value": "<shared.id>" },
+                    { "name": "Content-Disposition", "value": "inline" }
+                ],
+                "body": { "attachmentId": id, "size": 10 }
+            })
+        };
+        let message: RawMessage = serde_json::from_value(serde_json::json!({
+            "id": "m",
+            "threadId": "t",
+            "payload": {
+                "mimeType": "multipart/mixed",
+                "parts": [
+                    {
+                        "mimeType": "text/html",
+                        "body": { "data": URL_SAFE_NO_PAD.encode("<p>Body</p>") }
+                    },
+                    inline_part("p1"),
+                    inline_part("p2")
+                ]
+            }
+        }))
+        .unwrap();
+
+        let normalized = normalize(&message).unwrap();
+        assert_eq!(normalized.attachments.len(), 2);
+        assert_eq!(normalized.body_html.matches("cid:shared.id").count(), 1);
+    }
+
+    #[test]
+    fn normalizes_many_content_id_parts_against_large_html_body() {
+        let large_html = format!(
+            "<p>{}</p><img src=\"cid:part-0\">",
+            "hello world ".repeat(20_000)
+        );
+        let mut parts = vec![serde_json::json!({
+            "mimeType": "text/html",
+            "body": { "data": URL_SAFE_NO_PAD.encode(&large_html) }
+        })];
+        for i in 0..200 {
+            parts.push(serde_json::json!({
+                "mimeType": "image/png",
+                "filename": format!("img-{i}.png"),
+                "headers": [{ "name": "Content-ID", "value": format!("<part-{i}>") }],
+                "body": { "attachmentId": format!("att-{i}"), "size": 1 }
+            }));
+        }
+        let message: RawMessage = serde_json::from_value(serde_json::json!({
+            "id": "m",
+            "threadId": "t",
+            "payload": {
+                "mimeType": "multipart/mixed",
+                "parts": parts
+            }
+        }))
+        .unwrap();
+
+        let normalized = normalize(&message).unwrap();
+        assert_eq!(normalized.attachments.len(), 200);
+        assert!(normalized.attachments[0].inline);
+        assert!(normalized.attachments[1..].iter().all(|a| !a.inline));
+    }
+
+    #[test]
+    fn parse_list_urls_ignores_comments_handles_folding_and_stops_at_header_injection() {
+        let urls = parse_list_urls(
+            "(<https://comment.example/evil>) <https://list.example/\r\n folded>, \
+             <mailto:list@example.com>\r\nList-Unsubscribe: <https://injected.example/bad>",
+        );
+        assert_eq!(
+            urls.iter().map(Url::as_str).collect::<Vec<_>>(),
+            vec!["https://list.example/folded", "mailto:list@example.com",]
+        );
+
+        let cr_injected = parse_list_urls(
+            "<https://list.example/ok>\rList-Unsubscribe: <https://injected.example/bad>",
+        );
+        assert_eq!(
+            cr_injected.iter().map(Url::as_str).collect::<Vec<_>>(),
+            vec!["https://list.example/ok"]
+        );
+    }
+
+    #[test]
+    fn content_type_param_and_media_type_handle_comments_escapes_and_injection() {
+        let mut p = part("multipart/signed", "");
+        p.headers.push(MimeHeader {
+            name: "Content-Type".into(),
+            value: "multipart/signed (comment); note=\"a;\\\"b\"; \
+                    protocol=\"application/pkcs7-signature\"\r\nX-Injected: bad=yes; \
+                    protocol=\"application/other\""
+                .into(),
+        });
+        assert!(part_media_type(&p, "multipart/signed"));
+        assert_eq!(
+            content_type_param(&p, "protocol").as_deref(),
+            Some("application/pkcs7-signature")
+        );
+        assert_eq!(content_type_param(&p, "note").as_deref(), Some("a;\"b"));
+        assert_eq!(content_type_param(&p, "bad"), None);
+
+        let mut cr_part = MimePart::default();
+        cr_part.headers.push(MimeHeader {
+            name: "Content-Type".into(),
+            value: "text/plain; charset=utf-8\rcharset=latin1; injected=1".into(),
+        });
+        assert_eq!(
+            content_type_param(&cr_part, "charset").as_deref(),
+            Some("utf-8")
+        );
+        assert_eq!(content_type_param(&cr_part, "injected"), None);
+
+        let mut rfc2231_part = MimePart::default();
+        rfc2231_part.headers.push(MimeHeader {
+            name: "Content-Type".into(),
+            value: "text/plain; charset*0=\"utf\"; charset*1=\"-8\"".into(),
+        });
+        assert_eq!(
+            content_type_param(&rfc2231_part, "charset").as_deref(),
+            Some("utf-8")
+        );
+    }
+
+    #[test]
+    fn split_addresses_stops_at_header_injection() {
+        assert_eq!(
+            split_addresses("alice@example.com\r\nTo: spoof@evil.example"),
+            vec!["alice@example.com"]
+        );
+        assert_eq!(
+            split_addresses("alice@example.com\rTo: spoof@evil.example"),
+            vec!["alice@example.com"]
         );
     }
 }
