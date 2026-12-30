@@ -128,7 +128,7 @@ export type EffectiveSearch = {
 };
 
 function formatDay(date: string): string {
-  const [year, month, day] = date.split("-").map(Number);
+  const [year = 0, month = 1, day = 1] = date.split("-").map(Number);
   return new Intl.DateTimeFormat(undefined, { weekday: "short", month: "short", day: "numeric" }).format(new Date(year, month - 1, day));
 }
 
@@ -139,8 +139,10 @@ const NO_EXCLUDED_TIMES: BusyInterval[] = [];
 function formatNamedDates(dates: string[]): string {
   const days = [...new Set(dates)].sort();
   const parts: string[] = [];
-  let first = days[0];
-  let previous = days[0];
+  const initial = days[0];
+  if (initial === undefined) return new Intl.ListFormat(undefined, { type: "conjunction" }).format(parts);
+  let first = initial;
+  let previous = initial;
   const flush = () => parts.push(first === previous ? formatDay(first) : `${formatDay(first)} – ${formatDay(previous)}`);
   for (const day of days.slice(1)) {
     if (Date.parse(`${day}T00:00:00Z`) - Date.parse(`${previous}T00:00:00Z`) === 86_400_000) {
@@ -343,7 +345,7 @@ export function MeetingScheduler({
   const nextShift = rangeStated ? 1 : 2;
   // Named days are more specific than weekdays, so the note names the ones the weekdays still allow.
   const shownDates = rangeStated ? namedDates.filter((date) => {
-    const [year, month, day] = date.split("-").map(Number);
+    const [year = 0, month = 1, day = 1] = date.split("-").map(Number);
     return !bounds.weekdays.length || bounds.weekdays.includes(new Date(Date.UTC(year, month - 1, day)).getUTCDay());
   }) : NO_DATES;
   const [visibleCount, setVisibleCount] = useState(SUGGESTED_SLOT_COUNT);
@@ -545,7 +547,7 @@ export function MeetingScheduler({
   useEffect(() => {
     if (!calendarConnected || query || !day || !identity) return;
     let current = true;
-    const [year, month, date] = day.split("-").map(Number);
+    const [year = 0, month = 1, date = 1] = day.split("-").map(Number);
     eventsOnDay(new Date(year, month - 1, date))
       .then((events) => { if (current) setDayLookup({ day, identity, match: findDayMatch(identity, day, events) }); })
       .catch((reason) => { if (current) setDayLookup({ day, identity, error: errorMessage(reason) }); });

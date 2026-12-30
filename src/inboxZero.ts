@@ -27,7 +27,7 @@ export function inboxCheckedLabel(
     const text = single
       ? "Reconnect this account to check for new mail"
       : reconnect.length === 1
-        ? `Reconnect ${reconnect[0].email} to check for new mail`
+        ? `Reconnect ${reconnect[0]?.email ?? ""} to check for new mail`
         : `Reconnect ${reconnect.length} accounts to check for new mail`;
     return { text, needsReconnect: true };
   }
@@ -39,7 +39,7 @@ export function inboxCheckedLabel(
   const last = oldest ? `Last checked ${formatMailTimestamp(oldest, now)}` : null;
   const failing = accounts.filter((account) => status?.fetchErrors?.some((error) => error.accountId === account.email));
   if (failing.length > 0) {
-    const text = single || failing.length === accounts.length ? "Couldn't check for new mail" : `Couldn't check ${failing[0].email} for new mail`;
+    const text = single || failing.length === accounts.length ? "Couldn't check for new mail" : `Couldn't check ${failing[0]?.email ?? ""} for new mail`;
     return { text: last ? `${text} · ${last}` : text, needsReconnect: false };
   }
   if (status?.state === "offline") return { text: last ? `Offline · ${last}` : "Offline", needsReconnect: false };

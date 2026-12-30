@@ -47,7 +47,7 @@ export function eventDays(events: readonly ScheduleEvent[], from: string, to: st
   const days = new Set<string>();
   const parseDay = (value: string): Date | null => {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
-    const [year, month, date] = value.split("-").map(Number);
+    const [year = 0, month = 1, date = 1] = value.split("-").map(Number);
     const day = new Date(year, month - 1, date, 12);
     return dateInputValue(day) === value ? day : null;
   };

@@ -352,7 +352,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
       setStarred((current) => current.filter((item) => !change.ids?.includes(item.id)));
       setPublished((current) => current.filter((item) => !change.ids?.includes(item.id)));
     }
-    if (change.ids[0].startsWith("daily:") && (previous === undefined || Boolean(previous?.body.trim() && !previous.trashed) !== Boolean(note?.body.trim() && !note.trashed))) {
+    if (change.ids[0]?.startsWith("daily:") && (previous === undefined || Boolean(previous?.body.trim() && !previous.trashed) !== Boolean(note?.body.trim() && !note.trashed))) {
       setCalendarRevision((value) => value + 1);
     }
     // Wiki links can change when either the source or its target changes.
@@ -636,7 +636,8 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   };
   const cycleList = (direction: 1 | -1) => {
     const index = noteTabs.findIndex(({ view }) => view === listView);
-    switchList(noteTabs[(index + direction + noteTabs.length) % noteTabs.length].view);
+    const next = noteTabs[(index + direction + noteTabs.length) % noteTabs.length];
+    if (next) switchList(next.view);
   };
   const openSearch = () => {
     if (search.current) {

@@ -95,7 +95,10 @@ function sameOutbox(left: OutboxSummary, right: OutboxSummary): boolean {
 }
 
 function retainUnchanged<T>(current: T[], next: T[], equal: (left: T, right: T) => boolean): T[] {
-  return current.length === next.length && current.every((item, index) => equal(item, next[index])) ? current : next;
+  return current.length === next.length && current.every((item, index) => {
+    const other = next[index];
+    return other !== undefined && equal(item, other);
+  }) ? current : next;
 }
 
 function sameSummary(left: ScheduledSendReport, right: ScheduledSendReport): boolean {
@@ -354,7 +357,7 @@ export function useCorrespondence(
   const runOnSends = useCallback(async <T,>(ids: readonly string[], verb: string, action: (id: string) => Promise<T>): Promise<T[]> => {
     const results = await Promise.allSettled(ids.map(action));
     const failed = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
-    if (failed.length) setError(`${failed.length} ${failed.length === 1 ? "message" : "messages"} couldn't be ${verb}: ${String(failed[0].reason)}`);
+    if (failed.length) setError(`${failed.length} ${failed.length === 1 ? "message" : "messages"} couldn't be ${verb}: ${String(failed[0]?.reason)}`);
     await refresh().catch((e: unknown) => setError(String(e)));
     return results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
   }, [refresh]);
@@ -524,9 +527,9 @@ export function useCorrespondence(
     const others = ids.filter((id) => id !== open);
     const results = await Promise.allSettled(others.map((id) => mailClient.discardDraft(id)));
     const failed = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
-    if (failed.length) setError(`${failed.length} ${failed.length === 1 ? "draft" : "drafts"} couldn't be discarded: ${String(failed[0].reason)}`);
+    if (failed.length) setError(`${failed.length} ${failed.length === 1 ? "draft" : "drafts"} couldn't be discarded: ${String(failed[0]?.reason)}`);
     await refresh().catch((e: unknown) => setError(String(e)));
-    return [...(open ? [open] : []), ...others.filter((_, index) => results[index].status === "fulfilled")];
+    return [...(open ? [open] : []), ...others.filter((_, index) => results[index]?.status === "fulfilled")];
   }, [active, refresh]);
   const discardListedDraft = useCallback((draft: DraftSummary) => discardListedDrafts([draft.id]), [discardListedDrafts]);
   /** Undo for a discard: brings the drafts back to Drafts. */
@@ -534,7 +537,7 @@ export function useCorrespondence(
     const results = await Promise.allSettled(ids.map((id) => mailClient.restoreDraft(id)));
     const failed = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
     await refresh().catch((e: unknown) => setError(String(e)));
-    if (failed.length) throw new Error(String(failed[0].reason));
+    if (failed.length) throw new Error(String(failed[0]?.reason));
   }, [refresh]);
   const renderComposer = (onSendAndArchive?: () => void, review?: DraftReviewAvailability) => active ? (
     <Composer

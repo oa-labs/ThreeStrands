@@ -13,7 +13,7 @@ export const MAX_UPCOMING_MEETINGS = 3;
 
 function eventEnd(event: ScheduleEvent): number {
   if (!event.allDay) return new Date(event.end).getTime();
-  const [year, month, day] = event.end.split("-").map(Number);
+  const [year = 0, month = 1, day = 1] = event.end.split("-").map(Number);
   return new Date(year, month - 1, day).getTime();
 }
 

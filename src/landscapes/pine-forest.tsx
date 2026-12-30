@@ -167,7 +167,7 @@ function ForestScene({ palette: p, phase, lit, now }: SceneCtx) {
       <ForestFireflyGathering key={phase} color={p.glow} seed={seed} night={phase === "night"} />
     </g> : <g fill={p.glow}>
       <path fill={p.fore} d="M396 556l-8 -25 15 23 3 -32 3 31 6 -15 -2 21ZM754 562l-14 -21 19 14 5 -26 1 27 11 -15 -7 21ZM675 524l-5 -14 8 12 2 -17 2 16 5 -8 -3 11Z" />
-      {[[388, 531, 4], [406, 522, 4.6], [415, 538, 3], [740, 541, 4], [764, 529, 4.6], [776, 541, 3], [670, 510, 2.6], [680, 507, 3]].map(([cx, cy, r]) =>
+      {([[388, 531, 4], [406, 522, 4.6], [415, 538, 3], [740, 541, 4], [764, 529, 4.6], [776, 541, 3], [670, 510, 2.6], [680, 507, 3]] as const).map(([cx, cy, r]) =>
         <g key={`${cx}:${cy}`}>
           <circle cx={cx} cy={cy} r={r} />
           <circle cx={cx} cy={cy} r={r * 0.38} fill={p.accent} />

@@ -118,7 +118,7 @@ function VineyardScene({ palette: p, phase, lit, now }: SceneCtx) {
     </g>
     {/* Tuscan cypress clusters framing the villa. */}
     <g style={{ fill: p.fore }}>
-      {[[698, 542, 132, 13], [738, 546, 118, 11.5], [938, 548, 114, 11.5], [970, 554, 92, 10]].map(([cx, baseY, h, hw]) =>
+      {([[698, 542, 132, 13], [738, 546, 118, 11.5], [938, 548, 114, 11.5], [970, 554, 92, 10]] as const).map(([cx, baseY, h, hw]) =>
         <g key={cx}>
           <path d={`M${cx} ${baseY} C${cx - hw} ${baseY - h * 0.36} ${cx - hw * 0.85} ${baseY - h * 0.7} ${cx} ${baseY - h} C${cx + hw * 0.85} ${baseY - h * 0.7} ${cx + hw} ${baseY - h * 0.36} ${cx} ${baseY} Z`} />
           <rect x={cx - 3} y={baseY - 2} width="6" height="12" />
@@ -145,7 +145,7 @@ function VineyardScene({ palette: p, phase, lit, now }: SceneCtx) {
     {/* Festive warm string lights between the villa and flanking cypresses after dark. */}
     {lit && <g fill={p.glow}>
       <path fill="none" stroke={p.fore} strokeWidth="1.6" d="M738 480Q750 492 762 464M892 464Q915 492 938 482" />
-      {[[744, 483], [752, 483], [759, 474], [902, 476], [914, 484], [927, 484]].map(([cx, cy]) =>
+      {([[744, 483], [752, 483], [759, 474], [902, 476], [914, 484], [927, 484]] as const).map(([cx, cy]) =>
         <g key={`${cx}:${cy}`}>
           <Glow x={cx} y={cy} radius={10} color={p.glow} />
           <circle cx={cx} cy={cy} r="2.4" />

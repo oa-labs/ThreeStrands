@@ -170,8 +170,10 @@ export function ContextPanel({ detail, accounts, selectedEmail = null, readingMe
         })));
         if (active) setParticipantContacts({
           owners: resolved,
-          names: Object.fromEntries(profiles.flatMap((item, index) =>
-            item?.id === entries[index][1] && item.displayName ? [[entries[index][0], item.displayName]] : [])),
+          names: Object.fromEntries(profiles.flatMap((item, index) => {
+            const entry = entries[index];
+            return entry && item?.id === entry[1] && item.displayName ? [[entry[0], item.displayName]] : [];
+          })),
         });
       } catch (reason) {
         if (active) setParticipantContacts({ owners: {}, names: {} });

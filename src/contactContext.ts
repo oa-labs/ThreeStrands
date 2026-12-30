@@ -54,12 +54,23 @@ export function estimateCadence(receivedAt: string[], now = new Date()): Cadence
   }
   const recent = arrivals.slice(-CADENCE_WINDOW);
   if (recent.length < MIN_ARRIVALS) return null;
-  const gaps = recent.slice(1).map((time, index) => (time.getTime() - recent[index].getTime()) / DAY_MS);
+  const gaps: number[] = [];
+  let previousArrival: Date | undefined;
+  for (const arrival of recent) {
+    if (previousArrival) gaps.push((arrival.getTime() - previousArrival.getTime()) / DAY_MS);
+    previousArrival = arrival;
+  }
   const sorted = [...gaps].sort((left, right) => left - right);
-  const median = sorted.length % 2 ? sorted[(sorted.length - 1) / 2] : (sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2;
+  const middle = Math.floor(sorted.length / 2);
+  const lower = sorted[middle - 1];
+  const upper = sorted[middle];
+  const median = sorted.length % 2 ? upper : lower !== undefined && upper !== undefined ? (lower + upper) / 2 : undefined;
+  if (median === undefined) return null;
   const regular = gaps.filter((gap) => gap >= median * REGULAR_LOW && gap <= median * REGULAR_HIGH).length;
   if (regular / gaps.length < REGULAR_SHARE) return null;
-  if ((now.getTime() - recent[recent.length - 1].getTime()) / DAY_MS > median * LAPSED_INTERVALS) return null;
+  const latest = recent.at(-1);
+  if (!latest) return null;
+  if ((now.getTime() - latest.getTime()) / DAY_MS > median * LAPSED_INTERVALS) return null;
   const cadence = CADENCES.find((candidate) => median >= candidate.min && median <= candidate.max);
   if (!cadence) return null;
   let monthPart: Cadence["monthPart"] = null;
@@ -89,7 +100,7 @@ export function describeActivity(activity: ContactActivity, now = new Date()): s
     : `${total} emails since ${formatMonthYear(new Date(activity.firstAt))}`];
   const cadence = estimateCadence(activity.recentReceivedAt, now);
   if (cadence) {
-    const label = cadence.label[0].toLocaleUpperCase() + cadence.label.slice(1);
+    const label = cadence.label.charAt(0).toLocaleUpperCase() + cadence.label.slice(1);
     facts.push(cadence.monthPart ? `${label}, usually ${cadence.monthPart} in the month` : label);
   }
   if (activity.lastSentAt && total > 1) facts.push(`You last wrote ${formatHistoryDate(activity.lastSentAt, now)}`);

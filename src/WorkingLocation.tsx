@@ -41,11 +41,11 @@ export function workingLocationFor(
   if (candidates.length === 0) return null;
   const isPrimary = (event: ScheduleEvent) => selected.some((calendar) => calendar.primary && calendar.accountId === event.accountId && calendar.id === event.calendarId);
   const inView = accountId === null ? [] : candidates.filter((event) => event.accountId === accountId);
-  if (inView.length) return inView.find(isPrimary) ?? inView[0];
+  if (inView.length) return inView.find(isPrimary) ?? inView[0] ?? null;
   const order = [...accountOrder, ...calendars.map((calendar) => calendar.accountId)];
   const rank = (event: ScheduleEvent) => { const index = order.indexOf(event.accountId); return index < 0 ? order.length : index; };
   const byAccount = [...candidates].sort((left, right) => rank(left) - rank(right));
-  return byAccount.find(isPrimary) ?? byAccount[0];
+  return byAccount.find(isPrimary) ?? byAccount[0] ?? null;
 }
 
 export function WorkingLocationIcon({ type }: { type: ScheduleEvent["workingLocationType"] }) {

@@ -29,7 +29,7 @@ export function startOfWeek(date: Date): Date {
 
 /** The instant local midnight begins a `YYYY-MM-DD` day, as an ISO string. */
 export function localDayStart(day: string, days = 0): string {
-  const [year, month, date] = day.split("-").map(Number);
+  const [year = 0, month = 1, date = 1] = day.split("-").map(Number);
   return new Date(year, month - 1, date + days).toISOString();
 }
 
@@ -198,7 +198,7 @@ export function formatEventTime(event: ScheduleEvent): string {
 
 export function eventDate(event: ScheduleEvent): Date {
   if (!event.allDay) return new Date(event.start);
-  const [year, month, day] = event.start.split("-").map(Number);
+  const [year = 0, month = 1, day = 1] = event.start.split("-").map(Number);
   return new Date(year, month - 1, day);
 }
 
@@ -342,7 +342,7 @@ export function layOutDayEvents(events: ScheduleEvent[], day: Date): LaidOutEven
         const taken = takenIn(candidate);
         return Array.from({ length: lanesInUse[candidate] ?? 0 }, (_, lane) => lane).some((lane) => !taken.has(lane));
       });
-      layer = near ?? roomy ?? Math.min(activeLayers[0] + 1, MAX_STACK_LAYER);
+      layer = near ?? roomy ?? Math.min((activeLayers[0] ?? 0) + 1, MAX_STACK_LAYER);
     }
     const taken = takenIn(layer);
     let lane = 0;

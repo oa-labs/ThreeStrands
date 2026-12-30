@@ -21,7 +21,7 @@ export function changeEventDateTime(queries: FieldQueries, label: string, value:
 
 export function expectEventDateTime(queries: FieldQueries, label: string, value: string) {
   const prefix = label === "Starts" ? "Start" : "End";
-  const [date, time] = value.split("T");
+  const [date = "", time] = value.split("T");
   expect(queries.getByLabelText(`${prefix} date`)).toHaveValue(formatCalendarDate(date));
   if (time !== undefined) expect(queries.getByLabelText(`${prefix} time`)).toHaveValue(formatEventTime(time));
 }

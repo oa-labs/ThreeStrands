@@ -453,7 +453,7 @@ function buildSchedule(now: Date): ScheduleEvent[] {
   monday.setHours(0, 0, 0, 0);
   monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
   const slot = (day: number, time: string, minutes: number) => {
-    const [hour, minute] = time.split(":").map(Number);
+    const [hour = 0, minute = 0] = time.split(":").map(Number);
     const start = new Date(monday);
     start.setDate(monday.getDate() + day);
     start.setHours(hour, minute, 0, 0);
@@ -498,7 +498,7 @@ function buildTasks(now: Date): ThreadTask[] {
     return localDay(date);
   };
   const today = (time: string) => {
-    const [hour, minute] = time.split(":").map(Number);
+    const [hour = 0, minute = 0] = time.split(":").map(Number);
     const date = new Date(now);
     date.setHours(hour, minute, 0, 0);
     return date.toISOString();

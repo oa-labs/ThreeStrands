@@ -111,7 +111,8 @@ export function useShortcutHandler(
             candidate.enabled(currentContext) &&
             candidate.keys.some((key) => {
               const steps = shortcutSteps(key);
-              return steps.length === 1 && matchesShortcut(event, steps[0]);
+              const step = steps[0];
+              return steps.length === 1 && step !== undefined && matchesShortcut(event, step);
             }),
         );
         if (command) event.preventDefault();
@@ -124,9 +125,11 @@ export function useShortcutHandler(
             candidate.enabled(currentContext) &&
             candidate.keys.some((key) => {
               const steps = shortcutSteps(key);
-              return steps.length === 2 &&
-                steps[0].toLocaleLowerCase() === pendingStep.current &&
-                matchesShortcut(event, steps[1]);
+              const first = steps[0];
+              const second = steps[1];
+              return steps.length === 2 && first !== undefined && second !== undefined &&
+                first.toLocaleLowerCase() === pendingStep.current &&
+                matchesShortcut(event, second);
             }),
         );
         clearPendingStep();
@@ -142,7 +145,8 @@ export function useShortcutHandler(
           candidate.enabled(currentContext) &&
           candidate.keys.some((key) => {
             const steps = shortcutSteps(key);
-            return steps.length === 1 && matchesShortcut(event, steps[0]);
+            const step = steps[0];
+            return steps.length === 1 && step !== undefined && matchesShortcut(event, step);
           }),
       );
       if (command) {
@@ -155,10 +159,15 @@ export function useShortcutHandler(
         .filter((candidate) => candidate.enabled(currentContext))
         .flatMap((candidate) => candidate.keys)
         .map(shortcutSteps)
-        .find((steps) => steps.length === 2 && matchesShortcut(event, steps[0]));
+        .find((steps) => {
+          const step = steps[0];
+          return steps.length === 2 && step !== undefined && matchesShortcut(event, step);
+        });
       if (!prefix) return;
+      const prefixStep = prefix[0];
+      if (prefixStep === undefined) return;
       event.preventDefault();
-      pendingStep.current = prefix[0].toLocaleLowerCase();
+      pendingStep.current = prefixStep.toLocaleLowerCase();
       pendingTimeout.current = window.setTimeout(clearPendingStep, 1000);
     };
     window.addEventListener("keydown", onKeyDown);

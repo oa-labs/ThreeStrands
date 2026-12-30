@@ -310,8 +310,13 @@ function ContactMultiValueField({ kind, label, inputLabel, primary = false, sugg
     inputRef.current?.focus();
   };
   const chooseOption = (index: number) => {
-    if (index < groupOptions.length) chooseGroup(groupOptions[index]);
-    else choose(contactOptions[index - groupOptions.length]);
+    if (index < groupOptions.length) {
+      const group = groupOptions[index];
+      if (group) chooseGroup(group);
+    } else {
+      const contact = contactOptions[index - groupOptions.length];
+      if (contact) choose(contact);
+    }
   };
   const makePrimary = (target: string) => onChange([target, ...values.filter((value) => value !== target)]);
   const remove = (target: string) => {

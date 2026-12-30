@@ -74,6 +74,7 @@ export function ImapSendingAddressesDialog({ account, onClose }: { account: stri
     || secondaryAddresses.length !== savedSecondaryAddresses.length
     || secondaryAddresses.some((address, index) => {
       const saved = savedSecondaryAddresses[index];
+      if (!saved) return true;
       return address.address !== saved.address
         || address.displayName !== (saved.displayName || null)
         || address.replyTo !== (saved.replyTo || undefined)

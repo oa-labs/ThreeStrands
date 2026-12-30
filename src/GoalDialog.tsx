@@ -69,7 +69,7 @@ export function GoalDialog({
     parentGoalId: goal.parentGoalId ?? "",
     status: goal.status,
   } : {
-    accountId: defaultAccountId ?? (accountOptions.length === 1 ? accountOptions[0] : ""),
+    accountId: defaultAccountId ?? (accountOptions.length === 1 ? accountOptions[0] ?? "" : ""),
     title: "",
     notes: "",
     horizon: "quarter",

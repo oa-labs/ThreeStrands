@@ -819,7 +819,13 @@ export function App() {
   };
   const commitmentHref = (commitment: MeetingCommitment) => {
     const note = /^note:(.+):([^:]+)$/.exec(commitment.id);
-    return noteReferenceHref(note ? { version: 1, kind: "task", id: note[2], note: note[1] } : { version: 1, kind: "task", id: commitment.id });
+    if (note) {
+      const [, noteId, taskId] = note;
+      if (noteId !== undefined && taskId !== undefined) {
+        return noteReferenceHref({ version: 1, kind: "task", id: taskId, note: noteId });
+      }
+    }
+    return noteReferenceHref({ version: 1, kind: "task", id: commitment.id });
   };
   const renderPreparation = (origin: "calendar" | "today" | "notes", returnNoteId?: string) => (event: ScheduleEvent, close: () => void) => <Suspense fallback={<p className="context-status" role="status">Loading preparation…</p>}><MeetingPreparation
     event={event}

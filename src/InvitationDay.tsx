@@ -57,7 +57,8 @@ export function InvitationDay({ invitation, day, timeZone, onShowDay, onOpenEven
 
   const previewEvents = slot ? mergeCalendarCopies(others) : others;
   const candidates = slot && !hasOwnEvent ? others.filter((event) => matchesInvitationDetails(invitation, event)) : [];
-  const candidate = candidates.length === 1 && previewEvents.includes(candidates[0]) ? candidates[0] : null;
+  const onlyCandidate = candidates.length === 1 ? candidates[0] : undefined;
+  const candidate = onlyCandidate !== undefined && previewEvents.includes(onlyCandidate) ? onlyCandidate : null;
   const matchKey = candidate ? JSON.stringify([
     invitation.uid, invitation.title, invitation.start, invitation.end, invitation.location,
     candidate.accountId, candidate.calendarId, candidate.id, candidate.title,

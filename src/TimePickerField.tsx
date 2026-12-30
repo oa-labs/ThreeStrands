@@ -43,7 +43,7 @@ export function TimePickerField({ label, value, onChange, commitOnBlur = false, 
   const text = draft?.value === value ? draft.text : formatEventTime(value);
   useEscapeDismiss(() => setOpen(false), open);
   useLayoutEffect(() => {
-    const [hour, minute] = (parseEventTime(text) ?? "09:00").split(":").map(Number);
+    const [hour = 0, minute = 0] = (parseEventTime(text) ?? "09:00").split(":").map(Number);
     const nearest = Math.min(times.length - 1, Math.ceil((hour * 60 + minute) / 15));
     if (open) list.current?.children[active >= 0 ? active : nearest]?.scrollIntoView?.({ block: "nearest" });
   }, [open, active, text]);
@@ -64,7 +64,9 @@ export function TimePickerField({ label, value, onChange, commitOnBlur = false, 
   }
   function choose(index: number) {
     if (input.current?.matches(":disabled")) return;
-    onChange(times[index].value);
+    const option = times[index];
+    if (!option) return;
+    onChange(option.value);
     setDraft(null);
     input.current?.setCustomValidity("");
     setOpen(false);

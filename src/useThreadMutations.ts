@@ -337,7 +337,8 @@ export function useThreadMutations({
               .filter((thread): thread is Thread => Boolean(thread));
             return sortByRecency([...current.filter((thread) => !succeededIds.includes(thread.id)), ...restored]);
           });
-          if (removesFromView && succeededIds.length === 1) setSelectedId(succeededIds[0]);
+          const onlySucceeded = succeededIds[0];
+          if (removesFromView && succeededIds.length === 1 && onlySucceeded !== undefined) setSelectedId(onlySucceeded);
         }
         const undoMutations = succeededIds.flatMap((id) => [
           buildThreadMutation(id, undoTemplate),

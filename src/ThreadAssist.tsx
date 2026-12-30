@@ -170,7 +170,7 @@ export function repeatsBriefLine(claim: string, lines: string[]): boolean {
 
 export function summaryClipboardText(summary: string): string {
   const lines = summaryLines(summary);
-  return lines.length === 1 ? lines[0] : lines.map((line) => `- ${line}`).join("\n");
+  return lines.length === 1 ? lines[0] ?? "" : lines.map((line) => `- ${line}`).join("\n");
 }
 
 // Suffixes and company forms that follow a comma without reversing a name.

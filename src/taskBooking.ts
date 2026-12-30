@@ -60,7 +60,11 @@ export function bookedSource(sourceTaskId: string | null | undefined): BookedSou
   const id = sourceTaskId?.trim();
   if (!id) return null;
   const note = /^note:(.+):([^:]+)$/.exec(id);
-  return note ? { kind: "noteTask", noteId: note[1], markerId: note[2] } : { kind: "task", id };
+  const noteId = note?.[1];
+  const markerId = note?.[2];
+  return noteId !== undefined && markerId !== undefined
+    ? { kind: "noteTask", noteId, markerId }
+    : { kind: "task", id };
 }
 
 /** The source a block booked for `task` records. */

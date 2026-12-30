@@ -80,7 +80,7 @@ export function nonConsumerEmailDomain(email: string | null | undefined): string
   const parts = normalized.split("@");
   if (parts.length !== 2 || !parts[0]) return null;
   const domain = parts[1];
-  if (!domain.includes(".") || domain.startsWith(".") || domain.endsWith(".")) return null;
+  if (!domain || !domain.includes(".") || domain.startsWith(".") || domain.endsWith(".")) return null;
   return CONSUMER_EMAIL_DOMAINS.has(domain) ? null : domain;
 }
 
@@ -257,7 +257,7 @@ function matchesSenderOrgInEvent(identity: EventIdentity, event: ScheduleEvent):
       if (nameWords.size === 0) continue;
       if (nameWords.size === 1) {
         const [only] = nameWords;
-        if (only.length >= 5 && eventWordSets.some((set) => set.has(only))) return true;
+        if (only !== undefined && only.length >= 5 && eventWordSets.some((set) => set.has(only))) return true;
       } else if (eventWordSets.some((set) => shared(nameWords, set) >= 2)) {
         return true;
       }
@@ -323,7 +323,7 @@ export function findCalendarMatch(
 
 /** An event on a `YYYY-MM-DD` day with the suggestion's title, all-day or timed. */
 export function findDayMatch(identity: EventIdentity, day: string, events: readonly ScheduleEvent[]): CalendarMatch | null {
-  const [year, month, date] = day.split("-").map(Number);
+  const [year = 0, month = 1, date = 1] = day.split("-").map(Number);
   const dayStart = new Date(year, month - 1, date).getTime();
   const dayEnd = new Date(year, month - 1, date + 1).getTime();
   const onDay = (event: ScheduleEvent) => event.allDay

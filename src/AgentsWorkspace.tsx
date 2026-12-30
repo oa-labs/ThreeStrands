@@ -145,7 +145,7 @@ export function AgentsWorkspace({
     if (entries.length === 0) {
       setSelectedId(null);
     } else if (!selectedId || !entries.some((e) => e.id === selectedId)) {
-      setSelectedId(entries[0].id);
+      setSelectedId(entries[0]?.id ?? null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId, entryKey]);

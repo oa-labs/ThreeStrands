@@ -316,7 +316,8 @@ export function ThreadChat({
       setHighlighted((active + step + matches.length) % matches.length);
     } else if (menuOpen && matches.length > 0 && !atLimit && (event.key === "Enter" || event.key === "Tab") && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
-      choose(matches[active]);
+      const match = matches[active];
+      if (match) choose(match);
     } else if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();

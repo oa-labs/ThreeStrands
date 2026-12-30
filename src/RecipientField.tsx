@@ -213,7 +213,9 @@ export function RecipientField({ id, label, value, account, disabled, context, l
   // Selects chips[index], or, when extending, every chip between the anchor
   // and it. The chip at `index` becomes the end arrow keys move from.
   function selectAt(index: number, extend: boolean) {
-    const key = chipKey(chips[index]);
+    const target = chips[index];
+    if (!target) return;
+    const key = chipKey(target);
     selectionCursor.current = key;
     const anchorIndex = extend && selectionAnchor.current
       ? chips.findIndex((chip) => chipKey(chip) === selectionAnchor.current)
@@ -298,8 +300,9 @@ export function RecipientField({ id, label, value, account, disabled, context, l
 
   const invalidChips = chips.filter((chip) => !isEmailAddress(chip.email));
   const selectedList = selectedChips();
-  const selectionAnnouncement = selectedList.length === 1
-    ? `${selectedList[0].displayName ?? selectedList[0].email} selected in ${label}`
+  const onlySelected = selectedList.length === 1 ? selectedList[0] : undefined;
+  const selectionAnnouncement = onlySelected
+    ? `${onlySelected.displayName ?? onlySelected.email} selected in ${label}`
     : selectedList.length > 1
       ? `${selectedList.length} recipients selected in ${label}`
       : "";
@@ -574,8 +577,10 @@ export function RecipientField({ id, label, value, account, disabled, context, l
             if (mod && letter === "a" && draftText === "" && chips.length > 0) {
               event.preventDefault();
               setSelected(new Set(chips.map(chipKey)));
-              selectionAnchor.current = chipKey(chips[0]);
-              selectionCursor.current = chipKey(chips[chips.length - 1]);
+              const firstChip = chips[0];
+              const lastChip = chips.at(-1);
+              if (firstChip) selectionAnchor.current = chipKey(firstChip);
+              if (lastChip) selectionCursor.current = chipKey(lastChip);
               return;
             }
             if (mod && !event.shiftKey && (letter === "c" || letter === "x") && selected.size > 0 && !inputHasTextSelection()) {
@@ -613,7 +618,8 @@ export function RecipientField({ id, label, value, account, disabled, context, l
             }
             if (event.key === "Backspace" && draftText === "" && chips.length > 0) {
               event.preventDefault();
-              removeChip(chips[chips.length - 1]);
+              const lastChip = chips.at(-1);
+              if (lastChip) removeChip(lastChip);
               return;
             }
             if (event.key === "Escape" && selected.size > 0) {
@@ -636,9 +642,13 @@ export function RecipientField({ id, label, value, account, disabled, context, l
               setActiveIndex((optionCount + effectiveActiveIndex - 1) % optionCount);
             } else if (event.key === "Enter") {
               event.preventDefault();
-              if (effectiveActiveIndex < contactOffset) selectGroup(groupOptions[effectiveActiveIndex]);
-              else if (effectiveActiveIndex < addIndex) select(visibleSuggestions[effectiveActiveIndex - contactOffset]);
-              else if (addCandidate) addContact(addCandidate);
+              if (effectiveActiveIndex < contactOffset) {
+                const group = groupOptions[effectiveActiveIndex];
+                if (group) selectGroup(group);
+              } else if (effectiveActiveIndex < addIndex) {
+                const suggestion = visibleSuggestions[effectiveActiveIndex - contactOffset];
+                if (suggestion) select(suggestion);
+              } else if (addCandidate) addContact(addCandidate);
             } else if (event.key === "Escape") {
               event.preventDefault();
               event.stopPropagation();
