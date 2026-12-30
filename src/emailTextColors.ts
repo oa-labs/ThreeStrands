@@ -15,7 +15,9 @@ const BLACK: Rgba = { r: 0, g: 0, b: 0, a: 1 };
 export function parseComputedColor(value: string): Rgba | null {
   const match = value.trim().match(/^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:\s*[,/]\s*([\d.]+)(%?))?\s*\)$/i);
   if (!match) return null;
-  const [r, g, b] = [match[1], match[2], match[3]].map(Number);
+  const r = Number(match[1]);
+  const g = Number(match[2]);
+  const b = Number(match[3]);
   const alpha = match[4] === undefined ? 1 : Number(match[4]) / (match[5] ? 100 : 1);
   if (![r, g, b, alpha].every(Number.isFinite)) return null;
   return { r, g, b, a: Math.min(1, Math.max(0, alpha)) };
@@ -32,7 +34,7 @@ function luminance({ r, g, b }: Rgba): number {
 
 /** WCAG contrast ratio between two opaque colors. */
 export function contrastRatio(first: Rgba, second: Rgba): number {
-  const [light, dark] = [luminance(first), luminance(second)].sort((a, b) => b - a);
+  const [light = 0, dark = 0] = [luminance(first), luminance(second)].sort((a, b) => b - a);
   return (light + 0.05) / (dark + 0.05);
 }
 
@@ -61,10 +63,11 @@ function fromHsl(hue: number, saturation: number, lightness: number): Rgba {
   const x = chroma * (1 - Math.abs(((hue / 60) % 2) - 1));
   const m = lightness - chroma / 2;
   const sector = Math.floor((((hue % 360) + 360) % 360) / 60);
-  const [red, green, blue] = [
+  const palette: [number, number, number][] = [
     [chroma, x, 0], [x, chroma, 0], [0, chroma, x],
     [0, x, chroma], [x, 0, chroma], [chroma, 0, x],
-  ][sector];
+  ];
+  const [red = 0, green = 0, blue = 0] = palette[sector] ?? [];
   const channel = (value: number) => Math.round(Math.min(1, Math.max(0, value + m)) * 255);
   return { r: channel(red), g: channel(green), b: channel(blue), a: 1 };
 }

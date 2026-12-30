@@ -89,7 +89,9 @@ const TIMESTAMP_EVIDENCE = /^(Completed|Marked done)\s+(\d{4}-\d{2}-\d{2}T\S+)$/
 export function formatEvidenceExcerpt(excerpt: string): string {
   const match = TIMESTAMP_EVIDENCE.exec(excerpt.trim());
   if (!match) return excerpt;
-  const parsed = new Date(match[2]);
+  const timestamp = match[2];
+  if (timestamp === undefined) return excerpt;
+  const parsed = new Date(timestamp);
   if (!Number.isFinite(parsed.getTime())) return excerpt;
   return `Marked done ${formatFullDate(parsed)}`;
 }

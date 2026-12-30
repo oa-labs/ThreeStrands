@@ -38,7 +38,7 @@ export function isChatReadableAttachment(filename: string, mimeType: string): bo
     const extension = filename.slice(dot + 1).toLowerCase();
     if (READABLE_EXTENSIONS.has(extension)) return true;
   }
-  return READABLE_TYPES.has(mimeType.split(";")[0].trim().toLowerCase());
+  return READABLE_TYPES.has((mimeType.split(";")[0] ?? "").trim().toLowerCase());
 }
 
 /** Readable, non-inline attachments in the conversation, newest message first. */
@@ -68,7 +68,7 @@ export function activeMention(text: string, caret: number): Mention | null {
   const before = text.slice(0, caret);
   const start = before.lastIndexOf("@");
   if (start < 0) return null;
-  if (start > 0 && !/\s/.test(before[start - 1])) return null;
+  if (start > 0 && !/\s/.test(before.charAt(start - 1))) return null;
   const query = before.slice(start + 1);
   if (query.includes("\n") || query.length > MAX_MENTION_QUERY_CHARS) return null;
   return { start, query };

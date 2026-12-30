@@ -77,7 +77,7 @@ export function createNoteMarkdownParser({
         tokenizer(source) {
           const match = /^\[\[([^[\]\r\n]+)\]\]/.exec(source);
           if (!match) return undefined;
-          const { target, label } = splitWikiLink(match[1]);
+          const { target, label } = splitWikiLink(match[1] ?? "");
           if (target) return { type: "noteWikiLabel", raw: match[0], text: label, href: target };
           return undefined;
         },

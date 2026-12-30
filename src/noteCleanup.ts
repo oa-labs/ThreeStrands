@@ -65,7 +65,10 @@ function tightenSimpleLists(markdown: string): string {
   // Check with the editor's parser before accepting changes to source spacing.
   if (tightened === markdown) return markdown;
   const before = noteBlocks(markdown), after = noteBlocks(tightened);
-  return before.length === after.length && before.every((block, index) => block.eq(after[index]))
+  return before.length === after.length && before.every((block, index) => {
+    const afterBlock = after[index];
+    return afterBlock !== undefined && block.eq(afterBlock);
+  })
     ? tightened : markdown;
 }
 

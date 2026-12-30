@@ -31,7 +31,7 @@ function heading(text: string): { level: number; key: string } | null {
   let content = (match[3] ?? "").trim();
   const without = content.replace(/#+$/, "");
   if (without.length < content.length && (!without || /[ \t]$/.test(without))) content = without.trimEnd();
-  return { level: match[2].length, key: content.split(/\s+/).filter(Boolean).join(" ").toLowerCase() };
+  return { level: (match[2] ?? "").length, key: content.split(/\s+/).filter(Boolean).join(" ").toLowerCase() };
 }
 
 function scan(all: Line[]): { code: boolean; heading: ReturnType<typeof heading> }[] {
@@ -65,6 +65,8 @@ export function parsePlan(noteId: string, body: string): PlanSection | null {
   const scanned = scan(all);
   const head = scanned.findIndex((line) => line.heading?.level === 2 && line.heading.key === PLAN_HEADING.toLowerCase());
   if (head < 0) return null;
+  const headLine = all[head];
+  if (!headLine) return null;
   const closeAt = scanned.slice(head + 1).findIndex((line) => line.heading && line.heading.level <= 2);
   const close = closeAt < 0 ? all.length : head + 1 + closeAt;
   const notTodayAt = scanned.slice(head + 1, close).findIndex((line) => line.heading?.level === 3 && line.heading.key === NOT_TODAY_HEADING.toLowerCase());
@@ -78,8 +80,9 @@ export function parsePlan(noteId: string, body: string): PlanSection | null {
     while (at < to) {
       if (skip && at >= skip[0] && at < skip[1]) { at = skip[1]; continue; }
       const line = all[at];
-      if (scanned[at].code || scanned[at].heading || line.text.trimStart().startsWith(">") || !isListItem(line.text) || indent(line.text) > 3) { at++; continue; }
-      const end = Math.min(itemEnd(all, at) ?? lineEnd(line), lineEnd(all[to - 1]));
+      const scannedLine = scanned[at];
+      if (!line || !scannedLine || scannedLine.code || scannedLine.heading || line.text.trimStart().startsWith(">") || !isListItem(line.text) || indent(line.text) > 3) { at++; continue; }
+      const end = Math.min(itemEnd(all, at) ?? lineEnd(line), lineEnd(all[to - 1] ?? line));
       const link = links.find((candidate) => candidate.start >= line.start && candidate.start < lineEnd(line));
       const item = items.find((candidate) => candidate.start === line.start);
       let kind: PlanItemKind = "text", reference: NoteReference | null = null, label: string;
@@ -95,13 +98,17 @@ export function parsePlan(noteId: string, body: string): PlanSection | null {
         label = (at < 0 ? text : text.slice(0, at)).trim();
       }
       out.push({ kind, reference, label, markerId: item?.task ? item.id ?? null : null, checked: Boolean(item?.checked), marker: marker(line.text), start: line.start, end });
-      while (at < to && all[at].start < end) at++;
+      while (at < to) {
+        const next = all[at];
+        if (!next || next.start >= end) break;
+        at++;
+      }
     }
     return out;
   };
   return {
-    start: all[head].start,
-    end: lineEnd(all[close - 1]),
+    start: headLine.start,
+    end: lineEnd(all[close - 1] ?? headLine),
     items: collect(head + 1, close, notToday !== null && notTodayClose !== null ? [notToday, notTodayClose] : null),
     notToday: notToday !== null && notTodayClose !== null ? collect(notToday + 1, notTodayClose, null) : [],
   };
@@ -136,11 +143,14 @@ export function insertPlanLines(noteId: string, body: string, newLines: string[]
   if (!section) {
     const block = `## ${PLAN_HEADING}\n\n${notToday ? `### ${NOT_TODAY_HEADING}\n\n` : ""}${joined}\n`;
     const meetings = scanned.findIndex((line) => line.heading?.level === 2 && line.heading.key === "meetings");
-    if (meetings >= 0) return `${body.slice(0, all[meetings].start)}${block}\n${body.slice(all[meetings].start)}`;
+    const meetingLine = meetings >= 0 ? all[meetings] : undefined;
+    if (meetingLine) return `${body.slice(0, meetingLine.start)}${block}\n${body.slice(meetingLine.start)}`;
     const separator = !body || body.endsWith("\n\n") ? "" : body.endsWith("\n") ? "\n" : "\n\n";
     return `${body}${separator}${block}`;
   }
   const head = all.findIndex((line) => line.start === section.start);
+  const headLine = all[head];
+  if (!headLine) return body;
   const closeAt = all.findIndex((line) => line.start > section.end);
   const close = closeAt < 0 ? all.length : closeAt;
   const notTodayHead = scanned.findIndex((line, at) => at > head && at < close && line.heading?.level === 3 && line.heading.key === NOT_TODAY_HEADING.toLowerCase());
@@ -148,13 +158,14 @@ export function insertPlanLines(noteId: string, body: string, newLines: string[]
   if (notToday) {
     if (notTodayHead < 0) {
       const last = all.slice(head, close).reverse().find((line) => line.text.trim());
-      const point = last ? lineEnd(last) : lineEnd(all[head]);
+      const point = last ? lineEnd(last) : lineEnd(headLine);
       return `${body.slice(0, point)}\n\n### ${NOT_TODAY_HEADING}\n\n${joined}${body.slice(point)}`;
     }
-    at = section.notToday.at(-1)?.end ?? lineEnd(all[notTodayHead]);
+    const notTodayHeadLine = all[notTodayHead];
+    at = section.notToday.at(-1)?.end ?? (notTodayHeadLine ? lineEnd(notTodayHeadLine) : headLine.start);
   } else {
     const last = section.items.at(-1);
-    if (!last) { const point = lineEnd(all[head]); return `${body.slice(0, point)}\n\n${joined}${body.slice(point)}`; }
+    if (!last) { const point = lineEnd(headLine); return `${body.slice(0, point)}\n\n${joined}${body.slice(point)}`; }
     at = last.end;
   }
   return `${body.slice(0, at)}${notToday && section.notToday.length === 0 ? "\n\n" : "\n"}${joined}${body.slice(at)}`;
@@ -196,17 +207,24 @@ export function arrangePlanItems(noteId: string, body: string, section: PlanSect
     const first = leading.length ? gone[0] : undefined;
     for (const index of [...gone].reverse()) {
       const item = items[index];
+      if (!item) continue;
       out = index === first ? `${out.slice(0, item.start)}${leading.join("\n")}${out.slice(item.end)}` : removePlanLine(out, item.start, item.end);
     }
     return first !== undefined ? out : insertPlanLines(noteId, out, leading);
   }
   const slots = [...named].sort((a, b) => a - b);
   const edits: { start: number; end: number; text: string | null }[] = slots.map((slot, place) => {
-    const moved = items[named[place]];
-    const parts = [...(place === 0 ? leading : []), body.slice(moved.start, moved.end), ...trailing[place]];
-    return { start: items[slot].start, end: items[slot].end, text: parts.join("\n") };
+    const namedIndex = named[place];
+    const moved = namedIndex === undefined ? undefined : items[namedIndex];
+    const target = items[slot];
+    if (!moved || !target) throw new Error("That item is no longer in the plan");
+    const parts = [...(place === 0 ? leading : []), body.slice(moved.start, moved.end), ...(trailing[place] ?? [])];
+    return { start: target.start, end: target.end, text: parts.join("\n") };
   });
-  for (const index of gone) edits.push({ start: items[index].start, end: items[index].end, text: null });
+  for (const index of gone) {
+    const item = items[index];
+    if (item) edits.push({ start: item.start, end: item.end, text: null });
+  }
   edits.sort((a, b) => b.start - a.start);
   let out = body;
   for (const edit of edits) out = edit.text === null ? removePlanLine(out, edit.start, edit.end) : `${out.slice(0, edit.start)}${edit.text}${out.slice(edit.end)}`;

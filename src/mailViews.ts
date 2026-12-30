@@ -23,5 +23,9 @@ export function orderedMailViews(splits: SplitInbox[], searches: SavedSearch[], 
     }
   } catch { /* A lost display order must never hide a view. */ }
   let routingIndex = 0;
-  return views.map((view) => isSavedSearchView(view) ? view : splits[routingIndex++]);
+  return views.flatMap((view): MailView[] => {
+    if (isSavedSearchView(view)) return [view];
+    const split = splits[routingIndex++];
+    return split ? [split] : [];
+  });
 }
