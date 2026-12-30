@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { listenNativeEvent } from "./nativeEvents";
 import type { Account, Label } from "./domain";
 import { mailClient } from "./data/client";
 
@@ -44,10 +44,9 @@ export function useLabelCatalog(
   // Mailbox discovery and label edits emit this. A quiet poll does not.
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
-    const unlisten = listen<string>("labels-changed", (event) => {
-      void refreshLabels(event.payload);
+    return listenNativeEvent<unknown>("labels-changed", (event) => {
+      if (typeof event.payload === "string" && event.payload) void refreshLabels(event.payload);
     });
-    return () => { void unlisten.then((stop) => stop()); };
   }, [refreshLabels]);
   useEffect(() => {
     if (labelTargetAccountId) void refreshLabels(labelTargetAccountId);

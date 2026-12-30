@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
-import { errorMessage, logBackgroundFailure } from "./errors";
+import { errorMessage } from "./errors";
+import { listenNativeEvent } from "./nativeEvents";
 import {
   MCP_APPROVAL_REQUESTED_EVENT,
   mcpListPendingApprovals,
@@ -40,24 +40,13 @@ export function useMcpApprovals() {
 
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
-    let active = true;
-    const listener = listen<McpApprovalRequest>(MCP_APPROVAL_REQUESTED_EVENT, (event) => {
+    return listenNativeEvent<McpApprovalRequest>(MCP_APPROVAL_REQUESTED_EVENT, (event) => {
       if (isApprovalRequest(event.payload)) merge([event.payload]);
+    }, {
+      task: "MCP approval listener",
+      readyTask: "MCP approval drain",
+      onReady: () => mcpListPendingApprovals().then(merge),
     });
-    void listener
-      .then(() => {
-        if (active) {
-          return mcpListPendingApprovals()
-            .then(merge)
-            .catch(logBackgroundFailure("MCP approval drain"));
-        }
-        return undefined;
-      })
-      .catch(logBackgroundFailure("MCP approval listener"));
-    return () => {
-      active = false;
-      void listener.then((unlisten) => unlisten());
-    };
   }, [merge]);
 
   const decide = useCallback(async (id: string, decision: McpApprovalDecision) => {

@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { listenNativeEvent } from "./nativeEvents";
 import { openUrl } from "./openExternal";
 import type { Draft } from "./correspondence";
 import { logBackgroundFailure } from "./errors";
@@ -125,7 +125,5 @@ export function listenForNativeMailLinks(): () => void {
   };
   // Drain once the listener is live, so a link queued before then (or
   // between the two) is not left waiting for the next one.
-  const listener = listen(MAIL_LINK_EVENT, drain);
-  void listener.then(drain);
-  return () => { void listener.then((unlisten) => unlisten()); };
+  return listenNativeEvent(MAIL_LINK_EVENT, drain, { onReady: drain });
 }

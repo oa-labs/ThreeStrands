@@ -233,6 +233,29 @@ describe("useLabelCatalog", () => {
     });
   });
 
+  it("ignores labels-changed payloads that are not a non-empty string account id", async () => {
+    const { result } = renderCatalog();
+    await waitFor(() => expect(result.current.labelsByAccount[account]).toEqual([inbox]));
+    vi.mocked(mailClient.listLabels).mockClear();
+    const emit = emitLabelsChanged as unknown as (payload: unknown) => void;
+
+    act(() => { emit(null); emit({}); emit(123); emit(""); });
+    await act(async () => {});
+
+    expect(mailClient.listLabels).not.toHaveBeenCalled();
+    expect(result.current.labelsByAccount).toEqual({ [account]: [inbox] });
+  });
+
+  it("reports a rejected labels listener instead of an unhandled rejection", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const reason = new Error("listen failed");
+    listenMock.mockRejectedValue(reason);
+    const { unmount } = renderCatalog();
+
+    await waitFor(() => expect(warn).toHaveBeenCalledWith("labels-changed listener failed:", reason));
+    expect(() => unmount()).not.toThrow();
+  });
+
   it("stops listening and ignores pending listings after unmount", async () => {
     const listing = deferred<Label[]>();
     vi.mocked(mailClient.listLabels).mockReturnValueOnce(listing.promise);

@@ -574,6 +574,34 @@ describe("useCorrespondence", () => {
     }
   });
 
+  it.each([
+    ["drafts-changed", "Draft sync listener"],
+    ["compose-before-exit", "compose-before-exit listener"],
+  ] as const)("reports a rejected %s listener without an unhandled rejection on unmount", async (eventName, task) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const reason = new Error("listen failed");
+    listenMock.mockImplementation(async (event: string, _handler: () => void) => {
+      if (event === eventName) throw reason;
+      return () => {};
+    });
+    installTauriInternals();
+    try {
+      vi.spyOn(mailClient, "listDrafts").mockResolvedValue([]);
+      vi.spyOn(mailClient, "listOutbox").mockResolvedValue([]);
+      function Harness() {
+        useCorrespondence([], undefined, undefined, ...snippetArgs, null);
+        return null;
+      }
+      const { unmount } = render(<Harness />);
+      await waitFor(() => expect(warn).toHaveBeenCalledWith(`${task} failed:`, reason));
+      expect(() => unmount()).not.toThrow();
+    } finally {
+      Reflect.deleteProperty(window, "__TAURI_INTERNALS__");
+      warn.mockRestore();
+      listenMock.mockImplementation(async (_event: string, _handler: () => void) => () => {});
+    }
+  });
+
   it.each(["reply", "replyAll"] as const)("starts a %s to the selected message with only the selected quote", async (mode) => {
     vi.spyOn(mailClient, "listDrafts").mockResolvedValue([]);
     vi.spyOn(mailClient, "listOutbox").mockResolvedValue([]);

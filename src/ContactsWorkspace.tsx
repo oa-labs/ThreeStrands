@@ -2,7 +2,7 @@ import { ContactCommitments, useContactCommitments } from "./ContactCommitments"
 import { useWorkspaceBackdrop } from "./TodayBackdrop";
 import { AccountScopeChip } from "./AccountScope";
 import { AiCancelButton } from "./AiRequestControls";
-import { listen } from "@tauri-apps/api/event";
+import { listenNativeEvent } from "./nativeEvents";
 import { useAiAvailability } from "./useAiAvailability";
 import { useWorkspaceCommands } from "./workspaceCommands";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type TextareaHTMLAttributes } from "react";
@@ -260,8 +260,8 @@ export function ContactsWorkspace({onOpenThread,onOpenNote,onOpenTask,commitment
   useEffect(() => {
     const refresh = () => { if (!unsaved) { void load(); setProfileRevision(value => value + 1); } };
     window.addEventListener("threestrands:system-contacts-changed", refresh);
-    const unlisten = "__TAURI_INTERNALS__" in window ? listen("system-contacts-changed", refresh) : null;
-    return () => { window.removeEventListener("threestrands:system-contacts-changed", refresh); if (unlisten) void unlisten.then(stop => stop()).catch(() => {}); };
+    const unlisten = "__TAURI_INTERNALS__" in window ? listenNativeEvent("system-contacts-changed", refresh) : null;
+    return () => { window.removeEventListener("threestrands:system-contacts-changed", refresh); unlisten?.(); };
   }, [load, unsaved]);
   const showField=(field:OptionalField)=>revealedFields.includes(field)||optionalFieldHasValue(draft,field)||(!!profile&&optionalFieldHasValue(draftFrom(profile),field));
   const hiddenFields=OPTIONAL_FIELDS.filter(item=>!showField(item.field));

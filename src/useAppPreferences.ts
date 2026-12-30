@@ -1,8 +1,8 @@
 import type { EmailTextColors } from "./emailRenderingPolicy";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import { logBackgroundFailure } from "./errors";
+import { listenNativeEvent } from "./nativeEvents";
 import {
   applyFontScale,
   changeFontScale,
@@ -118,9 +118,7 @@ export function useAppPreferences() {
       });
     };
     applySynced();
-    let stop: (() => void) | undefined;
-    void listen("replicated-sync-status", applySynced).then((unlisten) => { stop = unlisten; });
-    return () => stop?.();
+    return listenNativeEvent("replicated-sync-status", applySynced);
   }, []);
 
   useEffect(() => applyTheme(theme), [theme]);

@@ -6,7 +6,7 @@ import { runBeforeExitTasks } from "./beforeExit";
 import { type SignatureState } from "./signatures";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { listenNativeEvent } from "./nativeEvents";
 import { Square, SquareCheckBig, X } from "lucide-react";
 import { Composer, type ComposerHandle } from "./Composer";
 import type { DraftReviewAvailability } from "./DraftReviewSection";
@@ -206,12 +206,7 @@ export function useCorrespondence(
   // them says so.
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
-    let listening = true;
-    let stop: (() => void) | undefined;
-    void listen("drafts-changed", () => void refresh().catch(logBackgroundFailure("Draft sync refresh")))
-      .then((unlisten) => { if (listening) stop = unlisten; else unlisten(); })
-      .catch(logBackgroundFailure("Draft sync listener"));
-    return () => { listening = false; stop?.(); };
+    return listenNativeEvent("drafts-changed", () => void refresh().catch(logBackgroundFailure("Draft sync refresh")), { task: "Draft sync listener" });
   }, [refresh]);
   const activeId = active?.id;
   useEffect(() => {
@@ -219,13 +214,12 @@ export function useCorrespondence(
   }, [activeId, drafts]);
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
-    const listener = listen("compose-before-exit", async () => {
+    return listenNativeEvent("compose-before-exit", async () => {
       if (quitting.current) return;
       quitting.current = true; setClosing(true);
       try { await editor.current?.prepareExit(); await runBeforeExitTasks(); await invoke("finish_exit"); }
       catch (e) { setError(`Could not close safely: ${String(e)}`); quitting.current = false; setClosing(false); }
     });
-    return () => { void listener.then((unlisten) => unlisten()); };
   }, []);
   const start = useCallback(async (mode: ComposeMode | "editAsNew", messageId?: string, options?: ComposeOptions) => {
     if (opening.current) return;

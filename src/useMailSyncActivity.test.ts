@@ -68,6 +68,41 @@ describe("useMailSyncActivity", () => {
     expect(result.current).toBe(false);
   });
 
+  it("ignores malformed sync-activity payloads without throwing", async () => {
+    vi.spyOn(mailClient, "mailSyncActivity").mockResolvedValue([]);
+    const onFinished = vi.fn();
+    const { result } = renderHook(() => useMailSyncActivity(onFinished));
+    await waitFor(() => expect(listenMock).toHaveBeenCalled());
+    const emitUnknown = emit as unknown as (payload: unknown) => void;
+
+    expect(() => {
+      act(() => { emitUnknown(null); emitUnknown({}); emitUnknown({ accountId: 1, active: true }); emitUnknown({ accountId: "a@example.com" }); emitUnknown("a@example.com"); });
+    }).not.toThrow();
+    expect(result.current).toBe(false);
+    expect(onFinished).not.toHaveBeenCalled();
+  });
+
+  it("reports a rejected listener registration under the Mail sync activity label", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const reason = new Error("listen failed");
+    listenMock.mockRejectedValue(reason);
+    vi.spyOn(mailClient, "mailSyncActivity").mockResolvedValue([]);
+    const { unmount } = renderHook(() => useMailSyncActivity());
+
+    await waitFor(() => expect(warn).toHaveBeenCalledWith("Mail sync activity failed:", reason));
+    expect(mailClient.mailSyncActivity).not.toHaveBeenCalled();
+    expect(() => unmount()).not.toThrow();
+  });
+
+  it("reports a failed initial snapshot under the Mail sync activity label", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const reason = new Error("snapshot failed");
+    vi.spyOn(mailClient, "mailSyncActivity").mockRejectedValue(reason);
+    renderHook(() => useMailSyncActivity());
+
+    await waitFor(() => expect(warn).toHaveBeenCalledWith("Mail sync activity failed:", reason));
+  });
+
   it("stays idle outside the desktop app and stops listening on unmount", async () => {
     vi.spyOn(mailClient, "mailSyncActivity").mockResolvedValue([]);
     const { unmount } = renderHook(() => useMailSyncActivity());

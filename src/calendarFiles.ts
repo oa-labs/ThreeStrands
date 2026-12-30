@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import type { OpenedCalendarFile } from "./domain";
 import { logBackgroundFailure } from "./errors";
+import { listenNativeEvent } from "./nativeEvents";
 
 /** Emitted by the native layer when macOS opens a `.ics` file with ThreeStrands. */
 export const CALENDAR_FILE_EVENT = "calendar-file-received";
@@ -19,7 +19,5 @@ export function listenForOpenedCalendarFiles(onFiles: (files: OpenedCalendarFile
       .catch(logBackgroundFailure("receiving calendar files"));
   };
   // Drain once the listener is live, so a file queued before then is shown.
-  const listener = listen(CALENDAR_FILE_EVENT, drain);
-  void listener.then(drain);
-  return () => { void listener.then((unlisten) => unlisten()); };
+  return listenNativeEvent(CALENDAR_FILE_EVENT, drain, { onReady: drain });
 }

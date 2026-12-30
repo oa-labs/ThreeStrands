@@ -1,7 +1,6 @@
-import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
 import { mailClient } from "./data/client";
-import { logBackgroundFailure } from "./errors";
+import { listenNativeEvent } from "./nativeEvents";
 
 /** Payload of the backend's `mail-sync-activity` event. */
 export type MailSyncActivityEvent = { accountId: string; active: boolean };
@@ -22,29 +21,32 @@ export function useMailSyncActivity(onFinished?: (accountId: string) => void): b
     // Accounts with an event since the snapshot request below went out; the
     // event is newer than whatever the snapshot says about them.
     const reported = new Set<string>();
-    const unlisten = listen<MailSyncActivityEvent>("mail-sync-activity", ({ payload }) => {
-      reported.add(payload.accountId);
+    const unlisten = listenNativeEvent<unknown>("mail-sync-activity", ({ payload }) => {
+      if (typeof payload !== "object" || payload === null) return;
+      const candidate = payload as { accountId?: unknown; active?: unknown };
+      if (typeof candidate.accountId !== "string" || !candidate.accountId || typeof candidate.active !== "boolean") return;
+      const { accountId, active } = candidate as MailSyncActivityEvent;
+      reported.add(accountId);
       setActiveAccounts((current) => {
-        if (current.has(payload.accountId) === payload.active) return current;
+        if (current.has(accountId) === active) return current;
         const next = new Set(current);
-        if (payload.active) next.add(payload.accountId);
-        else next.delete(payload.accountId);
+        if (active) next.add(accountId);
+        else next.delete(accountId);
         return next;
       });
-      if (!payload.active) onFinishedRef.current?.(payload.accountId);
-    });
-    // The launch sync may have started before this listener existed.
-    void unlisten
-      .then(() => mailClient.mailSyncActivity())
-      .then((accountIds) => {
+      if (!active) onFinishedRef.current?.(accountId);
+    }, {
+      task: "Mail sync activity",
+      // The launch sync may have started before this listener existed.
+      onReady: () => mailClient.mailSyncActivity().then((accountIds) => {
         if (disposed) return;
         const missed = accountIds.filter((accountId) => !reported.has(accountId));
         if (missed.length) setActiveAccounts((current) => new Set([...current, ...missed]));
-      })
-      .catch(logBackgroundFailure("Mail sync activity"));
+      }),
+    });
     return () => {
       disposed = true;
-      void unlisten.then((fn) => fn());
+      unlisten();
     };
   }, []);
 

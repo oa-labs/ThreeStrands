@@ -75,6 +75,76 @@ describe("native open listeners", () => {
     ]);
   });
 
+  it("reports a rejected calendar-file listener at once and cleans up safely", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const reason = new Error("listen failed");
+    vi.mocked(listen).mockRejectedValue(reason);
+    const onFiles = vi.fn();
+
+    const stop = listenForOpenedCalendarFiles(onFiles);
+    await settle();
+
+    expect(warn).toHaveBeenCalledWith("calendar-file-received listener failed:", reason);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(onFiles).not.toHaveBeenCalled();
+    expect(() => stop()).not.toThrow();
+    expect(() => stop()).not.toThrow();
+    await settle();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("does not drain calendar files after unsubscribing before the listener resolves", async () => {
+    let resolveListen: (unlisten: () => void) => void = () => {};
+    vi.mocked(listen).mockReturnValue(new Promise((resolve) => { resolveListen = resolve; }));
+    const unlisten = vi.fn();
+    vi.mocked(invoke).mockResolvedValue([opened]);
+    const onFiles = vi.fn();
+
+    const stop = listenForOpenedCalendarFiles(onFiles);
+    stop();
+    resolveListen(unlisten);
+    await settle();
+    await settle();
+
+    expect(unlisten).toHaveBeenCalledTimes(1);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(onFiles).not.toHaveBeenCalled();
+  });
+
+  it("reports a rejected mail-link listener at once and cleans up safely", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const reason = new Error("listen failed");
+    vi.mocked(listen).mockRejectedValue(reason);
+
+    const stop = listenForNativeMailLinks();
+    await settle();
+
+    expect(warn).toHaveBeenCalledWith("mail-link-received listener failed:", reason);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(() => stop()).not.toThrow();
+    await settle();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("does not drain mail links after unsubscribing before the listener resolves", async () => {
+    let resolveListen: (unlisten: () => void) => void = () => {};
+    vi.mocked(listen).mockReturnValue(new Promise((resolve) => { resolveListen = resolve; }));
+    const unlisten = vi.fn();
+    vi.mocked(invoke).mockResolvedValue(["mailto:jane@example.com"]);
+    const handler = vi.fn();
+    setMailtoHandler(handler);
+
+    const stop = listenForNativeMailLinks();
+    stop();
+    resolveListen(unlisten);
+    await settle();
+    await settle();
+
+    expect(unlisten).toHaveBeenCalledTimes(1);
+    expect(invoke).not.toHaveBeenCalled();
+    expect(handler).not.toHaveBeenCalled();
+  });
+
   it("does nothing outside the native app", () => {
     delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
     listenForOpenedCalendarFiles(vi.fn())();

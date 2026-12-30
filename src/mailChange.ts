@@ -44,12 +44,33 @@ export type MailChangedEvent = {
   snoozed: boolean;
 };
 
-/** Older emitters sent only the account id, meaning every visible mailbox. */
-export function normalizeMailChanged(payload: MailChangedEvent | string): MailChangedEvent {
+/**
+ * Validates an untrusted `unread-counts-changed` payload. Older emitters
+ * sent only the account id, meaning every visible mailbox. Otherwise the
+ * payload must be an object with a non-empty string `accountId`; the five
+ * flags are coerced strictly (`=== true`), so a missing or non-boolean flag
+ * becomes `false` rather than `undefined`, and partial flag additions stay
+ * tolerant. Returns `null` for anything else — including an empty-string
+ * account id — so callers skip the event instead of throwing or keying
+ * state by `undefined`.
+ */
+export function normalizeMailChanged(payload: unknown): MailChangedEvent | null {
   if (typeof payload === "string") {
-    return { accountId: payload, inbox: true, sent: true, trash: true, allMail: true, snoozed: true };
+    return payload
+      ? { accountId: payload, inbox: true, sent: true, trash: true, allMail: true, snoozed: true }
+      : null;
   }
-  return payload;
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return null;
+  const candidate = payload as { accountId?: unknown; inbox?: unknown; sent?: unknown; trash?: unknown; allMail?: unknown; snoozed?: unknown };
+  if (typeof candidate.accountId !== "string" || !candidate.accountId) return null;
+  return {
+    accountId: candidate.accountId,
+    inbox: candidate.inbox === true,
+    sent: candidate.sent === true,
+    trash: candidate.trash === true,
+    allMail: candidate.allMail === true,
+    snoozed: candidate.snoozed === true,
+  };
 }
 
 export function mergeMailChanged(left: MailChangedEvent, right: MailChangedEvent): MailChangedEvent {

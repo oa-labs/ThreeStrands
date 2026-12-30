@@ -1,6 +1,6 @@
-import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useState } from "react";
 import { errorMessage } from "./errors";
+import { listenNativeEvent } from "./nativeEvents";
 
 /** `pending` key for operations that only need a section-wide busy flag. */
 export const ANY_OPERATION = "*";
@@ -58,16 +58,7 @@ export function useLiveStatus(eventName: string, refresh: () => Promise<unknown>
   useEffect(() => {
     void refresh().catch(onError);
     if (!("__TAURI_INTERNALS__" in window)) return;
-    let disposed = false;
-    let unlisten: (() => void) | undefined;
-    void listen(eventName, () => void refresh().catch(onError)).then((stop) => {
-      if (disposed) stop();
-      else unlisten = stop;
-    });
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
+    return listenNativeEvent(eventName, () => void refresh().catch(onError), { onError });
   }, [eventName, onError, refresh]);
 }
 

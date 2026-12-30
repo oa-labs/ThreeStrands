@@ -6,6 +6,8 @@ import {
   mailChangeAffectsMailbox,
   mailChangeAffectsMailboxUnreadCounts,
   mailChangeAffectsUnreadCounts,
+  mergeMailChanged,
+  normalizeMailChanged,
   type MailChangedEvent,
 } from "./mailChange";
 
@@ -51,6 +53,73 @@ describe("createMailEventCoalescer", () => {
     coalescer.cancel();
     vi.advanceTimersByTime(MAIL_EVENT_MAX_WAIT_MS);
     expect(flush).not.toHaveBeenCalled();
+  });
+});
+
+describe("normalizeMailChanged", () => {
+  it("keeps the legacy string payload meaning every mailbox changed", () => {
+    expect(normalizeMailChanged("a@example.com")).toEqual({
+      accountId: "a@example.com", inbox: true, sent: true, trash: true, allMail: true, snoozed: true,
+    });
+  });
+
+  it("preserves each boolean flag, keeping false flags false", () => {
+    expect(normalizeMailChanged({
+      accountId: "a@example.com", inbox: true, sent: false, trash: true, allMail: false, snoozed: true,
+    })).toEqual({
+      accountId: "a@example.com", inbox: true, sent: false, trash: true, allMail: false, snoozed: true,
+    });
+    expect(normalizeMailChanged({
+      accountId: "a@example.com", inbox: false, sent: false, trash: false, allMail: false, snoozed: false,
+    })).toEqual({
+      accountId: "a@example.com", inbox: false, sent: false, trash: false, allMail: false, snoozed: false,
+    });
+  });
+
+  it("coerces missing or non-boolean flags to false instead of undefined", () => {
+    expect(normalizeMailChanged({ accountId: "a@example.com" })).toEqual({
+      accountId: "a@example.com", inbox: false, sent: false, trash: false, allMail: false, snoozed: false,
+    });
+    expect(normalizeMailChanged({
+      accountId: "a@example.com", inbox: 1, sent: "yes", trash: true, allMail: null, snoozed: {},
+    })).toEqual({
+      accountId: "a@example.com", inbox: false, sent: false, trash: true, allMail: false, snoozed: false,
+    });
+  });
+
+  it.each<unknown>([
+    null,
+    undefined,
+    42,
+    true,
+    [],
+    ["a@example.com"],
+    {},
+    { accountId: null },
+    { accountId: 123 },
+    { accountId: "" },
+    { accountId: true },
+    { inbox: true },
+    "",
+  ])("returns null for invalid payload %j", (payload) => {
+    expect(() => normalizeMailChanged(payload)).not.toThrow();
+    expect(normalizeMailChanged(payload)).toBeNull();
+  });
+
+  it("never feeds invalid values into merge or the filters", () => {
+    const valid = normalizeMailChanged({ accountId: "a@example.com", inbox: true });
+    expect(valid).not.toBeNull();
+    const merged = mergeMailChanged(valid!, { ...none, sent: true });
+    expect(merged).toEqual({ accountId: "a@example.com", inbox: true, sent: true, trash: false, allMail: false, snoozed: false });
+    expect(mailChangeAffectsUnreadCounts(merged)).toBe(true);
+    expect(mailChangeAffectsMailboxUnreadCounts(merged)).toBe(true);
+    // Callers skip null before merging or filtering, as the production
+    // handlers do; assert the guard pattern they rely on.
+    for (const payload of [null, {}, { accountId: 1 }]) {
+      const change = normalizeMailChanged(payload);
+      if (!change) continue;
+      throw new Error(`expected null for ${JSON.stringify(payload)}`);
+    }
   });
 });
 
