@@ -229,8 +229,10 @@ describe("IMAP account setup", () => {
     await confirmMapping();
     expect(mailClient.commitImapMailboxMapping).toHaveBeenCalled();
     expect(mailClient.finishImapAccountSetup).toHaveBeenCalledWith(account.email);
-    expect(vi.mocked(mailClient.commitImapMailboxMapping).mock.invocationCallOrder[0])
-      .toBeLessThan(vi.mocked(mailClient.finishImapAccountSetup).mock.invocationCallOrder[0]);
+    const commitOrder = vi.mocked(mailClient.commitImapMailboxMapping).mock.invocationCallOrder[0];
+    const finishOrder = vi.mocked(mailClient.finishImapAccountSetup).mock.invocationCallOrder[0];
+    if (commitOrder === undefined || finishOrder === undefined) throw new Error("expected both setup calls");
+    expect(commitOrder).toBeLessThan(finishOrder);
     expect(onConnected).toHaveBeenCalledWith(account);
   });
 

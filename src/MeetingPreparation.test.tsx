@@ -455,7 +455,10 @@ describe("MeetingPreparation", () => {
     expect(dialog.getByText("1 unverified suggestion was withheld.")).toBeInTheDocument();
 
     // Clicking a citation closes the dialog, navigates, and lets the user resume.
-    fireEvent.click(dialog.getAllByRole("button", { name: "Agenda thread" })[0]);
+    const agendaThread = dialog.getAllByRole("button", { name: "Agenda thread" })[0];
+    expect(agendaThread).toBeDefined();
+    if (!agendaThread) throw new Error("expected Agenda thread button");
+    fireEvent.click(agendaThread);
     expect(handlers.onOpenThread).toHaveBeenCalledWith("t1");
     expect(screen.queryByRole("dialog", { name: "Prepare Meeting Agenda" })).not.toBeInTheDocument();
 
@@ -467,14 +470,20 @@ describe("MeetingPreparation", () => {
     // Adding selected items calls saveMeetingAgenda, closes the dialog, and hands Undo to onAgendaSaved.
     fireEvent.click(resumed.getByRole("button", { name: "Add to Note" }));
     await waitFor(() => expect(saveAgenda).toHaveBeenCalledTimes(1));
-    expect(saveAgenda.mock.calls[0][6]).toEqual([
+    const saveCall = saveAgenda.mock.calls[0];
+    expect(saveCall).toBeDefined();
+    if (!saveCall) throw new Error("expected saveMeetingAgenda call");
+    expect(saveCall[6]).toEqual([
       "Approve Q4 creative — Finalize the deck before launch.",
       "Follow-up: Send the deck",
     ]);
     await waitFor(() => expect(onAgendaSaved).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole("dialog", { name: "Prepare Meeting Agenda" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Prepare Agenda…" })).toBeInTheDocument();
-    await act(async () => { await onAgendaSaved.mock.calls[0][0].undo(); });
+    const savedAgenda = onAgendaSaved.mock.calls[0]?.[0];
+    expect(savedAgenda).toBeDefined();
+    if (!savedAgenda) throw new Error("expected saved agenda");
+    await act(async () => { await savedAgenda.undo(); });
     expect(undoAgenda).toHaveBeenCalledTimes(1);
   });
 });

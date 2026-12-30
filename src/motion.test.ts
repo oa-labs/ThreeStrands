@@ -43,7 +43,7 @@ describe("interface motion", () => {
       if (declaration.value.includes("infinite")) return;
       const [duration] = durationMs(declaration.value);
       // A highlight pulse fades out slowly enough to be noticed; it still only animates opacity.
-      const name = declaration.value.split(" ")[0];
+      const name = declaration.value.split(" ")[0] ?? "";
       const limit = landscapeAnimations.has(name) ? 22_000 : /-pulse\b/.test(declaration.value) ? 600 : 200;
       expect(duration, declaration.parent?.toString()).toBeLessThanOrEqual(limit);
       // `both`/`forwards` would pin the final keyframe (e.g. a transform)

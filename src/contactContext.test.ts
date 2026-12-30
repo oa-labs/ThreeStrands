@@ -3,7 +3,12 @@ import { describeActivity, estimateCadence, isColleagueAddress } from "./contact
 import type { ContactActivity } from "./domain";
 
 const local = (year: number, month: number, day: number) => new Date(year, month - 1, day, 15).toISOString();
-const monthlyReports = Array.from({ length: 12 }, (_, index) => local(2026, index + 1, [3, 6, 2, 7, 4, 3, 2, 10, 9, 2, 5, 2][index]));
+const monthlyReportDays = [3, 6, 2, 7, 4, 3, 2, 10, 9, 2, 5, 2];
+const monthlyReports = Array.from({ length: 12 }, (_, index) => {
+  const day = monthlyReportDays[index];
+  if (day === undefined) throw new Error(`expected monthly report day ${index}`);
+  return local(2026, index + 1, day);
+});
 const activity = (overrides: Partial<ContactActivity> = {}): ContactActivity => ({
   sentCount: 6, receivedCount: 25, threadCount: 1, firstAt: local(2024, 10, 4), lastSentAt: local(2026, 3, 4),
   recentReceivedAt: monthlyReports.slice(0, 10).reverse(), ...overrides,
@@ -17,7 +22,9 @@ describe("estimateCadence", () => {
   });
 
   it("treats a same-day back-and-forth as one arrival", () => {
-    const withBurst = [...monthlyReports.slice(0, 10), new Date(new Date(monthlyReports[9]).getTime() + 3_600_000).toISOString()];
+    const latest = monthlyReports[9];
+    if (!latest) throw new Error("expected tenth monthly report");
+    const withBurst = [...monthlyReports.slice(0, 10), new Date(new Date(latest).getTime() + 3_600_000).toISOString()];
     expect(estimateCadence(withBurst, now)?.label).toBe("monthly");
   });
 

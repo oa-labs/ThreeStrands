@@ -351,7 +351,7 @@ describe("AvailabilitySettings profiles", () => {
 
     fireEvent.change(name, { target: { value: " Elders " } });
     fireEvent.keyDown(name, { key: "Enter" });
-    expect(latest.profiles.otherProfiles[0].name).toBe("Elders");
+    expect(latest.profiles.otherProfiles[0]?.name).toBe("Elders");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
@@ -400,6 +400,7 @@ describe("AvailabilitySettings profiles", () => {
 
   it("stops adding profiles at the limit", () => {
     const template = withChurch.otherProfiles[0];
+    if (!template) throw new Error("expected template profile");
     renderWithProfiles({
       ...withChurch,
       otherProfiles: Array.from({ length: MAX_AVAILABILITY_PROFILES - 2 }, (_, index) => ({ ...template, id: `p${index}`, name: `Profile ${index}` })),
@@ -413,7 +414,9 @@ describe("AvailabilitySettings profiles", () => {
 
 describe("makeDefaultAvailabilityProfile", () => {
   it("keeps an account that chose the old default on its hours", () => {
-    const profiles = { ...withChurch, otherProfiles: [...withChurch.otherProfiles, { ...withChurch.otherProfiles[0], id: "board", name: "Board" }] };
+    const churchProfile = withChurch.otherProfiles[0];
+    if (!churchProfile) throw new Error("expected church profile");
+    const profiles = { ...withChurch, otherProfiles: [...withChurch.otherProfiles, { ...churchProfile, id: "board", name: "Board" }] };
     const next = makeDefaultAvailabilityProfile(basePreferences, profiles, "board");
     // home@example.com chose Church, which keeps its id and hours.
     expect(next.profiles.accountDefaults).toEqual({ "home@example.com": "church" });

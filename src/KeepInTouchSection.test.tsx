@@ -91,7 +91,9 @@ describe("KeepInTouchSection errors", () => {
     fireEvent.change(within(dialog).getByLabelText("Until Date"), { target: { value: until } });
     fireEvent.submit(dialog.querySelector("form")!);
     await waitFor(() => expect(snooze).toHaveBeenCalledTimes(1));
-    expect(snooze.mock.calls[0][1]).toContain(until);
+    const firstCall = snooze.mock.calls[0];
+    if (!firstCall) throw new Error("expected a snooze call");
+    expect(firstCall[1]).toContain(until);
     expect(screen.queryByRole("dialog", { name: "Snooze Until Date" })).not.toBeInTheDocument();
   });
 

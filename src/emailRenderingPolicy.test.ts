@@ -111,6 +111,7 @@ describe("email rendering numeric policy", () => {
     expect(sanitizeCssDeclaration("width", `${EMAIL_CSS_LIMITS.maxAbsolutePx}px`)).toBe(`${EMAIL_CSS_LIMITS.maxAbsolutePx}px`);
     expect(sanitizeCssDeclaration("width", `${EMAIL_CSS_LIMITS.maxAbsolutePx + 1}px`)).toBeNull();
     for (const [property, color] of [["border-left", "rgb(221, 221, 221)"], ["border", "#ddd"]]) {
+      if (!property || !color) throw new Error("expected a CSS property and color");
       expect(sanitizeCssDeclaration(property, `${EMAIL_CSS_LIMITS.maxAbsolutePx - 1}px solid ${color}`)).toBe(`${EMAIL_CSS_LIMITS.maxAbsolutePx - 1}px solid ${color}`);
       expect(sanitizeCssDeclaration(property, `${EMAIL_CSS_LIMITS.maxAbsolutePx}px solid ${color}`)).toBe(`${EMAIL_CSS_LIMITS.maxAbsolutePx}px solid ${color}`);
       expect(sanitizeCssDeclaration(property, `${EMAIL_CSS_LIMITS.maxAbsolutePx + 1}px solid ${color}`)).toBeNull();
@@ -417,6 +418,7 @@ describe("inline raster data URI policy", () => {
       ["data:image/webp;base64,UklGRg==", "data:image/webp;base64,UklGRg=="],
       ["data:image/avif;base64,AAAA", "data:image/avif;base64,AAAA"],
     ]) {
+      if (!input || !expected) throw new Error("expected a data URI and its parsed value");
       expect(parseInlineRasterDataUri(input)).toBe(expected);
     }
 

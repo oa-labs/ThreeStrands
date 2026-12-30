@@ -244,8 +244,10 @@ describe("ContactsWorkspace",()=>{
 
     it("shows group history, opens a conversation, and refreshes after removing a member",async()=>{
       const onOpenThread=vi.fn();
+      const janeEmail=jane.addresses[0];
+      if (!janeEmail) throw new Error("expected Jane Doe address");
       vi.mocked(mailClient.listContactGroups).mockResolvedValue([withMembers(board,jane.id)]);
-      vi.mocked(mailClient.contactGroupTimeline).mockResolvedValue([{threadId:"board-thread",accountId:"work",contactEmail:jane.addresses[0],subject:"Board plans",snippet:"Invite another person",sentAt:"2026-10-01T12:00:00Z",labels:[]}]);
+      vi.mocked(mailClient.contactGroupTimeline).mockResolvedValue([{threadId:"board-thread",accountId:"work",contactEmail:janeEmail,subject:"Board plans",snippet:"Invite another person",sentAt:"2026-10-01T12:00:00Z",labels:[]}]);
       vi.mocked(mailClient.removeContactGroupMembers).mockResolvedValue(board);
       render(<ContactsWorkspace onOpenThread={onOpenThread} onSaved={vi.fn()} initialView="groups" accountId="work"/>);
       const rail=await screen.findByRole("complementary",{name:"Group context"});

@@ -147,14 +147,16 @@ describe("Draft review", () => {
   it("applies only on request, saves the revision, and restores original subject and formatting with undo", async () => {
     const { body, ref } = setup();
     await reviewed();
+    const suggestion = result.suggestions[0];
+    if (!suggestion) throw new Error("expected a suggestion");
     expect(body.querySelector("strong")).toHaveTextContent("Let me know your thoughts.");
-    expect(screen.getByText(result.suggestions[0].reason)).toBeInTheDocument();
+    expect(screen.getByText(suggestion.reason)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Apply Revision" }));
     expect(body).toHaveTextContent(result.revisedBody);
-    expect(screen.getByText(result.suggestions[0].reason)).not.toBeVisible();
+    expect(screen.getByText(suggestion.reason)).not.toBeVisible();
     expect(screen.getByRole("button", { name: "Show Review" })).toHaveAttribute("aria-expanded", "false");
     fireEvent.click(screen.getByRole("button", { name: "Show Review" }));
-    expect(screen.getByText(result.suggestions[0].reason)).toBeVisible();
+    expect(screen.getByText(suggestion.reason)).toBeVisible();
     expect(screen.getByRole("button", { name: "Hide Review" })).toHaveAttribute("aria-expanded", "true");
     expect(mailClient.reviewDraft).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole("button", { name: "Hide Review" }));

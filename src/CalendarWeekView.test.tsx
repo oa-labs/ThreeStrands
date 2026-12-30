@@ -26,6 +26,15 @@ const calendars: CalendarOption[] = [
   { id: "primary", accountId: "jody@example.com", name: "jody@example.com", primary: true, selected: true, writable: true },
   { id: "holidays", accountId: "jody@example.com", name: "Holidays in United States", primary: false, selected: true, writable: false },
 ];
+const account = requiredAt(accounts, 0);
+const primaryCalendar = requiredAt(calendars, 0);
+const secondaryCalendar = requiredAt(calendars, 1);
+
+function requiredAt<T>(items: readonly T[], index: number): T {
+  const item = items[index];
+  if (item === undefined) throw new Error(`expected an item at index ${index}`);
+  return item;
+}
 
 type WeekViewOptions = Omit<Parameters<typeof CalendarWeekView>[0], "anchor" | "onAnchorChange">;
 
@@ -315,9 +324,9 @@ describe("CalendarWeekView", () => {
       { ...meeting, accountId: "other@example.com", title: "Other review" },
     ], errors: [] });
     renderWeek({ calendars: [
-      calendars[0], { ...calendars[1], selected: false },
-      { ...calendars[0], id: "team", name: "Team" },
-      { ...calendars[0], accountId: "other@example.com", name: "Other" },
+      primaryCalendar, { ...secondaryCalendar, selected: false },
+      { ...primaryCalendar, id: "team", name: "Team" },
+      { ...primaryCalendar, accountId: "other@example.com", name: "Other" },
     ] });
     const agenda = screen.getByRole("region", { name: "Today's agenda" });
     const work = await within(agenda).findByRole("button", { name: /Work review/ });
@@ -381,7 +390,7 @@ describe("CalendarWeekView", () => {
 
   it("says all calendar accounts in the header when every connected account contributes, naming them in the tooltip", () => {
     const { container } = renderWeek({
-      accounts: [...accounts, { ...accounts[0], email: "work@example.com" }],
+      accounts: [...accounts, { ...account, email: "work@example.com" }],
       calendars: [...calendars, { id: "work", accountId: "work@example.com", name: "Work", primary: true, selected: true, writable: true }],
     });
     const header = container.querySelector(".calendar-week-header")!;
@@ -415,7 +424,7 @@ describe("CalendarWeekView", () => {
 
   it("counts the accounts shown when another connected account has none selected, on the header and the Calendars button", () => {
     const { container } = renderWeek({
-      accounts: [...accounts, { ...accounts[0], email: "work@example.com" }],
+      accounts: [...accounts, { ...account, email: "work@example.com" }],
       calendars: [...calendars, { id: "work", accountId: "work@example.com", name: "Work", primary: true, selected: false, writable: true }],
     });
     const header = container.querySelector(".calendar-week-header")!;
@@ -435,8 +444,8 @@ describe("CalendarWeekView", () => {
       onToggleCalendar,
       accounts: [
         ...accounts,
-        { ...accounts[0], email: "work@example.com" },
-        { ...accounts[0], email: "caldav@example.com" },
+        { ...account, email: "work@example.com" },
+        { ...account, email: "caldav@example.com" },
       ],
       calendars: [
         ...calendars,
@@ -456,7 +465,7 @@ describe("CalendarWeekView", () => {
   });
 
   it("offers no Show All when every account shows a calendar, even with some calendars off", () => {
-    renderWeek({ calendars: [calendars[0], { ...calendars[1], selected: false }] });
+    renderWeek({ calendars: [primaryCalendar, { ...secondaryCalendar, selected: false }] });
     expect(within(screen.getByRole("complementary", { name: "Calendars" })).queryByRole("button", { name: "Show All" })).not.toBeInTheDocument();
   });
 
@@ -471,8 +480,9 @@ describe("CalendarWeekView", () => {
     const listScheduleEvents = vi.mocked(mailClient.listScheduleEvents);
     renderWeek();
     await waitFor(() => expect(listScheduleEvents).toHaveBeenCalledTimes(3));
-    expect(new Date(listScheduleEvents.mock.calls[0][0])).toEqual(new Date(2026, 8, 20));
-    expect(new Date(listScheduleEvents.mock.calls[0][1])).toEqual(new Date(2026, 8, 27));
+    const firstCall = requiredAt(listScheduleEvents.mock.calls, 0);
+    expect(new Date(firstCall[0])).toEqual(new Date(2026, 8, 20));
+    expect(new Date(firstCall[1])).toEqual(new Date(2026, 8, 27));
 
     fireEvent.click(screen.getByRole("button", { name: "Next Week (=)" }));
     await waitFor(() => expect(listScheduleEvents).toHaveBeenCalledTimes(6));
@@ -739,7 +749,7 @@ describe("CalendarWeekView", () => {
       renderWeek();
       const buttons = await calendarGrid().findAllByRole("button", { name: /^Daily standup/ });
       expect(buttons).toHaveLength(3);
-      fireEvent.click(buttons[1]);
+      fireEvent.click(requiredAt(buttons, 1));
       const details = screen.getByRole("region", { name: "Daily standup details" });
       fireEvent.click(within(details).getByRole("button", { name: "Delete Event" }));
       const confirmDialog = screen.getByRole("dialog", { name: "Delete Repeating Event" });
@@ -813,7 +823,7 @@ describe("CalendarWeekView", () => {
       renderWeek();
       const offsiteDays = await calendarGrid().findAllByRole("button", { name: "Offsite" });
       expect(offsiteDays).toHaveLength(2);
-      fireEvent.click(offsiteDays[0]);
+      fireEvent.click(requiredAt(offsiteDays, 0));
       fireEvent.click(within(screen.getByRole("region", { name: "Offsite details" })).getByRole("button", { name: "Edit Event" }));
       const form = screen.getByRole("dialog", { name: "Edit Event" });
       expect(within(form).getByLabelText("All Day")).toBeChecked();
@@ -1118,7 +1128,7 @@ describe("CalendarWeekView", () => {
     renderWeek({
       accounts: [
         ...accounts,
-        { ...accounts[0], email: "work@example.com" },
+        { ...account, email: "work@example.com" },
       ],
       calendars: [
         { id: "z", accountId: "jody@example.com", name: "Zed", primary: false, selected: false, writable: true },
@@ -1149,7 +1159,7 @@ describe("CalendarWeekView", () => {
 
   it("remembers which calendar accounts are collapsed across visits", async () => {
     const twoAccounts = {
-      accounts: [...accounts, { ...accounts[0], email: "work@example.com" }],
+      accounts: [...accounts, { ...account, email: "work@example.com" }],
       calendars: [...calendars, { id: "work", accountId: "work@example.com", name: "Work", primary: true, selected: true, writable: true }],
     };
     const toggle = (email: string) => within(screen.getByRole("complementary", { name: "Calendars" })).getByRole("button", { name: email });
@@ -1891,7 +1901,7 @@ describe("CalendarWeekView", () => {
       const block = await calendarGrid().findByRole("button", { name: /^Focus block/ });
       const columns = setupColumns();
       // Drag from Wed (col 3) 10:00 to Thu (col 4) 15:00.
-      dragEvent(block, columns[4], 4 * 120 + 60, 15 * 64);
+      dragEvent(block, requiredAt(columns, 4), 4 * 120 + 60, 15 * 64);
 
       const expectedStart = new Date(2026, 8, 24, 15, 0).toISOString();
       const expectedEnd = new Date(2026, 8, 24, 16, 0).toISOString();
@@ -1938,7 +1948,7 @@ describe("CalendarWeekView", () => {
       renderWeek();
       const block = await calendarGrid().findByRole("button", { name: /^Missed check-in/ });
       const columns = setupColumns();
-      dragEvent(block, columns[3], 3 * 120 + 60, 11 * 64, 9 * 64);
+      dragEvent(block, requiredAt(columns, 3), 3 * 120 + 60, 11 * 64, 9 * 64);
 
       await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({
         eventId: "primary:past",
@@ -1957,7 +1967,7 @@ describe("CalendarWeekView", () => {
       const block = await calendarGrid().findByRole("button", { name: /^Focus block/ });
       const columns = setupColumns();
       // Tue Sep 22 09:00 is before now (14:30).
-      dragEvent(block, columns[2], 2 * 120 + 60, 9 * 64);
+      dragEvent(block, requiredAt(columns, 2), 2 * 120 + 60, 9 * 64);
 
       expect(update).not.toHaveBeenCalled();
       expect(onNotice).toHaveBeenCalledWith({ message: "Meetings can only be moved to a future time." });
@@ -1972,7 +1982,7 @@ describe("CalendarWeekView", () => {
       renderWeek({ onNotice });
       const block = await calendarGrid().findByRole("button", { name: /^Focus block/ });
       const columns = setupColumns();
-      dragEvent(block, columns[4], 4 * 120 + 60, 15 * 64);
+      dragEvent(block, requiredAt(columns, 4), 4 * 120 + 60, 15 * 64);
 
       await waitFor(() => expect(onNotice).toHaveBeenCalledWith({ message: "Calendar write failed." }));
       expect(calendarGrid().getByRole("button", { name: /^Focus block/ })).toHaveStyle({ top: `${10 * 64}px` });
@@ -1988,7 +1998,7 @@ describe("CalendarWeekView", () => {
       renderWeek();
       const block = await calendarGrid().findByRole("button", { name: /^Focus block/ });
       const columns = setupColumns();
-      dragEvent(block, columns[4], 4 * 120 + 60, 15 * 64);
+      dragEvent(block, requiredAt(columns, 4), 4 * 120 + 60, 15 * 64);
 
       const dialog = await screen.findByRole("dialog", { name: "Move Event" });
       expect(within(dialog).getByText("Guests will be notified of the new time.")).toBeInTheDocument();
@@ -2000,7 +2010,7 @@ describe("CalendarWeekView", () => {
       expect(update).not.toHaveBeenCalled();
 
       // Drag again, hit failure, keep dialog open with alert, then succeed on retry.
-      dragEvent(block, columns[4], 4 * 120 + 60, 15 * 64);
+      dragEvent(block, requiredAt(columns, 4), 4 * 120 + 60, 15 * 64);
       const reopened = await screen.findByRole("dialog", { name: "Move Event" });
       fireEvent.click(within(reopened).getByRole("button", { name: "Move Event" }));
       expect(await within(reopened).findByRole("alert")).toHaveTextContent("Network timeout");
@@ -2018,7 +2028,7 @@ describe("CalendarWeekView", () => {
       renderWeek();
       const block = await calendarGrid().findByRole("button", { name: /^Focus block/ });
       const columns = setupColumns();
-      dragEvent(block, columns[4], 4 * 120 + 60, 15 * 64);
+      dragEvent(block, requiredAt(columns, 4), 4 * 120 + 60, 15 * 64);
 
       const dialog = await screen.findByRole("dialog", { name: "Move Event" });
       const allEvents = within(dialog).getByRole("button", { name: "All Events" });
@@ -2068,7 +2078,7 @@ describe("CalendarWeekView", () => {
           top: 10 * 64, left: 100, right: 200, bottom: 11 * 64, width: 100, height: 64, x: 100, y: 10 * 64, toJSON: () => ({}),
         } as DOMRect);
 
-        document.elementFromPoint = vi.fn(() => columns[6]);
+        document.elementFromPoint = vi.fn(() => requiredAt(columns, 6));
         fireEvent.pointerDown(block, { button: 0, pointerId: 1, clientX: 150, clientY: 10 * 64 });
         // Hold near the right edge inside the grid viewport (right = 840, bottom = 500).
         fireEvent.pointerMove(document.body, { pointerId: 1, clientX: columns.length * 120 - 10, clientY: 250 });
@@ -2076,7 +2086,7 @@ describe("CalendarWeekView", () => {
         // Now showing next week (Sep 27 – Oct 3); re-query the new columns and drop onto column 1 (Mon Sep 28) at 15:00.
         expect(screen.getByText("Mon 28")).toBeInTheDocument();
         const nextColumns = setupColumns();
-        document.elementFromPoint = vi.fn(() => nextColumns[1]);
+        document.elementFromPoint = vi.fn(() => requiredAt(nextColumns, 1));
         fireEvent.pointerUp(document.body, { pointerId: 1, clientX: 120 + 60, clientY: 15 * 64 });
         Reflect.deleteProperty(document, "elementFromPoint");
 

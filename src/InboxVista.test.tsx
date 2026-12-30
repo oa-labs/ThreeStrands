@@ -14,7 +14,9 @@ it("resolves account collisions through eight scenes independently of sidebar or
   const scenes = ids.map(id => inboxScene(ids, id));
   expect(new Set(scenes).size).toBe(8);
   expect(ids.map(id => inboxScene([...ids].reverse(), id))).toEqual(scenes);
-  expect(inboxScene([ids[3]], null)).toBe(inboxScene([ids[3]], ids[3]));
+  const third = ids[3];
+  if (!third) throw new Error("expected a fourth account");
+  expect(inboxScene([third], null)).toBe(inboxScene([third], third));
   expect(inboxScene([...ids, "z"], "z")).toBeLessThan(8);
 });
 

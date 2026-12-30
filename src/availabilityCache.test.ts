@@ -27,12 +27,18 @@ describe("availability cache", () => {
   it("keeps up to the limit of searches, dropping the least recently used", () => {
     const keys = Array.from({ length: MAX_CACHED_AVAILABILITY_SEARCHES + 1 }, (_, index) => availabilityKey({ index }));
     keys.slice(0, MAX_CACHED_AVAILABILITY_SEARCHES).forEach((each) => storeAvailability(each, result(each), 0));
+    const oldest = keys[0];
+    const second = keys[1];
+    const newest = keys[MAX_CACHED_AVAILABILITY_SEARCHES];
+    if (oldest === undefined || second === undefined || newest === undefined) {
+      throw new Error("expected cache keys at the start, middle, and end");
+    }
     // Reading the oldest makes it the most recent.
-    expect(readAvailability(keys[0], 0)).not.toBeNull();
-    storeAvailability(keys[MAX_CACHED_AVAILABILITY_SEARCHES], result("new"), 0);
-    expect(readAvailability(keys[0], 0)).not.toBeNull();
-    expect(readAvailability(keys[1], 0)).toBeNull();
-    expect(readAvailability(keys[MAX_CACHED_AVAILABILITY_SEARCHES], 0)).not.toBeNull();
+    expect(readAvailability(oldest, 0)).not.toBeNull();
+    storeAvailability(newest, result("new"), 0);
+    expect(readAvailability(oldest, 0)).not.toBeNull();
+    expect(readAvailability(second, 0)).toBeNull();
+    expect(readAvailability(newest, 0)).not.toBeNull();
   });
 
   it("keeps the view on a search's times across a new result for it, without making them newer", () => {

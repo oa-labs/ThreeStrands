@@ -74,6 +74,7 @@ describe("split inbox search shortcuts", () => {
     localStorage.setItem("threestrands.settings.selectedAccountId", "demo@example.com");
     const threads = await mailClient.listThreads();
     const [first, second] = threads;
+    if (!first || !second) throw new Error("expected at least two threads");
     vi.spyOn(mailClient, "listSplitInboxes").mockResolvedValue([{
       id: "work-split", name: "Work", matchKind: "label", matchValue: "work", sortOrder: 0,
       createdAt: "2026-03-01T00:00:00Z", accountId: "demo@example.com",
@@ -194,7 +195,9 @@ describe("split inbox search shortcuts", () => {
     fireEvent.blur(input);
     expect(localStorage.getItem(RECENT_SEARCHES_KEY)).toBeNull();
     const list = screen.getByRole("listbox", { name: "Inbox" });
-    fireEvent.click(within(list).getAllByRole("option")[0]);
+    const firstResult = within(list).getAllByRole("option")[0];
+    if (!firstResult) throw new Error("expected search result");
+    fireEvent.click(firstResult);
     expect(JSON.parse(localStorage.getItem(RECENT_SEARCHES_KEY) ?? "[]")).toEqual(["Welcome"]);
   });
 

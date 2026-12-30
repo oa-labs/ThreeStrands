@@ -47,13 +47,16 @@ describe("mobile Markdown preview", () => {
     const { container } = render(<NotePreview daily body={body} items={[]} disabled={false}
       onCheck={vi.fn()} onWiki={onWiki} onUrl={vi.fn()} />);
     const [linked, plain] = container.querySelectorAll(".meeting-item");
+    if (!linked || !plain) throw new Error("expected linked and plain meeting items");
     expect(linked.firstElementChild).toHaveTextContent("Library planning");
     expect(linked.children[1]).toHaveTextContent("9:00 am · Riley");
     expect(linked.querySelector("ul")).toHaveTextContent("Bring drawings");
     expect(plain.firstElementChild).toHaveTextContent("Community fair");
     expect(plain.children[1]).toHaveTextContent("All day");
     expect(screen.getByText("Ordinary meeting notes").closest("li")).not.toHaveClass("meeting-item");
-    fireEvent.click(screen.getAllByRole("button", { name: "Library planning" })[0]);
+    const libraryButton = screen.getAllByRole("button", { name: "Library planning" })[0];
+    if (!libraryButton) throw new Error("expected a Library planning button");
+    fireEvent.click(libraryButton);
     expect(onWiki).toHaveBeenCalledWith("Library planning");
   });
 

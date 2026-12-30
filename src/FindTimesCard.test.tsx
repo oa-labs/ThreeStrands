@@ -64,7 +64,9 @@ describe("FindTimesCard with a scheduling session", () => {
     await waitFor(() => expect(readSchedulingSession(key)?.adjustments.bounds).toMatchObject({ dayStart: "12:00", dayEnd: null }));
     const boxes = within(await screen.findByRole("group", { name: "Open times" })).getAllByRole("checkbox");
     // The first three are ticked by default; untick the first.
-    fireEvent.click(boxes[0]);
+    const firstBox = boxes[0];
+    if (!firstBox) throw new Error("expected a checkbox");
+    fireEvent.click(firstBox);
     await waitFor(() => expect(readSchedulingSession(key)?.selection?.selected).toHaveLength(2));
     view.unmount();
     clearAvailabilityCache();

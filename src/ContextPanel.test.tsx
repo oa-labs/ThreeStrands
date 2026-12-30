@@ -257,7 +257,7 @@ describe("ContextPanel",()=>{
     renderPanel({assist:<section aria-label="Brief">brief</section>,related:()=><section aria-label="Conversation tasks">tasks</section>});
     const panel=screen.getByRole("complementary",{name:"Conversation context"});
     await within(panel).findByRole("region",{name:"Recent emails"});
-    const regions=within(panel).getAllByRole("region").map((region)=>region.getAttribute("aria-label")??region.textContent?.split(/\d/)[0].trim());
+    const regions=within(panel).getAllByRole("region").map((region)=>region.getAttribute("aria-label")??region.textContent?.split(/\d/)[0]?.trim());
     expect(regions).toEqual(["About Bob Lee","Brief","Conversation tasks","Recent emails"]);
   });
 
@@ -286,10 +286,14 @@ describe("ContextPanel",()=>{
     expectContextRows(history);
     const rows=[...history.querySelectorAll(".context-row")];
     expect(rows.map((row)=>row.querySelector(".context-row-title")?.textContent)).toEqual(["Accepted: Offsite planning","Budget review","Automatic reply: Budget review"]);
-    expect(rows[0].querySelector(".lucide-calendar-check")).not.toBeNull();
-    expect(rows[1].querySelector(".lucide-mail")).not.toBeNull();
-    expect(rows[2]).toHaveClass("context-row-automatic");
-    expect(rows[2].querySelector(".lucide-bot")).not.toBeNull();
+    const firstRow=rows[0];
+    const secondRow=rows[1];
+    const thirdRow=rows[2];
+    if (!firstRow||!secondRow||!thirdRow) throw new Error("expected three context rows");
+    expect(firstRow.querySelector(".lucide-calendar-check")).not.toBeNull();
+    expect(secondRow.querySelector(".lucide-mail")).not.toBeNull();
+    expect(thirdRow).toHaveClass("context-row-automatic");
+    expect(thirdRow.querySelector(".lucide-bot")).not.toBeNull();
   });
 
   it("reads an email's kind only from a subject prefix mail clients write",()=>{
@@ -458,8 +462,12 @@ describe("ContextPanel",()=>{
     expect(rows()[3]).toHaveTextContent(/^Bob Lee/);
     expect(rows()[5]).toHaveTextContent(/^You/);
     expect(rows()[7]).toHaveTextContent(/^Bob Lee/);
-    expect(rows()[5]).toHaveTextContent(formatHistoryDate(longDetail.messages[2].sentAt));
-    fireEvent.click(rows()[5]);
+    const thirdMessage=longDetail.messages[2];
+    if (!thirdMessage) throw new Error("expected a third message");
+    const sixthRow=rows()[5];
+    if (!sixthRow) throw new Error("expected a sixth row");
+    expect(sixthRow).toHaveTextContent(formatHistoryDate(thirdMessage.sentAt));
+    fireEvent.click(sixthRow);
     expect(onShowMessage).toHaveBeenCalledWith("thread-1","m2");
     fireEvent.click(within(outline).getByRole("button",{name:"Show fewer"}));
     expect(rows()).toHaveLength(3);
@@ -555,7 +563,7 @@ describe("ContextPanel",()=>{
       const panel=screen.getByRole("complementary",{name:"Conversation context"});
       await within(panel).findByRole("region",{name:"Recent emails"});
       await within(panel).findByRole("region",{name:"About Bob Lee"});
-      const regions=within(panel).getAllByRole("region").map((region)=>region.getAttribute("aria-label")??region.textContent?.split(/\d/)[0].trim());
+      const regions=within(panel).getAllByRole("region").map((region)=>region.getAttribute("aria-label")??region.textContent?.split(/\d/)[0]?.trim());
       expect(regions).toEqual(["Before you send","About Bob Lee","Availability","Brief","Conversation tasks","Recent emails"]);
       // The brief stays open below the recipient rather than collapsing while replying.
       expect(within(panel).getByRole("region",{name:"Brief"})).toBeVisible();
@@ -622,7 +630,7 @@ describe("ContextPanel",()=>{
       const panel=screen.getByRole("complementary",{name:"Conversation context"});
       const from=await within(panel).findByRole("region",{name:"Recent emails"});
       await within(panel).findByRole("region",{name:"Sender checks"});
-      const regions=within(panel).getAllByRole("region").map((region)=>region.getAttribute("aria-label")??region.textContent?.split(/\d/)[0].trim());
+      const regions=within(panel).getAllByRole("region").map((region)=>region.getAttribute("aria-label")??region.textContent?.split(/\d/)[0]?.trim());
       expect(regions).toEqual(["About Launch News","Brief","Conversation tasks","Sender checks","Recent emails"]);
       expect(mailClient.senderHistory).toHaveBeenCalledWith("you@example.com",news,20);
       // One simple card: no separate sender card or statistics line.

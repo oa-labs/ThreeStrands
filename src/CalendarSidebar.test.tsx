@@ -214,7 +214,9 @@ describe("calendar sidebar", () => {
       "lee@example.com · Going",
       "sam@example.com",
     ]);
-    expect(within(rows[1]).getByText("· Not going")).toHaveAttribute("data-response-status", "declined");
+    const secondRow = rows[1];
+    if (!secondRow) throw new Error("expected a second attendee row");
+    expect(within(secondRow).getByText("· Not going")).toHaveAttribute("data-response-status", "declined");
     // Going is the expected answer and stays quiet; Not going, Maybe, and Awaiting stand out,
     // in the viewer and in the editor's guest column alike.
     for (const base of [".calendar-event-attendee-response", ".event-guest-response"]) {
@@ -371,7 +373,9 @@ describe("calendar sidebar", () => {
     expect(toggle).toHaveClass("calendar-event-attendees-toggle");
     expect([...toggle.children].map((child) => child.tagName.toLowerCase())).toEqual(["svg", "span", "svg"]);
     expect(toggle.lastElementChild).toHaveClass("calendar-event-disclosure");
-    expect(toggle.children[1].querySelector("svg")).toBeNull();
+    const secondChild = toggle.children[1];
+    if (!secondChild) throw new Error("expected a second summary child");
+    expect(secondChild.querySelector("svg")).toBeNull();
     expect(declarations(".calendar-event-attendees > .calendar-event-attendees-toggle")).toMatchObject({
       "grid-template-columns": "var(--event-detail-icon-column) minmax(0, 1fr) auto",
     });
@@ -472,16 +476,22 @@ describe("calendar sidebar", () => {
     render(<CalendarSidebar onClose={vi.fn()} onOpenSettings={vi.fn()} />);
     await screen.findByRole("complementary", { name: "Schedule" });
     await waitFor(() => expect(dayRequests(listEvents)).toHaveLength(1));
-    const initialTimeMin = dayRequests(listEvents)[0][0];
+    const initialRequest = dayRequests(listEvents)[0];
+    if (!initialRequest) throw new Error("expected the initial day request");
+    const initialTimeMin = initialRequest[0];
 
     fireEvent.keyDown(window, { key: "-" });
     await waitFor(() => expect(dayRequests(listEvents)).toHaveLength(2));
-    const previousTimeMin = dayRequests(listEvents)[1][0];
+    const previousRequest = dayRequests(listEvents)[1];
+    if (!previousRequest) throw new Error("expected the previous day request");
+    const previousTimeMin = previousRequest[0];
     expect(new Date(previousTimeMin).getTime()).toBeLessThan(new Date(initialTimeMin).getTime());
 
     fireEvent.keyDown(window, { key: "=" });
     await waitFor(() => expect(dayRequests(listEvents)).toHaveLength(3));
-    expect(dayRequests(listEvents)[2][0]).toBe(initialTimeMin);
+    const nextRequest = dayRequests(listEvents)[2];
+    if (!nextRequest) throw new Error("expected the next day request");
+    expect(nextRequest[0]).toBe(initialTimeMin);
   });
 
   function renderSwipeSidebar() {
@@ -493,7 +503,11 @@ describe("calendar sidebar", () => {
       />,
     );
     const sidebar = screen.getByRole("complementary", { name: "Schedule" });
-    const dayOf = (call: number) => new Date(listEvents.mock.calls[call][0]).getTime();
+    const dayOf = (call: number) => {
+      const request = listEvents.mock.calls[call];
+      if (!request) throw new Error(`expected schedule request ${call}`);
+      return new Date(request[0]).getTime();
+    };
     return { listEvents, sidebar, dayOf };
   }
 
@@ -849,8 +863,10 @@ describe("calendar sidebar creating events", () => {
     expect(column.querySelector(".calendar-create-selection")).toBeNull();
     cleanup();
 
+    const primaryCalendar = createScope.calendars[0];
+    if (!primaryCalendar) throw new Error("expected a primary calendar");
     render(<CalendarSidebar onClose={vi.fn()} onOpenSettings={vi.fn()}
-      calendarScope={{ ...createScope, calendars: [{ ...createScope.calendars[0], writable: false }] }}
+      calendarScope={{ ...createScope, calendars: [{ ...primaryCalendar, writable: false }] }}
       initialDate={createDay} />);
     const readOnlyColumn = screen.getByRole("group", { name: /Wednesday/ });
     press(readOnlyColumn, 9 * 60);
@@ -895,9 +911,11 @@ describe("calendar sidebar creating events", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Create Event" }));
 
     await waitFor(() => expect(create).toHaveBeenCalled());
-    expect(create.mock.calls[0][0]).toMatchObject({ title: "Focus time", accountId: "you@example.com", calendarId: "primary" });
-    expect(create.mock.calls[0][0].start).toBe(new Date(2026, 9, 28, 13).toISOString());
-    expect(create.mock.calls[0][0].end).toBe(new Date(2026, 9, 28, 14).toISOString());
+    const createdCall = create.mock.calls[0];
+    if (!createdCall) throw new Error("expected a create call");
+    expect(createdCall[0]).toMatchObject({ title: "Focus time", accountId: "you@example.com", calendarId: "primary" });
+    expect(createdCall[0].start).toBe(new Date(2026, 9, 28, 13).toISOString());
+    expect(createdCall[0].end).toBe(new Date(2026, 9, 28, 14).toISOString());
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "New Event" })).not.toBeInTheDocument());
     await waitFor(() => expect(listEvents.mock.calls.length).toBeGreaterThan(callsBefore));
   });
@@ -905,7 +923,11 @@ describe("calendar sidebar creating events", () => {
   it("moves the day on a horizontal touch swipe but not on a tap", async () => {
     const { listEvents, column } = renderCreatingScope();
     await screen.findByText("No events scheduled.");
-    const dayOf = (call: number) => new Date(listEvents.mock.calls[call][0]).getTime();
+    const dayOf = (call: number) => {
+      const request = listEvents.mock.calls[call];
+      if (!request) throw new Error(`expected schedule request ${call}`);
+      return new Date(request[0]).getTime();
+    };
 
     fireEvent.pointerDown(column, { button: 0, pointerId: 1, pointerType: "touch", isPrimary: true, clientX: 100, clientY: 9 * HOUR_HEIGHT });
     fireEvent.pointerUp(column, { pointerId: 1, pointerType: "touch", isPrimary: true, clientX: 100, clientY: 9 * HOUR_HEIGHT });

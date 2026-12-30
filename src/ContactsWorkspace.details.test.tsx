@@ -490,7 +490,9 @@ describe("ContactsWorkspace",()=>{
     fireEvent.click(await screen.findByRole("button",{name:/Enhance With AI/}));
     await screen.findByText("I live in Boston.");
 
-    fireEvent.click(screen.getAllByRole("button",{name:"Use suggestion"})[0]);
+    const firstSuggestion = screen.getAllByRole("button",{name:"Use suggestion"})[0];
+    if (!firstSuggestion) throw new Error("expected suggestion button");
+    fireEvent.click(firstSuggestion);
 
     // Applying fills the draft in edit mode and saves nothing, so the
     // mail-derived person stays open under their derived id.

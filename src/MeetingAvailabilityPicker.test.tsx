@@ -40,9 +40,12 @@ describe("meeting rescheduling", () => {
     const suggestions = screen.getByRole("complementary", { name: "Suggested Times" });
     const time = new Intl.DateTimeFormat(undefined, { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
     const button = within(suggestions).getByRole("button");
-    expect(button.textContent).toContain(time.formatRange(Date.parse(result.candidates[0].start), Date.parse(result.candidates[0].end)));
+    const candidate = result.candidates[0];
+    expect(candidate).toBeDefined();
+    if (!candidate) throw new Error("expected candidate");
+    expect(button.textContent).toContain(time.formatRange(Date.parse(candidate.start), Date.parse(candidate.end)));
     fireEvent.click(button);
-    expect(select).toHaveBeenCalledWith(Date.parse(result.candidates[0].start), Date.parse(result.candidates[0].end));
+    expect(select).toHaveBeenCalledWith(Date.parse(candidate.start), Date.parse(candidate.end));
     expect(update).not.toHaveBeenCalled();
     expect(mailClient.meetingAvailability).toHaveBeenCalledWith(expect.objectContaining({
       eventId: "event", accountId: event.accountId, calendarId: "primary", attendees: ["alex@example.com", "sam@example.com"],
@@ -55,10 +58,15 @@ describe("meeting rescheduling", () => {
     render(picker(select));
     await screen.findByRole("img", { name: /alex@example.com: Busy/ });
     const button = screen.getAllByRole("button", { name: /^Select / })[40];
+    expect(button).toBeDefined();
+    if (!button) throw new Error("expected slot button");
     button.focus();
     expect(button).toHaveFocus();
     fireEvent.click(button);
-    const [start, end] = select.mock.calls[0];
+    const call = select.mock.calls[0];
+    expect(call).toBeDefined();
+    if (!call) throw new Error("expected selection call");
+    const [start, end] = call;
     expect(end - start).toBe(30 * 60_000);
     expect(new Date(start).toISOString()).toBe("2099-09-21T14:00:00.000Z");
   });
@@ -109,9 +117,12 @@ describe("meeting rescheduling", () => {
     expect(update).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith(event, "instance"));
+    const candidate = result.candidates[0];
+    expect(candidate).toBeDefined();
+    if (!candidate) throw new Error("expected candidate");
     expect(update).toHaveBeenCalledWith(expect.objectContaining({ title: "Updated planning", description: "New agenda", location: "Meeting room",
-      start: result.candidates[0].start.replace("Z", ".000Z"), end: result.candidates[0].end.replace("Z", ".000Z"), attendees: event.attendees }));
-    expect(vi.mocked(mailClient.meetingAvailability).mock.calls.at(-1)?.[0]).toMatchObject({ rangeStart: result.candidates[0].start.replace("Z", ".000Z"), rangeEnd: result.candidates[0].end.replace("Z", ".000Z") });
+      start: candidate.start.replace("Z", ".000Z"), end: candidate.end.replace("Z", ".000Z"), attendees: event.attendees }));
+    expect(vi.mocked(mailClient.meetingAvailability).mock.calls.at(-1)?.[0]).toMatchObject({ rangeStart: candidate.start.replace("Z", ".000Z"), rangeEnd: candidate.end.replace("Z", ".000Z") });
   });
 
   it("blocks saving when the fresh availability check fails", async () => {

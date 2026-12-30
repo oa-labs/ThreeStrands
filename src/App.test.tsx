@@ -229,10 +229,12 @@ describe("message cards", () => {
   ] as const)("quotes selected %s message text using %s / %s", async (kind, key, label, mode) => {
     const html = kind === "HTML";
     const original = await mailClient.getThread("welcome");
+    const originalMessage = original.messages[0];
+    if (!originalMessage) throw new Error("expected welcome thread message");
     const selected = "Selected <img> & passage";
     vi.spyOn(mailClient, "getThread").mockResolvedValue({
       ...original,
-      messages: [{ ...original.messages[0], bodyHtml: html ? "<p>Selected &lt;img&gt; &amp; passage</p>" : "", bodyText: selected }],
+      messages: [{ ...originalMessage, bodyHtml: html ? "<p>Selected &lt;img&gt; &amp; passage</p>" : "", bodyText: selected }],
     });
     const createDraft = vi.spyOn(mailClient, "createDraft");
     const saveDraft = vi.spyOn(mailClient, "saveDraft");
@@ -258,9 +260,11 @@ describe("message cards", () => {
     }
 
     const composer = await screen.findByRole("dialog", { name: mode === "forward" ? "Forward Message" : "Reply Message" });
-    expect(createDraft).toHaveBeenCalledWith(mode, original.messages[0].id, original.thread.accountId);
+    expect(createDraft).toHaveBeenCalledWith(mode, originalMessage.id, original.thread.accountId);
     await waitFor(() => expect(saveDraft).toHaveBeenCalled());
-    const saved = saveDraft.mock.calls[0][0];
+    const firstSave = saveDraft.mock.calls[0];
+    if (!firstSave) throw new Error("expected saveDraft call");
+    const saved = firstSave[0];
     if (mode === "forward") {
       expect(saved.forwardedContent?.text).toContain(`> ${selected}`);
       expect(saved.forwardedContent?.html).toContain('blockquote type="cite"');

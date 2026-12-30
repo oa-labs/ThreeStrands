@@ -27,7 +27,9 @@ describe("attachment thumbnail loading", () => {
     expect(get).toHaveBeenCalledTimes(EMAIL_IMAGE_LIMITS.maxConcurrentAttachmentThumbnails);
     await expect(loadAttachmentThumbnail("many", "overflow")).rejects.toThrow("queue is full");
     for (let i = 0; i < count; i++) {
-      releases[i](); await pending[i]; await Promise.resolve();
+      const release = releases[i];
+      if (!release) throw new Error(`expected release ${i}`);
+      release(); await pending[i]; await Promise.resolve();
     }
     await Promise.all(pending);
   });
@@ -69,6 +71,8 @@ describe("attachment thumbnail loading", () => {
     expect(await resizeAttachmentThumbnail("data:image/jpeg;base64,AAAA")).toBe("data:image/png;base64,AAAA");
     expect(drawImage).toHaveBeenCalledWith(instances[0], 0, 0, expectedWidth, expectedHeight);
     expect((toData.mock.instances[0] as HTMLCanvasElement).width).toBe(0);
-    expect(instances[0].src).toBe("");
+    const instance = instances[0];
+    if (!instance) throw new Error("expected a resized image");
+    expect(instance.src).toBe("");
   });
 });

@@ -27,18 +27,24 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }));
 
 const draft: Draft = baseDraft({ id: "draft-1", account: "first@example.com" });
 
-const accounts: Account[] = ["first@example.com", "second@example.com"].map((email, sortOrder) => ({
-  email,
-  displayName: null,
-  color: "#4285F4",
-  status: "connected",
-  provider: "gmail",
-  labelModel: "gmailLabels",
-  sortOrder,
-  connectedAt: "2026-01-01T00:00:00Z",
-  lastSyncedAt: null,
-  onThisDevice: true,
-}));
+function account(email: string, sortOrder: number): Account {
+  return {
+    email,
+    displayName: null,
+    color: "#4285F4",
+    status: "connected",
+    provider: "gmail",
+    labelModel: "gmailLabels",
+    sortOrder,
+    connectedAt: "2026-01-01T00:00:00Z",
+    lastSyncedAt: null,
+    onThisDevice: true,
+  };
+}
+
+const firstAccount = account("first@example.com", 0);
+const secondAccount = account("second@example.com", 1);
+const accounts: Account[] = [firstAccount, secondAccount];
 
 /** Renders a Composer on this file's two connected accounts; `props` overrides any default. */
 const renderComposer = (props: Parameters<typeof renderComposerWith>[0]) => renderComposerWith({ accounts, ...props });
@@ -48,6 +54,14 @@ function deferred<T>() {
   let reject!: (reason: Error) => void;
   const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
+}
+
+function mockArg<T>(mock: { mock: { calls: T[][] } }, index: number): T {
+  const call = mock.mock.calls[index];
+  if (!call) throw new Error(`expected call ${index}`);
+  const [arg] = call;
+  if (arg === undefined) throw new Error(`expected argument on call ${index}`);
+  return arg;
 }
 
 describe("Composer signatures", () => {
@@ -260,7 +274,7 @@ describe("Composer signatures", () => {
     const ref = createRef<ComposerHandle>();
     vi.spyOn(mailClient, "setDraftAccount").mockImplementation(async (_id, account) => ({ ...draft, account, body: "My message", bodyHtml: "My message", signature: draftSignatureSnapshot(short, true), revision: 3 }));
     renderComposer({ ref, draft: { ...draft, body: "My message", signature: draftSignatureSnapshot(full, true) }, signatures });
-    fireEvent.change(screen.getByRole("combobox", { name: "Send From" }), { target: { value: accounts[1].email } });
+    fireEvent.change(screen.getByRole("combobox", { name: "Send From" }), { target: { value: secondAccount.email } });
     await waitFor(() => expect(screen.getByRole("textbox", { name: "Message Signature" })).toHaveTextContent(/^Alex$/));
     await act(async () => { await ref.current!.flush(); });
     expect(screen.getByRole("textbox", { name: "Message Body" })).toHaveTextContent("My message");
@@ -392,8 +406,8 @@ describe("Composer From selector", () => {
 
   it("shows the account color dot in the From bar for multiple accounts and updates when switching", async () => {
     const coloredAccounts: Account[] = [
-      { ...accounts[0], color: "#4285f4" },
-      { ...accounts[1], color: "#34a853" },
+      { ...firstAccount, color: "#4285f4" },
+      { ...secondAccount, color: "#34a853" },
     ];
     vi.spyOn(mailClient, "setDraftAccount").mockResolvedValue({
       ...draft,
@@ -411,8 +425,8 @@ describe("Composer From selector", () => {
 
   it("shows the account color dot in the static From line for replies when multiple accounts exist", () => {
     const coloredAccounts: Account[] = [
-      { ...accounts[0], color: "#4285f4" },
-      { ...accounts[1], color: "#34a853" },
+      { ...firstAccount, color: "#4285f4" },
+      { ...secondAccount, color: "#34a853" },
     ];
     const { container } = renderComposer({ draft: { ...draft, mode: "reply" }, accounts: coloredAccounts });
     const from = container.querySelector(".compose-from");
@@ -421,7 +435,7 @@ describe("Composer From selector", () => {
   });
 
   it("omits the account color dot in the From bar when only one account is connected", () => {
-    const { container } = renderComposer({ draft, accounts: [accounts[0]] });
+    const { container } = renderComposer({ draft, accounts: [firstAccount] });
     expect(container.querySelector(".compose-from .account-dot")).toBeNull();
   });
 });
@@ -660,7 +674,7 @@ describe("Composer pasted links", () => {
     fireEvent.paste(editor, { clipboardData: { files: [], getData: (type: string) => type === "text/plain" ? text : "" } });
     expect(editor.querySelector("table thead th")).toHaveTextContent("#");
     expect(editor.querySelector("tbody td strong")).toHaveTextContent("1");
-    expect(editor.querySelectorAll<HTMLElement>("th")[1].style.textAlign).toBe("center");
+    expect(editor.querySelectorAll<HTMLElement>("th")[1]?.style.textAlign).toBe("center");
     await act(async () => { await vi.advanceTimersByTimeAsync(300); });
     expect(mailClient.saveDraft).toHaveBeenCalledWith(expect.objectContaining({
       body: expect.stringContaining("| # | Epic | Hours |\n| --- | --- | --- |\n| 1 | Alpha | 6–12 |"),
@@ -864,14 +878,14 @@ describe("Composer body input responsiveness", () => {
     void Promise.all([firstFlush, secondFlush, thirdFlush]).then(finished);
     expect(saveDraft).toHaveBeenCalledTimes(1);
 
-    await act(async () => { first.resolve({ ...saveDraft.mock.calls[0][0], revision: 1, updatedAt: 10 }); });
+    await act(async () => { first.resolve({ ...mockArg<Draft>(saveDraft, 0), revision: 1, updatedAt: 10 }); });
     expect(saveDraft).toHaveBeenCalledTimes(2);
-    expect(saveDraft.mock.calls[1][0]).toMatchObject({
+    expect(mockArg<Draft>(saveDraft, 1)).toMatchObject({
       revision: 1, updatedAt: 10, subject: "Latest subject", body: "Latest version", bodyHtml: "<b>Latest version</b>",
     });
     expect(finished).not.toHaveBeenCalled();
 
-    await act(async () => { second.resolve({ ...saveDraft.mock.calls[1][0], revision: 2, updatedAt: 20 }); });
+    await act(async () => { second.resolve({ ...mockArg<Draft>(saveDraft, 1), revision: 2, updatedAt: 20 }); });
     const results = await Promise.all([firstFlush, secondFlush, thirdFlush]);
     expect(results.every((saved) => saved.revision === 2 && saved.body === "Latest version")).toBe(true);
     expect(screen.getByRole("status")).toHaveTextContent("Draft saved");
@@ -902,7 +916,7 @@ describe("Composer body input responsiveness", () => {
     fireEvent.input(editor);
     fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
     await act(async () => {});
-    expect(saveDraft.mock.calls[1][0]).toMatchObject({ revision: 0, subject: "Keep me", body: "Edits after failure" });
+    expect(mockArg<Draft>(saveDraft, 1)).toMatchObject({ revision: 0, subject: "Keep me", body: "Edits after failure" });
     expect(screen.queryByRole("alert")).toBeNull();
     const savedUnload = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(savedUnload);
@@ -932,10 +946,10 @@ describe("Composer body input responsiveness", () => {
     fireEvent.input(editor);
     act(() => { ref.current!.send(); ref.current!.send(); });
     expect(queueDraft).not.toHaveBeenCalled();
-    await act(async () => { first.resolve({ ...saveDraft.mock.calls[0][0], revision: 1 }); });
-    expect(saveDraft.mock.calls[1][0]).toMatchObject({ revision: 1, body: "Final text" });
+    await act(async () => { first.resolve({ ...mockArg<Draft>(saveDraft, 0), revision: 1 }); });
+    expect(mockArg<Draft>(saveDraft, 1)).toMatchObject({ revision: 1, body: "Final text" });
     expect(queueDraft).not.toHaveBeenCalled();
-    await act(async () => { second.resolve({ ...saveDraft.mock.calls[1][0], revision: 2 }); });
+    await act(async () => { second.resolve({ ...mockArg<Draft>(saveDraft, 1), revision: 2 }); });
     expect(queueDraft).toHaveBeenCalledExactlyOnceWith("draft-1", 2);
     expect(onQueued).toHaveBeenCalledExactlyOnceWith(item);
   });
@@ -951,7 +965,7 @@ describe("Composer body input responsiveness", () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(200); });
     }
     expect(saveDraft).toHaveBeenCalledTimes(1);
-    expect(saveDraft.mock.calls[0][0].body).toBe("Continuous input 14");
+    expect(mockArg<Draft>(saveDraft, 0).body).toBe("Continuous input 14");
     editor.textContent = "Unmounted change";
     fireEvent.input(editor);
     unmount();
@@ -996,7 +1010,9 @@ describe("Composer body input responsiveness", () => {
   it.each(["body", "image", "quote", "recipient", "subject", "attachment", "saved"])("keeps a reply with intentional %s content", async (change) => {
     const discard = vi.spyOn(mailClient, "discardDraft").mockResolvedValue();
     const push = vi.spyOn(mailClient, "pushDraft").mockResolvedValue();
-    const initial = { ...responseDrafts[0], revision: change === "saved" ? 1 : 0 };
+    const firstResponse = responseDrafts[0];
+    if (!firstResponse) throw new Error("expected a response draft");
+    const initial = { ...firstResponse, revision: change === "saved" ? 1 : 0 };
     vi.spyOn(mailClient, "saveDraft").mockImplementation(async (next) => ({ ...next, revision: next.revision + 1 }));
     vi.spyOn(mailClient, "attachFiles").mockResolvedValue({ ...initial, attachments: [{ id: "added", name: "notes.txt", mime: "text/plain", size: 12, ready: true, messageId: null, providerId: null }] });
     const ref = createRef<ComposerHandle>();
@@ -2541,7 +2557,7 @@ describe("Composer send options", () => {
     expect(within(dialog).getByText(/Recipients, message bodies, and attachments stay/)).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button",{name:"Send Later"}));
     await waitFor(() => expect(onQueued).toHaveBeenCalledWith(queued));
-    expect(save.mock.calls.at(-1)?.[0].subject).toBe("Saved before scheduling");expect(schedule.mock.calls[0][1]).toBe(1);expect(immediate).not.toHaveBeenCalled();expect(onClose).not.toHaveBeenCalled();
+    expect(save.mock.calls.at(-1)?.[0]?.subject).toBe("Saved before scheduling");expect(schedule.mock.calls[0]?.[1]).toBe(1);expect(immediate).not.toHaveBeenCalled();expect(onClose).not.toHaveBeenCalled();
   });
   it("requires an explicit offset for repeated times and Escape keeps the composer open",async () => {
     vi.spyOn(mailClient,"schedulingInfo").mockResolvedValue({deviceName:"Desktop",sharing:false});
@@ -2623,8 +2639,8 @@ describe("Composer sending-address picker", () => {
     vi.restoreAllMocks();
   });
 
-  const imapAccounts: Account[] = ["me@proton.me"].map((email) => ({
-    email,
+  const imapAccount: Account = {
+    email: "me@proton.me",
     displayName: null,
     color: "#6D4AFF",
     status: "connected",
@@ -2634,7 +2650,8 @@ describe("Composer sending-address picker", () => {
     connectedAt: "2026-01-01T00:00:00Z",
     lastSyncedAt: null,
     onThisDevice: true,
-  }));
+  };
+  const imapAccounts: Account[] = [imapAccount];
   const imapDraft: Draft = { ...draft, account: "me@proton.me" };
   const twoIdentities = [
     { address: "me@proton.me" },
@@ -2662,7 +2679,7 @@ describe("Composer sending-address picker", () => {
   it("combines accounts and aliases in one From menu and clears the alias when changing accounts", async () => {
     vi.spyOn(mailClient, "listIdentities").mockImplementation(async (account) => account === imapDraft.account ? twoIdentities : [{ address: "other@example.com" }]);
     const setAccount = vi.spyOn(mailClient, "setDraftAccount").mockResolvedValue({ ...imapDraft, account: "other@example.com", from: null, revision: 5 });
-    renderComposer({ draft: { ...imapDraft, from: "work@proton.me" }, accounts: [...imapAccounts, { ...imapAccounts[0], email: "other@example.com" }] });
+    renderComposer({ draft: { ...imapDraft, from: "work@proton.me" }, accounts: [...imapAccounts, { ...imapAccount, email: "other@example.com" }] });
     const picker = await screen.findByRole("combobox", { name: "Send From" });
     await waitFor(() => expect(within(picker).getByRole("option", { name: "Work <work@proton.me>" })).toBeInTheDocument());
     expect(screen.getAllByRole("combobox", { name: /From|Sending Address/ })).toHaveLength(1);

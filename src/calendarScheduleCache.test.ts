@@ -72,7 +72,9 @@ describe("removeFollowingFromScheduleCache", () => {
       timed("solo", "2026-10-15T09:00:00.000Z", null),
     ];
     await refreshScheduleCache(request, async () => ({ events, errors: [] }));
-    removeFollowingFromScheduleCache(events[1]);
+    const secondEvent = events[1];
+    if (!secondEvent) throw new Error("expected a second event");
+    removeFollowingFromScheduleCache(secondEvent);
     expect(readScheduleCache(request)?.events.map((event) => event.id)).toEqual([
       "w1",
       "w0",
@@ -96,9 +98,12 @@ describe("removeFollowingFromScheduleCache", () => {
       allDay("solo", "2026-10-08", null),
     ];
     await refreshScheduleCache(request, async () => ({ events, errors: [] }));
-    removeFollowingFromScheduleCache(events[3]);
+    const solo = events[3];
+    const second = events[1];
+    if (!solo || !second) throw new Error("expected all-day events");
+    removeFollowingFromScheduleCache(solo);
     expect(readScheduleCache(request)?.events.map((event) => event.id)).toEqual(["d1", "d2", "d3", "solo"]);
-    removeFollowingFromScheduleCache(events[1]);
+    removeFollowingFromScheduleCache(second);
     expect(readScheduleCache(request)?.events.map((event) => event.id)).toEqual(["d1", "solo"]);
   });
 });

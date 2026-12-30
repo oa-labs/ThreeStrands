@@ -11,7 +11,11 @@ const fixtures = JSON.parse(readFileSync("fixtures/daily-plan.json", "utf8")) as
   arrange: { name: string; body: string; order: ({ existing: number } | { new: string })[]; remove: number[]; expected: string }[];
 };
 const fill = (text: string) => Object.keys(fixtures.references).sort((a, b) => b.length - a.length)
-  .reduce((out, name) => out.replaceAll(`{${name}}`, noteReferenceHref(fixtures.references[name])), text);
+  .reduce((out, name) => {
+    const reference = fixtures.references[name];
+    if (!reference) throw new Error(`expected fixture reference ${name}`);
+    return out.replaceAll(`{${name}}`, noteReferenceHref(reference));
+  }, text);
 const normalize = (line: Expected) => ({ kind: line.kind, text: fill(line.text), marker: line.marker ?? null, checked: line.checked ?? false });
 
 describe("daily plan", () => {
@@ -52,7 +56,9 @@ describe("daily plan", () => {
     expect(() => planLine({ kind: "newTask", title: " " })).toThrow();
     const body = "## Plan\n\n- a\n  - nested\n- b\n";
     const section = parsePlan("n", body)!;
-    expect(removePlanLine(body, section.items[0].start, section.items[0].end)).toBe("## Plan\n\n- b\n");
-    expect(removePlanLine(body, section.items[1].start, section.items[1].end)).toBe("## Plan\n\n- a\n  - nested\n");
+    const [first, second] = section.items;
+    if (!first || !second) throw new Error("expected two plan items");
+    expect(removePlanLine(body, first.start, first.end)).toBe("## Plan\n\n- b\n");
+    expect(removePlanLine(body, second.start, second.end)).toBe("## Plan\n\n- a\n  - nested\n");
   });
 });
