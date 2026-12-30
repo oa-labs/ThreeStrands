@@ -25,6 +25,7 @@ function meetingParts(tokens: Token[]) {
     attendees.push(contact.tokens ?? []);
   }
   if (title.length) return { time: time.tokens ?? [], attendees, title };
+  return undefined;
 }
 
 export function renderPreview(body: string, items: NoteItem[], disabled: boolean, focused?: string, daily = false) {
@@ -84,6 +85,7 @@ export function renderPreview(body: string, items: NoteItem[], disabled: boolean
       tokenizer(source) {
         const match = expression.exec(source);
         if (match) return { type: "noteItem", raw: match[0], index: Number(match[1]) };
+        return undefined;
       },
       renderer(token) {
         const item = items[token.index as number];

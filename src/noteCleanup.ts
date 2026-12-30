@@ -72,9 +72,10 @@ function tightenSimpleLists(markdown: string): string {
 /** Restore imported bullet syntax and tighten simple lists. */
 export function cleanupNoteFormatting(markdown: string): string {
   const repaired = editRanges(markdown, ({ kind }, text) => {
-    if (kind !== "escapedBullet") return;
+    if (kind !== "escapedBullet") return undefined;
     const cleaned = text.replace(/^\\+-[ \t]+/, "- ").replace(/(?:[ \t]*(?:&#x20;|&#32;))+[ \t]*$/i, "");
     if (/^- \S/.test(cleaned) && !/^(?:-[ \t]*){3,}$/.test(cleaned)) return cleaned;
+    return undefined;
   });
   return tightenSimpleLists(repaired);
 }
@@ -89,5 +90,6 @@ export function applyNoteLayout(markdown: string, edits: readonly NoteLayoutEdit
   return editRanges(markdown, ({ line, kind }, text) => {
     const style = byLine.get(line);
     if (kind === "paragraph" && style && Object.hasOwn(LAYOUT_PREFIX, style)) return LAYOUT_PREFIX[style] + text;
+    return undefined;
   });
 }

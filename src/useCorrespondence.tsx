@@ -254,7 +254,7 @@ export function useCorrespondence(
     });
   }, [finishExit, reportExitError]);
   const start = useCallback(async (mode: ComposeMode | "editAsNew", messageId?: string, options?: ComposeOptions) => {
-    if (opening.current) return;
+    if (opening.current) return undefined;
     opening.current = true;
     draftOpenRequest.current++;
     try {
@@ -285,6 +285,7 @@ export function useCorrespondence(
     catch (e) {
       if (options?.standaloneReply) throw e;
       setError(String(e));
+      return undefined;
     }
     finally { opening.current = false; }
   }, [sourceId, sourceAccountId, selectedThreadId, activeAccountId]);

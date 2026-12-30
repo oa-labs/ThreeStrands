@@ -152,6 +152,7 @@ function makeController(
     error: "",
     pendingCount: snapshot.proposals.length,
     refresh: vi.fn().mockResolvedValue(undefined),
+    retryAiConfigSync: vi.fn(),
     toggleRunner: vi.fn().mockResolvedValue(true),
     updateConfig: vi.fn().mockResolvedValue(true),
     runAgent: vi.fn().mockResolvedValue(true),

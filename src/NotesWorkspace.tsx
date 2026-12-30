@@ -334,7 +334,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   useNoteChanges((change) => {
     setSearchRevision((value) => value + 1);
     if (change.kind === "publication") return loadPublished();
-    if (change.editor === conflictReview.current) return;
+    if (change.editor === conflictReview.current) return undefined;
     if (change.kind === "metadata") return Promise.all([loadRecent(), loadStarred()]);
 
     const open = openNoteId.current;
@@ -364,6 +364,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
       return Promise.all([loadStarred(), loadPublished(), linksChanged && loadLinks(open)]);
     }
     if (linksChanged) return loadLinks(note === null && affectsNote(change, open ?? "") ? null : open);
+    return undefined;
   });
   const pendingFocus = useRef<Extract<NotesRequest, { kind: "note" }> | null>(null);
   useEffect(() => { loadLinks(noteId); }, [noteId, loadLinks]);

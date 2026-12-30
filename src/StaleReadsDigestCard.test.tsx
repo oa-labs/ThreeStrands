@@ -98,17 +98,20 @@ function snapshotWith(proposals: InboxAgentProposal[]): InboxAgentsSnapshot {
 function controllerFor(snapshot: InboxAgentsSnapshot): InboxAgentsController {
   return {
     snapshot,
+    mcpProposals: [],
     loaded: true,
     busy: false,
     error: "",
     pendingCount: snapshot.proposals.length,
     refresh: vi.fn().mockResolvedValue(undefined),
+    retryAiConfigSync: vi.fn(),
     toggleRunner: vi.fn().mockResolvedValue(true),
     updateConfig: vi.fn().mockResolvedValue(true),
     runAgent: vi.fn().mockResolvedValue(true),
     runEnabled: vi.fn().mockResolvedValue(true),
     resolveProposals: vi.fn().mockResolvedValue(true),
     resolveProposal: vi.fn().mockResolvedValue(true),
+    resolveMcpProposal: vi.fn().mockResolvedValue(true),
     proposalsForThread: (tid) => snapshot.proposals.filter((p) => p.threadId === tid),
   };
 }

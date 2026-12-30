@@ -55,9 +55,10 @@ export function TodayDailyNote({ ref, date, active, statusSlot, onLeave, onOpenN
   const cancelReload = useCallback(() => { conflictVersion.current++; }, []);
   useEffect(() => { void reload(); return cancelReload; }, [reload, cancelReload]);
   useNoteChanges((change) => {
-    if (!affectsNote(change, noteId) || change.kind === "saved" || change.kind === "metadata") return;
+    if (!affectsNote(change, noteId) || change.kind === "saved" || change.kind === "metadata") return undefined;
     files.retry();
     if (change.note === undefined) return reload();
+    return undefined;
   });
   useEffect(() => { if (!active) void flush(); }, [active, flush]);
   const stale = editor.saveState.kind === "stale" ? editor.saveState : null;

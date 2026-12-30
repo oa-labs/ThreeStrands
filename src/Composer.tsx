@@ -154,9 +154,9 @@ export const Composer = forwardRef<ComposerHandle, {
   const readInlineImage = useCallback((attachmentId: string) => mailClient.readInlineImage(initial.id, attachmentId), [initial.id]);
 
   async function run<T>(action: () => Promise<T>) {
-    if (busyRef.current) return;
+    if (busyRef.current) return undefined;
     busyRef.current = true; setBusy(true); setError("");
-    try { return await action(); } catch (e) { setError(String(e)); }
+    try { return await action(); } catch (e) { setError(String(e)); return undefined; }
     finally { busyRef.current = false; if (mounted.current) setBusy(false); }
   }
   function close() {

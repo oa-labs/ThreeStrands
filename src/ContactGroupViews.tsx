@@ -252,6 +252,7 @@ export function ContactMemberPicker({
       }, 150);
       return () => { active = false; clearTimeout(timer); };
     }
+    return undefined;
     // Profiles can refresh after a save, merge, or connected address-book update.
   }, [ranked, profiles]);
   const rankById = new Map(rankings.map((item, index) => [item.id, index]));
@@ -300,6 +301,7 @@ export function ContactMemberPicker({
       else setEmails((current) => current.includes(email!) ? current : [...current, email!]);
     }
     if (already.length) setError(`Already in this group: ${already.join(", ")}`);
+    return undefined;
   };
   const submit = async () => {
     if (busy || !count) return;

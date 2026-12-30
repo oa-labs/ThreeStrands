@@ -251,7 +251,7 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
     if (loaded === false) throw new Error("Tasks could not be loaded.");
   }, [load]);
   const pull = usePullToRefresh(listRef, board ? undefined : refreshTasks);
-  useNoteChanges((change) => { if (affectsNoteTasks(change)) return loadNoteTasks(); });
+  useNoteChanges((change) => { if (affectsNoteTasks(change)) return loadNoteTasks(); return undefined; });
   const cancelLoads=useCallback(() => { loadGeneration.current++; noteLoadGeneration.current++; }, []);
   useEffect(() => { void load(); return cancelLoads; }, [load, refreshKey, cancelLoads]);
   const attachmentLoadSeq = useRef(0);

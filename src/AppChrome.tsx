@@ -267,6 +267,7 @@ export function Modal({
   useEscapeDismiss(dismiss);
   useLayoutEffect(() => {
     if (backdropRef.current) return registerModal(backdropRef.current, modalId);
+    return undefined;
   }, [modalId]);
 
   useEffect(() => {
