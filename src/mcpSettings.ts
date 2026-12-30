@@ -394,7 +394,7 @@ export const WORKSPACE_DATA_CHANGED_EVENT = "workspace-data-changed";
 
 export type WorkspaceDataKind = "tasks" | "notes";
 
-export type WorkspaceDataChangedPayload = { kind: WorkspaceDataKind };
+export type WorkspaceDataChangedPayload = { kind: WorkspaceDataKind; noteIds?: string[] };
 
 /** Emitted when an MCP calendar write changed the schedule, so the schedule views refresh without switching windows. */
 export const CALENDAR_SCHEDULE_CHANGED_EVENT = "calendar-schedule-changed";

@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { NotebookPen, NotebookText } from "lucide-react";
-import { mailClient } from "./data/client";
 import { ContextRow, ContextSection } from "./ContextSections";
 import { errorMessage } from "./errors";
 import { ICON_SIZE } from "./iconSizes";
-import { useNoteChanges } from "./noteMutations";
+import { affectsBacklinks, readNoteBacklinks, useNoteChanges } from "./noteMutations";
 import { noteReferenceKey, noteReferenceHref, type NoteBacklink, type NoteReference } from "./noteEntities";
 import { primaryMeetingNote } from "./meetingNoteEntry";
 
@@ -16,13 +15,15 @@ export function useNoteBacklinks(references: NoteReference[], refreshKey: string
   const [state, setState] = useState<{ key: string; rows: NoteBacklink[]; error?: string }>({ key: "", rows: [] });
   const [revision, setRevision] = useState(0);
   const key = references.map(noteReferenceKey).join(";");
-  const changed = useCallback(() => setRevision((v) => v + 1), []);
-  useNoteChanges(changed);
+  useNoteChanges(references.length ? (change) => {
+    const rows = state.key === key ? state.rows : [];
+    if (references.some((reference) => affectsBacklinks(change, reference, rows))) setRevision((value) => value + 1);
+  } : null);
   useEffect(() => {
     let active = true;
     setState((previous) => previous.error ? { ...previous, error: undefined } : previous);
     if (!references.length) return;
-    void Promise.all(references.map((reference) => mailClient.noteBacklinks(reference))).then((groups) => groups.flat().filter((row, index, rows) => rows.findIndex((other) => other.noteId === row.noteId) === index)).then((rows) => { if (active) setState({ key, rows }); }, (reason) => { if (active) setState((previous) => ({ key, rows: previous.key === key ? previous.rows : [], error: errorMessage(reason) })); });
+    void Promise.all(references.map(readNoteBacklinks)).then((groups) => groups.flat().filter((row, index, rows) => rows.findIndex((other) => other.noteId === row.noteId) === index)).then((rows) => { if (active) setState({ key, rows }); }, (reason) => { if (active) setState((previous) => ({ key, rows: previous.key === key ? previous.rows : [], error: errorMessage(reason) })); });
     return () => { active = false; };
     // Reference identity, independent of the caller's object allocation.
     // eslint-disable-next-line react-hooks/exhaustive-deps

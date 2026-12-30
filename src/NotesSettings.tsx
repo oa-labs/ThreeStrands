@@ -1,3 +1,4 @@
+import { notesChanged } from "./noteMutations";
 import { useEffect, useState } from "react";
 import type { NotesExportFolder, NotesExportOutcome, NotesImportProblem, NotesImportSummary, NotesStorage } from "./domain";
 import { mailClient } from "./data/client";
@@ -122,6 +123,7 @@ function NotesImport() {
     setBusy(true);
     try {
       const outcome = await mailClient.importNotes();
+      if (outcome.notes) void notesChanged(null);
       const files = outcome.files ? ` and ${count(outcome.files, "file", "files")}` : "";
       setMessage(`Imported ${count(outcome.notes, "note", "notes")}${files}.`);
       setFailed(outcome.problems);

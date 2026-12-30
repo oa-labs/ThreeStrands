@@ -1569,7 +1569,7 @@ export function App() {
           </Suspense>
         </ErrorBoundary>
       ) : null}
-      {rightWorkspace === "notes" ? <ErrorBoundary area="Notes" variant="side"><Suspense fallback={null}><NotesWorkspace request={notesRequest} onRequestConsumed={consumeNotesRequest} refreshKey={syncStatus?.lastSuccessfulSync ?? ""} onOpenContact={contactCardActions.onOpenContact} onOpenEntity={openEntityReference} onReturn={notesReturnMail ? () => { setRightWorkspace(null); setNotesReturnMail(false); } : undefined}
+      {rightWorkspace === "notes" ? <ErrorBoundary area="Notes" variant="side"><Suspense fallback={null}><NotesWorkspace request={notesRequest} onRequestConsumed={consumeNotesRequest} onOpenContact={contactCardActions.onOpenContact} onOpenEntity={openEntityReference} onReturn={notesReturnMail ? () => { setRightWorkspace(null); setNotesReturnMail(false); } : undefined}
         onOpenPublishingSettings={() => openSettingsAt("notes")} onOpenAiSettings={() => openSettingsAt("ai")} onOpenSyncSettings={() => openSettingsAt("replicatedSync")} onNotice={setNotice} noteFormattingAi={aiDraftAvailable}
         meetingPreparation={notePreparation} onMeetingPreparationChange={setNotePreparation} onPreparationVisibilityChange={setNotePreparationVisible}
         renderMeetingPreparation={(event, close, noteId) => renderPreparation("notes", noteId)(event, close)}

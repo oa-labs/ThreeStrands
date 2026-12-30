@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { mailClient } from "./data/client";
 import type { DailyPlan } from "./domain";
-import { errorMessage, logBackgroundFailure } from "./errors";
-import { useNoteChanges } from "./noteMutations";
+import { errorMessage } from "./errors";
+import { affectsNote, affectsNoteTasks, useNoteChanges } from "./noteMutations";
 
 /**
  * The plan in `date`'s daily note, read again whenever a note changes (here
@@ -27,10 +27,11 @@ export function useDailyPlan(date: string, refreshKey: string) {
   }, [date]);
   const cancel = useCallback(() => { version.current++; }, []);
   useEffect(() => {
-    void reload().catch(logBackgroundFailure("Daily plan"));
+    void reload();
     return cancel;
   }, [reload, refreshKey, cancel]);
-  const changed = useCallback(() => { void reload().catch(logBackgroundFailure("Daily plan")); }, [reload]);
-  useNoteChanges(changed);
+  useNoteChanges((change) => {
+    if (affectsNote(change, `daily:${date}`) || affectsNoteTasks(change)) return reload();
+  });
   return { plan: plan?.date === date ? plan : null, error, reload };
 }

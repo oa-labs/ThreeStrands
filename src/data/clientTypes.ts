@@ -577,7 +577,7 @@ export interface MailClient extends CorrespondenceClient {
   resolveNoteEvent(reference: NoteReference): Promise<ScheduleEvent | null>;
   noteDocument(id: string): Promise<NoteDocument>;
   noteTaskWarnings(): Promise<[string, string, string][]>;
-  listNoteTasks(): Promise<NoteTaskRecord[]>;
+  listNoteTasks(completed?: { start: string; end: string }): Promise<NoteTaskRecord[]>;
   patchNoteItem(id: string, marker: string, expected: string, checked?: boolean, task?: boolean): Promise<Note>;
   noteBacklinks(reference: NoteReference): Promise<NoteBacklink[]>;
   /** Meeting Recording settings; device-local, so never part of settings transfer. */

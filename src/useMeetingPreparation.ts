@@ -3,7 +3,7 @@ import { mailClient } from "./data/client";
 import type { MeetingContext, MeetingReadiness } from "./domain";
 import { errorMessage } from "./errors";
 import { noteReferenceKey, type NoteReference } from "./noteEntities";
-import { useNoteChanges } from "./noteMutations";
+import { affectsNoteContent, useNoteChanges } from "./noteMutations";
 import { MAX_READINESS_EVENTS } from "./meetingPrep";
 
 type Loaded<T> = { key: string; value: T | null; loading: boolean; error: string | null };
@@ -42,7 +42,7 @@ export function useMeetingPreparation(reference: NoteReference | null, refreshKe
   }, [requestKey, refreshKey, revision]);
   // Leaving the meeting, or unmounting, drops any answer still on its way.
   useEffect(() => () => { version.current++; }, [key]);
-  useNoteChanges(useCallback(() => setRevision((current) => current + 1), []));
+  useNoteChanges(reference ? (change) => { if (affectsNoteContent(change)) setRevision((current) => current + 1); } : null);
 
   const current = state.key === requestKey;
   return {
@@ -76,7 +76,7 @@ export function useMeetingReadiness(references: readonly NoteReference[], refres
     );
   }, [requestKey, refreshKey, revision]);
   useEffect(() => () => { version.current++; }, []);
-  useNoteChanges(useCallback(() => setRevision((current) => current + 1), []));
+  useNoteChanges(bounded.length ? (change) => { if (affectsNoteContent(change)) setRevision((current) => current + 1); } : null);
   const current = state.key === requestKey;
   return {
     rows: current ? state.value ?? [] : [],

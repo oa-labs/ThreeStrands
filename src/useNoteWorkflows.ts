@@ -1,3 +1,4 @@
+import { notesChanged } from "./noteMutations";
 import { useMemo, useState } from "react";
 import type { Message, ScheduleEvent, Thread, ThreadDetail, ThreadTask } from "./domain";
 import { addMeetingToDailyNote, addToNote, planningMeetingNote } from "./noteCapture";
@@ -70,6 +71,7 @@ export function useNoteWorkflows({
       while (await mailClient.findNoteByTitle(title)) title = `${task.title} (${++copy})`;
       const link = markdownEntityLink(task.title, { version: 1, kind: "task", id: task.id });
       const note = await mailClient.createNote(title, `${link}\n\n`);
+      void notesChanged(note.id, { kind: "saved", note, previous: null });
       openNote(note.id);
     } catch (reason) {
       setNotice({ message: errorMessage(reason) });
@@ -83,6 +85,7 @@ export function useNoteWorkflows({
       while (await mailClient.findNoteByTitle(title)) title = `${base} (${++copy})`;
       const link = markdownEntityLink(thread.subject || "(no subject)", { version: 1, kind: "conversation", id: thread.providerThreadId, account: thread.accountId });
       const note = await mailClient.createNote(title, `${answer}\n\nFrom ${link}\n`);
+      void notesChanged(note.id, { kind: "saved", note, previous: null });
       setNotice({ message: `Saved to note “${title}”`, action: { label: "Open Note", run: () => openNote(note.id) } });
     } catch (reason) {
       setNotice({ message: errorMessage(reason) });

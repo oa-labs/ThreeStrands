@@ -4,7 +4,7 @@ import { refreshSyncedData } from "./refreshSyncedData";
 import { usePullToRefresh } from "./usePullToRefresh";
 import { PullToRefreshStatus } from "./PullToRefreshStatus";
 import { noteTaskAsTask } from "./noteEntities";
-import { changeNoteItem, useNoteChanges } from "./noteMutations";
+import { affectsNoteTasks, changeNoteItem, useNoteChanges } from "./noteMutations";
 import { NoteBacklinks } from "./NoteEntityContext";
 import { readLocalStorage, useLocalStorageState } from "./useLocalStorageState";
 import type { CommandResult } from "./commands";
@@ -182,6 +182,7 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
   const [creatingTask, setCreatingTask] = useState(false);
   const [newTaskError, setNewTaskError] = useState<string | null>(null);
   const [lastAddedTitle, setLastAddedTitle] = useState<string | null>(null);
+  const [noteLoadError, setNoteLoadError] = useState<string | null>(null);
   const [noteWarnings, setNoteWarnings] = useState<[string, string, string][]>([]);
   const [requestedTaskId, setRequestedTaskId] = useState<string | null>(null);
   const [taskQuery, setTaskQuery] = useState("");
@@ -200,6 +201,21 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
   useEffect(() => clearCompletionToast, [clearCompletionToast]);
 
   const loadGeneration=useRef(0);
+  const noteLoadGeneration = useRef(0);
+  const loadNoteTasks = useCallback(async () => {
+    const generation = ++noteLoadGeneration.current;
+    try {
+      const [records, warnings] = await Promise.all([mailClient.listNoteTasks(), mailClient.noteTaskWarnings()]);
+      if (generation !== noteLoadGeneration.current) return true;
+      setTasks((current) => [...current.filter((task) => !task.noteSource), ...records.map(noteTaskAsTask)]);
+      setNoteWarnings(warnings);
+      setNoteLoadError(null);
+      return true;
+    } catch (reason) {
+      if (generation === noteLoadGeneration.current) setNoteLoadError(errorMessage(reason));
+      return false;
+    }
+  }, []);
   const load = useCallback(async () => {
     const generation=++loadGeneration.current;
     setLoading(true);
@@ -207,25 +223,23 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
     try {
       // Every account's goals load so an empty pane can name the accounts that do have goals.
       // Notes belong to no single account, so note tasks stay visible under any account scope.
-      const [nextTasks, allGoals, noteTasks, warnings] = await Promise.all([
+      const [nextTasks, allGoals, loadedNotes] = await Promise.all([
         mailClient.listTasks(accountId ?? undefined),
         mailClient.listGoals(),
-        mailClient.listNoteTasks(),
-        mailClient.noteTaskWarnings(),
+        loadNoteTasks(),
       ]);
       if (generation!==loadGeneration.current) return;
-      setTasks([...nextTasks, ...noteTasks.map(noteTaskAsTask)]);
-      setNoteWarnings(warnings);
+      setTasks((current) => [...nextTasks, ...current.filter((task) => task.noteSource)]);
       setGoals(accountId ? allGoals.filter((goal) => goal.accountId === accountId) : allGoals);
       setOtherAccountGoals(accountId ? goalCountsByOtherAccount(allGoals, accountId) : []);
-      return true;
+      return loadedNotes;
     } catch (reason) {
       if (generation===loadGeneration.current) setError(errorMessage(reason));
       return false;
     } finally {
       if (generation===loadGeneration.current) setLoading(false);
     }
-  }, [accountId]);
+  }, [accountId, loadNoteTasks]);
 
   const refreshTasks = useCallback(async () => {
     await saveQueue.current.catch(() => {});
@@ -237,8 +251,8 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
     if (loaded === false) throw new Error("Tasks could not be loaded.");
   }, [load]);
   const pull = usePullToRefresh(listRef, board ? undefined : refreshTasks);
-  useNoteChanges(load);
-  const cancelLoads=useCallback(() => { loadGeneration.current++; }, []);
+  useNoteChanges((change) => { if (affectsNoteTasks(change)) return loadNoteTasks(); });
+  const cancelLoads=useCallback(() => { loadGeneration.current++; noteLoadGeneration.current++; }, []);
   useEffect(() => { void load(); return cancelLoads; }, [load, refreshKey, cancelLoads]);
   const attachmentLoadSeq = useRef(0);
   const mountedRef = useRef(true);
@@ -840,6 +854,7 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
           {onCreateTask && (Boolean(accountId) || accountOptions.length > 0) ? <button type="button" className="btn task-add-button" onClick={startNew}><Plus size={ICON_SIZE.md} />Add Task…</button> : null}
         </div>
       </header>
+      {noteLoadError ? <p className="form-error" role="alert">{noteLoadError}</p> : null}
       {noteWarnings.map(([id, title, warning]) => <p key={id} className="form-error" role="alert">{title}: {warning}. Tasks from this note are unavailable. <button className="btn-link" onClick={() => onOpenNote?.(id)}>Open Note</button></p>)}
       {error ? <p className="form-error tasks-error" role="alert">
         <span>{error}</span>

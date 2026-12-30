@@ -1,6 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import type { MessageAttachment, ThreadDetail } from "./domain";
 import { logBackgroundFailure } from "./errors";
+import { WORKSPACE_DATA_CHANGED_EVENT, type WorkspaceDataChangedPayload } from "./mcpSettings";
 
 /** The most a task file can hold, as the native side allows. */
 export const MAX_TASK_ATTACHMENT_BYTES = 20 * 1024 * 1024;
@@ -11,14 +12,16 @@ export const TASK_ATTACHMENTS_CHANGED = "threestrands:task-attachments-changed";
 
 /**
  * Listens for local task attachment edits and (in the desktop app) replicated
- * sync completions that may bring peer attachment records or downloaded bytes.
+ * task changes that can include peer attachment records or downloaded bytes.
  */
 export function subscribeTaskAttachmentsChanged(onChange: () => void): () => void {
   window.addEventListener(TASK_ATTACHMENTS_CHANGED, onChange);
   let active = true;
   let stopSync: (() => void) | undefined;
   if ("__TAURI_INTERNALS__" in window) {
-    void listen("replicated-sync-status", () => onChange())
+    void listen<WorkspaceDataChangedPayload>(WORKSPACE_DATA_CHANGED_EVENT, ({ payload }) => {
+      if (active && payload?.kind === "tasks") onChange();
+    })
       .then((unlisten) => { if (active) stopSync = unlisten; else unlisten(); })
       .catch(logBackgroundFailure("Task attachment sync listener"));
   }

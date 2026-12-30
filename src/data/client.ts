@@ -299,7 +299,9 @@ export const tauriClient: MailClient = {
   resolveNoteEvent: (reference) => read("resolve_note_event", { reference }),
   noteDocument: (id) => read("note_document", { id }),
   noteTaskWarnings: () => read("note_task_warnings"),
-  listNoteTasks: () => read("list_note_tasks"),
+  listNoteTasks: (completed) => completed
+    ? read("list_note_tasks", { completedStart: completed.start, completedEnd: completed.end })
+    : read("list_note_tasks"),
   patchNoteItem: (id, marker, expected, checked, task) => complete("patch_note_item", { id, marker, expected, checked: checked ?? null, task: task ?? null }),
   noteBacklinks: (reference) => read("note_backlinks", { reference }),
   recordingSettings: () => read("recording_settings"),

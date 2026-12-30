@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { addMeetingToDailyNote, addToNote } from "./noteCapture";
 import { mailClient } from "./data/client";
-import { registerNoteOwner } from "./noteMutations";
+import { registerNoteOwner, subscribeNoteChanges } from "./noteMutations";
 import { writeNoteDraft } from "./noteDrafts";
 import type { Note } from "./domain";
 const note: Note = { id: "daily:2026-11-10", title: "2026-11-10", dailyDate: "2026-11-10", body: "Existing\n- [Conversation](reference)\n", createdAt: "created", updatedAt: "captured", trashed: false, trashedAt: null };
@@ -13,7 +13,7 @@ describe("Add to Note", () => {
   it("writes against the version it read after saving typing, and Undo hands back exactly what was written", async () => {
     const order: string[] = [];
     const flush = vi.fn(async () => { order.push("flush"); });
-    const stop = registerNoteOwner(note.id, { flush, unsaved: () => false, refresh: vi.fn(async () => undefined) });
+    const stop = registerNoteOwner(note.id, { flush, unsaved: () => false });
     vi.spyOn(mailClient, "getNote").mockImplementation(async () => { order.push("read"); return { ...note, updatedAt: "before" }; });
     const add = vi.spyOn(mailClient, "addToNote").mockImplementation(async () => { order.push("write"); return addition(); });
     const undoWrite = vi.spyOn(mailClient, "undoAddToNote").mockResolvedValue(note);
@@ -38,14 +38,14 @@ describe("Add to Note", () => {
     vi.spyOn(mailClient, "addToNote").mockResolvedValue(addition({ added: false, attachments: [] }));
     const undoWrite = vi.spyOn(mailClient, "undoAddToNote");
     const changed = vi.fn();
-    window.addEventListener("threestrands-notes-changed", changed);
+    const stop = subscribeNoteChanges(changed);
     try {
       const result = await addToNote({ choice: { kind: "note", id: note.id }, ...request, quote: null, files: [] });
       expect(result.added).toBe(false);
       await result.undo();
       expect(undoWrite).not.toHaveBeenCalled();
       expect(changed).not.toHaveBeenCalled();
-    } finally { window.removeEventListener("threestrands-notes-changed", changed); }
+    } finally { stop(); }
   });
 
   it("Undo refuses, and says so, when the note changed after the addition", async () => {
@@ -64,7 +64,7 @@ describe("Add to Note", () => {
 
   it("waits for the editor's save and refuses unresolved typing", async () => {
     const flush = vi.fn(async () => undefined);
-    const stop = registerNoteOwner(note.id, { flush, unsaved: () => true, refresh: vi.fn(async () => undefined) });
+    const stop = registerNoteOwner(note.id, { flush, unsaved: () => true });
     const add = vi.spyOn(mailClient, "addToNote");
     try {
       await expect(addToNote({ choice: { kind: "note", id: note.id }, ...request })).rejects.toThrow("unsaved changes");
@@ -197,7 +197,7 @@ describe("adding a meeting to its day's note", () => {
 it("a guarded task mutation advances through its own editor flush, but not a stale card", async () => {
   const { changeNoteItem } = await import("./noteMutations");
   let version = "v1";
-  const stop = registerNoteOwner(note.id, { version: () => version, flush: async () => { version = "v2"; }, unsaved: () => false, refresh: vi.fn(async () => undefined) });
+  const stop = registerNoteOwner(note.id, { version: () => version, flush: async () => { version = "v2"; }, unsaved: () => false });
   const patch = vi.spyOn(mailClient, "patchNoteItem").mockResolvedValue(note);
   try {
     await changeNoteItem(note.id, "marker", "v1", { checked: true });

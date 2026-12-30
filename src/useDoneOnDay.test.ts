@@ -2,7 +2,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mailClient } from "./data/client";
 import type { CreatedScheduleEvent, DoneNote } from "./domain";
-import { NOTES_CHANGED } from "./noteMutations";
+import { notesChanged } from "./noteMutations";
 import { DONE_NOTES_LIMIT, useDoneOnDay } from "./useDoneOnDay";
 
 afterEach(() => vi.restoreAllMocks());
@@ -18,7 +18,7 @@ describe("useDoneOnDay", () => {
     await waitFor(() => expect(view.result.current.notes).toEqual([edited]));
     expect(read).toHaveBeenCalledWith(new Date(2026, 10, 17).toISOString(), new Date(2026, 10, 18).toISOString(), DONE_NOTES_LIMIT);
     read.mockResolvedValue([]);
-    act(() => window.dispatchEvent(new CustomEvent(NOTES_CHANGED)));
+    act(() => { void notesChanged(null); });
     await waitFor(() => expect(view.result.current.notes).toEqual([]));
   });
 
@@ -38,7 +38,7 @@ describe("useDoneOnDay", () => {
     await act(async () => finish([edited]));
     await waitFor(() => expect(view.result.current.notes).toEqual([edited]));
     read.mockImplementationOnce(() => new Promise(() => {}));
-    act(() => window.dispatchEvent(new CustomEvent(NOTES_CHANGED)));
+    act(() => { void notesChanged(null); });
     expect(read).toHaveBeenCalledTimes(3);
     expect(view.result.current.loading).toBe(false);
     expect(view.result.current.notes).toEqual([edited]);
