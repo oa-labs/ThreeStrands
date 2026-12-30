@@ -85,18 +85,35 @@ describe("native AI request controls", () => {
       config: { customEndpointId: "explicit", control: { customEndpointId: "explicit", price: { inputPerMillion: 5, outputPerMillion: 10 } } },
     });
   });
-  it("keeps the flat payload for legacy commands", async () => {
+  it("keeps the flat payload for the remaining legacy command", async () => {
     vi.mocked(invoke).mockResolvedValue(undefined);
     saveAiCustomEndpointId("default-endpoint");
-    await invokeAiFlat("summarize_recording", { id: "rec-1", provider: "custom", model: "m", endpoint: null, reasoning: "off" });
-    expect(invoke).toHaveBeenLastCalledWith("summarize_recording", {
-      id: "rec-1",
+    await invokeAiFlat("prepare_meeting_brief", { reference: { kind: "event", id: "evt-1" }, provider: "custom", model: "m", endpoint: null, reasoning: "off" });
+    expect(invoke).toHaveBeenLastCalledWith("prepare_meeting_brief", {
+      reference: { kind: "event", id: "evt-1" },
       provider: "custom",
       model: "m",
       endpoint: null,
       reasoning: "off",
       customEndpointId: "default-endpoint",
       control: { requestId: expect.any(String), price: null, customEndpointId: "default-endpoint" },
+    });
+  });
+  it("nests the config for summarize_recording and keeps id and options top-level", async () => {
+    vi.mocked(invoke).mockResolvedValue(undefined);
+    saveAiCustomEndpointId("default-endpoint");
+    await invokeAi("summarize_recording", { id: "rec-1", provider: "custom", model: "m", endpoint: null, reasoning: "off", options: { includeMyNotes: true, range: null, summaryInstructions: null } }, "rec-1");
+    expect(invoke).toHaveBeenLastCalledWith("summarize_recording", {
+      id: "rec-1",
+      options: { includeMyNotes: true, range: null, summaryInstructions: null },
+      config: {
+        provider: "custom",
+        model: "m",
+        endpoint: null,
+        customEndpointId: "default-endpoint",
+        reasoning: "off",
+        control: { requestId: expect.any(String), price: null, customEndpointId: "default-endpoint" },
+      },
     });
   });
   it.each([

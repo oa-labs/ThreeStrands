@@ -263,7 +263,10 @@ impl Database {
 
     /// Runs an operation while holding the writer connection guard.
     #[track_caller]
-    fn with_connection<R>(&self, work: impl FnOnce(&Connection) -> DbResult<R>) -> DbResult<R> {
+    pub(crate) fn with_connection<R>(
+        &self,
+        work: impl FnOnce(&Connection) -> DbResult<R>,
+    ) -> DbResult<R> {
         let connection = self.connection()?;
         work(&connection)
     }

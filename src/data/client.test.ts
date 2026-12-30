@@ -346,15 +346,19 @@ describe("native inbox-assistants contract", () => {
     ]);
     expect(calls[3]?.[0]).toBe("summarize_recording");
     expect(calls[3]?.[1]).toEqual({
-      control: { requestId: expect.any(String), price: null },
       id: "rec-1",
-      provider: "openai",
-      model: "gpt-4o",
-      endpoint: null,
-      reasoning: "default",
-      includeMyNotes: true,
-      range: { startMs: 0, endMs: 60_000 },
-      summaryInstructions: "Lead with decisions.",
+      options: {
+        includeMyNotes: true,
+        range: { startMs: 0, endMs: 60_000 },
+        summaryInstructions: "Lead with decisions.",
+      },
+      config: {
+        provider: "openai",
+        model: "gpt-4o",
+        endpoint: null,
+        reasoning: "default",
+        control: { requestId: expect.any(String), price: null },
+      },
     });
 
     await client.saveAdhocFollowThrough("2026-11-16", "2:15 PM", null, "op-2", {

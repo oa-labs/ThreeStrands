@@ -8,14 +8,14 @@
 use tauri::{Emitter, State};
 
 use crate::ai;
-use crate::db::recordings::{MeetingRecording, RecordingState};
+use crate::db::recordings::MeetingRecording;
 use crate::note_entities::NoteReference;
-use crate::recording::capture::{AudioInputDevice, SystemAudioSupport, Track};
+use crate::recording::capture::{AudioInputDevice, SystemAudioSupport};
 use crate::recording::permissions::{self, RecordingPermissions};
 #[cfg(target_os = "macos")]
 use crate::recording::policy;
+use crate::recording::runtime::RecordingTranscript;
 use crate::recording::runtime::{RecordingCapabilities, RecordingsUsage};
-use crate::recording::runtime::{RecordingTranscript, TranscriptSpeaker};
 use crate::recording::settings::{RecordingSettings, TranscriptionModelChoice};
 use crate::recording::transcribe::models::TranscriptionModelStatus;
 use crate::recording::RecordingStatus;
@@ -289,78 +289,28 @@ pub(crate) async fn latest_transcribed_recording(
     run_database_task(move || database.latest_transcribed_recording()).await
 }
 
-fn recap_segments_for(
-    database: &crate::db::Database,
-    recording: &MeetingRecording,
-    range: Option<ai::RecapTimeRange>,
-) -> Result<(bool, Vec<ai::RecapTranscriptSegment>), String> {
-    let speaker_labels = recording
-        .tracks
-        .iter()
-        .any(|track| track.track == Track::System && track.first_frame_offset_ms.is_some());
-    let rows = database
-        .transcript_rows(&recording.id)
-        .map_err(|e| e.to_string())?;
-    let segments = rows
-        .into_iter()
-        .filter(|row| !row.dropped_as_echo)
-        .enumerate()
-        .filter_map(|(index, row)| {
-            let start_ms = row.start_ms.max(0) as u64;
-            let end_ms = row.end_ms.max(row.start_ms).max(0) as u64;
-            if let Some(r) = range {
-                if start_ms < r.start_ms || start_ms > r.end_ms {
-                    return None;
-                }
-            }
-            let speaker = if speaker_labels {
-                Some(match row.track {
-                    Track::Mic => TranscriptSpeaker::You,
-                    Track::System => TranscriptSpeaker::Others,
-                })
-            } else {
-                None
-            };
-            let speaker_tag = if speaker_labels && row.track == Track::System {
-                row.speaker_label
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|tag| !tag.is_empty())
-                    .map(str::to_string)
-            } else {
-                None
-            };
-            Some(ai::RecapTranscriptSegment {
-                id: index + 1,
-                speaker,
-                speaker_tag,
-                start_ms,
-                end_ms,
-                text: row.text,
-            })
-        })
-        .collect();
-    Ok((speaker_labels, segments))
-}
-
 #[tauri::command]
 pub(crate) async fn recording_review_context(
     id: String,
     state: State<'_, AppState>,
 ) -> AppResult<RecordingReviewContext> {
     let database = state.database.clone();
-    run_database_task(move || -> Result<RecordingReviewContext, String> {
+    run_database_task(move || -> AppResult<RecordingReviewContext> {
         let recording = database
-            .recording(&id)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "This recording no longer exists.".to_string())?;
+            .recording(&id)?
+            .ok_or_else(|| AppError::from("This recording no longer exists."))?;
         let recap = database
-            .recording_recap_json(&id)
-            .map_err(|e| e.to_string())?
+            .recording_recap_json(&id)?
             .and_then(|json| serde_json::from_str::<ai::MeetingRecap>(&json).ok());
-        let (speaker_labels, segments) = recap_segments_for(&database, &recording, None)?;
-        let raw_bytes: usize = segments.iter().map(|s| s.text.len()).sum();
-        let over_budget = if segments.is_empty() {
+        // Notes are included so has_user_notes / notes_excluded_from_ai come
+        // from the same read; the probe still omits them, as before. No
+        // Transcribed gate: review context works for any recording.
+        let ctx =
+            crate::services::recordings::load_recap_context(&database, &recording, None, true)?;
+        let raw_bytes: usize = ctx.segments.iter().map(|s| s.text.len()).sum();
+        let has_user_notes = ctx.user_notes.is_some();
+        let notes_excluded_from_ai = ctx.notes_excluded_from_ai;
+        let over_budget = if ctx.segments.is_empty() {
             false
         } else {
             let probe = ai::MeetingRecapRequest {
@@ -371,25 +321,16 @@ pub(crate) async fn recording_review_context(
                 title: recording.title.clone(),
                 started_at: recording.started_at.clone(),
                 duration_ms: recording.duration_ms.max(0) as u64,
-                speaker_labels,
-                attendees: database.recording_attendees(&id).unwrap_or_default(),
-                own_addresses: Vec::new(),
-                own_names: Vec::new(),
-                segments,
+                speaker_labels: ctx.speaker_labels,
+                attendees: ctx.attendees,
+                own_addresses: ctx.own_addresses,
+                own_names: ctx.own_names,
+                segments: ctx.segments,
                 user_notes: None,
                 summary_instructions: None,
                 range: None,
             };
             ai::meeting_recap::build_recap_payload(&probe).is_err()
-        };
-        let (has_user_notes, notes_excluded_from_ai) = match recording.event_ref.as_ref() {
-            Some(reference) => {
-                let (notes, excluded) = database
-                    .occurrence_notes_for_recap(reference)
-                    .map_err(|e| e.to_string())?;
-                (notes.is_some(), excluded)
-            }
-            None => (false, false),
         };
         Ok(RecordingReviewContext {
             duration_ms: recording.duration_ms.max(0) as u64,
@@ -404,88 +345,29 @@ pub(crate) async fn recording_review_context(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub(crate) async fn summarize_recording(
     id: String,
-    provider: ai::AiProvider,
-    model: String,
-    endpoint: Option<String>,
-    custom_endpoint_id: Option<String>,
-    reasoning: Option<ai::Reasoning>,
-    include_my_notes: Option<bool>,
-    range: Option<ai::RecapTimeRange>,
-    summary_instructions: Option<String>,
-    control: Option<ai::requests::RequestControl>,
+    options: Option<crate::services::recordings::RecapOptions>,
+    config: super::ai::AiInvocationConfig,
     state: State<'_, AppState>,
 ) -> AppResult<ai::MeetingRecap> {
-    let api_key = ai::get_key_for(provider, custom_endpoint_id.as_deref())?
-        .ok_or_else(|| AppError::from("No AI API key configured"))?;
+    let api_key = config.required_api_key()?;
+    let super::ai::AiInvocationConfig {
+        provider,
+        model,
+        endpoint,
+        reasoning,
+        control,
+        ..
+    } = config;
     let database = state.database.clone();
     let rec_id = id.clone();
-    let include_notes = include_my_notes.unwrap_or(false);
-    let prepared = run_database_task(move || -> Result<ai::MeetingRecapRequest, String> {
-        let recording = database
-            .recording(&rec_id)
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| "This recording no longer exists.".to_string())?;
-        if recording.state != RecordingState::Transcribed {
-            return Err("This recording hasn't been transcribed yet.".into());
-        }
-        let (speaker_labels, segments) = recap_segments_for(&database, &recording, range)?;
-        if segments.is_empty() {
-            return Err("There are no transcript segments in that range to summarize.".into());
-        }
-        let mut attendees = database.recording_attendees(&rec_id).unwrap_or_default();
-        if let Some(reference) = recording.event_ref.as_ref() {
-            if let Ok(ctx) = database.meeting_context(reference, None, chrono::Utc::now()) {
-                if let Some(ev) = ctx.event {
-                    for attendee in ev.attendees {
-                        if !attendees.iter().any(|a| a.eq_ignore_ascii_case(&attendee)) {
-                            attendees.push(attendee);
-                        }
-                    }
-                }
-            }
-        }
-        let accounts = database.list_accounts().unwrap_or_default();
-        let own_addresses: Vec<String> = database
-            .recap_own_addresses()
-            .unwrap_or_else(|_| accounts.iter().map(|a| a.email.clone()).collect());
-        let own_names: Vec<String> = accounts
-            .iter()
-            .filter_map(|a| a.display_name.clone())
-            .collect();
-        let user_notes = if include_notes {
-            match recording.event_ref.as_ref() {
-                Some(reference) => {
-                    database
-                        .occurrence_notes_for_recap(reference)
-                        .map_err(|e| e.to_string())?
-                        .0
-                }
-                None => None,
-            }
-        } else {
-            None
-        };
-        Ok(ai::MeetingRecapRequest {
-            provider,
-            model,
-            endpoint,
-            reasoning: reasoning.unwrap_or_default(),
-            title: recording.title,
-            started_at: recording.started_at,
-            duration_ms: recording.duration_ms.max(0) as u64,
-            speaker_labels,
-            attendees,
-            own_addresses,
-            own_names,
-            segments,
-            user_notes,
-            summary_instructions,
-            range,
-        })
+    let options = options.unwrap_or_default();
+    let prepared = run_database_task(move || {
+        crate::services::recordings::build_meeting_recap_request(
+            &database, &rec_id, &options, provider, model, endpoint, reasoning,
+        )
     })
     .await?;
 
@@ -500,13 +382,12 @@ pub(crate) async fn summarize_recording(
         .map_err(AppError::from)?;
 
     let database = state.database.clone();
-    let rec_id = id.clone();
     let recap_to_save = recap.clone();
-    run_database_task(move || -> Result<(), String> {
-        let json = serde_json::to_string(&recap_to_save).map_err(|e| e.to_string())?;
-        database
-            .save_recording_recap(&rec_id, &json)
-            .map_err(|e| e.to_string())
+    let save_id = id.clone();
+    run_database_task(move || -> AppResult<()> {
+        let json = serde_json::to_string(&recap_to_save).map_err(AppError::message)?;
+        database.save_recording_recap(&save_id, &json)?;
+        Ok(())
     })
     .await?;
     state.recording.notify_recordings_changed(&id);

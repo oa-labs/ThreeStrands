@@ -19,16 +19,16 @@ use crate::{database_result, run_database_task, AppError, AppResult, AppState};
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct AiInvocationConfig<Model = String, Reasoning = Option<ai::Reasoning>> {
-    provider: ai::AiProvider,
-    model: Model,
-    endpoint: Option<String>,
-    custom_endpoint_id: Option<String>,
-    reasoning: Reasoning,
-    control: Option<ai::requests::RequestControl>,
+    pub(crate) provider: ai::AiProvider,
+    pub(crate) model: Model,
+    pub(crate) endpoint: Option<String>,
+    pub(crate) custom_endpoint_id: Option<String>,
+    pub(crate) reasoning: Reasoning,
+    pub(crate) control: Option<ai::requests::RequestControl>,
 }
 
 impl<Model, Reasoning> AiInvocationConfig<Model, Reasoning> {
-    fn required_api_key(&self) -> AppResult<String> {
+    pub(crate) fn required_api_key(&self) -> AppResult<String> {
         ai::get_key_for(self.provider, self.custom_endpoint_id.as_deref())?
             .ok_or_else(|| AppError::message("No AI API key configured"))
     }
