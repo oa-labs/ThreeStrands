@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { HoverTooltip } from "./AppChrome";
 import { ContextRow, ContextSection } from "./ContextSections";
 import { formatClockTime } from "./agendaEvents";
@@ -6,7 +6,7 @@ import { mailClient } from "./data/client";
 import type { ScheduleEvent, ThreadTask } from "./domain";
 import { errorMessage } from "./errors";
 import { bookedBlock, TASK_BLOCK_MINUTES } from "./taskBooking";
-import { changeNoteItem, useNoteChanges } from "./noteMutations";
+import { affectsNoteTasks, changeNoteItem, useNoteChanges } from "./noteMutations";
 import { noteTaskAsTask } from "./noteEntities";
 import { formatDue, isOverdue } from "./taskViews";
 import type { Notice } from "./useNotice";
@@ -37,32 +37,37 @@ async function setNoteTaskChecked(task: ThreadTask, checked: boolean, version = 
  * source failing keeps what the other loaded and reports the error.
  */
 export function useAccountTasks(accountIds: string[], refreshKey: number) {
-  const [tasks, setTasks] = useState<ThreadTask[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [mail, setMail] = useState<{ tasks: ThreadTask[]; error: string | null; loading: boolean }>({ tasks: [], error: null, loading: true });
+  const [notes, setNotes] = useState(mail);
   const [attempt, setAttempt] = useState(0);
+  const [noteRevision, setNoteRevision] = useState(0);
   const scope = accountIds.join("\n");
   useEffect(() => {
     let current = true;
     const ids = scope ? scope.split("\n") : [];
-    setLoading(true);
-    setError(null);
-    void Promise.allSettled([mailClient.listTasks(ids.length === 1 ? ids[0] : undefined), mailClient.listNoteTasks()]).then(([mail, notes]) => {
-      if (!current) return;
-      const owners = new Set(ids.map((id) => id.toLowerCase()));
-      setTasks([
-        ...(mail.status === "fulfilled" ? mail.value.filter((task) => owners.has(task.accountId.toLowerCase())) : []),
-        ...(notes.status === "fulfilled" ? notes.value.map(noteTaskAsTask) : []),
-      ]);
-      const failed = mail.status === "rejected" ? mail.reason : notes.status === "rejected" ? notes.reason : null;
-      setError(failed === null ? null : errorMessage(failed));
-      setLoading(false);
+    const owners = new Set(ids.map((id) => id.toLowerCase()));
+    setMail((previous) => ({ ...previous, loading: true, error: null }));
+    void mailClient.listTasks(ids.length === 1 ? ids[0] : undefined).then((rows) => {
+      if (current) setMail({ tasks: rows.filter((task) => owners.has(task.accountId.toLowerCase())), loading: false, error: null });
+    }, (reason) => {
+      if (current) setMail({ tasks: [], loading: false, error: errorMessage(reason) });
     });
     return () => { current = false; };
   }, [scope, refreshKey, attempt]);
+  useEffect(() => {
+    let current = true;
+    setNotes((previous) => ({ ...previous, loading: true, error: null }));
+    void mailClient.listNoteTasks().then((rows) => {
+      if (current) setNotes({ tasks: rows.map(noteTaskAsTask), loading: false, error: null });
+    }, (reason) => {
+      if (current) setNotes({ tasks: [], loading: false, error: errorMessage(reason) });
+    });
+    return () => { current = false; };
+  }, [refreshKey, attempt, noteRevision]);
   const reload = useCallback(() => setAttempt((value) => value + 1), []);
-  useNoteChanges(reload);
-  return { tasks, loading, error, reload };
+  useNoteChanges((change) => { if (affectsNoteTasks(change)) setNoteRevision((value) => value + 1); });
+  const tasks = useMemo(() => [...mail.tasks, ...notes.tasks], [mail.tasks, notes.tasks]);
+  return { tasks, loading: mail.loading || notes.loading, error: mail.error ?? notes.error, reload };
 }
 
 function bookedLabel(event: ScheduleEvent): string {
@@ -120,7 +125,7 @@ export function CalendarTasks({ tasks, loading, error, reload, events, now, mult
       onNotice?.({ message: errorMessage(reason) });
       return;
     }
-    onChanged();
+    if (!entry.task.noteSource) onChanged();
   };
 
   // The checked-off row stays a moment, struck through, so a slip of the mouse can be unchecked.
@@ -136,7 +141,7 @@ export function CalendarTasks({ tasks, loading, error, reload, events, now, mult
       return;
     }
     put({ ...entry });
-    onChanged();
+    if (!task.noteSource) onChanged();
     stopLingering(task.id);
     lingering.current.set(task.id, window.setTimeout(() => {
       lingering.current.delete(task.id);

@@ -3,6 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mailClient } from "./data/client";
 import { notePublishingClient } from "./notePublishingClient";
+import { NoteBacklinks } from "./NoteEntityContext";
+import { markdownEntityLink, type NoteReference } from "./noteEntities";
 import { NotesWorkspace } from "./NotesWorkspace";
 import { lastEditorProps } from "./test/NoteEditorStub";
 import { saveAiProvider } from "./aiSettings";
@@ -107,6 +109,39 @@ describe("Notes workspace", () => {
     expect(screen.queryByRole("tab", { name: "Published" })).not.toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Note text" })).toHaveValue("**New revision** [[Private note|reference]]");
     expect(screen.getByRole("searchbox", { name: "Search Notes" })).toHaveValue("revision");
+  });
+
+  it("updates mounted backlinks after a save without rereading the editor or note lists", async () => {
+    const note = await mailClient.createNote(uniqueTitle("Meeting notes"), "Draft");
+    const reference: NoteReference = { version: 1, kind: "event", id: "meeting-a", account: "demo@example.com", calendar: "work" };
+    const unrelated = { ...reference, id: "meeting-b" };
+    const backlinks = vi.spyOn(mailClient, "noteBacklinks");
+    const reads = [
+      vi.spyOn(mailClient, "getNote"),
+      vi.spyOn(mailClient, "listRecentNotes"),
+      vi.spyOn(mailClient, "listStarredNotes"),
+      vi.spyOn(mailClient, "listPublishedNotes"),
+      vi.spyOn(mailClient, "listTrashedNotes"),
+    ];
+    render(<>
+      <NotesWorkspace request={{ kind: "note", id: 1, noteId: note.id }} />
+      <div data-testid="mounted-backlinks">
+        <NoteBacklinks reference={reference} />
+        <NoteBacklinks reference={reference} />
+        <NoteBacklinks reference={unrelated} />
+      </div>
+    </>);
+    const body = await screen.findByRole("textbox", { name: "Note text" });
+    expect(body).toHaveValue("Draft");
+    expect(backlinks.mock.calls).toEqual([[reference], [unrelated]]);
+    for (const read of reads) read.mockClear();
+    backlinks.mockClear();
+
+    fireEvent.change(body, { target: { value: markdownEntityLink("Project sync", reference) } });
+    fireEvent.blur(body);
+    await waitFor(() => expect(within(screen.getByTestId("mounted-backlinks")).getAllByRole("region", { name: "Notes" })).toHaveLength(2));
+    expect(backlinks).toHaveBeenCalledExactlyOnceWith(reference);
+    for (const read of reads) expect(read).not.toHaveBeenCalled();
   });
 
   it("shows the shared formatting hints for selected note text", async () => {

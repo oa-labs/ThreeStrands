@@ -6,7 +6,7 @@ import { NoteStarConflict } from "./NoteStarConflict";
 import { useNoteEditor } from "./useNoteEditor";
 import { useNoteSyntaxMode } from "./noteSyntaxMode";
 import { noteFiles } from "./noteAttachments";
-import { notesChanged, useNoteChanges } from "./noteMutations";
+import { affectsNote, notesChanged, useNoteChanges } from "./noteMutations";
 import { noteConflictsById } from "./noteConflicts";
 import { replicatedSyncConflicts, replicatedSyncDeviceRoster, type DeviceRosterEntry, type FrontierConflict } from "./replicatedSync";
 import { errorMessage, logBackgroundFailure } from "./errors";
@@ -19,13 +19,12 @@ import { formatShortcut } from "./shortcutLabels";
 export type TodayDailyNoteHandle = { focus(): void; openInNotes(): Promise<void> };
 
 /** The same daily note, draft recovery, and guarded save path as Notes. Opening it never writes. */
-export function TodayDailyNote({ ref, date, active, statusSlot, refreshKey, onLeave, onOpenNote, onOpenEntity }: {
+export function TodayDailyNote({ ref, date, active, statusSlot, onLeave, onOpenNote, onOpenEntity }: {
   ref?: Ref<TodayDailyNoteHandle>;
   date: string;
   active: boolean;
   /** Where the save status shows: the panel heading, outside the note. */
   statusSlot: HTMLElement | null;
-  refreshKey: string;
   onLeave(): void;
   onOpenNote?(id: string): void;
   onOpenEntity?(href: string): Promise<void>;
@@ -39,30 +38,27 @@ export function TodayDailyNote({ ref, date, active, statusSlot, refreshKey, onLe
   const [saved, setSaved] = useState(false);
   const syntax = useNoteSyntaxMode();
   const files = useMemo(() => noteFiles(() => noteId, setActionError), [noteId]);
-  const onSaved = useCallback(() => {
-    setSaved(true);
-    void notesChanged(noteId).catch(logBackgroundFailure("Daily note saved"));
-  }, [noteId]);
+  const onSaved = useCallback(() => setSaved(true), []);
   const editor = useNoteEditor({ kind: "daily", date }, { onSaved });
-  const { refresh, flush } = editor;
+  const { flush } = editor;
   const conflictVersion = useRef(0);
   const reload = useCallback(async () => {
     const version = ++conflictVersion.current;
-    files.retry();
-    await Promise.all([
-      refresh().catch((reason) => setActionError(errorMessage(reason))),
-      replicatedSyncConflicts().then((found) => {
-        if (version !== conflictVersion.current) return;
-        const current = noteConflictsById(found).get(noteId) ?? [];
-        setConflicts(current);
-        setConflictError(null);
-        if (current.length) void replicatedSyncDeviceRoster().then(setRoster, logBackgroundFailure("Note conflict devices"));
-      }, (reason) => { if (version === conflictVersion.current) setConflictError(errorMessage(reason)); }),
-    ]);
-  }, [refresh, files, noteId]);
+    await replicatedSyncConflicts().then((found) => {
+      if (version !== conflictVersion.current) return;
+      const current = noteConflictsById(found).get(noteId) ?? [];
+      setConflicts(current);
+      setConflictError(null);
+      if (current.length) void replicatedSyncDeviceRoster().then(setRoster, logBackgroundFailure("Note conflict devices"));
+    }, (reason) => { if (version === conflictVersion.current) setConflictError(errorMessage(reason)); });
+  }, [noteId]);
   const cancelReload = useCallback(() => { conflictVersion.current++; }, []);
-  useEffect(() => { void reload(); return cancelReload; }, [reload, refreshKey, active, cancelReload]);
-  useNoteChanges(reload);
+  useEffect(() => { void reload(); return cancelReload; }, [reload, cancelReload]);
+  useNoteChanges((change) => {
+    if (!affectsNote(change, noteId) || change.kind === "saved" || change.kind === "metadata") return;
+    files.retry();
+    if (change.note === undefined) return reload();
+  });
   useEffect(() => { if (!active) void flush(); }, [active, flush]);
   const stale = editor.saveState.kind === "stale" ? editor.saveState : null;
   const starConflict = conflicts?.find(({ field }) => field === "starred");
@@ -107,8 +103,8 @@ export function TodayDailyNote({ ref, date, active, statusSlot, refreshKey, onLe
       </div>
     </div> : null}
     {editor.note && !stale && versionConflicts.length > 0 ? <NoteConflictBanner key={noteId} note={editor.note} title={formatNoteDate(date)} conflicts={versionConflicts} roster={roster}
-      onResolved={() => { void notesChanged(noteId); void reload(); }} onKeptBoth={() => { void notesChanged(noteId); }} /> : null}
-    {starConflict?.entityId === noteId ? <NoteStarConflict key={`star:${noteId}`} conflict={starConflict} onResolved={reload} /> : null}
+      onResolved={() => { void notesChanged(noteId); }} onKeptBoth={(note) => { void notesChanged(note.id, { kind: "saved", note, previous: null }); }} /> : null}
+    {starConflict?.entityId === noteId ? <NoteStarConflict key={`star:${noteId}`} conflict={starConflict} onResolved={() => notesChanged(noteId)} /> : null}
     {!editor.loadError ? <NoteEditor ref={body} noteKey={noteId} value={editor.text.body} label="Daily Note Text" placeholder="Write about the day" mode={syntax} readOnly={readOnly} files={files}
       onChange={(value) => editor.edit({ body: value })} onLeave={leave}
       onSearchLinks={searchLinks} onSearchEntities={searchEntities}
@@ -116,8 +112,11 @@ export function TodayDailyNote({ ref, date, active, statusSlot, refreshKey, onLe
         await beforeOpen();
         const day = title.trim();
         if (localDay(day)) { onOpenNote?.(`daily:${day}`); return; }
-        const found = await mailClient.findNoteByTitle(title) ?? await mailClient.createNote(title, "");
-        onOpenNote?.(found.id);
+        const found = await mailClient.findNoteByTitle(title);
+        if (found) { onOpenNote?.(found.id); return; }
+        const note = await mailClient.createNote(title, "");
+        void notesChanged(note.id, { kind: "saved", note, previous: null });
+        onOpenNote?.(note.id);
       })}
       onOpenEntity={(href) => void act(async () => {
         if (!parseNoteReference(href)) throw new Error("Invalid note reference");

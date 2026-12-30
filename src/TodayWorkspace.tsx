@@ -184,7 +184,7 @@ function TodayLayout({
   const {
     mail, tasks, loadedTasks, completedTasks, reconnect, hasKeepInTouchContacts, openPromises, promises, dismissed, setDismissed,
     loadingSources, sourceErrors, announcement, setAnnouncement, currentReplies, inboxRefreshKey,
-    refreshToday, trackPromise, applyTaskUpdate, toggleDone, bumpInboxRevision,
+    refreshToday, trackPromise, applyTaskUpdate, toggleDone, bumpInboxRevision, inboxRevision,
   } = useTodaySources({
     accountId, refreshKey, taskRefreshKey, cachedCommitmentAi, inboxFilter, planRevision: plan?.revision ?? "",
     reloadPlan, reloadSchedule, reloadShownSchedule, onTasksChanged, onEditTask,
@@ -198,7 +198,7 @@ function TodayLayout({
   const notesPage = usePlanSourcePage(planDate, "notes", null, inboxRefreshKey, true);
   const shownDate = dateInputValue(shownDay);
   const doneShown = startOfLocalDay(shownDay).getTime() <= startOfLocalDay(now).getTime();
-  const completedNotes = useTodayCompletedNotes(shownDate, inboxRefreshKey);
+  const completedNotes = useTodayCompletedNotes(shownDate, String(inboxRevision), doneShown);
   const doneOnDay = useDoneOnDay(shownDay, accountId, inboxRefreshKey, doneShown);
 
   const everyEventToday = agendaEventsFor(schedule?.events ?? [], now, calendars);
@@ -394,7 +394,7 @@ function TodayLayout({
             footer={<p className="context-status">Connect a calendar in Settings to see today's agenda here.{onOpenCalendarSettings ? <> <button type="button" className="btn-link" onClick={onOpenCalendarSettings}>Connect Google Calendar</button></> : null}</p>} />}
         </div>
         <div ref={notePanel} role="region" aria-label="Daily Note" data-mailbox-tab-shortcut className="today-panel-content" hidden={panel !== "note"} tabIndex={-1}>
-          {noteVisited ? <TodayDailyNote key={dateInputValue(shownDay)} ref={dailyNote} date={dateInputValue(shownDay)} active={panel === "note"} statusSlot={noteStatusSlot} refreshKey={refreshKey}
+          {noteVisited ? <TodayDailyNote key={dateInputValue(shownDay)} ref={dailyNote} date={dateInputValue(shownDay)} active={panel === "note"} statusSlot={noteStatusSlot}
             onLeave={() => notePanel.current?.focus()} onOpenNote={onOpenNote} onOpenEntity={onOpenEntity} /> : null}
         </div>
       </div>

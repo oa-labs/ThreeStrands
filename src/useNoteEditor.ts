@@ -1,8 +1,8 @@
-import { registerNoteOwner, NOTES_CHANGED } from "./noteMutations";
+import { affectsNote, notesChanged, readChangedNote, registerNoteOwner, useNoteChanges } from "./noteMutations";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Note, NoteRelink, NoteSave } from "./domain";
 import { mailClient } from "./data/client";
-import { errorMessage } from "./errors";
+import { errorMessage, logBackgroundFailure } from "./errors";
 import { onBeforeExit } from "./beforeExit";
 import { clearNoteDraft, noteTargetKey, readNoteDraft, writeNoteDraft, type NoteTarget } from "./noteDrafts";
 
@@ -29,7 +29,7 @@ export type NoteSaveState =
 
 const sameText = (a: NoteText, b: NoteText) => a.title === b.title && a.body === b.body;
 // A resolved conflict or a trip through Trash can change a note without a newer save time.
-const sameNote = (a: Note | null, b: Note | null) => a === b || (a !== null && b !== null && a.updatedAt === b.updatedAt && a.title === b.title && a.body === b.body && a.trashed === b.trashed && Boolean(a.excludeFromAi) === Boolean(b.excludeFromAi));
+const sameNote = (a: Note | null, b: Note | null) => a === b || (a !== null && b !== null && a.updatedAt === b.updatedAt && a.title === b.title && a.body === b.body && a.trashed === b.trashed && a.starred === b.starred && Boolean(a.excludeFromAi) === Boolean(b.excludeFromAi));
 
 /**
  * Loads a note into the editor and saves edits: after typing pauses, on
@@ -48,6 +48,9 @@ export function useNoteEditor(target: NoteTarget | null, { onSaved, onReplaced, 
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saveState, setSaveState] = useState<NoteSaveState>({ kind: "idle" });
 
+  const editor = useRef(Symbol());
+  const readVersion = useRef(0);
+  const initialRead = useRef<Promise<unknown> | null>(null);
   const targetRef = useRef(target);
   const keyRef = useRef(targetKey);
   const noteRef = useRef<Note | null>(null);
@@ -84,7 +87,8 @@ export function useNoteEditor(target: NoteTarget | null, { onSaved, onReplaced, 
     // Timers may save the body, but never commit an unconfirmed rename.
     if (autosave && current.kind === "note" && textRef.current.title !== noteRef.current?.title) return;
     const sent = textRef.current;
-    const expected = noteRef.current?.updatedAt ?? null;
+    const previous = noteRef.current;
+    const expected = previous?.updatedAt ?? null;
     if (current.kind === "note" && expected === null) return;
     let finishSave!: () => void;
     savingRef.current = new Promise<void>((resolve) => { finishSave = resolve; });
@@ -101,6 +105,8 @@ export function useNoteEditor(target: NoteTarget | null, { onSaved, onReplaced, 
       }
       if (result.note && result.relink) callbacks.current.onSaved?.(result.note, result.relink);
       else if (result.note) callbacks.current.onSaved?.(result.note);
+      if (here()) readVersion.current++;
+      void notesChanged(result.relink?.updated ? null : key, { kind: "saved", note: result.note, previous, editor: editor.current });
       if (!here()) {
         // Typing that arrived during the save stays as a draft on the saved
         // version, so reopening the note picks it up and saves it.
@@ -131,6 +137,7 @@ export function useNoteEditor(target: NoteTarget | null, { onSaved, onReplaced, 
   }, []);
 
   useEffect(() => {
+    const version = ++readVersion.current;
     targetRef.current = target;
     keyRef.current = targetKey;
     clearTimer();
@@ -145,9 +152,9 @@ export function useNoteEditor(target: NoteTarget | null, { onSaved, onReplaced, 
     if (!target || !targetKey) { setLoading(false); return; }
     let active = true;
     setLoading(true);
-    const load = target.kind === "daily" ? mailClient.getDailyNote(target.date) : mailClient.getNote(target.id);
-    void load.then((loaded) => {
-      if (!active) return;
+    const load = readChangedNote(target);
+    const hydration = load.then((loaded) => {
+      if (!active || version !== readVersion.current) return;
       showNote(loaded);
       const stored = { title: loaded?.title ?? "", body: loaded?.body ?? "" };
       const draft = readNoteDraft(targetKey);
@@ -167,9 +174,12 @@ export function useNoteEditor(target: NoteTarget | null, { onSaved, onReplaced, 
       if (target.kind === "note" && !loaded) setMissing(true);
       else setLoadedKey(targetKey);
       setLoading(false);
-    }, (reason) => { if (active) { setLoadError(errorMessage(reason)); setLoading(false); } });
+    }, (reason) => { if (active && version === readVersion.current) { setLoadError(errorMessage(reason)); setLoading(false); } });
+    initialRead.current = hydration;
+    void hydration.then(() => { if (initialRead.current === hydration) initialRead.current = null; });
     return () => {
       active = false;
+      initialRead.current = null;
       // Saves what the previous note had waiting; refs still name it here.
       void save();
     };
@@ -205,15 +215,26 @@ export function useNoteEditor(target: NoteTarget | null, { onSaved, onReplaced, 
   const unsaved = useCallback(() => dirtyRef.current, []);
 
   /** Re-reads the note after a sync, unless this device has typing waiting. */
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (snapshot?: Note | null) => {
     const current = targetRef.current;
-    if (!current || dirtyRef.current) return;
+    if (!current) return;
     const key = noteTargetKey(current);
-    const loaded = current.kind === "daily" ? await mailClient.getDailyNote(current.date) : await mailClient.getNote(current.id);
-    if (keyRef.current !== key || dirtyRef.current || sameNote(loaded, noteRef.current)) return;
+    if (initialRead.current) await initialRead.current;
+    if (keyRef.current !== key || dirtyRef.current) return;
+    const version = ++readVersion.current;
+    const loaded = snapshot === undefined ? await readChangedNote(current) : snapshot;
+    if (version !== readVersion.current || keyRef.current !== key || dirtyRef.current) return;
+    setLoading(false);
+    setLoadError(null);
+    if (sameNote(loaded, noteRef.current)) {
+      setMissing(current.kind === "note" && !loaded);
+      if (loaded || current.kind === "daily") setLoadedKey(key);
+      return;
+    }
     showNote(loaded);
     showText({ title: loaded?.title ?? "", body: loaded?.body ?? "" });
     setMissing(current.kind === "note" && !loaded);
+    if (loaded || current.kind === "daily") setLoadedKey(key);
   }, []);
 
   /**
@@ -229,6 +250,7 @@ export function useNoteEditor(target: NoteTarget | null, { onSaved, onReplaced, 
         const restored = await mailClient.restoreNote(trashed.id);
         if (keyRef.current !== noteTargetKey(current)) return;
         callbacks.current.onRestored?.(restored);
+        void notesChanged(trashed.id, { note: restored, previous: trashed, editor: editor.current });
         pausedRef.current = false;
         showNote(restored);
         writeNoteDraft(noteTargetKey(current), { ...textRef.current, base: restored.updatedAt });
@@ -249,6 +271,7 @@ export function useNoteEditor(target: NoteTarget | null, { onSaved, onReplaced, 
         markDirty(false);
         setSaveState({ kind: "idle" });
         callbacks.current.onSaved?.(created);
+        void notesChanged(created.id, { kind: "saved", note: created, previous: null, editor: editor.current });
         callbacks.current.onReplaced?.(created);
       } catch (reason) {
         pausedRef.current = true;
@@ -275,8 +298,12 @@ export function useNoteEditor(target: NoteTarget | null, { onSaved, onReplaced, 
     setSaveState({ kind: "idle" });
   }, [saveState]);
 
-  useEffect(() => targetKey ? registerNoteOwner(targetKey, { flush: save, unsaved, refresh, version: () => noteRef.current?.updatedAt ?? null }) : undefined, [targetKey, save, unsaved, refresh]);
-  useEffect(() => { const changed = () => { void refresh(); }; window.addEventListener(NOTES_CHANGED, changed); return () => window.removeEventListener(NOTES_CHANGED, changed); }, [refresh]);
+  useEffect(() => targetKey ? registerNoteOwner(targetKey, { flush: save, unsaved, version: () => noteRef.current?.updatedAt ?? null }) : undefined, [targetKey, save, unsaved]);
+  useNoteChanges(targetKey ? (change) => {
+    if (change.editor === editor.current || !affectsNote(change, targetKey)) return;
+    const snapshot = change.note?.id === targetKey || (change.ids?.length === 1 && change.note === null) ? change.note : undefined;
+    return refresh(snapshot).catch(logBackgroundFailure("Note refresh"));
+  } : null);
 
   return { note, text, dirty, loading, loadedKey, missing, loadError, saveState, edit, flush: save, unsaved, refresh, keepMine, takeTheirs };
 }

@@ -36,11 +36,10 @@ function useDaySource<T>(key: string, enabled: boolean, refreshKey: string, read
     void reload();
     return cancel;
   }, [reload, refreshKey, cancel]);
-  useNoteChanges(watchNotes ? reload : noop);
+  useNoteChanges(enabled && watchNotes ? (change) => { if (change.kind !== "publication") return reload(); } : null);
   const current = state.key === key ? state : empty<T>(key);
   return { ...current, loading: enabled && !current.settled };
 }
-const noop = () => {};
 
 /**
  * What the Done card reads beyond tasks for `day`: conversations the user sent in

@@ -134,6 +134,7 @@ async fn pull_device_state_rejects_oversized_chunk_index_and_chunk() {
         &peer_keys.signing_key.verifying_key(),
         &keys,
         &head,
+        &mut Vec::new(),
     )
     .await
     .unwrap_err();
@@ -161,6 +162,7 @@ async fn pull_device_state_rejects_oversized_chunk_index_and_chunk() {
         &peer_keys.signing_key.verifying_key(),
         &keys,
         &head,
+        &mut Vec::new(),
     )
     .await
     .unwrap_err();
@@ -772,6 +774,257 @@ async fn two_devices_converge_through_a_shared_transport() {
 }
 
 #[tokio::test]
+async fn pull_reports_projected_notes_and_tasks_then_idle_pull_reports_none() {
+    let (database_a, database_b) = (Database::open_memory(), Database::open_memory());
+    database_b.set_beta_features_enabled(true).unwrap();
+    let transports = fake("shared");
+    let note = database_b.create_note("From B", "- ( ) Call\n").unwrap();
+    let task = database_b
+        .create_task(
+            &serde_json::from_value(serde_json::json!({
+                "accountId": "", "title": "Water the plants", "kind": "action"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let keys_b = test_keys(&database_b);
+    push_local_state(&database_b, &keys_b, &transports)
+        .await
+        .unwrap();
+
+    let local_id = "zz-local";
+    database_a
+        .upsert_synced_note(
+            local_id,
+            &json!({ "id": local_id, "title": "From B", "body": "" }),
+        )
+        .unwrap();
+    let keys_a = test_keys(&database_a);
+    trust(&database_a, &keys_b);
+    let outcome = pull_from_transports(&database_a, &keys_a, &transports)
+        .await
+        .unwrap();
+    assert_eq!((outcome.merged_states, outcome.failed_transports), (1, 0));
+    assert!(outcome
+        .projected
+        .iter()
+        .any(|entity| { entity.entity_type == EntityType::Note && entity.entity_id == note.id }));
+    assert!(outcome
+        .projected
+        .iter()
+        .any(|entity| { entity.entity_type == EntityType::Task && entity.entity_id == task.id }));
+
+    assert_eq!(
+        database_a.get_note(local_id).unwrap().unwrap().title,
+        "From B 2"
+    );
+    let (note_ids, _) = workspace_change_sets(&outcome.projected, &[], false);
+    assert_eq!(note_ids, BTreeSet::from([note.id, local_id.to_string()]));
+
+    // Idle: the same snapshot is not merged or projected again.
+    let outcome = pull_from_transports(&database_a, &keys_a, &transports)
+        .await
+        .unwrap();
+    assert_eq!(outcome.merged_states, 0);
+    assert!(outcome.projected.is_empty());
+}
+
+#[tokio::test]
+async fn cancelled_cycle_reports_peer_notes_already_committed() {
+    let (local, peer) = (Database::open_memory(), Database::open_memory());
+    peer.set_beta_features_enabled(true).unwrap();
+    let note = peer.create_note("Peer note", "body").unwrap();
+    let transports = fake("shared");
+    let peer_keys = test_keys(&peer);
+    push_local_state(&peer, &peer_keys, &transports)
+        .await
+        .unwrap();
+    let local_keys = test_keys(&local);
+    trust(&local, &peer_keys);
+
+    let sink = Arc::new(crate::runtime_events::BroadcastEventSink::new());
+    let mut received = sink.subscribe();
+    let (ready, projected) = tokio::sync::oneshot::channel();
+    tokio::select! {
+        () = async {
+            let mut change = WorkspaceInvalidation::new(Some(sink.clone()));
+            pull_with_projection(&local, &local_keys, &transports, &mut change.pull).await.unwrap();
+            ready.send(()).unwrap();
+            std::future::pending().await
+        } => panic!("the cycle should be cancelled"),
+        result = projected => result.unwrap(),
+    }
+    let event = received.try_recv().unwrap();
+    assert_eq!(event.event, "workspace-data-changed");
+    assert_eq!(
+        event.payload,
+        json!({"kind": "notes", "noteIds": [note.id]})
+    );
+    assert!(received.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn pull_reports_a_projected_note_file_against_its_note() {
+    let (database_a, database_b) = (Database::open_memory(), Database::open_memory());
+    database_b.set_beta_features_enabled(true).unwrap();
+    let transports = fake("shared");
+    let keys_b = test_keys(&database_b);
+    let note = database_b.create_note("Plan", "").unwrap();
+    let file = database_b
+        .add_note_attachment(&note.id, "a.txt", "text/plain", b"hello")
+        .unwrap();
+    push_local_state(&database_b, &keys_b, &transports)
+        .await
+        .unwrap();
+
+    let keys_a = test_keys(&database_a);
+    trust(&database_a, &keys_b);
+    let outcome = pull_from_transports(&database_a, &keys_a, &transports)
+        .await
+        .unwrap();
+    assert!(outcome.projected.iter().any(|entity| {
+        entity.entity_type == EntityType::NoteAttachment
+            && entity.entity_id == file.id
+            && entity.note_id.as_deref() == Some(note.id.as_str())
+    }));
+}
+
+#[tokio::test]
+async fn pull_with_one_failed_transport_still_reports_the_notes_it_projected() {
+    let (database_a, database_b) = (Database::open_memory(), Database::open_memory());
+    database_b.set_beta_features_enabled(true).unwrap();
+    let note = database_b.create_note("From B", "body").unwrap();
+    let keys_b = test_keys(&database_b);
+    let healthy: Arc<dyn SyncTransport> = Arc::new(FakeTransport::new("healthy"));
+    let failing_fake = FakeTransport::new("failing");
+    failing_fake.set_authentication_failure(true);
+    let failing: Arc<dyn SyncTransport> = Arc::new(failing_fake);
+    push_local_state(&database_b, &keys_b, std::slice::from_ref(&healthy))
+        .await
+        .unwrap();
+
+    let keys_a = test_keys(&database_a);
+    trust(&database_a, &keys_b);
+    let outcome = pull_from_transports(&database_a, &keys_a, &[failing, healthy])
+        .await
+        .unwrap();
+    assert_eq!((outcome.merged_states, outcome.failed_transports), (1, 1));
+    assert!(outcome
+        .projected
+        .iter()
+        .any(|entity| { entity.entity_type == EntityType::Note && entity.entity_id == note.id }));
+}
+
+#[test]
+fn pending_note_projection_retry_reports_the_note_when_it_lands() {
+    let source = Database::open_memory();
+    source.set_beta_features_enabled(true).unwrap();
+    let note = source.create_note("Retry", "body").unwrap();
+
+    let peer = Database::open_memory();
+    peer.set_beta_features_enabled(true).unwrap();
+    peer.merge_replica_state(&source.load_replica_state().unwrap())
+        .unwrap();
+    peer.remember_pending_entity_materialization(EntityType::Note, &note.id, "test retry")
+        .unwrap();
+    assert!(peer.get_note(&note.id).unwrap().is_none());
+
+    // No newly touched entities: the pending retry sweep projects the
+    // note and reports it, exactly once.
+    let projected = peer.materialize_touched_entities(&[]).unwrap();
+    assert!(peer.get_note(&note.id).unwrap().is_some());
+    assert!(projected
+        .iter()
+        .any(|entity| { entity.entity_type == EntityType::Note && entity.entity_id == note.id }));
+    assert!(peer.materialize_touched_entities(&[]).unwrap().is_empty());
+}
+
+#[test]
+fn workspace_invalidation_carries_note_ids_and_task_kind_only_for_changes() {
+    let sink = crate::runtime_events::BroadcastEventSink::new();
+    let mut receiver = sink.subscribe();
+    let events: Option<Arc<dyn crate::runtime_events::AppEventSink>> = Some(Arc::new(sink));
+    let projected = vec![
+        ProjectedEntity {
+            entity_type: EntityType::Note,
+            entity_id: "n1".into(),
+            note_id: None,
+        },
+        ProjectedEntity {
+            entity_type: EntityType::NoteAttachment,
+            entity_id: "f1".into(),
+            note_id: Some("n2".into()),
+        },
+        ProjectedEntity {
+            entity_type: EntityType::Task,
+            entity_id: "t1".into(),
+            note_id: None,
+        },
+        ProjectedEntity {
+            entity_type: EntityType::Goal,
+            entity_id: "g1".into(),
+            note_id: None,
+        },
+        ProjectedEntity {
+            entity_type: EntityType::Snippet,
+            entity_id: "s1".into(),
+            note_id: None,
+        },
+    ];
+    let (note_ids, tasks_changed) = workspace_change_sets(&projected, &["n3".to_string()], false);
+    emit_workspace_data_changed(&events, &note_ids, tasks_changed);
+    let notes = receiver.try_recv().unwrap();
+    assert_eq!(notes.event, "workspace-data-changed");
+    assert_eq!(
+        notes.payload,
+        serde_json::json!({"kind": "notes", "noteIds": ["n1", "n2", "n3"]})
+    );
+    let tasks = receiver.try_recv().unwrap();
+    assert_eq!(tasks.event, "workspace-data-changed");
+    assert_eq!(tasks.payload, serde_json::json!({"kind": "tasks"}));
+    assert!(receiver.try_recv().is_err());
+
+    // An idle pull earns no invalidation at all.
+    let (note_ids, tasks_changed) = workspace_change_sets(&[], &[], false);
+    emit_workspace_data_changed(&events, &note_ids, tasks_changed);
+    assert!(receiver.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn periodic_loop_keeps_the_status_heartbeat_and_stays_silent_when_idle() {
+    let database = Arc::new(Database::open_memory());
+    database.set_beta_features_enabled(true).unwrap();
+    let sink = crate::runtime_events::BroadcastEventSink::new();
+    let mut receiver = sink.subscribe();
+    let events: Arc<dyn crate::runtime_events::AppEventSink> = Arc::new(sink);
+    let engine =
+        ReplicatedSync::new(database).with_test_sync_once(Arc::new(|| Box::pin(async { Ok(()) })));
+    let probe = engine.clone();
+    let handle = engine.spawn(events, || {});
+
+    // The sink the loop registered is the one every clone shares, which
+    // is what manual cycles emit through.
+    assert!(probe.event_sink().is_some());
+
+    let mut saw_status = false;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !saw_status && tokio::time::Instant::now() < deadline {
+        match tokio::time::timeout(std::time::Duration::from_millis(250), receiver.recv()).await {
+            Ok(Ok(event)) => {
+                assert_ne!(event.event, "workspace-data-changed");
+                saw_status = event.event == "replicated-sync-status";
+            }
+            _ => {}
+        }
+    }
+    handle.abort();
+    assert!(
+        saw_status,
+        "periodic cycles still emit replicated-sync-status"
+    );
+}
+
+#[tokio::test]
 async fn mobile_offline_notes_and_tasks_round_trip_with_a_mixed_desktop_replica() {
     let (desktop, phone) = (Database::open_memory(), Database::open_memory());
     let transports = fake("shared");
@@ -917,10 +1170,9 @@ async fn a_note_attachment_travels_in_its_own_objects_and_leaves_with_its_note()
             .unwrap()
             .available
     );
-    assert_eq!(
-        fetch_note_attachments(&database_a, &keys_a, &transports).await,
-        1
-    );
+    let mut stored_notes = Vec::new();
+    fetch_note_attachments(&database_a, &keys_a, &transports, &mut stored_notes).await;
+    assert_eq!(stored_notes, vec![note.id.clone()]);
     assert_eq!(
         database_a
             .note_attachment_bytes(&file.id)
@@ -972,10 +1224,9 @@ async fn a_note_attachment_with_altered_or_forged_parts_is_refused() {
 
     // Every object read comes back corrupted: the CID check refuses it.
     fake_transport.inject_corruption_on_get(100);
-    assert_eq!(
-        fetch_note_attachments(&database_a, &keys_a, &transports).await,
-        0
-    );
+    let mut stored_notes = Vec::new();
+    fetch_note_attachments(&database_a, &keys_a, &transports, &mut stored_notes).await;
+    assert!(stored_notes.is_empty());
     assert!(
         !database_a
             .note_attachment(&file.id)
@@ -1071,10 +1322,9 @@ async fn a_task_attachment_travels_in_its_own_objects_and_leaves_with_its_task()
     assert!(!seen.available);
     assert_eq!(seen.source_message_id.as_deref(), Some("msg-1"));
     assert_eq!(seen.source_attachment_id.as_deref(), Some("att-1"));
-    assert_eq!(
-        fetch_task_attachments(&database_a, &keys_a, &transports).await,
-        1
-    );
+    let mut stored_tasks = 0;
+    fetch_task_attachments(&database_a, &keys_a, &transports, &mut stored_tasks).await;
+    assert_eq!(stored_tasks, 1);
     assert_eq!(
         database_a
             .task_attachment_bytes(&file.id)
@@ -1140,10 +1390,9 @@ async fn a_task_attachment_with_altered_or_forged_parts_is_refused() {
 
     // Every object read comes back corrupted: the CID check refuses it.
     fake_transport.inject_corruption_on_get(100);
-    assert_eq!(
-        fetch_task_attachments(&database_a, &keys_a, &transports).await,
-        0
-    );
+    let mut stored_tasks = 0;
+    fetch_task_attachments(&database_a, &keys_a, &transports, &mut stored_tasks).await;
+    assert_eq!(stored_tasks, 0);
     assert!(
         !database_a
             .task_attachment(&file.id)

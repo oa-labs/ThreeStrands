@@ -5,9 +5,8 @@ import { useWorkspaceBackdrop } from "./TodayBackdrop";
 import { formatDateTime, formatTimeOrDate } from "./dateFormatting";
 import { NoteLinkPicker } from "./NoteLinkPicker";
 import { markdownEntityLink, parseNoteReference, type NoteDocument } from "./noteEntities";
-import { changeNoteItem, NOTES_CHANGED, prepareNoteMutation } from "./noteMutations";
+import { affectsNote, changeNoteItem, notesChanged, prepareNoteMutation, useNoteChanges } from "./noteMutations";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { listen } from "@tauri-apps/api/event";
 import { ArrowLeft, Broom, CalendarDays, Check, ClipboardList, ChevronLeft, ChevronRight, CircleCheck, Copy, FilePlus, FileUp, GitCompareArrows, Globe, Mail, NotebookText, Plus, RotateCcw, Search, Star, Trash2, UserRound, X } from "lucide-react";
 import type { CalendarOption, ContactProfile, Note, NoteLinks, NoteRelink, NoteSearchHit, NoteSearchScope, NoteSummary, ScheduleEvent } from "./domain";
 import { mailClient } from "./data/client";
@@ -43,7 +42,6 @@ import { NoteMatchSnippet, noteLabel } from "./NoteMatchSnippet";
 import { useNoteSyntaxMode } from "./noteSyntaxMode";
 import { useNoteEditor } from "./useNoteEditor";
 import { useNoteScrollPosition } from "./useNoteScrollPosition";
-import { useWorkspaceDataChanged } from "./useWorkspaceDataChanged";
 import { replicatedSyncConflicts, replicatedSyncDeviceRoster, type DeviceRosterEntry, type FrontierConflict } from "./replicatedSync";
 import { plural } from "./plural";
 import type { Notice } from "./useNotice";
@@ -150,6 +148,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   const [published, setPublished] = useState<NoteSummary[]>([]);
   const [conflicts, setConflicts] = useState<Map<string, FrontierConflict[]>>(() => new Map());
   const [conflictNotes, setConflictNotes] = useState<Map<string, Note>>(() => new Map());
+  const conflictReview = useRef(Symbol());
   const [returnToSyncSettings, setReturnToSyncSettings] = useState(false);
   const noteTabs: { view: NotesListView; label: string }[] = [{ view: "notes", label: "All Notes" }];
   if (starred.length) noteTabs.push({ view: "starred", label: "Starred" });
@@ -166,6 +165,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   const searchCurrent = result?.query === query && result.scope === scope;
   const hits = query.trim() ? searchCurrent ? result.hits : [] : null;
   const [searchRevision, setSearchRevision] = useState(0);
+  const [calendarRevision, setCalendarRevision] = useState(0);
   const searchStateRef = useRef({ query, scope });
   searchStateRef.current = { query, scope };
   const searchVersion = useRef(0);
@@ -258,10 +258,6 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
       return false;
     });
   }, []);
-  const publicationChanged = () => {
-    void loadPublished();
-    setSearchRevision((value) => value + 1);
-  };
   const loadTrash = useCallback(() => {
     return mailClient.listTrashedNotes(TRASH_LIMIT).then((notes) => { setTrashed(notes); setListError(null); return true; }, (reason) => { setListError(errorMessage(reason)); return false; });
   }, []);
@@ -279,13 +275,19 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
       return { byNote, otherCount };
     }, logBackgroundFailure("Note conflicts"));
   }, []);
-  const showSaved = useCallback((note: Note) => {
-    setRecent((current) => {
+  const patchNoteLists = useCallback((note: Note) => {
+    const patch = (current: NoteSummary[], include: boolean, insert: boolean, limit: number) => {
       const summary = current.find((item) => item.id === note.id);
+      if (!include) return summary ? current.filter((item) => item.id !== note.id) : current;
+      if (!summary && !insert) return current;
       const updated: NoteSummary = { id: note.id, title: note.title, dailyDate: note.dailyDate, preview: notePreview(note.body), updatedAt: note.updatedAt, visitedAt: summary?.visitedAt ?? null, trashedAt: note.trashedAt, starred: note.starred };
-      // A note keeps its place while it's being written in, so the list doesn't jump under the cursor.
-      return summary ? current.map((item) => item.id === note.id ? updated : item) : [updated, ...current];
-    });
+      // A note keeps its place while it is being written in.
+      return summary ? current.map((item) => item.id === note.id ? updated : item) : [updated, ...current].slice(0, limit);
+    };
+    setRecent((current) => patch(current, !note.trashed, true, RECENT_LIMIT));
+    setStarred((current) => patch(current, !note.trashed && Boolean(note.starred), false, RECENT_LIMIT));
+    setPublished((current) => patch(current, !note.trashed, false, RECENT_LIMIT));
+    setTrashed((current) => patch(current, note.trashed, true, TRASH_LIMIT));
   }, []);
   const select = useCallback((next: NoteTarget) => { setTarget(next); setCleanup(null); setPublishing(null); setConfirmingDelete(false); setActionError(null); setRelinkNotice(null); }, []);
   const linksVersion = useRef(0);
@@ -296,28 +298,19 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   }, []);
   const openNoteId = useRef<string | null>(null);
   const onSaved = useCallback((note: Note, relink?: NoteRelink) => {
-    showSaved(note);
-    void loadStarred();
-    void loadPublished();
-    setSearchRevision((value) => value + 1);
     setLastSave({ noteId: note.id });
-    loadLinks(openNoteId.current);
-    if (!relink) return;
-    setRelinkNotice(relinkMessage(relink));
-    // Notes whose links followed the rename changed too.
-    if (relink.updated) void mailClient.listRecentNotes(RECENT_LIMIT).then(setRecent, logBackgroundFailure("Recent notes"));
-  }, [showSaved, loadLinks, loadStarred, loadPublished]);
-  const editor = useNoteEditor(target, { onSaved, onReplaced: (note) => select({ kind: "note", id: note.id }), onRestored: () => { void loadTrash(); publicationChanged(); } });
+    if (relink) setRelinkNotice(relinkMessage(relink));
+  }, []);
+  const editor = useNoteEditor(target, { onSaved, onReplaced: (note) => select({ kind: "note", id: note.id }) });
   useEffect(() => { openNoteId.current = editor.note?.id ?? null; });
   const { refresh } = editor;
-  const reloadAll = useCallback(() => {
-    setSearchRevision((value) => value + 1);
-    files.retry();
-    return Promise.all([loadRecent(), loadStarred(), loadPublished(), loadTrash(), loadConflicts(), loadLinks(openNoteId.current), refresh().catch(logBackgroundFailure("Note refresh"))]);
-  }, [loadRecent, loadStarred, loadPublished, loadTrash, loadConflicts, loadLinks, refresh, files]);
+  const loadLists = useCallback(() => Promise.all([loadRecent(), loadStarred(), loadPublished(), loadTrash(), loadConflicts()]),
+    [loadRecent, loadStarred, loadPublished, loadTrash, loadConflicts]);
   const refreshNotes = useCallback(async () => {
     const [synced] = await Promise.allSettled([refreshSyncedData()]);
-    const results = await reloadAll();
+    const results = await Promise.all([loadLists(), loadLinks(openNoteId.current), refresh()]).then(([lists]) => lists);
+    setCalendarRevision((value) => value + 1);
+    files.retry();
     const search = searchStateRef.current;
     if (search.query.trim()) {
       const version = ++searchVersion.current;
@@ -328,7 +321,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
     }
     if (synced.status === "rejected") throw synced.reason;
     if (results.includes(false)) throw new Error("Notes could not be fully refreshed.");
-  }, [reloadAll]);
+  }, [loadLists, loadLinks, refresh, files]);
   const pull = usePullToRefresh(listPane, refreshNotes);
   const noteId = editor.note?.id ?? null;
   useEffect(() => {
@@ -338,7 +331,40 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
     if (noteId) void mailClient.noteDocument(noteId).then((value) => { if (active) setEntityDocument({ ...value, noteId, version }); }, (e) => { if (active) setActionError(errorMessage(e)); });
     return () => { active = false; };
   }, [noteId, editor.note?.updatedAt]);
-  useEffect(() => { const changed = () => reloadAll(); window.addEventListener(NOTES_CHANGED, changed); return () => window.removeEventListener(NOTES_CHANGED, changed); }, [reloadAll]);
+  useNoteChanges((change) => {
+    setSearchRevision((value) => value + 1);
+    if (change.kind === "publication") return loadPublished();
+    if (change.editor === conflictReview.current) return;
+    if (change.kind === "metadata") return Promise.all([loadRecent(), loadStarred()]);
+
+    const open = openNoteId.current;
+    const { note, previous } = change;
+    if (change.ids === null || change.ids.length !== 1 || note === undefined) {
+      if (change.ids === null || change.ids.some((id) => id.startsWith("daily:"))) setCalendarRevision((value) => value + 1);
+      if (affectsNote(change, selectedKey)) files.retry();
+      return Promise.all([loadLists(), loadLinks(open)]);
+    }
+
+    if (note) patchNoteLists(note);
+    else {
+      setRecent((current) => current.filter((item) => !change.ids?.includes(item.id)));
+      setTrashed((current) => current.filter((item) => !change.ids?.includes(item.id)));
+      setStarred((current) => current.filter((item) => !change.ids?.includes(item.id)));
+      setPublished((current) => current.filter((item) => !change.ids?.includes(item.id)));
+    }
+    if (change.ids[0].startsWith("daily:") && (previous === undefined || Boolean(previous?.body.trim() && !previous.trashed) !== Boolean(note?.body.trim() && !note.trashed))) {
+      setCalendarRevision((value) => value + 1);
+    }
+    // Wiki links can change when either the source or its target changes.
+    const linksChanged = open === note?.id || previous === undefined ||
+      note?.title !== previous?.title || note?.trashed !== previous?.trashed ||
+      Boolean(note?.body.includes("[[") || previous?.body.includes("[["));
+    if (change.kind !== "saved" && affectsNote(change, selectedKey)) files.retry();
+    if (note && previous?.trashed !== note.trashed && change.kind !== "saved") {
+      return Promise.all([loadStarred(), loadPublished(), linksChanged && loadLinks(open)]);
+    }
+    if (linksChanged) return loadLinks(note === null && affectsNote(change, open ?? "") ? null : open);
+  });
   const pendingFocus = useRef<Extract<NotesRequest, { kind: "note" }> | null>(null);
   useEffect(() => { loadLinks(noteId); }, [noteId, loadLinks]);
   // People: the note's contact references, then its links whose titles are
@@ -364,16 +390,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
     return () => { active = false; };
   }, [linkTitles, contactReferences]);
 
-  useEffect(() => { reloadAll(); }, [reloadAll, refreshKey]);
-  useWorkspaceDataChanged("notes", reloadAll);
-  // Another device's changes arrive with replicated sync.
-  useEffect(() => {
-    if (!("__TAURI_INTERNALS__" in window)) return;
-    let stop: (() => void) | undefined;
-    let active = true;
-    void listen("replicated-sync-status", reloadAll).then((unlisten) => { if (active) stop = unlisten; else unlisten(); }).catch(logBackgroundFailure("Notes sync listener"));
-    return () => { active = false; stop?.(); };
-  }, [reloadAll]);
+  useEffect(() => { void loadLists(); }, [loadLists, refreshKey]);
   useEffect(() => {
     writeLastNoteTarget(target);
   }, [target]);
@@ -564,23 +581,24 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   const toggleStar = (id: string) => act(async () => {
     // The native mutation changes only the star, so unfinished titles and text stay put.
     try {
-      await mailClient.setNoteStarred(id, !starredIds.has(id));
+      const note = await mailClient.setNoteStarred(id, !starredIds.has(id));
+      await notesChanged(id, { kind: "metadata", note });
     } catch (reason) {
       const current = await loadConflicts();
       if (!current || !current.byNote.get(id)?.some(({ field }) => field === "starred")) throw reason;
       if (openNoteId.current !== id) throw new Error("Open the note to choose whether to keep it starred.", { cause: reason });
       return;
     }
-    setSearchRevision((value) => value + 1);
-    await Promise.all([loadStarred(), loadRecent()]);
   });
   const toggleExcludeFromAi = (id: string, excluded: boolean) => act(async () => {
-    await mailClient.setNoteExcludeFromAi(id, excluded);
-    await refresh();
+    const note = await mailClient.setNoteExcludeFromAi(id, excluded);
+    await notesChanged(id, { kind: "metadata", note });
   });
   const handleConflictResolved = async (resolvedId: string, resolvedTitle: string) => {
     const previousOrder = [...conflicts.keys()];
-    const [, , , , conflictResult] = await reloadAll();
+    const [, , , , conflictResult] = await loadLists();
+    void notesChanged(resolvedId, { editor: conflictReview.current });
+    void loadLinks(openNoteId.current);
     if (!conflictResult || conflictResult.byNote.has(resolvedId)) return;
     const { byNote, otherCount } = conflictResult;
     const returnAction = onOpenSyncSettings ? { label: "Back to Replicated Sync", run: onOpenSyncSettings } : undefined;
@@ -638,8 +656,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
     if (editor.unsaved()) throw new Error("This note has changes that weren't saved. Resolve them before importing a note.");
     const note = await mailClient.importNoteFile();
     if (!note) return;
-    showSaved(note);
-    setSearchRevision((value) => value + 1);
+    await notesChanged(note.id, { kind: "saved", note, previous: null });
     // Preserve any edits made while the file picker was open, too.
     await editor.flush();
     if (editor.unsaved()) throw new Error("The imported note is in Notes. Save or resolve this note's changes before opening it.");
@@ -657,7 +674,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
     if (found) { select(summaryTarget(found)); return; }
     const created = await mailClient.createNote(title, "");
     setListView("notes");
-    showSaved(created);
+    void notesChanged(created.id, { kind: "saved", note: created, previous: null });
     select({ kind: "note", id: created.id });
   });
   /** Opens `date`'s note, from the calendar or the day arrows, in the Notes list. */
@@ -681,39 +698,29 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
     if (!note || note.trashed) return;
     await editor.flush();
     if (editor.unsaved()) throw new Error("This note has changes that weren't saved. Resolve them before moving it to Trash.");
-    await mailClient.trashNote(note.id);
-    setSearchRevision((value) => value + 1);
-    setRecent((current) => current.filter((item) => item.id !== note.id));
-    loadTrash();
-    void loadStarred();
-    void loadPublished();
+    const trashed = await mailClient.trashNote(note.id);
     // Today stays at the top of the list, so its note stays open, now in Trash.
     if (listView !== "trash" && note.id !== todayKey) selectNeighbor(note.id);
-    else await refresh();
+    await notesChanged(note.id, { note: trashed, previous: note });
   });
   const restore = () => act(async () => {
     const note = editor.note;
     if (!note) return;
     const restored = await mailClient.restoreNote(note.id);
-    setSearchRevision((value) => value + 1);
-    setTrashed((current) => current.filter((item) => item.id !== note.id));
-    showSaved(restored);
-    void loadStarred();
-    void loadPublished();
-    await refresh();
+    await notesChanged(note.id, { note: restored, previous: note });
   });
   const deletePermanently = () => act(async () => {
     const note = editor.note;
     if (!note) return;
     await mailClient.deleteNote(note.id);
     forgetNoteScrollPosition(note.id);
-    setSearchRevision((value) => value + 1);
     setConfirmingDelete(false);
-    setTrashed((current) => current.filter((item) => item.id !== note.id));
     // Today stays at the top of the list, so its day stays open, now without a note.
-    if (note.id === todayKey) await refresh();
-    else if (listView === "trash") selectNeighbor(note.id);
-    else select(todayTarget());
+    if (note.id !== todayKey) {
+      if (listView === "trash") selectNeighbor(note.id);
+      else select(todayTarget());
+    }
+    await notesChanged(note.id, { note: null, previous: note });
   });
 
   const stale = editor.saveState.kind === "stale" ? editor.saveState : null;
@@ -951,7 +958,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
             {editor.note && !stale && versionConflicts.length ? <NoteConflictBanner key={editor.note.id} note={editor.note} title={editorTitle} conflicts={versionConflicts} roster={roster}
               progress={conflictProgress}
               onResolved={() => handleConflictResolved(editor.note!.id, editorTitle)}
-              onKeptBoth={showSaved} /> : null}
+              onKeptBoth={(note) => { void notesChanged(note.id, { kind: "saved", note, previous: null }); }} /> : null}
             {starConflict ? <NoteStarConflict key={`star:${starConflict.entityId}`} conflict={starConflict}
               progress={versionConflicts.length ? undefined : conflictProgress}
               onResolved={() => handleConflictResolved(editor.note!.id, editorTitle)} /> : null}
@@ -1013,7 +1020,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
             event.preventDefault(); event.stopPropagation(); closePreparation();
           }
         }}>{renderMeetingPreparation(preparing.event, closePreparation, preparing.noteId)}</div> : <>
-        <NotesDayCalendar selected={daily ? target.date : null} today={today.date} onSelect={selectDay} revision={searchRevision} reveal={dayChosen} />
+        <NotesDayCalendar selected={daily ? target.date : null} today={today.date} onSelect={selectDay} revision={calendarRevision} reveal={dayChosen} />
         {daily && calendars?.length && onOpenEvent ? <CalendarAgenda key={target.date} today={parseCalendarDate(target.date) ?? new Date()} day="chosen" id="notes-agenda" calendarFilterKey="notes-agenda" showDate={false}
           calendars={calendars} onOpenEvent={onOpenEvent} onAddNote={onAddNote} onPrepare={renderMeetingPreparation && !inTrash ? openAgendaPreparation : undefined} onVisibleEventsChange={handleVisibleAgendaEvents} /> : null}
         {entityDocument?.warning ? <p role="alert" className="form-error">{entityDocument.warning}</p> : null}
@@ -1110,11 +1117,11 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
         setCleanup(null);
       }} /> : null}
     {publishing && publishing.note.id === noteId ? <PublishNoteDialog key={publishing.note.id} preview={publishing}
-      onClose={() => setPublishing(null)} onOpenSettings={onOpenPublishingSettings} onPublicationChanged={publicationChanged} /> : null}
+      onClose={() => setPublishing(null)} onOpenSettings={onOpenPublishingSettings} onPublicationChanged={() => { void notesChanged(publishing.note.id, { kind: "publication" }); }} /> : null}
     {creating ? <NewNoteDialog onClose={() => setCreating(false)} onCreated={(note) => {
       setCreating(false);
       setListView("notes");
-      showSaved(note);
+      void notesChanged(note.id, { kind: "saved", note, previous: null });
       select({ kind: "note", id: note.id });
       setFocusEditor(true);
     }} /> : null}

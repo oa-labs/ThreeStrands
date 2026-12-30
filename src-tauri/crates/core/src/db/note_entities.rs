@@ -272,6 +272,35 @@ pub(super) fn conversation_id(
     Ok(None)
 }
 
+/// Parses an ISO completion-window bound to the instant it names.
+/// Offset-bearing forms (`Z` or `±HH:MM`) are exact; a naive datetime or
+/// bare date is read as local time, matching the local-day windows the
+/// frontend computes. `None` for anything else — the caller refuses it
+/// rather than guessing a window.
+fn parse_completed_instant(value: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    use chrono::TimeZone as _;
+    if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(value) {
+        return Some(parsed.with_timezone(&chrono::Utc));
+    }
+    let naive = chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S%.f")
+        .ok()
+        .or_else(|| chrono::NaiveDateTime::parse_from_str(value, "%Y-%m-%dT%H:%M:%S").ok())
+        .or_else(|| {
+            chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
+                .ok()
+                .and_then(|date| date.and_hms_opt(0, 0, 0))
+        })?;
+    chrono::Local
+        .from_local_datetime(&naive)
+        .single()
+        .map(|local| local.with_timezone(&chrono::Utc))
+}
+
+fn parse_completed_bound(value: &str) -> DbResult<chrono::DateTime<chrono::Utc>> {
+    parse_completed_instant(value)
+        .ok_or_else(|| DatabaseError::invalid("Invalid completion window date"))
+}
+
 impl Database {
     pub fn note_document(&self, id: &str) -> DbResult<NoteDocument> {
         let note = self.get_note(id)?.ok_or(DatabaseError::NotFound("Note"))?;
@@ -285,6 +314,49 @@ impl Database {
             let rows = q.query_map([],|r|{let marker:String=r.get(0)?;let note:String=r.get(1)?; Ok(NoteTask{id:format!("note:{note}:{marker}"),marker_id:marker,note_id:note,note_title:r.get(2)?,title:r.get(3)?,checked:r.get(4)?,updated_at:r.get(5)?,completed_at:r.get(6)?,conflicted:r.get(7)?,origin:r.get(8)?})})?.collect::<Result<Vec<_>,_>>()?;
             Ok(rows)
         })
+    }
+    /// The completed, unconflicted note tasks completed within an
+    /// optional window: `completed_start` inclusive, `completed_end`
+    /// exclusive, each an ISO instant naming a local-day bound the
+    /// caller computed. Either bound may be omitted for an open side;
+    /// a malformed bound is refused. Tasks without a parseable
+    /// completion time never match a window.
+    pub fn list_note_tasks_completed_between(
+        &self,
+        completed_start: Option<&str>,
+        completed_end: Option<&str>,
+    ) -> DbResult<Vec<NoteTask>> {
+        let start = completed_start.map(parse_completed_bound).transpose()?;
+        let end = completed_end.map(parse_completed_bound).transpose()?;
+        if let (Some(start), Some(end)) = (start, end) {
+            if start >= end {
+                return Ok(Vec::new());
+            }
+        }
+        let tasks = self.with_connection(|c| {
+            let mut q=c.prepare("SELECT t.marker_id,t.note_id,n.title,t.title,t.checked,n.updated_at,t.completed_at,
+                EXISTS(SELECT 1 FROM sync_values WHERE entity_type='note' AND entity_id=n.id GROUP BY field HAVING count(DISTINCT value)>1),t.origin
+                FROM note_tasks t JOIN notes n ON n.id=t.note_id
+                WHERE n.trashed=0 AND t.checked=1 AND t.completed_at IS NOT NULL
+                  AND NOT EXISTS(SELECT 1 FROM sync_values WHERE entity_type='note' AND entity_id=n.id GROUP BY field HAVING count(DISTINCT value)>1)
+                ORDER BY t.checked,t.completed_at DESC,t.note_id,t.marker_id")?;
+            let rows = q.query_map([],|r|{let marker:String=r.get(0)?;let note:String=r.get(1)?; Ok(NoteTask{id:format!("note:{note}:{marker}"),marker_id:marker,note_id:note,note_title:r.get(2)?,title:r.get(3)?,checked:r.get(4)?,updated_at:r.get(5)?,completed_at:r.get(6)?,conflicted:r.get(7)?,origin:r.get(8)?})})?.collect::<Result<Vec<_>,_>>()?;
+            Ok(rows)
+        })?;
+        Ok(tasks
+            .into_iter()
+            .filter(|task| {
+                let Some(completed) = task
+                    .completed_at
+                    .as_deref()
+                    .and_then(parse_completed_instant)
+                else {
+                    return false;
+                };
+                start.is_none_or(|start| completed >= start)
+                    && end.is_none_or(|end| completed < end)
+            })
+            .collect())
     }
     pub fn patch_note_item(
         &self,

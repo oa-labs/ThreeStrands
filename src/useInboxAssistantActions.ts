@@ -70,7 +70,7 @@ export function useInboxAssistantActions({
           const note = await mailClient.createNote(title, `${formatProposalNoteBody(summary)}\n\nSource: ${link}\n`);
           noteId = note.id;
           savedAssistantNotes.current.set(summary.id, noteId);
-          void notesChanged(noteId).catch(logBackgroundFailure("Saved summary note refresh"));
+          void notesChanged(noteId, { kind: "saved", note, previous: null }).catch(logBackgroundFailure("Saved summary note refresh"));
         }
       }
 

@@ -11,7 +11,7 @@ import { clearScheduleCache } from "./calendarScheduleCache";
 import { CALENDAR_COLORS_KEY, resetCalendarColorsForTests } from "./calendarColors";
 import { expectSharedButtons } from "./test/sharedButtons";
 import { expectContextRows } from "./test/contextRows";
-import { NOTES_CHANGED } from "./noteMutations";
+import { notesChanged } from "./noteMutations";
 import type { NoteTaskRecord } from "./noteEntities";
 import type { Note } from "./domain";
 import { RecordingContext } from "./recordingContext";
@@ -1591,7 +1591,7 @@ describe("CalendarWeekView", () => {
       renderWeek({ mailAccountIds: ["jody@example.com"] });
       await within(openTasks()).findByText("No open tasks.");
       vi.mocked(mailClient.listNoteTasks).mockResolvedValue([record()]);
-      act(() => { window.dispatchEvent(new CustomEvent(NOTES_CHANGED, { detail: "n1" })); });
+      act(() => { void notesChanged("n1"); });
       expect(await within(openTasks()).findByRole("button", { name: /Draft launch post/ })).toBeInTheDocument();
     });
 

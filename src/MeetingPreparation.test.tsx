@@ -6,7 +6,7 @@ import type { MeetingContext, MeetingReadiness, MeetingSection, ScheduleEvent } 
 import { MeetingPreparation } from "./MeetingPreparation";
 import {  meetingsToPrepare, readinessSummary } from "./meetingPrep";
 import { meetingEventReference } from "./meetingNoteEntry";
-import { NOTES_CHANGED } from "./noteMutations";
+import { notesChanged } from "./noteMutations";
 import { noteReferenceHref, type NoteReference } from "./noteEntities";
 import { useMeetingPreparation } from "./useMeetingPreparation";
 import { MeetingPrepActions } from "./meetingPrepActions";
@@ -68,7 +68,7 @@ describe("useMeetingPreparation", () => {
     const load = vi.spyOn(mailClient, "meetingContext").mockImplementation(async (ref) => context({}, ref));
     const { result } = renderHook(() => useMeetingPreparation(reference()));
     await waitFor(() => expect(result.current.context).not.toBeNull());
-    await act(async () => { window.dispatchEvent(new CustomEvent(NOTES_CHANGED, { detail: "daily:2026-11-16" })); });
+    await act(async () => { await notesChanged("daily:2026-11-16"); });
     await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
     act(() => result.current.setMailScope([ME, "other@example.com"]));
     await waitFor(() => expect(load).toHaveBeenLastCalledWith(reference(), [ME, "other@example.com"]));

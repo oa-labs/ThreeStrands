@@ -40,13 +40,13 @@ export async function addToNote(input: Omit<AddToNoteRequest, "target" | "expect
       if (choice.kind === "note") expected = (await mailClient.getNote(target.id))?.updatedAt ?? null;
     }
     const added = await mailClient.addToNote({ target, expected, ...content });
-    if (added.added) await notesChanged(added.note.id);
+    if (added.added) await notesChanged(added.note.id, { note: added.note });
     const parent = meeting;
     return { ...added, async undo() {
       if (added.added) {
         await prepareNoteMutation(added.note.id);
         const restored = await mailClient.undoAddToNote({ noteId: added.note.id, expected: added.note.updatedAt, previousBody: added.previousBody, moveToTrash: added.createdNote, attachments: added.attachments.map((file) => file.id) });
-        await notesChanged(added.note.id);
+        await notesChanged(added.note.id, { note: restored });
         await parent?.undo({ meetingNoteVersion: restored.updatedAt });
       }
     } };
@@ -74,8 +74,8 @@ export async function addMeetingToDailyNote(date: string, entry: MeetingEntry) {
   const captured = await mailClient.addMeetingToDailyNote(date, { ...entry, dateFormat: entry.dateFormat ?? readMeetingNoteDateFormat() });
   const changed = captured.added || captured.restoredDailyNote;
   if (changed) {
-    await notesChanged(id);
-    if (captured.createdMeetingNote && captured.meetingNote) await notesChanged(captured.meetingNote.id);
+    const ids = captured.createdMeetingNote && captured.meetingNote ? [id, captured.meetingNote.id] : id;
+    await notesChanged(ids, { note: captured.note });
   }
   return { ...captured, changed, async undo(options?: { meetingNoteVersion?: string; dailyNoteVersion?: string }) {
     if (!changed) return;
@@ -93,8 +93,8 @@ export async function addMeetingToDailyNote(date: string, entry: MeetingEntry) {
     const now = await mailClient.getNote(created.id);
     // `meetingNoteVersion` is the version of the note after something this action wrote there was taken back.
     if (now && !now.trashed && now.body === "" && now.updatedAt === (options?.meetingNoteVersion ?? created.updatedAt)) {
-      await mailClient.trashNote(created.id);
-      await notesChanged(created.id);
+      const trashed = await mailClient.trashNote(created.id);
+      await notesChanged(created.id, { note: trashed, previous: now });
     }
   } };
 }
@@ -107,13 +107,13 @@ export async function reserveMeetingPrep(date: string, entry: MeetingEntry) {
   await prepareNoteMutation(id);
   const current = await mailClient.getDailyNote(date);
   const reserved = await mailClient.reserveMeetingPrep(date, current?.updatedAt ?? null, entry);
-  if (reserved.added) await notesChanged(id);
+  if (reserved.added) await notesChanged(id, { note: reserved.note, previous: current });
   return { ...reserved, async undo() {
     if (!reserved.added) return;
     await prepareNoteMutation(id);
     const result = await mailClient.saveDailyNote(date, reserved.previousBody, reserved.note.updatedAt);
     if (!result.saved) throw new Error("That day's note changed after prep time was reserved. Open Note to remove it.");
-    await notesChanged(id);
+    await notesChanged(id, { note: result.note });
   } };
 }
 
@@ -124,13 +124,13 @@ export async function addToDailyPlan(date: string, additions: import("./dailyPla
   await prepareNoteMutation(id);
   const current = await mailClient.getDailyNote(date);
   const saved = await mailClient.addToDailyPlan(date, current?.updatedAt ?? null, additions);
-  if (saved.changed.length) await notesChanged(id);
+  if (saved.changed.length) await notesChanged(id, { note: saved.note, previous: current });
   return { ...saved, async undo() {
     if (!saved.changed.length) return;
     await prepareNoteMutation(id);
     const result = await mailClient.saveDailyNote(date, saved.previousBody, saved.note.updatedAt);
     if (!result.saved) throw new Error("That day's note changed after the plan was updated. Open Note to change it.");
-    await notesChanged(id);
+    await notesChanged(id, { note: result.note });
   } };
 }
 
@@ -140,12 +140,12 @@ export async function removeFromDailyPlan(date: string, key: string) {
   await prepareNoteMutation(id);
   const current = await mailClient.getDailyNote(date);
   const saved = await mailClient.removeFromDailyPlan(date, current?.updatedAt ?? null, key);
-  await notesChanged(id);
+  await notesChanged(id, { note: saved.note, previous: current });
   return { ...saved, async undo() {
     await prepareNoteMutation(id);
     const result = await mailClient.saveDailyNote(date, saved.previousBody, saved.note.updatedAt);
     if (!result.saved) throw new Error("That day's note changed after the plan was updated. Open Note to change it.");
-    await notesChanged(id);
+    await notesChanged(id, { note: result.note });
   } };
 }
 
@@ -169,12 +169,12 @@ export async function saveDailyPlan(date: string, base: string | null, operation
     if (named.every((key) => keys.has(key) && !key.startsWith("line:"))) expected = current.revision;
   }
   const saved = await mailClient.saveDailyPlan(date, expected, operationId, changes);
-  if (saved.changed) await notesChanged(id);
+  if (saved.changed) await notesChanged(id, { note: saved.note });
   return { ...saved, async undo() {
     if (!saved.changed) return;
     await prepareNoteMutation(id);
-    await mailClient.undoDailyPlanSave(date, operationId);
-    await notesChanged(id);
+    const note = await mailClient.undoDailyPlanSave(date, operationId);
+    await notesChanged(id, { note });
   } };
 }
 
@@ -194,11 +194,11 @@ export async function saveFollowThrough(
   const prepared = await prepareNoteMutation(key);
   const expected = prepared.before === destination.revision ? prepared.after ?? destination.revision : destination.revision;
   const saved = await mailClient.saveMeetingFollowThrough(reference, { noteId: destination.noteId }, expected, operationId, accepted);
-  await notesChanged(key);
+  if (!saved.replayed) await notesChanged(key, { note: saved.note });
   return { ...saved, async undo() {
     await prepareNoteMutation(key);
     const result = await mailClient.undoMeetingFollowThrough(operationId);
-    await notesChanged(key);
+    await notesChanged(key, { note: result.note });
     await afterUndo?.(result.note);
   } };
 }
@@ -216,14 +216,13 @@ export async function saveAdhocFollowThrough(
   const prepared = await prepareNoteMutation(dailyKey);
   const expected = prepared.before === expectedRevision ? prepared.after ?? expectedRevision : expectedRevision;
   const saved = await mailClient.saveAdhocFollowThrough(date, timeLabel, expected, operationId, { ...accepted, dateFormat: accepted.dateFormat ?? readMeetingNoteDateFormat() }, linkNote);
-  await notesChanged(dailyKey);
-  if (saved.note.id !== dailyKey) await notesChanged(saved.note.id);
+  const ids = saved.note.id === dailyKey ? [dailyKey] : [dailyKey, saved.note.id];
+  if (!saved.replayed) await notesChanged(ids, { note: saved.note });
   return { ...saved, async undo() {
     await prepareNoteMutation(dailyKey);
     if (saved.note.id !== dailyKey) await prepareNoteMutation(saved.note.id);
-    await mailClient.undoMeetingFollowThrough(operationId);
-    await notesChanged(dailyKey);
-    if (saved.note.id !== dailyKey) await notesChanged(saved.note.id);
+    const result = await mailClient.undoMeetingFollowThrough(operationId);
+    await notesChanged(ids, { note: result.note });
   } };
 }
 
@@ -253,11 +252,11 @@ export async function saveMeetingAgenda(
   }
   const entry = { ...(await defaultMeetingEntry(event, ownAddresses)), dateFormat: readMeetingNoteDateFormat() };
   const saved = await mailClient.saveMeetingAgenda(reference, destination?.noteId ?? null, date, expected, operationId, entry, [...items]);
-  await notesChanged(key);
+  if (!saved.replayed) await notesChanged(key, { note: saved.note });
   return { ...saved, async undo() {
     await prepareNoteMutation(key);
     const result = await mailClient.undoMeetingAgenda(operationId);
-    await notesChanged(key);
+    await notesChanged(key, { note: result.note });
     await afterUndo?.(result.note);
   } };
 }

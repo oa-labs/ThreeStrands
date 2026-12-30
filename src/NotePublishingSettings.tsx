@@ -8,7 +8,7 @@ import { formatCompactDate, formatDateTime } from "./dateFormatting";
 import { errorMessage } from "./errors";
 import { ICON_SIZE } from "./iconSizes";
 import { InlineConfirm } from "./InlineConfirm";
-import { NOTES_CHANGED } from "./noteMutations";
+import { notesChanged } from "./noteMutations";
 import { notePublishingClient, type NotePublication, type PublishingDestination, type PublishingSettings } from "./notePublishingClient";
 import { formatAttachmentSize, formatShareLinkExpiry } from "./threadPresentation";
 import { EMPTY_S3_CREDENTIALS, S3CredentialFields, s3CredentialsComplete, s3CredentialsFromDraft } from "./SyncConnectors";
@@ -218,7 +218,7 @@ export function NotePublishingSettings() {
     setStatus(null);
     try {
       await notePublishingClient.unpublish(noteId);
-      window.dispatchEvent(new CustomEvent(NOTES_CHANGED, { detail: noteId }));
+      void notesChanged(noteId, { kind: "publication" });
       setSettings((value) => value && { ...value, publications: value.publications.filter((page) => page.noteId !== noteId) });
       setConfirmNoteId(null);
       setStatus("Public copy removed from storage. Cached copies may take time to expire.");

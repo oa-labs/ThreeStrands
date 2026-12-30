@@ -2,7 +2,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mailClient } from "./data/client";
 import type { NoteTaskRecord } from "./noteEntities";
-import { NOTES_CHANGED } from "./noteMutations";
+import { notesChanged } from "./noteMutations";
 import { useTodayCompletedNotes } from "./useTodayCompletedNotes";
 
 const record = (id: string, overrides: Partial<NoteTaskRecord> = {}): NoteTaskRecord => ({
@@ -12,15 +12,16 @@ const record = (id: string, overrides: Partial<NoteTaskRecord> = {}): NoteTaskRe
 afterEach(() => vi.restoreAllMocks());
 
 describe("useTodayCompletedNotes", () => {
-  it("reads saved completions from the local day and excludes open, conflicted, and older tasks", async () => {
-    vi.spyOn(mailClient, "listNoteTasks").mockResolvedValue([
+  it("requests only completions within the selected local day", async () => {
+    const read = vi.spyOn(mailClient, "listNoteTasks").mockResolvedValue([
       record("midnight", { completedAt: new Date(2026, 10, 17).toISOString() }), record("done"),
-      record("yesterday", { completedAt: new Date(2026, 10, 16, 23, 59).toISOString() }),
-      record("tomorrow", { completedAt: new Date(2026, 10, 18).toISOString() }),
-      record("open", { checked: false }), record("conflicted", { conflicted: true }), record("unknown", { completedAt: null }),
     ]);
     const view = renderHook(() => useTodayCompletedNotes("2026-11-17", "1"));
     await waitFor(() => expect(view.result.current.tasks.map((task) => task.title)).toEqual(["midnight", "done"]));
+    expect(read).toHaveBeenCalledExactlyOnceWith({
+      start: new Date(2026, 10, 17).toISOString(),
+      end: new Date(2026, 10, 18).toISOString(),
+    });
   });
 
   it("keeps history across a failed refresh and updates when a note task is reopened", async () => {
@@ -30,8 +31,8 @@ describe("useTodayCompletedNotes", () => {
     read.mockRejectedValue(new Error("Read failed")); view.rerender({ revision: "2" });
     await waitFor(() => expect(view.result.current.error).toBe("Read failed"));
     expect(view.result.current.tasks).toHaveLength(1);
-    read.mockResolvedValue([record("done", { checked: false, completedAt: null })]);
-    act(() => window.dispatchEvent(new CustomEvent(NOTES_CHANGED)));
+    read.mockResolvedValue([]);
+    act(() => { void notesChanged(null); });
     await waitFor(() => expect(view.result.current.tasks).toEqual([]));
     expect(view.result.current.error).toBeNull();
   });

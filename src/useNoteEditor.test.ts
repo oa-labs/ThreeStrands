@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mailClient } from "./data/client";
 import { readNoteDraft, writeNoteDraft, type NoteTarget } from "./noteDrafts";
 import { runBeforeExitTasks } from "./beforeExit";
+import { notesChanged } from "./noteMutations";
 import { NOTE_SAVE_DELAY_MS, useNoteEditor } from "./useNoteEditor";
 
 let counter = 0;
@@ -31,6 +32,27 @@ describe("useNoteEditor", () => {
     await settle();
     expect(update).not.toHaveBeenCalled();
     expect(daily).not.toHaveBeenCalled();
+  });
+
+  it("shares matching note reads and applies local save results without rereading either editor", async () => {
+    const note = await mailClient.createNote(uniqueTitle("Shared"), "Draft");
+    const other = await mailClient.createNote(uniqueTitle("Other"), "Other body");
+    const get = vi.spyOn(mailClient, "getNote");
+    const first = open({ kind: "note", id: note.id });
+    const second = open({ kind: "note", id: note.id });
+    const unrelated = open({ kind: "note", id: other.id });
+    await settle();
+    expect(get.mock.calls).toEqual([[note.id], [other.id]]);
+    get.mockClear();
+
+    act(() => first.result.current.edit({ body: "Saved text" }));
+    await act(async () => first.result.current.flush());
+    expect(second.result.current.text.body).toBe("Saved text");
+    expect(unrelated.result.current.text.body).toBe("Other body");
+    expect(get).not.toHaveBeenCalled();
+
+    await act(async () => notesChanged(note.id));
+    expect(get).toHaveBeenCalledExactlyOnceWith(note.id);
   });
 
   it("saves once typing pauses, keeping a draft until the save lands", async () => {
