@@ -308,7 +308,10 @@ describe("synced preferences data boundary", () => {
 
     expect(readAvailabilityPreferencesFor("work@example.com")).toEqual(older);
     expect(readAvailabilityProfiles()).toEqual(churchProfiles);
-    expect(readAvailabilityPreferencesFor("home@example.com").workingWindows).toEqual(churchProfiles.otherProfiles[0].workingWindows);
+    const firstOtherProfile = churchProfiles.otherProfiles[0];
+    expect(firstOtherProfile).toBeDefined();
+    if (!firstOtherProfile) throw new Error("expected other availability profile");
+    expect(readAvailabilityPreferencesFor("home@example.com").workingWindows).toEqual(firstOtherProfile.workingWindows);
   });
 
   it("preserves the device appearance when a new replica omits it", async () => {
@@ -416,8 +419,11 @@ describe("synced preferences data boundary", () => {
     await Promise.all([first, second]);
     const writes = vi.mocked(invoke).mock.calls.filter(([name]) => name === "update_synced_preferences");
     expect(writes).toHaveLength(2);
-    expect((writes[0][1] as { preferences: { aiFeatures: { contactEnrichment: boolean } } }).preferences.aiFeatures.contactEnrichment).toBe(true);
-    expect((writes[1][1] as { preferences: { aiFeatures: { contactEnrichment: boolean } } }).preferences.aiFeatures.contactEnrichment).toBe(false);
+    const firstWrite = writes[0];
+    const secondWrite = writes[1];
+    if (!firstWrite || !secondWrite) throw new Error("expected preference writes");
+    expect((firstWrite[1] as { preferences: { aiFeatures: { contactEnrichment: boolean } } }).preferences.aiFeatures.contactEnrichment).toBe(true);
+    expect((secondWrite[1] as { preferences: { aiFeatures: { contactEnrichment: boolean } } }).preferences.aiFeatures.contactEnrichment).toBe(false);
   });
 
   it("ignores malformed field types and non-object synced preference payloads", async () => {

@@ -122,13 +122,15 @@ describe("useCorrespondence", () => {
     const get = vi.spyOn(mailClient, "getDraft").mockResolvedValue(written);
     const { result } = renderHook(() => useCorrespondence([], undefined, undefined, ...snippetArgs, null));
     await waitFor(() => expect(result.current.draftCount).toBe(1));
-    expect(result.current.drafts[0]).not.toHaveProperty("body");
-    expect(result.current.drafts[0]).not.toHaveProperty("forwardedContent");
-    expect(result.current.drafts[0].preview).toHaveLength(200);
+    const firstDraft = result.current.drafts[0];
+    if (!firstDraft) throw new Error("expected a draft");
+    expect(firstDraft).not.toHaveProperty("body");
+    expect(firstDraft).not.toHaveProperty("forwardedContent");
+    expect(firstDraft.preview).toHaveLength(200);
     expect(fullDrafts).not.toHaveBeenCalled();
     expect(fullOutbox).not.toHaveBeenCalled();
     expect(get).not.toHaveBeenCalled();
-    await act(async () => { result.current.openDraft(result.current.drafts[0]); });
+    await act(async () => { result.current.openDraft(firstDraft); });
     expect(get).toHaveBeenCalledExactlyOnceWith(written.id);
     expect(result.current.activeDraft?.body).toBe(written.body);
     expect(result.current.activeDraft?.forwardedContent).toEqual(written.forwardedContent);
@@ -260,7 +262,7 @@ describe("useCorrespondence", () => {
     item = { ...item, schedule: { report: { ...report, blockedReason: "owner_unavailable" }, canManage: false, visibility: "pending" } };
     peer = { ...peer, ownerName: "Renamed laptop", lastContactAt: 2 };
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-    expect(result.current.outbox[0].schedule).toMatchObject({ canManage: false, visibility: "pending", report: { blockedReason: "owner_unavailable" } });
+    expect(result.current.outbox[0]?.schedule).toMatchObject({ canManage: false, visibility: "pending", report: { blockedReason: "owner_unavailable" } });
     expect(result.current.summaries[0]).toMatchObject({ ownerName: "Renamed laptop", lastContactAt: 2 });
   });
 
@@ -283,8 +285,8 @@ describe("useCorrespondence", () => {
       await refreshed;
     });
     expect(listDrafts).toHaveBeenCalledTimes(2);
-    expect(result.current.drafts[0].preview).toBe("New edits");
-    expect(result.current.drafts[0].revision).toBe(draft.revision + 1);
+    expect(result.current.drafts[0]?.preview).toBe("New edits");
+    expect(result.current.drafts[0]?.revision).toBe(draft.revision + 1);
   });
 
   it("loads drafts and outbox and starts each compose mode through the client", async () => {
@@ -678,7 +680,7 @@ describe("useCorrespondence", () => {
     act(() => result.current.context[mode]("older", "One line\nAnother line"));
     await waitFor(() => expect(result.current.activeDraft?.revision).toBe(1));
     expect(createDraft).toHaveBeenCalledWith(mode, "older", "account@example.com");
-    expect(saveDraft.mock.calls[0][0].body).toBe("\n\nOn Tuesday, Sender wrote:\n> One line\n> Another line");
+    expect(saveDraft.mock.calls[0]?.[0]?.body).toBe("\n\nOn Tuesday, Sender wrote:\n> One line\n> Another line");
   });
 
   it("starts a forward to the selected message with only the selected quote", async () => {
@@ -694,7 +696,7 @@ describe("useCorrespondence", () => {
     act(() => result.current.context.forward("older", "One line\nAnother line"));
     await waitFor(() => expect(result.current.activeDraft?.revision).toBe(1));
     expect(createDraft).toHaveBeenCalledWith("forward", "older", "account@example.com");
-    expect(saveDraft.mock.calls[0][0].forwardedContent?.text).toBe(header + "> One line\n> Another line");
+    expect(saveDraft.mock.calls[0]?.[0]?.forwardedContent?.text).toBe(header + "> One line\n> Another line");
   });
 
   it("edits a sent message as new: saves only sanitized HTML and fetches its inline images first", async () => {
@@ -718,7 +720,7 @@ describe("useCorrespondence", () => {
     await waitFor(() => expect(result.current.activeDraft?.revision).toBe(2));
     expect(createDraftFromSent).toHaveBeenCalledWith("sent", "account@example.com");
     expect(createDraft).not.toHaveBeenCalled();
-    const saved = saveDraft.mock.calls[0][0].bodyHtml ?? "";
+    const saved = saveDraft.mock.calls[0]?.[0]?.bodyHtml ?? "";
     expect(saved).toContain("Join us <strong>Saturday</strong>");
     expect(saved).toContain('src="cid:map@example.com"');
     expect(saved).not.toMatch(/script|onclick|tracker\.example|javascript:/);
@@ -801,6 +803,7 @@ describe("useCorrespondence", () => {
     const report: ScheduledSendReport={operationId:"remote",ownerInstallationId:"peer",ownerSyncDeviceId:null,ownerNameAtCreation:"MacBook",account:"me@example.com",subject:"Remote schedule",scheduledAt:10,timeZone:"UTC",state:"scheduled",blockedReason:null,reportRevision:1,statusChangedAt:1};
     const undo=vi.fn(),restore=vi.fn(),reconcile=vi.fn(),editAsNew=vi.fn();
     const [entry] = outboxEntries([], [report]);
+    if (!entry) throw new Error("expected a peer entry");
     render(<OutboxList entries={[entry]} selectedKey={null} clock={20} onSelect={vi.fn()} />);
     expect(screen.getByRole("option", { name: /Remote schedule/ })).toHaveTextContent("Awaiting an update from MacBook");
     expect(screen.getByRole("option")).not.toHaveTextContent(/To /);
@@ -822,12 +825,15 @@ describe("useCorrespondence", () => {
     const rows = screen.getAllByRole("option");
     for (const row of rows) expect(row.querySelector(".row-leading")).not.toBeNull();
     expect(rows.map((row) => Boolean(row.querySelector(".row-check")))).toEqual([true, false, false]);
-    expect(rows[0]).toHaveTextContent("Selected for batch actions");
-    fireEvent.click(rows[0].querySelector(".row-check")!);
+    const firstRow = rows[0];
+    const secondRow = rows[1];
+    if (!firstRow || !secondRow) throw new Error("expected two outbox rows");
+    expect(firstRow).toHaveTextContent("Selected for batch actions");
+    fireEvent.click(firstRow.querySelector(".row-check")!);
     expect(toggle).toHaveBeenCalledWith("local:failed");
-    fireEvent.click(rows[0], { metaKey: true });
+    fireEvent.click(firstRow, { metaKey: true });
     expect(gesture).toHaveBeenCalledWith("local:failed", "toggle");
-    fireEvent.click(rows[1], { metaKey: true });
+    fireEvent.click(secondRow, { metaKey: true });
     expect(gesture).toHaveBeenCalledTimes(1);
     expect(select).toHaveBeenCalledWith("local:sending");
     cleanup();
@@ -868,6 +874,7 @@ describe("useCorrespondence", () => {
     const sendNow=vi.spyOn(mailClient,"sendScheduledNow").mockResolvedValue();
     const changed=vi.fn().mockResolvedValue(undefined);
     const [entry] = outboxEntries([{...outbox,state:"overdue",schedule:{report,canManage:true,visibility:"local"}}], []);
+    if (!entry) throw new Error("expected a local entry");
     render(<OutboxDetail entry={entry} clock={20} onUndo={vi.fn()} onRestore={vi.fn()} onReconcile={vi.fn()} onChanged={changed} />);
     fireEvent.click(screen.getByRole("button",{name:"Send now"}));fireEvent.click(screen.getByRole("button",{name:"Send now"}));
     await waitFor(() => expect(changed).toHaveBeenCalledTimes(1));expect(sendNow).toHaveBeenCalledTimes(1);expect(sendNow).toHaveBeenCalledWith(outbox.id,3);
@@ -951,16 +958,21 @@ describe("Outbox list and reader", () => {
     render(<OutboxList entries={entries} selectedKey={null} clock={0} onSelect={onSelect} />);
     const rows = screen.getAllByRole("option");
     expect(rows).toHaveLength(2);
-    expect(rows[0]).toHaveAttribute("aria-selected", "true");
-    expect(rows[0]).toHaveTextContent("To Ana Lima, bo@example.com");
-    expect(rows[0]).toHaveTextContent("Dinner");
-    expect(rows[0]).toHaveTextContent("Undo available · 5s");
-    expect(rows[1]).toHaveAttribute("aria-selected", "false");
-    expect(rows[1].querySelector(".outbox-row-status.problem")).toHaveTextContent("Not sent");
+    const firstRow = rows[0];
+    const secondRow = rows[1];
+    if (!firstRow || !secondRow) throw new Error("expected two outbox rows");
+    expect(firstRow).toHaveAttribute("aria-selected", "true");
+    expect(firstRow).toHaveTextContent("To Ana Lima, bo@example.com");
+    expect(firstRow).toHaveTextContent("Dinner");
+    expect(firstRow).toHaveTextContent("Undo available · 5s");
+    expect(secondRow).toHaveAttribute("aria-selected", "false");
+    expect(secondRow.querySelector(".outbox-row-status.problem")).toHaveTextContent("Not sent");
     expect(screen.queryByText("Never mind")).not.toBeInTheDocument();
     expect(screen.queryByText("sent")).not.toBeInTheDocument();
-    fireEvent.click(rows[1]);
-    expect(onSelect).toHaveBeenCalledWith(entries[1].key);
+    const secondEntry = entries[1];
+    if (!secondEntry) throw new Error("expected a second outbox entry");
+    fireEvent.click(secondRow);
+    expect(onSelect).toHaveBeenCalledWith(secondEntry.key);
   });
 
   it("shows the selected send's message and offers Edit as New for a delivered send", () => {
@@ -1000,6 +1012,7 @@ describe("Outbox list and reader", () => {
       state: "scheduled", blockedReason: null, reportRevision: 1, statusChangedAt: 1,
     };
     const [peer] = outboxEntries([], [report]);
+    if (!peer) throw new Error("expected a peer entry");
     rerender(<OutboxDetail entry={peer} clock={20} onUndo={vi.fn()} onRestore={vi.fn()} onReconcile={vi.fn()} accountColors={colors} />);
     expect(container.querySelector(".reader-account-scope")).toHaveTextContent("From me@example.com");
     expect(container.querySelector(".reader-account-scope .account-dot")).toHaveStyle({ background: "#34a853" });

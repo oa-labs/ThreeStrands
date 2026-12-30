@@ -68,14 +68,24 @@ describe("type roles", () => {
   it("orders the roles from page title down to micro text", () => {
     const order = ["--text-page-title", "--text-pane-title", "--text-card-title", "--text-body", "--text-secondary", "--text-meta", "--text-micro"];
     const sizes = order.map(rolePx);
-    for (let index = 1; index < sizes.length; index += 1) expect(sizes[index], order[index]).toBeLessThan(sizes[index - 1]);
+    for (let index = 1; index < sizes.length; index += 1) {
+      const current = sizes[index];
+      const previous = sizes[index - 1];
+      if (current === undefined || previous === undefined) throw new Error("expected role sizes");
+      expect(current, order[index]).toBeLessThan(previous);
+    }
     expect(rolePx("--text-reading")).toBeGreaterThan(rolePx("--text-body"));
     expect(rolePx("--text-label")).toBe(rolePx("--text-meta"));
   });
 
   it("ranks heading levels so h1 is the largest", () => {
     const sizes = ["h1", "h2", "h3", "h4"].map((selector) => rolePx(sizeOf(selector)!));
-    for (let index = 1; index < sizes.length; index += 1) expect(sizes[index], `h${index + 1}`).toBeLessThan(sizes[index - 1]);
+    for (let index = 1; index < sizes.length; index += 1) {
+      const current = sizes[index];
+      const previous = sizes[index - 1];
+      if (current === undefined || previous === undefined) throw new Error("expected heading sizes");
+      expect(current, `h${index + 1}`).toBeLessThan(previous);
+    }
   });
 });
 
@@ -132,6 +142,7 @@ describe("component typography", () => {
     const recipes = componentDeclarations("text-transform").filter((declaration) => declaration.value === "uppercase").map((declaration) => declaration.parent as Rule);
     expect(recipes).toHaveLength(2);
     const [section, field] = recipes;
+    if (!section || !field) throw new Error("expected uppercase recipes");
     expect(section.selectors).toContain(".eyebrow");
     expect(field.selectors).toContain(".contact-editor-grid label");
     for (const recipe of recipes) {
@@ -196,7 +207,10 @@ describe("component typography", () => {
     expect(sizeOf(".settings-section p.form-error")).toBe("--text-secondary");
     const subsection = css.nodes.filter((node): node is Rule => node.type === "rule" && node.selectors.includes(".account-card .settings-subsection"));
     expect(subsection).toHaveLength(1);
-    expect(subsection[0].nodes.some((node) => node.type === "decl" && node.prop === "gap" && node.value === "var(--space-3)")).toBe(true);
+    const firstSubsection = subsection[0];
+    expect(firstSubsection).toBeDefined();
+    if (!firstSubsection) throw new Error("expected settings subsection");
+    expect(firstSubsection.nodes.some((node) => node.type === "decl" && node.prop === "gap" && node.value === "var(--space-3)")).toBe(true);
   });
 
   it("gives modals and signing settings a UI text default with row addresses subordinate to the section heading", () => {

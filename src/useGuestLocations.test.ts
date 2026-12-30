@@ -35,9 +35,11 @@ describe("useGuestLocations", () => {
   });
 
   it("names a contact without a name by its address, and ignores contacts that only mention the address", async () => {
+    const theo = contacts[2];
+    if (!theo) throw new Error("expected contact");
     vi.spyOn(mailClient, "listContactProfiles").mockResolvedValue([
       contactProfile({ id: "mentions", displayName: "Assistant", addresses: ["assistant@example.com"], notes: "books for theo@harborlight.example", location: "Elsewhere" }),
-      contacts[2],
+      theo,
     ]);
     const { result } = renderHook(() => useGuestLocations(["theo@harborlight.example"], undefined, true));
     await waitFor(() => expect(result.current).toHaveLength(1));

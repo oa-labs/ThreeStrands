@@ -163,7 +163,10 @@ describe("exportable preferences", () => {
   });
 
   it("imports profiles that omit the buffer", () => {
-    const { driveTimeBufferMinutes: _buffer, ...bare } = nativeContractFixture.availabilityProfiles!.otherProfiles[0];
+    const firstProfile = nativeContractFixture.availabilityProfiles!.otherProfiles[0];
+    expect(firstProfile).toBeDefined();
+    if (!firstProfile) throw new Error("expected a profile");
+    const { driveTimeBufferMinutes: _buffer, ...bare } = firstProfile;
     applyExportablePreferences({ ...nativeContractFixture, availabilityProfiles: { ...nativeContractFixture.availabilityProfiles!, otherProfiles: [bare] } } as unknown as ExportablePreferences);
     expect(readExportablePreferences().availabilityPreferences.driveTimeBufferMinutes).toBe(30);
   });

@@ -114,7 +114,10 @@ describe("useInboxAgents", () => {
 
   it("resolves each proposal in an archive batch", async () => {
     const snapshot = sampleSnapshot();
-    snapshot.proposals.push({ ...snapshot.proposals[0], id: "prop-2" });
+    const firstProposal = snapshot.proposals[0];
+    expect(firstProposal).toBeDefined();
+    if (!firstProposal) throw new Error("expected proposal");
+    snapshot.proposals.push({ ...firstProposal, id: "prop-2" });
     vi.spyOn(mailClient, "getInboxAgentsSnapshot").mockResolvedValue(snapshot);
     const accept = vi.spyOn(mailClient, "resolveInboxAgentProposal").mockResolvedValue();
 
@@ -618,14 +621,20 @@ describe("Inbox Assistants AI config sync", () => {
       { initialProps: { open: true } },
     );
     await waitFor(() => expect(sync).toHaveBeenCalledTimes(1));
-    expect(sync.mock.calls[0][0]).toMatchObject({ provider: "openai" });
+    const firstSyncCall = sync.mock.calls[0];
+    expect(firstSyncCall).toBeDefined();
+    if (!firstSyncCall) throw new Error("expected first sync call");
+    expect(firstSyncCall[0]).toMatchObject({ provider: "openai" });
 
     // Direct localStorage write emits no in-process notification (as an external
     // edit or unhooked write would), so Settings close is the reconciliation point.
     localStorage.setItem("threestrands.settings.ai.provider", "none");
     rerender({ open: false });
     await waitFor(() => expect(sync).toHaveBeenCalledTimes(2));
-    expect(sync.mock.calls[1][0]).toBeNull();
+    const secondSyncCall = sync.mock.calls[1];
+    expect(secondSyncCall).toBeDefined();
+    if (!secondSyncCall) throw new Error("expected second sync call");
+    expect(secondSyncCall[0]).toBeNull();
   });
 
   it("stops backoff timers and storage/focus listeners after the last hook unmounts", async () => {
@@ -675,7 +684,10 @@ describe("Inbox Assistants AI config sync", () => {
 
     renderHook(() => useInboxAgents(null, false));
     await waitFor(() => expect(sync).toHaveBeenCalledTimes(1));
-    expect(sync.mock.calls[0][0]).toMatchObject({ provider: "openai", model: "gpt-4o-mini" });
+    const firstSyncCall = sync.mock.calls[0];
+    expect(firstSyncCall).toBeDefined();
+    if (!firstSyncCall) throw new Error("expected first sync call");
+    expect(firstSyncCall[0]).toMatchObject({ provider: "openai", model: "gpt-4o-mini" });
 
     await act(async () => {
       saveAiProvider("none");
@@ -686,6 +698,9 @@ describe("Inbox Assistants AI config sync", () => {
       resolveFirst();
     });
     await waitFor(() => expect(sync).toHaveBeenCalledTimes(2));
-    expect(sync.mock.calls[1][0]).toBeNull();
+    const secondSyncCall = sync.mock.calls[1];
+    expect(secondSyncCall).toBeDefined();
+    if (!secondSyncCall) throw new Error("expected second sync call");
+    expect(secondSyncCall[0]).toBeNull();
   });
 });

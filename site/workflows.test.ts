@@ -45,6 +45,7 @@ describe("workflows page", () => {
       expect(shots.length, story.id).toBeGreaterThanOrEqual(2);
       expect(shots.length, story.id).toBeLessThanOrEqual(3);
       for (const [, attrs] of shots) {
+        if (attrs === undefined) throw new Error(`expected attributes for ${story.id}`);
         const scene = /scene="([\w-]+)"/.exec(attrs)?.[1];
         const alt = /alt="([^"]+)"/.exec(attrs)?.[1];
         expect(scene, story.id).toBeTruthy();

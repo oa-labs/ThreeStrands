@@ -73,7 +73,10 @@ describe("outboxEditAsNewSource", () => {
       expect(outboxEditAsNewSource(local(item("a", state, { providerId: "provider-a" })))).toBeNull();
     }
     expect(outboxEditAsNewSource(local(item("a", "sent")))).toBeNull();
-    expect(outboxEditAsNewSource(outboxEntries([], [report])[0])).toBeNull();
+    const remote = outboxEntries([], [report])[0];
+    expect(remote).toBeDefined();
+    if (!remote) throw new Error("expected a peer outbox entry");
+    expect(outboxEditAsNewSource(remote)).toBeNull();
     expect(outboxEditAsNewSource(null)).toBeNull();
   });
 });
@@ -81,8 +84,14 @@ describe("outboxEditAsNewSource", () => {
 describe("outboxEntryTime", () => {
   it("uses the scheduled time when there is one, otherwise the last save", () => {
     expect(outboxEntryTime(local(item("a", "failed")))).toBe(500);
-    expect(outboxEntryTime(outboxEntries([item("a", "scheduled", { schedule: { report, canManage: true, visibility: "local" } })], [])[0])).toBe(900);
-    expect(outboxEntryTime(outboxEntries([], [report])[0])).toBe(900);
+    const scheduled = outboxEntries([item("a", "scheduled", { schedule: { report, canManage: true, visibility: "local" } })], [])[0];
+    expect(scheduled).toBeDefined();
+    if (!scheduled) throw new Error("expected a scheduled outbox entry");
+    expect(outboxEntryTime(scheduled)).toBe(900);
+    const remote = outboxEntries([], [report])[0];
+    expect(remote).toBeDefined();
+    if (!remote) throw new Error("expected a peer outbox entry");
+    expect(outboxEntryTime(remote)).toBe(900);
   });
 });
 

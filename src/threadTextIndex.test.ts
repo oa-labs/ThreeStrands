@@ -29,8 +29,8 @@ describe("threadTextIndex", () => {
     );
     const initial = result.current;
     expect(initial[0]).toBe(EMPTY_PRIOR_THREAD_TEXT);
-    expect(initial[1].has("alpha beta gamma delta")).toBe(true);
-    expect(initial[2].has("epsilon zeta eta theta")).toBe(true);
+    expect(initial[1]?.has("alpha beta gamma delta")).toBe(true);
+    expect(initial[2]?.has("epsilon zeta eta theta")).toBe(true);
 
     rerender({ messages: [m0, m1, m2Loaded] });
     expect(result.current[0]).toBe(EMPTY_PRIOR_THREAD_TEXT);

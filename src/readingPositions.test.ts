@@ -53,7 +53,10 @@ describe("reading positions", () => {
       positions = updateReadingPositions(positions, place({ threadId: `thread-${index}` }), index);
     }
     expect(positions).toHaveLength(READING_POSITION_LIMIT);
-    expect(positions[0].threadId).toBe(`thread-${READING_POSITION_LIMIT}`);
+    const first = positions[0];
+    expect(first).toBeDefined();
+    if (!first) throw new Error("expected a reading position");
+    expect(first.threadId).toBe(`thread-${READING_POSITION_LIMIT}`);
     expect(positions.some((entry) => entry.threadId === "first")).toBe(false);
   });
 

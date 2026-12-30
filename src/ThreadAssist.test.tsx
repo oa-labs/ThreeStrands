@@ -48,6 +48,9 @@ const detail: ThreadDetail = {
   }],
 };
 
+const firstMessage = detail.messages[0];
+if (!firstMessage) throw new Error("expected a base message");
+
 const summarized: ThreadDetail = {
   ...detail,
   thread: { ...detail.thread, summary: "- The client needs the website.\n- Due Friday.", summaryGeneratedAt: "2026-09-19T11:00:00Z" },
@@ -242,7 +245,9 @@ describe("ThreadAssist", () => {
     expect(items.map((item) => item.textContent)).toEqual(["Waiting on the vendor.", "To close: the vendor fixes the sync."]);
     expect(items[0]).toHaveClass("thread-assist-summary-lead");
     expect(items[1]).toHaveClass("thread-assist-summary-close");
-    expect(within(items[1]).getByText("To close:").tagName).toBe("STRONG");
+    const secondItem = items[1];
+    if (!secondItem) throw new Error("expected a second summary item");
+    expect(within(secondItem).getByText("To close:").tagName).toBe("STRONG");
     const earlier = screen.getByText("Earlier context").parentElement as HTMLDetailsElement;
     expect(earlier.open).toBe(false);
     expect(screen.getByText("Roles kept vanishing.")).not.toBeVisible();
@@ -251,7 +256,7 @@ describe("ThreadAssist", () => {
   });
 
   it("says when a brief covers only the latest messages and reads the recap of earlier ones last", () => {
-    const message = (id: string, sentAt: string) => ({ ...detail.messages[0], id, sentAt });
+    const message = (id: string, sentAt: string) => ({ ...firstMessage, id, sentAt });
     const thread: ThreadDetail = {
       thread: {
         ...summarized.thread,
@@ -279,7 +284,7 @@ describe("ThreadAssist", () => {
   it("counts only messages the brief was written from, and at most what a brief sends", () => {
     const many: ThreadDetail = {
       thread: { ...summarized.thread, lastMessageAt: "2026-09-30T00:00:00Z", summaryRevision: "2026-09-25T00:00:00Z", summaryFocusFrom: "2026-09-24T00:00:00Z" },
-      messages: Array.from({ length: 25 }, (_, index) => ({ ...detail.messages[0], id: `m${index}`, sentAt: `2026-09-${String(index + 6).padStart(2, "0")}T00:00:00Z` })),
+      messages: Array.from({ length: 25 }, (_, index) => ({ ...firstMessage, id: `m${index}`, sentAt: `2026-09-${String(index + 6).padStart(2, "0")}T00:00:00Z` })),
     };
     // Sept 6 through 25 were covered (20 messages); Sept 24 and 25 were new.
     expect(briefScope(many)).toEqual({ newCount: 2, coveredCount: 20, sentCount: 15 });
@@ -398,9 +403,9 @@ describe("ThreadAssist", () => {
         lastMessageAt: "2026-09-20T10:00:00Z",
       },
       messages: [
-        { ...detail.messages[0], id: "earlier", sentAt: "2026-09-18T10:00:00Z" },
+        { ...firstMessage, id: "earlier", sentAt: "2026-09-18T10:00:00Z" },
         ...detail.messages,
-        { ...detail.messages[0], id: "new", sentAt: "2026-09-20T10:00:00Z" },
+        { ...firstMessage, id: "new", sentAt: "2026-09-20T10:00:00Z" },
       ],
     };
     const base = { detail: oldBrief, suggestions: { requested: true } };
@@ -492,7 +497,12 @@ describe("ThreadAssist", () => {
       expect(vi.mocked(invoke).mock.calls.filter(([command]) => command === "cancel_ai_request")).toHaveLength(1);
       // The original request remains attached until native completion.
       expect(cancel).toBeVisible();
-      await act(async () => { releases[0](); await requests[0]; });
+      await act(async () => {
+        const release = releases[0];
+        if (!release) throw new Error("expected a pending AI request");
+        release();
+        await requests[0];
+      });
       expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
     } finally {
       await act(async () => { releases.forEach((release) => release()); await Promise.all(requests); });
@@ -594,7 +604,7 @@ describe("ThreadAssist", () => {
     { id: "invite", filename: "invite.ics", mimeType: "application/octet-stream", size: 100 },
     { id: "invite", filename: "", mimeType: "TEXT/CALENDAR; method=REQUEST", size: 100 },
   ])("never shows an AI meeting from an invitation, while preserving task actions", (attachment) => {
-    const invitationDetail = { ...summarized, messages: [{ ...detail.messages[0], attachments: [attachment] }] };
+    const invitationDetail = { ...summarized, messages: [{ ...firstMessage, attachments: [attachment] }] };
     const meeting: ActionProposal = {
       type: "meeting", intent: "attend", title: "Duplicate invitation", participants: [], location: null,
       rawTimeLanguage: "Tuesday at 1pm", normalizedStart: null, normalizedEnd: null,
@@ -624,7 +634,7 @@ describe("ThreadAssist", () => {
       evidence: { sourceMessageId: "message-1", excerpt: "Please book a time here." },
     };
     vi.spyOn(mailClient, "findAvailability").mockResolvedValue({ candidates: [], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });
-    const bookingDetail = { ...detail, messages: [{ ...detail.messages[0], bodyHtml: '<p><a href="https://appointments.example.org/podcast?host=jen">Book a time here</a></p>', bodyText: "Please book a time here." }] };
+    const bookingDetail = { ...detail, messages: [{ ...firstMessage, bodyHtml: '<p><a href="https://appointments.example.org/podcast?host=jen">Book a time here</a></p>', bodyText: "Please book a time here." }] };
     const onReplyWithTimes = vi.fn();
     render(<ThreadAssist {...props({ detail: bookingDetail, suggestions: { requested: true, proposals: [meeting] }, scheduling: { calendarConnected, onReplyWithTimes } })} />);
     const open = screen.getByRole("link", { name: "Open booking page" });
@@ -812,6 +822,7 @@ describe("ThreadAssist", () => {
     try {
       render(<ThreadAssist {...props({ suggestions: { requested: true, proposals: [meeting, event], onReview }, scheduling: { calendarConnected: true, onAddToCalendar, offeredTimesShown: true } })} />);
       const [pointer, announced] = screen.getAllByRole("group", { name: "Schedule" });
+      if (!pointer || !announced) throw new Error("expected two schedule groups");
       expect(within(pointer).queryByText(/Time not set/)).not.toBeInTheDocument();
       expect(within(pointer).queryByRole("button", { name: "Add to Calendar" })).not.toBeInTheDocument();
       fireEvent.click(within(pointer).getByRole("button", { name: "Choose a Time in Availability" }));
@@ -921,7 +932,7 @@ describe("ThreadAssist", () => {
     vi.spyOn(mailClient, "checkProposedTime").mockResolvedValue({ status: "conflicting", conflicts: [{ start, end }], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });
     const invitation = { id: "invite", accountId: "you@example.com", title: "FY2026/2027 US Central Accelerator Call", allDay: false, start, end, attendees: ["robert@example.org", "organizer@example.org"] };
     vi.spyOn(mailClient, "listScheduleEvents").mockResolvedValue({ events: [invitation], errors: [] });
-    const reminder: ThreadDetail = { ...detail, messages: [{ ...detail.messages[0], sender: "Chair <chair@example.org>", recipients: ["you@example.com", "Robert <robert@example.org>"] }] };
+    const reminder: ThreadDetail = { ...detail, messages: [{ ...firstMessage, sender: "Chair <chair@example.org>", recipients: ["you@example.com", "Robert <robert@example.org>"] }] };
     const call: ActionProposal = {
       type: "meeting", intent: "attend", title: "Central Region Chairs call", participants: [], location: null,
       rawTimeLanguage: "Wednesday at 11am EST", normalizedStart: start, normalizedEnd: end, eventDate: null,
@@ -1053,7 +1064,9 @@ describe("ThreadAssist", () => {
     fireEvent.click(screen.getByRole("button", { name: "More actions" }));
     expect(screen.queryByRole("menuitem", { name: "Remind Me" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Add Task…" }));
-    const [index, task, intent] = onReview.mock.calls[0];
+    const firstCall = onReview.mock.calls[0];
+    if (!firstCall) throw new Error("expected onReview to be called");
+    const [index, task, intent] = firstCall;
     expect(index).toBe(0);
     expect(intent).toBe("accept");
     const tomorrow = new Date();
@@ -1082,7 +1095,9 @@ describe("ThreadAssist", () => {
     expect(screen.queryByRole("button", { name: "Remind Me" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "More actions" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Remind Me" }));
-    const [index, task, intent] = onReview.mock.calls[0];
+    const firstCall = onReview.mock.calls[0];
+    if (!firstCall) throw new Error("expected onReview to be called");
+    const [index, task, intent] = firstCall;
     // Not a listed suggestion, so adding it leaves the meeting card in place.
     expect(index).toBe(-1);
     expect(intent).toBe("accept");
@@ -1228,15 +1243,17 @@ describe("ThreadAssist", () => {
     it("starts the session once for a booking-link range meeting, focuses Availability, and lets a second meeting take over", async () => {
       const first: MeetingProposal = { ...rangeMeeting("Planning"), rawTimeLanguage: "book a time here", evidence: { sourceMessageId: "message-1", excerpt: "Please book a time here." } };
       const second: MeetingProposal = { ...rangeMeeting("Planning review"), rawTimeLanguage: "book a time here", evidence: { sourceMessageId: "message-1", excerpt: "Please book a time here." } };
-      const bookingDetail = { ...detail, messages: [{ ...detail.messages[0], bodyHtml: '<p><a href="https://appointments.example.org/planning">Book a time here</a></p>', bodyText: "Please book a time here." }] };
+      const bookingDetail = { ...detail, messages: [{ ...firstMessage, bodyHtml: '<p><a href="https://appointments.example.org/planning">Book a time here</a></p>', bodyText: "Please book a time here." }] };
       const onFindTimes = seeding();
       const target = availability();
       try {
         render(<ThreadAssist {...props({ detail: bookingDetail, suggestions: { requested: true, proposals: [first, second] }, scheduling: { calendarConnected: true, threadId: detail.thread.id, onFindTimes } })} />);
         const [firstOffer, secondOffer] = screen.getAllByRole("button", { name: "Offer my own times" });
+        if (!firstOffer || !secondOffer) throw new Error("expected two offer buttons");
         fireEvent.click(firstOffer);
         fireEvent.click(secondOffer);
         const [firstButton, secondButton] = screen.getAllByRole("button", { name: "Find Times" });
+        if (!firstButton || !secondButton) throw new Error("expected two Find Times buttons");
         fireEvent.click(firstButton);
         expect(onFindTimes).toHaveBeenCalledWith(first);
         await waitFor(() => expect(within(target).getByRole("checkbox", { name: "first open" })).toHaveFocus());

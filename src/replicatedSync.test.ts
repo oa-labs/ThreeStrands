@@ -199,7 +199,9 @@ describe("replicated sync invoke wrappers", () => {
         { operationId: "op-b", deviceId: "device-b", value: "From B" },
       ],
     };
-    await replicatedSyncResolveConflict(conflict, conflict.candidates[1]);
+    const chosen = conflict.candidates[1];
+    if (!chosen) throw new Error("expected a second candidate");
+    await replicatedSyncResolveConflict(conflict, chosen);
     expect(invoke).toHaveBeenCalledWith("replicated_sync_resolve_conflict", {
       entityType: "snippet",
       entityId: "s1",

@@ -45,8 +45,8 @@ describe("useTaskBlockDrag", () => {
     return { ...hook, onDrop };
   }
 
-  function pointAt(target: Element | null) {
-    document.elementFromPoint = vi.fn(() => target);
+  function pointAt(target: Element | null | undefined) {
+    document.elementFromPoint = vi.fn(() => target ?? null);
   }
 
   it("previews and drops a generic source past the threshold on the day and slot under the pointer", () => {

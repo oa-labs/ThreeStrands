@@ -174,15 +174,18 @@ describe("Stale Reads Digest in the Agents workspace", () => {
     expect(within(digest).getByRole("heading", { name: /^Stale Reads Digest\s*3 unread reads$/ })).toBeInTheDocument();
     const rows = within(digest).getAllByRole("listitem");
     expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual(["Issue 42", "Issue 41", "Issue 43"]);
-    expect(within(rows[0]).getByText("Weekend Reader")).toBeInTheDocument();
-    expect(within(rows[0]).getByText("12 days old")).toBeInTheDocument();
-    expect(within(rows[0]).getByText("Gist of Issue 42.")).toBeInTheDocument();
-    expect(within(rows[0]).getByText("Deadline: Dec 16")).toBeInTheDocument();
-    expect(within(rows[1]).queryByText(/Deadline/)).toBeNull();
+    const firstRow = rows[0];
+    const secondRow = rows[1];
+    if (!firstRow || !secondRow) throw new Error("expected two digest rows");
+    expect(within(firstRow).getByText("Weekend Reader")).toBeInTheDocument();
+    expect(within(firstRow).getByText("12 days old")).toBeInTheDocument();
+    expect(within(firstRow).getByText("Gist of Issue 42.")).toBeInTheDocument();
+    expect(within(firstRow).getByText("Deadline: Dec 16")).toBeInTheDocument();
+    expect(within(secondRow).queryByText(/Deadline/)).toBeNull();
     // Save to Notes is always offered; the suggested one is marked.
     for (const row of rows) expect(within(row).getByRole("button", { name: "Save to Notes & Archive" })).toBeInTheDocument();
-    expect(within(rows[0]).getByRole("button", { name: "Save to Notes & Archive" })).toHaveClass("assistant-digest-save-suggested");
-    expect(within(rows[1]).getByRole("button", { name: "Save to Notes & Archive" })).not.toHaveClass("assistant-digest-save-suggested");
+    expect(within(firstRow).getByRole("button", { name: "Save to Notes & Archive" })).toHaveClass("assistant-digest-save-suggested");
+    expect(within(secondRow).getByRole("button", { name: "Save to Notes & Archive" })).not.toHaveClass("assistant-digest-save-suggested");
     // The assistant's pending filter button counts items.
     expect(screen.getByRole("button", { name: /Stale Reads Digest.*3/ })).toBeInTheDocument();
   });
@@ -207,7 +210,9 @@ describe("Stale Reads Digest in the Agents workspace", () => {
     expect(screen.queryByRole("button", { name: /Safe$/ })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Archive All 3" }));
     expect(onArchiveBatch).toHaveBeenCalledTimes(1);
-    expect(onArchiveBatch.mock.calls[0][0].map((p: InboxAgentProposal) => p.id).sort()).toEqual(["d1", "d2", "d3"]);
+    const firstCall = onArchiveBatch.mock.calls[0];
+    if (!firstCall) throw new Error("expected onArchiveBatch to be called");
+    expect(firstCall[0].map((p: InboxAgentProposal) => p.id).sort()).toEqual(["d1", "d2", "d3"]);
   });
 
   it("saves, opens, and dismisses a single row", () => {
@@ -250,7 +255,7 @@ describe("Stale Reads Digest in the Agents workspace", () => {
     fireEvent.keyDown(section, { key: "k" });
     fireEvent.keyDown(section, { key: "e" });
     expect(onArchiveBatch).toHaveBeenCalledTimes(1);
-    expect(onArchiveBatch.mock.calls[0][0]).toHaveLength(3);
+    expect(onArchiveBatch.mock.calls[0]?.[0]).toHaveLength(3);
     fireEvent.keyDown(section, { key: "o" });
     expect(onOpenThread).toHaveBeenCalledWith("t-d2");
     fireEvent.keyDown(section, { key: "x" });

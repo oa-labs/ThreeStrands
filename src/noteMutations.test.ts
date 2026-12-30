@@ -22,7 +22,10 @@ it("shares one native listener and delivers only workspace note data changes", a
   });
   await act(async () => {});
   expect(listen).toHaveBeenCalledExactlyOnceWith("workspace-data-changed", expect.any(Function));
-  const notify = vi.mocked(listen).mock.calls[0][1];
+  const firstCall = vi.mocked(listen).mock.calls[0];
+  if (!firstCall) throw new Error("expected listen to be called");
+  const notify = firstCall[1];
+  if (!notify) throw new Error("expected a listen handler");
   await act(async () => {
     notify({ event: "workspace-data-changed", id: 1, payload: { kind: "notes", noteIds: [] } });
     notify({ event: "workspace-data-changed", id: 1, payload: { kind: "tasks" } });

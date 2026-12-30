@@ -44,6 +44,7 @@ describe("search contact suggestions", () => {
   it("caps how many addresses one contact adds to a search", () => {
     const addresses = Array.from({ length: MAX_CONTACT_SEARCH_ADDRESSES + 3 }, (_, index) => `p${index}@example.com`);
     const [merged] = mergeSearchContacts([[contact("p0@example.com")]], [{ id: "p", displayName: "P", addresses } as ContactProfile]);
+    if (!merged) throw new Error("expected a merged contact");
     expect(merged.addresses).toHaveLength(MAX_CONTACT_SEARCH_ADDRESSES);
   });
 

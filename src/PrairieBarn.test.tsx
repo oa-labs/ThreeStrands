@@ -21,12 +21,26 @@ describe("Prairie Barn", () => {
 
     const grass = [...container.querySelectorAll<SVGGElement>(".prairie-grass")];
     expect(grass).toHaveLength(13);
-    const lean = parseFloat(grass[0].style.getPropertyValue("--grass-lean"));
-    const xs = grass.map(stalk => parseFloat(stalk.parentElement!.getAttribute("transform")!.match(/translate\(([-\d.]+)/)![1]));
-    const ordered = xs.map((x, i) => ({ x, wait: parseFloat(grass[i].style.getPropertyValue("--grass-wait")) }))
-      .sort((a, b) => (lean < 0 ? a.x - b.x : b.x - a.x));
+    const firstGrass = grass[0];
+    expect(firstGrass).toBeDefined();
+    if (!firstGrass) throw new Error("expected grass stalk");
+    const lean = parseFloat(firstGrass.style.getPropertyValue("--grass-lean"));
+    const xs = grass.map(stalk => {
+      const match = stalk.parentElement!.getAttribute("transform")!.match(/translate\(([-\d.]+)/);
+      const x = match?.[1];
+      if (x === undefined) throw new Error("expected grass transform");
+      return parseFloat(x);
+    });
+    const ordered = xs.map((x, i) => {
+      const stalk = grass[i];
+      if (!stalk) throw new Error("expected grass stalk");
+      return { x, wait: parseFloat(stalk.style.getPropertyValue("--grass-wait")) };
+    }).sort((a, b) => (lean < 0 ? a.x - b.x : b.x - a.x));
     for (let i = 1; i < ordered.length; i++) {
-      expect(ordered[i].wait).toBeGreaterThanOrEqual(ordered[i - 1].wait);
+      const current = ordered[i];
+      const previous = ordered[i - 1];
+      if (!current || !previous) throw new Error("expected ordered grass stalks");
+      expect(current.wait).toBeGreaterThanOrEqual(previous.wait);
     }
 
     const birds = container.querySelectorAll(".vista-flight");
@@ -83,10 +97,13 @@ describe("Prairie Barn", () => {
       const directions = new Set<boolean>();
       for (let pass = 0; pass < 10; pass++) {
         const grass = [...container.querySelectorAll<SVGGElement>(".prairie-grass")];
-        const lean = parseFloat(grass[0].style.getPropertyValue("--grass-lean"));
+        const firstGrass = grass[0];
+        if (!firstGrass) throw new Error("expected grass stalk");
+        const lean = parseFloat(firstGrass.style.getPropertyValue("--grass-lean"));
         const stalks = grass.slice(3);
         const upwind = lean < 0 ? stalks[0] : stalks[stalks.length - 1];
         const downwind = lean < 0 ? stalks[stalks.length - 1] : stalks[0];
+        if (!upwind || !downwind) throw new Error("expected upwind and downwind stalks");
         const lead = parseFloat(upwind.style.getPropertyValue("--grass-wait"));
         expect(lead).toBeGreaterThanOrEqual(pass === 0 ? 2000 : laterMin);
         expect(lead).toBeLessThanOrEqual(pass === 0 ? 4500 : laterMax);

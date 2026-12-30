@@ -10,15 +10,15 @@ describe("usePlanSourcePage refresh", () => {
   it("removes a settled suggestion without resetting pagination or mutating a later account's list", async () => {
     vi.spyOn(mailClient, "planSources").mockImplementation(async (_date, _source, account) => ({ candidates: [candidate(account!)], next: "next" }));
     const view = renderHook(({ account }) => usePlanSourcePage("2026-11-17", "starredMail", account, "1", true), { initialProps: { account: "one" } });
-    await waitFor(() => expect(view.result.current.candidates[0].key).toBe("one"));
+    await waitFor(() => expect(view.result.current.candidates[0]?.key).toBe("one"));
     const removeOld = view.result.current.remove;
     act(() => removeOld("one"));
     expect(view.result.current.candidates).toEqual([]);
     expect(view.result.current.next).toBe("next");
     view.rerender({ account: "two" });
-    await waitFor(() => expect(view.result.current.candidates[0].key).toBe("two"));
+    await waitFor(() => expect(view.result.current.candidates[0]?.key).toBe("two"));
     act(() => removeOld("two"));
-    expect(view.result.current.candidates[0].key).toBe("two");
+    expect(view.result.current.candidates[0]?.key).toBe("two");
   });
 
   it("keeps cards and every expanded page while refreshing, then replaces them with fresh results", async () => {
@@ -43,7 +43,7 @@ describe("usePlanSourcePage refresh", () => {
     await waitFor(() => expect(view.result.current.candidates).toHaveLength(1));
     source.mockRejectedValue(new Error("Locked")); view.rerender({ revision: "2" });
     await waitFor(() => expect(view.result.current.error).toBe("Locked"));
-    expect(view.result.current.candidates[0].title).toBe("keep");
+    expect(view.result.current.candidates[0]?.title).toBe("keep");
   });
 
   it("does not retain another account's cards or accept its late response", async () => {
@@ -56,8 +56,8 @@ describe("usePlanSourcePage refresh", () => {
     source.mockResolvedValueOnce({ candidates: [candidate("two")], next: null });
     view.rerender({ account: "two", revision: "2" });
     expect(view.result.current.candidates).toEqual([]);
-    await waitFor(() => expect(view.result.current.candidates[0].title).toBe("two"));
+    await waitFor(() => expect(view.result.current.candidates[0]?.title).toBe("two"));
     await act(async () => finish({ candidates: [candidate("late-one")], next: null }));
-    expect(view.result.current.candidates[0].title).toBe("two");
+    expect(view.result.current.candidates[0]?.title).toBe("two");
   });
 });

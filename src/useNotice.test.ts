@@ -54,7 +54,7 @@ describe("useNotice", () => {
     const { result, unmount } = renderHook(() => useNotice());
     act(() => result.current[1]({ message: "Conversation archived" }));
     const dismissTimer = setTimeout.mock.results
-      .filter((_, index) => setTimeout.mock.calls[index][1] === NOTICE_TIMEOUT_MS)
+      .filter((_, index) => setTimeout.mock.calls[index]?.[1] === NOTICE_TIMEOUT_MS)
       .map((entry) => entry.value)
       .at(-1);
     expect(dismissTimer).toBeDefined();

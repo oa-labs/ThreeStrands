@@ -155,7 +155,7 @@ describe("NoteEditor", () => {
       onTestFinished(() => { delete (Range.prototype as { getClientRects?: unknown }).getClientRects; delete (Range.prototype as { getBoundingClientRect?: unknown }).getBoundingClientRect; });
       act(() => ref.current!.revealTask(TASK_ID));
       const items = box.querySelectorAll(".list-content");
-      await waitFor(() => expect(items[1].contains(document.getSelection()?.anchorNode ?? null)).toBe(true));
+      await waitFor(() => expect(items[1]?.contains(document.getSelection()?.anchorNode ?? null)).toBe(true));
     });
     it("leaves a malformed marker and one inside a fence as authored content", async () => {
       const source = "- Free <!-- threestrands-plan:carried tomorrow -->\n\n```\n- x <!-- threestrands-plan:dropped -->\n```\n";
@@ -248,6 +248,7 @@ describe("NoteEditor", () => {
       const { box, ref } = await editorFor("**Hello world**\n");
       act(() => ref.current!.focus());
       const node = box.querySelector("strong")!.childNodes[1];
+      if (!node) throw new Error("expected bold text node");
       const range = document.createRange(); range.setStart(node, 0); range.setEnd(node, 5);
       window.getSelection()!.removeAllRanges(); window.getSelection()!.addRange(range);
       // Let ProseMirror read the browser selection before applying the command.

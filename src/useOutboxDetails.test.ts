@@ -46,7 +46,10 @@ describe("outbox detail loading", () => {
     vi.spyOn(mailClient, "getOutboxItem").mockResolvedValue({ ...item, draft: { ...draft, updatedAt: 99 } });
     const { result } = renderHook(() => useOutboxDetails([summarizeOutbox(item)], [item.id]));
     await waitFor(() => expect(result.current.details[0]?.draft.body).toBe("Full body"));
-    expect(result.current.details[0].draft.updatedAt).toBe(item.draft.updatedAt);
+    const detail = result.current.details[0];
+    expect(detail).toBeDefined();
+    if (!detail) throw new Error("expected outbox detail");
+    expect(detail.draft.updatedAt).toBe(item.draft.updatedAt);
   });
 
   it("can prime an immediately queued reply without a second native read", async () => {
