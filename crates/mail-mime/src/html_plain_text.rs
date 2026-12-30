@@ -3,9 +3,8 @@
 //! Tokenization handles attributes, quoted `>`, entities, comments, and raw
 //! style/script text without letting non-content blocks enter inbox previews.
 
-use html5ever::tokenizer::{
-    states::RawKind, BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer,
-};
+use crate::html::{is_non_content, raw_kind, tokenize, VOID_ELEMENTS};
+use html5ever::tokenizer::{TagKind, Token, TokenSink, TokenSinkResult};
 use html5ever::LocalName;
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -121,36 +120,12 @@ impl TokenSink for TextSink {
     }
 }
 
-/// Elements whose contents are never message text.
-fn is_non_content(name: &str) -> bool {
-    matches!(
-        name,
-        "head" | "style" | "script" | "template" | "noscript" | "title"
-    )
-}
-
-/// Raw-text states recognize only the matching end tag: markup-like CSS/JS
-/// strings cannot end an ignored block.
-fn raw_kind(name: &str) -> Option<RawKind> {
-    match name {
-        "script" => Some(RawKind::ScriptData),
-        "style" | "noscript" | "xmp" | "iframe" | "noembed" => Some(RawKind::Rawtext),
-        "title" | "textarea" => Some(RawKind::Rcdata),
-        _ => None,
-    }
-}
-
 pub fn html_to_text(html: &str) -> String {
     text_state(html).text.trim().to_string()
 }
 
 fn text_state(html: &str) -> TextState {
-    let tokenizer = Tokenizer::new(TextSink::default(), Default::default());
-    let input = BufferQueue::default();
-    input.push_back(html.into());
-    let _ = tokenizer.feed(&input);
-    tokenizer.end();
-    tokenizer.sink.state.into_inner()
+    tokenize(html, TextSink::default()).state.into_inner()
 }
 
 /// Words the HTML shows only as image alt or title text, never as visible
@@ -184,12 +159,6 @@ pub const MAX_CSS_NESTING_DEPTH: usize = 16;
 /// Fewest words, each with two or more letters, a preheader must hold, so a
 /// hidden tracking token is not mistaken for one.
 pub const MIN_PREHEADER_WORDS: usize = 3;
-
-/// Elements without an end tag.
-const VOID_ELEMENTS: [&str; 14] = [
-    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
-    "track", "wbr",
-];
 
 /// Characters that draw nothing; senders pad preheaders with them so inbox
 /// previews stop early.
@@ -308,12 +277,10 @@ impl TokenSink for PreheaderSink {
 /// is no such text, or it has fewer than `MIN_PREHEADER_WORDS` words or more
 /// than `MAX_PREHEADER_CHARS` characters.
 pub fn preheader(html: &str) -> Option<String> {
-    let tokenizer = Tokenizer::new(PreheaderSink::default(), Default::default());
-    let input = BufferQueue::default();
-    input.push_back(html.into());
-    let _ = tokenizer.feed(&input);
-    tokenizer.end();
-    let text = tokenizer.sink.state.into_inner().text;
+    let text = tokenize(html, PreheaderSink::default())
+        .state
+        .into_inner()
+        .text;
     let collapsed = text
         .split_whitespace()
         .map(|word| word.trim_matches(is_invisible))

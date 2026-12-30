@@ -2,36 +2,14 @@
 //! no usable `List-Unsubscribe` header. Pure parsing: no network access, and
 //! the URL found here is only ever opened after the app's own validation.
 
-use html5ever::tokenizer::{
-    states::RawKind, BufferQueue, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer,
-};
+use crate::html::{contains_ignore_ascii_case, is_non_content, raw_kind, tokenize, VOID_ELEMENTS};
+use html5ever::tokenizer::{TagKind, Token, TokenSink, TokenSinkResult};
 use html5ever::LocalName;
 use std::cell::RefCell;
 use url::Url;
 
 /// Longest unsubscribe URL accepted, in bytes.
 const MAX_URL_BYTES: usize = 2048;
-
-const VOID_ELEMENTS: [&str; 14] = [
-    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
-    "track", "wbr",
-];
-
-fn is_non_content(name: &str) -> bool {
-    matches!(
-        name,
-        "head" | "style" | "script" | "template" | "noscript" | "title"
-    )
-}
-
-fn raw_kind(name: &str) -> Option<RawKind> {
-    match name {
-        "script" => Some(RawKind::ScriptData),
-        "style" | "noscript" | "xmp" | "iframe" | "noembed" => Some(RawKind::Rawtext),
-        "title" | "textarea" => Some(RawKind::Rcdata),
-        _ => None,
-    }
-}
 
 fn is_quote_container(name: &str, class: Option<&str>) -> bool {
     if name == "blockquote" {
@@ -46,8 +24,9 @@ fn is_quote_container(name: &str, class: Option<&str>) -> bool {
 }
 
 fn contains_keyword(value: &str) -> bool {
-    let value = value.to_ascii_lowercase();
-    value.contains("unsubscribe") || value.contains("opt out") || value.contains("opt-out")
+    contains_ignore_ascii_case(value, "unsubscribe")
+        || contains_ignore_ascii_case(value, "opt out")
+        || contains_ignore_ascii_case(value, "opt-out")
 }
 
 fn validated_url(href: &str) -> Option<Url> {
@@ -111,11 +90,11 @@ impl State {
             }
             return;
         }
-        let path_query = match url.query() {
-            Some(query) => format!("{}?{query}", url.path()),
-            None => url.path().to_string(),
-        };
-        if path_query.to_ascii_lowercase().contains("unsubscribe") && self.tier2.is_none() {
+        let has_unsubscribe_in_url = contains_ignore_ascii_case(url.path(), "unsubscribe")
+            || url
+                .query()
+                .is_some_and(|query| contains_ignore_ascii_case(query, "unsubscribe"));
+        if has_unsubscribe_in_url && self.tier2.is_none() {
             self.tier2 = Some(url.to_string());
         }
     }
@@ -201,16 +180,13 @@ impl TokenSink for Sink {
 /// history are ignored, as are non-HTTPS, relative, credentialed, and
 /// non-default-port hrefs. Never panics on malformed input.
 pub fn body_unsubscribe_url(html: &str) -> Option<String> {
-    let lower = html.to_ascii_lowercase();
-    if !lower.contains("unsubscribe") && !lower.contains("opt out") && !lower.contains("opt-out") {
+    if !contains_ignore_ascii_case(html, "unsubscribe")
+        && !contains_ignore_ascii_case(html, "opt out")
+        && !contains_ignore_ascii_case(html, "opt-out")
+    {
         return None;
     }
-    let tokenizer = Tokenizer::new(Sink::default(), Default::default());
-    let input = BufferQueue::default();
-    input.push_back(html.into());
-    let _ = tokenizer.feed(&input);
-    tokenizer.end();
-    let mut state = tokenizer.sink.state.into_inner();
+    let mut state = tokenize(html, Sink::default()).state.into_inner();
     // Anchors never closed still count, in document order.
     let dangling: Vec<Anchor> = state.open_anchors.drain(..).collect();
     for anchor in dangling {

@@ -6,8 +6,7 @@
 //! source of verdicts; [`authentication_verdicts`] stays as the parser for
 //! a header value whose provenance a caller has already established.
 
-use crate::mime::{MimePart, RawMessage};
-use mail_parser::MessageParser;
+use crate::mime::{header, with_parsed_addresses, RawMessage};
 use serde::Serialize;
 
 /// Authentication verdicts for one message. Each verdict is `pass` when
@@ -270,61 +269,26 @@ fn split_results(value: &str) -> Vec<String> {
         .collect()
 }
 
-fn header<'a>(part: &'a MimePart, name: &str) -> Option<&'a str> {
-    part.headers
-        .iter()
-        .find(|header| header.name.eq_ignore_ascii_case(name))
-        .map(|header| header.value.as_str())
-}
-
-/// Unfolds RFC 5322 continuation lines (`CRLF`/`LF` followed by WSP) into a
-/// single line and stops at any bare line break so untrusted header values
-/// cannot terminate the header block or inject additional headers.
-fn unfold_header_value(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    let mut chars = value.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\r' || ch == '\n' {
-            if ch == '\r' && chars.peek() == Some(&'\n') {
-                chars.next();
-            }
-            if matches!(chars.peek(), Some(' ' | '\t')) {
-                out.push(' ');
-            } else {
-                break;
-            }
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
-
 /// Valid email addresses parsed from an RFC 5322 address header, lowercased.
 fn addresses_of(value: &str) -> Vec<String> {
-    let single_line = unfold_header_value(value);
-    let raw = format!("From: {single_line}\r\n\r\n");
-    let Some(message) = MessageParser::default().parse(raw.as_bytes()) else {
-        return Vec::new();
-    };
-    let Some(addresses) = message.from() else {
-        return Vec::new();
-    };
-    addresses
-        .iter()
-        .filter_map(|address| {
-            let email = address
-                .address()?
-                .trim()
-                .trim_matches(|character| character == '"' || character == '\'')
-                .to_ascii_lowercase();
-            let (local, domain) = email.rsplit_once('@')?;
-            if local.trim().is_empty() || domain.trim().is_empty() {
-                return None;
-            }
-            Some(email)
-        })
-        .collect()
+    with_parsed_addresses(value, |addresses| {
+        addresses
+            .iter()
+            .filter_map(|address| {
+                let email = address
+                    .address()?
+                    .trim()
+                    .trim_matches(|character| character == '"' || character == '\'')
+                    .to_ascii_lowercase();
+                let (local, domain) = email.rsplit_once('@')?;
+                if local.trim().is_empty() || domain.trim().is_empty() {
+                    return None;
+                }
+                Some(email)
+            })
+            .collect()
+    })
+    .unwrap_or_default()
 }
 
 /// The first address in an address header, lowercased.
@@ -348,7 +312,7 @@ fn same_organization(left: &str, right: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mime::MimeHeader;
+    use crate::mime::{MimeHeader, MimePart};
 
     fn raw(headers: &[(&str, &str)]) -> RawMessage {
         RawMessage {
@@ -584,6 +548,12 @@ mod tests {
             "real@example.com\r\nFrom: spoof@evil.example",
         )]));
         assert_eq!(injected_after.from_domain, "example.com");
+
+        let injected_cr = message_trust(&raw(&[(
+            "From",
+            "real@example.com\rFrom: spoof@evil.example",
+        )]));
+        assert_eq!(injected_cr.from_domain, "example.com");
 
         let injected_blank = message_trust(&raw(&[
             ("From", "\r\nFrom: spoof@evil.example"),
