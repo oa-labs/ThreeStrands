@@ -1197,6 +1197,110 @@ fn a_note_trashed_on_another_device_while_typing_comes_back_stale_not_as_an_erro
 }
 
 #[test]
+fn note_tasks_completed_window_requires_checked_unconflicted_records_in_bounds() {
+    let db = synced();
+    let note = db
+        .create_note("Window", "- ( ) Done\n- ( ) Open\n")
+        .unwrap();
+    let done = db
+        .list_note_tasks()
+        .unwrap()
+        .into_iter()
+        .find(|task| task.title == "Done")
+        .unwrap();
+    db.patch_note_item(
+        &note.id,
+        &done.marker_id,
+        &note.updated_at,
+        Some(true),
+        None,
+    )
+    .unwrap();
+    let completed = db
+        .list_note_tasks()
+        .unwrap()
+        .into_iter()
+        .find(|task| task.marker_id == done.marker_id)
+        .unwrap();
+    assert!(completed.checked);
+    let at = completed.completed_at.unwrap();
+    let instant = chrono::DateTime::parse_from_rfc3339(&at).unwrap();
+    let day_before =
+        (instant - chrono::Duration::days(1)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let day_after =
+        (instant + chrono::Duration::days(1)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let at_z = instant.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+
+    // The window holds the checked task only: the open one never matches,
+    // and the unbounded list still returns both.
+    let window = db
+        .list_note_tasks_completed_between(Some(&day_before), Some(&day_after))
+        .unwrap();
+    assert_eq!(window.len(), 1);
+    assert_eq!(window[0].marker_id, done.marker_id);
+    assert_eq!(db.list_note_tasks().unwrap().len(), 2);
+
+    // Inclusive start, exclusive end, compared as instants: the stored
+    // `+00:00` stamp and a `Z` bound naming the same instant agree.
+    for bound in [&at, &at_z] {
+        let window = db
+            .list_note_tasks_completed_between(Some(bound), Some(&day_after))
+            .unwrap();
+        assert_eq!(window.len(), 1, "start {bound} is inclusive");
+        let window = db
+            .list_note_tasks_completed_between(Some(&day_before), Some(bound))
+            .unwrap();
+        assert!(window.is_empty(), "end {bound} is exclusive");
+    }
+
+    // Open sides and degenerate or malformed windows.
+    assert_eq!(
+        db.list_note_tasks_completed_between(Some(&day_before), None)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        db.list_note_tasks_completed_between(None, Some(&day_after))
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(db
+        .list_note_tasks_completed_between(Some(&at), Some(&at))
+        .unwrap()
+        .is_empty());
+    assert!(db
+        .list_note_tasks_completed_between(Some("not-a-date"), None)
+        .is_err());
+    assert!(db
+        .list_note_tasks_completed_between(None, Some("2026-13-40"))
+        .is_err());
+
+    // A conflicted note's tasks never match, even checked and in bounds.
+    let a = synced();
+    let b = synced();
+    let shared = a.create_note("Follow up", "- ( ) Call\n").unwrap();
+    sync_both(&a, &b);
+    let marker = a.list_note_tasks().unwrap()[0].marker_id.clone();
+    let remote = b.get_note(&shared.id).unwrap().unwrap();
+    b.patch_note_item(&shared.id, &marker, &remote.updated_at, Some(true), None)
+        .unwrap();
+    a.update_note(
+        &shared.id,
+        "Follow up",
+        &(shared.body.clone() + "\nLocal text\n"),
+    )
+    .unwrap();
+    sync_both(&a, &b);
+    assert!(a.list_note_tasks().unwrap()[0].conflicted);
+    let wide = a
+        .list_note_tasks_completed_between(Some(&day_before), Some(&day_after))
+        .unwrap();
+    assert!(wide.is_empty(), "conflicted tasks stay out of the window");
+}
+
+#[test]
 fn note_tasks_project_save_toggle_convert_and_restore_without_creating_task_entities() {
     let db = synced();
     let note = db

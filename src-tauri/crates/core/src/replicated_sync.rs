@@ -102,6 +102,18 @@ pub enum ProjectionReadiness {
     Pending { reason: String },
 }
 
+/// One entity a pull projected into the application tables during a sync
+/// cycle: the entity itself, plus its parent note for note attachments,
+/// whose own id names a file rather than the note the views refresh.
+/// Returned by [`Database::materialize_touched_entities`] so a sync cycle
+/// can tell the frontend exactly which notes and tasks a peer changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectedEntity {
+    pub entity_type: EntityType,
+    pub entity_id: String,
+    pub note_id: Option<String>,
+}
+
 /// One candidate value still in a field's frontier — a write from some
 /// device that has not (yet) been superseded.
 #[derive(Debug, Clone, Serialize)]
@@ -994,7 +1006,7 @@ impl Database {
     pub fn materialize_touched_entities(
         &self,
         touched: &[(EntityType, String)],
-    ) -> Result<(), String> {
+    ) -> Result<Vec<ProjectedEntity>, String> {
         // A merged snapshot is acknowledged even when an individual local
         // projection cannot yet be applied. Keep those entities durable and
         // retry them on every pull cycle, even when the peer has no newer
@@ -1004,7 +1016,7 @@ impl Database {
         pending.sort_by(|a, b| a.1.cmp(&b.1));
         pending.dedup();
         if pending.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         // Contact merges transfer unique email ownership. Apply deleted
         // profiles before retained profiles, regardless of identifier order.
@@ -1026,6 +1038,7 @@ impl Database {
             // Two passes: a dependency that materializes within this same
             // batch (e.g. a calendar account and its selection arriving
             // together) becomes ready on the second pass.
+            let mut projected = Vec::new();
             let mut failed_this_batch = Vec::<(EntityType, String)>::new();
             for _ in 0..2 {
                 let mut still_pending = Vec::new();
@@ -1036,8 +1049,15 @@ impl Database {
                         continue;
                     }
                     match self.materialize_one_entity(*entity_type, entity_id) {
-                        Ok(ProjectionReadiness::Ready) => self.clear_pending_entity_materialization(*entity_type,entity_id)?,
-                        Ok(ProjectionReadiness::Pending { reason }) => {
+                        Ok((ProjectionReadiness::Ready, note_id)) => {
+                            self.clear_pending_entity_materialization(*entity_type,entity_id)?;
+                            projected.push(ProjectedEntity {
+                                entity_type: *entity_type,
+                                entity_id: entity_id.clone(),
+                                note_id,
+                            });
+                        }
+                        Ok((ProjectionReadiness::Pending { reason }, _)) => {
                             self.remember_pending_entity_materialization(*entity_type,entity_id,&reason)?;
                             still_pending.push(key);
                         }
@@ -1055,7 +1075,7 @@ impl Database {
                     break;
                 }
             }
-            Ok(())
+            Ok(projected)
         })
     }
 
@@ -1063,14 +1083,24 @@ impl Database {
         &self,
         entity_type: EntityType,
         entity_id: &str,
-    ) -> Result<ProjectionReadiness, String> {
+    ) -> Result<(ProjectionReadiness, Option<String>), String> {
         let exists = self
             .resolve_field_winner(entity_type, entity_id, ENTITY_EXISTENCE_FIELD)?
             .and_then(|value| value.as_bool())
             .unwrap_or(false);
         if !exists {
+            // Read the parent note before the file's row goes, while it
+            // still names the note whose views need to refresh.
+            let note_id = if entity_type == EntityType::NoteAttachment {
+                self.note_attachment(entity_id)
+                    .ok()
+                    .flatten()
+                    .map(|attachment| attachment.note_id)
+            } else {
+                None
+            };
             self.materialize_entity(entity_type, entity_id, None, true)?;
-            return Ok(ProjectionReadiness::Ready);
+            return Ok((ProjectionReadiness::Ready, note_id));
         }
 
         let mut payload = serde_json::Map::new();
@@ -1091,7 +1121,15 @@ impl Database {
         if readiness == ProjectionReadiness::Ready {
             self.materialize_entity(entity_type, entity_id, Some(&payload), false)?;
         }
-        Ok(readiness)
+        let note_id = if entity_type == EntityType::NoteAttachment {
+            payload
+                .get("noteId")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        } else {
+            None
+        };
+        Ok((readiness, note_id))
     }
 }
 
@@ -1108,7 +1146,7 @@ async fn pull_device_state(
     verifying_key: &VerifyingKey,
     keys: &LocalKeys,
     signed_head: &SignedDeviceHead,
-) -> Result<(), String> {
+) -> Result<Vec<ProjectedEntity>, String> {
     let head = &signed_head.head;
     let author_hex = encode_id(head.device_id.as_bytes());
     let index_cid = head
@@ -1389,21 +1427,22 @@ async fn fetch_attachment(
 
 /// Downloads other devices' files this device doesn't have, up to a byte
 /// budget per cycle. A failure is recorded and retried later with backoff;
-/// it never fails the sync cycle. Returns how many files were stored.
+/// it never fails the sync cycle. Returns the parent note ids of the
+/// files actually stored, so the cycle can refresh those notes.
 pub async fn fetch_note_attachments(
     database: &Database,
     keys: &LocalKeys,
     transports: &[Arc<dyn SyncTransport>],
-) -> usize {
+) -> Vec<String> {
     let pending = match database.note_attachments_to_fetch() {
         Ok(pending) => pending,
         Err(error) => {
             log::warn!(target: "replicated_sync", "listing note attachments to download failed: {error}");
-            return 0;
+            return Vec::new();
         }
     };
     let mut fetched_bytes = 0u64;
-    let mut stored = 0;
+    let mut stored_notes = Vec::new();
     for fetch in pending {
         if fetched_bytes > 0 && fetched_bytes + fetch.size > MAX_ATTACHMENT_FETCH_BYTES_PER_CYCLE {
             break;
@@ -1418,7 +1457,12 @@ pub async fn fetch_note_attachments(
             Err(error) => Err(error),
         };
         match result {
-            Ok(()) => stored += 1,
+            Ok(true) => {
+                if let Ok(Some(attachment)) = database.note_attachment(&fetch.id) {
+                    stored_notes.push(attachment.note_id);
+                }
+            }
+            Ok(false) => {}
             Err(error) => {
                 log::debug!(target: "replicated_sync", "downloading note attachment {} failed: {error}", fetch.id);
                 if let Err(error) = database.record_note_attachment_fetch_failure(&fetch.id, &error)
@@ -1428,7 +1472,7 @@ pub async fn fetch_note_attachments(
             }
         }
     }
-    stored
+    stored_notes
 }
 
 /// Downloads other devices' task files this device doesn't have, up to a
@@ -1463,7 +1507,8 @@ pub async fn fetch_task_attachments(
             Err(error) => Err(error),
         };
         match result {
-            Ok(()) => stored += 1,
+            Ok(true) => stored += 1,
+            Ok(false) => {}
             Err(error) => {
                 log::debug!(target: "replicated_sync", "downloading task attachment {} failed: {error}", fetch.id);
                 if let Err(error) = database.record_task_attachment_fetch_failure(&fetch.id, &error)
@@ -1477,10 +1522,70 @@ pub async fn fetch_task_attachments(
 }
 
 /// The result of one pull cycle.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct PullOutcome {
     pub merged_states: usize,
     pub failed_transports: usize,
+    /// Entities projected from peers' snapshots during this pull,
+    /// including pending projections a retry landed. Empty on an idle
+    /// pull that merged nothing new.
+    pub projected: Vec<ProjectedEntity>,
+}
+
+/// The frontend invalidation a pull earned: the notes a peer touched or
+/// projected (a note file names its parent note), and whether any task,
+/// goal, or task file changed. A peer merge that only grows a field's
+/// frontier still counts: the note's conflict state changed even when
+/// its winning value did not, and the views show that state.
+fn workspace_change_sets(
+    projected: &[ProjectedEntity],
+    fetched_note_ids: &[String],
+    task_files_fetched: bool,
+) -> (BTreeSet<String>, bool) {
+    let mut note_ids: BTreeSet<String> = fetched_note_ids.iter().cloned().collect();
+    let mut tasks_changed = task_files_fetched;
+    for entity in projected {
+        match entity.entity_type {
+            EntityType::Note => {
+                note_ids.insert(entity.entity_id.clone());
+            }
+            EntityType::NoteAttachment => {
+                if let Some(note_id) = &entity.note_id {
+                    note_ids.insert(note_id.clone());
+                }
+            }
+            EntityType::Task | EntityType::Goal | EntityType::TaskAttachment => {
+                tasks_changed = true;
+            }
+            _ => {}
+        }
+    }
+    (note_ids, tasks_changed)
+}
+
+/// Emits `workspace-data-changed` for a pull's changes: notes carry the
+/// touched note ids so views can refresh just those, tasks carry the
+/// bare kind the task views already match on. An idle pull (no note ids
+/// and no task change) emits nothing.
+fn emit_workspace_data_changed(
+    events: &Option<Arc<dyn crate::runtime_events::AppEventSink>>,
+    note_ids: &BTreeSet<String>,
+    tasks_changed: bool,
+) {
+    if !note_ids.is_empty() {
+        crate::runtime_events::emit_event_opt(
+            events,
+            "workspace-data-changed",
+            &json!({ "kind": "notes", "noteIds": note_ids }),
+        );
+    }
+    if tasks_changed {
+        crate::runtime_events::emit_event_opt(
+            events,
+            "workspace-data-changed",
+            &json!({ "kind": "tasks" }),
+        );
+    }
 }
 
 /// Resolves every known device's head through every enabled transport
@@ -1504,6 +1609,7 @@ pub async fn pull_from_transports(
 
     let mut merged_states = 0usize;
     let mut failed_transports = 0usize;
+    let mut projected: Vec<ProjectedEntity> = Vec::new();
     for transport in transports {
         let heads = match transport.resolve_heads(&locators).await {
             Ok(heads) => heads,
@@ -1542,7 +1648,10 @@ pub async fn pull_from_transports(
             )
             .await
             {
-                Ok(()) => merged_states += 1,
+                Ok(projected_now) => {
+                    merged_states += 1;
+                    projected.extend(projected_now);
+                }
                 Err(error) => {
                     log::warn!(
                         target: "replicated_sync",
@@ -1558,7 +1667,7 @@ pub async fn pull_from_transports(
     // Retry projections left pending by an earlier merged snapshot. This is
     // independent of head sequence so an unchanged peer can still converge
     // after a local ownership conflict is resolved.
-    database.materialize_touched_entities(&[])?;
+    projected.extend(database.materialize_touched_entities(&[])?);
 
     let instance_ids: Vec<TransportInstanceId> = transports
         .iter()
@@ -1568,6 +1677,7 @@ pub async fn pull_from_transports(
     Ok(PullOutcome {
         merged_states,
         failed_transports,
+        projected,
     })
 }
 
@@ -1905,6 +2015,7 @@ pub struct ReplicatedSync {
     database: Arc<Database>,
     gate: Arc<tokio::sync::Mutex<()>>,
     runtime: Arc<std::sync::OnceLock<tokio::runtime::Handle>>,
+    events: Arc<std::sync::OnceLock<Arc<dyn crate::runtime_events::AppEventSink>>>,
     #[cfg(test)]
     test_sync_once: Option<TestSyncOnceHook>,
 }
@@ -1915,9 +2026,23 @@ impl ReplicatedSync {
             database,
             gate: Arc::new(tokio::sync::Mutex::new(())),
             runtime: Arc::new(std::sync::OnceLock::new()),
+            events: Arc::new(std::sync::OnceLock::new()),
             #[cfg(test)]
             test_sync_once: None,
         }
+    }
+
+    /// The sink workspace invalidation reports through. Set once — here
+    /// at construction, or by [`Self::spawn`] for the periodic loop —
+    /// and shared by every clone, so manual and periodic cycles emit
+    /// alike. Without a sink (tests, mobile) emission is a no-op.
+    pub fn with_event_sink(self, events: Arc<dyn crate::runtime_events::AppEventSink>) -> Self {
+        let _ = self.events.set(events);
+        self
+    }
+
+    fn event_sink(&self) -> Option<Arc<dyn crate::runtime_events::AppEventSink>> {
+        self.events.get().cloned()
     }
 
     #[cfg(test)]
@@ -2190,9 +2315,14 @@ impl ReplicatedSync {
         }
         // Android v1 displays file references and does not need their bytes.
         #[cfg(desktop)]
-        fetch_note_attachments(&self.database, &keys, &transports).await;
+        let fetched_note_ids = fetch_note_attachments(&self.database, &keys, &transports).await;
+        #[cfg(not(desktop))]
+        let fetched_note_ids: Vec<String> = Vec::new();
         #[cfg(desktop)]
-        fetch_task_attachments(&self.database, &keys, &transports).await;
+        let task_files_fetched =
+            fetch_task_attachments(&self.database, &keys, &transports).await > 0;
+        #[cfg(not(desktop))]
+        let task_files_fetched = false;
         if let Err(error) =
             crate::enrollment::share_keys_with_lagging_peers(&self.database, &keys, &transports)
                 .await
@@ -2216,6 +2346,17 @@ impl ReplicatedSync {
             }
         }
 
+        // Report what the pull actually projected, whatever push or a
+        // failed transport did: a partially successful pull still changed
+        // these notes and tasks. An idle pull projects nothing and emits
+        // nothing here; the periodic loop's status heartbeat in `spawn`
+        // is separate and unchanged.
+        if let Ok(pull) = &pull_result {
+            let (note_ids, tasks_changed) =
+                workspace_change_sets(&pull.projected, &fetched_note_ids, task_files_fetched);
+            let events = self.event_sink();
+            emit_workspace_data_changed(&events, &note_ids, tasks_changed);
+        }
         let _push = push_result?;
         let _pull = pull_result?;
         #[cfg(target_os = "android")]
@@ -2447,6 +2588,7 @@ impl ReplicatedSync {
         F: Fn() + Send + Sync + 'static,
     {
         let _ = self.runtime.set(tokio::runtime::Handle::current());
+        let _ = self.events.set(events.clone());
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(SYNC_INTERVAL);
             let mut was_active = false;

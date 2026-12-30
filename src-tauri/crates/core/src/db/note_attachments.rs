@@ -555,12 +555,13 @@ impl Database {
 
     /// Stores a downloaded file, once it is exactly the file its record
     /// describes. A record that changed meanwhile (deleted, or sealed again
-    /// with other objects) keeps waiting for its own download.
+    /// with other objects) keeps waiting for its own download. Returns
+    /// whether the file was stored.
     pub fn store_fetched_note_attachment(
         &self,
         fetch: &AttachmentFetch,
         bytes: &[u8],
-    ) -> DbResult<()> {
+    ) -> DbResult<bool> {
         if bytes.len() as u64 != fetch.size || sha256_hex(bytes) != fetch.sha256 {
             return Err(DatabaseError::invalid(
                 "The downloaded file doesn't match its description",
@@ -582,7 +583,7 @@ impl Database {
                     [&fetch.id],
                 )?;
             }
-            Ok(())
+            Ok(current)
         })
     }
 

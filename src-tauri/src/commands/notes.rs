@@ -570,10 +570,22 @@ pub(crate) async fn note_document(
 }
 #[tauri::command]
 pub(crate) async fn list_note_tasks(
+    completed_start: Option<String>,
+    completed_end: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<Vec<crate::db::NoteTask>> {
     let db = state.database.clone();
-    run_database_task(move || db.list_note_tasks()).await
+    run_database_task(move || {
+        if completed_start.is_none() && completed_end.is_none() {
+            db.list_note_tasks()
+        } else {
+            db.list_note_tasks_completed_between(
+                completed_start.as_deref(),
+                completed_end.as_deref(),
+            )
+        }
+    })
+    .await
 }
 #[tauri::command]
 pub(crate) async fn patch_note_item(

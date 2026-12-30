@@ -30,6 +30,53 @@ fn force_conflict(
 }
 
 #[test]
+fn conflict_only_merge_still_reports_the_note_as_projected() {
+    let database = Database::open_memory();
+    database.set_beta_features_enabled(true).unwrap();
+    let note = database.create_note("Shared", "v1").unwrap();
+    let base = database.load_replica_state().unwrap();
+
+    // The higher-lamport write wins and projects.
+    let mut winner = base.clone();
+    winner.write(
+        [1; 16],
+        10,
+        EntityType::Note,
+        &note.id,
+        [("body".to_string(), Some(json!("v2")))],
+    );
+    let touched = database.merge_replica_state(&winner).unwrap();
+    let projected = database.materialize_touched_entities(&touched).unwrap();
+    assert_eq!(database.get_note(&note.id).unwrap().unwrap().body, "v2");
+    assert!(projected
+        .iter()
+        .any(|entity| { entity.entity_type == EntityType::Note && entity.entity_id == note.id }));
+
+    // A lower-lamport concurrent write loses: the winning body does not
+    // change, but the field is now in conflict, and the note still
+    // counts as projected for this cycle.
+    let mut loser = base.clone();
+    loser.write(
+        [2; 16],
+        9,
+        EntityType::Note,
+        &note.id,
+        [("body".to_string(), Some(json!("v3")))],
+    );
+    let touched = database.merge_replica_state(&loser).unwrap();
+    let projected = database.materialize_touched_entities(&touched).unwrap();
+    assert_eq!(database.get_note(&note.id).unwrap().unwrap().body, "v2");
+    assert!(database
+        .list_frontier_conflicts()
+        .unwrap()
+        .iter()
+        .any(|conflict| conflict.entity_id == note.id && conflict.field == "body"));
+    assert!(projected
+        .iter()
+        .any(|entity| { entity.entity_type == EntityType::Note && entity.entity_id == note.id }));
+}
+
+#[test]
 fn lists_a_genuine_concurrent_write_as_a_conflict() {
     let database = Database::open_memory();
     database

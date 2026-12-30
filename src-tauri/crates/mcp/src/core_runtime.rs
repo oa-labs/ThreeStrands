@@ -122,7 +122,8 @@ impl CoreRuntime {
                 log::warn!(target: "replicated_sync", "deduplicating sync connectors failed: {error}")
             }
         }
-        let replicated_sync = crate::replicated_sync::ReplicatedSync::new(database.clone());
+        let replicated_sync = crate::replicated_sync::ReplicatedSync::new(database.clone())
+            .with_event_sink(events.clone());
         // Built before the registry is shared so it is never observed
         // empty by work racing startup.
         let registry = startup_account_registry(
