@@ -173,9 +173,9 @@ describe("native account requests", () => {
     expect(invoke).toHaveBeenLastCalledWith("undo_meeting_follow_through", { operationId: "op" });
     const handoff = { handoffId: "h", account: "me@example.com", mode: "new" as const, sourceId: null, to: "a@example.org", cc: "", subject: "S", body: "B" };
     await client.draftHandoff(handoff);
-    expect(invoke).toHaveBeenLastCalledWith("correspondence_request", { request: { op: "handoff", ...handoff } });
+    expect(invoke).toHaveBeenLastCalledWith("draft_handoff", handoff);
     await client.draftHandoffStatus("h");
-    expect(invoke).toHaveBeenLastCalledWith("correspondence_request", { request: { op: "handoffStatus", handoffId: "h" } });
+    expect(invoke).toHaveBeenLastCalledWith("draft_handoff_status", { handoffId: "h" });
     await client.dailyPlan("2026-11-16");
     // The plan's day starts at local midnight, so check-ins count from then.
     expect(invoke).toHaveBeenLastCalledWith("daily_plan", { date: "2026-11-16", dayStart: new Date(2026, 10, 16).toISOString() });

@@ -14,8 +14,8 @@ import { describe, expect, it } from "vitest";
  * `read`/`complete` wrappers in `src/data/client.ts`. Calls whose first
  * argument is not a literal are only allowed inside the wrapper definitions
  * (see ALLOWED_DYNAMIC); a new dynamic call site fails the test so it cannot
- * hide a command name. Ops inside `correspondence_request` are sub-requests of
- * one registered command and are not checked here.
+ * hide a command name. Every correspondence operation is its own registered
+ * command invoked by literal name in `src/correspondence.ts` and checked here.
  *
  * cfg-gated registrations: an entry preceded by `#[cfg(...)]` inside the macro
  * still counts as registered. The frontend guards platform-specific commands
@@ -47,8 +47,17 @@ const ALLOWED_DYNAMIC = new Set([
   "src/invoke.ts",
   "src/aiRequests.ts",
   "src/data/client.ts",
-  "src/correspondence.ts",
 ]);
+
+const CORRESPONDENCE_COMMANDS = [
+  "sender_identity", "scheduling_info", "schedule_choices", "schedule_draft", "reschedule_send",
+  "send_scheduled_now", "list_scheduled_summaries", "create_draft", "draft_handoff",
+  "draft_handoff_status", "create_draft_from_sent", "set_draft_account", "list_identities",
+  "set_draft_from", "save_draft", "list_drafts", "list_draft_summaries", "get_draft", "discard_draft",
+  "restore_draft", "push_draft", "resolve_draft_conflict", "queue_draft", "list_outbox",
+  "list_outbox_summaries", "get_outbox_item", "cancel_send", "recover_send", "reconcile_send",
+  "attach_files", "attach_inline_image", "read_inline_image", "remove_attachment", "fetch_attachment",
+];
 
 function invokedCommands(files: string[], extra: Record<string, string> = {}) {
   const names = new Map<string, string>();
@@ -104,6 +113,16 @@ describe("native command contract", () => {
     expect(desktopRegistered.has("list_threads")).toBe(true);
     expect(desktopRegistered.has("synced_preferences")).toBe(true);
     expectRegistered(desktop.names, desktopRegistered);
+  });
+
+  it("registers every correspondence command by its own literal name", () => {
+    expect(CORRESPONDENCE_COMMANDS).toHaveLength(34);
+    for (const name of CORRESPONDENCE_COMMANDS) {
+      expect(desktop.names.get(name), `invoked: ${name}`).toBe("src/correspondence.ts");
+      expect(desktopRegistered.has(name), `registered: ${name}`).toBe(true);
+    }
+    expect(desktop.names.has("correspondence_request")).toBe(false);
+    expect(desktopRegistered.has("correspondence_request")).toBe(false);
   });
 
   it("has no invoke call whose command name cannot be read", () => {
