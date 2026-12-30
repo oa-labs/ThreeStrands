@@ -337,3 +337,265 @@ fn claim_mutations_fails_rather_than_orphans_a_mutation_whose_thread_is_gone() {
     assert_eq!(state, "failed");
     assert!(error.unwrap().contains("no longer exists"));
 }
+
+#[test]
+fn archive_trash_star_and_read_only_change_their_column() {
+    // Flags are (archived, trashed, starred, unread). The labels sentinel
+    // keeps its order and duplicate, proving these arms leave
+    // `labels_json` untouched rather than recomputing it.
+    for (mutation, preset, expected) in [
+        (
+            ThreadMutation::Archive {
+                thread_id: "welcome".into(),
+                value: true,
+            },
+            (false, false, true, true),
+            (true, false, true, true),
+        ),
+        (
+            ThreadMutation::Archive {
+                thread_id: "welcome".into(),
+                value: false,
+            },
+            (true, true, false, false),
+            (false, true, false, false),
+        ),
+        (
+            ThreadMutation::Trash {
+                thread_id: "welcome".into(),
+                value: true,
+            },
+            (false, false, true, true),
+            (false, true, true, true),
+        ),
+        (
+            ThreadMutation::Trash {
+                thread_id: "welcome".into(),
+                value: false,
+            },
+            (true, true, false, false),
+            (true, false, false, false),
+        ),
+        (
+            ThreadMutation::Star {
+                thread_id: "welcome".into(),
+                value: true,
+            },
+            (true, true, false, false),
+            (true, true, true, false),
+        ),
+        (
+            ThreadMutation::Star {
+                thread_id: "welcome".into(),
+                value: false,
+            },
+            (false, false, true, true),
+            (false, false, false, true),
+        ),
+        (
+            ThreadMutation::Read {
+                thread_id: "welcome".into(),
+                value: true,
+            },
+            (true, true, true, true),
+            (true, true, true, false),
+        ),
+        (
+            ThreadMutation::Read {
+                thread_id: "welcome".into(),
+                value: false,
+            },
+            (true, true, true, false),
+            (true, true, true, true),
+        ),
+    ] {
+        let database = database();
+        database
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE threads SET labels_json = ?1, archived = ?2, trashed = ?3, \
+                 starred = ?4, unread = ?5 WHERE id = 'welcome'",
+                rusqlite::params![
+                    r#"["z","INBOX","z"]"#,
+                    preset.0,
+                    preset.1,
+                    preset.2,
+                    preset.3
+                ],
+            )
+            .unwrap();
+
+        database.mutate_thread(&mutation).unwrap();
+
+        let thread = database.get_thread("welcome").unwrap().thread;
+        assert_eq!(
+            (
+                thread.archived,
+                thread.trashed,
+                thread.starred,
+                thread.unread
+            ),
+            expected,
+            "{mutation:?}"
+        );
+        assert_eq!(
+            thread.labels,
+            vec!["z".to_string(), "INBOX".to_string(), "z".to_string()],
+            "labels_json changed: {mutation:?}"
+        );
+    }
+}
+
+#[test]
+fn read_mutation_clears_all_messages_but_marking_unread_only_marks_latest() {
+    let message_unread = |database: &Database, id: &str| -> i64 {
+        database
+            .connection()
+            .unwrap()
+            .query_row("SELECT unread FROM messages WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .unwrap()
+    };
+    let add_older_message = |database: &Database| {
+        database
+            .connection()
+            .unwrap()
+            .execute(
+                "INSERT INTO messages(id, thread_id, sender, recipients_json, sent_at, \
+                 body_html, body_text, unread) \
+                 VALUES('welcome-old', 'welcome', 'Old <hello@threestrands.local>', '[]', \
+                 '2026-03-01T00:00:00Z', '', 'old', 1)",
+                [],
+            )
+            .unwrap();
+    };
+
+    {
+        let database = database();
+        add_older_message(&database);
+        database
+            .mutate_thread(&ThreadMutation::Read {
+                thread_id: "welcome".into(),
+                value: true,
+            })
+            .unwrap();
+        assert!(!database.get_thread("welcome").unwrap().thread.unread);
+        assert_eq!(message_unread(&database, "welcome-message"), 0);
+        assert_eq!(message_unread(&database, "welcome-old"), 0);
+    }
+
+    {
+        let database = database();
+        add_older_message(&database);
+        database
+            .connection()
+            .unwrap()
+            .execute("UPDATE threads SET unread = 0 WHERE id = 'welcome'", [])
+            .unwrap();
+        database
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE messages SET unread = 0 WHERE thread_id = 'welcome'",
+                [],
+            )
+            .unwrap();
+        database
+            .mutate_thread(&ThreadMutation::Read {
+                thread_id: "welcome".into(),
+                value: false,
+            })
+            .unwrap();
+        assert!(database.get_thread("welcome").unwrap().thread.unread);
+        assert_eq!(message_unread(&database, "welcome-message"), 1);
+        assert_eq!(message_unread(&database, "welcome-old"), 0);
+    }
+}
+
+#[test]
+fn label_mutations_for_system_labels_update_their_flag_column() {
+    // Flags are (archived, starred, unread); preset is the opposite of the
+    // value the mutation should leave behind.
+    for (label_id, value, initial_labels, preset, expected_flags, expected_labels) in [
+        (
+            "UNREAD",
+            true,
+            r#"["INBOX"]"#,
+            (true, true, false),
+            (true, true, true),
+            vec!["INBOX".to_string(), "UNREAD".to_string()],
+        ),
+        (
+            "UNREAD",
+            false,
+            r#"["INBOX","UNREAD"]"#,
+            (true, true, true),
+            (true, true, false),
+            vec!["INBOX".to_string()],
+        ),
+        (
+            "STARRED",
+            true,
+            r#"["INBOX"]"#,
+            (true, false, true),
+            (true, true, true),
+            vec!["INBOX".to_string(), "STARRED".to_string()],
+        ),
+        (
+            "STARRED",
+            false,
+            r#"["INBOX","STARRED"]"#,
+            (true, true, true),
+            (true, false, true),
+            vec!["INBOX".to_string()],
+        ),
+        (
+            "INBOX",
+            true,
+            r#"[]"#,
+            (true, true, true),
+            (false, true, true),
+            vec!["INBOX".to_string()],
+        ),
+        (
+            "INBOX",
+            false,
+            r#"["INBOX"]"#,
+            (false, true, true),
+            (true, true, true),
+            vec![],
+        ),
+    ] {
+        let database = database();
+        database
+            .connection()
+            .unwrap()
+            .execute(
+                "UPDATE threads SET labels_json = ?1, archived = ?2, starred = ?3, \
+                 unread = ?4 WHERE id = 'welcome'",
+                rusqlite::params![initial_labels, preset.0, preset.1, preset.2],
+            )
+            .unwrap();
+
+        database
+            .mutate_thread(&ThreadMutation::Label {
+                thread_id: "welcome".into(),
+                label_id: label_id.into(),
+                value,
+            })
+            .unwrap();
+
+        let thread = database.get_thread("welcome").unwrap().thread;
+        assert_eq!(
+            (thread.archived, thread.starred, thread.unread),
+            expected_flags,
+            "label {label_id} value {value}"
+        );
+        assert_eq!(
+            thread.labels, expected_labels,
+            "label {label_id} value {value}"
+        );
+    }
+}
