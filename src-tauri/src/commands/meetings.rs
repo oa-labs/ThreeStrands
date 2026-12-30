@@ -52,16 +52,10 @@ pub(crate) async fn prepare_meeting_brief(
     mail_scope: Option<Vec<String>>,
     selection: Option<MeetingPrepSelection>,
     expected_payload_revision: String,
-    provider: ai::AiProvider,
-    model: String,
-    endpoint: Option<String>,
-    custom_endpoint_id: Option<String>,
-    reasoning: Option<ai::Reasoning>,
-    control: Option<ai::requests::RequestControl>,
+    config: super::ai::AiInvocationConfig,
     state: State<'_, AppState>,
 ) -> AppResult<ai::MeetingPrepBrief> {
-    let api_key = ai::get_key_for(provider, custom_endpoint_id.as_deref())?
-        .ok_or_else(|| AppError::from("No AI API key configured"))?;
+    let api_key = config.required_api_key()?;
     let database = state.database.clone();
     let reference_for_db = reference.clone();
     let (preview, prepared, snapshot) = run_database_task(move || {
@@ -101,13 +95,13 @@ pub(crate) async fn prepare_meeting_brief(
     }
     let mut purpose =
         ai::RequestPurpose::about("meeting_prep", &snapshot.title, Some(sources.len()));
-    purpose.control = control;
+    purpose.control = config.control;
     purpose.scope = prepared.manifest.scope.clone();
     let request = ai::MeetingPrepBriefRequest {
-        provider,
-        model,
-        endpoint,
-        reasoning: reasoning.unwrap_or_default(),
+        provider: config.provider,
+        model: config.model,
+        endpoint: config.endpoint,
+        reasoning: config.reasoning.unwrap_or_default(),
         payload_json: prepared.payload,
         payload_revision: preview.payload_revision,
         sources,

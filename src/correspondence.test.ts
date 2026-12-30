@@ -36,7 +36,7 @@ const cases: Case[] = [
   { method: "sendScheduledNow", command: "send_scheduled_now", args: { id: "s1", revision: 2 }, bounded: false, call: (c) => c.sendScheduledNow("s1", 2) },
   { method: "listScheduledSummaries", command: "list_scheduled_summaries", args: undefined, bounded: true, call: (c) => c.listScheduledSummaries() },
   { method: "createDraft", command: "create_draft", args: { mode: "reply", sourceId: "m-1", account: "me@example.com" }, bounded: false, call: (c) => c.createDraft("reply", "m-1", "me@example.com") },
-  { method: "draftHandoff", command: "draft_handoff", args: handoff, bounded: false, call: (c) => c.draftHandoff(handoff) },
+  { method: "draftHandoff", command: "draft_handoff", args: { handoff }, bounded: false, call: (c) => c.draftHandoff(handoff) },
   { method: "draftHandoffStatus", command: "draft_handoff_status", args: { handoffId: "h-1" }, bounded: true, call: (c) => c.draftHandoffStatus("h-1") },
   { method: "createDraftFromSent", command: "create_draft_from_sent", args: { sourceId: "m-1", account: "me@example.com" }, bounded: false, call: (c) => c.createDraftFromSent("m-1", "me@example.com") },
   { method: "setDraftAccount", command: "set_draft_account", args: { id: "d1", account: "other@example.com" }, bounded: false, call: (c) => c.setDraftAccount("d1", "other@example.com") },
@@ -131,6 +131,6 @@ describe("nativeCorrespondence commands", () => {
   it("draftHandoff passes only the eight handoff fields", async () => {
     vi.mocked(invoke).mockResolvedValue({});
     await nativeCorrespondence.draftHandoff({ ...handoff, extra: "ignore me" } as typeof handoff);
-    expect(invoke).toHaveBeenLastCalledWith("draft_handoff", handoff);
+    expect(invoke).toHaveBeenLastCalledWith("draft_handoff", { handoff });
   });
 });

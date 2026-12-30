@@ -1,5 +1,5 @@
 import { isTauri } from "../runtime";
-import { invokeAi, invokeAiFlat } from "../aiRequests";
+import { invokeAi } from "../aiRequests";
 import { dateInputValue, localDayStart } from "../calendarTime";
 import {
   BOUNDED_LOCAL_READ,
@@ -340,7 +340,7 @@ export const tauriClient: MailClient = {
   meetingContext: (reference, mailScope = null) => read("meeting_context", { reference, mailScope }),
   meetingSourcePreview: (reference, mailScope = null, selection = null) => read("meeting_source_preview", { reference, mailScope, selection }),
   prepareMeetingBrief: (reference, mailScope, selection, expectedPayloadRevision, provider, model, endpoint, reasoning = "default") =>
-    invokeAiFlat("prepare_meeting_brief", { reference, mailScope, selection, expectedPayloadRevision, provider, model, endpoint, reasoning }),
+    invokeAi("prepare_meeting_brief", { reference, mailScope, selection, expectedPayloadRevision, provider, model, endpoint, reasoning }),
   saveMeetingAgenda: (reference, noteId, date, expectedRevision, operationId, entry, items) =>
     complete("save_meeting_agenda", { reference, noteId, date, expectedRevision, operationId, entry, items }),
   undoMeetingAgenda: (operationId) => complete("undo_meeting_agenda", { operationId }),
