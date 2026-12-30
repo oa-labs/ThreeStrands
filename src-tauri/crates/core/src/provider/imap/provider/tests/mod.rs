@@ -728,6 +728,33 @@ fn provider_with_database(
     (provider, store)
 }
 
+#[tokio::test]
+async fn listing_inbox_yields_while_the_sqlite_writer_is_held() {
+    use std::{future::Future, pin::pin, task::Poll, time::Duration};
+
+    let database = Arc::new(Database::open_memory());
+    let mailbox = Arc::new(Mutex::new(FakeMailbox::new(1)));
+    let (provider, _) = provider_with_database(mailbox, database.clone());
+    let (locked, writer_locked) = tokio::sync::oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let writer = tokio::task::spawn_blocking(move || {
+        let _connection = database.test_connection().unwrap();
+        locked.send(()).unwrap();
+        released.recv_timeout(Duration::from_secs(5))
+    });
+    writer_locked.await.unwrap();
+
+    let mut listing = pin!(provider.list_inbox(None));
+    let first_poll = std::future::poll_fn(|cx| Poll::Ready(listing.as_mut().poll(cx))).await;
+    assert!(
+        first_poll.is_pending(),
+        "Inbox listing blocked the async worker"
+    );
+    release.send(()).unwrap();
+    writer.await.unwrap().unwrap();
+    assert!(listing.await.unwrap().thread_ids.is_empty());
+}
+
 /// Infer an RFC 6154 attribute from a well-known folder name for the test
 /// catalog (so the plan resolves roles by attribute, the primary path).
 fn infer_special_use(name: &str) -> Option<String> {
