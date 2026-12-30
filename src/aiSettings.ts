@@ -930,11 +930,16 @@ export async function isAiApiKeyConfigured(
     return demoConfiguredKeys.has(aiProviderKeySlot(provider, customEndpointId))
       || demoConfiguredKeys.has("default");
   }
-  if (!provider) return invoke("ai_api_key_configured");
-  return invoke("ai_api_key_configured", {
-    provider,
-    customEndpointId: provider === "custom" ? (customEndpointId ?? null) : null,
-  });
+  const result: unknown = !provider
+    ? await invoke<unknown>("ai_api_key_configured")
+    : await invoke<unknown>("ai_api_key_configured", {
+      provider,
+      customEndpointId: provider === "custom" ? (customEndpointId ?? null) : null,
+    });
+  if (typeof result !== "boolean") {
+    throw new Error("Could not check whether an API key is saved. Unexpected response from the app.");
+  }
+  return result;
 }
 
 export async function listConfiguredAiProviders(
@@ -944,7 +949,10 @@ export async function listConfiguredAiProviders(
   const result = await invoke<unknown>("ai_configured_providers", {
     customEndpointIds: [...customEndpointIds],
   });
-  return new Set(Array.isArray(result) ? (result as string[]) : []);
+  if (!Array.isArray(result) || !result.every((item) => typeof item === "string")) {
+    throw new Error("Could not check which API keys are saved. Unexpected response from the app.");
+  }
+  return new Set(result as string[]);
 }
 
 export async function setAiApiKey(

@@ -10,8 +10,12 @@ import {
 /**
  * Which AI features to show. A feature is *enabled* when an AI provider is
  * chosen and its switch is on, and hidden otherwise. It is *available* when
- * an API key is also configured; enabled but unavailable features show how
- * to finish setting up instead of their actions.
+ * an API key is also configured (or not known to be missing); enabled but
+ * unavailable features show how to finish setting up instead of their
+ * actions. When the key status cannot be checked — for example the keychain
+ * is locked — features keep their enabled availability instead of showing
+ * setup prompts for a key that may already be saved; native requests still
+ * enforce the key and surface the real keychain error on use.
  */
 export function useAiAvailability(settingsOpen: boolean) {
   const [aiProviderChosen, setAiProviderChosen] = useState(false);
@@ -64,11 +68,14 @@ export function useAiAvailability(settingsOpen: boolean) {
       })
       .catch(() => {
         if (request !== generation.current) return;
-        setAiSummaryAvailable(false);
-        setAiActionAvailable(false);
-        setAiChatAvailable(false);
-        setAiDraftAvailable(false);
-        setAiContactAvailable(false);
+        // The key status is unknown (for example a locked keychain), not
+        // "no key saved": keep each feature's enabled availability so a
+        // failed check never masquerades as a missing key.
+        setAiSummaryAvailable(summaryEnabled);
+        setAiActionAvailable(actionEnabled);
+        setAiChatAvailable(chatEnabled);
+        setAiDraftAvailable(draftEnabled);
+        setAiContactAvailable(contactEnabled);
       });
   }, []);
   useEffect(() => {
