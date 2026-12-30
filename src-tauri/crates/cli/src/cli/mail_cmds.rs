@@ -1415,10 +1415,10 @@ pub fn parse_drafts(args: &[String]) -> Result<CliAction, CliError> {
 mod tests {
     use super::*;
     use crate::mcp::schema::{
-        CancelSendIn, CreateDraftIn, DiscardDraftIn, EmptyIn, GetAttachmentTextIn, GetDraftIn,
-        GetMessageIn, GetSendStatusIn, GetThreadIn, ListDraftsIn, ListLabelsIn, SearchThreadsIn,
-        SendDraftIn, SnoozeThreadsIn, TrashThreadsIn, UnsnoozeThreadsIn, UpdateDraftIn,
-        UpdateThreadsIn,
+        CancelSendIn, CreateDraftIn, DiscardDraftIn, DraftMode, EmptyIn, GetAttachmentTextIn,
+        GetDraftIn, GetMessageIn, GetSendStatusIn, GetThreadIn, ListDraftsIn, ListLabelsIn,
+        SearchThreadsIn, SendDraftIn, SnoozeThreadsIn, TrashThreadsIn, UnsnoozeThreadsIn,
+        UpdateDraftIn, UpdateThreadsIn,
     };
     use crate::mcp::tools::contacts::{GetMessageTrustIn, GetSenderHistoryIn};
     use std::collections::BTreeSet;
@@ -1819,7 +1819,7 @@ mod tests {
             "create_draft",
         );
         let parsed: CreateDraftIn = serde_json::from_value(args.clone()).unwrap();
-        assert_eq!(parsed.mode, "new");
+        assert_eq!(parsed.mode, DraftMode::New);
         assert_eq!(parsed.account_id.as_deref(), Some("a@x.io"));
         assert_eq!(parsed.to.as_deref(), Some("ana@x.io, bo@x.io"));
         assert_eq!(parsed.cc.as_deref(), Some("cy@x.io"));
@@ -1852,7 +1852,7 @@ mod tests {
             "create_draft",
         );
         let parsed: CreateDraftIn = serde_json::from_value(args).unwrap();
-        assert_eq!(parsed.mode, "replyAll");
+        assert_eq!(parsed.mode, DraftMode::ReplyAll);
         assert_eq!(parsed.thread_id.as_deref(), Some("a@x.io:t9"));
 
         // Message-only reply-to needs --account (see drafts tool rule).

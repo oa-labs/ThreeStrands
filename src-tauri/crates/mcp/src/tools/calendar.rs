@@ -22,26 +22,14 @@ use crate::mcp::host::{SessionAuth, ToolContext};
 use crate::mcp::policy;
 use crate::mcp::schema::{
     CalendarEventView, CalendarWriteOut, CreateEventIn, FindAvailabilityIn, FindAvailabilityOut,
-    ListEventsIn, ListEventsOut, RespondToEventIn, RespondToEventOut, UpdateEventIn,
+    ListEventsIn, ListEventsOut, RespondToEventIn, RespondToEventOut, ToolStatus, UpdateEventIn,
 };
 use rmcp::model::{JsonObject, Tool, ToolAnnotations};
 use serde::{Deserialize, Serialize};
 
-/// Status vocabulary shared by `create_event` and `update_event`.
-const STATUS_CREATED: &str = "created";
-const STATUS_UPDATED: &str = "updated";
-const STATUS_DECLINED: &str = "declined";
-const STATUS_AWAITING: &str = "awaiting_approval";
-const STATUS_VOIDED: &str = "voided";
-const STATUS_FAILED: &str = "failed";
-const STATUS_STAGED: &str = "staged_for_review";
-
 /// Tool names for each approval's metadata.
 const TOOL_CREATE: &str = "create_event";
 const TOOL_UPDATE: &str = "update_event";
-
-/// RSVP answers `respond_to_event` accepts.
-const RESPONSES: &[&str] = &["accepted", "declined", "tentative"];
 
 // ---- definitions -----------------------------------------------------------
 
@@ -457,7 +445,7 @@ pub async fn execute_calendar_invitation(
             .await
             {
                 Ok(event) => CalendarExecOutcome::Executed {
-                    status: STATUS_CREATED,
+                    status: ToolStatus::Created.as_str(),
                     event: CalendarEventView::from(event),
                 },
                 Err(error) => CalendarExecOutcome::Failed(error.to_string()),
@@ -478,7 +466,7 @@ pub async fn execute_calendar_invitation(
                     .await
                     {
                         Ok(event) => CalendarExecOutcome::Executed {
-                            status: STATUS_UPDATED,
+                            status: ToolStatus::Updated.as_str(),
                             event: CalendarEventView::from(event),
                         },
                         Err(error) => CalendarExecOutcome::Failed(error.to_string()),
@@ -545,7 +533,7 @@ pub async fn resolve_calendar_decision(
                 CalendarExecOutcome::Executed { status, event } => {
                     let id = event.id.clone();
                     record(status, Some(event));
-                    if status == STATUS_CREATED {
+                    if status == ToolStatus::Created.as_str() {
                         log::info!(target: "mcp", "approved invitation created {id}");
                     } else {
                         log::info!(target: "mcp", "approved invitation updated {id}");
@@ -554,11 +542,11 @@ pub async fn resolve_calendar_decision(
                     Ok(())
                 }
                 CalendarExecOutcome::Voided(message) => {
-                    record(STATUS_VOIDED, None);
+                    record(ToolStatus::Voided.as_str(), None);
                     Err(message)
                 }
                 CalendarExecOutcome::Failed(message) => {
-                    record(STATUS_FAILED, None);
+                    record(ToolStatus::Failed.as_str(), None);
                     Err(message)
                 }
             }
@@ -567,7 +555,7 @@ pub async fn resolve_calendar_decision(
             // Edit in Composer is only offered for sends; a stray edit
             // on an invitation sheet can never write, so it reads as a
             // decline here.
-            record(STATUS_DECLINED, None);
+            record(ToolStatus::Declined.as_str(), None);
             Ok(())
         }
     };
@@ -817,7 +805,7 @@ async fn stage_invitation_proposal(
             let id = created.id;
             ok_with_outcome(
                 CalendarWriteOut {
-                    status: STATUS_STAGED.to_string(),
+                    status: ToolStatus::StagedForReview.as_str().to_string(),
                     approval_id: Some(id.clone()),
                     proposal_id: Some(id),
                     event: None,
@@ -861,13 +849,13 @@ async fn request_invitation(
     let (tool, success_status, voided_message, missing_message) = match &metadata {
         CalendarInvitationMetadata::Create(_) => (
             TOOL_CREATE,
-            STATUS_CREATED,
+            ToolStatus::Created.as_str(),
             "the event could not be created; check the details and try again",
             "the invitation was approved but not created",
         ),
         CalendarInvitationMetadata::Update { .. } => (
             TOOL_UPDATE,
-            STATUS_UPDATED,
+            ToolStatus::Updated.as_str(),
             "the event changed after the approval was opened; nothing was updated",
             "the invitation was approved but not updated",
         ),
@@ -903,7 +891,7 @@ async fn request_invitation(
                 completion.event,
                 McpActivityOutcome::Approved,
             ),
-            Some(completion) if completion.status == STATUS_VOIDED => {
+            Some(completion) if completion.status == ToolStatus::Voided.as_str() => {
                 return fail(
                     voided_message,
                     McpActivityOutcome::Refused,
@@ -922,12 +910,20 @@ async fn request_invitation(
                     account_id,
                     calendar_id,
                     event: None,
-                    status: STATUS_DECLINED.to_string(),
+                    status: ToolStatus::Declined.as_str().to_string(),
                 },
             );
-            (STATUS_DECLINED, None, McpActivityOutcome::Declined)
+            (
+                ToolStatus::Declined.as_str(),
+                None,
+                McpActivityOutcome::Declined,
+            )
         }
-        ApprovalOutcome::TimedOut => (STATUS_AWAITING, None, McpActivityOutcome::TimedOut),
+        ApprovalOutcome::TimedOut => (
+            ToolStatus::AwaitingApproval.as_str(),
+            None,
+            McpActivityOutcome::TimedOut,
+        ),
     };
     ok_with_outcome(
         CalendarWriteOut {
@@ -1238,7 +1234,7 @@ async fn create_event(context: &ToolContext, arguments: Option<JsonObject>) -> T
                 emit_calendar_changed(&deps.events);
                 ok_with_outcome(
                     CalendarWriteOut {
-                        status: STATUS_CREATED.to_string(),
+                        status: ToolStatus::Created.as_str().to_string(),
                         approval_id: None,
                         proposal_id: None,
                         event: Some(calendar_event_view(event)),
@@ -1346,7 +1342,7 @@ async fn update_event(context: &ToolContext, arguments: Option<JsonObject>) -> T
                 emit_calendar_changed(&deps.events);
                 ok_with_outcome(
                     CalendarWriteOut {
-                        status: STATUS_UPDATED.to_string(),
+                        status: ToolStatus::Updated.as_str().to_string(),
                         approval_id: None,
                         proposal_id: None,
                         event: Some(calendar_event_view(event)),
@@ -1407,15 +1403,6 @@ async fn respond_to_event(context: &ToolContext, arguments: Option<JsonObject>) 
     if let Err(ret) = check_id("eventId", &input.event_id) {
         return ret;
     }
-    if !RESPONSES.contains(&input.response.as_str()) {
-        return fail(
-            "response must be one of accepted, declined, or tentative",
-            McpActivityOutcome::Refused,
-            None,
-            None,
-            None,
-        );
-    }
     let account = match calendar_account(context, input.account_id.clone()).await {
         Ok(account) => account,
         Err(ret) => return ret,
@@ -1432,7 +1419,7 @@ async fn respond_to_event(context: &ToolContext, arguments: Option<JsonObject>) 
         &account,
         &calendar,
         &input.event_id,
-        &input.response,
+        input.response.as_str(),
     )
     .await;
     match responded {
