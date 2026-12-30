@@ -6,7 +6,7 @@ import { mailClient } from "./data/client";
 import type { SearchReport, Thread } from "./domain";
 import { MAIL_EVENT_COALESCE_MS, MAIL_EVENT_MAX_WAIT_MS, type MailChangedEvent } from "./mailChange";
 import { STARRED_INBOX_ID } from "./starredInbox";
-import { REMOTE_SEARCH_DELAY_MS, useMailboxThreads } from "./useMailboxThreads";
+import { REMOTE_SEARCH_DELAY_MS, REMOTE_SEARCH_POLL_MS, useMailboxThreads } from "./useMailboxThreads";
 import { installTauriInternals } from "./test/tauriInternals";
 
 const listenMock = vi.hoisted(() => vi.fn());
@@ -411,6 +411,96 @@ describe("useMailboxThreads", () => {
       await act(async () => { first.resolve(skipped); });
       await flushReload();
       expect(result.current.searchStatus).toBe(DEADLINE_COPY);
+    });
+
+    it("stops polling when the search is cancelled after the backfill starts", async () => {
+      const searchThreads = vi.spyOn(mailClient, "searchThreads").mockResolvedValue([]);
+      const report = deferred<SearchReport>();
+      vi.spyOn(mailClient, "backfillSearchThreads").mockReturnValue(report.promise);
+      const { result } = setup();
+      await flushReload();
+
+      await search(result, "roadmap");
+      expect(result.current.remoteSearchState).toBe("searching");
+      expect(vi.getTimerCount()).toBe(1);
+      act(() => result.current.setQuery(""));
+      await flushReload();
+      expect(result.current.remoteSearchState).toBe("idle");
+      expect(vi.getTimerCount()).toBe(0);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(REMOTE_SEARCH_POLL_MS * 3); });
+      expect(searchThreads).toHaveBeenCalledTimes(1);
+      await act(async () => { report.resolve(skipped); });
+      expect(result.current.searchStatus).toBeNull();
+    });
+
+    it("stops polling on unmount", async () => {
+      const searchThreads = vi.spyOn(mailClient, "searchThreads").mockResolvedValue([]);
+      const report = deferred<SearchReport>();
+      const backfill = vi.spyOn(mailClient, "backfillSearchThreads").mockReturnValue(report.promise);
+      const { result, unmount } = setup();
+      await flushReload();
+
+      await search(result, "roadmap");
+      expect(vi.getTimerCount()).toBe(1);
+      unmount();
+      expect(vi.getTimerCount()).toBe(0);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(REMOTE_SEARCH_POLL_MS * 3); });
+      expect(backfill).toHaveBeenCalledTimes(1);
+      expect(searchThreads).toHaveBeenCalledTimes(1);
+      await act(async () => { report.resolve(skipped); });
+    });
+
+    it("settles a published backfill promise when cancelled before the delay", async () => {
+      const searchThreads = vi.spyOn(mailClient, "searchThreads").mockResolvedValue([]);
+      const backfill = vi.spyOn(mailClient, "backfillSearchThreads").mockResolvedValue(completeReport);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const { result } = setup();
+      await flushReload();
+
+      act(() => result.current.setQuery("roadmap"));
+      await flushReload();
+      // A reload during the pause attaches to the published promise.
+      await act(async () => { await result.current.loadThreads("roadmap"); });
+      act(() => result.current.setQuery(""));
+      await flushReload();
+      expect(vi.getTimerCount()).toBe(0);
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(REMOTE_SEARCH_DELAY_MS + REMOTE_SEARCH_POLL_MS); });
+      expect(backfill).not.toHaveBeenCalled();
+      expect(searchThreads).toHaveBeenCalledTimes(2);
+      expect(result.current.remoteSearchState).toBe("idle");
+      expect(result.current.searchStatus).toBeNull();
+      expect(warn).not.toHaveBeenCalled();
+    });
+
+    it("ignores an out-of-order poll result when polls overlap", async () => {
+      const base = threads[0];
+      if (!base) throw new Error("expected a thread");
+      const older = deferred<Thread[]>();
+      const newer = deferred<Thread[]>();
+      const searchThreads = vi.spyOn(mailClient, "searchThreads")
+        .mockResolvedValueOnce([])
+        .mockReturnValueOnce(older.promise)
+        .mockReturnValueOnce(newer.promise)
+        .mockResolvedValue([]);
+      const report = deferred<SearchReport>();
+      vi.spyOn(mailClient, "backfillSearchThreads").mockReturnValue(report.promise);
+      const { result } = setup();
+      await flushReload();
+
+      await search(result, "roadmap");
+      await act(async () => { await vi.advanceTimersByTimeAsync(REMOTE_SEARCH_POLL_MS); });
+      expect(searchThreads).toHaveBeenCalledTimes(2);
+      await act(async () => { await vi.advanceTimersByTimeAsync(REMOTE_SEARCH_POLL_MS); });
+      expect(searchThreads).toHaveBeenCalledTimes(3);
+
+      await act(async () => { newer.resolve([{ ...base, id: "newer" }]); });
+      expect(result.current.threads.map((thread) => thread.id)).toEqual(["newer"]);
+      await act(async () => { older.resolve([{ ...base, id: "older" }]); });
+      expect(result.current.threads.map((thread) => thread.id)).toEqual(["newer"]);
+      await act(async () => { report.resolve(completeReport); });
     });
   });
 
