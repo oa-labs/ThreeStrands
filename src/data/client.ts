@@ -334,7 +334,7 @@ export const tauriClient: MailClient = {
   latestTranscribedRecording: () => read("latest_transcribed_recording"),
   recordingReviewContext: (id) => read("recording_review_context", { id }),
   summarizeRecording: (id, provider, model, endpoint, reasoning = "default", includeMyNotes = false, range = null, summaryInstructions = null) =>
-    invokeAiFlat("summarize_recording", { id, provider, model, endpoint, reasoning, includeMyNotes, range, summaryInstructions }, id),
+    invokeAi("summarize_recording", { id, provider, model, endpoint, reasoning, options: { includeMyNotes, range, summaryInstructions } }, id),
   requestRecordingPermissions: () => complete("request_recording_permissions"),
   confirmRecordingQuit: () => complete("recording_confirm_quit"),
   meetingContext: (reference, mailScope = null) => read("meeting_context", { reference, mailScope }),

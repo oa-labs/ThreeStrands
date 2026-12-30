@@ -36,11 +36,12 @@ export type AiConfigCommand =
   | "ai_draft_email_note"
   | "ai_suggest_note_layout"
   | "ai_generate_reply"
-  | "ai_verify_commitments";
+  | "ai_verify_commitments"
+  | "summarize_recording";
 
 /** Commands outside `ai.rs` that keep the flat provider/model/endpoint/
  * customEndpointId/reasoning/control fields. */
-export type AiFlatCommand = "summarize_recording" | "prepare_meeting_brief";
+export type AiFlatCommand = "prepare_meeting_brief";
 
 function nestedConfigPayload(
   args: Record<string, unknown>,
