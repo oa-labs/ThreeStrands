@@ -571,9 +571,38 @@ pub fn organize_annotations(destructive: bool, idempotent: bool) -> ToolAnnotati
 #[cfg(test)]
 mod tests {
     use super::{
-        mail_changed_for, tool_definitions, workspace_changed_payload, OrganizeKind, WorkspaceKind,
+        find_tool, is_known_tool, mail_changed_for, tool_definitions, workspace_changed_payload,
+        OrganizeKind, WorkspaceKind, FAMILIES,
     };
     use serde_json::{json, Value};
+
+    #[test]
+    fn registry_names_are_unique_and_match_advertised_and_routing_names() {
+        let mut seen = std::collections::HashSet::new();
+        let mut advertised = Vec::new();
+        for spec in FAMILIES.iter().flat_map(|family| family.tools) {
+            assert!(seen.insert(spec.name), "duplicate tool name {}", spec.name);
+            assert_eq!(
+                (spec.definition)().name,
+                spec.name,
+                "definition must advertise its registered name"
+            );
+            assert_eq!(
+                find_tool(spec.name).map(|found| found.name),
+                Some(spec.name)
+            );
+            assert!(is_known_tool(spec.name));
+            advertised.push(spec.name);
+        }
+        let defined_tools = tool_definitions();
+        let defined: Vec<&str> = defined_tools
+            .iter()
+            .map(|tool| tool.name.as_ref())
+            .collect();
+        assert_eq!(defined, advertised);
+        assert!(!is_known_tool("not_a_tool"));
+        assert!(find_tool("not_a_tool").is_none());
+    }
 
     #[test]
     fn every_registered_tool_advertises_self_contained_object_schemas() {

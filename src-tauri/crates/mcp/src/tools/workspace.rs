@@ -390,23 +390,6 @@ async fn open_promises_for(
 
 // ---- dispatch --------------------------------------------------------------
 
-pub async fn dispatch(
-    context: &ToolContext,
-    name: &str,
-    arguments: Option<JsonObject>,
-) -> super::ToolReturn {
-    match TOOLS.iter().find(|spec| spec.name == name) {
-        Some(spec) => (spec.handler)(context, arguments).await,
-        None => fail(
-            format!("unknown tool: {name}"),
-            McpActivityOutcome::Refused,
-            None,
-            None,
-            None,
-        ),
-    }
-}
-
 // ---- list_tasks --------------------------------------------------------------
 
 async fn list_tasks(context: &ToolContext, arguments: Option<JsonObject>) -> super::ToolReturn {

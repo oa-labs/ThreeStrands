@@ -104,23 +104,6 @@ fn define(
 
 // ---- dispatch -------------------------------------------------------------
 
-pub async fn dispatch(
-    context: &ToolContext,
-    name: &str,
-    arguments: Option<JsonObject>,
-) -> ToolReturn {
-    match TOOLS.iter().find(|spec| spec.name == name) {
-        Some(spec) => (spec.handler)(context, arguments).await,
-        None => fail(
-            format!("unknown tool: {name}"),
-            McpActivityOutcome::Refused,
-            None,
-            None,
-            None,
-        ),
-    }
-}
-
 // ---- update_threads -------------------------------------------------------
 
 async fn update_threads(context: &ToolContext, arguments: Option<JsonObject>) -> ToolReturn {

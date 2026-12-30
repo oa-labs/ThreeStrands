@@ -216,23 +216,6 @@ pub(super) const TOOLS: &[super::ToolSpec] = &[
 
 // ---- dispatch -------------------------------------------------------------
 
-pub async fn dispatch(
-    context: &ToolContext,
-    name: &str,
-    arguments: Option<JsonObject>,
-) -> ToolReturn {
-    match TOOLS.iter().find(|spec| spec.name == name) {
-        Some(spec) => (spec.handler)(context, arguments).await,
-        None => fail(
-            format!("unknown tool: {name}"),
-            McpActivityOutcome::Refused,
-            None,
-            None,
-            None,
-        ),
-    }
-}
-
 /// The scoped combined status plus per-account statuses, read off the
 /// database worker like the Tauri commands read them.
 async fn scoped_statuses(
@@ -389,7 +372,6 @@ async fn flush_mutations(context: &ToolContext, arguments: Option<JsonObject>) -
 
 #[cfg(test)]
 mod tests {
-    use super::dispatch;
     use crate::db::mcp::{McpAccessLevel, McpSettings};
     use crate::db::Database;
     use crate::mcp::host::{SessionAuth, ToolContext};
@@ -492,7 +474,7 @@ mod tests {
     #[tokio::test]
     async fn sync_status_reports_only_visible_accounts() {
         let context = context(seeded_database(), visible_only(), McpAccessLevel::ReadOnly);
-        let result = dispatch(&context, "sync_status", args(json!({}))).await;
+        let result = crate::mcp::tools::dispatch(&context, "sync_status", args(json!({}))).await;
         assert!(!is_error(&result), "{}", text_of(&result));
         let value = structured(&result);
         let serialized = value.to_string();
@@ -515,7 +497,7 @@ mod tests {
             Some(BTreeSet::new()),
             McpAccessLevel::ReadOnly,
         );
-        let result = dispatch(&context, "sync_status", args(json!({}))).await;
+        let result = crate::mcp::tools::dispatch(&context, "sync_status", args(json!({}))).await;
         assert!(!is_error(&result), "{}", text_of(&result));
         let value = structured(&result);
         assert_eq!(value["status"]["state"], json!("idle"));
@@ -529,7 +511,7 @@ mod tests {
     #[tokio::test]
     async fn sync_now_refuses_read_only_access() {
         let context = context(seeded_database(), visible_only(), McpAccessLevel::ReadOnly);
-        let result = dispatch(&context, "sync_now", args(json!({}))).await;
+        let result = crate::mcp::tools::dispatch(&context, "sync_now", args(json!({}))).await;
         assert!(is_error(&result));
         assert!(result.result.structured_content.is_none());
     }
@@ -537,7 +519,8 @@ mod tests {
     #[tokio::test]
     async fn flush_mutations_refuses_read_only_access() {
         let context = context(seeded_database(), visible_only(), McpAccessLevel::ReadOnly);
-        let result = dispatch(&context, "flush_mutations", args(json!({}))).await;
+        let result =
+            crate::mcp::tools::dispatch(&context, "flush_mutations", args(json!({}))).await;
         assert!(is_error(&result));
         assert!(result.result.structured_content.is_none());
     }
@@ -549,7 +532,9 @@ mod tests {
             visible_only(),
             McpAccessLevel::ReadOrganize,
         );
-        let result = dispatch(&context, "sync_now", args(json!({ "accountId": HIDDEN }))).await;
+        let result =
+            crate::mcp::tools::dispatch(&context, "sync_now", args(json!({ "accountId": HIDDEN })))
+                .await;
         assert!(is_error(&result));
         assert!(text_of(&result).contains("account not visible"));
     }
@@ -561,7 +546,7 @@ mod tests {
             visible_only(),
             McpAccessLevel::ReadOrganize,
         );
-        let result = dispatch(
+        let result = crate::mcp::tools::dispatch(
             &context,
             "flush_mutations",
             args(json!({ "accountId": HIDDEN })),
@@ -578,7 +563,7 @@ mod tests {
             visible_only(),
             McpAccessLevel::ReadOrganize,
         );
-        let result = dispatch(
+        let result = crate::mcp::tools::dispatch(
             &context,
             "flush_mutations",
             args(json!({ "accountId": VISIBLE })),
@@ -601,7 +586,12 @@ mod tests {
             visible_only(),
             McpAccessLevel::ReadOrganize,
         );
-        let result = dispatch(&context, "sync_now", args(json!({ "accountId": VISIBLE }))).await;
+        let result = crate::mcp::tools::dispatch(
+            &context,
+            "sync_now",
+            args(json!({ "accountId": VISIBLE })),
+        )
+        .await;
         assert!(is_error(&result));
         let text = text_of(&result);
         assert!(text.contains(VISIBLE), "{text}");

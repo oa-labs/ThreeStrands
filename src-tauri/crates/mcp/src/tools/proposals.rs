@@ -455,23 +455,6 @@ fn assistant_view(
 
 // ---- dispatch --------------------------------------------------------------
 
-pub async fn dispatch(
-    context: &ToolContext,
-    name: &str,
-    arguments: Option<JsonObject>,
-) -> ToolReturn {
-    match TOOLS.iter().find(|spec| spec.name == name) {
-        Some(spec) => (spec.handler)(context, arguments).await,
-        None => fail(
-            format!("unknown tool: {name}"),
-            McpActivityOutcome::Refused,
-            None,
-            None,
-            None,
-        ),
-    }
-}
-
 async fn list_proposals(context: &ToolContext, arguments: Option<JsonObject>) -> ToolReturn {
     if let Err(ret) = read_access_ok(context) {
         return ret;
@@ -944,7 +927,7 @@ mod tests {
             serde_json::Value::Object(map) => map,
             _ => serde_json::Map::new(),
         };
-        dispatch(context, name, Some(object)).await
+        crate::mcp::tools::dispatch(context, name, Some(object)).await
     }
 
     fn structured<T: serde::de::DeserializeOwned>(ret: &ToolReturn) -> T {

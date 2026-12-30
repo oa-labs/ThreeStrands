@@ -425,23 +425,6 @@ fn check_email(email: &str) -> Result<(), ToolReturn> {
 
 // ---- dispatch --------------------------------------------------------------
 
-pub async fn dispatch(
-    context: &ToolContext,
-    name: &str,
-    arguments: Option<JsonObject>,
-) -> ToolReturn {
-    match TOOLS.iter().find(|spec| spec.name == name) {
-        Some(spec) => (spec.handler)(context, arguments).await,
-        None => fail(
-            format!("unknown tool: {name}"),
-            McpActivityOutcome::Refused,
-            None,
-            None,
-            None,
-        ),
-    }
-}
-
 // ---- get_contact_timeline ----------------------------------------------------
 
 async fn get_contact_timeline(context: &ToolContext, arguments: Option<JsonObject>) -> ToolReturn {
@@ -716,7 +699,7 @@ mod tests {
         args: serde_json::Value,
     ) -> super::super::ToolReturn {
         let object = args.as_object().cloned().unwrap_or_default();
-        dispatch(context, name, Some(object)).await
+        crate::mcp::tools::dispatch(context, name, Some(object)).await
     }
 
     fn structured(ret: &super::super::ToolReturn) -> serde_json::Value {

@@ -176,23 +176,6 @@ fn define(
 
 // ---- dispatch -------------------------------------------------------------
 
-pub async fn dispatch(
-    context: &ToolContext,
-    name: &str,
-    arguments: Option<JsonObject>,
-) -> ToolReturn {
-    match TOOLS.iter().find(|spec| spec.name == name) {
-        Some(spec) => (spec.handler)(context, arguments).await,
-        None => fail(
-            format!("unknown tool: {name}"),
-            McpActivityOutcome::Refused,
-            None,
-            None,
-            None,
-        ),
-    }
-}
-
 // ---- helpers --------------------------------------------------------------
 
 /// The single-account filter for a database call, or `None` to scan every
@@ -1262,7 +1245,6 @@ async fn get_draft(context: &ToolContext, arguments: Option<JsonObject>) -> Tool
 
 #[cfg(test)]
 mod tests {
-    use super::dispatch;
     use crate::db::mcp::{McpAccessLevel, McpSettings};
     use crate::db::Database;
     use crate::mcp::host::{SessionAuth, ToolContext};
@@ -1365,7 +1347,8 @@ mod tests {
             json!({ "query": "roadmap", "includeServer": false }),
             json!({ "query": "roadmap", "includeServer": null }),
         ] {
-            let result = dispatch(&context, "search_threads", args(request)).await;
+            let result =
+                crate::mcp::tools::dispatch(&context, "search_threads", args(request)).await;
             assert_eq!(result.result.is_error, Some(false));
             let value = structured(&result);
             assert_eq!(value["serverSearch"], Value::Null, "{value}");
@@ -1378,7 +1361,7 @@ mod tests {
     #[tokio::test]
     async fn search_with_include_server_degrades_to_unavailable_offline() {
         let context = seeded_context();
-        let result = dispatch(
+        let result = crate::mcp::tools::dispatch(
             &context,
             "search_threads",
             args(json!({ "query": "roadmap", "includeServer": true })),
@@ -1400,7 +1383,7 @@ mod tests {
     #[tokio::test]
     async fn search_include_server_refuses_a_hidden_account() {
         let context = seeded_context();
-        let result = dispatch(
+        let result = crate::mcp::tools::dispatch(
             &context,
             "search_threads",
             args(json!({
@@ -1505,6 +1488,8 @@ mod tests {
         use rmcp::model::ContentBlock;
 
         let context = seeded_context();
+        context.settings.write().unwrap().access_level =
+            crate::db::mcp::McpAccessLevel::ReadOrganize;
         let mut draft = crate::correspondence::Draft {
             id: "d-bogus".into(),
             revision: 1,
@@ -1537,8 +1522,12 @@ mod tests {
         for (tool, request) in [
             ("list_drafts", json!({})),
             ("get_draft", json!({ "draftId": "d-bogus" })),
+            (
+                "update_draft",
+                json!({ "draftId": "d-bogus", "expectedRevision": 1, "subject": "Changed" }),
+            ),
         ] {
-            let result = dispatch(&context, tool, args(request)).await;
+            let result = crate::mcp::tools::dispatch(&context, tool, args(request)).await;
             assert_eq!(result.result.is_error, Some(true), "{tool}");
             let text = match result.result.content.first() {
                 Some(ContentBlock::Text(text)) => text.text.clone(),
@@ -1546,5 +1535,11 @@ mod tests {
             };
             assert!(text.contains("invalid draft mode"), "{tool}: {text}");
         }
+        let stored = context.database.draft("d-bogus").unwrap();
+        assert_eq!(
+            stored.revision, 1,
+            "refusal must not write or bump revision"
+        );
+        assert_eq!(stored.subject, "Hi", "refusal must not change the draft");
     }
 }

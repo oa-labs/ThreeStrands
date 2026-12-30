@@ -310,23 +310,6 @@ fn kick_and_emit(context: &ToolContext) {
 
 // ---- dispatch --------------------------------------------------------------
 
-pub async fn dispatch(
-    context: &ToolContext,
-    name: &str,
-    arguments: Option<JsonObject>,
-) -> super::ToolReturn {
-    match TOOLS.iter().find(|spec| spec.name == name) {
-        Some(spec) => (spec.handler)(context, arguments).await,
-        None => fail(
-            format!("unknown tool: {name}"),
-            McpActivityOutcome::Refused,
-            None,
-            None,
-            None,
-        ),
-    }
-}
-
 // ---- list_notes ------------------------------------------------------------
 
 async fn list_notes(context: &ToolContext, arguments: Option<JsonObject>) -> super::ToolReturn {
@@ -813,7 +796,7 @@ mod tests {
         args: serde_json::Value,
     ) -> super::super::ToolReturn {
         let object = args.as_object().cloned().unwrap_or_default();
-        dispatch(context, name, Some(object)).await
+        crate::mcp::tools::dispatch(context, name, Some(object)).await
     }
 
     fn structured(ret: &super::super::ToolReturn) -> serde_json::Value {

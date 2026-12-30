@@ -581,23 +581,6 @@ async fn recording_event_visible(context: &ToolContext, recording: &MeetingRecor
 
 // ---- dispatch --------------------------------------------------------------
 
-pub async fn dispatch(
-    context: &ToolContext,
-    name: &str,
-    arguments: Option<JsonObject>,
-) -> super::ToolReturn {
-    match TOOLS.iter().find(|spec| spec.name == name) {
-        Some(spec) => (spec.handler)(context, arguments).await,
-        None => fail(
-            format!("unknown tool: {name}"),
-            McpActivityOutcome::Refused,
-            None,
-            None,
-            None,
-        ),
-    }
-}
-
 // ---- list_recordings ---------------------------------------------------------
 
 async fn list_recordings(
@@ -1356,7 +1339,7 @@ mod tests {
         args: serde_json::Value,
     ) -> super::super::ToolReturn {
         let object = args.as_object().cloned().unwrap_or_default();
-        dispatch(context, name, Some(object)).await
+        crate::mcp::tools::dispatch(context, name, Some(object)).await
     }
 
     fn structured(ret: &super::super::ToolReturn) -> serde_json::Value {

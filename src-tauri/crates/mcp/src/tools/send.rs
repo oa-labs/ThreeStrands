@@ -501,23 +501,6 @@ pub fn send_request(
 
 // ---- dispatch --------------------------------------------------------------
 
-pub async fn dispatch(
-    context: &ToolContext,
-    name: &str,
-    arguments: Option<JsonObject>,
-) -> ToolReturn {
-    match TOOLS.iter().find(|spec| spec.name == name) {
-        Some(spec) => (spec.handler)(context, arguments).await,
-        None => fail(
-            format!("unknown tool: {name}"),
-            McpActivityOutcome::Refused,
-            None,
-            None,
-            None,
-        ),
-    }
-}
-
 async fn draft_or_refuse(context: &ToolContext, draft_id: &str) -> Result<Draft, ToolReturn> {
     if let Err(ret) = check_id("draftId", draft_id) {
         return Err(ret);
@@ -1710,7 +1693,7 @@ mod tests {
 
     async fn call(context: &ToolContext, name: &str, args: serde_json::Value) -> ToolReturn {
         let object = args.as_object().cloned().expect("args object");
-        super::dispatch(context, name, Some(object)).await
+        crate::mcp::tools::dispatch(context, name, Some(object)).await
     }
 
     fn structured<T: serde::de::DeserializeOwned>(ret: &ToolReturn) -> T {

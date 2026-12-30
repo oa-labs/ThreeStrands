@@ -81,27 +81,10 @@ fn define_list_snippets() -> Tool {
 
 // ---- dispatch -------------------------------------------------------------
 
-pub async fn dispatch(
-    context: &ToolContext,
-    name: &str,
-    arguments: Option<JsonObject>,
-) -> ToolReturn {
-    match TOOLS.iter().find(|spec| spec.name == name) {
-        Some(spec) => (spec.handler)(context, arguments).await,
-        None => fail(
-            format!("unknown tool: {name}"),
-            McpActivityOutcome::Refused,
-            None,
-            None,
-            None,
-        ),
-    }
-}
-
 // ---- shared draft helpers -------------------------------------------------
 
-fn draft_detail(draft: &Draft) -> Result<DraftDetail, ToolReturn> {
-    let mode = DraftMode::try_from(draft.mode.as_str()).map_err(|error| {
+fn draft_mode(draft: &Draft) -> Result<DraftMode, ToolReturn> {
+    DraftMode::try_from(draft.mode.as_str()).map_err(|error| {
         fail(
             format!("invalid draft mode {:?}: {error}", draft.mode),
             McpActivityOutcome::Refused,
@@ -109,7 +92,11 @@ fn draft_detail(draft: &Draft) -> Result<DraftDetail, ToolReturn> {
             draft.thread_id.as_deref(),
             Some(&draft.id),
         )
-    })?;
+    })
+}
+
+fn draft_detail(draft: &Draft) -> Result<DraftDetail, ToolReturn> {
+    let mode = draft_mode(draft)?;
     let (body_text, truncated) = policy::truncate_chars(&draft.body, policy::MESSAGE_BODY_CHARS);
     Ok(DraftDetail {
         attachments: draft
@@ -839,6 +826,11 @@ async fn update_draft(context: &ToolContext, arguments: Option<JsonObject>) -> T
             draft.thread_id.as_deref(),
             Some(&input.draft_id),
         );
+    }
+    // Refuse a corrupt stored mode before any mutation, so a refused
+    // call never bumps the revision or marks a server push pending.
+    if let Err(ret) = draft_mode(&draft) {
+        return ret;
     }
     if let Some(to) = &input.to {
         draft.to = to.clone();
