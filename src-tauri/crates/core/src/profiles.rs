@@ -1098,7 +1098,9 @@ pub fn set_default_profile(active: &ActiveProfile, id: &str) -> Result<ProfilesS
 }
 
 /// Deletes an inactive profile from `profiles.json`, cleans up its scoped OS
-/// keychain secrets (best-effort), and optionally removes its folder from disk.
+/// keychain secrets, and optionally removes its folder from disk. Keychain
+/// cleanup runs first and aborts the deletion on error so the profile entry
+/// and database remain available to retry.
 pub fn delete_profile(
     active: &ActiveProfile,
     id: &str,
@@ -1124,9 +1126,8 @@ pub fn delete_profile(
         return Err("Close this profile in its other window before deleting it.".into());
     }
 
-    if let Ok(scope) = KeychainScope::profile(id) {
-        clear_profile_keychain_entries(&scope, &target_dir);
-    }
+    let scope = KeychainScope::profile(id)?;
+    clear_profile_keychain_entries(&scope, &target_dir)?;
 
     registry.profiles.remove(position);
     if registry.default_profile_id == id {
@@ -1146,7 +1147,7 @@ pub fn delete_profile(
     snapshot(active)
 }
 
-fn clear_profile_keychain_entries(scope: &KeychainScope, target_dir: &Path) {
+fn clear_profile_keychain_entries(scope: &KeychainScope, target_dir: &Path) -> Result<(), String> {
     let mut fixed = vec![
         (KeychainDomain::SendingDevice, "installation".to_string()),
         (KeychainDomain::Mail, crate::auth::LEGACY_KEY.to_string()),
@@ -1177,10 +1178,11 @@ fn clear_profile_keychain_entries(scope: &KeychainScope, target_dir: &Path) {
             format!("ai-provider-api-key:{provider}"),
         ));
     }
-    let db_entries = collect_profile_keychain_entries(&target_dir.join("threestrands.sqlite"));
+    let db_entries = collect_profile_keychain_entries(&target_dir.join(DB_FILENAME))?;
     for (domain, account) in fixed.into_iter().chain(db_entries) {
-        let _ = keychain::delete_for_scope(scope, domain, &account);
+        keychain::delete_for_scope(scope, domain, &account)?;
     }
+    Ok(())
 }
 
 /// Resolves the CLI arguments needed to launch `id`.
@@ -1461,6 +1463,52 @@ mod tests {
         // Deleting without delete_files keeps the folder on disk.
         let _ = delete_profile(&active, &custom_created.id, false).unwrap();
         assert!(custom.exists());
+    }
+
+    #[test]
+    fn delete_profile_keeps_registry_and_files_when_keychain_enumeration_fails() {
+        let temp = crate::test_util::TempDir::named("profiles-delete-keychain-fail");
+        let base = temp.path().join("base");
+        let active = resolve_selection(&base, None).unwrap();
+        let (created, _) = create_profile(&active, "Secret Cleanup", None).unwrap();
+        let profile_dir = PathBuf::from(&created.path);
+        let db_path = profile_dir.join(DB_FILENAME);
+
+        let assert_still_registered = || {
+            assert!(db_path.exists());
+            assert!(profile_dir.exists());
+            assert!(load_registry(&active.base_data_dir)
+                .unwrap()
+                .profiles
+                .iter()
+                .any(|profile| profile.id == created.id));
+        };
+
+        fs::write(
+            &db_path,
+            b"not a sqlite database, just garbage bytes that are not a valid header at all",
+        )
+        .unwrap();
+        assert!(delete_profile(&active, &created.id, true).is_err());
+        assert_still_registered();
+
+        fs::remove_file(&db_path).unwrap();
+        let connection = rusqlite::Connection::open(&db_path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE accounts (email, oauth_client_id);
+                 INSERT INTO accounts VALUES (X'00ff', NULL);",
+            )
+            .unwrap();
+        drop(connection);
+        assert!(delete_profile(&active, &created.id, true).is_err());
+        assert_still_registered();
+
+        // Once the database no longer blocks enumeration, deletion succeeds.
+        fs::remove_file(&db_path).unwrap();
+        let snap = delete_profile(&active, &created.id, true).unwrap();
+        assert!(!snap.profiles.iter().any(|p| p.id == created.id));
+        assert!(!profile_dir.exists());
     }
 
     fn write_test_db(dir: &Path, mail: &[(&str, i64)], calendar: &[&str]) {
