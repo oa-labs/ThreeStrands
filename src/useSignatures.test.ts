@@ -18,7 +18,10 @@ describe("signature library", () => {
     const { result, unmount } = renderHook(useSignatures);
     await waitFor(() => expect(listen).toHaveBeenCalledWith("replicated-sync-status", expect.any(Function)));
     read.mockResolvedValue({ signatures: [template], defaults: [] });
-    await act(async () => { (vi.mocked(listen).mock.calls[0][1] as () => void)(); });
+    const firstCall = vi.mocked(listen).mock.calls[0];
+    expect(firstCall).toBeDefined();
+    if (!firstCall) throw new Error("expected listen call");
+    await act(async () => { (firstCall[1] as () => void)(); });
     await waitFor(() => expect(result.current.signatures[0]).toEqual(template));
     unmount(); expect(stop).toHaveBeenCalled();
   });

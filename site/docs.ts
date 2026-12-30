@@ -326,18 +326,16 @@ export function docsPages(): Plugin {
     },
     configureServer(server) {
       server.watcher.add(path.join(docsRoot, "*.md"));
-      server.middlewares.use(async (request, response, next) => {
-        const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
-        const match = /\/docs\/(?:([\w-]+)\.html)?$/.exec(pathname);
-        const slug = (match?.[1] ?? (match ? "index" : undefined)) as DocSlug | undefined;
-        if (!slug || !DOC_SLUGS.includes(slug)) return next();
-        try {
+      server.middlewares.use((request, response, next) => {
+        void (async () => {
+          const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
+          const match = /\/docs\/(?:([\w-]+)\.html)?$/.exec(pathname);
+          const slug = (match?.[1] ?? (match ? "index" : undefined)) as DocSlug | undefined;
+          if (!slug || !DOC_SLUGS.includes(slug)) return next();
           const html = await server.transformIndexHtml(pathname, renderDocPage(slug), request.originalUrl);
           response.setHeader("Content-Type", "text/html");
           response.end(html);
-        } catch (error) {
-          next(error);
-        }
+        })().catch(next);
       });
     },
   };

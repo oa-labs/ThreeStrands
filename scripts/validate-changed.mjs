@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 
 const FULL_JS_COMMANDS = [
   ["pnpm", "lint"],
+  ["pnpm", "lint:types"],
   ["pnpm", "exec", "tsc", "--noEmit"],
   ["pnpm", "exec", "tsc", "--noEmit", "-p", "site"],
   ["pnpm", "test"],
@@ -45,6 +46,7 @@ const ALL_JS_CONFIG_FILES = new Set([
   "pnpm-lock.yaml",
   "pnpm-workspace.yaml",
   "eslint.config.js",
+  "eslint.typecheck.config.js",
 ]);
 
 const PLAYWRIGHT_CONFIG_FILES = new Set([
@@ -119,6 +121,7 @@ export function planValidation(changedFiles) {
   }
 
   let lint = false;
+  let lintTypes = false;
   let tscApp = false;
   let tscSite = false;
   let frontendTests = false;
@@ -133,12 +136,14 @@ export function planValidation(changedFiles) {
   for (const file of files) {
     if (SHARED_FRONTEND_FOR_RUST.has(file)) {
       lint = true;
+      lintTypes = true;
       tscApp = true;
       frontendTests = true;
       tauriTests = true;
       reasons.push(`${file} is read by both frontend and src-tauri tests`);
     } else if (SITE_SHARED_FRONTEND.has(file)) {
       lint = true;
+      lintTypes = true;
       tscApp = true;
       tscSite = true;
       frontendTests = true;
@@ -150,15 +155,24 @@ export function planValidation(changedFiles) {
       || FRONTEND_ROOT_FILES.has(file)
     ) {
       lint = true;
+      if (
+        file.startsWith("src/")
+        || file.startsWith("apps/mobile/")
+        || FRONTEND_ROOT_FILES.has(file)
+      ) {
+        lintTypes = true;
+      }
       tscApp = true;
       frontendTests = true;
     } else if (ALL_JS_CONFIG_FILES.has(file)) {
       lint = true;
+      lintTypes = true;
       tscApp = true;
       tscSite = true;
       frontendTests = true;
     } else if (file.startsWith("site/")) {
       lint = true;
+      lintTypes = true;
       tscSite = true;
     } else if (file.startsWith("crates/") || file === "Cargo.toml" || file === "Cargo.lock") {
       workspaceTests = true;
@@ -199,6 +213,7 @@ export function planValidation(changedFiles) {
 
   const jsCommands = [];
   if (lint) jsCommands.push(["pnpm", "lint"]);
+  if (lintTypes) jsCommands.push(["pnpm", "lint:types"]);
   if (tscApp) jsCommands.push(["pnpm", "exec", "tsc", "--noEmit"]);
   if (tscSite) jsCommands.push(["pnpm", "exec", "tsc", "--noEmit", "-p", "site"]);
   if (frontendTests) jsCommands.push(["pnpm", "test"]);

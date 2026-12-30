@@ -252,6 +252,7 @@ export function ContactMemberPicker({
       }, 150);
       return () => { active = false; clearTimeout(timer); };
     }
+    return undefined;
     // Profiles can refresh after a save, merge, or connected address-book update.
   }, [ranked, profiles]);
   const rankById = new Map(rankings.map((item, index) => [item.id, index]));
@@ -260,8 +261,10 @@ export function ContactMemberPicker({
     [email.toLowerCase(), profile.displayName?.trim() || email] as const)));
   const relatedName = (email: string) => namesByEmail.get(email.toLowerCase()) ?? email;
   const compactReason = (related: string[]) => {
+    const first = related[0];
+    if (first === undefined) return "";
     const others = related.length - 1;
-    return `Often emailed with ${relatedName(related[0])}${others ? ` and ${others} ${others === 1 ? "other" : "others"}` : ""}`;
+    return `Often emailed with ${relatedName(first)}${others ? ` and ${others} ${others === 1 ? "other" : "others"}` : ""}`;
   };
   const candidates = groupCandidates(group, profiles).sort((a, b) =>
     Number(b.favorite) - Number(a.favorite) ||
@@ -300,6 +303,7 @@ export function ContactMemberPicker({
       else setEmails((current) => current.includes(email!) ? current : [...current, email!]);
     }
     if (already.length) setError(`Already in this group: ${already.join(", ")}`);
+    return undefined;
   };
   const submit = async () => {
     if (busy || !count) return;

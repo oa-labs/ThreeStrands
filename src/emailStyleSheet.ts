@@ -10,7 +10,7 @@ function isSafeMediaQuery(query: string): boolean {
   return trimmed.split(/\s+and\s+/i).every((part) => {
     if (/^(?:only\s+)?(?:screen|all)$/i.test(part.trim())) return true;
     const feature = part.trim().match(/^\(\s*(min-width|max-width)\s*:\s*([^)]*)\)$/i);
-    if (feature) return sanitizeCssDeclaration("width", feature[2]) !== null && MEDIA_FEATURE.test(part.trim());
+    if (feature) return sanitizeCssDeclaration("width", feature[2] ?? "") !== null && MEDIA_FEATURE.test(part.trim());
     return MEDIA_FEATURE.test(part.trim());
   });
 }

@@ -259,10 +259,13 @@ describe("DiagnosticsSettings", () => {
     const issue = screen.getByRole("group", { name: "8 messages couldn’t be read" });
     const entries = within(issue).getAllByRole("listitem");
     expect(entries).toHaveLength(2);
-    expect(within(entries[0]).getByText("7 messages")).toBeInTheDocument();
-    expect(entries[0]).toHaveTextContent("Thread long-thread");
-    expect(within(entries[0]).queryByText(/old-1/)).not.toBeInTheDocument();
-    expect(within(entries[1]).getByText("Message bad-message")).toBeInTheDocument();
+    const firstEntry = entries[0];
+    const secondEntry = entries[1];
+    if (!firstEntry || !secondEntry) throw new Error("expected two quarantine entries");
+    expect(within(firstEntry).getByText("7 messages")).toBeInTheDocument();
+    expect(firstEntry).toHaveTextContent("Thread long-thread");
+    expect(within(firstEntry).queryByText(/old-1/)).not.toBeInTheDocument();
+    expect(within(secondEntry).getByText("Message bad-message")).toBeInTheDocument();
   });
 
   it("lets a database recovery notice be dismissed", () => {

@@ -35,5 +35,5 @@ export function meetingBookingUrl(proposal: MeetingProposal, message: Message | 
       if (url && !new URL(url).username && !new URL(url).password) urls.add(url);
     }
   }
-  return urls.size === 1 ? [...urls][0] : null;
+  return urls.size === 1 ? [...urls][0] ?? null : null;
 }

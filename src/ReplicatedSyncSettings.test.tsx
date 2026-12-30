@@ -583,9 +583,11 @@ describe("enrolled overview", () => {
         { operationId: "op-b", deviceId: "device-other-000", value: "Office" },
       ],
     };
+    const candidate = conflict.candidates[0];
+    if (!candidate) throw new Error("expected conflict candidate");
     setUp({ status: enrolled });
     vi.mocked(sync.replicatedSyncDeviceRoster).mockResolvedValue([
-      { ...roster[0]!, deviceId: conflict.candidates[0].deviceId, label: "Office Mac" },
+      { ...roster[0]!, deviceId: candidate.deviceId, label: "Office Mac" },
     ]);
     vi.mocked(sync.replicatedSyncConflicts).mockResolvedValueOnce([conflict]).mockResolvedValue([]);
     vi.mocked(sync.replicatedSyncResolveConflict).mockResolvedValue(undefined);

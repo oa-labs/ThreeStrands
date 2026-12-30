@@ -235,6 +235,7 @@ export function createDemoInboxAgents(readState: () => DemoState) {
         const sorted = [...entry.threads].sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt));
         const withUnsubscribe = sorted.find((t) => readState().messagesFor(t).some((m) => m.unsubscribe));
         const anchor = withUnsubscribe ?? sorted[0];
+        if (!anchor) continue;
         const already = proposals.some(
           (p) => p.agentId === agentId && p.payload.senderEmail === entry.email && (p.state === "pending" || (settledWithoutAction(p) && p.threadId === anchor.id)),
         );
@@ -315,7 +316,7 @@ export function createDemoInboxAgents(readState: () => DemoState) {
           threadId: t.id,
           threadRevision: t.lastMessageAt,
           threadSubject: t.subject,
-          threadSender: recipients[0],
+          threadSender: recipients[0] ?? "",
           threadLastReceivedAt: t.lastMessageAt,
           threadSnippet: t.snippet,
           threadUnread: t.unread,

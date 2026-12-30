@@ -28,7 +28,7 @@ import type { Notice } from "./useNotice";
 
 /** Reads a `YYYY-MM-DD` value as a local calendar day, not UTC midnight. */
 function localDay(value: string): Date {
-  const [year, month, day] = value.slice(0, 10).split("-").map(Number);
+  const [year = 0, month = 1, day = 1] = value.slice(0, 10).split("-").map(Number);
   return new Date(year, month - 1, day);
 }
 
@@ -53,7 +53,7 @@ function sourceMessageSender(
     if (sender) return sender;
   }
   for (let index = detail.messages.length - 1; index >= 0; index -= 1) {
-    const sender = parseExternal(detail.messages[index].sender);
+    const sender = parseExternal(detail.messages[index]?.sender);
     if (sender) return sender;
   }
   return undefined;

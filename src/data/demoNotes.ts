@@ -145,10 +145,12 @@ export function createDemoNotes(sources: { threads(): Thread[]; tasks(): ThreadT
       if (reference.kind === "event") for (const row of [...rows].filter((row) => row.dailyDate)) {
         const note = existing(row.noteId);
         for (const block of meetingBlocks(note.body, (link) => link.kind === "event" && (noteReferenceKey(link) === target || noteReferenceSeriesKey(link) === target)).filter((block) => block.kind === "excerpt")) {
-          const line = note.body.slice(block.start, block.end).split("\n")[0];
+          const line = note.body.slice(block.start, block.end).split("\n")[0] ?? "";
           const links = extractWikiLinks(line);
           if (links.length !== 1) continue;
-          const linked = active.filter((note) => !note.dailyDate && key(note.title) === key(links[0].title)).sort((a, b) => a.id.localeCompare(b.id))[0];
+          const firstLink = links[0];
+          if (!firstLink) continue;
+          const linked = active.filter((note) => !note.dailyDate && key(note.title) === key(firstLink.title)).sort((a, b) => a.id.localeCompare(b.id))[0];
           if (linked && !rows.some((row) => row.noteId === linked.id)) rows.push({ noteId: linked.id, title: linked.title, dailyDate: null, context: linkContext(line) });
         }
       }

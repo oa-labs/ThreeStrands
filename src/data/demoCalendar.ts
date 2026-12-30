@@ -45,7 +45,7 @@ export function createDemoCalendar(sources: Sources): Pick<MailClient,
   function eventRange(event: ScheduleEvent): [number, number] {
     if (!event.allDay) return [Date.parse(event.start), Date.parse(event.end)];
     const localMidnight = (value: string) => {
-      const [year, month, day] = value.split("-").map(Number);
+      const [year = 0, month = 1, day = 1] = value.split("-").map(Number);
       return new Date(year, month - 1, day).getTime();
     };
     return [localMidnight(event.start), localMidnight(event.end)];
@@ -278,7 +278,8 @@ export function createDemoCalendar(sources: Sources): Pick<MailClient,
     },
     async deleteCalendarEvent(event, scope = "instance") {
       const index = sources.scheduleEvents().findIndex((item) => item.id === event.id && item.accountId === event.accountId);
-      if (index === -1 || !sources.scheduleEvents()[index].canEdit) throw new Error("Only events you organize can be changed");
+      const target = index === -1 ? undefined : sources.scheduleEvents()[index];
+      if (!target?.canEdit) throw new Error("Only events you organize can be changed");
       const startsAtOrAfter = (candidate: ScheduleEvent, anchor: ScheduleEvent) => {
         if (candidate.allDay && anchor.allDay) return candidate.start >= anchor.start;
         const candidateTime = Date.parse(candidate.start);
@@ -289,6 +290,7 @@ export function createDemoCalendar(sources: Sources): Pick<MailClient,
       if (scope === "series" && event.seriesId) {
         for (let cursor = sources.scheduleEvents().length - 1; cursor >= 0; cursor -= 1) {
           const sibling = sources.scheduleEvents()[cursor];
+          if (!sibling) continue;
           if (sibling.seriesId === event.seriesId && sibling.accountId === event.accountId) sources.scheduleEvents().splice(cursor, 1);
         }
         return;
@@ -296,6 +298,7 @@ export function createDemoCalendar(sources: Sources): Pick<MailClient,
       if (scope === "following" && event.seriesId) {
         for (let cursor = sources.scheduleEvents().length - 1; cursor >= 0; cursor -= 1) {
           const sibling = sources.scheduleEvents()[cursor];
+          if (!sibling) continue;
           if (
             sibling.seriesId === event.seriesId
             && sibling.accountId === event.accountId
@@ -354,9 +357,9 @@ export function createDemoCalendar(sources: Sources): Pick<MailClient,
         const { timeZone, workingWindows, defaultDurationMinutes, driveTimeBufferMinutes } = request.preferences;
         const dayFormat = new Intl.DateTimeFormat("sv-SE", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
         const padding = Math.max(request.preferences.meetingBreakMinutes, request.inPerson ? driveTimeBufferMinutes : 0) * 60_000;
-        const blocked = [
-          ...busy.map(([start, end]) => [start - padding, end + padding]),
-          ...holds.map((hold) => [Date.parse(hold.start), Date.parse(hold.end)]),
+        const blocked: [number, number][] = [
+          ...busy.map(([start, end]): [number, number] => [start - padding, end + padding]),
+          ...holds.map((hold): [number, number] => [Date.parse(hold.start), Date.parse(hold.end)]),
           ...excluded,
         ].sort(([left], [right]) => left - right);
         const instant = (day: string, time: string) => {
@@ -405,7 +408,10 @@ export function createDemoCalendar(sources: Sources): Pick<MailClient,
           byDay.push(openings.slice(0, request.maxPerDay ?? 20));
         }
         for (let rank = 0; rank < Math.max(0, ...byDay.map((day) => day.length)); rank++) {
-          candidates.push(...byDay.flatMap((day) => day[rank] ? [day[rank]] : []));
+          candidates.push(...byDay.flatMap((day) => {
+            const slot = day[rank];
+            return slot ? [slot] : [];
+          }));
         }
         return { ...coverage, candidates: candidates.slice(0, 20).sort((left, right) => left.start.localeCompare(right.start)) };
       }
@@ -415,7 +421,7 @@ export function createDemoCalendar(sources: Sources): Pick<MailClient,
         const weekday = cursor.getDay();
         const minutes = cursor.getHours() * 60 + cursor.getMinutes();
         const clock = (value: string) => {
-          const [hour, minute] = value.split(":").map(Number);
+          const [hour = 0, minute = 0] = value.split(":").map(Number);
           return hour * 60 + minute;
         };
         const fits = request.preferences.workingWindows.some((window) => window.weekday === weekday
@@ -466,9 +472,10 @@ export function createDemoCalendar(sources: Sources): Pick<MailClient,
             }
             const configured = [...new Set(preferences.workingWindows.map((window) => window.weekday))];
             if (!configured.length) throw new Error("Choose hours to check this date");
-            const chosen = configured.includes(weekday) ? weekday : configured
+            const closest = configured
               .map((candidate) => [Math.min(Math.abs(weekday - candidate), 7 - Math.abs(weekday - candidate)), candidate] as const)
-              .sort((left, right) => left[0] - right[0] || left[1] - right[1])[0][1];
+              .sort((left, right) => left[0] - right[0] || left[1] - right[1])[0];
+            const chosen = configured.includes(weekday) ? weekday : closest?.[1] ?? weekday;
             const windows = preferences.workingWindows
               .filter((window) => window.weekday === chosen)
               .map((window) => [window.start, window.end] as const)
@@ -485,9 +492,11 @@ export function createDemoCalendar(sources: Sources): Pick<MailClient,
               const spanEnd = instant(end);
               return spanStart !== undefined && spanEnd !== undefined && spanEnd > spanStart ? [[spanStart, spanEnd]] as [number, number][] : [];
             });
-            if (!spans.length) throw new Error("Choose hours to check this date");
-            const hoursStart = spans[0][0];
-            const hoursEnd = spans[spans.length - 1][1];
+            const firstSpan = spans[0];
+            const lastSpan = spans.at(-1);
+            if (!firstSpan || !lastSpan) throw new Error("Choose hours to check this date");
+            const hoursStart = firstSpan[0];
+            const hoursEnd = lastSpan[1];
             if (hoursEnd <= Date.now()) throw new Error("This date has passed");
             const duration = (time.durationMinutes ?? preferences.defaultDurationMinutes) * 60_000;
             const pad = request.inPerson ? preferences.driveTimeBufferMinutes * 60_000 : 0;
@@ -533,7 +542,9 @@ export function createDemoCalendar(sources: Sources): Pick<MailClient,
           if (!time.durationMinutes) throw new Error("Meeting length needs clarification");
           const choices = previewScheduleChoices(time.localStart, time.timeZone ?? request.assumedTimeZone);
           if (choices.length !== 1) throw new Error("This clock time needs clarification because the clocks change");
-          const at = choices[0].scheduledAt;
+          const choice = choices[0];
+          if (!choice) throw new Error("This clock time needs clarification because the clocks change");
+          const at = choice.scheduledAt;
           if (at <= Date.now()) throw new Error("This proposed time has passed");
           const start = new Date(at).toISOString();
           const end = new Date(at + time.durationMinutes * 60_000).toISOString();

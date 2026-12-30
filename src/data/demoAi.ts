@@ -203,7 +203,7 @@ export function createDemoAi(sources: AiSources): Pick<MailClient,
       return {
         body: request
           ? `Thanks for the update. ${request}`
-          : `Thanks for the update${latest ? `, ${latest.sender.split("<")[0].trim()}` : ""}. I'll follow up shortly.`,
+          : `Thanks for the update${latest ? `, ${(latest.sender.split("<")[0] ?? latest.sender).trim()}` : ""}. I'll follow up shortly.`,
       };
     },
   };

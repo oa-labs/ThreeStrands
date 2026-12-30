@@ -255,7 +255,9 @@ describe("TaskEditorDialog", () => {
       expect(screen.queryByRole("combobox", { name: /Goal/ })).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "Add Task" }));
       await waitFor(() => expect(onSubmit).toHaveBeenCalled());
-      expect(onSubmit.mock.calls[0][0]).not.toHaveProperty("goalId");
+      const firstCall = onSubmit.mock.calls[0];
+      if (!firstCall) throw new Error("expected onSubmit to be called");
+      expect(firstCall[0]).not.toHaveProperty("goalId");
     });
   });
 

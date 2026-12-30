@@ -5,6 +5,11 @@ import { buildThreadTextIndex } from "./quotedHistory";
 import { analyzeLinks, bulkMessage, latestInbound, matchingRule, matchingSplit, siteOf, trustHeadline, trustReport, DELIVERY_TRUST_DAYS, NEW_SENDER_DAYS, TRUST_ATTACHMENT_LIMIT, TRUST_MISMATCH_LIMIT, TRUST_SUBJECT_WORD_LIMIT, type LinkAnalysis, type TrustInput } from "./senderSignals";
 
 const own = new Set(["you@example.com"]);
+function at<T>(items: readonly T[], index: number): T {
+  const item = items[index];
+  if (item === undefined) throw new Error(`expected item at index ${index}`);
+  return item;
+}
 const redirectWrappers = [
   { name: "Google", wrap: (target: string) => `https://www.google.com/url?q=${encodeURIComponent(target)}&sa=D&source=calendar` },
   { name: "Safe Links", wrap: (target: string) => `https://nam01.safelinks.protection.outlook.com/?url=${encodeURIComponent(target)}&data=example&sdata=signature&reserved=0` },
@@ -168,7 +173,7 @@ describe("link analysis", () => {
       "https://nam01.safelinks.protection.outlook.com/?url=",
       "https://nam01.safelinks.protection.outlook.com/",
       // Nested redirects are deliberately not recursively trusted.
-      redirectWrappers[0].wrap(redirectWrappers[1].wrap("https://us02web.zoom.us/j/123456789")),
+      at(redirectWrappers, 0).wrap(at(redirectWrappers, 1).wrap("https://us02web.zoom.us/j/123456789")),
     ];
     for (const href of wrappers) {
       expect(analyzeLinks(`<a href="${href}">us02web.zoom.us</a>`).mismatches, href).toHaveLength(1);
@@ -312,11 +317,11 @@ describe("trust findings", () => {
     const { summary, rows, details } = report(trust(verdicts("pass", "pass", true, ["launch.example"]), { replyTo: "desk@elsewhere.example" }), links);
     expect(summary).toBe("careful");
     expect(rows.map((finding) => finding.kind)).toEqual(["replyTo", "mismatch", "mismatch", "mismatch"]);
-    expect(rows[3].detail).toBe("Shows bank.example, opens site2.example (and 2 more)");
-    expect(rows[1].link).toEqual({ href: "https://site0.example/", text: "bank.example" });
+    expect(rows[3]?.detail).toBe("Shows bank.example, opens site2.example (and 2 more)");
+    expect(rows[1]?.link).toEqual({ href: "https://site0.example/", text: "bank.example" });
     expect(details.map((finding) => finding.kind)).toEqual(["authentication", "sites", "tracking"]);
     expect(details[1]).toMatchObject({ title: "Links open 2 sites", detail: "launch.example, social.example" });
-    expect(details[2].title).toBe("1 tracking image");
+    expect(details[2]?.title).toBe("1 tracking image");
   });
 
   it("makes the sender check the headline when nothing warns and there is no history", () => {
@@ -447,13 +452,13 @@ describe("trust signals from the user's own history", () => {
     expect(report.details.find((finding) => finding.kind === "replyTo")).toMatchObject({ tone: "info" });
     expect(report.feedback?.linkOrigins).toEqual(confirmedPattern.linkOrigins);
     expect(JSON.stringify(report.feedback)).not.toContain("private");
-    expect(trustReport(deliveryInput({ messageId: "confirmed-request" })).rows[0].title).toBe("You confirmed this email is legitimate");
+    expect(trustReport(deliveryInput({ messageId: "confirmed-request" })).rows[0]?.title).toBe("You confirmed this email is legitimate");
 
     // A structurally different portal notification uses the same general rule.
     const portal = { ...confirmedPattern, senderEmail: "notices@portal.example", linkOrigins: ["https://portal.example"], replyTo: "lee@studio.example" };
     const value = deliveryInput({ sender: portal.senderEmail, trust: { ...verified, fromDomain: "portal.example", replyTo: portal.replyTo }, links: analyzeLinks('<table><tr><td><a href="https://portal.example/jobs/123">Open job</a></td></tr></table>'), familiarity: { ...stranger, knownDomains: [], deliveryPatterns: [portal] } });
     expect(warnings(value)).toEqual([]);
-    expect(trustReport(value).rows[0].title).toBe("Matches a request you confirmed");
+    expect(trustReport(value).rows[0]?.title).toBe("Matches a request you confirmed");
   });
 
   it("calls out a new sending address, scheme, port, subdomain, or link destination for a confirmed requester", () => {
@@ -481,7 +486,7 @@ describe("trust signals from the user's own history", () => {
       const subset = delivery(["https://secure.signing.example/x"], [confirmedPattern]);
       expect(changed(subset)).toBeUndefined();
       expect(trustReport(subset).feedback).toMatchObject({ covered: true, matching: null });
-      expect(trustReport(subset).rows[0].key).toBe("delivery-confirmed");
+      expect(trustReport(subset).rows[0]?.key).toBe("delivery-confirmed");
 
       const union = delivery(["https://a.example/1", "https://c.example/2"], [first, second]);
       expect(changed(union)).toBeUndefined();
@@ -710,7 +715,7 @@ describe("trust signals from the user's own history", () => {
 
     it("caps the sites listed", () => {
       const html = ["a", "b", "c", "d", "e"].map((name) => `<a href="https://${name}.example/">x</a>`).join("");
-      expect(nameLinks(fixtureA({ links: analyzeLinks(html) }))[0].detail).toBe("“SendGrid” · sent from mailer.example, links open a.example, b.example, c.example (and 2 more)");
+      expect(nameLinks(fixtureA({ links: analyzeLinks(html) }))[0]?.detail).toBe("“SendGrid” · sent from mailer.example, links open a.example, b.example, c.example (and 2 more)");
     });
 
     it("stays quiet when the name relates to the address or any link host", () => {
@@ -784,7 +789,7 @@ describe("trust signals from the user's own history", () => {
   it("names a few disguised subject words and counts the rest", () => {
     // Distinct disguised words, each with a lowercase l where a capital I belongs.
     const disguised = (count: number) => Array.from({ length: count }, (_, index) => `${String.fromCharCode(65 + index)}BlC`);
-    const detail = (count: number) => warnings(input({ subject: `VERIFY ACCOUNT ${disguised(count).join(" ")} NOW` }))[0].detail;
+    const detail = (count: number) => warnings(input({ subject: `VERIFY ACCOUNT ${disguised(count).join(" ")} NOW` }))[0]?.detail;
     const listed = disguised(TRUST_SUBJECT_WORD_LIMIT);
     expect(detail(TRUST_SUBJECT_WORD_LIMIT - 1)).not.toContain("more");
     expect(detail(TRUST_SUBJECT_WORD_LIMIT)).not.toContain("more");
@@ -815,10 +820,10 @@ describe("trust signals from the user's own history", () => {
     for (const domain of ["partn3r.example", "xn--prtner-3nf.example", "parnter.example", "partnerr.example", "exampl.co.uk"]) {
       const [warning] = warnings(input({ sender: `Jane <jane@${domain}>`, trust: { ...verified, fromDomain: domain } }));
       expect(warning, domain).toMatchObject({ kind: "lookalike" });
-      expect(warning.title, domain).toMatch(/^Address looks like (partner\.example|example\.co\.uk)$/);
+      expect(warning?.title, domain).toMatch(/^Address looks like (partner\.example|example\.co\.uk)$/);
     }
     const [punycode] = warnings(input({ sender: "Jane <jane@xn--prtner-3nf.example>" }));
-    expect(punycode.detail).toBe("Sent from pаrtner.example (xn--prtner-3nf.example)");
+    expect(punycode?.detail).toBe("Sent from pаrtner.example (xn--prtner-3nf.example)");
     // A subdomain of a known site, a different suffix, or a short name a letter away is not a look-alike.
     expect(warnings(input({ sender: "Jane <jane@mail.partner.example>" }))).toEqual([]);
     expect(warnings(input({ sender: "Jane <jane@partner.test>" }))).toEqual([]);
@@ -846,7 +851,7 @@ describe("trust signals from the user's own history", () => {
       ["Link looks like partner.example", "Opens partnr.example"],
       ["Link looks like partner.example", "Opens partner.example.secure.other.test (and 1 more)"],
     ]);
-    expect(rows[0].link).toEqual({ href: "https://partner.example@login.other.example/x", text: "Sign in" });
+    expect(rows[0]?.link).toEqual({ href: "https://partner.example@login.other.example/x", text: "Sign in" });
     expect(warnings(input({ links: analyzeLinks('<a href="http://198.51.100.7/">Download</a>') }))[0]).toMatchObject({ title: "Link opens a numeric address", detail: "Opens 198.51.100.7" });
     expect(warnings(input({ links: analyzeLinks('<a href="https://xn--shp-ted.example/">Shop</a>'), familiarity: null }))[0]).toMatchObject({ title: "Link uses look-alike letters" });
   });
@@ -858,6 +863,7 @@ describe("trust signals from the user's own history", () => {
       ["http://198.51.100.7/", "Link opens a numeric address"],
       ["https://xn--shp-ted.example/", "Link uses look-alike letters"],
     ]) {
+      if (target === undefined) throw new Error("expected redirect target");
       const href = wrap(target);
       const rows = warnings(input({ links: analyzeLinks(`<a href="${href}">Join meeting</a>`) }));
       expect(rows, target).toMatchObject([{ title, link: { href, text: "Join meeting" } }]);
@@ -897,7 +903,7 @@ describe("trust signals from the user's own history", () => {
     expect(weak.some((finding) => finding.strong)).toBe(false);
     const failed = warnings(input({ trust: { ...verified, authentication: { ...verified.authentication!, dkim: "fail", dmarc: null, dkimAligned: false } } }));
     expect(failed).toMatchObject([{ kind: "authentication" }]);
-    expect(failed[0].strong).toBeUndefined();
+    expect(failed[0]?.strong).toBeUndefined();
   });
 
   it("sums up a report for the reader header as its first warning and a count of the rest", () => {

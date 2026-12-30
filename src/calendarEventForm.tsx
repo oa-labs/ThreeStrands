@@ -18,7 +18,7 @@ export function localDate(value: string): Date {
 export function eventFieldTime(value: string, allDay: boolean): number {
   // Date-only fields use calendar-day arithmetic, independent of DST. Timed
   // events keep their elapsed duration in the user's local time zone.
-  if (!parseCalendarDate(value.split("T")[0])) return NaN;
+  if (!parseCalendarDate(value.split("T")[0] ?? "")) return NaN;
   return new Date(allDay ? `${value}T00:00:00Z` : value).getTime();
 }
 

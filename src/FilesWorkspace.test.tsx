@@ -31,6 +31,7 @@ describe("Files workspace", () => {
     expect(open).not.toHaveBeenCalled();
     expect(save).not.toHaveBeenCalled();
     const first = rows.getAllByRole("button", { name: /^forecast\.pdf/ })[0];
+    if (!first) throw new Error("expected a forecast.pdf row");
     first.focus();
     fireEvent.keyDown(first, { key: "j" });
     fireEvent.keyDown(document.activeElement!, { key: "o" });
@@ -131,8 +132,11 @@ describe("Files workspace", () => {
     fireEvent.click(rail.getByRole("button",{name:/Next quarter/}));
     expect(open).toHaveBeenCalledWith(report.messageId,"report");
     expect(download).toHaveBeenCalledWith(report.messageId,"report"); expect(source).toHaveBeenCalledWith("report-thread");
-    fireEvent.keyDown(within(list).getAllByRole("button",{name:/^forecast\.pdf/})[0],{key:"j"});
-    expect(within(list).getAllByRole("button",{name:/^forecast\.pdf/})[1]).toHaveAttribute("aria-current","true");
+    const forecastRows=within(list).getAllByRole("button",{name:/^forecast\.pdf/});
+    const firstForecast=forecastRows[0];
+    if (!firstForecast) throw new Error("expected a forecast.pdf row");
+    fireEvent.keyDown(firstForecast,{key:"j"});
+    expect(forecastRows[1]).toHaveAttribute("aria-current","true");
   });
   it("queries starred, filename, sender, type, direction, local-day dates and selected accounts without claiming offline retention", async () => {
     const query=vi.spyOn(mailClient,"listFiles").mockResolvedValue({files:[],total:0});
@@ -227,11 +231,14 @@ describe("Files workspace", () => {
       render(<FilesWorkspace accountId={report.accountId} accountIds={[report.accountId]} onOpenThread={vi.fn()} />);
       const list=within(await screen.findByRole("list",{name:"File list"}));
       await waitFor(() => expect(list.getAllByRole("listitem")).toHaveLength(2));
-      for (const control of [list.getAllByRole("button",{name:"Star forecast.pdf"})[0],screen.getByRole("button",{name:"Starred"})]) {
+      const star=list.getAllByRole("button",{name:"Star forecast.pdf"})[0];
+      if (!star) throw new Error("expected a star button");
+      for (const control of [star,screen.getByRole("button",{name:"Starred"})]) {
         expect(fireEvent.keyDown(control,{key:"Enter"})).toBe(true);
       }
       expect(focus).not.toHaveBeenCalled();
       const second=list.getAllByRole("button",{name:/^forecast\.pdf/})[1];
+      if (!second) throw new Error("expected a second forecast.pdf row");
       expect(fireEvent.keyDown(second,{key:"Enter"})).toBe(false);
       expect(second).toHaveAttribute("aria-current","true");
       expect(focus).toHaveBeenCalledTimes(1);
@@ -430,15 +437,15 @@ describe("Files workspace", () => {
     await screen.findByRole("listitem");
     expect(screen.queryByText("Download required")).not.toBeInTheDocument();
     expect(screen.queryByText("Availability not yet known")).not.toBeInTheDocument();
-    connection.mockReturnValue(false); act(()=>window.dispatchEvent(new Event("offline")));
+    connection.mockReturnValue(false); act(()=>{window.dispatchEvent(new Event("offline"));});
     expect(within(screen.getByRole("complementary",{name:"File context"})).getByRole("status")).toHaveTextContent("Connect to the internet to open this file.");
     expect(within(screen.getByRole("listitem")).queryByRole("status")).not.toBeInTheDocument();
-    connection.mockReturnValue(true); act(()=>window.dispatchEvent(new Event("online")));
+    connection.mockReturnValue(true); act(()=>{window.dispatchEvent(new Event("online"));});
     expect(screen.queryByText("Connect to the internet to open this file.")).not.toBeInTheDocument();
     query.mockResolvedValue({files:[{...report,availability:"offline"}],total:1});
     view.rerender(<FilesWorkspace {...props} refreshKey="2" />);
     expect(await screen.findByText("Available offline")).toBeInTheDocument();
-    connection.mockReturnValue(false); act(()=>window.dispatchEvent(new Event("offline")));
+    connection.mockReturnValue(false); act(()=>{window.dispatchEvent(new Event("offline"));});
     expect(screen.getByRole("button",{name:"Open"})).toBeEnabled();
     expect(screen.queryByText("Connect to the internet to open this file.")).not.toBeInTheDocument();
   });

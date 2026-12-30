@@ -56,7 +56,7 @@ describe("Add to Note", () => {
   });
 
   it("refuses to append behind a closed draft", async () => {
-    writeNoteDraft(note.id, { title: note.title, body: "draft", base: null });
+    await writeNoteDraft(note.id, { title: note.title, body: "draft", base: null });
     const add = vi.spyOn(mailClient, "addToNote");
     await expect(addToNote({ choice: { kind: "note", id: note.id }, ...request })).rejects.toThrow("saved draft");
     expect(add).not.toHaveBeenCalled();
@@ -187,7 +187,7 @@ describe("adding a meeting to its day's note", () => {
   });
 
   it("refuses to add behind a closed draft of that day", async () => {
-    writeNoteDraft("daily:2026-11-12", { title: "2026-11-12", body: "draft", base: null });
+    await writeNoteDraft("daily:2026-11-12", { title: "2026-11-12", body: "draft", base: null });
     const add = vi.spyOn(mailClient, "addMeetingToDailyNote");
     await expect(addMeetingToDailyNote("2026-11-12", entry)).rejects.toThrow("saved draft");
     expect(add).not.toHaveBeenCalled();

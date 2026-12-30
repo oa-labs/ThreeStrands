@@ -14,11 +14,13 @@ describe("demo transcription", () => {
     await demo.downloadTranscriptionModel("fast");
     vi.advanceTimersByTime(3000);
     const [halfway] = await demo.transcriptionModels();
+    if (!halfway) throw new Error("expected a transcription model");
     expect(halfway.state).toBe("downloading");
     expect(halfway.receivedBytes).toBeGreaterThan(0);
     await expect(demo.downloadTranscriptionModel("fast")).rejects.toThrow("already downloading");
     await demo.cancelTranscriptionModelDownload("fast");
     const [cancelled] = await demo.transcriptionModels();
+    if (!cancelled) throw new Error("expected a transcription model");
     expect(cancelled.state).toBe("absent");
     expect(cancelled.receivedBytes).toBeGreaterThan(0);
     await demo.downloadTranscriptionModel("fast");
@@ -35,11 +37,13 @@ describe("demo transcription", () => {
     vi.advanceTimersByTime(60_000);
     await demo.stopRecording();
     const [waiting] = await demo.listRecordings(meeting);
+    if (!waiting) throw new Error("expected a recording");
     expect(waiting).toMatchObject({ state: "recorded", audioDeleted: false });
     await expect(demo.recordingTranscript(waiting.id)).rejects.toThrow();
     await demo.downloadTranscriptionModel("fast");
     vi.advanceTimersByTime(6000);
     const [done] = await demo.listRecordings(meeting);
+    if (!done) throw new Error("expected a recording");
     expect(done.state).toBe("transcribed");
     const transcript = await demo.recordingTranscript(done.id);
     expect(transcript.speakerLabels).toBe(true);
@@ -53,6 +57,7 @@ describe("demo transcription", () => {
     vi.advanceTimersByTime(60_000);
     await demo.stopRecording();
     const [stopped] = await demo.listRecordings(meeting);
+    if (!stopped) throw new Error("expected a recording");
     const continued = await demo.continueRecording(stopped.id);
     expect(continued).toMatchObject({ state: "recording", recordingId: stopped.id });
     expect(continued.elapsedMs).toBeGreaterThanOrEqual(60_000);
@@ -61,8 +66,10 @@ describe("demo transcription", () => {
     await demo.stopRecording();
     const rows = await demo.listRecordings(meeting);
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ id: stopped.id, state: "recorded" });
-    expect(rows[0].durationMs).toBeGreaterThanOrEqual(90_000);
+    const [row] = rows;
+    if (!row) throw new Error("expected a recording");
+    expect(row).toMatchObject({ id: stopped.id, state: "recorded" });
+    expect(row.durationMs).toBeGreaterThanOrEqual(90_000);
     await expect(demo.continueRecording("missing")).rejects.toThrow("can't be continued");
   });
 
@@ -72,13 +79,16 @@ describe("demo transcription", () => {
     expect(rows.map((row) => row.state)).toEqual(["transcribed", "transcribed"]);
     const labels = await Promise.all(rows.map(async (row) => (await demo.recordingTranscript(row.id)).speakerLabels));
     expect(labels.sort()).toEqual([false, true]);
-    await demo.deleteRecording(rows[0].id);
-    await expect(demo.recordingTranscript(rows[0].id)).rejects.toThrow();
+    const [first] = rows;
+    if (!first) throw new Error("expected a recording");
+    await demo.deleteRecording(first.id);
+    await expect(demo.recordingTranscript(first.id)).rejects.toThrow();
   });
 
   it("dismisses a review, leaves it out of the latest choice, and continuing clears it", async () => {
     const demo = createDemoRecordings({ seed: [meeting] });
     const [first, second] = await demo.listRecordings(meeting);
+    if (!first || !second) throw new Error("expected two recordings");
     expect((await demo.latestTranscribedRecording())?.id).toBe(first.id);
     await demo.dismissRecordingReview(first.id);
     const rows = await demo.listRecordings(meeting);

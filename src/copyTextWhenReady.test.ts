@@ -25,7 +25,10 @@ function deferred() {
 describe("copyTextWhenReady", () => {
   it("claims the clipboard during the call and fills it when the text arrives", async () => {
     const write = vi.fn(async (items: FakeClipboardItem[]) => {
-      const blob = await items[0].items["text/plain"];
+      const item = items[0];
+      if (!item) throw new Error("expected clipboard item");
+      const blob = await item.items["text/plain"];
+      if (!blob) throw new Error("expected text/plain blob");
       return blob.text();
     });
     Object.defineProperty(globalThis, "ClipboardItem", { configurable: true, value: FakeClipboardItem });
@@ -37,7 +40,9 @@ describe("copyTextWhenReady", () => {
     expect(write).toHaveBeenCalledTimes(1);
     text.resolve("https://example.test/link");
     await copied;
-    await expect(write.mock.results[0].value).resolves.toBe("https://example.test/link");
+    const firstResult = write.mock.results[0];
+    if (!firstResult) throw new Error("expected clipboard write result");
+    await expect(firstResult.value).resolves.toBe("https://example.test/link");
   });
 
   it("writes plain text after it arrives when ClipboardItem is unavailable", async () => {

@@ -24,6 +24,11 @@ function deferred() {
   const promise = new Promise<ScheduleResult>((res, rej) => { resolve = res; reject = rej; });
   return { promise, resolve, reject };
 }
+function firstEvent(schedule: ScheduleResult): ScheduleResult["events"][number] {
+  const event = schedule.events[0];
+  if (!event) throw new Error("expected a scheduled event");
+  return event;
+}
 
 describe("calendar schedule caching", () => {
   beforeEach(() => {
@@ -66,7 +71,7 @@ describe("calendar schedule caching", () => {
     expect(hook.result.current.events).toEqual(result().events);
     expect(hook.result.current.loading).toBe(false);
     await act(async () => { fresh.resolve(result("Updated")); });
-    expect(hook.result.current.events[0].title).toBe("Updated");
+    expect(hook.result.current.events[0]?.title).toBe("Updated");
   });
 
   it("retains cached events on a network failure and supports retry", async () => {
@@ -77,7 +82,7 @@ describe("calendar schedule caching", () => {
     expect(hook.result.current.events).toEqual(result().events);
     vi.mocked(mailClient.listScheduleEvents).mockResolvedValue(result("Recovered"));
     act(() => hook.result.current.reload());
-    await waitFor(() => expect(hook.result.current.events[0].title).toBe("Recovered"));
+    await waitFor(() => expect(hook.result.current.events[0]?.title).toBe("Recovered"));
     expect(hook.result.current.error).toBeNull();
   });
 
@@ -98,7 +103,7 @@ describe("calendar schedule caching", () => {
     hook.rerender(next);
     await act(async () => { newer.resolve(result("Next week")); });
     await act(async () => { older.resolve(result("Old week")); });
-    expect(hook.result.current.events[0].title).toBe("Next week");
+    expect(hook.result.current.events[0]?.title).toBe("Next week");
     hook.rerender({ ...next, timeZone: "America/New_York" });
     expect(hook.result.current.events).toEqual([]);
   });
@@ -115,7 +120,7 @@ describe("calendar schedule caching", () => {
     hook.rerender(next);
     expect(mailClient.listScheduleEvents).toHaveBeenCalledTimes(3);
     await act(async () => { neighbor.resolve(result("Neighbor")); });
-    expect(hook.result.current.events[0].title).toBe("Neighbor");
+    expect(hook.result.current.events[0]?.title).toBe("Neighbor");
   });
 
   it("invalidates mounted views and prevents old requests from repopulating the cache", async () => {
@@ -131,7 +136,7 @@ describe("calendar schedule caching", () => {
     expect(readScheduleCache(week)).toBeUndefined();
     expect(hook.result.current.events).toEqual([]);
     await act(async () => { newRequest.resolve(result("Selected calendar")); });
-    expect(hook.result.current.events[0].title).toBe("Selected calendar");
+    expect(hook.result.current.events[0]?.title).toBe("Selected calendar");
   });
 
   it("keeps mounted views populated while revalidating after a local change", async () => {
@@ -140,22 +145,22 @@ describe("calendar schedule caching", () => {
     const newRequest = deferred();
     vi.mocked(mailClient.listScheduleEvents).mockReturnValueOnce(oldRequest.promise).mockReturnValueOnce(newRequest.promise);
     const hook = renderHook(() => useCalendarSchedule(week));
-    act(() => revalidateScheduleCache({ ...result().events[0], title: "Accepted" }));
-    expect(hook.result.current.events[0].title).toBe("Accepted");
+    act(() => revalidateScheduleCache({ ...firstEvent(result()), title: "Accepted" }));
+    expect(hook.result.current.events[0]?.title).toBe("Accepted");
     expect(hook.result.current.loading).toBe(false);
     await act(async () => { oldRequest.resolve(result("Before change")); });
-    expect(hook.result.current.events[0].title).toBe("Accepted");
+    expect(hook.result.current.events[0]?.title).toBe("Accepted");
     await act(async () => { newRequest.resolve(result("Refetched")); });
-    expect(hook.result.current.events[0].title).toBe("Refetched");
+    expect(hook.result.current.events[0]?.title).toBe("Refetched");
     expect(readScheduleCache(week)).toEqual(result("Refetched"));
   });
 
   it("only patches the matching event and refetches stale neighboring weeks", async () => {
     const other = result("Other account");
-    other.events[0].accountId = "other@example.com";
+    firstEvent(other).accountId = "other@example.com";
     await refreshScheduleCache(week, async () => ({ events: [...result().events, ...other.events], errors: [] }));
     await refreshScheduleCache(next, async () => result("Neighbor"));
-    act(() => revalidateScheduleCache({ ...result().events[0], title: "Accepted" }));
+    act(() => revalidateScheduleCache({ ...firstEvent(result()), title: "Accepted" }));
     expect(readScheduleCache(week)?.events.map((event) => event.title)).toEqual(["Accepted", "Other account"]);
     vi.mocked(mailClient.listScheduleEvents).mockResolvedValue(result());
     renderHook(() => useCalendarSchedule(week, true));
@@ -252,7 +257,8 @@ describe("calendar schedule caching", () => {
 
   it("caches empty ranges and whole busy weeks, and evicts the least recently used range", async () => {
     const busy = result();
-    busy.events = Array.from({ length: 101 }, (_, index) => ({ ...busy.events[0], id: String(index) }));
+    const template = firstEvent(busy);
+    busy.events = Array.from({ length: 101 }, (_, index) => ({ ...template, id: String(index) }));
     await refreshScheduleCache(week, async () => busy);
     expect(readScheduleCache(week)?.events).toHaveLength(101);
     const requests = Array.from({ length: MAX_CACHED_SCHEDULE_RANGES }, (_, index) => ({ ...week, timeZone: `zone-${index}` }));
@@ -261,7 +267,9 @@ describe("calendar schedule caching", () => {
     }
     expect(readScheduleCache(week)?.events).toHaveLength(101);
     await refreshScheduleCache(requests.at(-1)!, async () => ({ events: [], errors: [] }));
-    expect(readScheduleCache(requests[0])).toBeUndefined();
+    const firstRequest = requests[0];
+    if (!firstRequest) throw new Error("expected a cached range request");
+    expect(readScheduleCache(firstRequest)).toBeUndefined();
     expect(readScheduleCache(requests.at(-1)!)).toEqual({ events: [], errors: [] });
     expect(readScheduleCache(week)?.events).toHaveLength(101);
   });

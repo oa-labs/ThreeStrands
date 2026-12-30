@@ -229,7 +229,8 @@ export function SearchField({
               if (event.key === "Enter") {
                 event.preventDefault();
                 if (effectiveIndex >= 0) {
-                  choose(suggestions[effectiveIndex]);
+                  const suggestion = suggestions[effectiveIndex];
+                  if (suggestion) choose(suggestion);
                   return;
                 }
                 commitNow(draft);

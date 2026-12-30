@@ -140,9 +140,9 @@ function ModelPrices({ provider, model, customEndpointId }: { provider: AiProvid
   }, [syncErrorSeq, provider, model, customEndpointId]);
 
   const clearOverride = () => {
-    saveAiPrice(provider, model, null, customEndpointId);
+    void saveAiPrice(provider, model, null, customEndpointId);
     if (provider === "custom" && customEndpointId?.trim() && readAiPrices()[aiPriceKey("custom", model)] !== undefined) {
-      saveAiPrice("custom", model, null);
+      void saveAiPrice("custom", model, null);
     }
   };
 
@@ -153,7 +153,7 @@ function ModelPrices({ provider, model, customEndpointId }: { provider: AiProvid
     const valid = (value: number | null) => value === null || (Number.isFinite(value) && value >= 0 && value <= 1_000_000);
     if (!valid(input) || !valid(output)) return;
     if (input === null && output === null) clearOverride();
-    else saveAiPrice(provider, model, { inputPerMillion: input ?? 0, outputPerMillion: output ?? 0 }, customEndpointId);
+    else void saveAiPrice(provider, model, { inputPerMillion: input ?? 0, outputPerMillion: output ?? 0 }, customEndpointId);
   };
 
   const catalogTag = formatModelPriceTag(catalogPrice);

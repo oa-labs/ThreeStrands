@@ -140,6 +140,12 @@ function makeSnapshot(overrides?: Partial<InboxAgentsSnapshot>): InboxAgentsSnap
   };
 }
 
+function firstProposal(): InboxAgentProposal {
+  const proposal = makeSnapshot().proposals[0];
+  if (!proposal) throw new Error("expected a proposal");
+  return proposal;
+}
+
 function makeController(
   snapshot: InboxAgentsSnapshot,
   extras: Partial<InboxAgentsController> = {},
@@ -152,6 +158,7 @@ function makeController(
     error: "",
     pendingCount: snapshot.proposals.length,
     refresh: vi.fn().mockResolvedValue(undefined),
+    retryAiConfigSync: vi.fn(),
     toggleRunner: vi.fn().mockResolvedValue(true),
     updateConfig: vi.fn().mockResolvedValue(true),
     runAgent: vi.fn().mockResolvedValue(true),
@@ -323,7 +330,9 @@ describe("AgentsWorkspace", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Archive All 2 Safe" }));
     expect(onArchiveBatch).toHaveBeenCalledTimes(1);
-    expect(onArchiveBatch.mock.calls[0][0]).toHaveLength(2);
+    const firstBatchCall = onArchiveBatch.mock.calls[0];
+    if (!firstBatchCall) throw new Error("expected an archive batch call");
+    expect(firstBatchCall[0]).toHaveLength(2);
 
     // Default sort is Priority: Already Handled (p3, Nov 3) -> Expired (p2, Nov 2) -> Stale Read (p1, Nov 1).
     const section = screen.getByRole("region", { name: "Inbox Assistants" });
@@ -485,11 +494,13 @@ describe("AgentsWorkspace", () => {
   });
 
   it("shows proposal account only when viewing All Accounts with multiple connected accounts", () => {
+    const primaryAccount = ACCOUNTS[0];
+    if (!primaryAccount) throw new Error("expected an account");
     const twoAccounts: Account[] = [
-      ACCOUNTS[0],
-      { ...ACCOUNTS[0], email: "work@example.com", displayName: "Work", sortOrder: 1 },
+      primaryAccount,
+      { ...primaryAccount, email: "work@example.com", displayName: "Work", sortOrder: 1 },
     ];
-    const snapshot = makeSnapshot({ proposals: [makeSnapshot().proposals[0]] });
+    const snapshot = makeSnapshot({ proposals: [firstProposal()] });
 
     const { rerender } = render(
       <AgentsWorkspace
@@ -666,7 +677,9 @@ describe("AgentsWorkspace", () => {
     // Batch safe archive includes only user-completed task + expired (excludes thread-resolved and legacy unknown source).
     fireEvent.click(screen.getByRole("button", { name: "Archive All 2 Safe" }));
     expect(onArchiveBatch).toHaveBeenCalledTimes(1);
-    expect(onArchiveBatch.mock.calls[0][0].map((p: { id: string }) => p.id)).toEqual(["p-task", "p-expired"]);
+    const firstBatchCall = onArchiveBatch.mock.calls[0];
+    if (!firstBatchCall) throw new Error("expected an archive batch call");
+    expect(firstBatchCall[0].map((p: { id: string }) => p.id)).toEqual(["p-task", "p-expired"]);
   });
 
   describe("Sender Hygiene suggestions", () => {
@@ -787,7 +800,7 @@ describe("AgentsWorkspace", () => {
 
     it("supports sort order switching and filtering via queue select and right-rail pending pill", () => {
       const replyProposal: InboxAgentProposal = {
-        ...makeSnapshot().proposals[0],
+        ...firstProposal(),
         id: "p-reply",
         agentId: "aging_replies",
         threadId: "t-reply",
@@ -862,7 +875,9 @@ describe("AgentsWorkspace", () => {
       );
 
       // Collapse and expand the Assistants right rail.
-      fireEvent.click(screen.getAllByRole("button", { name: "Hide Assistants" })[0]);
+      const hideButton = screen.getAllByRole("button", { name: "Hide Assistants" })[0];
+      if (!hideButton) throw new Error("expected a Hide Assistants button");
+      fireEvent.click(hideButton);
       expect(screen.queryByRole("complementary", { name: "Assistants" })).not.toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "Show Assistants" }));
       expect(screen.getByRole("complementary", { name: "Assistants" })).toBeInTheDocument();
@@ -913,7 +928,7 @@ describe("AgentsWorkspace", () => {
       const onReviewDraft = vi.fn();
       const onCreateTask = vi.fn();
       const replyProposal: InboxAgentProposal = {
-        ...makeSnapshot().proposals[0],
+        ...firstProposal(),
         id: "p-reply-2",
         agentId: "aging_replies",
         threadId: "t-reply-2",
@@ -1003,7 +1018,7 @@ describe("AgentsWorkspace", () => {
       });
 
       const proposal: InboxAgentProposal = {
-        ...makeSnapshot().proposals[0],
+        ...firstProposal(),
         id: "p-preview",
         threadId: "t-preview",
         threadSubject: "Q4 Planning",
@@ -1039,7 +1054,7 @@ describe("AgentsWorkspace", () => {
     const onArchiveProposal = vi.fn();
     const onReviewDraft = vi.fn();
     const followUp: InboxAgentProposal = {
-      ...makeSnapshot().proposals[0],
+      ...firstProposal(),
       id: "fu-1",
       agentId: "unanswered_sent",
       kind: "draft_follow_up",
@@ -1101,7 +1116,7 @@ describe("AgentsWorkspace", () => {
         attendees: ["alex@example.com"],
       },
     });
-    const controller = makeController(makeSnapshot({ proposals: [makeSnapshot().proposals[0]] }), {
+    const controller = makeController(makeSnapshot({ proposals: [firstProposal()] }), {
       mcpProposals: [mcpSend, mcpCalendar],
       resolveMcpProposal,
     });

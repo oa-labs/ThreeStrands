@@ -23,9 +23,11 @@ export const DAY_VIEW_TAIL_MINUTES = 30;
  */
 export function dayViewLayout(workingHours: WorkingHours | null, now: Date): { scrollMinutes: number | null; heightPx: number | null } {
   const spans = workingSpans(workingHours, now);
-  if (!spans?.length) return { scrollMinutes: null, heightPx: null };
-  const start = spans[0].startMinutes;
-  const end = spans.at(-1)!.endMinutes;
+  const firstSpan = spans?.[0];
+  const lastSpan = spans?.at(-1);
+  if (!firstSpan || !lastSpan) return { scrollMinutes: null, heightPx: null };
+  const start = firstSpan.startMinutes;
+  const end = lastSpan.endMinutes;
   const current = now.getHours() * 60 + now.getMinutes();
   const scrollMinutes = current > start && current < end ? Math.max(start, current - DAY_VIEW_LEAD_MINUTES) : start;
   return { scrollMinutes, heightPx: Math.round((end - start + DAY_VIEW_TAIL_MINUTES) / 60 * HOUR_HEIGHT) };
@@ -116,9 +118,13 @@ export function TodayDayView({ events, now, loading, error, onRetry, selectedEve
     if (gridRef.current) observer?.observe(gridRef.current);
     return () => { window.removeEventListener("resize", measure); observer?.disconnect(); };
   }, [measure, gridRef]);
-  const spans = useMemo(() => events
-    .filter((event) => !event.allDay && !isWorkingLocation(event) && occursOnDay(event, days[0]))
-    .map((event) => { const bounds = eventDayBounds(event, days[0]); return { startMinutes: bounds.start, endMinutes: bounds.end }; }), [events, days]);
+  const spans = useMemo(() => {
+    const dayDate = days[0];
+    if (!dayDate) return [];
+    return events
+      .filter((event) => !event.allDay && !isWorkingLocation(event) && occursOnDay(event, dayDate))
+      .map((event) => { const bounds = eventDayBounds(event, dayDate); return { startMinutes: bounds.start, endMinutes: bounds.end }; });
+  }, [events, days]);
   const hidden = useMemo(() => hiddenEvents(spans, metrics.scrollTop, metrics.height), [spans, metrics]);
   const reveal = (minutes: number) => {
     const grid = gridRef.current;

@@ -127,7 +127,7 @@ export function GettingStartedPanel({
             </div>
           ) : null}
           <div className="getting-started-actions">
-            <button type="button" className="btn-link" onClick={() => openDocs("index").catch(logBackgroundFailure("Opening help"))}>
+            <button type="button" className="btn-link" onClick={() => { openDocs("index").catch(logBackgroundFailure("Opening help")); }}>
               Read the Docs
             </button>
             <button type="button" className="btn btn-primary btn-sm" onClick={onDismiss}>Done</button>
@@ -166,7 +166,7 @@ export function GettingStartedPanel({
                         <button type="button" className="btn btn-primary btn-sm" disabled={archiveBlocked} onClick={() => onAction(step.id)}>
                           {step.actionLabel}
                         </button>
-                        <button type="button" className="btn-link" onClick={() => openDocs(step.docSlug, step.docSection).catch(logBackgroundFailure("Opening help"))}>
+                        <button type="button" className="btn-link" onClick={() => { openDocs(step.docSlug, step.docSection).catch(logBackgroundFailure("Opening help")); }}>
                           Learn More<span className="sr-only">: {step.title}</span>
                         </button>
                       </div>
@@ -196,7 +196,7 @@ export function GettingStartedPanel({
                       {step.actionLabel}
                     </button>
                   )}
-                  <button type="button" className="btn-link getting-started-optional-docs" onClick={() => openDocs(step.docSlug, step.docSection).catch(logBackgroundFailure("Opening help"))}>
+                  <button type="button" className="btn-link getting-started-optional-docs" onClick={() => { openDocs(step.docSlug, step.docSection).catch(logBackgroundFailure("Opening help")); }}>
                     Learn More<span className="sr-only">: {step.title}</span>
                   </button>
                 </li>
@@ -205,7 +205,7 @@ export function GettingStartedPanel({
           </ul>
         </div>
         <div className="getting-started-actions">
-          <button type="button" className="btn-link" onClick={() => openDocs("index").catch(logBackgroundFailure("Opening help"))}>
+          <button type="button" className="btn-link" onClick={() => { openDocs("index").catch(logBackgroundFailure("Opening help")); }}>
             Read the Docs
           </button>
           <button type="button" className="btn btn-ghost btn-sm" onClick={onDismiss}>

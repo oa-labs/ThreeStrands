@@ -18,6 +18,12 @@ function guestRows() {
   return within(guestSection()).getAllByRole("listitem");
 }
 
+function guestRowAt(rows: HTMLElement[], index: number) {
+  const row = rows[index];
+  if (!row) throw new Error(`expected guest row ${index}`);
+  return row;
+}
+
 describe("EventGuestColumn", () => {
   afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
@@ -36,8 +42,8 @@ describe("EventGuestColumn", () => {
     expect(guestSection()).toHaveTextContent("2 going, 1 not going, 1 awaiting");
     const rows = guestRows();
     expect(rows).toHaveLength(5);
-    expect(within(rows[0]).getByText("You")).toBeInTheDocument();
-    expect(within(rows[0]).getByText("Going")).toBeInTheDocument();
+    expect(within(guestRowAt(rows, 0)).getByText("You")).toBeInTheDocument();
+    expect(within(guestRowAt(rows, 0)).getByText("Going")).toBeInTheDocument();
   });
 
   it("shows a lone owner as one guest with no summary", () => {
@@ -56,16 +62,16 @@ describe("EventGuestColumn", () => {
     });
     const rows = guestRows();
     expect(rows).toHaveLength(4);
-    expect(within(rows[0]).getByText("You")).toBeInTheDocument();
-    expect(within(rows[0]).queryByText("Organizer")).not.toBeInTheDocument();
-    expect(within(rows[1]).getByText("Boss Lady")).toBeInTheDocument();
-    expect(within(rows[1]).getByText("Organizer")).toBeInTheDocument();
-    expect(within(rows[2]).getByText("ana@example.com")).toBeInTheDocument();
-    expect(within(rows[3]).getByText("cy@example.com")).toBeInTheDocument();
+    expect(within(guestRowAt(rows, 0)).getByText("You")).toBeInTheDocument();
+    expect(within(guestRowAt(rows, 0)).queryByText("Organizer")).not.toBeInTheDocument();
+    expect(within(guestRowAt(rows, 1)).getByText("Boss Lady")).toBeInTheDocument();
+    expect(within(guestRowAt(rows, 1)).getByText("Organizer")).toBeInTheDocument();
+    expect(within(guestRowAt(rows, 2)).getByText("ana@example.com")).toBeInTheDocument();
+    expect(within(guestRowAt(rows, 3)).getByText("cy@example.com")).toBeInTheDocument();
     // Neither the owner nor the organizer can be removed from their row.
-    expect(within(rows[0]).queryByRole("button", { name: /^Remove/ })).not.toBeInTheDocument();
-    expect(within(rows[1]).queryByRole("button", { name: /^Remove/ })).not.toBeInTheDocument();
-    expect(within(rows[2]).getByRole("button", { name: "Remove ana@example.com" })).toBeInTheDocument();
+    expect(within(guestRowAt(rows, 0)).queryByRole("button", { name: /^Remove/ })).not.toBeInTheDocument();
+    expect(within(guestRowAt(rows, 1)).queryByRole("button", { name: /^Remove/ })).not.toBeInTheDocument();
+    expect(within(guestRowAt(rows, 2)).getByRole("button", { name: "Remove ana@example.com" })).toBeInTheDocument();
   });
 
   it("labels the owner as organizer when they organize the event", () => {
@@ -75,8 +81,8 @@ describe("EventGuestColumn", () => {
     });
     const rows = guestRows();
     expect(rows).toHaveLength(2);
-    expect(within(rows[0]).getByText("You")).toBeInTheDocument();
-    expect(within(rows[0]).getByText("Organizer")).toBeInTheDocument();
+    expect(within(guestRowAt(rows, 0)).getByText("You")).toBeInTheDocument();
+    expect(within(guestRowAt(rows, 0)).getByText("Organizer")).toBeInTheDocument();
     expect(within(guestSection()).getAllByText("Organizer")).toHaveLength(1);
     expect(screen.getByRole("heading", { name: "2 guests" })).toBeInTheDocument();
   });
@@ -86,7 +92,7 @@ describe("EventGuestColumn", () => {
     const rows = guestRows();
     expect(rows).toHaveLength(2);
     expect(screen.getByRole("heading", { name: "2 guests" })).toBeInTheDocument();
-    expect(within(rows[0]).queryByRole("button", { name: /^Remove/ })).not.toBeInTheDocument();
+    expect(within(guestRowAt(rows, 0)).queryByRole("button", { name: /^Remove/ })).not.toBeInTheDocument();
   });
 
   it("shows an organizer who is not in the invitee list", () => {
@@ -99,10 +105,10 @@ describe("EventGuestColumn", () => {
     const rows = guestRows();
     expect(rows).toHaveLength(3);
     expect(screen.getByRole("heading", { name: "3 guests" })).toBeInTheDocument();
-    expect(within(rows[1]).getByText("Boss Lady")).toBeInTheDocument();
-    expect(within(rows[1]).getByText("Organizer")).toBeInTheDocument();
-    expect(within(rows[1]).getByText("Going")).toBeInTheDocument();
-    expect(within(rows[1]).queryByRole("button", { name: /^Remove/ })).not.toBeInTheDocument();
+    expect(within(guestRowAt(rows, 1)).getByText("Boss Lady")).toBeInTheDocument();
+    expect(within(guestRowAt(rows, 1)).getByText("Organizer")).toBeInTheDocument();
+    expect(within(guestRowAt(rows, 1)).getByText("Going")).toBeInTheDocument();
+    expect(within(guestRowAt(rows, 1)).queryByRole("button", { name: /^Remove/ })).not.toBeInTheDocument();
     expect(guestSection()).toHaveTextContent("1 going");
   });
 
@@ -124,13 +130,13 @@ describe("EventGuestColumn", () => {
       [4, "Awaiting", "needsAction"],
     ];
     for (const [index, label, status] of expected) {
-      const badge = within(rows[index]).getByText(label);
+      const badge = within(guestRowAt(rows, index)).getByText(label);
       expect(badge).toHaveAccessibleName(label);
       expect(badge).toHaveAttribute("data-response-status", status);
     }
     // Eve has not answered, so her row shows no badge.
-    expect(rows[5].querySelector(".event-guest-response")).toBeNull();
-    expect(within(rows[5]).queryByText(/going|maybe|awaiting/i)).not.toBeInTheDocument();
+    expect(guestRowAt(rows, 5).querySelector(".event-guest-response")).toBeNull();
+    expect(within(guestRowAt(rows, 5)).queryByText(/going|maybe|awaiting/i)).not.toBeInTheDocument();
   });
 
   it("shows the address under a name only when another row shares it", () => {
@@ -143,13 +149,13 @@ describe("EventGuestColumn", () => {
       },
     });
     const rows = guestRows();
-    expect(within(rows[1]).getByText("Sam Smith")).toBeInTheDocument();
-    expect(within(rows[1]).getByText("sam.one@example.com")).toBeInTheDocument();
-    expect(within(rows[2]).getByText("sam.two@example.com")).toBeInTheDocument();
+    expect(within(guestRowAt(rows, 1)).getByText("Sam Smith")).toBeInTheDocument();
+    expect(within(guestRowAt(rows, 1)).getByText("sam.one@example.com")).toBeInTheDocument();
+    expect(within(guestRowAt(rows, 2)).getByText("sam.two@example.com")).toBeInTheDocument();
     // A unique name stands alone; no name falls back to the address.
-    expect(within(rows[3]).getByText("Ana Diaz")).toBeInTheDocument();
-    expect(within(rows[3]).queryByText("ana@example.com")).not.toBeInTheDocument();
-    expect(within(rows[4]).getByText("ben@example.com")).toBeInTheDocument();
+    expect(within(guestRowAt(rows, 3)).getByText("Ana Diaz")).toBeInTheDocument();
+    expect(within(guestRowAt(rows, 3)).queryByText("ana@example.com")).not.toBeInTheDocument();
+    expect(within(guestRowAt(rows, 4)).getByText("ben@example.com")).toBeInTheDocument();
   });
 
   it("removes a guest by the name on their row", () => {
@@ -159,13 +165,15 @@ describe("EventGuestColumn", () => {
       attendeeNames: { "ana@example.com": "Ana Diaz" },
       onChange,
     });
-    fireEvent.click(within(guestRows()[1]).getByRole("button", { name: "Remove Ana Diaz" }));
+    fireEvent.click(within(guestRowAt(guestRows(), 1)).getByRole("button", { name: "Remove Ana Diaz" }));
     expect(onChange).toHaveBeenCalledWith(["ben@example.com"]);
   });
 
   it("keeps the remove button's space on your row so every response lines up", () => {
     renderColumn({ invitees: ["ana@example.com"], attendeeResponses: { "ana@example.com": "accepted" }, ownerResponseStatus: "accepted" });
-    const [you, ana] = guestRows();
+    const rows = guestRows();
+    const you = guestRowAt(rows, 0);
+    const ana = guestRowAt(rows, 1);
     expect(within(you).queryByRole("button")).not.toBeInTheDocument();
     expect(you.lastElementChild).toHaveClass("event-guest-remove-slot");
     expect(you.lastElementChild).toHaveAttribute("aria-hidden", "true");
@@ -173,13 +181,13 @@ describe("EventGuestColumn", () => {
     cleanup();
     // With no one to remove, no row reserves the space.
     renderColumn({ ownerResponseStatus: "accepted" });
-    expect(guestRows()[0].querySelector(".event-guest-remove-slot")).toBeNull();
+    expect(guestRowAt(guestRows(), 0).querySelector(".event-guest-remove-slot")).toBeNull();
   });
 
   it("disables the add field and row remove buttons while disabled", () => {
     renderColumn({ invitees: ["ana@example.com"], disabled: true });
     expect(screen.getByRole("textbox", { name: "Invite People" })).toBeDisabled();
-    expect(within(guestRows()[1]).getByRole("button", { name: "Remove ana@example.com" })).toBeDisabled();
+    expect(within(guestRowAt(guestRows(), 1)).getByRole("button", { name: "Remove ana@example.com" })).toBeDisabled();
   });
 
   it("adds a typed invitee as a row with no badge and removes it again", async () => {

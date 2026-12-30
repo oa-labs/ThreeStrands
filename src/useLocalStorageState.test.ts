@@ -54,13 +54,13 @@ describe("useLocalStorageState", () => {
     vi.useFakeTimers();
     const { result, unmount } = renderHook(() => useLocalStorageState("width", () => 10, String, 150));
     act(() => result.current[1](20));
-    act(() => vi.advanceTimersByTime(149));
+    act(() => { vi.advanceTimersByTime(149); });
     expect(localStorage.getItem("width")).toBeNull();
-    act(() => vi.advanceTimersByTime(1));
+    act(() => { vi.advanceTimersByTime(1); });
     expect(localStorage.getItem("width")).toBe("20");
     act(() => result.current[1](30));
     unmount();
-    act(() => vi.runAllTimers());
+    act(() => { vi.runAllTimers(); });
     expect(localStorage.getItem("width")).toBe("20");
   });
 });

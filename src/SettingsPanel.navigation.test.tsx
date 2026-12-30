@@ -91,7 +91,7 @@ describe("settings section navigation", () => {
 
   it("opens contextual help for appearance, accounts, privacy, transfer, and delivery diagnostics", async () => {
     const dialog = await openSettings();
-    for (const [section, slug] of [["Reading & Triage", "triage#mark-as-read"], ["Appearance", "appearance"], ["Mail Accounts", "mail-accounts"], ["Organizations", "mail-accounts#organizations"], ["Privacy", "privacy"], ["Data Transfer", "settings-and-sync"], ["Diagnostics", "troubleshooting"]]) {
+    for (const [section, slug] of [["Reading & Triage", "triage#mark-as-read"], ["Appearance", "appearance"], ["Mail Accounts", "mail-accounts"], ["Organizations", "mail-accounts#organizations"], ["Privacy", "privacy"], ["Data Transfer", "settings-and-sync"], ["Diagnostics", "troubleshooting"]] as const) {
       fireEvent.click(within(dialog).getByRole("button", { name: section }));
       await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: `Help with ${section}` })));
       expect(openUrl).toHaveBeenLastCalledWith(`https://www.threestrands.app/docs/${slug.replace("#", ".html#")}${slug.includes("#") ? "" : ".html"}`);

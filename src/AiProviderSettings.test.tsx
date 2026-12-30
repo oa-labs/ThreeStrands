@@ -283,7 +283,9 @@ describe("AI Settings & Models tab", () => {
     const queued = vi.mocked(invoke).mock.calls
       .filter(([command]) => command === "update_synced_preferences");
     expect(queued).toHaveLength(2);
-    expect(queued[1][1]).toEqual({
+    const secondQueued = queued[1];
+    if (!secondQueued) throw new Error("expected second queued preferences call");
+    expect(secondQueued[1]).toEqual({
       preferences: expect.objectContaining({
         aiFeatures: expect.objectContaining({ draftAssist: false, contactEnrichment: false }),
       }),
@@ -313,7 +315,9 @@ describe("AI Settings & Models tab", () => {
       .filter(([command]) => command === "update_synced_preferences")).toHaveLength(3));
     const queued = vi.mocked(invoke).mock.calls
       .filter(([command]) => command === "update_synced_preferences");
-    expect(queued[2][1]).toEqual({
+    const thirdQueued = queued[2];
+    if (!thirdQueued) throw new Error("expected third queued preferences call");
+    expect(thirdQueued[1]).toEqual({
       preferences: expect.objectContaining({
         aiProvider: "custom",
         aiCustomEndpointId: "local-ollama",

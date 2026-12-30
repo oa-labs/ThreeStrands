@@ -47,7 +47,7 @@ export function parseNoteReference(href: string): NoteReference | null {
   const match = /^threestrands:(conversation|task|event|contact)\/(.+)$/.exec(href);
   if (!match) return null;
   try {
-    const r: unknown = JSON.parse(decodeURIComponent(match[2]));
+    const r: unknown = JSON.parse(decodeURIComponent(match[2] ?? ""));
     if (!r || typeof r !== "object" || Array.isArray(r)) return null;
     const v = r as Record<string, unknown>;
     if (Object.keys(v).some((k) => !["version", "kind", "id", ...FIELDS].includes(k))) return null;
@@ -101,7 +101,7 @@ function markInlineMath(chars: string[], escapeMask: boolean[]) {
     while (pos + delimLen < chars.length && chars[pos + delimLen] === "$") delimLen++;
     if (delimLen > 2) { pos += delimLen; continue; }
     const contentFrom = pos + delimLen;
-    if (contentFrom >= chars.length || /\s/.test(chars[contentFrom])) { pos += delimLen; continue; }
+    if (contentFrom >= chars.length || /\s/.test(chars[contentFrom] ?? "")) { pos += delimLen; continue; }
     let matchedEnd = -1;
     for (let i = contentFrom; i < chars.length; i++) {
       if (chars[i] !== "$") continue;
@@ -109,7 +109,7 @@ function markInlineMath(chars: string[], escapeMask: boolean[]) {
       while (i + closeLen < chars.length && chars[i + closeLen] === "$") closeLen++;
       const nextAfter = chars[i + closeLen];
       const validClose = closeLen === delimLen
-        && !/\s/.test(chars[i - 1])
+        && !/\s/.test(chars[i - 1] ?? "")
         && !(nextAfter !== undefined && /^[0-9]$/.test(nextAfter));
       if (validClose) matchedEnd = i;
       break;
@@ -140,11 +140,13 @@ function markPairedDoubleDelim(chars: string[], delim: string, escapeMask: boole
       const canOpen = !spaceAfter && (!punctAfter || spaceBefore || punctBefore);
       const canClose = !spaceBefore && (!punctBefore || spaceAfter || punctAfter);
       if (canClose && openers.length > 0) {
-        const openAt = openers.pop()!;
-        escapeMask[openAt] = true;
-        escapeMask[openAt + 1] = true;
-        escapeMask[i] = true;
-        escapeMask[i + 1] = true;
+        const openAt = openers.pop();
+        if (openAt !== undefined) {
+          escapeMask[openAt] = true;
+          escapeMask[openAt + 1] = true;
+          escapeMask[i] = true;
+          escapeMask[i + 1] = true;
+        }
       } else if (canOpen) {
         openers.push(i);
       }
@@ -157,13 +159,14 @@ function startsHashtagOrHeading(chars: string[], index: number): boolean {
   if (index === 0) {
     let hashes = 0;
     while (hashes < chars.length && chars[hashes] === "#") hashes++;
-    if (hashes <= 6 && (hashes === chars.length || /\s/.test(chars[hashes]))) return true;
+    if (hashes <= 6 && (hashes === chars.length || /\s/.test(chars[hashes] ?? ""))) return true;
   }
-  if (index > 0 && !/\s/.test(chars[index - 1])) return false;
+  if (index > 0 && !/\s/.test(chars[index - 1] ?? "")) return false;
   let hasLetter = false;
   for (let i = index + 1; i < chars.length; i++) {
-    if (!isTagChar(chars[i])) break;
-    if (/\p{Alphabetic}/u.test(chars[i])) hasLetter = true;
+    const ch = chars[i] ?? "";
+    if (!isTagChar(ch)) break;
+    if (/\p{Alphabetic}/u.test(ch)) hasLetter = true;
   }
   return hasLetter;
 }
@@ -249,22 +252,32 @@ function scanEditorMarkdown(body: string, collectCleanup = false) {
       }
     }
     if (!fence && text && !text.startsWith(">")) {
-      while (listStack.length && indent < listStack[listStack.length - 1]) listStack.pop();
+      while (listStack.length) {
+        const top = listStack[listStack.length - 1];
+        if (top === undefined || indent >= top) break;
+        listStack.pop();
+      }
     }
-    const baseCol = listStack.length ? listStack[listStack.length - 1] : 0;
+    const baseCol = listStack[listStack.length - 1] ?? 0;
     const run = /^(`{3,}|~{3,})(.*)$/.exec(text);
-    if (run && (fence || indent < baseCol + 4)) {
-      if (!fence) fence = { ch: run[1][0], size: run[1].length };
-      else if (fence.ch === run[1][0] && run[1].length >= fence.size && !run[2].trim()) fence = null;
-      offset += piece.length; continue;
+    if (run) {
+      const marks = run[1] ?? "";
+      const rest = run[2] ?? "";
+      if (fence || indent < baseCol + 4) {
+        if (!fence) fence = { ch: marks.charAt(0), size: marks.length };
+        else if (fence.ch === marks.charAt(0) && marks.length >= fence.size && !rest.trim()) fence = null;
+        offset += piece.length; continue;
+      }
     }
     if (fence) { offset += piece.length; continue; }
     if (text.startsWith(">")) { listStack.length = 0; offset += piece.length; continue; }
     const list = /^([ \t]*)([-+*]|\d+[.)])([ \t]+)/.exec(line);
+    const listRaw = list?.[0] ?? "";
+    const listBullet = list?.[2] ?? "";
     const code = indent >= baseCol + 4;
     if (code) { offset += piece.length; continue; }
     const headingMatch = !comment ? /^(#{1,6})[ \t]+\S/.exec(text) : null;
-    const headingLevel = headingMatch ? headingMatch[1].length : null;
+    const headingLevel = headingMatch ? (headingMatch[1] ?? "").length : null;
     if (!comment && text) {
       if (headingLevel !== null && followHeading !== null && headingLevel <= followHeading) followHeading = null;
       if (followListFloor !== null && indent < followListFloor) followListFloor = null;
@@ -273,7 +286,7 @@ function scanEditorMarkdown(body: string, collectCleanup = false) {
     const parentCol = listStack.length ? listStack[listStack.length - 1] : undefined;
     let contentCol: number | undefined;
     if (list) {
-      contentCol = [...list[0]].reduce((column, ch) => ch === "\t" ? column + 4 - column % 4 : column + 1, 0);
+      contentCol = [...listRaw].reduce((column, ch) => ch === "\t" ? column + 4 - column % 4 : column + 1, 0);
       listStack.push(contentCol);
     }
     if (!comment && offset >= frontmatterEnd && baseCol === 0) {
@@ -287,7 +300,7 @@ function scanEditorMarkdown(body: string, collectCleanup = false) {
       const end = offset + line.length;
       const bullet = /^\\{1,2}-[ \t]+(\S.*)$/.exec(line);
       // A repair must not turn literal checkboxes or task markers into live items.
-      if (bullet && !/^(?:\[[ xX]?\]|\([ xX]?\))(?:\s|$)/.test(bullet[1])) {
+      if (bullet && !/^(?:\[[ xX]?\]|\([ xX]?\))(?:\s|$)/.test(bullet[1] ?? "")) {
         if (startsParagraph || /^#{1,6}[ \t]/.test(pieces[index - 1] ?? "") ||
           lastEscapedBulletLine === index - 1) {
           lastEscapedBulletLine = index;
@@ -297,20 +310,23 @@ function scanEditorMarkdown(body: string, collectCleanup = false) {
         cleanup.push({ start: offset, end, line: index + 1, kind: "paragraph" });
       }
     }
-    if (list && !comment) lines.push({ start: offset, end: offset + line.length, prefix: list[0], bullet: list[2] });
+    if (list && !comment) lines.push({ start: offset, end: offset + line.length, prefix: listRaw, bullet: listBullet });
     const selfFollow = Boolean(list) && line.trimEnd().endsWith(FOLLOW_THROUGH_MARKER)
       && !line.trimEnd().slice(0, -FOLLOW_THROUGH_MARKER.length).endsWith("\\");
     if (list && !comment) {
-      const at = list[0].length, rest = line.slice(at);
+      const at = listRaw.length, rest = line.slice(at);
       const marker = /^(\((?: |x|X)?\)|\[(?: |x|X)?\])([ \t]+)(.+)$/.exec(rest);
       if (marker) {
+        const markerText = marker[1] ?? "";
+        const markerSpace = marker[2] ?? "";
+        const markerBody = marker[3] ?? "";
         const anchor = /<!-- threestrands-task:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}) -->$/i.exec(line);
         const explicit = explicitAiOrigin(line, anchor?.index);
-        let taskText = marker[3].replace(/\s*<!-- threestrands-task:[^\n]* -->$/, "");
+        let taskText = markerBody.replace(/\s*<!-- threestrands-task:[^\n]* -->$/, "");
         if (explicit !== null) taskText = taskText.replace(/[ \t]+<!-- threestrands-origin:ai -->(?:[ \t]+<!-- threestrands-follow-through -->)?$/, "");
         taskText = taskText.trim();
-        const task = marker[1][0] === "(";
-        if (taskText) found.push({ start: offset, end: offset + line.length, markerStart: offset + at, markerEnd: offset + at + marker[1].length, textStart: offset + at + marker[1].length + marker[2].length, task, checked: /[xX]/.test(marker[1]), bullet: list[2], prefix: list[0], id: anchor?.[1], origin: explicit !== null || (task && (underFollow || selfFollow)) ? "ai" : undefined });
+        const task = markerText.charAt(0) === "(";
+        if (taskText) found.push({ start: offset, end: offset + line.length, markerStart: offset + at, markerEnd: offset + at + markerText.length, textStart: offset + at + markerText.length + markerSpace.length, task, checked: /[xX]/.test(markerText), bullet: listBullet, prefix: listRaw, id: anchor?.[1], origin: explicit !== null || (task && (underFollow || selfFollow)) ? "ai" : undefined });
       }
     }
     if (!comment && headingLevel !== null) {
@@ -325,7 +341,7 @@ function scanEditorMarkdown(body: string, collectCleanup = false) {
       if (comment) { const end = line.indexOf("-->", i); if (end < 0) break; i = end + 3; comment = false; }
       else if (line.startsWith("<!--", i)) { comment = true; i += 4; }
       else if (line[i] === "\\") i += 2;
-      else if (line[i] === "`") { const n = /^`+/.exec(line.slice(i))![0].length; const close = line.indexOf("`".repeat(n), i + n); i = close < 0 ? line.length : close + n; }
+      else if (line[i] === "`") { const n = /^`+/.exec(line.slice(i))?.[0]?.length ?? 1; const close = line.indexOf("`".repeat(n), i + n); i = close < 0 ? line.length : close + n; }
       else i++;
     }
     offset += piece.length;
@@ -347,7 +363,7 @@ function explicitAiOrigin(line: string, anchorIndex: number | undefined): number
   while (trimmed.endsWith(FOLLOW_THROUGH_MARKER)) trimmed = trimmed.slice(0, -FOLLOW_THROUGH_MARKER.length).trimEnd();
   if (!trimmed.endsWith(ORIGIN_AI_MARKER)) return null;
   const start = trimmed.length - ORIGIN_AI_MARKER.length;
-  return start > 0 && /[ \t]/.test(trimmed[start - 1]) ? start : null;
+  return start > 0 && /[ \t]/.test(trimmed.charAt(start - 1)) ? start : null;
 }
 const escapedFollowThrough = `\\${FOLLOW_THROUGH_MARKER}`;
 // Distinguish projected heading suffixes from authored standalone comments.
@@ -365,7 +381,10 @@ export const NOTE_METADATA_MARKER = `<!-- (?:threestrands-task:${MARKER_UUID}|th
 const markerSuffix = new RegExp(`((?: ${NOTE_METADATA_MARKER})+)$`, "i");
 const markerBlock = new RegExp(`^(?:\\r?\\n)[ \\t]*(?:\\r?\\n[ \\t]*)?(${NOTE_METADATA_MARKER}(?: ${NOTE_METADATA_MARKER})*)(?=[ \\t]*(?:\\r?\\n|$))`, "i");
 const planDate = (run: string) => [...run.matchAll(new RegExp(`threestrands-plan:\\w+ (${MARKER_DATE})`, "gi"))].every((m) => !Number.isNaN(Date.parse(`${m[1]}T00:00:00Z`)));
-const endsWithMarker = (line: string) => markerSuffix.test(line) && planDate(markerSuffix.exec(line)![1]);
+const endsWithMarker = (line: string) => {
+  const match = markerSuffix.exec(line);
+  return match !== null && planDate(match[1] ?? "");
+};
 
 /** Meowdown's + [ ] round tasks are an editor representation. The persisted
  * grammar is ( ); standard Markdown [ ] remains a square checklist. */
@@ -387,7 +406,7 @@ export function toEditorMarkdown(body: string): string {
   for (const item of scanEditorMarkdown(body).lines.reverse()) {
     const line = body.slice(item.start, item.end);
     let run = markerSuffix.exec(line);
-    if (run && !planDate(run[1])) run = null;
+    if (run && !planDate(run[1] ?? "")) run = null;
     // Legacy leniency: a lone task id after any spacing was always hidden.
     const lone = new RegExp(`[ \\t]*<!-- threestrands-task:${MARKER_UUID} -->$`, "i").exec(line);
     const at = run && !/[ \t]/.test(line[run.index - 1] ?? " ") ? run.index : lone && !run ? lone.index : -1;
@@ -413,17 +432,28 @@ export function toEditorMarkdown(body: string): string {
 function restoreTightLists(body: string, original: string): string {
   const gaps = (text: string) => {
     const lines = scanEditorMarkdown(text).lines;
-    return { lines, gaps: lines.slice(1).map((next, i) => text.slice(lines[i].end, next.start)) };
+    return {
+      lines,
+      gaps: lines.slice(1).map((next, i) => {
+        const previous = lines[i];
+        return previous ? text.slice(previous.end, next.start) : "";
+      }),
+    };
   };
   const now = gaps(body), before = gaps(original);
   const aligned = now.lines.length === before.lines.length;
   const originalBlank = before.gaps.some((gap) => /^\r?\n(?:[ \t]*\r?\n)+$/.test(gap));
   for (let i = now.gaps.length - 1; i >= 0; i--) {
-    if (!/^\r?\n(?:[ \t]*\r?\n)+$/.test(now.gaps[i])) continue;
-    const tight = aligned ? /^\r?\n$/.test(before.gaps[i]) : !originalBlank;
+    const nowGap = now.gaps[i];
+    if (nowGap === undefined || !/^\r?\n(?:[ \t]*\r?\n)+$/.test(nowGap)) continue;
+    const beforeGap = before.gaps[i];
+    const tight = aligned ? beforeGap !== undefined && /^\r?\n$/.test(beforeGap) : !originalBlank;
     if (!tight) continue;
-    const break_ = /^\r?\n/.exec(now.gaps[i])![0];
-    body = body.slice(0, now.lines[i].end) + break_ + body.slice(now.lines[i + 1].start);
+    const break_ = /^\r?\n/.exec(nowGap)?.[0];
+    const nowLine = now.lines[i];
+    const nextLine = now.lines[i + 1];
+    if (break_ === undefined || !nowLine || !nextLine) continue;
+    body = body.slice(0, nowLine.end) + break_ + body.slice(nextLine.start);
   }
   return body;
 }
@@ -444,7 +474,8 @@ export function fromEditorMarkdown(body: string, original = ""): string {
     if (endsWithMarker(body.slice(item.start, item.end))) continue;
     const following = body.slice(item.end);
     const block = markerBlock.exec(following);
-    if (block && planDate(block[1])) { body = body.slice(0, item.end) + ` ${block[1]}` + following.slice(block[0].length); folded = true; }
+    const blockMarker = block?.[1];
+    if (block && blockMarker !== undefined && planDate(blockMarker)) { body = body.slice(0, item.end) + ` ${blockMarker}` + following.slice(block[0].length); folded = true; }
   }
   if (folded) body = restoreTightLists(body, original);
   const source = noteItemRanges(original);
@@ -483,17 +514,35 @@ export function extractNoteEntityLinks(body: string): { links: EntityLink[]; unc
   for (const piece of body.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
     const line = piece.replace(/[\r\n]+$/, ""), text = line.replace(/^[ \t]*/, ""), indent = indentationColumns(line);
     if (!fence && text && !text.startsWith(">")) {
-      while (listStack.length && indent < listStack[listStack.length - 1]) listStack.pop();
+      while (listStack.length) {
+        const top = listStack[listStack.length - 1];
+        if (top === undefined || indent >= top) break;
+        listStack.pop();
+      }
     }
-    const baseCol = listStack.length ? listStack[listStack.length - 1] : 0;
+    const baseCol = listStack[listStack.length - 1] ?? 0;
     const run = /^(`{3,}|~{3,})(.*)$/.exec(text);
-    if (run && (fence || indent < baseCol + 4)) { if (!fence) fence = { ch: run[1][0], size: run[1].length }; else if (fence.ch === run[1][0] && run[1].length >= fence.size && !run[2].trim()) fence = null; offset += piece.length; continue; }
+    if (run) {
+      const marks = run[1] ?? "";
+      const rest = run[2] ?? "";
+      if (fence || indent < baseCol + 4) {
+        if (!fence) fence = { ch: marks.charAt(0), size: marks.length };
+        else if (fence.ch === marks.charAt(0) && marks.length >= fence.size && !rest.trim()) fence = null;
+        offset += piece.length; continue;
+      }
+    }
     if (fence) { offset += piece.length; continue; }
     if (text.startsWith(">")) {
       listStack.length = 0;
       const content = text.replace(/^(?:> ?)+/, "");
       const run = /^(`{3,}|~{3,})(.*)$/.exec(content);
-      if (run) { if (!quoteFence) quoteFence = { ch: run[1][0], size: run[1].length }; else if (quoteFence.ch === run[1][0] && run[1].length >= quoteFence.size && !run[2].trim()) quoteFence = null; offset += piece.length; continue; }
+      if (run) {
+        const marks = run[1] ?? "";
+        const rest = run[2] ?? "";
+        if (!quoteFence) quoteFence = { ch: marks.charAt(0), size: marks.length };
+        else if (quoteFence.ch === marks.charAt(0) && marks.length >= quoteFence.size && !rest.trim()) quoteFence = null;
+        offset += piece.length; continue;
+      }
       if (quoteFence || content.startsWith("    ") || content.startsWith("\t")) { offset += piece.length; continue; }
     } else quoteFence = null;
     const list = /^([ \t]*)([-+*]|\d+[.)])([ \t]+)/.exec(line);
@@ -509,9 +558,9 @@ export function extractNoteEntityLinks(body: string): { links: EntityLink[]; unc
       if (line.startsWith("<!--", i)) { comment = true; i += 4; continue; }
       if (line[i] === "\\") { i += 2; continue; }
       if (line[i] === "`") {
-        const n = /^`+/.exec(line.slice(i))![0].length;
+        const n = /^`+/.exec(line.slice(i))?.[0]?.length ?? 1;
         let j = i + n, closed = false;
-        while (j < line.length) { if (line[j] !== "`") { j++; continue; } const k = /^`+/.exec(line.slice(j))![0].length; j += k; if (k === n) { closed = true; break; } }
+        while (j < line.length) { if (line[j] !== "`") { j++; continue; } const k = /^`+/.exec(line.slice(j))?.[0]?.length ?? 1; j += k; if (k === n) { closed = true; break; } }
         i = closed ? j : i + n; continue;
       }
       if (line[i] === "[" && line[i - 1] !== "!") {

@@ -202,6 +202,15 @@ describe("Cargo caching and deduplicated JavaScript tests", () => {
     assert.equal(value(jsTests, "run"), "pnpm test");
   });
 
+  it("lint.yml runs type-checked lint right after Lint", async () => {
+    const lintSteps = jobSteps(job(await readWorkflow("lint.yml"), "check") ?? "");
+    const lint = findStep(lintSteps, "Lint");
+    const typeChecked = findStep(lintSteps, "Lint (type-checked)");
+    assert.ok(lint && typeChecked, "lint.yml must run type-checked lint");
+    assert.equal(value(typeChecked, "run"), "pnpm lint:types");
+    assert.equal(lintSteps.indexOf(typeChecked), lintSteps.indexOf(lint) + 1);
+  });
+
   it("windows-build.yml omits pnpm test and saves pruned Cargo cache after uploading", async () => {
     const steps = jobSteps(job(await readWorkflow("windows-build.yml"), "windows-x86_64") ?? "");
     assert.equal(findStep(steps, "Run JavaScript tests"), undefined);

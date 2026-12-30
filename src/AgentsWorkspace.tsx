@@ -86,9 +86,7 @@ export function AgentsWorkspace({
   senderHygiene: SenderHygieneHandlers;
   onOpenDraft?(draftId: string): void;
 }) {
-  const { snapshot, loaded, busy, error } = controller;
-  // Older test mocks have no connected-assistant queue fields.
-  const mcpProposals = controller.mcpProposals ?? [];
+  const { snapshot, mcpProposals, loaded, busy, error } = controller;
   const { effectivePrices: aiPrices } = useAiPrices();
   const [filterAgent, setFilterAgent] = useState<QueueFilter>("all");
   const [sortOrder, setSortOrder] = useLocalStorageState<AssistantSortOrder>(
@@ -147,7 +145,7 @@ export function AgentsWorkspace({
     if (entries.length === 0) {
       setSelectedId(null);
     } else if (!selectedId || !entries.some((e) => e.id === selectedId)) {
-      setSelectedId(entries[0].id);
+      setSelectedId(entries[0]?.id ?? null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId, entryKey]);
@@ -222,7 +220,7 @@ export function AgentsWorkspace({
           if (e.key === "x") {
             e.preventDefault();
             if (busy) return;
-            void controller.resolveMcpProposal?.(activeEntry.id, "declined");
+            void controller.resolveMcpProposal(activeEntry.id, "declined");
           }
           return;
         }
@@ -304,7 +302,7 @@ export function AgentsWorkspace({
             type="button"
             className="btn-link"
             onClick={() => {
-              controller.retryAiConfigSync?.();
+              controller.retryAiConfigSync();
               void controller.refresh();
             }}
           >
@@ -510,11 +508,7 @@ export function AgentsWorkspace({
               proposal={activeMcpProposal}
               busy={busy}
               showAccount={showAccount}
-              onResolve={async (id, decision) =>
-                controller.resolveMcpProposal
-                  ? controller.resolveMcpProposal(id, decision)
-                  : false
-              }
+              onResolve={controller.resolveMcpProposal}
               onOpenDraft={onOpenDraft}
             />
           ) : activeEntry?.id === DIGEST_ENTRY_ID ? (

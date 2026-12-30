@@ -200,7 +200,7 @@ export function GoogleOAuthClientPicker({
 
   if (staged) {
     return (
-      <form className="oauth-client-picker oauth-client-stage" data-shortcut-scope="modal" onSubmit={handleSaveStaged}>
+      <form className="oauth-client-picker oauth-client-stage" data-shortcut-scope="modal" onSubmit={(event) => { void handleSaveStaged(event); }}>
         {heading ? <h4 className="oauth-client-picker-heading">{heading}</h4> : null}
         <p className="settings-hint">
           {staged.isLiveChannel
@@ -243,7 +243,7 @@ export function GoogleOAuthClientPicker({
           <button type="submit" className="btn btn-primary" disabled={isDisabled || !displayName.trim()}>
             {staged.isLiveChannel ? "Enable Team Updates" : "Save Setup"}
           </button>
-          <button type="button" className="btn" disabled={isDisabled} onClick={handleCancelStaged}>
+          <button type="button" className="btn" disabled={isDisabled} onClick={() => { void handleCancelStaged(); }}>
             Cancel
           </button>
         </div>
@@ -253,7 +253,7 @@ export function GoogleOAuthClientPicker({
 
   if (pastingOrgCode && onStageOrgCode) {
     return (
-      <form className="oauth-client-picker oauth-client-stage" data-shortcut-scope="modal" onSubmit={handleStageOrgCode}>
+      <form className="oauth-client-picker oauth-client-stage" data-shortcut-scope="modal" onSubmit={(event) => { void handleStageOrgCode(event); }}>
         {heading ? <h4 className="oauth-client-picker-heading">{heading}</h4> : null}
         <div className="settings-field">
           <label htmlFor={orgCodeFieldId}>Organization Join Code</label>
@@ -402,7 +402,7 @@ export function GoogleOAuthClientPicker({
             type="button"
             className="btn btn-primary"
             disabled={isDisabled || !hasSelection}
-            onClick={handleSubmit}
+            onClick={() => { void handleSubmit(); }}
           >
             {submitLabel}
           </button>
@@ -425,7 +425,7 @@ export function GoogleOAuthClientPicker({
           type="button"
           className={needsSetup && !onStageOrgCode ? "btn btn-primary" : "btn"}
           disabled={isDisabled}
-          onClick={handlePickFile}
+          onClick={() => { void handlePickFile(); }}
         >
           Import Setup File…
         </button>

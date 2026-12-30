@@ -57,7 +57,9 @@ describe("useMailboxThreads", () => {
   }
 
   it("uses saved search criteria for cached pages and server backfill without querying a routing split", async () => {
-    const cached = vi.spyOn(mailClient, "searchThreads").mockResolvedValue(Array.from({ length: 51 }, (_, index) => ({ ...threads[0], id: `saved-${index}`, archived: true })));
+    const firstThread = threads[0];
+    if (!firstThread) throw new Error("expected a thread");
+    const cached = vi.spyOn(mailClient, "searchThreads").mockResolvedValue(Array.from({ length: 51 }, (_, index) => ({ ...firstThread, id: `saved-${index}`, archived: true })));
     const routed = vi.spyOn(mailClient, "listSplitInboxPage");
     const backfill = vi.spyOn(mailClient, "backfillSearchThreads").mockResolvedValue(completeReport);
     const noop = vi.fn();
@@ -68,7 +70,7 @@ describe("useMailboxThreads", () => {
     }));
     await flushReload();
     expect(cached).toHaveBeenCalledWith({ query: "has:attachment", limit: 51, includeArchived: true }, undefined);
-    expect(result.current.threads[0].archived).toBe(true);
+    expect(result.current.threads[0]?.archived).toBe(true);
     await act(async () => { await result.current.loadMoreResults(); });
     expect(cached).toHaveBeenCalledWith({ query: "has:attachment", limit: 51, offset: 50, includeArchived: true }, undefined);
     await act(async () => { await vi.advanceTimersByTimeAsync(REMOTE_SEARCH_DELAY_MS); });
@@ -229,7 +231,9 @@ describe("useMailboxThreads", () => {
   });
 
   it("applies attachments to cached, paginated, and server search without changing the typed query", async () => {
-    const matches = Array.from({ length: 51 }, (_, i) => ({ ...threads[0], id: `file-${i}`, hasAttachments: true }));
+    const firstThread = threads[0];
+    if (!firstThread) throw new Error("expected a thread");
+    const matches = Array.from({ length: 51 }, (_, i) => ({ ...firstThread, id: `file-${i}`, hasAttachments: true }));
     const search = vi.spyOn(mailClient, "searchThreads").mockImplementation(async ({ offset = 0, limit = 50 }, _account, filters) =>
       filters?.includes("hasAttachments") ? matches.slice(offset, offset + limit) : []);
     const backfill = vi.spyOn(mailClient, "backfillSearchThreads").mockResolvedValue(completeReport);

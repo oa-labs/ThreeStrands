@@ -15,6 +15,12 @@ afterEach(() => {
 const FIRST = "first@example.com";
 const SECOND = "second@example.com";
 
+function at<T>(items: ArrayLike<T>, index: number): T {
+  const item = items[index];
+  if (item === undefined) throw new Error(`expected item at index ${index}`);
+  return item;
+}
+
 function checkedLabel() {
   const checked = document.querySelector('[role="radio"][aria-checked="true"]');
   return checked?.getAttribute("aria-label");
@@ -61,7 +67,7 @@ it("switches the backdrop on click and persists it across a remount", () => {
   const automatic = inboxScene(accounts, FIRST);
   const target = otherThan(automatic);
   const first = render(<InboxBackdropPicker accounts={accounts} active={FIRST} />);
-  fireEvent.click(first.container.querySelectorAll('[role="radio"]')[target]);
+  fireEvent.click(at(first.container.querySelectorAll('[role="radio"]'), target));
   expect(checkedLabel()).toBe(INBOX_BACKDROP_SCENE_LABELS[target]);
   expect(first.container.querySelector("svg")).toHaveAttribute("data-scene", String(target));
   expect(JSON.parse(localStorage.getItem(INBOX_BACKDROP_BY_ACCOUNT_KEY)!)).toEqual({ [FIRST]: target });
@@ -79,11 +85,11 @@ it("keeps each account's choice separate and never leaks across account changes"
   const firstChoice = otherThan(automaticFirst, automaticSecond);
   const secondChoice = otherThan(automaticFirst, automaticSecond, firstChoice);
   const { container, rerender } = render(<InboxBackdropPicker accounts={accounts} active={FIRST} />);
-  fireEvent.click(container.querySelectorAll('[role="radio"]')[firstChoice]);
+  fireEvent.click(at(container.querySelectorAll('[role="radio"]'), firstChoice));
 
   rerender(<InboxBackdropPicker accounts={accounts} active={SECOND} />);
   expect(checkedLabel()).toBe(INBOX_BACKDROP_SCENE_LABELS[automaticSecond]);
-  fireEvent.click(container.querySelectorAll('[role="radio"]')[secondChoice]);
+  fireEvent.click(at(container.querySelectorAll('[role="radio"]'), secondChoice));
   expect(JSON.parse(localStorage.getItem(INBOX_BACKDROP_BY_ACCOUNT_KEY)!)).toEqual({
     [FIRST]: firstChoice,
     [SECOND]: secondChoice,
@@ -100,7 +106,7 @@ it("keeps the combined All Accounts choice independent of each account", () => {
   const combinedChoice = otherThan(0, automaticFirst);
   const { container, rerender } = render(<InboxBackdropPicker accounts={accounts} active={null} />);
   expect(checkedLabel()).toBe(INBOX_BACKDROP_SCENE_LABELS[0]);
-  fireEvent.click(container.querySelectorAll('[role="radio"]')[combinedChoice]);
+  fireEvent.click(at(container.querySelectorAll('[role="radio"]'), combinedChoice));
 
   rerender(<InboxBackdropPicker accounts={accounts} active={FIRST} />);
   expect(checkedLabel()).toBe(INBOX_BACKDROP_SCENE_LABELS[automaticFirst]);
@@ -114,7 +120,7 @@ it("shares the sole account's choice between its own view and All Accounts", () 
   const automatic = inboxScene(accounts, FIRST);
   const choice = otherThan(automatic);
   const { container, rerender } = render(<InboxBackdropPicker accounts={accounts} active={null} />);
-  fireEvent.click(container.querySelectorAll('[role="radio"]')[choice]);
+  fireEvent.click(at(container.querySelectorAll('[role="radio"]'), choice));
 
   rerender(<InboxBackdropPicker accounts={accounts} active={FIRST} />);
   expect(checkedLabel()).toBe(INBOX_BACKDROP_SCENE_LABELS[choice]);
@@ -154,7 +160,7 @@ it.each([[7, "snowy-village"], [8, "vineyard-hills"]] as const)("keeps stored sc
   localStorage.setItem(INBOX_BACKDROP_BY_ACCOUNT_KEY, JSON.stringify({ [FIRST]: id }));
   const { container } = render(<InboxBackdropPicker accounts={[FIRST]} active={FIRST} />);
   expect(sceneDetail(container)).toBe(detail);
-  const radio = container.querySelectorAll('[role="radio"]')[id - 1];
+  const radio = at(container.querySelectorAll('[role="radio"]'), id - 1);
   expect(radio).toHaveAttribute("aria-checked", "true");
   fireEvent.click(radio);
   expect(JSON.parse(localStorage.getItem(INBOX_BACKDROP_BY_ACCOUNT_KEY)!)[FIRST]).toBe(id);
@@ -166,33 +172,33 @@ it("moves selection and focus with arrow keys, wrapping at both ends", () => {
   const radios = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
   const checkedIndex = () => radios.findIndex((radio) => radio.getAttribute("aria-checked") === "true");
 
-  radios[checkedIndex()].focus();
+  at(radios, checkedIndex()).focus();
   fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
   expect(checkedIndex()).toBe((inboxScene(accounts, FIRST) + 1) % 8);
-  expect(document.activeElement).toBe(radios[checkedIndex()]);
-  expect(radios[checkedIndex()].tabIndex).toBe(0);
+  expect(document.activeElement).toBe(at(radios, checkedIndex()));
+  expect(at(radios, checkedIndex()).tabIndex).toBe(0);
 
   fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
   expect(checkedIndex()).toBe((inboxScene(accounts, FIRST) + 2) % 8);
-  expect(radios[checkedIndex()].tabIndex).toBe(0);
-  expect(document.activeElement).toBe(radios[checkedIndex()]);
+  expect(at(radios, checkedIndex()).tabIndex).toBe(0);
+  expect(document.activeElement).toBe(at(radios, checkedIndex()));
   const afterDown = checkedIndex();
 
   fireEvent.keyDown(document.activeElement!, { key: "ArrowLeft" });
   expect(checkedIndex()).toBe((afterDown - 1 + 8) % 8);
   fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
   expect(checkedIndex()).toBe((afterDown - 2 + 8) % 8);
-  expect(document.activeElement).toBe(radios[checkedIndex()]);
+  expect(document.activeElement).toBe(at(radios, checkedIndex()));
 
   // Wrap from the first dot backwards and the last dot forwards.
-  fireEvent.click(radios[0]);
-  radios[0].focus();
-  fireEvent.keyDown(radios[0], { key: "ArrowLeft" });
+  fireEvent.click(at(radios, 0));
+  at(radios, 0).focus();
+  fireEvent.keyDown(at(radios, 0), { key: "ArrowLeft" });
   expect(checkedIndex()).toBe(7);
-  expect(document.activeElement).toBe(radios[7]);
-  fireEvent.keyDown(radios[7], { key: "ArrowRight" });
+  expect(document.activeElement).toBe(at(radios, 7));
+  fireEvent.keyDown(at(radios, 7), { key: "ArrowRight" });
   expect(checkedIndex()).toBe(0);
-  expect(document.activeElement).toBe(radios[0]);
+  expect(document.activeElement).toBe(at(radios, 0));
 });
 
 it("keeps handled arrow keys from reaching mail shortcuts and ignores modified arrows", () => {
@@ -201,15 +207,15 @@ it("keeps handled arrow keys from reaching mail shortcuts and ignores modified a
   const onWindowKeyDown = vi.fn();
   window.addEventListener("keydown", onWindowKeyDown);
   try {
-    radios[0].focus();
-    fireEvent.click(radios[0]);
-    expect(fireEvent.keyDown(radios[0], { key: "ArrowRight" })).toBe(false);
+    at(radios, 0).focus();
+    fireEvent.click(at(radios, 0));
+    expect(fireEvent.keyDown(at(radios, 0), { key: "ArrowRight" })).toBe(false);
     expect(onWindowKeyDown).not.toHaveBeenCalled();
     expect(checkedLabel()).toBe(INBOX_BACKDROP_SCENE_LABELS[1]);
 
-    fireEvent.keyDown(radios[1], { key: "ArrowRight", metaKey: true });
+    fireEvent.keyDown(at(radios, 1), { key: "ArrowRight", metaKey: true });
     expect(checkedLabel()).toBe(INBOX_BACKDROP_SCENE_LABELS[1]);
-    fireEvent.keyDown(radios[1], { key: "j" });
+    fireEvent.keyDown(at(radios, 1), { key: "j" });
     expect(checkedLabel()).toBe(INBOX_BACKDROP_SCENE_LABELS[1]);
   } finally {
     window.removeEventListener("keydown", onWindowKeyDown);

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { listenNativeEvent } from "./nativeEvents";
 import { mailClient } from "./data/client";
 import {
   listMcpProposals,
@@ -180,6 +180,7 @@ async function drainAiConfigSync(): Promise<void> {
       // so a later trigger retries.
       if (aiSyncAttempt >= AI_SYNC_BACKOFF_MS.length) break;
       const delay = AI_SYNC_BACKOFF_MS[aiSyncAttempt];
+      if (delay === undefined) break;
       aiSyncAttempt += 1;
       // An explicit request with resetBackoff (or reset/last unmount) wakes
       // this sleep early; plain requests leave the backoff schedule intact.
@@ -253,49 +254,31 @@ export function useInboxAgents(accountId: string | null, settingsOpen = false) {
     const timer = window.setInterval(() => {
       if (snapshot.activeRuns.length > 0) void refresh();
     }, INBOX_AGENT_POLL_MS);
-    window.addEventListener("focus", refresh);
+    const onFocus = () => {
+      void refresh();
+    };
+    window.addEventListener("focus", onFocus);
     return () => {
       alive.current = false;
       window.clearInterval(timer);
-      window.removeEventListener("focus", refresh);
+      window.removeEventListener("focus", onFocus);
     };
   }, [refresh, snapshot.activeRuns.length]);
 
   // Live refresh when the native layer stages or resolves a proposal.
-  // Guarded in try/catch: in jsdom tests (and the web build) Tauri
-  // event internals are absent, so listen() throws or rejects.
-  useEffect(() => {
-    let active = true;
-    let stop: (() => void) | undefined;
-    try {
-      const listener = listen(MCP_PROPOSALS_CHANGED_EVENT, () => {
-        void refresh();
-      }) as unknown as Promise<unknown> | undefined;
-      if (listener && typeof (listener as Promise<unknown>).then === "function") {
-        void (listener as Promise<unknown>)
-          .then((unlisten) => {
-            if (typeof unlisten === "function") {
-              if (active) stop = unlisten as () => void;
-              else (unlisten as () => void)();
-            }
-          })
-          .catch(() => {
-            stop = undefined;
-          });
-      }
-    } catch {
-      // Tauri event internals are absent; focus/poll refresh still applies.
-      stop = undefined;
-    }
-    return () => {
-      active = false;
-      try {
-        stop?.();
-      } catch {
-        stop = undefined;
-      }
-    };
-  }, [refresh]);
+  // In jsdom tests (and the web build) Tauri event internals are absent,
+  // so listener failures are suppressed; focus/poll refresh still applies.
+  useEffect(
+    () =>
+      listenNativeEvent(
+        MCP_PROPOSALS_CHANGED_EVENT,
+        () => {
+          void refresh();
+        },
+        { onError: () => {} },
+      ),
+    [refresh],
+  );
 
   // Keep native scheduled runs aware of non-secret AI settings. Storage-key
   // changes and window focus resync immediately (even while Settings is
@@ -465,15 +448,4 @@ export function useInboxAgents(accountId: string | null, settingsOpen = false) {
   };
 }
 
-// Existing test mocks predate the connected-assistant queue and the AI
-// config sync retry, so those fields stay optional on the controller alias:
-// consumers read `controller.mcpProposals ?? []` and guard the resolver and
-// retry callback. The hook itself always provides them.
-export type InboxAgentsController = Omit<
-  ReturnType<typeof useInboxAgents>,
-  "mcpProposals" | "resolveMcpProposal" | "retryAiConfigSync"
-> & {
-  mcpProposals?: McpProposal[];
-  resolveMcpProposal?: (id: string, decision: McpApprovalDecision) => Promise<boolean>;
-  retryAiConfigSync?: () => void;
-};
+export type InboxAgentsController = ReturnType<typeof useInboxAgents>;

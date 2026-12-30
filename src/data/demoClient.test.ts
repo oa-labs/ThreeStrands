@@ -30,16 +30,18 @@ describe("demo client state", () => {
     await expect(preview.importSigningIdentity("token", "password")).rejects.toThrow("isn't available in the demo");
     await expect(preview.removeSigningIdentity("fingerprint")).rejects.toThrow("isn't available in the demo");
     expect(identities.candidates).toHaveLength(1);
-    expect(identities.candidates[0].subject).toContain("me@example.com");
-    expect(identities.candidates[0].fingerprint).toMatch(/^[0-9a-f]{64}$/);
+    const candidate = identities.candidates[0];
+    if (!candidate) throw new Error("expected a signing identity candidate");
+    expect(candidate.subject).toContain("me@example.com");
+    expect(candidate.fingerprint).toMatch(/^[0-9a-f]{64}$/);
     expect(await preview.getSigningPreferences(DEMO_ACCOUNT_ID, "me@example.com")).toMatchObject({
       signByDefault: false,
       certificateFingerprint: null,
     });
-    await preview.setSigningPreferences(DEMO_ACCOUNT_ID, "me@example.com", true, identities.candidates[0].fingerprint);
+    await preview.setSigningPreferences(DEMO_ACCOUNT_ID, "me@example.com", true, candidate.fingerprint);
     await expect(preview.getSigningPreferences(DEMO_ACCOUNT_ID, "ME@example.com")).resolves.toMatchObject({
       signByDefault: true,
-      certificateFingerprint: identities.candidates[0].fingerprint,
+      certificateFingerprint: candidate.fingerprint,
     });
   });
 
@@ -143,7 +145,9 @@ describe("demoClient task attachments", () => {
     const task = await client.createTask(threadRequest([guide]));
     const attached = await client.listTaskAttachments(task.id);
     expect(attached).toHaveLength(1);
-    expect(attached[0]).toMatchObject({
+    const attachment = attached[0];
+    if (!attachment) throw new Error("expected an attached file");
+    expect(attachment).toMatchObject({
       taskId: task.id,
       name: "threestrands-shortcuts.txt",
       mimeType: "text/plain",
@@ -153,7 +157,7 @@ describe("demoClient task attachments", () => {
       sourceMessageId: "welcome-message",
       sourceAttachmentId: "demo-guide",
     });
-    expect(attached[0].createdAt).toEqual(expect.any(String));
+    expect(attachment.createdAt).toEqual(expect.any(String));
     expect(await client.listTaskAttachments()).toEqual(attached);
     expect(await client.listTaskAttachments("another-task")).toEqual([]);
   });
@@ -338,6 +342,7 @@ describe("demoClient default dataset messages", () => {
     const client = createDemoClient(defaultDemoDataset());
     const starred = () => client.planSources("2026-11-17", "starredMail", DEMO_ACCOUNT_ID, null);
     const [candidate] = (await starred()).candidates;
+    if (!candidate) throw new Error("Expected starred mail with a source message");
     const action = candidate.action;
     if (action.kind !== "taskForm" || !action.messageId) throw new Error("Expected starred mail with a source message");
     const request = {
@@ -396,6 +401,7 @@ describe("showcase dataset", () => {
     for (const status of ["completed", "cancelled"] as const) {
       const client = createDemoClient(buildShowcaseDataset(now));
       const [promise] = await client.listOpenPromises(SHOWCASE_WORK_ACCOUNT);
+      if (!promise) throw new Error("Expected an open promise");
       const task = await client.createTask({
         accountId: promise.thread.accountId, threadId: promise.thread.id,
         sourceMessageId: promise.messageId, subjectSnapshot: promise.thread.subject,
@@ -435,8 +441,10 @@ describe("showcase dataset", () => {
       expect(Date.parse(sofia!.keepInTouchDueAt!)).toBeLessThan(now.getTime());
       const warning = await client.getThread("payment-check");
       expect(warning.thread.archived).toBe(true);
-      expect(warning.messages[0].bodyHtml).toContain('href="https://cloudline-payments.example/verify"');
-      expect(warning.messages[0].bodyHtml).toContain(">https://cloudline.example/account</a>");
+      const warningMessage = warning.messages[0];
+      if (!warningMessage) throw new Error("Expected a warning message");
+      expect(warningMessage.bodyHtml).toContain('href="https://cloudline-payments.example/verify"');
+      expect(warningMessage.bodyHtml).toContain(">https://cloudline.example/account</a>");
     } finally {
       vi.useRealTimers();
     }
@@ -445,13 +453,16 @@ describe("showcase dataset", () => {
   it("remembers explicit sender feedback and lets the user forget it", async () => {
     const client = createDemoClient(defaultDemoDataset());
     const message = (await client.getThread("welcome")).messages[0];
+    if (!message) throw new Error("Expected a welcome message");
     const sender = message.sender.match(/<([^>]+)>/)?.[1] ?? message.sender;
     expect((await client.senderFamiliarity(message.id, sender, "")).deliveryPatterns).toEqual([]);
     await client.confirmSenderDelivery(message.id, ["https://portal.example", "https://portal.example/"]);
     const patterns = (await client.senderFamiliarity(message.id, sender.toLocaleLowerCase(), "")).deliveryPatterns!;
     expect(patterns).toHaveLength(1);
-    expect(patterns[0]).toMatchObject({ sourceMessageId: message.id, linkOrigins: ["https://portal.example"], authenticated: true });
-    await client.forgetSenderDelivery(patterns[0].id);
+    const pattern = patterns[0];
+    if (!pattern) throw new Error("Expected a delivery pattern");
+    expect(pattern).toMatchObject({ sourceMessageId: message.id, linkOrigins: ["https://portal.example"], authenticated: true });
+    await client.forgetSenderDelivery(pattern.id);
     expect((await client.senderFamiliarity(message.id, sender, "")).deliveryPatterns).toEqual([]);
   });
 
@@ -607,6 +618,7 @@ describe("showcase dataset", () => {
     const client = createDemoClient(buildShowcaseDataset(now));
     const detail = await client.getThread("launch-plan");
     const source = detail.messages[0];
+    if (!source) throw new Error("Expected a source message");
     const forwarded = await client.createDraft("forward", source.id);
     expect(forwarded.body).toBe("");
     expect(forwarded.forwardedContent?.html).toContain(source.bodyHtml);
@@ -622,6 +634,7 @@ describe("showcase dataset", () => {
   it("edits a sent message as a new, unaddressed message and refuses anyone else's", async () => {
     const client = createDemoClient(buildShowcaseDataset(now));
     const [received, sent] = (await client.getThread("launch-plan")).messages;
+    if (!received || !sent) throw new Error("Expected received and sent messages");
     const copy = await client.createDraftFromSent(sent.id, SHOWCASE_WORK_ACCOUNT);
     expect(copy).toMatchObject({ mode: "new", to: "", cc: "", bcc: "", sourceId: null, threadId: null, replyId: null, account: SHOWCASE_WORK_ACCOUNT });
     expect(copy.subject).toBe("Q4 launch plan — final review");
@@ -806,6 +819,7 @@ describe("demoClient contact groups", () => {
   it("seeds the showcase with a group of saved contacts", async () => {
     const client = createDemoClient(buildShowcaseDataset(new Date("2026-10-07T12:00:00Z")));
     const [group] = await client.listContactGroups();
+    if (!group) throw new Error("Expected a contact group");
     expect(group.name).toBe("Key accounts");
     expect(group.memberIds).toEqual(["contact:marcus@brightwater.example", "contact:priya@harborlight.example"]);
   });

@@ -24,6 +24,6 @@ export function useTodayCompletedNotes(date: string, refreshKey: string, enabled
     void reload();
     return cancel;
   }, [reload, refreshKey, cancel]);
-  useNoteChanges(enabled ? (change) => { if (affectsNoteTasks(change)) return reload(); } : null);
+  useNoteChanges(enabled ? (change) => { if (affectsNoteTasks(change)) return reload(); return undefined; } : null);
   return state.date === date ? state : { date, tasks: [], error: null };
 }

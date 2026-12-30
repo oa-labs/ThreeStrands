@@ -14,7 +14,9 @@ it("resolves account collisions through eight scenes independently of sidebar or
   const scenes = ids.map(id => inboxScene(ids, id));
   expect(new Set(scenes).size).toBe(8);
   expect(ids.map(id => inboxScene([...ids].reverse(), id))).toEqual(scenes);
-  expect(inboxScene([ids[3]], null)).toBe(inboxScene([ids[3]], ids[3]));
+  const third = ids[3];
+  if (!third) throw new Error("expected a fourth account");
+  expect(inboxScene([third], null)).toBe(inboxScene([third], third));
   expect(inboxScene([...ids, "z"], "z")).toBeLessThan(8);
 });
 
@@ -23,7 +25,7 @@ it("changes the sky while the empty inbox remains open", () => {
   vi.setSystemTime(new Date(2026, 0, 1, 20, 59));
   const { container } = render(<InboxVista scene={2} />);
   expect(container.querySelector("svg")).toHaveAttribute("data-phase", "dusk");
-  act(() => vi.advanceTimersByTime(60_000));
+  act(() => { vi.advanceTimersByTime(60_000); });
   expect(container.querySelector("svg")).toHaveAttribute("data-phase", "night");
 });
 
@@ -77,7 +79,7 @@ it("restores today's counts without replaying the arrival and isolates Undo acro
   expect(result.current.arrival).toBe(0);
   let undo: () => void;
   act(() => { undo = result.current.record(["a"], "archive", true); });
-  act(() => vi.advanceTimersByTime(1000));
+  act(() => { vi.advanceTimersByTime(1000); });
   expect(result.current.summary).toBe("");
   act(() => {
     result.current.record(["a"], "archive", true);

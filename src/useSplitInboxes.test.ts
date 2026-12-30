@@ -15,6 +15,8 @@ describe("useSplitInboxes", () => {
 
   it("adopts existing saved searches into the shared catalog without changing data or routing splits", async () => {
     const [saved] = saveSearch({ name: "All invoices", query: "invoice", accountId: null, inboxOnly: false, messageFilters: ["starred"] });
+    expect(saved).toBeDefined();
+    if (!saved) throw new Error("expected a saved search");
     const legacy = localStorage.getItem(SAVED_SEARCHES_KEY);
     const routing = splitInbox("routing", "Routing", 0);
     vi.spyOn(mailClient, "listSplitInboxes").mockResolvedValue([routing]);
@@ -26,7 +28,7 @@ describe("useSplitInboxes", () => {
     first.unmount();
     const second = renderHook(() => useSplitInboxes());
     await waitFor(() => expect(second.result.current.views).toHaveLength(2));
-    expect(second.result.current.views[1].id).toBe(SAVED_VIEW_PREFIX + saved.id);
+    expect(second.result.current.views[1]?.id).toBe(SAVED_VIEW_PREFIX + saved.id);
   });
 
   it("edits, renames, and deletes device-local saved views without changing routing rules", async () => {
@@ -36,10 +38,14 @@ describe("useSplitInboxes", () => {
     const { result } = renderHook(() => useSplitInboxes());
     await waitFor(() => expect(result.current.loaded).toBe(true));
     await act(async () => { await result.current.createSearch({ name: "Invoices", query: "invoice", accountId: "old@example.com", inboxOnly: true, messageFilters: ["unread"] }); });
-    const id = result.current.views[0].id;
+    const id = result.current.views[0]?.id;
+    expect(id).toBeDefined();
+    if (!id) throw new Error("expected a created saved view");
     await act(async () => { await result.current.rename(id, "Bills"); });
     await act(async () => { await result.current.updateSearch(id, { name: "Bills", query: "has:attachment", accountId: null, inboxOnly: false, messageFilters: ["starred"] }); });
     const view = result.current.views[0];
+    expect(view).toBeDefined();
+    if (!view) throw new Error("expected a saved view");
     expect(isSavedSearchView(view) && view.savedSearch).toEqual(expect.objectContaining({ name: "Bills", query: "has:attachment", accountId: null, inboxOnly: false, messageFilters: ["starred"] }));
     await act(async () => { await result.current.remove(id); });
     expect(readSavedSearches()).toEqual([]);
@@ -53,6 +59,8 @@ describe("useSplitInboxes", () => {
     const list = vi.spyOn(mailClient, "listSplitInboxes").mockResolvedValue([a, b]);
     vi.spyOn(mailClient, "reorderSplitInboxes").mockResolvedValue();
     const [saved] = saveSearch({ name: "Search", query: "invoice", accountId: null, inboxOnly: false });
+    expect(saved).toBeDefined();
+    if (!saved) throw new Error("expected a saved search");
     const id = SAVED_VIEW_PREFIX + saved.id;
     const { result } = renderHook(() => useSplitInboxes());
     await waitFor(() => expect(result.current.loaded).toBe(true));

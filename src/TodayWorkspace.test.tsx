@@ -433,7 +433,10 @@ describe("TodayWorkspace", () => {
     expect(refreshSyncedData).toHaveBeenCalled();
     expect(tasks).toHaveBeenLastCalledWith(accountId ?? undefined);
     expect(screen.getByRole("button", { name: "Today's agenda" })).toHaveAttribute("aria-expanded", "false");
-    expect(calendars[0].selected).toBe(true);
+    const firstCalendar = calendars[0];
+    expect(firstCalendar).toBeDefined();
+    if (!firstCalendar) throw new Error("expected a calendar");
+    expect(firstCalendar.selected).toBe(true);
     expect(mailClient.listScheduleEvents).toHaveBeenCalledTimes(2);
     // The plan is read again with everything else.
     expect(vi.mocked(mailClient.dailyPlan).mock.calls.length).toBeGreaterThanOrEqual(2);
@@ -933,10 +936,12 @@ describe("TodayWorkspace", () => {
       renderToday();
       const plan = within(await screen.findByRole("region", { name: "Planning Inbox" }));
       const cards = await plan.findAllByRole("article");
-      expect(within(cards[0]).getByText("Carried 3 times")).toBeInTheDocument();
-      expect(within(cards[1]).getByText("Carried 1 time")).toBeInTheDocument();
-      expect(within(cards[2]).queryByText("you@example.com")).not.toBeInTheDocument();
-      expect(cards[0]).toHaveClass("today-plan-card");
+      const [firstCard, secondCard, thirdCard] = cards;
+      if (!firstCard || !secondCard || !thirdCard) throw new Error("expected plan cards");
+      expect(within(firstCard).getByText("Carried 3 times")).toBeInTheDocument();
+      expect(within(secondCard).getByText("Carried 1 time")).toBeInTheDocument();
+      expect(within(thirdCard).queryByText("you@example.com")).not.toBeInTheDocument();
+      expect(firstCard).toHaveClass("today-plan-card");
     });
 
     it("shows scheduled task and note-task blocks only on the calendar", async () => {
@@ -983,8 +988,10 @@ describe("TodayWorkspace", () => {
       expect(cards.map((card) => within(card).getByRole("button", { name: /^(Draft|Sam)/ }).textContent)).toEqual([expect.stringContaining("Draft the memo"), expect.stringContaining("Sam Ortiz")]);
       expect(within(screen.getByRole("region", { name: "Done Today" })).getByText("Send the deck")).toBeInTheDocument();
       expect(inbox().queryByText("Review the contract")).not.toBeInTheDocument();
-      expect(within(cards[0]).getByText("Note")).toBeInTheDocument();
-      expect(within(cards[1]).queryByRole("checkbox")).not.toBeInTheDocument();
+      const [firstCard, secondCard] = cards;
+      if (!firstCard || !secondCard) throw new Error("expected inbox cards");
+      expect(within(firstCard).getByText("Note")).toBeInTheDocument();
+      expect(within(secondCard).queryByRole("checkbox")).not.toBeInTheDocument();
     });
 
     it("deduplicates a completed planned task against its completion history and never treats cancelled work as completed", async () => {
@@ -1039,7 +1046,7 @@ describe("TodayWorkspace", () => {
       await cardAction("Draft the memo", "Remove from Today's Plan");
       await waitFor(() => expect(remove).toHaveBeenCalledWith("2026-10-28", "r1", "memo"));
       await waitFor(() => expect(onNotice).toHaveBeenCalledWith(expect.objectContaining({ message: "Removed “Draft the memo” from today's plan" })));
-      act(() => onNotice.mock.calls.at(-1)![0].undo());
+      await act(async () => { await onNotice.mock.calls.at(-1)![0].undo(); });
       await waitFor(() => expect(save).toHaveBeenCalledWith("2026-10-28", "## Plan\n\n- old\n", "r2"));
     });
 
@@ -1065,7 +1072,10 @@ describe("TodayWorkspace", () => {
       expect(tabs[0]).toHaveAttribute("aria-selected", "true");
       expect(inbox().getByRole("tabpanel")).toHaveAccessibleName("All");
       expect(screen.queryByRole("button", { name: "More Sources" })).not.toBeInTheDocument();
-      tabs[0].focus(); fireEvent.keyDown(tabs[0], { key: "ArrowRight" });
+      const firstTab = tabs[0];
+      expect(firstTab).toBeDefined();
+      if (!firstTab) throw new Error("expected a tab");
+      firstTab.focus(); fireEvent.keyDown(firstTab, { key: "ArrowRight" });
       expect(inbox().getByRole("tab", { name: "Tasks" })).toHaveFocus();
       fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
       expect(inbox().getByRole("tab", { name: "Emails" })).toHaveAttribute("aria-selected", "true");
@@ -1117,7 +1127,10 @@ describe("TodayWorkspace", () => {
 
       await cardAction("I'll send the report", "Add to Today's Plan");
       await waitFor(() => expect(add).toHaveBeenCalledWith(localDate(0), null, [{ kind: "link", reference: { version: 1, kind: "task", id: "made" }, label: "I'll send the report" }]));
-      expect(createTask.mock.invocationCallOrder[0]).toBeLessThan(add.mock.invocationCallOrder[0]);
+      const createOrder = createTask.mock.invocationCallOrder[0];
+      const addOrder = add.mock.invocationCallOrder[0];
+      if (createOrder === undefined || addOrder === undefined) throw new Error("expected call order");
+      expect(createOrder).toBeLessThan(addOrder);
       expect(onEditTask).toHaveBeenCalledWith(created);
     });
 
@@ -1212,7 +1225,9 @@ describe("TodayWorkspace", () => {
       return vi.mocked(mailClient.planSources).mockImplementation(async (_date, source) => {
         if (source !== kind) return { next: null, candidates: [] };
         if (!queue) throw pages;
-        return queue.length > 1 ? queue.shift()! : queue[0];
+        const page = queue.length > 1 ? queue.shift() : queue[0];
+        if (!page) throw new Error("expected a plan source page");
+        return page;
       });
     };
 
@@ -1546,7 +1561,10 @@ describe("TodayWorkspace", () => {
     it("keeps every inbox filter directly reachable from the keyboard row", async () => {
       renderToday();
       const tabs = within(screen.getByRole("tablist", { name: "Planning Inbox Filters" })).getAllByRole("tab");
-      tabs[0].focus(); fireEvent.keyDown(tabs[0], { key: "End" });
+      const firstTab = tabs[0];
+      expect(firstTab).toBeDefined();
+      if (!firstTab) throw new Error("expected a tab");
+      firstTab.focus(); fireEvent.keyDown(firstTab, { key: "End" });
       expect(inbox().getByRole("tab", { name: "Commitments" })).toHaveFocus();
       fireEvent.keyDown(document.activeElement!, { key: "ArrowLeft" });
       expect(inbox().getByRole("tab", { name: "Contacts" })).toHaveFocus();
@@ -1765,7 +1783,7 @@ describe("TodayWorkspace", () => {
         accountId: "cal@example.com", calendarId: "primary", title: "Draft the memo", start: at(10, 45).toISOString(), end: at(11, 15).toISOString(), sourceTaskId: "note:daily:2026-10-28:m1",
       })));
       await waitFor(() => expect(onNotice).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/^Booked 10:45\s?am for “Draft the memo”$/) })));
-      act(() => onNotice.mock.calls.at(-1)![0].undo());
+      await act(async () => { await onNotice.mock.calls.at(-1)![0].undo(); });
       await waitFor(() => expect(remove).toHaveBeenCalledWith(expect.objectContaining({ id: "booked" })));
     });
 
@@ -1828,7 +1846,10 @@ describe("TodayWorkspace", () => {
       const card = (await screen.findByText("Late task")).closest("article")!;
       await dragOnto(card as HTMLElement, 15);
       await waitFor(() => expect(add).toHaveBeenCalledWith("2026-10-28", null, [{ kind: "link", reference: { version: 1, kind: "task", id: "late" }, label: "Late task" }]));
-      expect(create.mock.invocationCallOrder[0]).toBeLessThan(add.mock.invocationCallOrder[0]);
+      const createOrder = create.mock.invocationCallOrder[0];
+      const addOrder = add.mock.invocationCallOrder[0];
+      if (createOrder === undefined || addOrder === undefined) throw new Error("expected call order");
+      expect(createOrder).toBeLessThan(addOrder);
       expect(create).toHaveBeenCalledWith(expect.objectContaining({ start: at(15).toISOString(), sourceTaskId: "late" }));
       await waitFor(() => expect(onNotice).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/^Booked 3:00\s?pm for “Late task” and added it to today's plan$/) })));
     });
@@ -1975,9 +1996,12 @@ describe("TodayWorkspace", () => {
       renderToday({ calendarConnected: true, calendarAccounts, workingHours, onNotice });
       await waitFor(() => expect(within(screen.getByRole("group", { name: "Day view" })).getAllByRole("button", { name: /^Check in with Ada/ })).toHaveLength(2));
       expect(inbox().queryByText("Ada Lovelace")).not.toBeInTheDocument();
-      act(() => undo());
+      await act(async () => { await undo(); });
       await waitFor(() => expect(inbox().getAllByText("Ada Lovelace")).toHaveLength(1));
-      expect(create.mock.calls[0][0]).not.toHaveProperty("sourceTaskId");
+      const firstCreate = create.mock.calls[0];
+      expect(firstCreate).toBeDefined();
+      if (!firstCreate) throw new Error("expected create call");
+      expect(firstCreate[0]).not.toHaveProperty("sourceTaskId");
     });
 
     it("books a dropped check-in as an event of its own, with no task", async () => {
@@ -1990,7 +2014,10 @@ describe("TodayWorkspace", () => {
       const card = (await screen.findByText("Ada Lovelace")).closest(".context-row")!;
       await dragOnto(card as HTMLElement, 16);
       await waitFor(() => expect(create).toHaveBeenCalledWith(expect.objectContaining({ title: "Check in with Ada Lovelace", start: at(16).toISOString() })));
-      expect(create.mock.calls[0][0]).not.toHaveProperty("sourceTaskId");
+      const firstCreate = create.mock.calls[0];
+      expect(firstCreate).toBeDefined();
+      if (!firstCreate) throw new Error("expected create call");
+      expect(firstCreate[0]).not.toHaveProperty("sourceTaskId");
     });
   });
 

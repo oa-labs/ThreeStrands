@@ -39,9 +39,12 @@ describe("drafts list selection", () => {
   it("checks every draft between two checkboxes when the second is Shift-clicked", async () => {
     render(<Harness drafts={await drafts(3)} />);
     const rows = screen.getAllByRole("option");
-    fireEvent.click(rows[0].querySelector(".row-check")!);
+    const first = rows[0];
+    const last = rows[2];
+    if (!first || !last) throw new Error("expected three draft rows");
+    fireEvent.click(first.querySelector(".row-check")!);
     expect(screen.getByText("1 selected")).toBeInTheDocument();
-    fireEvent.click(rows[2].querySelector(".row-check")!, { shiftKey: true });
+    fireEvent.click(last.querySelector(".row-check")!, { shiftKey: true });
     expect(screen.getByText("3 selected")).toBeInTheDocument();
     for (const row of rows) expect(row).toHaveTextContent("Selected for batch actions");
   });
@@ -49,7 +52,9 @@ describe("drafts list selection", () => {
   it("selects with Command-click, selects all, and clears the selection with Escape", async () => {
     const onOpen = vi.fn();
     render(<Harness drafts={await drafts(2)} onOpen={onOpen} />);
-    fireEvent.click(screen.getAllByRole("option")[0], { metaKey: true });
+    const first = screen.getAllByRole("option")[0];
+    if (!first) throw new Error("expected a draft row");
+    fireEvent.click(first, { metaKey: true });
     expect(screen.getByText("1 selected")).toBeInTheDocument();
     expect(onOpen).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Select All Drafts" }));
@@ -62,8 +67,11 @@ describe("drafts list selection", () => {
     const onOpen = vi.fn();
     render(<Harness drafts={await drafts(2)} onOpen={onOpen} />);
     const rows = screen.getAllByRole("option");
-    fireEvent.click(rows[0], { metaKey: true });
-    fireEvent.click(rows[1]);
+    const first = rows[0];
+    const second = rows[1];
+    if (!first || !second) throw new Error("expected two draft rows");
+    fireEvent.click(first, { metaKey: true });
+    fireEvent.click(second);
     expect(onOpen).toHaveBeenCalledTimes(1);
     expect(screen.getByText("0 selected")).toBeInTheDocument();
   });

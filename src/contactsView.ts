@@ -24,5 +24,5 @@ export function writeContactsView(view: ContactsView) {
 
 export function adjacentContactsView(current: ContactsView, direction: -1 | 1): ContactsView {
   const index = Math.max(0, CONTACTS_VIEWS.indexOf(current));
-  return CONTACTS_VIEWS[(index + direction + CONTACTS_VIEWS.length) % CONTACTS_VIEWS.length];
+  return CONTACTS_VIEWS[(index + direction + CONTACTS_VIEWS.length) % CONTACTS_VIEWS.length] ?? current;
 }

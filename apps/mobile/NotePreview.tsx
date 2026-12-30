@@ -14,9 +14,11 @@ function meetingParts(tokens: Token[]) {
   let title: Token[] = [];
   for (let index = 0; index < tail.length; index++) {
     const token = tail[index];
+    if (!token) continue;
     if (token.type === "text" && token.raw.startsWith(" for ")) {
       const text = token.text.slice(5);
-      title = [...(text ? [{ ...token, text, raw: token.raw.slice(5) }] : []), ...tail.slice(index + 1)];
+      const trimmed: Token = { ...token, type: "text", text, raw: token.raw.slice(5) };
+      title = [...(text ? [trimmed] : []), ...tail.slice(index + 1)];
       break;
     }
     if (token.type !== "text" || token.raw !== (attendees.length ? ", " : " met with ")) return;
@@ -25,6 +27,7 @@ function meetingParts(tokens: Token[]) {
     attendees.push(contact.tokens ?? []);
   }
   if (title.length) return { time: time.tokens ?? [], attendees, title };
+  return undefined;
 }
 
 export function renderPreview(body: string, items: NoteItem[], disabled: boolean, focused?: string, daily = false) {
@@ -84,6 +87,7 @@ export function renderPreview(body: string, items: NoteItem[], disabled: boolean
       tokenizer(source) {
         const match = expression.exec(source);
         if (match) return { type: "noteItem", raw: match[0], index: Number(match[1]) };
+        return undefined;
       },
       renderer(token) {
         const item = items[token.index as number];

@@ -47,7 +47,7 @@ function inlinePlain(line: string, includeWikiLinks = true): string {
     return -1;
   };
   while (index < chars.length) {
-    const ch = chars[index]!;
+    const ch = chars[index] ?? "";
     const next = chars[index + 1];
     if (ch === "\\" && next !== undefined && /[!-/:-@[-`{-~]/.test(next)) { out += next; index += 2; continue; }
     if (!includeWikiLinks && ch === "`") {
@@ -68,8 +68,8 @@ function inlinePlain(line: string, includeWikiLinks = true): string {
     }
     if (ch === "!" && next === "[") { index++; continue; }
     if (ch === "[") {
-      const close = squares[index + 1];
-      const end = close >= 0 && chars[close + 1] === "(" ? parens[close + 2] : -1;
+      const close = squares[index + 1] ?? -1;
+      const end = close >= 0 && chars[close + 1] === "(" ? (parens[close + 2] ?? -1) : -1;
       if (end >= 0) { out += inlinePlain(chars.slice(index + 1, close).join(""), includeWikiLinks); index = end + 1; continue; }
       out += ch; index++; continue;
     }
@@ -81,8 +81,9 @@ function inlinePlain(line: string, includeWikiLinks = true): string {
       continue;
     }
     if (ch === "<") {
-      const end = angles[index + 1], until = end < 0 ? chars.length : end;
-      if (protocols[index + 1] >= 0 && protocols[index + 1] < until) {
+      const end = angles[index + 1] ?? -1, until = end < 0 ? chars.length : end;
+      const protocolAt = protocols[index + 1] ?? -1;
+      if (protocolAt >= 0 && protocolAt < until) {
         out += chars.slice(index + 1, until).join(""); index = end < 0 ? chars.length : end + 1; continue;
       }
     }
@@ -114,7 +115,7 @@ function plainTextInner(body: string, includeWikiLinks: boolean): string {
   for (const raw of lines.slice(start)) {
     const line = raw.trim();
     if (isFence(line)) {
-      const ch = line[0]!;
+      const ch = line.charAt(0);
       let size = 0;
       while (line[size] === ch) size++;
       if (!fence) fence = { ch, size };
@@ -139,7 +140,7 @@ export function notePreview(body: string): string {
   const chars = [...text];
   if (chars.length <= NOTE_PREVIEW_CHARS) return text;
   const prefix = chars.slice(0, NOTE_PREVIEW_CHARS - 1).join("");
-  const atWordEnd = /\s/u.test(chars[NOTE_PREVIEW_CHARS - 1]);
+  const atWordEnd = /\s/u.test(chars[NOTE_PREVIEW_CHARS - 1] ?? "");
   const wholeWords = atWordEnd ? prefix : prefix.replace(/\s+\S*$/u, "");
   return `${wholeWords.trimEnd()}…`;
 }

@@ -19,7 +19,9 @@ function PrairieGrass({ palette: p, seed, night }: { palette: Palette; seed: num
   // Negative skew bends tips right (wind travels left-to-right).
   const dir = hash01(route + 2) < .5 ? -1 : 1;
   const baseLean = dir * (6 + hash01(route + 3) * 4);
-  const lastX = dir < 0 ? PRAIRIE_WHEAT[PRAIRIE_WHEAT.length - 1][0] : PRAIRIE_WHEAT[0][0];
+  const firstWheat = PRAIRIE_WHEAT[0];
+  const lastWheat = PRAIRIE_WHEAT[PRAIRIE_WHEAT.length - 1];
+  const lastX = dir < 0 ? (lastWheat?.[0] ?? 1156) : (firstWheat?.[0] ?? 46);
   const timing = (x: number, i: number) => {
     const progress = dir < 0 ? (x - 46) / (1156 - 46) : (1156 - x) / (1156 - 46);
     const wait = Math.round(lead + progress * waveSpan);
@@ -104,7 +106,7 @@ function PrairieScene({ palette: p, phase, lit, now }: SceneCtx) {
     <path fill={p.mid} opacity=".55" d="M0 441Q241 390 507 454Q827 449 1200 414V482H0Z" />
     <path d="M0 478 Q240 436 520 452 Q820 468 1200 448 V675 H0 Z" style={{ fill: p.far }} />
     <path d="M0 470 Q300 440 620 456" fill="none" strokeWidth="3.5" strokeLinecap="round" opacity="0.45" style={{ stroke: p.pale }} />
-    {[[164, 462, 0.54], [218, 458, 0.72], [258, 464, 0.48], [1004, 460, 0.58], [1062, 456, 0.74]].map(([x, y, s]) =>
+    {([[164, 462, 0.54], [218, 458, 0.72], [258, 464, 0.48], [1004, 460, 0.58], [1062, 456, 0.74]] as const).map(([x, y, s]) =>
       <Pine key={x} x={x} y={y} s={s} fill={p.near} />)}
     <path d="M0 675 V534 Q360 492 720 520 Q980 540 1200 532 V675 Z" style={{ fill: p.mid }} />
     <g fill="none" strokeWidth="3.5" strokeLinecap="round" opacity="0.4" style={{ stroke: p.near }}>

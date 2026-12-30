@@ -88,7 +88,9 @@ export function meetingLine(entry: MeetingEntry, title: string | null): string {
 
 function fenceRun(line: string) {
   const match = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(line);
-  return match ? { ch: match[2]![0]!, size: match[2]!.length, rest: match[3]! } : null;
+  if (!match) return null;
+  const marks = match[2] ?? "";
+  return { ch: marks.charAt(0), size: marks.length, rest: match[3] ?? "" };
 }
 function heading(line: string) {
   const match = /^ {0,3}(#{1,6})(?:[ \t](.*))?$/.exec(line);
@@ -96,7 +98,7 @@ function heading(line: string) {
   let content = (match[2] ?? "").trim();
   const without = content.replace(/#+$/, "");
   if (without.length < content.length && (!without || /[ \t]$/.test(without))) content = without.trimEnd();
-  return { level: match[1]!.length, key: collapse(content).toLowerCase() };
+  return { level: (match[1] ?? "").length, key: collapse(content).toLowerCase() };
 }
 
 /** Only top-level meeting entries participate, so insertion never separates
@@ -106,10 +108,11 @@ function meetingTimeOrder(line: string): number | null {
   let label: string;
   const linked = /^- \[([^\]]+)\]\(([^)]+)\)(?: |$)/.exec(line);
   if (linked) {
-    if (parseNoteReference(linked[2])?.kind !== "event") return null;
-    label = linked[1];
+    const target = linked[2];
+    if (target === undefined || parseNoteReference(target)?.kind !== "event") return null;
+    label = linked[1] ?? "";
   } else {
-    label = line.slice(2).split(/ met with | for /, 1)[0];
+    label = line.slice(2).split(/ met with | for /, 1)[0] ?? "";
   }
   label = collapse(label).toLowerCase();
   if (label === "all day") return -1;
@@ -154,7 +157,7 @@ export function insertMeetingLine(body: string, line: string): string | null {
         if (comment) { const end = text.indexOf("-->", i); if (end < 0) break; i = end + 3; comment = false; }
         else if (text.startsWith("<!--", i)) { comment = true; i += 4; }
         else if (text[i] === "\\") i += 2;
-        else if (text[i] === "`") { const size = /^`+/.exec(text.slice(i))![0].length; const close = text.indexOf("`".repeat(size), i + size); i = close < 0 ? text.length : close + size; }
+        else if (text[i] === "`") { const size = /^`+/.exec(text.slice(i))?.[0]?.length ?? 1; const close = text.indexOf("`".repeat(size), i + size); i = close < 0 ? text.length : close + size; }
         else i++;
       }
     }

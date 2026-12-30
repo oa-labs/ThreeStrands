@@ -83,7 +83,7 @@ describe("searchSuggestions", () => {
     const [ana] = suggest("from:an", { contacts });
     expect(ana).toMatchObject({ label: "Ana Diaz", detail: "ana@work.test +1", replacement: "{from:ana@work.test from:ana@home.test}" });
     // Excluding the person excludes every address.
-    expect(suggest("-from:an", { contacts })[0].replacement).toBe("-{from:ana@work.test from:ana@home.test}");
+    expect(suggest("-from:an", { contacts })[0]?.replacement).toBe("-{from:ana@work.test from:ana@home.test}");
   });
 
   it("offers user labels after label:, quoting names with spaces", () => {
@@ -132,6 +132,7 @@ describe("applySuggestion", () => {
   it("replaces only the token and adds a space after a finished term", () => {
     const query = "roadmap from:an";
     const [ana] = suggest(query, { contacts: [{ email: "ana@example.com", name: "Ana" }] });
+    if (!ana) throw new Error("expected contact suggestion");
     expect(applySuggestion(query, tokenAt(query, query.length), ana)).toEqual({
       query: "roadmap from:ana@example.com ",
       caret: 29,
@@ -140,17 +141,20 @@ describe("applySuggestion", () => {
 
   it("leaves the caret after the colon for an operator name", () => {
     const [from] = suggest("fr");
+    if (!from) throw new Error("expected operator suggestion");
     expect(applySuggestion("fr", tokenAt("fr", 2), from)).toEqual({ query: "from:", caret: 5 });
   });
 
   it("keeps the text after a token edited in the middle", () => {
     const query = "is:u roadmap";
     const [unread] = suggest(query, {}, 4);
+    if (!unread) throw new Error("expected state suggestion");
     expect(applySuggestion(query, tokenAt(query, 4), unread)).toEqual({ query: "is:unread roadmap", caret: 10 });
   });
 
   it("replaces the whole query with a recent search", () => {
     const [recent] = suggest("", { recentSearches: ["from:ana invoice"] });
+    if (!recent) throw new Error("expected recent search suggestion");
     expect(applySuggestion("", tokenAt("", 0), recent)).toEqual({ query: "from:ana invoice", caret: 16 });
   });
 });

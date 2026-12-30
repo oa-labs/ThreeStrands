@@ -48,12 +48,15 @@ describe("selected message quotes", () => {
 
   it("ignores selections outside the targeted message, across messages, and in headers", () => {
     document.body.innerHTML = '<article class="message-card-expanded" data-message-id="older"><header>Sender</header><div class="message-body-plain">Older message</div></article><article class="message-card-expanded" data-message-id="newer"><div class="message-body-plain">Newer message</div></article>';
-    const bodies = document.querySelectorAll(".message-body-plain");
+    const bodies = [...document.querySelectorAll(".message-body-plain")];
+    const olderBody = bodies[0];
+    const newerBody = bodies[1];
+    if (!olderBody || !newerBody) throw new Error("expected message bodies");
     const range = document.createRange();
-    range.selectNodeContents(bodies[0]);
+    range.selectNodeContents(olderBody);
     window.getSelection()!.addRange(range);
     expect(selectedMessageQuote("newer")).toBeNull();
-    range.setEnd(bodies[1].firstChild!, 5);
+    range.setEnd(newerBody.firstChild!, 5);
     expect(selectedMessageQuote()).toBeNull();
     range.selectNodeContents(document.querySelector("header")!);
     expect(selectedMessageQuote()).toBeNull();

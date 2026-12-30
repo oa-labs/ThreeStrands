@@ -317,8 +317,10 @@ export function spreadAcrossDays<T extends Pick<AvailabilityCandidate, "start"> 
   const picks: T[] = [];
   for (let index = 0; index < count; index += 1) {
     const daySlots = slotsByDay[count === 1 ? 0 : Math.round(index * (slotsByDay.length - 1) / (count - 1))];
+    if (!daySlots) continue;
     const afternoon = !longestFirst && index % 2 === 1 ? daySlots.find((slot) => Number(hourOf.format(new Date(slot.start))) >= Number(MIDDAY.slice(0, 2))) : undefined;
-    picks.push(afternoon ?? daySlots[0]);
+    const pick = afternoon ?? daySlots[0];
+    if (pick) picks.push(pick);
   }
   // Too few unheld times in the range: held ones fill the leading places.
   const fallback = byRank.filter((candidate) => held(candidate) && Date.parse(candidate.start) < end).slice(0, leading - picks.length);

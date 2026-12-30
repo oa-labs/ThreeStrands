@@ -82,17 +82,27 @@ describe("Markdown clipboard formatting", () => {
     expect(table).not.toBeNull();
     expect(headerCells).toHaveLength(3);
     expect(root.querySelectorAll("tbody tr")).toHaveLength(2);
-    expect(headerCells[0]).toHaveTextContent("#");
-    expect(headerCells[0].style.textAlign).toBe("left");
-    expect(headerCells[1].style.textAlign).toBe("center");
-    expect(headerCells[2].style.textAlign).toBe("right");
-    expect(bodyCells[0].querySelector("strong")).toHaveTextContent("1");
-    expect(bodyCells[1].querySelector("span")).toHaveTextContent("get-quote");
-    expect(bodyCells[2]).toHaveTextContent("6–12");
-    expect(bodyCells[4].querySelector("a")).toHaveAttribute("href", "https://example.com/notes");
+    const headerCell = (index: number) => {
+      const cell = headerCells[index];
+      if (!cell) throw new Error(`expected header cell ${index}`);
+      return cell;
+    };
+    const bodyCell = (index: number) => {
+      const cell = bodyCells[index];
+      if (!cell) throw new Error(`expected body cell ${index}`);
+      return cell;
+    };
+    expect(headerCell(0)).toHaveTextContent("#");
+    expect(headerCell(0).style.textAlign).toBe("left");
+    expect(headerCell(1).style.textAlign).toBe("center");
+    expect(headerCell(2).style.textAlign).toBe("right");
+    expect(bodyCell(0).querySelector("strong")).toHaveTextContent("1");
+    expect(bodyCell(1).querySelector("span")).toHaveTextContent("get-quote");
+    expect(bodyCell(2)).toHaveTextContent("6–12");
+    expect(bodyCell(4).querySelector("a")).toHaveAttribute("href", "https://example.com/notes");
     expect(table.style.borderCollapse).toBe("collapse");
-    expect(bodyCells[0].style.verticalAlign).toBe("top");
-    expect(bodyCells[0].style.paddingTop).toBe("4px");
+    expect(bodyCell(0).style.verticalAlign).toBe("top");
+    expect(bodyCell(0).style.paddingTop).toBe("4px");
     const stray: string[] = [];
     root.querySelectorAll("table, thead, tbody, tr").forEach((parent) => {
       parent.childNodes.forEach((child) => {
@@ -198,9 +208,12 @@ describe("clipboard HTML tables", () => {
     );
     expect(Array.from(root.querySelectorAll("p"), (node) => node.textContent)).toEqual(["Before", "After"]);
     expect(Array.from(root.querySelectorAll("thead th"), (cell) => cell.textContent)).toEqual(["#", "Epic", "Hours"]);
-    expect(root.querySelectorAll<HTMLElement>("thead th")[2].style.textAlign).toBe("right");
+    const headerCell = root.querySelectorAll<HTMLElement>("thead th")[2];
+    const bodyCell = root.querySelectorAll<HTMLElement>("tbody td")[2];
+    if (!headerCell || !bodyCell) throw new Error("expected right-aligned cells");
+    expect(headerCell.style.textAlign).toBe("right");
     expect(root.querySelector("tbody td strong")).toHaveTextContent("Hierarchy");
-    expect(root.querySelectorAll<HTMLElement>("tbody td")[2].style.textAlign).toBe("right");
+    expect(bodyCell.style.textAlign).toBe("right");
   });
 
   it("trims pretty-printed indentation at the edges of cells and paragraphs", () => {
@@ -291,9 +304,12 @@ describe("clipboard HTML tables", () => {
     expect(header.style.position).toBe("");
     expect(root.querySelector<HTMLElement>("table")!.style.borderCollapse).toBe("collapse");
     const links = Array.from(root.querySelectorAll("a"));
-    expect(links[0]).toHaveTextContent("bad");
-    expect(links[0].hasAttribute("href")).toBe(false);
-    expect(links[1]).toHaveAttribute("href", "https://example.com");
+    const firstLink = links[0];
+    const secondLink = links[1];
+    if (!firstLink || !secondLink) throw new Error("expected links");
+    expect(firstLink).toHaveTextContent("bad");
+    expect(firstLink.hasAttribute("href")).toBe(false);
+    expect(secondLink).toHaveAttribute("href", "https://example.com");
   });
 
   it("removes hidden content", () => {
@@ -443,7 +459,9 @@ describe("list marker shortcuts", () => {
     const editor = document.createElement("div");
     editor.innerHTML = "<p>Intro</p><p>1.</p><p>Outro</p>";
     document.body.append(editor);
-    placeCaretAtEnd(editor.querySelectorAll("p")[1].firstChild!);
+    const secondParagraph = editor.querySelectorAll("p")[1];
+    if (!secondParagraph) throw new Error("expected second paragraph");
+    placeCaretAtEnd(secondParagraph.firstChild!);
 
     expect(applyListShortcut(editor)).toBe(true);
     expect(editor.innerHTML).toBe("<p>Intro</p><ol><li><br></li></ol><p>Outro</p>");
@@ -669,6 +687,7 @@ it("keeps tables in compose HTML with fixed styles and strips unsafe attributes 
   const table = container.querySelector<HTMLElement>("table")!;
   const [item, owner] = Array.from(container.querySelectorAll<HTMLElement>("th"));
   const [clubs, sam] = Array.from(container.querySelectorAll<HTMLElement>("td"));
+  if (!item || !owner || !clubs || !sam) throw new Error("expected table cells");
 
   expect(table).not.toBeNull();
   expect(item).toHaveTextContent("Item");
@@ -863,8 +882,12 @@ describe("reply citations", () => {
     const container = document.createElement("div");
     container.innerHTML = html;
     expect(container.querySelector("div")?.hasAttribute("type")).toBe(false);
-    expect(container.querySelectorAll("blockquote")[0].hasAttribute("type")).toBe(false);
-    expect(container.querySelectorAll("blockquote")[1].getAttribute("type")).toBe("cite");
+    const blockquotes = [...container.querySelectorAll("blockquote")];
+    const firstQuote = blockquotes[0];
+    const secondQuote = blockquotes[1];
+    if (!firstQuote || !secondQuote) throw new Error("expected blockquotes");
+    expect(firstQuote.hasAttribute("type")).toBe(false);
+    expect(secondQuote.getAttribute("type")).toBe("cite");
     expect(html).not.toMatch(/url\(|position|tracker/);
     expect(sanitizeComposeHtml(html)).toBe(html);
   });

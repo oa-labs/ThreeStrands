@@ -153,7 +153,10 @@ describe("SigningSettingsList", () => {
     expect(importButtons).toHaveLength(2);
     expect(screen.queryByRole("button", { name: "Remove Certificate" })).not.toBeInTheDocument();
 
-    await act(async () => { fireEvent.click(importButtons[0]); });
+    const firstImport = importButtons[0];
+    expect(firstImport).toBeDefined();
+    if (!firstImport) throw new Error("expected import button");
+    await act(async () => { fireEvent.click(firstImport); });
     expect(await screen.findByRole("dialog", { name: "Import Signing Certificate" })).toBeVisible();
     expect(screen.getByText(/alice\.p12/)).toBeVisible();
     const password = screen.getByLabelText("Password");

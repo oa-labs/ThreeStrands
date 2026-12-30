@@ -40,7 +40,10 @@ describe("SenderFeedback", () => {
     expect(screen.queryByRole("button", { name: "Forget Confirmation" })).not.toBeInTheDocument();
     expect(container.querySelector(".context-sender-feedback > .context-sender-actions")).toBeNull();
     expect(screen.getByText("Remembered Senders")).toBeInTheDocument();
-    fireEvent.click(screen.getAllByRole("button", { name: /Forget Confirmation for/ })[1]);
+    const forgetButtons = screen.getAllByRole("button", { name: /Forget Confirmation for/ });
+    const secondForget = forgetButtons[1];
+    if (!secondForget) throw new Error("expected a second Forget Confirmation button");
+    fireEvent.click(secondForget);
     await waitFor(() => expect(mailClient.forgetSenderDelivery).toHaveBeenCalledWith("p2"));
   });
 });

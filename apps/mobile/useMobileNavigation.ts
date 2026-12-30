@@ -102,10 +102,12 @@ export function useMobileNavigation() {
     // Restore the tab's detail path so both the toolbar and Android Back
     // return through the same screens and scroll positions as before.
     const trail = [saved];
-    while (trail[0].page.screen !== screen && trail[0].parent !== undefined) {
-      const parent = entries.current.get(trail[0].parent);
+    let head = saved;
+    while (head.page.screen !== screen && head.parent !== undefined) {
+      const parent = entries.current.get(head.parent);
       if (!parent || parent.workspace !== screen) break;
       trail.unshift(parent);
+      head = parent;
     }
     rememberScroll();
     for (const item of trail) window.history.pushState(item, "");

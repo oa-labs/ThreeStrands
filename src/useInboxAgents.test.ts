@@ -114,7 +114,10 @@ describe("useInboxAgents", () => {
 
   it("resolves each proposal in an archive batch", async () => {
     const snapshot = sampleSnapshot();
-    snapshot.proposals.push({ ...snapshot.proposals[0], id: "prop-2" });
+    const firstProposal = snapshot.proposals[0];
+    expect(firstProposal).toBeDefined();
+    if (!firstProposal) throw new Error("expected proposal");
+    snapshot.proposals.push({ ...firstProposal, id: "prop-2" });
     vi.spyOn(mailClient, "getInboxAgentsSnapshot").mockResolvedValue(snapshot);
     const accept = vi.spyOn(mailClient, "resolveInboxAgentProposal").mockResolvedValue();
 
@@ -320,7 +323,7 @@ describe("readCurrentAiRunConfig", () => {
     localStorage.clear();
   });
 
-  it("includes main and fast model prices with user overrides taking precedence over catalog prices", () => {
+  it("includes main and fast model prices with user overrides taking precedence over catalog prices", async () => {
     saveAiProvider("openrouter");
     saveAiModel("main/model");
     saveAiFastModel("fast/model");
@@ -328,7 +331,7 @@ describe("readCurrentAiRunConfig", () => {
       { id: "main/model", label: null, price: { inputPerMillion: 3, outputPerMillion: 15 } },
       { id: "fast/model", label: null, price: { inputPerMillion: 0.5, outputPerMillion: 1.5 } },
     ]);
-    saveAiPrice("openrouter", "main/model", { inputPerMillion: 4, outputPerMillion: 20 });
+    await saveAiPrice("openrouter", "main/model", { inputPerMillion: 4, outputPerMillion: 20 });
 
     expect(readCurrentAiRunConfig()).toEqual({
       provider: "openrouter",
@@ -341,12 +344,12 @@ describe("readCurrentAiRunConfig", () => {
     });
   });
 
-  it("preserves zero-dollar model prices instead of coercing them to null", () => {
+  it("preserves zero-dollar model prices instead of coercing them to null", async () => {
     saveAiProvider("openrouter");
     saveAiModel("free/model");
     saveAiFastModel("free/fast");
-    saveAiPrice("openrouter", "free/model", { inputPerMillion: 0, outputPerMillion: 0 });
-    saveAiPrice("openrouter", "free/fast", { inputPerMillion: 0, outputPerMillion: 0 });
+    await saveAiPrice("openrouter", "free/model", { inputPerMillion: 0, outputPerMillion: 0 });
+    await saveAiPrice("openrouter", "free/fast", { inputPerMillion: 0, outputPerMillion: 0 });
 
     expect(readCurrentAiRunConfig()).toMatchObject({
       modelPrice: { inputPerMillion: 0, outputPerMillion: 0 },
@@ -354,14 +357,14 @@ describe("readCurrentAiRunConfig", () => {
     });
   });
 
-  it("resolves custom endpoint prices scoped to the active endpoint with the legacy fallback", () => {
+  it("resolves custom endpoint prices scoped to the active endpoint with the legacy fallback", async () => {
     saveAiProvider("custom");
     saveAiModel("main");
     saveAiFastModel("fast");
     saveAiCustomEndpoints([{ id: "ep1", name: "Local", endpoint: "http://localhost:8080/v1" }]);
     saveAiCustomEndpointId("ep1");
-    saveAiPrice("custom", "main", { inputPerMillion: 1, outputPerMillion: 2 });
-    saveAiPrice("custom", "fast", { inputPerMillion: 3, outputPerMillion: 4 }, "ep1");
+    await saveAiPrice("custom", "main", { inputPerMillion: 1, outputPerMillion: 2 });
+    await saveAiPrice("custom", "fast", { inputPerMillion: 3, outputPerMillion: 4 }, "ep1");
 
     expect(readCurrentAiRunConfig()).toMatchObject({
       provider: "custom",
@@ -371,18 +374,18 @@ describe("readCurrentAiRunConfig", () => {
     });
   });
 
-  it("returns null for unpriced models and does not leak main model price into a distinct fast model", () => {
+  it("returns null for unpriced models and does not leak main model price into a distinct fast model", async () => {
     saveAiProvider("openrouter");
     saveAiModel("priced/main");
     saveAiFastModel("unpriced/fast");
-    saveAiPrice("openrouter", "priced/main", { inputPerMillion: 2, outputPerMillion: 8 });
+    await saveAiPrice("openrouter", "priced/main", { inputPerMillion: 2, outputPerMillion: 8 });
 
     expect(readCurrentAiRunConfig()).toMatchObject({
       modelPrice: { inputPerMillion: 2, outputPerMillion: 8 },
       fastModelPrice: null,
     });
 
-    saveAiPrice("openrouter", "priced/main", null);
+    await saveAiPrice("openrouter", "priced/main", null);
     saveAiFastModel("");
 
     expect(readCurrentAiRunConfig()).toMatchObject({
@@ -618,14 +621,20 @@ describe("Inbox Assistants AI config sync", () => {
       { initialProps: { open: true } },
     );
     await waitFor(() => expect(sync).toHaveBeenCalledTimes(1));
-    expect(sync.mock.calls[0][0]).toMatchObject({ provider: "openai" });
+    const firstSyncCall = sync.mock.calls[0];
+    expect(firstSyncCall).toBeDefined();
+    if (!firstSyncCall) throw new Error("expected first sync call");
+    expect(firstSyncCall[0]).toMatchObject({ provider: "openai" });
 
     // Direct localStorage write emits no in-process notification (as an external
     // edit or unhooked write would), so Settings close is the reconciliation point.
     localStorage.setItem("threestrands.settings.ai.provider", "none");
     rerender({ open: false });
     await waitFor(() => expect(sync).toHaveBeenCalledTimes(2));
-    expect(sync.mock.calls[1][0]).toBeNull();
+    const secondSyncCall = sync.mock.calls[1];
+    expect(secondSyncCall).toBeDefined();
+    if (!secondSyncCall) throw new Error("expected second sync call");
+    expect(secondSyncCall[0]).toBeNull();
   });
 
   it("stops backoff timers and storage/focus listeners after the last hook unmounts", async () => {
@@ -675,7 +684,10 @@ describe("Inbox Assistants AI config sync", () => {
 
     renderHook(() => useInboxAgents(null, false));
     await waitFor(() => expect(sync).toHaveBeenCalledTimes(1));
-    expect(sync.mock.calls[0][0]).toMatchObject({ provider: "openai", model: "gpt-4o-mini" });
+    const firstSyncCall = sync.mock.calls[0];
+    expect(firstSyncCall).toBeDefined();
+    if (!firstSyncCall) throw new Error("expected first sync call");
+    expect(firstSyncCall[0]).toMatchObject({ provider: "openai", model: "gpt-4o-mini" });
 
     await act(async () => {
       saveAiProvider("none");
@@ -686,6 +698,9 @@ describe("Inbox Assistants AI config sync", () => {
       resolveFirst();
     });
     await waitFor(() => expect(sync).toHaveBeenCalledTimes(2));
-    expect(sync.mock.calls[1][0]).toBeNull();
+    const secondSyncCall = sync.mock.calls[1];
+    expect(secondSyncCall).toBeDefined();
+    if (!secondSyncCall) throw new Error("expected second sync call");
+    expect(secondSyncCall[0]).toBeNull();
   });
 });

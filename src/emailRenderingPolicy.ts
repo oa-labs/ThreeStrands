@@ -183,7 +183,9 @@ const cssLength = new RegExp(`^(-?)(${cssNumber})(${lengthUnit}|%)$`, "i");
 
 /** Whether `amount` of an absolute `unit` stays within `pxLimit` CSS pixels. */
 function absoluteWithin(amount: number, unit: string, pxLimit: number): boolean {
-  const [numerator, denominator] = ABSOLUTE_UNIT_PX[unit];
+  const ratio = ABSOLUTE_UNIT_PX[unit];
+  if (!ratio) return false;
+  const [numerator, denominator] = ratio;
   return amount * numerator <= pxLimit * denominator;
 }
 
@@ -193,7 +195,7 @@ function boundedLength(value: string, options: { allowNegative?: boolean; allowP
   const match = trimmed.match(cssLength);
   if (!match) return null;
   const amount = Number(match[2]);
-  const unit = match[3];
+  const unit = match[3] ?? "";
   if (!Number.isFinite(amount) || (match[1] === "-" && !options.allowNegative)) return null;
   if (unit === "%") {
     return options.allowPercentage && amount <= EMAIL_CSS_LIMITS.maxPercentage ? trimmed : null;
@@ -211,7 +213,7 @@ function fontSize(value: string): string | null {
   if (!match || match[1] === "-") return null;
   const amount = Number(match[2]);
   if (!Number.isFinite(amount)) return null;
-  const unit = match[3];
+  const unit = match[3] ?? "";
   if (unit in ABSOLUTE_UNIT_PX) return absoluteWithin(amount, unit, EMAIL_CSS_LIMITS.maxFontSizePx) ? trimmed : null;
   const limit = unit === "%" ? EMAIL_CSS_LIMITS.maxFontSizePercentage : EMAIL_CSS_LIMITS.maxFontSizeRelative;
   return amount <= limit ? trimmed : null;
@@ -249,7 +251,7 @@ function border(value: string): string | null {
   const ordered = trimmed.match(orderedBorder);
   // Width-style-color is how browsers serialize the shorthand (and how its
   // colors gain spaces, e.g. `rgb(1, 2, 3)`); its width obeys the same limit.
-  if (ordered) return boundedLength(ordered[1]) !== null && (!ordered[3] || safeColor.test(ordered[3])) ? trimmed : null;
+  if (ordered) return boundedLength(ordered[1] ?? "") !== null && (!ordered[3] || safeColor.test(ordered[3])) ? trimmed : null;
   const parts = trimmed.split(/\s+/);
   if (parts.length > 3) return null;
   const styles = new Set(["none", "solid", "dashed", "dotted", "double", "groove", "ridge", "inset", "outset"]);
@@ -356,7 +358,8 @@ function backgroundPosition(value: string): string | null {
 }
 function backgroundSize(value: string): string | null {
   const parts = value.trim().toLowerCase().split(/\s+/);
-  if (parts.length === 1 && /^(?:cover|contain)$/.test(parts[0])) return parts[0];
+  const first = parts[0];
+  if (parts.length === 1 && first !== undefined && /^(?:cover|contain)$/.test(first)) return first;
   if (parts.length > 2) return null;
   const valid = parts.every((part) => part === "auto" || boundedLength(part, { allowPercentage: true }) !== null);
   return valid ? parts.join(" ") : null;
@@ -373,7 +376,7 @@ function backgroundTokens(value: string, separator: "comma" | "space"): string[]
   let depth = 0;
   let start = 0;
   for (let i = 0; i < value.length; i++) {
-    const char = value[i];
+    const char = value.charAt(i);
     if (char === "(") depth++;
     if (char === ")" && --depth < 0) return null;
     if (depth === 0 && (separator === "comma" ? char === "," : /\s/.test(char))) {
@@ -397,21 +400,21 @@ function backgroundGradient(value: string): string | null {
   const trimmed = value.trim().toLowerCase();
   const match = trimmed.match(/^(?:repeating-)?(linear|radial)-gradient\((.*)\)$/);
   if (!match) return null;
-  const args = backgroundTokens(match[2], "comma");
+  const args = backgroundTokens(match[2] ?? "", "comma");
   if (!args) return null;
-  const first = args[0];
+  const first = args[0] ?? "";
   const linearDirection = gradientAngle(first)
     || /^to (?:left|right|top|bottom)(?: (?:left|right|top|bottom))?$/.test(first);
   const radialDirection = /^(?:(?:circle|ellipse)(?: (?:closest-side|farthest-side|closest-corner|farthest-corner))?|(?:closest-side|farthest-side|closest-corner|farthest-corner))(?: at .+)?$/.test(first)
     || /^at .+$/.test(first);
   if (match[1] === "linear" ? linearDirection : radialDirection) {
-    if (match[1] === "radial" && first.includes("at ") && backgroundPosition(first.split("at ")[1]) === null) return null;
+    if (match[1] === "radial" && first.includes("at ") && backgroundPosition(first.split("at ")[1] ?? "") === null) return null;
     args.shift();
   }
   if (args.length < 2) return null;
   for (const stop of args) {
     const tokens = backgroundTokens(stop, "space");
-    if (!tokens || tokens.length < 1 || tokens.length > 3 || !safeColor.test(tokens[0])) return null;
+    if (!tokens || tokens.length < 1 || tokens.length > 3 || !safeColor.test(tokens[0] ?? "")) return null;
     if (!tokens.slice(1).every((token) => boundedLength(token, { allowNegative: true, allowPercentage: true }) !== null)) return null;
   }
   return trimmed;
@@ -526,7 +529,7 @@ const validators: Record<string, Validator> = {
     const trimmed = value.trim().toLowerCase();
     if (/^(none|auto|initial|inherit)$/.test(trimmed)) return trimmed;
     const parts = trimmed.split(/\s+/);
-    if (parts.length < 1 || parts.length > 3 || unitlessFactor(parts[0]) === null) return null;
+    if (parts.length < 1 || parts.length > 3 || unitlessFactor(parts[0] ?? "") === null) return null;
     if (parts[1] !== undefined && unitlessFactor(parts[1]) === null) return null;
     if (parts[2] !== undefined && !flexBasisToken.test(parts[2])) return null;
     if (parts[2] !== undefined && !/^(?:auto|content|0)$/.test(parts[2]) && boundedLength(parts[2], { allowPercentage: true }) === null) return null;
@@ -551,7 +554,11 @@ const validators: Record<string, Validator> = {
   left: layoutLength({ allowNegative: true, allowPercentage: true }),
   font: (value) => {
     const match = value.trim().toLowerCase().match(fontShorthand);
-    if (!match || fontSize(match[1]) === null || (match[2] && lineHeight(match[2]) === null) || !safeFontFamily.test(match[3])) return null;
+    if (!match) return null;
+    const size = match[1];
+    const lineHeightPart = match[2];
+    const family = match[3];
+    if (size === undefined || family === undefined || fontSize(size) === null || (lineHeightPart && lineHeight(lineHeightPart) === null) || !safeFontFamily.test(family)) return null;
     return value.trim().toLowerCase();
   },
 };
@@ -603,7 +610,9 @@ function canonicalDecimal(integer: string, fraction = ""): string {
 export function sanitizeHtmlDimension(value: string, allowPercent: boolean): string | null {
   const match = LEGACY_DIMENSION.exec(value);
   if (!match) return null;
-  const [, integer, fraction, percent] = match;
+  const integer = match[1] ?? "";
+  const fraction = match[2] ?? "";
+  const percent = match[3];
   const number = canonicalDecimal(integer, fraction);
   const amount = Number(number);
   if (!Number.isFinite(amount)) return null;
@@ -620,7 +629,9 @@ export function sanitizeHtmlDimension(value: string, allowPercent: boolean): str
  */
 export function sanitizeHtmlCellPadding(value: string): string | null {
   if (value === "") return null;
-  const [, sign, digits] = LEGACY_INTEGER.exec(value)!;
+  const match = LEGACY_INTEGER.exec(value);
+  const sign = match?.[1] ?? "";
+  const digits = match?.[2] ?? "";
   if (!digits || sign === "-") return "0";
   const number = canonicalDecimal(digits);
   return Number(number) <= EMAIL_CSS_LIMITS.maxAbsolutePx ? number : null;
@@ -636,7 +647,9 @@ export const EMAIL_LEGACY_FONT_SIZE = { min: 1, max: 7, relativeBase: 3 } as con
  * a value with no digits or one whose size falls outside 1–7.
  */
 export function sanitizeHtmlFontSize(value: string): string | null {
-  const [, sign, digits] = LEGACY_INTEGER.exec(value)!;
+  const match = LEGACY_INTEGER.exec(value);
+  const sign = match?.[1] ?? "";
+  const digits = match?.[2] ?? "";
   if (!digits) return null;
   const amount = Number(digits);
   const size = sign === "+" ? EMAIL_LEGACY_FONT_SIZE.relativeBase + amount
@@ -682,7 +695,8 @@ function declaredImagePixels(css: string | null, attribute: string | null): stri
   const declared = css?.trim().toLowerCase() || attribute?.trim() || "";
   const match = /^(\d+(?:\.\d+)?)(px)?$/.exec(declared);
   if (!match || (css?.trim() && !match[2])) return null;
-  return Number(match[1]) > 0 ? match[1] : null;
+  const pixels = match[1] ?? "";
+  return Number(pixels) > 0 ? pixels : null;
 }
 
 export function isAllowedCssProperty(property: string): boolean {
@@ -711,7 +725,7 @@ export function parseInlineRasterDataUri(
   const trimmed = value.trim();
   const prefixMatch = trimmed.match(INLINE_RASTER_DATA_URI_PREFIX);
   if (!prefixMatch) return null;
-  const rawSubtype = prefixMatch[1].toLowerCase();
+  const rawSubtype = (prefixMatch[1] ?? "").toLowerCase();
   const subtype = rawSubtype === "jpg" ? "jpeg" : rawSubtype;
   const payload = trimmed.slice(prefixMatch[0].length).replace(/\s+/g, "");
   if (!payload || !BASE64_BODY.test(payload)) return null;

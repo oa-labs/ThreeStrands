@@ -133,7 +133,10 @@ describe("TranscriptDialog", () => {
     last.focus();
     fireEvent.keyDown(last, { key: "Tab" });
     expect(buttons[0]).toHaveFocus();
-    fireEvent.keyDown(buttons[0], { key: "Tab", shiftKey: true });
+    const first = buttons[0];
+    expect(first).toBeDefined();
+    if (!first) throw new Error("expected dialog button");
+    fireEvent.keyDown(first, { key: "Tab", shiftKey: true });
     expect(last).toHaveFocus();
     fireEvent.keyDown(document, { key: "Escape" });
     expect(onClose).toHaveBeenCalled();

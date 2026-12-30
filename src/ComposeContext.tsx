@@ -25,7 +25,7 @@ export function useKnownCorrespondents(accountEmails: string[], enabled = true):
     const emails = key ? key.split("\n") : [];
     let active = true;
     Promise.all(emails.map((email) => mailClient.listContactSuggestions(email, "", KNOWN_ADDRESS_LIMIT)))
-      .then((lists) => { if (active) setLoaded({ key, known: Object.fromEntries(emails.map((email, index) => [email, knownAddressMap(lists[index])])) }); })
+      .then((lists) => { if (active) setLoaded({ key, known: Object.fromEntries(emails.map((email, index) => [email, knownAddressMap(lists[index] ?? [])])) }); })
       .catch((reason: unknown) => {
         logBackgroundFailure("Known correspondent lookup")(reason);
         if (active) setLoaded(null);

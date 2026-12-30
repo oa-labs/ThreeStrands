@@ -118,6 +118,7 @@ describe("copyNoteToClipboard", () => {
 
     expect(write).toHaveBeenCalledTimes(1);
     const [item] = write.mock.calls[0]![0];
+    if (!item) throw new Error("expected clipboard item");
     await expect(item.data["text/plain"]!.text()).resolves.toBe("# Groceries\n\nMilk\n");
     await expect(item.data["text/html"]!.text()).resolves.toBe("<h1>Groceries</h1><p>Milk</p>\n");
   });

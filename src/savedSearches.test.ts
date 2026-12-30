@@ -6,13 +6,14 @@ afterEach(() => { localStorage.removeItem(SAVED_SEARCHES_KEY); vi.restoreAllMock
 describe("saved searches", () => {
   it("persists the query, name, explicit scope and Inbox Only across reads", () => {
     const [saved] = saveSearch({ ...search, name: " Invoices ", query: ` ${search.query} ` });
+    if (!saved) throw new Error("expected saved search");
     expect(readSavedSearches()).toEqual([{ ...search, id: saved.id, messageFilters: [] }]);
     expect(deleteSavedSearch(saved.id)).toEqual([]);
     expect(readSavedSearches()).toEqual([]);
   });
   it("allows the same name in distinct scopes but rejects duplicates within a scope", () => {
     saveSearch({ ...search, messageFilters: ["unread", "starred"] });
-    expect(readSavedSearches()[0].messageFilters).toEqual(["unread", "starred"]);
+    expect(readSavedSearches()[0]?.messageFilters).toEqual(["unread", "starred"]);
     saveSearch({ ...search, accountId: null });
     expect(() => saveSearch({ ...search, name: " invoices " })).toThrow(/already exists/);
     expect(readSavedSearches()).toHaveLength(2);
@@ -37,15 +38,17 @@ describe("editing saved searches", () => {
   it("preserves identity and other saved searches when editing conditions and scope", async () => {
     const { updateSavedSearch } = await import("./savedSearches");
     const [first] = saveSearch(search);
+    if (!first) throw new Error("expected saved search");
     saveSearch({ ...search, name: "Other" });
     const next = updateSavedSearch(first.id, { name: "All bills", query: "has:attachment", accountId: null, inboxOnly: false, messageFilters: ["starred"] });
     expect(next[0]).toEqual({ id: first.id, name: "All bills", query: "has:attachment", accountId: null, inboxOnly: false, messageFilters: ["starred"] });
-    expect(next[1].name).toBe("Other");
+    expect(next[1]?.name).toBe("Other");
     expect(readSavedSearches()).toEqual(next);
   });
   it("retains the old definition on duplicate names or write failure", async () => {
     const { updateSavedSearch } = await import("./savedSearches");
     const [first] = saveSearch(search);
+    if (!first) throw new Error("expected saved search");
     saveSearch({ ...search, name: "Other" });
     const before = readSavedSearches();
     expect(() => updateSavedSearch(first.id, { name: "other" })).toThrow(/already exists/);

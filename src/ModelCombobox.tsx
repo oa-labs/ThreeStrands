@@ -114,14 +114,16 @@ export function ModelCombobox({
           setActiveIndex((index) => (index <= 0 ? filtered.length - 1 : index - 1));
         }
         break;
-      case "Enter":
-        if (open && activeIndex >= 0 && activeIndex < filtered.length) {
+      case "Enter": {
+        const active = open && activeIndex >= 0 && activeIndex < filtered.length ? filtered[activeIndex] : undefined;
+        if (active) {
           event.preventDefault();
-          select(filtered[activeIndex]);
+          select(active);
         } else {
           commit(draft);
         }
         break;
+      }
       case "Escape":
         if (open) {
           event.preventDefault();

@@ -98,7 +98,7 @@ export const demoSharingClient: DemoSharingClient = createDemoSharingClient((mes
     for (const [threadId, seeds] of Object.entries(dataset.messages)) {
       const index = seeds.findIndex((_seed, position) => (position === 0 ? `${threadId}-message` : `${threadId}-message-${position + 1}`) === messageId);
       if (index < 0) continue;
-      const attachment = seeds[index].attachments?.find((candidate) => candidate.id === attachmentId);
+      const attachment = seeds[index]?.attachments?.find((candidate) => candidate.id === attachmentId);
       return attachment ? { filename: attachment.filename, size: attachment.size } : undefined;
     }
   }

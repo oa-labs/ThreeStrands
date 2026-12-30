@@ -48,9 +48,10 @@ export const INBOX_BACKDROP_SCENE_LABELS = INBOX_BACKDROP_OPTIONS.map(option => 
 export function InboxLandscape({ scene, now }: { scene: number; now: Date }) {
   const phase = skyPhase(now);
   const index = Number.isFinite(scene) ? ((Math.trunc(scene) % INBOX_LANDSCAPE_SCENES.length) + INBOX_LANDSCAPE_SCENES.length) % INBOX_LANDSCAPE_SCENES.length : 0;
-  const entry = INBOX_LANDSCAPE_SCENES[index];
-  const palette = paletteForPhase(phase, entry.pigment);
+  const entry = INBOX_LANDSCAPE_SCENES[index] ?? INBOX_LANDSCAPE_SCENES[0];
   const skyId = useId();
+  if (!entry) return null;
+  const palette = paletteForPhase(phase, entry.pigment);
   const Scene = entry.Component;
   return <svg
     className="inbox-landscape"

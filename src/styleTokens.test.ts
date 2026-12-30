@@ -27,6 +27,7 @@ describe("custom properties", () => {
     const undefinedReads: string[] = [];
     css.walkDecls((declaration) => {
       for (const [, name] of declaration.value.matchAll(/var\((--[\w-]+)/g)) {
+        if (name === undefined) throw new Error("expected a custom property name");
         if (!defined.has(name) && !components.includes(`"${name}"`)) undefinedReads.push(`${name} in ${describeDeclaration(declaration)}`);
       }
     });
@@ -103,7 +104,11 @@ describe("spacing", () => {
 
   it("aligns member-list selection marks with the dialog's search and header inset", () => {
     let gutter = "", inset = "";
-    css.walkRules(".contact-member-picker .label-list", (r) => r.walkDecls("padding", (d) => { gutter = d.value.split(" ")[1]; }));
+    css.walkRules(".contact-member-picker .label-list", (r) => r.walkDecls("padding", (d) => {
+      const second = d.value.split(" ")[1];
+      if (second === undefined) throw new Error("expected a padding shorthand");
+      gutter = second;
+    }));
     css.walkRules(".contact-member-picker .label-list > .contact-member-option", (r) => r.walkDecls("padding", (d) => { inset = d.value; }));
     const token = (value: string) => /^var\((--[\w-]+)\)$/.exec(value)?.[1] ?? "";
     expect(spacePx(token(gutter)) + spacePx(token(inset))).toBe(spacePx("--dialog-inset"));
@@ -164,9 +169,11 @@ describe("form controls", () => {
       ".imap-setup input", ".imap-setup select",
       '.imap-mailbox-mapping input:not([type="checkbox"])', ".imap-mailbox-mapping select",
     ];
+    const firstSelector = selectors[0];
+    if (firstSelector === undefined) throw new Error("expected a selector");
     const first = new Map<string, string>();
     css.walkRules((rule) => {
-      if (rule.selectors.includes(selectors[0])) rule.walkDecls((declaration) => { first.set(declaration.prop, declaration.value); });
+      if (rule.selectors.includes(firstSelector)) rule.walkDecls((declaration) => { first.set(declaration.prop, declaration.value); });
     });
     for (const selector of selectors) {
       const values = new Map<string, string>();
@@ -392,10 +399,12 @@ describe("colors", () => {
     const luminance = (hex: string) => {
       const [r, g, b] = [1, 3, 5].map((start) => Number.parseInt(hex.slice(start, start + 2), 16) / 255)
         .map((channel) => channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
+      if (r === undefined || g === undefined || b === undefined) throw new Error("expected three color channels");
       return 0.2126 * r + 0.7152 * g + 0.0722 * b;
     };
     const contrast = (left: string, right: string) => {
       const [light, dark] = [luminance(left), luminance(right)].sort((a, b) => b - a);
+      if (light === undefined || dark === undefined) throw new Error("expected two luminances");
       return (light + 0.05) / (dark + 0.05);
     };
     const expand = (hex: string) => hex.length === 4 ? `#${[...hex.slice(1)].map((digit) => digit + digit).join("")}` : hex;
@@ -422,13 +431,15 @@ describe("Today backdrop", () => {
     const luminance = (hex: string) => {
       const [r, g, b] = [1, 3, 5].map((start) => Number.parseInt(hex.slice(start, start + 2), 16) / 255)
         .map((channel) => channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
+      if (r === undefined || g === undefined || b === undefined) throw new Error("expected three color channels");
       return 0.2126 * r + 0.7152 * g + 0.0722 * b;
     };
     const contrast = (left: string, right: string) => {
       const [light, dark] = [luminance(left), luminance(right)].sort((a, b) => b - a);
+      if (light === undefined || dark === undefined) throw new Error("expected two luminances");
       return (light + 0.05) / (dark + 0.05);
     };
-    const themes: Record<string, Map<string, string>> = { dark: new Map(rootTokens), light: new Map(rootTokens) };
+    const themes = { dark: new Map(rootTokens), light: new Map(rootTokens) };
     css.walkRules(":root[data-theme=\"light\"]", (rule) => rule.walkDecls(/^--/, (declaration) => { themes.light.set(declaration.prop, declaration.value); }));
     const failures: string[] = [];
     const ratios: string[] = [];
@@ -466,16 +477,23 @@ describe("Today backdrop", () => {
       const nightBottom = tokens.get("--backdrop-night-bottom")!;
       for (const sky of [nightTop, nightBottom]) {
         const [red, green, blue] = channels(sky);
+        if (red === undefined || green === undefined || blue === undefined) throw new Error("expected three color channels");
         expect(blue).toBeGreaterThan(green);
         expect(green).toBeGreaterThan(red);
       }
       expect(luminance(nightBottom)).toBeGreaterThan(luminance(nightTop));
       for (const lit of ["--backdrop-night-star", "--backdrop-night-moon"]) expect(contrast(tokens.get(lit)!, tokens.get("--backdrop-night-bottom")!)).toBeGreaterThan(10);
       // The dedicated surround is lighter and bluer than mixing the dark sky into the workspace.
-      const blend = (color: string, share: number) => `#${channels(color).map((channel, index) => Math.round(channel * share + channels(tokens.get("--background")!)[index] * (1 - share)).toString(16).padStart(2, "0")).join("")}`;
+      const background = channels(tokens.get("--background")!);
+      const blend = (color: string, share: number) => `#${channels(color).map((channel, index) => {
+        const backdrop = background[index];
+        if (backdrop === undefined) throw new Error("expected a background channel");
+        return Math.round(channel * share + backdrop * (1 - share)).toString(16).padStart(2, "0");
+      }).join("")}`;
       const surround = blend(tokens.get("--backdrop-night-surround")!, 0.65);
       expect(luminance(surround)).toBeGreaterThan(luminance(blend(nightTop, 0.25)));
       const [red, , blue] = channels(surround);
+      if (red === undefined || blue === undefined) throw new Error("expected red and blue channels");
       expect(blue).toBeGreaterThan(red);
     }
     expect(ratios).toHaveLength(16);

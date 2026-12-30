@@ -12,7 +12,7 @@ import type { OutboxMetadata } from "./correspondence";
 import { mailClient } from "./data/client";
 import type { Account, Message } from "./domain";
 import { formatDisplayName, parseAddress, splitAddressList } from "./emailAddress";
-import { errorMessage } from "./errors";
+import { errorMessage, logBackgroundFailure } from "./errors";
 import { isInlineImageAttachment, normalizeContentId, referencedImageContentIds } from "./inlineAttachments";
 import { decodeHtmlEntities, SafeMessage, type LinkReveal } from "./SafeMessage";
 import type { PriorThreadText, ThreadTextIndex } from "./quotedHistory";
@@ -426,11 +426,12 @@ function AddressWithCopy({ address, displayName }: { address: string; displayNam
   const parsedAddress = parseAddress(address);
   const parsed = displayName ? { ...parsedAddress, name: displayName } : parsedAddress;
 
-  const handleCopy = async (event: MouseEvent) => {
+  const handleCopy = (event: MouseEvent) => {
     event.stopPropagation();
-    await navigator.clipboard.writeText(parsed.email);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1500);
+    void navigator.clipboard.writeText(parsed.email).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    }).catch(logBackgroundFailure("Copying address"));
   };
 
   return (

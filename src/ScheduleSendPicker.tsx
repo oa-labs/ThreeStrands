@@ -33,7 +33,7 @@ export function ScheduleSendPicker({ onClose, onSchedule, initialAt, initialZone
     let active = true;
     setChoices([]); setOffset(""); setError("");
     void mailClient.scheduleChoices(localTime, timeZone).then((v) => {
-      if (active) { setChoices(v); if (v.length === 1) setOffset(String(v[0].offsetSeconds)); }
+      if (active) { setChoices(v); const onlyChoice = v[0]; if (v.length === 1 && onlyChoice) setOffset(String(onlyChoice.offsetSeconds)); }
     }).catch((e: unknown) => { if (active) setError(errorMessage(e)); });
     return () => { active = false; };
   }, [localTime, timeZone]);

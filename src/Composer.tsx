@@ -154,9 +154,9 @@ export const Composer = forwardRef<ComposerHandle, {
   const readInlineImage = useCallback((attachmentId: string) => mailClient.readInlineImage(initial.id, attachmentId), [initial.id]);
 
   async function run<T>(action: () => Promise<T>) {
-    if (busyRef.current) return;
+    if (busyRef.current) return undefined;
     busyRef.current = true; setBusy(true); setError("");
-    try { return await action(); } catch (e) { setError(String(e)); }
+    try { return await action(); } catch (e) { setError(String(e)); return undefined; }
     finally { busyRef.current = false; if (mounted.current) setBusy(false); }
   }
   function close() {
@@ -177,7 +177,7 @@ export const Composer = forwardRef<ComposerHandle, {
         && bodyEditor.current?.isUntouchedEmpty()
         && (["account", "from", "sign", "to", "cc", "bcc", "subject"] as const).every((field) => saved[field] === initial[field])
         && saved.attachments.length === initial.attachments.length
-        && saved.attachments.every((attachment, index) => attachment.id === initial.attachments[index].id)
+        && saved.attachments.every((attachment, index) => attachment.id === initial.attachments[index]?.id)
         && (!saved.signature?.html.trim() || saved.signature.automatic);
       if (isEmpty || untouchedResponse) await mailClient.discardDraft(saved.id);
       else void mailClient.pushDraft(saved.id).catch(logBackgroundFailure("Draft push on close"));
@@ -711,11 +711,11 @@ export const Composer = forwardRef<ComposerHandle, {
               />
             </label>
             <div className="reply-assist-intents" role="group" aria-label="Reply intent">
-              {[
+              {([
                 ["Answer questions", "Answer the sender's questions with facts from the conversation. Flag any question I still need to answer."],
                 ["Decline", "Decline the request politely and briefly. Avoid inventing a reason."],
                 ["Ask for clarification", "Ask a concise question about the information needed before I can respond."],
-              ].map(([label, instruction]) => <button className="btn btn-sm" type="button" key={label} onClick={() => setReplyInstruction(instruction)}>{label}</button>)}
+              ] as const).map(([label, instruction]) => <button className="btn btn-sm" type="button" key={label} onClick={() => setReplyInstruction(instruction)}>{label}</button>)}
             </div>
             {replyAssistInstruction ? <p className="reply-assist-task-context"><strong>Task-derived instruction:</strong> {replyAssistInstruction}</p> : null}
             {replyAssistContext ? (

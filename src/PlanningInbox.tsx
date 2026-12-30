@@ -57,7 +57,12 @@ export function interleaveInboxCategories(entries: InboxEntry[]): InboxEntry[] {
   const groups = (["tasks", "emails", "contacts"] as const).map((category) => entries.filter((entry) => entry.category === category));
   const result: InboxEntry[] = [];
   const length = Math.max(0, ...groups.map((group) => group.length));
-  for (let index = 0; index < length; index++) for (const group of groups) if (group[index]) result.push(group[index]);
+  for (let index = 0; index < length; index++) {
+    for (const group of groups) {
+      const entry = group[index];
+      if (entry) result.push(entry);
+    }
+  }
   return result;
 }
 
@@ -169,6 +174,7 @@ export function PlanningInbox({ ref, entries, commitments = [], hasContacts = tr
     }
     const nextIndex = Math.min(previous.index, items.length - 1);
     const next = items[nextIndex];
+    if (!next) return;
     lastSelected.current = { id: next.id, index: nextIndex };
     if (document.activeElement === document.body) focusSelected.current = true;
     setSelectedId(next.id);
@@ -219,6 +225,7 @@ export function PlanningInbox({ ref, entries, commitments = [], hasContacts = tr
   const cycleFilter = (direction: -1 | 1) => {
     const at = FILTERS.findIndex((candidate) => candidate.id === filter);
     const next = FILTERS[(at + direction + FILTERS.length) % FILTERS.length];
+    if (!next) return;
     select(next.id, Boolean(tabs.current?.contains(document.activeElement)));
   };
   const moveSelection = (direction: -1 | 1) => {

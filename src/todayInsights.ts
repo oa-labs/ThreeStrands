@@ -68,11 +68,13 @@ export type PlanCapacity = {
 /** The instant of a wall-clock time in `timeZone`; a time skipped by a clock change moves to the next real minute. */
 function wallInstant(day: string, clock: string, timeZone: string): number | null {
   if (clock === "24:00") return wallInstant(shiftSchedulingDay(day, 1), "00:00", timeZone);
-  const [hours, minutes] = clock.split(":").map(Number);
+  const [hours = 0, minutes = 0] = clock.split(":").map(Number);
   for (let minute = hours * 60 + minutes; minute <= hours * 60 + minutes + 180 && minute < 24 * 60; minute += 1) {
     const text = `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
-    try { return previewScheduleChoices(`${day}T${text}`, timeZone)[0].scheduledAt; }
-    catch { /* Skipped by a clock change; try the next minute. */ }
+    try {
+      const choice = previewScheduleChoices(`${day}T${text}`, timeZone)[0];
+      if (choice) return choice.scheduledAt;
+    } catch { /* Skipped by a clock change; try the next minute. */ }
   }
   return null;
 }

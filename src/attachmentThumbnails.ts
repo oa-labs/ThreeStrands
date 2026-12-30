@@ -10,7 +10,7 @@ function encodedSize(bytes: number): number {
 }
 
 function thumbnailMimeType(mimeType: string): boolean {
-  return THUMBNAIL_MIME_TYPES.has(mimeType.split(";")[0].trim().toLowerCase());
+  return THUMBNAIL_MIME_TYPES.has((mimeType.split(";")[0] ?? "").trim().toLowerCase());
 }
 
 /**

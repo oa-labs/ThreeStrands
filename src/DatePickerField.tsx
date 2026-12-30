@@ -47,7 +47,7 @@ function monthNameMatches(token: string): number | null {
       if (foldName(name).startsWith(folded)) matches.add(month);
     }
   }
-  return matches.size === 1 ? [...matches][0] : null;
+  return matches.size === 1 ? [...matches][0] ?? null : null;
 }
 
 function isWeekdayName(token: string): boolean {
@@ -89,7 +89,10 @@ export function parseEventDate(text: string, referenceYear: number): string | nu
 
     let rest = trimmed;
     const leading = /^(\p{L}+)[\s,.]+(.+)$/us.exec(rest);
-    if (leading && isWeekdayName(leading[1])) rest = leading[2].trim();
+    if (leading) {
+      const [, weekday, remainder] = leading;
+      if (weekday !== undefined && remainder !== undefined && isWeekdayName(weekday)) rest = remainder.trim();
+    }
     if (!rest) return null;
 
     const numeric = /^(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2}|\d{4}))?$/.exec(rest);
@@ -114,12 +117,15 @@ export function parseEventDate(text: string, referenceYear: number): string | nu
     if (tokens.length < 2 || tokens.length > 3) return null;
     const monthTokens = tokens.filter((token) => /^\p{L}+$/u.test(token));
     if (monthTokens.length !== 1) return null;
-    const month = monthNameMatches(monthTokens[0]);
+    const monthToken = monthTokens[0];
+    if (monthToken === undefined) return null;
+    const month = monthNameMatches(monthToken);
     if (month === null) return null;
-    const numbers = tokens.filter((token) => token !== monthTokens[0]);
-    if (numbers.length < 1 || numbers.length > 2 || !/^\d{1,2}$/.test(numbers[0])) return null;
+    const numbers = tokens.filter((token) => token !== monthToken);
+    const dayToken = numbers[0];
+    if (dayToken === undefined || numbers.length > 2 || !/^\d{1,2}$/.test(dayToken)) return null;
     const year = eventYear(numbers[1], referenceYear);
-    return year === null ? null : eventDateCandidate(year, month + 1, Number(numbers[0]));
+    return year === null ? null : eventDateCandidate(year, month + 1, Number(dayToken));
   } catch {
     return null;
   }

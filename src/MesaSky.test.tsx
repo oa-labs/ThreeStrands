@@ -22,11 +22,15 @@ it("thins out Mesa flights at twilight and clears the sky for meteors at night",
     const birds = container.querySelectorAll<SVGGElement>(".vista-flight");
     sizes.add(birds.length);
     if (pass) {
-      const gap = parseFloat(birds[0].style.getPropertyValue("--takeoff"));
+      const first = birds[0];
+      if (!first) throw new Error("expected a bird");
+      const gap = parseFloat(first.style.getPropertyValue("--takeoff"));
       expect(gap).toBeGreaterThanOrEqual(45_000);
       expect(gap).toBeLessThanOrEqual(90_000);
     }
-    finish(birds[birds.length - 1], "vista-cross");
+    const last = birds[birds.length - 1];
+    if (!last) throw new Error("expected a bird");
+    finish(last, "vista-cross");
   }
   expect(sizes).toEqual(new Set([1, 2]));
   rerender(mesa(21));

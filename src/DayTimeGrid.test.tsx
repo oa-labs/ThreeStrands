@@ -35,9 +35,11 @@ describe("DayTimeGrid", () => {
     const { container } = renderGrid();
     const columns = container.querySelectorAll<HTMLElement>(".calendar-week-column");
     expect(columns).toHaveLength(1);
-    expect(within(columns[0]).getAllByRole("button").map((button) => button.textContent)).toEqual([expect.stringContaining("Standup"), expect.stringContaining("Review")]);
-    expect(within(columns[0]).getByRole("button", { name: /Review/ })).toHaveStyle({ top: `${11 * HOUR_HEIGHT}px`, height: `${HOUR_HEIGHT}px` });
-    const nowLine = columns[0].querySelector<HTMLElement>("[data-testid='calendar-now-indicator']");
+    const firstColumn = columns[0];
+    if (!firstColumn) throw new Error("expected a calendar column");
+    expect(within(firstColumn).getAllByRole("button").map((button) => button.textContent)).toEqual([expect.stringContaining("Standup"), expect.stringContaining("Review")]);
+    expect(within(firstColumn).getByRole("button", { name: /Review/ })).toHaveStyle({ top: `${11 * HOUR_HEIGHT}px`, height: `${HOUR_HEIGHT}px` });
+    const nowLine = firstColumn.querySelector<HTMLElement>("[data-testid='calendar-now-indicator']");
     expect(nowLine?.style.top).toBe(`${14.5 * HOUR_HEIGHT}px`);
     expect(container.querySelector(".calendar-week-day-today")).toHaveAttribute("aria-current", "date");
     expect(container.querySelector(".calendar-week-grid")).toHaveStyle({ "--calendar-day-count": "1" });
@@ -165,8 +167,11 @@ describe("DayTimeGrid", () => {
   it("shows a drop preview with its label in the previewed column", () => {
     const { container } = renderGrid({ days: [today, new Date(2026, 8, 23)], preview: { dayIndex: 1, startMinutes: 9 * 60, endMinutes: 9 * 60 + 30, label: "Plan launch" } });
     const columns = container.querySelectorAll<HTMLElement>(".calendar-week-column");
-    expect(columns[0].querySelector(".calendar-create-selection")).not.toBeInTheDocument();
-    const preview = columns[1].querySelector(".calendar-create-selection");
+    const firstColumn = columns[0];
+    const secondColumn = columns[1];
+    if (!firstColumn || !secondColumn) throw new Error("expected two calendar columns");
+    expect(firstColumn.querySelector(".calendar-create-selection")).not.toBeInTheDocument();
+    const preview = secondColumn.querySelector(".calendar-create-selection");
     expect(preview).toHaveStyle({ top: `${9 * HOUR_HEIGHT}px`, height: `${HOUR_HEIGHT / 2}px` });
     expect(preview).toHaveTextContent("Plan launch");
   });
@@ -198,7 +203,9 @@ describe("DayTimeGrid", () => {
     expect(standupBtn).toHaveAttribute("draggable", "false");
     fireEvent.pointerDown(standupBtn, { button: 0, pointerId: 1 });
     expect(onEventPointerDown).toHaveBeenCalledOnce();
-    expect(onEventPointerDown.mock.calls[0][0]).toBe(standup);
+    const firstCall = onEventPointerDown.mock.calls[0];
+    if (!firstCall) throw new Error("expected a pointerdown call");
+    expect(firstCall[0]).toBe(standup);
 
     const reviewBtn = screen.getByRole("button", { name: /Review/ });
     expect(reviewBtn).not.toHaveAttribute("data-draggable");

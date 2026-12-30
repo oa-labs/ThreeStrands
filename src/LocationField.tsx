@@ -83,7 +83,8 @@ export function LocationField({ value, disabled, onChange, visibleLabel = false,
     } else if (event.key === "Enter" && !event.metaKey && !event.ctrlKey && active >= 0) {
       // Choose rather than submit the form; Command-Return still saves.
       event.preventDefault();
-      choose(options[active].text);
+      const option = options[active];
+      if (option) choose(option.text);
     } else if (event.key === "Escape") {
       // Close the suggestions, not the dialog.
       event.preventDefault();

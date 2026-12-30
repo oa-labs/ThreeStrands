@@ -2,7 +2,7 @@
 # (tart-vm/agent-rules/AGENTS.md).
 base_branch = "master"
 worktree_root = "../dispatch-worktrees"
-validate = ["pnpm test", "pnpm lint", "pnpm exec tsc --noEmit", "pnpm exec tsc --noEmit -p site", "cargo test --manifest-path src-tauri/Cargo.toml", "cargo test --workspace"]
+validate = ["pnpm test", "pnpm lint", "pnpm lint:types", "pnpm exec tsc --noEmit", "pnpm exec tsc --noEmit -p site", "cargo test --manifest-path src-tauri/Cargo.toml", "cargo test --workspace"]
 # validate has no cargo check: src-tauri's cargo test compiles every target that
 # cargo check --all-targets checks (the lib, the app binary, and
 # the integration tests), so the check would only repeat the compile. The fast

@@ -77,10 +77,12 @@ export function editDistance(left: string, right: string, limit: number): number
     const current = [i];
     let rowMinimum = i;
     for (let j = 1; j <= right.length; j++) {
-      const cost = left[i - 1] === right[j - 1] ? 0 : 1;
-      let value = Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + cost);
-      if (i > 1 && j > 1 && left[i - 1] === right[j - 2] && left[i - 2] === right[j - 1]) {
-        value = Math.min(value, before[j - 2] + 1);
+      const leftChar = left[i - 1];
+      const rightChar = right[j - 1];
+      const cost = leftChar === rightChar ? 0 : 1;
+      let value = Math.min((previous[j] ?? 0) + 1, (current[j - 1] ?? 0) + 1, (previous[j - 1] ?? 0) + cost);
+      if (i > 1 && j > 1 && leftChar === right[j - 2] && left[i - 2] === rightChar) {
+        value = Math.min(value, (before[j - 2] ?? 0) + 1);
       }
       current.push(value);
       rowMinimum = Math.min(rowMinimum, value);
@@ -89,7 +91,7 @@ export function editDistance(left: string, right: string, limit: number): number
     before = previous;
     previous = current;
   }
-  return Math.min(previous[right.length], limit + 1);
+  return Math.min(previous[right.length] ?? limit + 1, limit + 1);
 }
 
 function splitEmail(email: string): [string, string] {
@@ -198,7 +200,10 @@ export function composeChecks({ draft, ownEmails, known, groups = null }: {
           }
         }
       }
-      if (!usedHere && others.size === 1) checks.push({ kind: "account", account: [...others][0], emails: [...new Set(emails)] });
+      if (!usedHere && others.size === 1) {
+        const [otherAccount] = others;
+        if (otherAccount !== undefined) checks.push({ kind: "account", account: otherAccount, emails: [...new Set(emails)] });
+      }
     }
   }
 

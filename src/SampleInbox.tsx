@@ -159,7 +159,7 @@ export function SampleInbox({
   onboardingPanel?: ReactNode;
 }) {
   const [threads, setThreads] = useState<Thread[]>(buildSampleThreads);
-  const [selectedId, setSelectedId] = useState<string>(SAMPLE_MESSAGES[0].id);
+  const [selectedId, setSelectedId] = useState<string>(SAMPLE_MESSAGES[0]?.id ?? "");
   const [archivedStack, setArchivedStack] = useState<string[]>([]);
   const [completedTaskIds, setCompletedTaskIds] = useState<ReadonlySet<string>>(() => new Set());
 
@@ -222,7 +222,7 @@ export function SampleInbox({
   const restoreSampleInbox = useCallback(() => {
     setThreads(buildSampleThreads());
     setArchivedStack([]);
-    setSelectedId(SAMPLE_MESSAGES[0].id);
+    setSelectedId(SAMPLE_MESSAGES[0]?.id ?? "");
   }, []);
 
   const toggleSampleTask = useCallback((taskId: string) => {

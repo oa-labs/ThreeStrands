@@ -267,6 +267,7 @@ export function Modal({
   useEscapeDismiss(dismiss);
   useLayoutEffect(() => {
     if (backdropRef.current) return registerModal(backdropRef.current, modalId);
+    return undefined;
   }, [modalId]);
 
   useEffect(() => {
@@ -318,7 +319,8 @@ export function Modal({
       return;
     }
     const first = focusable[0];
-    const last = focusable.at(-1)!;
+    const last = focusable.at(-1);
+    if (!first || !last) return;
     if (event.shiftKey && document.activeElement === first) {
       event.preventDefault();
       last.focus();

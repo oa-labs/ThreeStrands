@@ -86,8 +86,8 @@ export function FindOrCreatePicker<T>({
   const rowCount = filteredItems.length + (showCreateRow ? 1 : 0);
   const activeIndex = rowCount === 0 ? -1 : Math.min(Math.max(highlightedIndex, 0), rowCount - 1);
 
-  const activeDetails = activeIndex >= 0 && activeIndex < filteredItems.length
-    ? renderActiveItemDetails?.(filteredItems[activeIndex]) : null;
+  const activeItem = activeIndex >= 0 && activeIndex < filteredItems.length ? filteredItems[activeIndex] : undefined;
+  const activeDetails = activeItem !== undefined ? renderActiveItemDetails?.(activeItem) : null;
   const hasActiveDetails = Boolean(activeDetails);
   useLayoutEffect(() => {
     if (multiple && activeIndex >= 0) document.getElementById(`${listId}-option-${activeIndex}`)?.scrollIntoView?.({ block: "nearest" });
@@ -120,8 +120,9 @@ export function FindOrCreatePicker<T>({
     if (onCreate(query.trim()) !== false && clearOnPick) changeQuery("");
   };
   const selectRow = (index: number) => {
-    if (index < filteredItems.length) {
-      onSelect(filteredItems[index], query.trim());
+    const item = filteredItems[index];
+    if (index < filteredItems.length && item !== undefined) {
+      onSelect(item, query.trim());
       if (clearOnPick && (!multiple || query)) changeQuery("");
     } else if (showCreateRow) create();
   };

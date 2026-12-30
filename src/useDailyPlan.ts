@@ -32,6 +32,7 @@ export function useDailyPlan(date: string, refreshKey: string) {
   }, [reload, refreshKey, cancel]);
   useNoteChanges((change) => {
     if (affectsNote(change, `daily:${date}`) || affectsNoteTasks(change)) return reload();
+    return undefined;
   });
   return { plan: plan?.date === date ? plan : null, error, reload };
 }

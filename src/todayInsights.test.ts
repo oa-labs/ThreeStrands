@@ -96,7 +96,7 @@ describe("planCapacity", () => {
     ];
     const capacity = planCapacity(events, hours, utc("08:00"));
     expect(minutes(capacity)).toEqual([30, 75, 225]);
-    expect(capacity?.stretches[0].start).toEqual(utc("09:30"));
+    expect(capacity?.stretches[0]?.start).toEqual(utc("09:30"));
     expect(capacity?.bookedBlocks).toBe(1);
   });
 
@@ -104,6 +104,7 @@ describe("planCapacity", () => {
     const shape = (gap: number) => {
       const end = new Date(utc("09:00").getTime() + gap * 60_000);
       const stretch = planCapacity([busy("Next", end.toISOString().slice(11, 16), "12:00")], { timeZone: "UTC", workingWindows: [{ weekday: 1, start: "09:00", end: "12:00" }] }, utc("08:00"))!.stretches[0];
+      if (!stretch) throw new Error("expected a stretch");
       return [stretch.minutes, stretch.holdsBlock, stretch.named];
     };
     expect(shape(TASK_BLOCK_MINUTES - 1)).toEqual([29, false, false]);
@@ -117,7 +118,7 @@ describe("planCapacity", () => {
   it("reads working hours in their own zone", () => {
     const newYork: WorkingHours = { timeZone: "America/New_York", workingWindows: [{ weekday: 1, start: "09:00", end: "17:00" }] };
     const capacity = planCapacity([], newYork, new Date("2026-11-16T12:00:00Z"));
-    expect(capacity?.stretches[0].start).toEqual(new Date("2026-11-16T14:00:00Z"));
+    expect(capacity?.stretches[0]?.start).toEqual(new Date("2026-11-16T14:00:00Z"));
     expect(capacity?.freeMinutes).toBe(480);
   });
 });

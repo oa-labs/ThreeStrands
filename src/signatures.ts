@@ -69,25 +69,31 @@ export function sanitizeSignatureHtml(html: string, allowCid = false): string {
     element.removeAttribute("style");
     if (safe.cssText) element.setAttribute("style", safe.cssText);
     for (const attribute of ["width", "height", "cellspacing", "border", "colspan", "rowspan"]) {
-      if (!element.hasAttribute(attribute)) continue;
-      const value = sanitizeHtmlDimension(element.getAttribute(attribute)!, attribute === "width" || attribute === "height");
+      const raw = element.getAttribute(attribute);
+      if (raw === null) continue;
+      const value = sanitizeHtmlDimension(raw, attribute === "width" || attribute === "height");
       if (value === null) element.removeAttribute(attribute); else element.setAttribute(attribute, value);
     }
-    if (element.hasAttribute("cellpadding")) {
-      const value = sanitizeHtmlCellPadding(element.getAttribute("cellpadding")!);
+    const cellpadding = element.getAttribute("cellpadding");
+    if (cellpadding !== null) {
+      const value = sanitizeHtmlCellPadding(cellpadding);
       if (value === null) element.removeAttribute("cellpadding"); else element.setAttribute("cellpadding", value);
     }
     for (const [attribute, values] of [["align", ["left", "center", "right", "justify"]], ["valign", ["top", "middle", "bottom", "baseline"]]] as const) {
-      if (element.hasAttribute(attribute) && !values.includes(element.getAttribute(attribute)!.toLowerCase() as never)) element.removeAttribute(attribute);
+      const raw = element.getAttribute(attribute);
+      if (raw !== null && !values.includes(raw.toLowerCase() as never)) element.removeAttribute(attribute);
     }
-    if (element.hasAttribute("color") && !sanitizeCssDeclaration("color", element.getAttribute("color")!)) element.removeAttribute("color");
-    if (element.hasAttribute("size")) {
-      const size = SIGNATURE_FONT_SIZES[element.getAttribute("size")!];
+    const color = element.getAttribute("color");
+    if (color !== null && !sanitizeCssDeclaration("color", color)) element.removeAttribute("color");
+    const sizeAttribute = element.getAttribute("size");
+    if (sizeAttribute !== null) {
+      const size = SIGNATURE_FONT_SIZES[sizeAttribute];
       element.removeAttribute("size");
       if (element.tagName === "FONT" && size) element.style.fontSize = size;
     }
-    if (element.hasAttribute("face")) {
-      const family = sanitizeCssDeclaration("font-family", element.getAttribute("face")!);
+    const face = element.getAttribute("face");
+    if (face !== null) {
+      const family = sanitizeCssDeclaration("font-family", face);
       element.removeAttribute("face");
       if (family) element.style.fontFamily = family;
     }
@@ -144,7 +150,10 @@ export function readSignatureEditor(editor: HTMLElement): { html: string; text: 
       if (attribute.name === "src" || attribute.name === "data-compose-source") {
         // Keep the original source's attribute position even after a proxy
         // preview appended its temporary src. Hydration is not a user edit.
-        if (!restored.hasAttribute("src")) restored.setAttribute("src", image.dataset.composeSource!);
+        if (!restored.hasAttribute("src")) {
+          const source = image.dataset.composeSource;
+          if (source !== undefined) restored.setAttribute("src", source);
+        }
       } else restored.setAttribute(attribute.name, attribute.value);
     }
     image.replaceWith(restored);
@@ -160,8 +169,9 @@ export function readSignatureHtml(source: string, allowCid = false): { html: str
   // Only text, safe formatting and links remain before entering a live document.
   const clone = document.createElement("div"); clone.innerHTML = template.innerHTML;
   clone.querySelectorAll("a[href]").forEach((link) => {
-    const href = link.getAttribute("href")!;
-    const target = /^mailto:|^tel:/i.test(href) ? href.replace(/^(mailto:|tel:)/i, "").split("?")[0] : href;
+    const href = link.getAttribute("href");
+    if (href === null) return;
+    const target = /^mailto:|^tel:/i.test(href) ? href.replace(/^(mailto:|tel:)/i, "").split("?")[0] ?? "" : href;
     const label = link.textContent?.trim() ?? "";
     if (!label) link.textContent = target;
     // Formatting alone does not make a telephone destination different.

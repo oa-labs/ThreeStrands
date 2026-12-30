@@ -33,16 +33,16 @@ describe("useReaderMessageBodies", () => {
     expect(result.current.detail?.messages.map(({ bodyPending }) => bodyPending)).toEqual([true, true, true]);
 
     await act(async () => { active.resolve(body("Active body")); });
-    expect(result.current.detail?.messages[2].bodyText).toBe("Active body");
-    expect(result.current.detail?.messages[1].bodyPending).toBe(true);
+    expect(result.current.detail?.messages[2]?.bodyText).toBe("Active body");
+    expect(result.current.detail?.messages[1]?.bodyPending).toBe(true);
     expect(getBody.mock.calls).toEqual([["thread", "active"], ["thread", "expanded"]]);
 
     await act(async () => { expanded.resolve(body("Other body")); });
     expect(getBody).toHaveBeenCalledTimes(2);
     rerender({ ids: ["collapsed", "expanded", "active"] });
-    await waitFor(() => expect(result.current.detail?.messages[0].bodyText).toBe("Expanded later"));
+    await waitFor(() => expect(result.current.detail?.messages[0]?.bodyText).toBe("Expanded later"));
     rerender({ ids: ["active"] });
-    expect(result.current.detail?.messages[0].bodyText).toBe("Expanded later");
+    expect(result.current.detail?.messages[0]?.bodyText).toBe("Expanded later");
     expect(getBody.mock.calls.map(([, id]) => id)).toEqual(["active", "expanded", "collapsed"]);
   });
 
@@ -53,10 +53,10 @@ describe("useReaderMessageBodies", () => {
       .mockResolvedValueOnce(body("Recovered body"));
     const detail = headers("thread", ["first", "second"]);
     const { result } = renderHook(() => useReaderMessageBodies(detail, ["first", "second"]));
-    await waitFor(() => expect(result.current.detail?.messages[1].bodyText).toBe("Second body"));
+    await waitFor(() => expect(result.current.detail?.messages[1]?.bodyText).toBe("Second body"));
     expect(result.current.outcomes.get("first")).toEqual({ error: "Cannot read body" });
     act(() => result.current.retry("first"));
-    await waitFor(() => expect(result.current.detail?.messages[0].bodyText).toBe("Recovered body"));
+    await waitFor(() => expect(result.current.detail?.messages[0]?.bodyText).toBe("Recovered body"));
     expect(getBody.mock.calls.map(([, id]) => id)).toEqual(["first", "second", "first"]);
   });
 
@@ -69,9 +69,9 @@ describe("useReaderMessageBodies", () => {
       initialProps: { detail: headers("old-thread", ["message"]) },
     });
     rerender({ detail: headers("new-thread", ["message"]) });
-    await waitFor(() => expect(result.current.detail?.messages[0].bodyText).toBe("Current body"));
+    await waitFor(() => expect(result.current.detail?.messages[0]?.bodyText).toBe("Current body"));
     await act(async () => { previous.resolve(body("Old body")); });
-    expect(result.current.detail?.messages[0].bodyText).toBe("Current body");
+    expect(result.current.detail?.messages[0]?.bodyText).toBe("Current body");
   });
 
   it("loads the first body alone, then up to four remaining bodies concurrently", async () => {
@@ -102,10 +102,11 @@ describe("useReaderMessageBodies", () => {
 
     await act(async () => { first.resolve(body("First body")); });
     const loadedFirst = result.current.detail!.messages[0];
+    if (!loadedFirst) throw new Error("expected the first message");
     expect(loadedFirst.bodyText).toBe("First body");
 
     await act(async () => { second.resolve(body("Second body")); });
     expect(result.current.detail!.messages[0]).toBe(loadedFirst);
-    expect(result.current.detail!.messages[1].bodyText).toBe("Second body");
+    expect(result.current.detail!.messages[1]?.bodyText).toBe("Second body");
   });
 });

@@ -77,14 +77,14 @@ export function useCalendarSchedule({ timeMin, timeMax, timeZone }: ScheduleRequ
     const start = () => {
       stop();
       timer = window.setInterval(() => {
-        if (document.visibilityState === "visible" && document.hasFocus()) load(true);
+        if (document.visibilityState === "visible" && document.hasFocus()) void load(true);
       }, CALENDAR_POLL_INTERVAL_MS);
     };
     const resume = () => {
       if (document.visibilityState !== "visible" || !document.hasFocus()) return;
       if (foreground) return;
       foreground = true;
-      load(true);
+      void load(true);
       start();
     };
     const pause = () => { foreground = false; stop(); };

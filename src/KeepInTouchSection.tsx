@@ -69,7 +69,11 @@ export function KeepInTouchSection({ profile, onChanged }: { profile: ContactPro
       setBusy(false);
     }
   };
-  const applyInterval = (days: number | null) => run(async () => (await mailClient.setKeepInTouch([profile.id], days))[0]);
+  const applyInterval = (days: number | null) => run(async () => {
+    const [updated] = await mailClient.setKeepInTouch([profile.id], days);
+    if (!updated) throw new Error("Could not save the reminder");
+    return updated;
+  });
   const openCustom = () => {
     setCustomDays(interval === null ? "" : String(interval));
     setError(null);

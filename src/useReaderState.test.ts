@@ -600,7 +600,9 @@ describe("the message being read", () => {
       Object.defineProperty(stack, "scrollHeight", { configurable: true, value: 3000 });
       Object.defineProperty(stack, "scrollTop", { configurable: true, value: atBottom ? 2400 : 1000 });
       for (const item of three) {
-        reader.messageRefs.current.get(item.id)!.getBoundingClientRect = () => rect(tops[item.id], 500);
+        const top = tops[item.id];
+        if (top === undefined) throw new Error(`expected a layout top for ${item.id}`);
+        reader.messageRefs.current.get(item.id)!.getBoundingClientRect = () => rect(top, 500);
       }
     };
     const scroll = () => act(() => { fireEvent.scroll(stack); });

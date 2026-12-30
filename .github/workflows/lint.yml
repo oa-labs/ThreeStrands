@@ -45,6 +45,9 @@ jobs:
       - name: Lint
         run: pnpm lint
 
+      - name: Lint (type-checked)
+        run: pnpm lint:types
+
       - name: Type-check the app
         run: pnpm exec tsc --noEmit
 

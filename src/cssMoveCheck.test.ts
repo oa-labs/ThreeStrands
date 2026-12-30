@@ -16,6 +16,12 @@ function parse(css: string, path = "test.css") {
   return parseUnits([{ path, source: css }]);
 }
 
+function first<T>(items: T[]): T {
+  const item = items[0];
+  if (item === undefined) throw new Error("expected at least one item");
+  return item;
+}
+
 function compare(baseCss: string, workCss: string, coOccurrences?: ClassCoOccurrence[]): Comparison {
   return compareUnits(parse(baseCss).units, parse(workCss).units, { coOccurrences });
 }
@@ -147,15 +153,15 @@ describe("compareUnits conflicts", () => {
     const result = compare(base, work);
     expect(result.flippedPairs).toBe(1);
     expect(result.conflicts).toHaveLength(1);
-    expect(result.conflicts[0].tier).toBe("hard");
-    expect(result.conflicts[0].kind).toBe("cascade");
-    expect(result.conflicts[0].specificity).toEqual([0, 1, 0]);
-    expect(result.conflicts[0].properties).toEqual([{ a: "color", b: "color" }]);
+    expect(first(result.conflicts).tier).toBe("hard");
+    expect(first(result.conflicts).kind).toBe("cascade");
+    expect(first(result.conflicts).specificity).toEqual([0, 1, 0]);
+    expect(first(result.conflicts).properties).toEqual([{ a: "color", b: "color" }]);
     // first is the earlier-in-base unit (the red rule): base line 1, work line 2.
-    expect(result.conflicts[0].first.work).toEqual({ file: "test.css", line: 2 });
-    expect(result.conflicts[0].first.base).toEqual({ file: "test.css", line: 1 });
-    expect(result.conflicts[0].second.work).toEqual({ file: "test.css", line: 1 });
-    expect(result.conflicts[0].second.base).toEqual({ file: "test.css", line: 2 });
+    expect(first(result.conflicts).first.work).toEqual({ file: "test.css", line: 2 });
+    expect(first(result.conflicts).first.base).toEqual({ file: "test.css", line: 1 });
+    expect(first(result.conflicts).second.work).toEqual({ file: "test.css", line: 1 });
+    expect(first(result.conflicts).second.base).toEqual({ file: "test.css", line: 2 });
   });
 
   it("ignores the same swap when specificity differs", () => {
@@ -172,7 +178,7 @@ describe("compareUnits conflicts", () => {
     const result = compare(base, work);
     expect(result.flippedPairs).toBe(1);
     expect(result.conflicts).toHaveLength(1);
-    expect(result.conflicts[0].tier).toBe("hard");
+    expect(first(result.conflicts).tier).toBe("hard");
   });
 
   it("ignores moving a rule past unrelated rules", () => {
@@ -189,14 +195,14 @@ describe("compareUnits conflicts", () => {
     const work = ".beta { color: blue; }\n.alpha { color: red; }\n";
     const without = compare(base, work);
     expect(without.conflicts).toHaveLength(1);
-    expect(without.conflicts[0].tier).toBe("possible");
-    expect(without.conflicts[0].evidence).toBeNull();
+    expect(first(without.conflicts).tier).toBe("possible");
+    expect(first(without.conflicts).evidence).toBeNull();
 
     const together = compare(base, work, [
       { file: "src/Thing.tsx", line: 7, classes: ["alpha", "beta"] },
     ]);
-    expect(together.conflicts[0].tier).toBe("co-occur");
-    expect(together.conflicts[0].evidence).toEqual({
+    expect(first(together.conflicts).tier).toBe("co-occur");
+    expect(first(together.conflicts).evidence).toEqual({
       file: "src/Thing.tsx",
       line: 7,
       classes: ["alpha", "beta"],
@@ -206,7 +212,7 @@ describe("compareUnits conflicts", () => {
       { file: "src/Thing.tsx", line: 7, classes: ["alpha"] },
       { file: "src/Thing.tsx", line: 9, classes: ["beta", "gamma"] },
     ]);
-    expect(apart.conflicts[0].tier).toBe("possible");
+    expect(first(apart.conflicts).tier).toBe("possible");
   });
 
   it("ignores swaps whose subjects are provably disjoint", () => {
@@ -226,7 +232,7 @@ describe("compareUnits conflicts", () => {
     const work = ".beta { color: red; }\n.alpha { all: unset; }\n";
     const result = compare(base, work);
     expect(result.conflicts).toHaveLength(1);
-    expect(result.conflicts[0].tier).toBe("possible");
+    expect(first(result.conflicts).tier).toBe("possible");
   });
 
   it("never conflicts added or edited rules; they are not checked", () => {
@@ -235,7 +241,7 @@ describe("compareUnits conflicts", () => {
     const result = compare(base, work);
     expect(result.matchedCount).toBe(1);
     expect(result.onlyBase).toHaveLength(1);
-    expect(result.onlyBase[0].selector).toBe(".a");
+    expect(first(result.onlyBase).selector).toBe(".a");
     expect(result.onlyWork).toHaveLength(2);
     expect(result.onlyWork.map((ref) => ref.selector)).toEqual([".a", ".c"]);
     expect(result.flippedPairs).toBe(0);
@@ -248,8 +254,8 @@ describe("compareUnits conflicts", () => {
     const result = compare(base, work);
     expect(result.flippedPairs).toBe(1);
     expect(result.conflicts).toHaveLength(1);
-    expect(result.conflicts[0].tier).toBe("hard");
-    expect(result.conflicts[0].kind).toBe("keyframes");
+    expect(first(result.conflicts).tier).toBe("hard");
+    expect(first(result.conflicts).kind).toBe("keyframes");
   });
 
   it("ignores a keyframes block moving past an unrelated rule", () => {
@@ -342,8 +348,8 @@ describe("findClassCoOccurrences", () => {
     const base = ".alpha { color: red; }\n.beta { color: blue; }\n";
     const work = ".beta { color: blue; }\n.alpha { color: red; }\n";
     const result = compare(base, work, occurrences);
-    expect(result.conflicts[0].tier).toBe("co-occur");
-    expect(result.conflicts[0].evidence?.file).toBe("src/Thing.tsx");
+    expect(first(result.conflicts).tier).toBe("co-occur");
+    expect(first(result.conflicts).evidence?.file).toBe("src/Thing.tsx");
   });
 });
 

@@ -156,7 +156,7 @@ export function App() {
               const value = event.target.value as Accent;
               setAccent(value);
               saveAccent(value);
-            }}>{ACCENTS.map(value => <option key={value} value={value}>{value[0].toUpperCase() + value.slice(1)}</option>)}</select></label>
+            }}>{ACCENTS.map(value => <option key={value} value={value}>{value.charAt(0).toUpperCase() + value.slice(1)}</option>)}</select></label>
             <label className="appearance-toggle"><input type="checkbox" checked={backdrop} onChange={event => {
               setBackdrop(event.target.checked);
               writeTodayBackdrop(event.target.checked);

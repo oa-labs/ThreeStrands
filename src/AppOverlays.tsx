@@ -120,7 +120,7 @@ export function AppOverlays({
     ) : null}
     {snooze ? <SnoozeDialog
       count={snooze.targets.length}
-      initialUntil={snooze.targets.length === 1 ? snooze.targets[0].snoozedUntil : undefined}
+      initialUntil={snooze.targets.length === 1 ? snooze.targets[0]?.snoozedUntil : undefined}
       onClose={snooze.onClose}
       onSave={snooze.onSave}
     /> : null}

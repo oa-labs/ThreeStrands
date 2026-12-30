@@ -171,7 +171,7 @@ describe("AiUsageSummary", () => {
 
   it("offers Reset to Provider Price while an override differs from the listed price", async () => {
     saveAiCatalogPrices("openai", [{ id: "gpt-4o", label: null, price: { inputPerMillion: 2.4, outputPerMillion: 12 } }]);
-    saveAiPrice("openai", "gpt-4o", { inputPerMillion: 5, outputPerMillion: 10 });
+    await saveAiPrice("openai", "gpt-4o", { inputPerMillion: 5, outputPerMillion: 10 });
     vi.spyOn(mailClient, "aiUsageSummary").mockResolvedValue([]);
     render(<AiUsageSummary provider="openai" model="gpt-4o" />);
     await screen.findByText("Today");
@@ -216,8 +216,8 @@ describe("AiUsageSummary", () => {
 
   it("clears both scoped and legacy bare overrides when resetting a custom endpoint price", async () => {
     saveAiCatalogPrices("custom", [{ id: "local", label: null, price: { inputPerMillion: 0, outputPerMillion: 0 } }], "gw");
-    saveAiPrice("custom", "local", { inputPerMillion: 3, outputPerMillion: 6 });
-    saveAiPrice("custom", "local", { inputPerMillion: 5, outputPerMillion: 10 }, "gw");
+    await saveAiPrice("custom", "local", { inputPerMillion: 3, outputPerMillion: 6 });
+    await saveAiPrice("custom", "local", { inputPerMillion: 5, outputPerMillion: 10 }, "gw");
     vi.spyOn(mailClient, "aiUsageSummary").mockResolvedValue([]);
     render(<AiUsageSummary provider="custom" model="local" customEndpointId="gw" />);
     await screen.findByText("Today");
@@ -239,7 +239,7 @@ describe("AiUsageSummary", () => {
 
   it("reverts the field and estimate to the previous override when the native save fails", async () => {
     saveAiCatalogPrices("openai", [{ id: "gpt-4o", label: null, price: { inputPerMillion: 2.4, outputPerMillion: 12 } }]);
-    saveAiPrice("openai", "gpt-4o", { inputPerMillion: 2, outputPerMillion: 10 });
+    await saveAiPrice("openai", "gpt-4o", { inputPerMillion: 2, outputPerMillion: 10 });
     vi.spyOn(mailClient, "aiUsageSummary").mockResolvedValue([
       row({ requests: 1, inputTokens: 1_000_000, outputTokens: 0 }),
     ]);

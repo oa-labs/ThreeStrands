@@ -58,10 +58,10 @@ const SINGLE_WORD_NAME = /^\p{L}[\p{L}'’-]*$/u;
 
 function firstNameOf(formattedName: string): string {
   if (formattedName.split(",").length - 1 === 1) {
-    const [last, first] = formattedName.split(",").map((part) => part.trim());
+    const [last = "", first = ""] = formattedName.split(",").map((part) => part.trim());
     if (SINGLE_WORD_NAME.test(last) && SINGLE_WORD_NAME.test(first)) return first;
   }
-  return formattedName.split(/\s+/)[0].replace(/,+$/, "") || formattedName;
+  return (formattedName.split(/\s+/)[0] ?? "").replace(/,+$/, "") || formattedName;
 }
 
 // The thread list's participant line, in stored (first-appearance) order. One
@@ -83,6 +83,7 @@ export function participantLine(stored: readonly string[], ownAddresses: readonl
   const isOwn = (participant: string) => own.has(parseAddress(participant).email.toLocaleLowerCase());
   if (participants.length === 1) {
     const [only] = participants;
+    if (only === undefined) return "";
     return isOwn(only) ? "me" : formatDisplayName(parseAddress(only).name);
   }
   return participants
@@ -215,7 +216,7 @@ export function normalizeAddressList(value: string): string {
 export function normalizePastedEmailAddresses(text: string): string {
   const trimmed = text.trim();
   if (!/^mailto:/i.test(trimmed)) return text;
-  const destination = trimmed.slice("mailto:".length).split("?")[0];
+  const destination = trimmed.slice("mailto:".length).split("?")[0] ?? "";
   // Preserve literal plus signs and malformed escapes, as when opening a mailto link.
   return destination.replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
     try { return decodeURIComponent(run).replace(/[\r\n]+/g, " "); }

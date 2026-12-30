@@ -13,7 +13,8 @@ describe("native AI request controls", () => {
   it("keeps the native promise attached while cancellation is acknowledged and sends only the matching request ID", async () => {
     let rejectRequest!: (error: Error) => void;
     vi.mocked(invoke).mockImplementation((command) => command === "ai_generate_reply" ? new Promise((_,reject) => { rejectRequest=reject; }) : Promise.resolve());
-    saveAiPrice("openai","model",{inputPerMillion:2,outputPerMillion:8});
+    // The native price sync runs in the background; the request reads the local price immediately.
+    void saveAiPrice("openai","model",{inputPerMillion:2,outputPerMillion:8});
     const result = invokeAi("ai_generate_reply",{provider:"openai",model:"model",instruction:"private instruction"}, "thread-A").catch((error: unknown) => error);
     render(<AiCancelButton command="ai_generate_reply" owner="thread-A" />);
     const call = vi.mocked(invoke).mock.calls.find(([command]) => command === "ai_generate_reply")![1] as {config:{control:{requestId:string;price:unknown}}};
@@ -28,7 +29,7 @@ describe("native AI request controls", () => {
   });
   it("uses the managed native request for connection tests", async () => {
     vi.mocked(invoke).mockResolvedValue(undefined);
-    saveAiPrice("custom", "model", { inputPerMillion: 2, outputPerMillion: 8 });
+    void saveAiPrice("custom", "model", { inputPerMillion: 2, outputPerMillion: 8 });
     await testAiConnection("custom", " model ", " https://example.com ", "example");
     expect(invoke).toHaveBeenCalledWith("ai_test_connection", {
       config: {
@@ -53,7 +54,7 @@ describe("native AI request controls", () => {
     };
     await invokeAi("ai_generate_reply", { provider: "straitly", model: "m" });
     expect(priceOf()).toEqual({ inputPerMillion: 3, outputPerMillion: 15 });
-    saveAiPrice("straitly", "m", { inputPerMillion: 1, outputPerMillion: 2 });
+    void saveAiPrice("straitly", "m", { inputPerMillion: 1, outputPerMillion: 2 });
     await invokeAi("ai_generate_reply", { provider: "straitly", model: "m" });
     expect(priceOf()).toEqual({ inputPerMillion: 1, outputPerMillion: 2 });
     await invokeAi("ai_generate_reply", { provider: "straitly", model: "unlisted" });
@@ -78,8 +79,8 @@ describe("native AI request controls", () => {
     const lastSummarize = () => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "ai_summarize_thread").at(-1)![1];
     expect(lastSummarize()).toMatchObject({ config: { customEndpointId: "explicit", control: { customEndpointId: "explicit" } } });
     // Scoped custom endpoint price wins over legacy bare custom price on control.price.
-    saveAiPrice("custom", "m", { inputPerMillion: 1, outputPerMillion: 2 });
-    saveAiPrice("custom", "m", { inputPerMillion: 5, outputPerMillion: 10 }, "explicit");
+    void saveAiPrice("custom", "m", { inputPerMillion: 1, outputPerMillion: 2 });
+    void saveAiPrice("custom", "m", { inputPerMillion: 5, outputPerMillion: 10 }, "explicit");
     await invokeAi("ai_summarize_thread", { threadId: "t1", provider: "custom", model: "m", endpoint: null, reasoning: "off", customEndpointId: "explicit" });
     expect(lastSummarize()).toMatchObject({
       config: { customEndpointId: "explicit", control: { customEndpointId: "explicit", price: { inputPerMillion: 5, outputPerMillion: 10 } } },
@@ -131,7 +132,9 @@ describe("native AI request controls", () => {
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
     view.rerender(<AiCancelButton command={command} owner="A" />);
     expect(screen.getByRole("button",{name:"Cancel AI Request"})).toBeInTheDocument();
-    await act(async()=>{releases[0]();await a;});
+    const release = releases[0];
+    if (!release) throw new Error("expected a pending request");
+    await act(async()=>{release();await a;});
   });
   it("requests history only while expanded without resetting an edited budget", async () => {
     const snapshot={policy:{dailyBudgetUsd:null},day:"day",chargedUsd:0,active:[],records:[],maxConcurrent:2,maxPending:8};
@@ -190,10 +193,10 @@ describe("native AI request controls", () => {
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
     fireEvent.change(screen.getByRole("spinbutton",{name:"Daily AI Budget (USD)"}),{target:{value:"2"}});
     expect(screen.getByRole("status")).toHaveTextContent("No price yet for gpt-4o and gpt-4o-mini.");
-    act(()=>{ saveAiPrice("openai","gpt-4o",{inputPerMillion:2,outputPerMillion:8}); });
+    act(()=>{ void saveAiPrice("openai","gpt-4o",{inputPerMillion:2,outputPerMillion:8}); });
     expect(screen.getByRole("status")).toHaveTextContent("No price yet for gpt-4o-mini.");
     expect(screen.getByRole("status")).not.toHaveTextContent("gpt-4o and");
-    act(()=>{ saveAiPrice("openai","gpt-4o-mini",{inputPerMillion:0.5,outputPerMillion:2}); });
+    act(()=>{ void saveAiPrice("openai","gpt-4o-mini",{inputPerMillion:0.5,outputPerMillion:2}); });
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
   it("names the reasoning model once when the fast model matches it, and stays quiet when priced", async () => {
@@ -217,9 +220,9 @@ describe("native AI request controls", () => {
     vi.mocked(invoke).mockResolvedValue(snapshot);
     render(<AiRequestControls provider="custom" customEndpointId="gw" model="local" showActivity={false} />);
     expect(await screen.findByRole("status")).toHaveTextContent("No price yet for local.");
-    act(()=>{ saveAiPrice("custom","local",{inputPerMillion:1,outputPerMillion:2},"other"); });
+    act(()=>{ void saveAiPrice("custom","local",{inputPerMillion:1,outputPerMillion:2},"other"); });
     expect(screen.getByRole("status")).toHaveTextContent("local");
-    act(()=>{ saveAiPrice("custom","local",{inputPerMillion:1,outputPerMillion:2},"gw"); });
+    act(()=>{ void saveAiPrice("custom","local",{inputPerMillion:1,outputPerMillion:2},"gw"); });
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 });

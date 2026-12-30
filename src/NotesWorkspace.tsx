@@ -334,7 +334,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   useNoteChanges((change) => {
     setSearchRevision((value) => value + 1);
     if (change.kind === "publication") return loadPublished();
-    if (change.editor === conflictReview.current) return;
+    if (change.editor === conflictReview.current) return undefined;
     if (change.kind === "metadata") return Promise.all([loadRecent(), loadStarred()]);
 
     const open = openNoteId.current;
@@ -352,7 +352,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
       setStarred((current) => current.filter((item) => !change.ids?.includes(item.id)));
       setPublished((current) => current.filter((item) => !change.ids?.includes(item.id)));
     }
-    if (change.ids[0].startsWith("daily:") && (previous === undefined || Boolean(previous?.body.trim() && !previous.trashed) !== Boolean(note?.body.trim() && !note.trashed))) {
+    if (change.ids[0]?.startsWith("daily:") && (previous === undefined || Boolean(previous?.body.trim() && !previous.trashed) !== Boolean(note?.body.trim() && !note.trashed))) {
       setCalendarRevision((value) => value + 1);
     }
     // Wiki links can change when either the source or its target changes.
@@ -364,9 +364,10 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
       return Promise.all([loadStarred(), loadPublished(), linksChanged && loadLinks(open)]);
     }
     if (linksChanged) return loadLinks(note === null && affectsNote(change, open ?? "") ? null : open);
+    return undefined;
   });
   const pendingFocus = useRef<Extract<NotesRequest, { kind: "note" }> | null>(null);
-  useEffect(() => { loadLinks(noteId); }, [noteId, loadLinks]);
+  useEffect(() => { void loadLinks(noteId); }, [noteId, loadLinks]);
   // People: the note's contact references, then its links whose titles are
   // saved contacts' names, up to PEOPLE_LOOKUPS lookups in all.
   const linkTitles = links?.noteId === noteId ? links.links.links : null;
@@ -635,7 +636,8 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   };
   const cycleList = (direction: 1 | -1) => {
     const index = noteTabs.findIndex(({ view }) => view === listView);
-    switchList(noteTabs[(index + direction + noteTabs.length) % noteTabs.length].view);
+    const next = noteTabs[(index + direction + noteTabs.length) % noteTabs.length];
+    if (next) switchList(next.view);
   };
   const openSearch = () => {
     if (search.current) {
@@ -930,7 +932,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
         {!visibleHits && listView === "trash" && !trashed.length ? <p className="context-status">Trash is empty.</p> : null}
         <div className="notes-list-footer">
           {listView !== "trash"
-            ? <button type="button" className="btn btn-sm" onClick={() => { setListView("trash"); loadTrash(); }}>
+            ? <button type="button" className="btn btn-sm" onClick={() => { setListView("trash"); void loadTrash(); }}>
               <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />Trash{trashed.length ? <span className="notes-trash-count">{trashed.length}</span> : null}
             </button>
             : <button type="button" className="btn btn-sm" onClick={() => { setListView("notes"); }}>

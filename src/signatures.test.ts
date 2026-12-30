@@ -17,7 +17,7 @@ describe("signature content and portability", () => {
       expect(root.querySelectorAll("td")).toHaveLength(3);
       expect(root.querySelector("table")).toHaveAttribute("cellspacing", "8");
       expect(root.querySelector("img")).toHaveAttribute("width", "24");
-      expect(root.querySelectorAll("td")[1].style.paddingLeft).toBe("12px");
+      expect(root.querySelectorAll("td")[1]?.style.paddingLeft).toBe("12px");
       expect(readSignatureEditor(root).text).toContain("Logo");
     } else {
       expect(root.firstElementChild).toHaveStyle({ display: "flex", gap: "12px" });
