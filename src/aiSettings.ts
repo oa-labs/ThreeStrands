@@ -637,16 +637,24 @@ function writeAiPrices(
  * changing anything when the value is not a well-formed snapshot, so a
  * failed or mocked command never wipes local prices.
  */
-function applyAiPricesSnapshot(snapshot: unknown): boolean {
+function isAiPricesSnapshotShape(snapshot: unknown): snapshot is {
+  userPrices: Record<string, Partial<AiModelPrice>>;
+  catalogPrices: Record<string, Partial<AiModelPrice>>;
+  catalogRefreshedAt?: unknown;
+} {
   if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) return false;
-  const candidate = snapshot as { userPrices?: unknown; catalogPrices?: unknown; catalogRefreshedAt?: unknown };
+  const candidate = snapshot as { userPrices?: unknown; catalogPrices?: unknown };
   const isTable = (value: unknown): value is Record<string, Partial<AiModelPrice>> =>
     !!value && typeof value === "object" && !Array.isArray(value);
-  if (!isTable(candidate.userPrices) || !isTable(candidate.catalogPrices)) return false;
-  const catalogRefreshedAt = candidate.catalogRefreshedAt === undefined
+  return isTable(candidate.userPrices) && isTable(candidate.catalogPrices);
+}
+
+function applyAiPricesSnapshot(snapshot: unknown): boolean {
+  if (!isAiPricesSnapshotShape(snapshot)) return false;
+  const catalogRefreshedAt = snapshot.catalogRefreshedAt === undefined
     ? readAiCatalogRefreshedAt()
-    : validRefreshedAt(candidate.catalogRefreshedAt);
-  writeAiPrices(validPrices(candidate.userPrices), validPrices(candidate.catalogPrices), catalogRefreshedAt);
+    : validRefreshedAt(snapshot.catalogRefreshedAt);
+  writeAiPrices(validPrices(snapshot.userPrices), validPrices(snapshot.catalogPrices), catalogRefreshedAt);
   notifyAiPriceListeners();
   return true;
 }
@@ -656,9 +664,10 @@ function applyAiPricesSnapshot(snapshot: unknown): boolean {
  * so native commits always follow JS issue order, and adopts the returned
  * snapshot only when no newer local mutation was issued since it started.
  * The queue never rejects: a failed write (invoke rejection, or a malformed
- * snapshot where `applyAiPricesSnapshot` returns false) reports `syncError`
- * on the price snapshot and runs the caller's rollback, but never blocks or
- * poisons later queued writes. A confirmed write clears any prior syncError.
+ * snapshot failing `isAiPricesSnapshotShape`) reports `syncError` on the
+ * price snapshot and runs the caller's rollback (guarded per key, so a newer
+ * unrelated mutation never suppresses it), but never blocks or poisons
+ * later queued writes. A confirmed current write clears any prior syncError.
  */
 let priceMutationSeq = 0;
 let priceSyncQueue: Promise<void> = Promise.resolve();
@@ -684,11 +693,13 @@ function enqueueNativePriceSync(run: () => Promise<unknown>, onFailure?: () => v
   const next = priceSyncQueue.then(async () => {
     try {
       const snapshot = await run();
+      if (!isAiPricesSnapshotShape(snapshot)) {
+        fail(new Error("Native price storage returned an unexpected response."));
+        return;
+      }
       if (seq !== priceMutationSeq) return;
       priceSyncError = null;
-      if (!applyAiPricesSnapshot(snapshot)) {
-        fail(new Error("Native price storage returned an unexpected response."));
-      }
+      applyAiPricesSnapshot(snapshot);
     } catch (reason) {
       fail(reason);
     }

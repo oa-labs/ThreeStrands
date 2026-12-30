@@ -1,4 +1,4 @@
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { testAiConnection } from "./aiRequests";
 import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
@@ -537,11 +537,38 @@ describe("AI API key storage (non-Tauri fallback)", () => {
       expect(result.current.syncErrorSeq).toBeGreaterThan(0);
     });
 
+    it("rolls back a malformed snapshot even after an unrelated newer edit bumped the mutation sequence", async () => {
+      installTauriInternals();
+      const invokeMock = vi.mocked(invoke);
+      let resolveFirst!: (snapshot: unknown) => void;
+      const firstNative = new Promise<unknown>((resolve) => { resolveFirst = resolve; });
+      invokeMock.mockImplementationOnce(() => firstNative);
+      invokeMock.mockRejectedValueOnce(new Error("second failed"));
+
+      const first = saveAiPrice("openai", "first", { inputPerMillion: 5, outputPerMillion: 10 });
+      const second = saveAiPrice("openai", "second", { inputPerMillion: 3, outputPerMillion: 6 });
+      expect(readAiPrices()).toEqual({
+        "openai:first": { inputPerMillion: 5, outputPerMillion: 10 },
+        "openai:second": { inputPerMillion: 3, outputPerMillion: 6 },
+      });
+
+      await waitFor(() => expect(invokeMock).toHaveBeenCalledTimes(1));
+      resolveFirst("not-a-snapshot");
+      await expect(first).resolves.toBeUndefined();
+      await expect(second).resolves.toBeUndefined();
+
+      expect(readAiPrices()).toEqual({});
+      const { result } = renderHook(() => useAiPrices());
+      expect(result.current.syncError).toBe("second failed");
+      expect(result.current.syncErrorSeq).toBeGreaterThan(0);
+    });
+
     it("does not roll back a newer same-key edit when the older native write fails", async () => {
       installTauriInternals();
       const invokeMock = vi.mocked(invoke);
       let rejectFirst!: (reason: unknown) => void;
-      invokeMock.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectFirst = reject; }));
+      const firstNative = new Promise<unknown>((_resolve, reject) => { rejectFirst = reject; });
+      invokeMock.mockImplementationOnce(() => firstNative);
       invokeMock.mockResolvedValueOnce({
         userPrices: { "openai:gpt-4o": { inputPerMillion: 7, outputPerMillion: 21 } },
         catalogPrices: {},
@@ -551,7 +578,7 @@ describe("AI API key storage (non-Tauri fallback)", () => {
       const second = saveAiPrice("openai", "gpt-4o", { inputPerMillion: 7, outputPerMillion: 21 });
       expect(readAiPrices()).toEqual({ "openai:gpt-4o": { inputPerMillion: 7, outputPerMillion: 21 } });
 
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      await waitFor(() => expect(invokeMock).toHaveBeenCalledTimes(1));
       rejectFirst(new Error("write failed"));
       await expect(first).resolves.toBeUndefined();
       expect(readAiPrices()).toEqual({ "openai:gpt-4o": { inputPerMillion: 7, outputPerMillion: 21 } });
@@ -579,9 +606,9 @@ describe("AI API key storage (non-Tauri fallback)", () => {
 
       invokeMock.mockRejectedValueOnce(new Error("catalog failed"));
       saveAiCatalogPrices("openrouter", [{ id: "m", label: null, price: { inputPerMillion: 1, outputPerMillion: 2 } }]);
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      const { result } = renderHook(() => useAiPrices());
+      await waitFor(() => expect(result.current.syncError).toBe("catalog failed"));
       expect(catalogAiPrice("openrouter", "m")).toEqual({ inputPerMillion: 1, outputPerMillion: 2 });
-      expect(renderHook(() => useAiPrices()).result.current.syncError).toBe("catalog failed");
     });
 
     it("refreshes only the active provider with dedup, TTL checks, and error swallowing", async () => {
