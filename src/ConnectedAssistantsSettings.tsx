@@ -179,15 +179,11 @@ export function ConnectedAssistantsSettings({
         mcpGetSettings(),
         mcpListClients(),
         mcpListActivity(50),
-      ]).catch(() => [null, null, null] as const);
-      if (s === null) {
-        // Keep old settings if reload failed; show error.
-        throw new Error("Could not load Connected Assistants settings");
-      }
+      ]);
       setSettings(s);
-      setHttpPortInput(String(s.httpPort ?? 8787));
-      if (c !== null) setClients(c);
-      if (a !== null) setActivity(a);
+      setHttpPortInput(String(s.httpPort));
+      setClients(c);
+      setActivity(a);
       // Derive checked set from stored visibility over the full
       // task-owner list (mail plus connected calendar). None means all
       // visible, so every owner is checked.
@@ -314,17 +310,18 @@ export function ConnectedAssistantsSettings({
   };
 
   const toggleAccount = async (accountId: string, checked: boolean) => {
-    if (settings === null) return;
+    if (settings === null || busy !== null) return;
     const nextChecked = new Set(accountChecked);
     if (checked) nextChecked.add(accountId);
     else nextChecked.delete(accountId);
+    setActionError(null);
+    setBusy("accounts");
     setAccountChecked(nextChecked);
     const allIds = taskOwnerAccounts(
       accounts,
       calendarAccounts.filter((a) => a.status === "connected"),
     );
     const visible = visibleAccountsForSave(nextChecked, allIds);
-    setActionError(null);
     try {
       const saved = await mcpSaveSettings({ ...settings, visibleAccounts: visible });
       setSettings(saved);
@@ -332,6 +329,8 @@ export function ConnectedAssistantsSettings({
       setActionError(errorMessage(reason));
       // Revert optimistic check on failure.
       setAccountChecked(accountChecked);
+    } finally {
+      setBusy(null);
     }
   };
 
@@ -545,7 +544,7 @@ export function ConnectedAssistantsSettings({
               aria-labelledby="mcp-enable-label"
               aria-describedby="mcp-enable-hint mcp-enable-trust-hint"
               checked={enabled}
-              disabled={busy !== null && busy !== "enabled"}
+              disabled={settings === null || (busy !== null && busy !== "enabled")}
               onChange={(event) => void toggleEnabled(event.target.checked)}
             />
           </label>

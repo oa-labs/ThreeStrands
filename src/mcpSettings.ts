@@ -90,49 +90,6 @@ export type CreatedMcpToken = {
   rawToken: string;
 };
 
-function isSettingsShape(value: unknown): value is {
-  enabled: boolean;
-  accessLevel: string;
-  visibleAccounts: string[] | null;
-  calendarEnabled: boolean;
-  tasksEnabled: boolean;
-  notesEnabled: boolean;
-  contactsEnabled: boolean;
-  httpEnabled?: boolean;
-  httpPort?: number;
-} {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "enabled" in value &&
-    typeof (value as { enabled?: unknown }).enabled === "boolean"
-  );
-}
-
-function normSettings(value: {
-  enabled: boolean;
-  accessLevel: string;
-  visibleAccounts: string[] | null;
-  calendarEnabled: boolean;
-  tasksEnabled: boolean;
-  notesEnabled: boolean;
-  contactsEnabled: boolean;
-  httpEnabled?: boolean;
-  httpPort?: number;
-}): McpSettings {
-  return {
-    enabled: value.enabled,
-    accessLevel: (value.accessLevel as McpAccessLevel) ?? "read_organize",
-    visibleAccounts: value.visibleAccounts ?? null,
-    calendarEnabled: value.calendarEnabled ?? false,
-    tasksEnabled: value.tasksEnabled ?? false,
-    notesEnabled: value.notesEnabled ?? false,
-    contactsEnabled: value.contactsEnabled ?? false,
-    httpEnabled: value.httpEnabled ?? false,
-    httpPort: typeof value.httpPort === "number" && value.httpPort >= 1024 ? value.httpPort : 8787,
-  };
-}
-
 const DEFAULT_MCP_SETTINGS: McpSettings = {
   enabled: false,
   accessLevel: "read_organize",
@@ -145,22 +102,108 @@ const DEFAULT_MCP_SETTINGS: McpSettings = {
   httpPort: 8787,
 };
 
+function parseSettings(value: unknown): McpSettings | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+
+  const enabled = record.enabled;
+  if (typeof enabled !== "boolean") return null;
+
+  const accessLevel = record.accessLevel;
+  if (
+    accessLevel !== "read_only" &&
+    accessLevel !== "read_organize" &&
+    accessLevel !== "read_organize_send"
+  ) {
+    return null;
+  }
+
+  if (!("visibleAccounts" in record)) return null;
+  const rawVisibleAccounts = record.visibleAccounts;
+  let visibleAccounts: string[] | null;
+  if (rawVisibleAccounts === null) {
+    visibleAccounts = null;
+  } else if (
+    Array.isArray(rawVisibleAccounts) &&
+    rawVisibleAccounts.every(
+      (item) => typeof item === "string" && item.trim().length > 0,
+    )
+  ) {
+    visibleAccounts = rawVisibleAccounts.slice();
+  } else {
+    return null;
+  }
+
+  const calendarEnabled = record.calendarEnabled;
+  if (typeof calendarEnabled !== "boolean") return null;
+  const tasksEnabled = record.tasksEnabled;
+  if (typeof tasksEnabled !== "boolean") return null;
+  const notesEnabled = record.notesEnabled;
+  if (typeof notesEnabled !== "boolean") return null;
+  const contactsEnabled = record.contactsEnabled;
+  if (typeof contactsEnabled !== "boolean") return null;
+
+  let httpEnabled: boolean;
+  if (record.httpEnabled === undefined) {
+    httpEnabled = DEFAULT_MCP_SETTINGS.httpEnabled;
+  } else if (typeof record.httpEnabled === "boolean") {
+    httpEnabled = record.httpEnabled;
+  } else {
+    return null;
+  }
+
+  let httpPort: number;
+  if (record.httpPort === undefined) {
+    httpPort = DEFAULT_MCP_SETTINGS.httpPort;
+  } else if (
+    typeof record.httpPort === "number" &&
+    Number.isInteger(record.httpPort) &&
+    record.httpPort >= 1024 &&
+    record.httpPort <= 65535
+  ) {
+    httpPort = record.httpPort;
+  } else {
+    return null;
+  }
+
+  return {
+    enabled,
+    accessLevel,
+    visibleAccounts,
+    calendarEnabled,
+    tasksEnabled,
+    notesEnabled,
+    contactsEnabled,
+    httpEnabled,
+    httpPort,
+  };
+}
+
 export async function mcpGetSettings(): Promise<McpSettings> {
   const value = await invoke<unknown>("mcp_get_settings");
-  if (!isSettingsShape(value)) return DEFAULT_MCP_SETTINGS;
-  return normSettings(value);
+  const parsed = parseSettings(value);
+  if (parsed === null) {
+    throw new Error("Connected Assistants returned invalid settings.");
+  }
+  return parsed;
 }
 
 export async function mcpSaveSettings(settings: McpSettings): Promise<McpSettings> {
   const value = await invoke<unknown>("mcp_save_settings", { settings });
-  if (!isSettingsShape(value)) return settings;
-  return normSettings(value);
+  const parsed = parseSettings(value);
+  if (parsed === null) {
+    throw new Error("Connected Assistants returned invalid settings.");
+  }
+  return parsed;
 }
 
 export async function mcpSetEnabled(enabled: boolean): Promise<McpSettings> {
   const value = await invoke<unknown>("mcp_set_enabled", { enabled });
-  if (!isSettingsShape(value)) return { ...DEFAULT_MCP_SETTINGS, enabled };
-  return normSettings(value);
+  const parsed = parseSettings(value);
+  if (parsed === null) {
+    throw new Error("Connected Assistants returned invalid settings.");
+  }
+  return parsed;
 }
 
 export async function mcpListClients(): Promise<McpClient[]> {
