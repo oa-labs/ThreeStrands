@@ -15,10 +15,10 @@ pub use model::BuiltDraft;
 pub use model::ForwardedContent;
 pub use model::QueueSigning;
 pub use model::{
-    Attachment, Draft, DraftSummary, OfferedTime, OutboxItem, OutboxSummary, Request,
+    Attachment, Draft, DraftSummary, OfferedTime, OutboxItem, OutboxSummary, SchedulingInfo,
     SentCopyStatus,
 };
-pub use service::Correspondence;
+pub use service::{Correspondence, HandoffSeed};
 
 use serde::Serialize;
 

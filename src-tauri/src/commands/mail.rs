@@ -11,7 +11,7 @@ use crate::models::{
 use crate::sync::SyncService;
 use tauri::State;
 
-use crate::{correspondence, mail_links, models, sync, unsubscribe_service};
+use crate::{mail_links, models, sync, unsubscribe_service};
 use crate::{resolve_account, run_database_task, AppError, AppResult, AppState};
 
 /// Accounts currently checking for mail, for a frontend that mounted after
@@ -21,17 +21,6 @@ pub(crate) async fn mail_sync_activity(
     activity: State<'_, sync::SyncActivity>,
 ) -> AppResult<Vec<String>> {
     Ok(activity.active_accounts())
-}
-
-#[tauri::command]
-pub(crate) async fn correspondence_request(
-    request: correspondence::Request,
-    state: State<'_, AppState>,
-    activity: State<'_, sync::SyncActivity>,
-) -> AppResult<serde_json::Value> {
-    // Sending and drafting come first: background backfill waits meanwhile.
-    let _user = activity.user_work();
-    state.correspondence.request(request).await
 }
 
 /// How often quitting re-checks for undo windows that are still open.

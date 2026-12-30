@@ -230,7 +230,7 @@ fn switching_a_connection_cancels_only_owned_local_schedules_even_if_sync_is_pau
         .unwrap();
     assert_eq!(values[0].value.as_ref().unwrap()["state"], "canceled");
     assert_eq!(
-        database.scheduled_summaries().unwrap()[0]["state"],
+        database.scheduled_summaries().unwrap()[0].report.state,
         "scheduled"
     );
 }

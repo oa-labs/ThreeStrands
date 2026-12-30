@@ -761,7 +761,7 @@ mod tests {
             first_before.fields()
         );
         assert_eq!(
-            first.scheduled_summaries().unwrap()[0]["state"],
+            first.scheduled_summaries().unwrap()[0].report.state,
             "scheduled"
         );
         assert_eq!(

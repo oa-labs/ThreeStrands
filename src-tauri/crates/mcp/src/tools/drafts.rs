@@ -7,7 +7,7 @@ use super::{
     check_id, fail, input_schema, map_db_error, ok, organize_access_ok, output_schema, parse,
     ToolReturn,
 };
-use crate::correspondence::{plain_text_html, Draft, Request};
+use crate::correspondence::{plain_text_html, Draft};
 use crate::db::mcp::McpActivityOutcome;
 use crate::html_escape::escape_html;
 use crate::mcp::host::ToolContext;
@@ -140,23 +140,18 @@ fn draft_detail(draft: &Draft) -> DraftDetail {
     }
 }
 
-async fn correspondence_draft(
-    context: &ToolContext,
-    request: Request,
+async fn correspondence_draft<F>(
+    _context: &ToolContext,
+    operation: F,
     account: Option<&str>,
     draft_id: Option<&str>,
     thread_id: Option<&str>,
-) -> Result<Draft, ToolReturn> {
-    match context.correspondence.request(request).await {
-        Ok(value) => serde_json::from_value(value).map_err(|error| {
-            fail(
-                format!("draft response failed: {error}"),
-                McpActivityOutcome::Error,
-                account,
-                thread_id,
-                draft_id,
-            )
-        }),
+) -> Result<Draft, ToolReturn>
+where
+    F: std::future::Future<Output = crate::AppResult<Draft>>,
+{
+    match operation.await {
+        Ok(draft) => Ok(draft),
         Err(error) => {
             let (message, outcome) = map_db_error(error);
             Err(fail(message, outcome, account, thread_id, draft_id))
@@ -692,11 +687,11 @@ async fn create_draft(context: &ToolContext, arguments: Option<JsonObject>) -> T
 
     let mut draft = match correspondence_draft(
         context,
-        Request::Create {
-            mode: input.mode.clone(),
-            source_id: source_id.clone(),
-            account: Some(account.clone()),
-        },
+        context.correspondence.create_draft(
+            input.mode.clone(),
+            source_id.clone(),
+            Some(account.clone()),
+        ),
         Some(&account),
         None,
         input.thread_id.as_deref(),
@@ -716,10 +711,9 @@ async fn create_draft(context: &ToolContext, arguments: Option<JsonObject>) -> T
         };
         draft = match correspondence_draft(
             context,
-            Request::SetFrom {
-                id: draft.id.clone(),
-                from: resolved,
-            },
+            context
+                .correspondence
+                .set_draft_from(&draft.id, resolved.as_deref()),
             Some(&draft.account),
             Some(&draft.id),
             draft.thread_id.as_deref(),
@@ -767,9 +761,7 @@ async fn create_draft(context: &ToolContext, arguments: Option<JsonObject>) -> T
         }
         draft = match correspondence_draft(
             context,
-            Request::Save {
-                draft: Box::new(draft.clone()),
-            },
+            context.correspondence.save_draft(draft.clone()),
             Some(&draft.account),
             Some(&draft.id),
             draft.thread_id.as_deref(),
@@ -886,9 +878,7 @@ async fn update_draft(context: &ToolContext, arguments: Option<JsonObject>) -> T
     }
     draft = match correspondence_draft(
         context,
-        Request::Save {
-            draft: Box::new(draft.clone()),
-        },
+        context.correspondence.save_draft(draft.clone()),
         Some(&draft.account),
         Some(&draft.id),
         draft.thread_id.as_deref(),
@@ -938,13 +928,7 @@ async fn discard_draft(context: &ToolContext, arguments: Option<JsonObject>) -> 
     }
     let account = draft.account.clone();
     let thread_id = draft.thread_id.clone();
-    if let Err(error) = context
-        .correspondence
-        .request(Request::Discard {
-            id: input.draft_id.clone(),
-        })
-        .await
-    {
+    if let Err(error) = context.correspondence.discard_draft(&input.draft_id).await {
         let (message, outcome) = map_db_error(error);
         return fail(
             message,

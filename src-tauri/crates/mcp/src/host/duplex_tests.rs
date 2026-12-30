@@ -1891,13 +1891,7 @@ async fn mcp_edit_conflicts_with_composer_save() {
     // The composer then saves with its stale revision r: Save refuses
     // with the existing "changed elsewhere" conflict error, and the
     // MCP edit stays.
-    let refused = fixture
-        .context
-        .correspondence
-        .request(crate::correspondence::Request::Save {
-            draft: Box::new(composer),
-        })
-        .await;
+    let refused = fixture.context.correspondence.save_draft(composer).await;
     let error = refused.unwrap_err();
     assert!(
         matches!(

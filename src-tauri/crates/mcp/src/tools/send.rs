@@ -12,7 +12,7 @@ use super::{
     check_id, fail, input_schema, map_db_error, ok, organize_access_ok, output_schema, parse,
     send_access_ok, ToolReturn,
 };
-use crate::correspondence::{Correspondence, Draft, OutboxItem, Request};
+use crate::correspondence::{Correspondence, Draft, OutboxItem};
 use crate::db::mcp::McpActivityOutcome;
 use crate::db::mcp_proposals::{McpProposalKind, McpProposalState, NewMcpProposal};
 use crate::db::DatabaseError;
@@ -1001,17 +1001,8 @@ async fn outbox_item(context: &ToolContext, outbox_id: &str) -> Result<OutboxIte
     if let Err(ret) = check_id("outboxId", outbox_id) {
         return Err(ret);
     }
-    let value = context.correspondence.request(Request::ListOutbox).await;
-    let items: Vec<OutboxItem> = match value {
-        Ok(value) => serde_json::from_value(value).map_err(|error| {
-            fail(
-                format!("outbox response failed: {error}"),
-                McpActivityOutcome::Error,
-                None,
-                None,
-                None,
-            )
-        })?,
+    let items: Vec<OutboxItem> = match context.correspondence.list_outbox().await {
+        Ok(items) => items,
         Err(error) => {
             let (message, outcome) = map_db_error(error);
             return Err(fail(message, outcome, None, None, None));
@@ -1193,22 +1184,8 @@ async fn get_send_status(context: &ToolContext, arguments: Option<JsonObject>) -
 async fn cancel_outbox(context: &ToolContext, outbox_id: &str) -> Result<Draft, ToolReturn> {
     let item = outbox_item(context, outbox_id).await?;
     let account = item.draft.account.clone();
-    match context
-        .correspondence
-        .request(Request::Cancel {
-            id: outbox_id.to_string(),
-        })
-        .await
-    {
-        Ok(value) => serde_json::from_value(value).map_err(|error| {
-            fail(
-                format!("cancel response failed: {error}"),
-                McpActivityOutcome::Error,
-                Some(&account),
-                None,
-                Some(&item.draft.id),
-            )
-        }),
+    match context.correspondence.cancel_send(outbox_id).await {
+        Ok(draft) => Ok(draft),
         Err(error) => {
             let (message, outcome) = map_db_error(error);
             Err(fail(

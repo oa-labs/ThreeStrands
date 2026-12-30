@@ -510,7 +510,8 @@ pub struct DiscardDraftOut {
 // ---- send_draft / get_send_status / cancel_send ----------------------------
 
 /// The schedule the client asks for, mirroring
-/// `correspondence::Request::Schedule`'s `Selection`.
+/// `crate::scheduled_send::Selection`, the selection a scheduled
+/// send takes.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleSelection {

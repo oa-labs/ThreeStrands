@@ -1,4 +1,4 @@
-//! The compose service: answers composer requests and runs the send queue,
+//! The compose service: powers the composer and runs the send queue,
 //! Sent copies, and server-draft upkeep against each account's provider.
 
 use crate::clock::unix_millis;
@@ -23,7 +23,7 @@ use std::{
 use uuid::Uuid;
 
 use super::mime::header;
-use super::{json, Attachment, Draft, OutboxItem, Request};
+use super::{json, Attachment, Draft, DraftSummary, OutboxItem, OutboxSummary, SchedulingInfo};
 
 const OUTBOX_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const OUTBOX_ERROR_INTERVAL: Duration = Duration::from_secs(30);
@@ -152,7 +152,7 @@ impl Correspondence {
         let id = id.to_string();
         crate::run_database_task(move || service.authorize_schedule(&id)).await
     }
-    fn listed_outbox(&self) -> AppResult<serde_json::Value> {
+    fn listed_outbox(&self) -> AppResult<Vec<OutboxItem>> {
         let owner = self.schedule_owner(false).ok();
         if let Some(owner) = &owner {
             self.database
@@ -164,7 +164,7 @@ impl Correspondence {
                 self.decorate_listed_schedule(schedule, owner.as_deref())?;
             }
         }
-        serde_json::to_value(items).map_err(AppError::message)
+        Ok(items)
     }
     fn decorate_listed_schedule(
         &self,
@@ -178,7 +178,7 @@ impl Correspondence {
         schedule.visibility = self.database.schedule_visibility(schedule)?;
         Ok(())
     }
-    fn listed_outbox_summaries(&self) -> AppResult<serde_json::Value> {
+    fn listed_outbox_summaries(&self) -> AppResult<Vec<OutboxSummary>> {
         let owner = self.schedule_owner(false).ok();
         if let Some(owner) = &owner {
             self.database
@@ -190,7 +190,7 @@ impl Correspondence {
                 self.decorate_listed_schedule(schedule, owner.as_deref())?;
             }
         }
-        serde_json::to_value(items).map_err(AppError::message)
+        Ok(items)
     }
     async fn auth_for(&self, account: &str) -> Option<AccountAuth> {
         self.accounts
@@ -292,9 +292,8 @@ impl Correspondence {
         Ok(identity)
     }
     /// Reads one draft with its server-copy status, off the async runtime
-    /// and without the compose edit lock, exactly as the `GetDraft` request
-    /// always has. MCP reads drafts through here instead of round-tripping
-    /// JSON through [`Request::GetDraft`].
+    /// and without the compose edit lock. MCP reads drafts through here;
+    /// the `get_draft` command is a thin wrapper over it.
     pub async fn get_draft(&self, id: &str) -> AppResult<Draft> {
         let service = self.clone();
         let id = id.to_string();
@@ -307,8 +306,8 @@ impl Correspondence {
     }
 
     /// Queues a draft for sending under the compose edit lock, exactly as
-    /// the `Queue` request does. Re-queuing a draft already in the outbox
-    /// at this revision returns the existing item.
+    /// the `queue_draft` command does. Re-queuing a draft already in the
+    /// outbox at this revision returns the existing item.
     pub async fn queue(
         &self,
         id: &str,
@@ -398,9 +397,9 @@ impl Correspondence {
     }
 
     /// Schedules a draft under the scheduling lock, then the compose edit
-    /// lock — the same order the `Schedule` request uses — authorizing the
-    /// schedule owner before the body runs. Re-scheduling a draft already
-    /// in the outbox at this revision returns the existing item.
+    /// lock, authorizing the schedule owner before the body runs.
+    /// Re-scheduling a draft already in the outbox at this revision returns
+    /// the existing item.
     pub async fn schedule(
         &self,
         id: &str,
@@ -488,253 +487,260 @@ impl Correspondence {
         .await
     }
 
-    pub async fn request(&self, request: Request) -> AppResult<serde_json::Value> {
-        use Request::*;
-        // Reads and reconciliation do not edit browser-owned drafts. In particular,
-        // a slow or locked keychain during polling must not stall create/save.
-        match &request {
-            GetDraft { id } => {
-                return serde_json::to_value(self.get_draft(id).await?).map_err(AppError::message);
-            }
-            Queue {
-                id,
-                revision,
-                archive_on_send,
-            } => {
-                return serde_json::to_value(self.queue(id, *revision, *archive_on_send).await?)
-                    .map_err(AppError::message);
-            }
-            Schedule {
-                id,
-                revision,
-                selection,
-            } => {
-                return serde_json::to_value(self.schedule(id, *revision, selection).await?)
-                    .map_err(AppError::message);
-            }
-            ListDraftSummaries | ListOutboxSummaries | GetOutboxItem { .. } => {
-                let service = self.clone();
-                return crate::run_database_task(move || match request {
-                    ListDraftSummaries => {
-                        let mut drafts = service.database.draft_summaries()?;
-                        for draft in &mut drafts {
-                            draft.server_draft = service.database.server_draft_status_for(
-                                &draft.id,
-                                &draft.account,
-                                draft.revision,
-                            )?;
-                        }
-                        serde_json::to_value(drafts).map_err(AppError::message)
-                    }
-                    ListOutboxSummaries => service.listed_outbox_summaries(),
-                    GetOutboxItem { id } => {
-                        serde_json::to_value(service.database.outbox_item(&id)?)
-                            .map_err(AppError::message)
-                    }
-                    _ => unreachable!(),
-                })
-                .await;
-            }
-            ListOutbox => {
-                let service = self.clone();
-                return crate::run_database_task(move || service.listed_outbox()).await;
-            }
-            ListDrafts | ListScheduledSummaries => {
-                let database = self.database.clone();
-                return crate::run_database_task(move || match request {
-                    ListDrafts => {
-                        let mut drafts = database.drafts()?;
-                        for draft in &mut drafts {
-                            draft.server_draft = database.server_draft_status(draft)?;
-                        }
-                        serde_json::to_value(drafts).map_err(AppError::message)
-                    }
-                    _ => serde_json::to_value(database.scheduled_summaries()?)
-                        .map_err(AppError::message),
-                })
-                .await;
-            }
-            Reconcile { id } => {
-                self.reconcile(id).await?;
-                return Ok(serde_json::Value::Null);
-            }
-            // Touches only the push queue, so it never waits behind an edit.
-            PushDraft { id } => {
-                let database = self.database.clone();
-                let id = id.clone();
-                crate::run_database_task(move || {
-                    database.push_drafts_now(Some(&id), unix_millis())
-                })
-                .await?;
-                return Ok(serde_json::Value::Null);
-            }
-            _ => {}
-        }
-        // Never hold a data lock while a user is choosing files; undo remains responsive.
-        #[cfg(desktop)]
-        let selected_files = if matches!(&request, Request::Attach { .. }) {
-            rfd::AsyncFileDialog::new()
-                .pick_files()
-                .await
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        let schedule_target = match &request {
-            Reschedule { id, .. }
-            | SendScheduledNow { id, .. }
-            | Cancel { id }
-            | Recover { id } => Some(id.clone()),
-            _ => None,
-        };
-        // Keep first-time identity creation serialized through the schedule commit.
-        // Never cache this authority: a missing/replaced keychain entry must still
-        // pause persisted jobs rather than authorize them as a new installation.
-        let _scheduling = if schedule_target.is_some() {
-            Some(self.scheduling.lock().await)
-        } else {
-            None
-        };
-        let schedule_owner = if let Some(id) = schedule_target {
-            self.authorize_schedule_async(&id).await?
-        } else {
-            String::new()
-        };
+    pub async fn sender_identity(&self) -> AppResult<String> {
         let _edits = self.edits.lock().await;
-        match request {
-            Identity => serde_json::to_value(self.compose_identity()?).map_err(AppError::message),
-            ListDraftSummaries
-            | ListOutboxSummaries
-            | GetDraft { .. }
-            | GetOutboxItem { .. }
-            | ListDrafts
-            | ListOutbox
-            | ListScheduledSummaries
-            | Reconcile { .. }
-            | PushDraft { .. }
-            | Queue { .. }
-            | Schedule { .. } => unreachable!("handled before the compose lock"),
-            SchedulingInfo => self.scheduling_info(),
-            ScheduleChoices {
-                local_time,
-                time_zone,
-            } => Ok(serde_json::to_value(
-                crate::scheduled_send::choices(&local_time, &time_zone)
-                    .map_err(DatabaseError::invalid)?,
-            )
-            .map_err(AppError::message)?),
-            Reschedule {
-                id,
-                revision,
-                selection,
-            } => {
-                self.reschedule(&id, revision, &selection, &schedule_owner)?;
-                Ok(serde_json::Value::Null)
+        self.compose_identity()
+    }
+
+    pub async fn scheduling_info(&self) -> AppResult<SchedulingInfo> {
+        let _edits = self.edits.lock().await;
+        self.scheduling_info_sync()
+    }
+
+    pub async fn schedule_choices(
+        &self,
+        local_time: &str,
+        time_zone: &str,
+    ) -> AppResult<Vec<crate::scheduled_send::TimeChoice>> {
+        let _edits = self.edits.lock().await;
+        Ok(
+            crate::scheduled_send::choices(local_time, time_zone)
+                .map_err(DatabaseError::invalid)?,
+        )
+    }
+
+    pub async fn reschedule_send(
+        &self,
+        id: &str,
+        revision: i64,
+        selection: &crate::scheduled_send::Selection,
+    ) -> AppResult<()> {
+        // Keep first-time identity creation serialized through the schedule
+        // commit, and never cache this authority: authorize fresh each time
+        // so a missing or replaced keychain entry still pauses persisted jobs.
+        let _scheduling = self.scheduling.lock().await;
+        let owner = self.authorize_schedule_async(id).await?;
+        let _edits = self.edits.lock().await;
+        self.reschedule_locked(id, revision, selection, &owner)
+    }
+
+    pub async fn send_scheduled_now(&self, id: &str, revision: i64) -> AppResult<()> {
+        let _scheduling = self.scheduling.lock().await;
+        let owner = self.authorize_schedule_async(id).await?;
+        let _edits = self.edits.lock().await;
+        self.send_scheduled_now_locked(id, revision, &owner)
+    }
+
+    pub async fn list_scheduled_summaries(
+        &self,
+    ) -> AppResult<Vec<crate::scheduled_send::ScheduledSendSummary>> {
+        let database = self.database.clone();
+        crate::run_database_task(move || database.scheduled_summaries()).await
+    }
+
+    pub async fn create_draft(
+        &self,
+        mode: String,
+        source_id: Option<String>,
+        account: Option<String>,
+    ) -> AppResult<Draft> {
+        let _edits = self.edits.lock().await;
+        self.create_draft_inner(mode, source_id, account).await
+    }
+
+    pub async fn draft_handoff(
+        &self,
+        handoff_id: &str,
+        account: &str,
+        mode: &str,
+        source_id: Option<String>,
+        seed: HandoffSeed,
+    ) -> AppResult<crate::db::DraftHandoff> {
+        let _edits = self.edits.lock().await;
+        self.open_handoff(handoff_id, account, mode, source_id, seed)
+            .await
+    }
+
+    pub async fn draft_handoff_status(
+        &self,
+        handoff_id: &str,
+    ) -> AppResult<Option<crate::db::DraftHandoff>> {
+        let _edits = self.edits.lock().await;
+        self.handoff_status(handoff_id)
+    }
+
+    pub async fn create_draft_from_sent(&self, source_id: &str, account: &str) -> AppResult<Draft> {
+        let _edits = self.edits.lock().await;
+        self.create_from_sent(source_id, account).await
+    }
+
+    pub async fn set_draft_account(&self, id: &str, account: &str) -> AppResult<Draft> {
+        let _edits = self.edits.lock().await;
+        Ok(self.database.set_draft_account(id, account)?)
+    }
+
+    pub async fn list_identities(
+        &self,
+        account: &str,
+    ) -> AppResult<Vec<crate::provider::SendingIdentity>> {
+        let _edits = self.edits.lock().await;
+        Ok(self.database.account_sending_identities(account)?)
+    }
+
+    pub async fn set_draft_from(&self, id: &str, from: Option<&str>) -> AppResult<Draft> {
+        let _edits = self.edits.lock().await;
+        Ok(self.database.set_draft_from(id, from)?)
+    }
+
+    pub async fn save_draft(&self, draft: Draft) -> AppResult<Draft> {
+        let _edits = self.edits.lock().await;
+        self.save_draft_locked(draft)
+    }
+
+    /// Every draft with its server-copy status. Does not take the compose
+    /// edit lock: reads must not stall behind a slow or locked edit.
+    pub async fn list_drafts(&self) -> AppResult<Vec<Draft>> {
+        let database = self.database.clone();
+        crate::run_database_task(move || -> AppResult<Vec<Draft>> {
+            let mut drafts = database.drafts()?;
+            for draft in &mut drafts {
+                draft.server_draft = database.server_draft_status(draft)?;
             }
-            SendScheduledNow { id, revision } => {
-                self.send_scheduled_now(&id, revision, &schedule_owner)?;
-                Ok(serde_json::Value::Null)
+            Ok(drafts)
+        })
+        .await
+    }
+
+    /// Body-free draft projections with server-copy status, without the
+    /// compose edit lock (see `list_drafts`).
+    pub async fn list_draft_summaries(&self) -> AppResult<Vec<DraftSummary>> {
+        let service = self.clone();
+        crate::run_database_task(move || -> AppResult<Vec<DraftSummary>> {
+            let mut drafts = service.database.draft_summaries()?;
+            for draft in &mut drafts {
+                draft.server_draft = service.database.server_draft_status_for(
+                    &draft.id,
+                    &draft.account,
+                    draft.revision,
+                )?;
             }
-            Create {
-                mode,
-                source_id,
-                account,
-            } => serde_json::to_value(self.create_draft(mode, source_id, account).await?)
-                .map_err(AppError::message),
-            Handoff {
-                handoff_id,
-                account,
-                mode,
-                source_id,
-                to,
-                cc,
-                subject,
-                body,
-            } => {
-                let seed = HandoffSeed {
-                    to,
-                    cc,
-                    subject,
-                    body,
-                };
-                let handoff = self
-                    .open_handoff(&handoff_id, &account, &mode, source_id, seed)
-                    .await?;
-                serde_json::to_value(handoff).map_err(AppError::message)
-            }
-            HandoffStatus { handoff_id } => {
-                serde_json::to_value(self.handoff_status(&handoff_id)?).map_err(AppError::message)
-            }
-            CreateFromSent { source_id, account } => {
-                serde_json::to_value(self.create_from_sent(&source_id, &account).await?)
-                    .map_err(AppError::message)
-            }
-            SetAccount { id, account } => Ok(serde_json::to_value(
-                self.database.set_draft_account(&id, &account)?,
-            )
-            .map_err(AppError::message)?),
-            Identities { account } => Ok(serde_json::to_value(
-                self.database.account_sending_identities(&account)?,
-            )
-            .map_err(AppError::message)?),
-            SetFrom { id, from } => Ok(serde_json::to_value(
-                self.database.set_draft_from(&id, from.as_deref())?,
-            )
-            .map_err(AppError::message)?),
-            Save { draft } => {
-                serde_json::to_value(self.save_draft(*draft)?).map_err(AppError::message)
-            }
-            ResolveConflict { id, keep_server } => Ok(serde_json::to_value(
-                self.database.resolve_draft_conflict(&id, keep_server)?,
-            )
-            .map_err(AppError::message)?),
-            RestoreDraft { id } => {
-                serde_json::to_value(self.restore_draft(&id)?).map_err(AppError::message)
-            }
-            Discard { id } => {
-                self.discard_draft(&id)?;
-                Ok(serde_json::Value::Null)
-            }
-            Cancel { id } => {
-                serde_json::to_value(self.cancel_or_recover(&id, false)?).map_err(AppError::message)
-            }
-            Recover { id } => {
-                serde_json::to_value(self.cancel_or_recover(&id, true)?).map_err(AppError::message)
-            }
-            #[cfg(mobile)]
-            Attach { .. } => Err(AppError::message(
+            Ok(drafts)
+        })
+        .await
+    }
+
+    pub async fn discard_draft(&self, id: &str) -> AppResult<()> {
+        let _edits = self.edits.lock().await;
+        self.discard_draft_locked(id)
+    }
+
+    pub async fn restore_draft(&self, id: &str) -> AppResult<Draft> {
+        let _edits = self.edits.lock().await;
+        self.restore_draft_locked(id)
+    }
+
+    /// Makes the draft's server push due now. Touches only the push queue,
+    /// so it never waits behind an edit.
+    pub async fn push_draft(&self, id: &str) -> AppResult<()> {
+        let database = self.database.clone();
+        let id = id.to_string();
+        crate::run_database_task(move || database.push_drafts_now(Some(&id), unix_millis())).await
+    }
+
+    pub async fn resolve_draft_conflict(&self, id: &str, keep_server: bool) -> AppResult<Draft> {
+        let _edits = self.edits.lock().await;
+        Ok(self.database.resolve_draft_conflict(id, keep_server)?)
+    }
+
+    /// Every outbox item with its schedule decorated for listing. Does not
+    /// take the compose edit lock (see `list_drafts`).
+    pub async fn list_outbox(&self) -> AppResult<Vec<OutboxItem>> {
+        let service = self.clone();
+        crate::run_database_task(move || service.listed_outbox()).await
+    }
+
+    /// Body-free outbox projections with scheduled-send summaries, without
+    /// the compose edit lock (see `list_drafts`).
+    pub async fn list_outbox_summaries(&self) -> AppResult<Vec<OutboxSummary>> {
+        let service = self.clone();
+        crate::run_database_task(move || service.listed_outbox_summaries()).await
+    }
+
+    pub async fn get_outbox_item(&self, id: &str) -> AppResult<OutboxItem> {
+        let database = self.database.clone();
+        let id = id.to_string();
+        crate::run_database_task(move || database.outbox_item(&id)).await
+    }
+
+    pub async fn cancel_send(&self, id: &str) -> AppResult<Draft> {
+        let _scheduling = self.scheduling.lock().await;
+        self.authorize_schedule_async(id).await?;
+        let _edits = self.edits.lock().await;
+        self.cancel_or_recover(id, false)
+    }
+
+    pub async fn recover_send(&self, id: &str) -> AppResult<Draft> {
+        let _scheduling = self.scheduling.lock().await;
+        self.authorize_schedule_async(id).await?;
+        let _edits = self.edits.lock().await;
+        self.cancel_or_recover(id, true)
+    }
+
+    /// Picks attachment files, then attaches them under the compose edit
+    /// lock. The picker runs first so choosing files never holds a lock.
+    pub async fn attach_files(&self, id: &str) -> AppResult<Draft> {
+        #[cfg(desktop)]
+        let selected_files = rfd::AsyncFileDialog::new()
+            .pick_files()
+            .await
+            .unwrap_or_default();
+        let _edits = self.edits.lock().await;
+        #[cfg(desktop)]
+        {
+            self.attach_files_with(id, selected_files).await
+        }
+        #[cfg(not(desktop))]
+        {
+            let _ = id;
+            Err(AppError::message(
                 "Mail attachment selection is unavailable on mobile",
-            )),
-            #[cfg(desktop)]
-            Attach { id } => serde_json::to_value(self.attach_files(&id, selected_files).await?)
-                .map_err(AppError::message),
-            AttachInline {
-                id,
-                name,
-                mime,
-                data,
-            } => serde_json::to_value(self.attach_inline(&id, &name, &mime, &data)?)
-                .map_err(AppError::message),
-            ReadInline { id, attachment_id } => Ok(serde_json::Value::String(
-                self.read_inline(&id, &attachment_id)?,
-            )),
-            RemoveAttachment { id, attachment_id } => {
-                serde_json::to_value(self.remove_attachment(&id, &attachment_id)?)
-                    .map_err(AppError::message)
-            }
-            FetchAttachment { id, attachment_id } => {
-                serde_json::to_value(self.fetch_attachment(&id, &attachment_id).await?)
-                    .map_err(AppError::message)
-            }
+            ))
         }
     }
+
+    pub async fn attach_inline_image(
+        &self,
+        id: &str,
+        name: &str,
+        mime: &str,
+        data: &str,
+    ) -> AppResult<Draft> {
+        let _edits = self.edits.lock().await;
+        self.attach_inline_locked(id, name, mime, data)
+    }
+
+    pub async fn read_inline_image(&self, id: &str, attachment_id: &str) -> AppResult<String> {
+        let _edits = self.edits.lock().await;
+        self.read_inline_locked(id, attachment_id)
+    }
+
+    pub async fn remove_attachment(&self, id: &str, attachment_id: &str) -> AppResult<Draft> {
+        let _edits = self.edits.lock().await;
+        self.remove_attachment_locked(id, attachment_id)
+    }
+
+    pub async fn fetch_attachment(&self, id: &str, attachment_id: &str) -> AppResult<Draft> {
+        let _edits = self.edits.lock().await;
+        self.fetch_attachment_locked(id, attachment_id).await
+    }
+
     fn compose_identity(&self) -> AppResult<String> {
         self.database.compose_identity().map_err(|_| {
             AppError::message("Sender identity unavailable. Connect and refresh Gmail first.")
         })
     }
 
-    async fn create_draft(
+    async fn create_draft_inner(
         &self,
         mode: String,
         source_id: Option<String>,
@@ -772,19 +778,19 @@ impl Correspondence {
             .create_draft_from_sent(source_id, account, &identities)
     }
 
-    fn save_draft(&self, draft: Draft) -> AppResult<Draft> {
+    fn save_draft_locked(&self, draft: Draft) -> AppResult<Draft> {
         let mut saved = self.database.save_draft(draft)?;
         saved.server_draft = self.database.server_draft_status(&saved)?;
         Ok(saved)
     }
 
-    fn restore_draft(&self, id: &str) -> AppResult<Draft> {
+    fn restore_draft_locked(&self, id: &str) -> AppResult<Draft> {
         let mut restored = self.database.restore_discarded_draft(id)?;
         restored.server_draft = self.database.server_draft_status(&restored)?;
         Ok(restored)
     }
 
-    fn discard_draft(&self, id: &str) -> AppResult<()> {
+    fn discard_draft_locked(&self, id: &str) -> AppResult<()> {
         self.database.discard_draft(id)?;
         self.cleanup()
     }
@@ -795,7 +801,7 @@ impl Correspondence {
         Ok(self.database.draft_handoff_status(handoff_id)?)
     }
 
-    fn scheduling_info(&self) -> AppResult<serde_json::Value> {
+    fn scheduling_info_sync(&self) -> AppResult<SchedulingInfo> {
         let label = self
             .database
             .device_roster()?
@@ -809,12 +815,13 @@ impl Correspondence {
                     .take(60)
                     .collect()
             });
-        Ok(
-            serde_json::json!({"deviceName":label,"sharing":self.database.cross_device_sync_enrolled()?}),
-        )
+        Ok(SchedulingInfo {
+            device_name: label,
+            sharing: self.database.cross_device_sync_enrolled()?,
+        })
     }
 
-    fn reschedule(
+    fn reschedule_locked(
         &self,
         id: &str,
         revision: i64,
@@ -832,7 +839,7 @@ impl Correspondence {
         Ok(())
     }
 
-    fn send_scheduled_now(&self, id: &str, revision: i64, owner: &str) -> AppResult<()> {
+    fn send_scheduled_now_locked(&self, id: &str, revision: i64, owner: &str) -> AppResult<()> {
         self.database
             .manage_schedule(id, revision, None, true, owner, unix_millis())?;
         Ok(())
@@ -843,7 +850,7 @@ impl Correspondence {
     }
 
     #[cfg(desktop)]
-    async fn attach_files(
+    async fn attach_files_with(
         &self,
         id: &str,
         selected_files: Vec<rfd::FileHandle>,
@@ -907,7 +914,13 @@ impl Correspondence {
         result
     }
 
-    fn attach_inline(&self, id: &str, name: &str, mime: &str, data: &str) -> AppResult<Draft> {
+    fn attach_inline_locked(
+        &self,
+        id: &str,
+        name: &str,
+        mime: &str,
+        data: &str,
+    ) -> AppResult<Draft> {
         let mime = mime.to_ascii_lowercase();
         if !crate::image_format::is_supported_raster_mime(&mime) {
             return Err(DatabaseError::invalid("Paste a supported image format").into());
@@ -959,7 +972,7 @@ impl Correspondence {
         }
     }
 
-    fn read_inline(&self, id: &str, attachment_id: &str) -> AppResult<String> {
+    fn read_inline_locked(&self, id: &str, attachment_id: &str) -> AppResult<String> {
         // Queueing removes the editable draft row, but the UI keeps
         // rendering its reply optimistically during undo/delivery.
         // Resolve inline images from the outbox payload in that gap.
@@ -993,7 +1006,7 @@ impl Correspondence {
         ))
     }
 
-    fn remove_attachment(&self, id: &str, attachment_id: &str) -> AppResult<Draft> {
+    fn remove_attachment_locked(&self, id: &str, attachment_id: &str) -> AppResult<Draft> {
         let mut d = self.database.draft(id)?;
         d.attachments.retain(|a| a.id != attachment_id);
         let d = self.database.save_attachment_draft(d)?;
@@ -1001,7 +1014,7 @@ impl Correspondence {
         Ok(d)
     }
 
-    async fn fetch_attachment(&self, id: &str, attachment_id: &str) -> AppResult<Draft> {
+    async fn fetch_attachment_locked(&self, id: &str, attachment_id: &str) -> AppResult<Draft> {
         let mut d = self.database.draft(id)?;
         let a = d
             .attachments
@@ -1851,11 +1864,11 @@ impl Correspondence {
 /// Whether the primary account's address is already established: its key is
 /// a real address and a sending identity has been recorded.
 /// The reviewed values a follow-up draft starts with.
-struct HandoffSeed {
-    to: String,
-    cc: String,
-    subject: String,
-    body: String,
+pub struct HandoffSeed {
+    pub to: String,
+    pub cc: String,
+    pub subject: String,
+    pub body: String,
 }
 
 impl HandoffSeed {
