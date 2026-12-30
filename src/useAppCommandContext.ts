@@ -286,9 +286,9 @@ export function useAppCommandContext({
       return {};
     },
     focusSearch: () => {
-      if (rightWorkspace === "files") { runWorkspaceCommand("files.search"); return; }
-      if (rightWorkspace === "notes") { runWorkspaceCommand("notes.search"); return; }
-      if (rightWorkspace === "contacts") { runWorkspaceCommand("contacts.search"); return; }
+      if (rightWorkspace === "files") { runWorkspaceCommand("files.search", "files"); return; }
+      if (rightWorkspace === "notes") { runWorkspaceCommand("notes.search", "notes"); return; }
+      if (rightWorkspace === "contacts") { runWorkspaceCommand("contacts.search", "contacts"); return; }
       setRightWorkspace(null);
       if (!isTabbedMailbox) {
         correspondence.context.openInbox();

@@ -1,5 +1,5 @@
 import { installTestShortcuts } from "./test/commandContext";
-import { runWorkspaceCommand } from "./workspaceCommands";
+import { runWorkspaceCommand, workspaceCommandAvailable } from "./workspaceCommands";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FilesWorkspace, type FilesWorkspaceSnapshot } from "./FilesWorkspace";
@@ -108,8 +108,20 @@ describe("Files workspace", () => {
       expect(await rail.findByRole("status")).toHaveTextContent("still on its way from another device");
       expect(rail.getByRole("button", { name: /^Open/ })).toBeDisabled();
       expect(rail.getByRole("button", { name: /Save as/ })).toBeDisabled();
+      expect(workspaceCommandAvailable("files.open", "files")).toBe(false);
+      expect(workspaceCommandAvailable("files.save", "files")).toBe(false);
+      expect(workspaceCommandAvailable("files.star", "files")).toBe(true);
       expect(rail.getByRole("button", { name: formatNoteDate("2026-10-02") })).toBeInTheDocument();
       expect(preview).not.toHaveBeenCalled();
+    });
+
+    it("does not register open, save, or star commands when no file is selected", async () => {
+      vi.spyOn(mailClient, "listFiles").mockResolvedValue({ files: [], total: 0 });
+      render(<FilesWorkspace accountId={report.accountId} accountIds={[report.accountId]} onOpenThread={vi.fn()} />);
+      await waitFor(() => expect(screen.getByText("No files yet.")).toBeInTheDocument());
+      expect(workspaceCommandAvailable("files.open", "files")).toBe(false);
+      expect(workspaceCommandAvailable("files.save", "files")).toBe(false);
+      expect(workspaceCommandAvailable("files.star", "files")).toBe(false);
     });
   });
 

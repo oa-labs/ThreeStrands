@@ -1,4 +1,6 @@
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
+
+export type WorkspacePane = "mail" | "tasks" | "notes" | "contacts" | "files" | "calendar" | "today" | "agents";
 
 export type WorkspaceCommandId =
   | "thread.next" | "thread.previous" | "thread.archive" | "thread.unarchive" | "thread.star"
@@ -24,30 +26,63 @@ export type WorkspaceCommandId =
   | "notes.pageUp" | "notes.write" | "notes.previousDay" | "notes.nextDay" | "notes.goToday"
   | "sidePanel.toggle"
   | "meetings.prepare" | "meetings.closePrepare" | "meetings.next" | "meetings.previous";
-type Actions = Partial<Record<WorkspaceCommandId, () => void>>;
-const mountedActions = new Set<{ current: Actions }>();
 
-export function workspaceCommandAvailable(id: WorkspaceCommandId): boolean {
-  return [...mountedActions].some((actions) => Boolean(actions.current[id]));
+type Actions = Partial<Record<WorkspaceCommandId, () => void>>;
+type Registrant = { pane: WorkspacePane; actions: { current: Actions } };
+const mountedActions = new Set<Registrant>();
+const listeners = new Set<() => void>();
+let version = 0;
+
+function notifyWorkspaceCommands(): void {
+  version += 1;
+  for (const listener of [...listeners]) listener();
 }
 
-const WORKSPACE_COMMAND = "threestrands:workspace-command";
+export function subscribeWorkspaceCommands(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+export function useWorkspaceCommandVersion(): number {
+  return useSyncExternalStore(subscribeWorkspaceCommands, () => version);
+}
+
+function matchesPane(registrantPane: WorkspacePane, focusedPane: WorkspacePane | undefined): boolean {
+  return focusedPane === undefined || registrantPane === focusedPane;
+}
+
+export function workspaceCommandAvailable(id: WorkspaceCommandId, focusedPane?: WorkspacePane): boolean {
+  return [...mountedActions].some((entry) => matchesPane(entry.pane, focusedPane) && Boolean(entry.actions.current[id]));
+}
 
 /** The command registry owns bindings; the mounted workspace owns its actions. */
-export function runWorkspaceCommand(id: WorkspaceCommandId) {
-  window.dispatchEvent(new CustomEvent(WORKSPACE_COMMAND, { detail: id }));
+export function runWorkspaceCommand(id: WorkspaceCommandId, focusedPane?: WorkspacePane): void {
+  for (const entry of [...mountedActions]) {
+    if (!matchesPane(entry.pane, focusedPane)) continue;
+    entry.actions.current[id]?.();
+  }
 }
 
-export function useWorkspaceCommands(actions: Actions, active = true) {
+export function useWorkspaceCommands(pane: WorkspacePane, actions: Actions, active = true): void {
   const latest = useRef(actions);
   latest.current = actions;
+  const availableKey = active
+    ? Object.keys(actions).filter((id) => Boolean(actions[id as WorkspaceCommandId])).sort().join(",")
+    : "";
+  const prevKey = useRef(availableKey);
   useLayoutEffect(() => {
     if (!active) return;
-    const run = (event: Event) => {
-      if (event instanceof CustomEvent) latest.current[event.detail as WorkspaceCommandId]?.();
+    const entry: Registrant = { pane, actions: latest };
+    mountedActions.add(entry);
+    notifyWorkspaceCommands();
+    return () => {
+      mountedActions.delete(entry);
+      notifyWorkspaceCommands();
     };
-    mountedActions.add(latest);
-    window.addEventListener(WORKSPACE_COMMAND, run);
-    return () => { mountedActions.delete(latest); window.removeEventListener(WORKSPACE_COMMAND, run); };
-  }, [active]);
+  }, [pane, active]);
+  useLayoutEffect(() => {
+    if (!active || prevKey.current === availableKey) return;
+    prevKey.current = availableKey;
+    notifyWorkspaceCommands();
+  }, [active, availableKey]);
 }

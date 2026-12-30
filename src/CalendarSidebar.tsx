@@ -428,7 +428,7 @@ export function CalendarSidebar({
   }, []);
 
   // Calendar sidebar day navigation is centralized via workspace commands while Mail is focused.
-  useWorkspaceCommands({
+  useWorkspaceCommands("mail", {
     "calendarSidebar.nextDay": () => moveDay(1),
     "calendarSidebar.previousDay": () => moveDay(-1),
   });

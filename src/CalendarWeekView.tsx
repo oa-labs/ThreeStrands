@@ -264,7 +264,7 @@ export function CalendarWeekView({
     preparation?.onChange(null);
     requestAnimationFrame(() => prepareButton.current?.focus());
   };
-  useWorkspaceCommands({ "meetings.closePrepare": () => { if (preparingSelected) closePreparation(); } }, active);
+  useWorkspaceCommands("calendar", { ...(preparingSelected ? { "meetings.closePrepare": closePreparation } : {}) }, active);
   const prepareAgendaEvent = (event: ScheduleEvent) => {
     openAgendaEvent(event);
     preparation?.onChange(preparationKey(event));
@@ -326,7 +326,7 @@ export function CalendarWeekView({
     onCreateEventRequestHandled?.();
   }, [active, createEventRequested, newEventAtAnchor, onCreateEventRequestHandled]);
 
-  useWorkspaceCommands({ "calendar.new": newEventAtAnchor, "calendar.goToday": goToToday, "calendar.goToDate": openGoToDate }, active);
+  useWorkspaceCommands("calendar", { "calendar.new": newEventAtAnchor, "calendar.goToday": goToToday, "calendar.goToDate": openGoToDate }, active);
 
   const finishSelection = (day: Date, dayIndex: number, column: HTMLElement, clientY: number, pointerId: number) => {
     const drag = dragRef.current;
@@ -504,7 +504,7 @@ export function CalendarWeekView({
 
   // Calendar week navigation is centralized via workspace commands (calendar.nextWeek/previousWeek),
   // not window listeners (DESIGN: central command registry).
-  useWorkspaceCommands({
+  useWorkspaceCommands("calendar", {
     "calendar.nextWeek": () => { if (active) moveWeek(1); },
     "calendar.previousWeek": () => { if (active) moveWeek(-1); },
   }, active);
@@ -633,7 +633,7 @@ export function CalendarWeekView({
           onAdd={onAddCalendarAccount}
         />
       </aside> : null}
-      <WorkspaceContextRail label="Meeting context" onReturn={() => (eventTrigger.current?.isConnected ? eventTrigger.current : gridRef.current)?.focus()}>
+      <WorkspaceContextRail label="Meeting context" pane="calendar" active={active} onReturn={() => (eventTrigger.current?.isConnected ? eventTrigger.current : gridRef.current)?.focus()}>
         {selectedEvent ? <>
           <ContextSectionHeader title="Event details" icon={<CalendarDays size={ICON_SIZE.md} />}
             actions={<>

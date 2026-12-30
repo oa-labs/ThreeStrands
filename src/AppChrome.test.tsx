@@ -6,6 +6,7 @@ import { RecordingIndicator } from "./RecordingIndicator";
 import { recordingController } from "./test/recordingController";
 import type { CommandContext } from "./commands";
 import { ActionButton, CommandPalette, PALETTE_NOTE_LIMIT, FiltersButton, HoverTooltip, Modal, ShortcutHelp } from "./AppChrome";
+import { useWorkspaceCommands } from "./workspaceCommands";
 
 afterEach(cleanup);
 
@@ -303,5 +304,31 @@ describe("App chrome", () => {
     expect(closeInner).not.toHaveBeenCalled();
     expect(closeOuter).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog", { name: "Inner" })).toBeInTheDocument();
+  });
+
+  it("disables unregistered workspace commands in the palette and updates reactively when registered", () => {
+    function NoteRegistrant({ enabled }: { enabled: boolean }) {
+      useWorkspaceCommands("notes", enabled ? {
+        "notes.star": vi.fn(),
+        "notes.trash": vi.fn(),
+        "notes.link": vi.fn(),
+      } : {});
+      return null;
+    }
+    const notesContext = { ...context, focusedPane: "notes" as const };
+    const view = render(<><NoteRegistrant enabled={false} /><CommandPalette context={notesContext} execute={vi.fn()} onClose={vi.fn()} /></>);
+    expect(screen.getByRole("button", { name: /Star or Unstar Note/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Move Note to Trash/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Link to Conversation, Task, or Event/ })).toBeDisabled();
+
+    view.rerender(<><NoteRegistrant enabled /><CommandPalette context={notesContext} execute={vi.fn()} onClose={vi.fn()} /></>);
+    expect(screen.getByRole("button", { name: /Star or Unstar Note/ })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /Move Note to Trash/ })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /Link to Conversation, Task, or Event/ })).toBeEnabled();
+
+    view.rerender(<><NoteRegistrant enabled={false} /><CommandPalette context={notesContext} execute={vi.fn()} onClose={vi.fn()} /></>);
+    expect(screen.getByRole("button", { name: /Star or Unstar Note/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Move Note to Trash/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Link to Conversation, Task, or Event/ })).toBeDisabled();
   });
 });

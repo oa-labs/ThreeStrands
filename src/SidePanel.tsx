@@ -2,7 +2,7 @@ import { useCallback, type ReactNode } from "react";
 import { PanelRightOpen } from "lucide-react";
 import { readLocalStorage, useLocalStorageState } from "./useLocalStorageState";
 import { PanelResizeHandle, useResizableWidth } from "./PanelResizeHandle";
-import { useWorkspaceCommands } from "./workspaceCommands";
+import { useWorkspaceCommands, type WorkspacePane } from "./workspaceCommands";
 import { formatShortcut } from "./shortcutLabels";
 import { ICON_SIZE } from "./iconSizes";
 
@@ -21,8 +21,9 @@ const collapsedKey = (view: string) => `threestrands.workspaceContext.collapsed.
  * view. A view that handles the command itself, such as Mail with its
  * narrow-window drawer, passes `toggleCommand: false`.
  */
-export function useSidePanel({ view, panel, onReturn, active = true, toggleCommand = true }: {
+export function useSidePanel({ view, pane, panel, onReturn, active = true, toggleCommand = true }: {
   view: string;
+  pane: WorkspacePane;
   /** The panel element, to tell whether focus is inside it. */
   panel(): HTMLElement | null;
   onReturn?(): void;
@@ -39,7 +40,7 @@ export function useSidePanel({ view, panel, onReturn, active = true, toggleComma
     }
     setCollapsed(hide);
   }, [panel, onReturn, setCollapsed]);
-  useWorkspaceCommands({ "sidePanel.toggle": () => setHidden(!collapsed) }, active && toggleCommand);
+  useWorkspaceCommands(pane, { "sidePanel.toggle": () => setHidden(!collapsed) }, active && toggleCommand);
   const size = useResizableWidth({ storageKey: SIDE_PANEL_WIDTH_KEY, minimumWidth: 300, defaultWidth: 340, maximumWidth: 520, reservedWidth: 58 + 626 });
   return { collapsed, setCollapsed, setHidden, size, threshold: Math.round(size.minWidth * COLLAPSE_AT) };
 }

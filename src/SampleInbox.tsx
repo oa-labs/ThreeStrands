@@ -234,7 +234,7 @@ export function SampleInbox({
     });
   }, []);
 
-  useWorkspaceCommands({
+  useWorkspaceCommands("mail", {
     "thread.next": () => selectRelative(1),
     "thread.previous": () => selectRelative(-1),
     "thread.archive": selectedThread ? archiveSelected : undefined,

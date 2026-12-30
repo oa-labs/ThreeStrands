@@ -6,6 +6,7 @@ import { ICON_SIZE } from "./iconSizes";
 import { formatShortcut } from "./shortcutLabels";
 import { useSidePanel } from "./SidePanel";
 import { escapeDismissPending } from "./useEscapeDismiss";
+import type { WorkspacePane } from "./workspaceCommands";
 
 const NARROW_LAYOUT = 900;
 
@@ -24,17 +25,21 @@ export type WorkspaceContextRailControls = {
 
 export function WorkspaceContextRail({
   label,
+  pane,
+  active = true,
   children,
   onReturn,
   onVisibilityChange,
 }: {
   label: string;
+  pane: WorkspacePane;
+  active?: boolean;
   children: ReactNode | ((controls: WorkspaceContextRailControls) => ReactNode);
   onReturn?(): void;
   onVisibilityChange?(visible: boolean): void;
 }) {
   const panel = useRef<HTMLElement>(null);
-  const side = useSidePanel({ view: label, panel: useCallback(() => panel.current, []), onReturn });
+  const side = useSidePanel({ view: label, pane, active, panel: useCallback(() => panel.current, []), onReturn });
   const { collapsed, setCollapsed, setHidden, size } = side;
   useLayoutEffect(() => {
     onVisibilityChange?.(!collapsed);

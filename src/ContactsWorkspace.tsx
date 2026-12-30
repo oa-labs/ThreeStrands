@@ -286,7 +286,7 @@ export function ContactsWorkspace({onOpenThread,onOpenNote,onOpenTask,commitment
   };
   // Reference material and AI help sit in a rail beside the form, like the
   // context panel beside an open email.
-  const sidePanel=useSidePanel({view:"Contacts",panel:contactsSidePanel});
+  const sidePanel=useSidePanel({view:"Contacts",pane:"contacts",panel:contactsSidePanel});
   const railStyle={"--side-panel-width":`${sidePanel.size.width}px`} as CSSProperties;
   const commitments = useContactCommitments(profile?.id === selectedId && view !== "groups" ? selectedId : null, accountId, profile?.addresses ?? [], commitmentsRefreshKey);
   const commitmentCard = profile && commitments ? <ContactCommitments {...commitments} onOpenTask={onOpenTask} onOpenThread={onOpenThread}/> : null;
@@ -325,12 +325,14 @@ export function ContactsWorkspace({onOpenThread,onOpenNote,onOpenTask,commitment
   // exactly as it did when Tab cycling set the view from App. Uncontrolled
   // renders switch locally through changeView.
   const cycleContactsView=(direction:-1|1)=>{const next=adjacentContactsView(view,direction);if(controlledView!==undefined)onViewChange?.(next);else changeView(next);};
-  useWorkspaceCommands({
+  useWorkspaceCommands("contacts", {
     "contacts.nextView": () => cycleContactsView(1),
     "contacts.previousView": () => cycleContactsView(-1),
     "contacts.search": () => requestAnimationFrame(() => searchRef.current?.focus()),
-    "contacts.new": () => { if (!busy && !unsaved) startNew(); },
-    "contacts.newGroup": () => { if (!busy && !unsaved) startNewGroup(); },
+    ...(!busy && !unsaved ? {
+      "contacts.new": startNew,
+      "contacts.newGroup": startNewGroup,
+    } : {}),
     // Registered only while editing, so the palette offers Save Contact only then.
     ...(editing && view !== "groups" ? { "contacts.save": () => { if (!busy && unsaved) void save(); } } : {}),
     "contacts.next": () => contactsNext(),

@@ -632,7 +632,7 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
 
   // Conditional registration encodes the old enabled rules: the palette and
   // menu offer an action only while this workspace registers it.
-  useWorkspaceCommands({
+  useWorkspaceCommands("tasks", {
     "tasks.new": startNew,
     "tasks.next": () => moveSelection(1),
     "tasks.previous": () => moveSelection(-1),
@@ -912,7 +912,7 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
           onReview={() => setReviewingGoals(true)}
           onLeave={() => { setGoalsOpen(false); (selectedTaskId ? taskCards.current.get(selectedTaskId)?.querySelector<HTMLElement>(".task-card-main") : null)?.focus(); }}
         /></div> : null}
-        <WorkspaceContextRail label="Task context" onReturn={() => taskCards.current.get(selectedTaskId ?? "")?.querySelector<HTMLElement>(".task-card-main")?.focus()}>
+        <WorkspaceContextRail label="Task context" pane="tasks" onReturn={() => taskCards.current.get(selectedTaskId ?? "")?.querySelector<HTMLElement>(".task-card-main")?.focus()}>
           <ContextSectionHeader title="Task Details" icon={<SquareCheckBig size={ICON_SIZE.md} />} />
           {detailTask ? <>
             {detailTask.noteSource ? <div className="task-note-details">

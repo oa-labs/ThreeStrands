@@ -60,7 +60,7 @@ export function useWorkspaces({ calendar, settingsOpen, settingsSection, visible
   const sideDrawerOpen = narrowLayout && drawerRequested;
   // A wide window's right column hides as the other views' side panels do;
   // a narrow window's is the drawer instead.
-  const mailPanel = useSidePanel({ view: "Mail", panel: mailSidePanel, toggleCommand: false });
+  const mailPanel = useSidePanel({ view: "Mail", pane: "mail", panel: mailSidePanel, toggleCommand: false });
   const { setCollapsed: setMailPanelCollapsed } = mailPanel;
   const [calendarWeekAnchor, setCalendarWeekAnchor] = useState<Date | null>(null);
   const [calendarEventToOpen, setCalendarEventToOpen] = useState<ScheduleEvent | null>(null);
@@ -178,7 +178,7 @@ export function useWorkspaces({ calendar, settingsOpen, settingsSection, visible
   }, [setMailPanelCollapsed]);
 
   // Toggle Side Panel: the drawer in a narrow window, the column otherwise.
-  useWorkspaceCommands({
+  useWorkspaceCommands("mail", {
     "sidePanel.toggle": () => { if (narrowLayout) setDrawerRequested((open) => !open); else mailPanel.setHidden(!mailPanel.collapsed); },
   }, rightWorkspace === null);
 

@@ -1,11 +1,11 @@
 import { openDocs } from "./helpDocs";
-import { runWorkspaceCommand, workspaceCommandAvailable, type WorkspaceCommandId } from "./workspaceCommands";
+import { runWorkspaceCommand, workspaceCommandAvailable, type WorkspaceCommandId, type WorkspacePane } from "./workspaceCommands";
 import type { MessageFilterKind } from "./messageFilters";
 import type { SplitInbox } from "./domain";
 
 export type MailboxKind = "inbox" | "allMail" | "sent" | "trash" | "drafts" | "outbox" | "split" | "snoozed";
 export type InteractionScope = "read" | "compose" | "search" | "modal" | "palette";
-export type FocusedPane = "mail" | "tasks" | "notes" | "contacts" | "files" | "calendar" | "today" | "agents";
+export type FocusedPane = WorkspacePane;
 
 /** What the palette's recording commands act on; absent where the device cannot record. */
 export type RecordingCommands = {
@@ -210,8 +210,8 @@ const isThreadMailbox = (context: CommandContext): boolean =>
 const hasThreadTarget = (c: CommandContext) => c.selectedId !== null || (c.checkedCount ?? 0) > 0;
 const workspaceCommand = (id: WorkspaceCommandId, title: string, keys: string[], pane: FocusedPane, allowInEditable = false): Command => ({
   id, title, keys, group: "Application", allowInEditable,
-  enabled: (c) => c.focusedPane === pane && !c.composerActive,
-  run: () => complete(() => runWorkspaceCommand(id)),
+  enabled: (c) => c.focusedPane === pane && !c.composerActive && workspaceCommandAvailable(id, pane),
+  run: (c) => complete(() => runWorkspaceCommand(id, c.focusedPane)),
 });
 
 /** The views whose side panel Toggle Side Panel hides and shows. */
@@ -220,47 +220,47 @@ const SIDE_PANEL_PANES: readonly FocusedPane[] = ["mail", "contacts", "notes", "
 export const commands: Command[] = [
   {
     id: "calendar.new", title: "New Event", keywords: ["calendar"], keys: ["b", "Shift+n"], group: "Application",
-    enabled: (c) => !c.composerActive && (c.focusedPane === "calendar" || (c.focusedPane === "today" && workspaceCommandAvailable("today.newEvent")) || (c.focusedPane === "mail" && Boolean(c.createCalendarEvent))),
-    run: (c) => complete(() => c.focusedPane === "calendar" ? runWorkspaceCommand("calendar.new") : c.focusedPane === "today" ? runWorkspaceCommand("today.newEvent") : c.createCalendarEvent?.()),
+    enabled: (c) => !c.composerActive && (
+      (c.focusedPane === "calendar" && workspaceCommandAvailable("calendar.new", "calendar"))
+      || (c.focusedPane === "today" && workspaceCommandAvailable("today.newEvent", "today"))
+      || (c.focusedPane === "mail" && Boolean(c.createCalendarEvent))
+    ),
+    run: (c) => complete(() => c.focusedPane === "calendar" ? runWorkspaceCommand("calendar.new", c.focusedPane) : c.focusedPane === "today" ? runWorkspaceCommand("today.newEvent", c.focusedPane) : c.createCalendarEvent?.()),
   },
-  { ...workspaceCommand("calendar.nextWeek", "Next Calendar Week", ["Tab", "="], "calendar"), group: "Navigation", repeatable: true, enabled: (c) => !c.composerActive && c.focusedPane === "calendar" && workspaceCommandAvailable("calendar.nextWeek") },
-  { ...workspaceCommand("calendar.previousWeek", "Previous Calendar Week", ["Shift+Tab", "-"], "calendar"), group: "Navigation", repeatable: true, enabled: (c) => !c.composerActive && c.focusedPane === "calendar" && workspaceCommandAvailable("calendar.previousWeek") },
-  {
-    id: "calendar.goToDate", title: "Go to Date…", keywords: ["calendar", "jump", "date", "month"], keys: ["Shift+t"], group: "Navigation",
-    enabled: (c) => c.focusedPane === "calendar" && !c.composerActive,
-    run: () => complete(() => runWorkspaceCommand("calendar.goToDate")),
-  },
-  { ...workspaceCommand("calendarSidebar.nextDay", "Next Day in Schedule", ["="], "mail"), group: "Navigation", repeatable: true, enabled: (c) => !c.composerActive && c.focusedPane === "mail" && workspaceCommandAvailable("calendarSidebar.nextDay") },
-  { ...workspaceCommand("calendarSidebar.previousDay", "Previous Day in Schedule", ["-"], "mail"), group: "Navigation", repeatable: true, enabled: (c) => !c.composerActive && c.focusedPane === "mail" && workspaceCommandAvailable("calendarSidebar.previousDay") },
+  { ...workspaceCommand("calendar.nextWeek", "Next Calendar Week", ["Tab", "="], "calendar"), group: "Navigation", repeatable: true },
+  { ...workspaceCommand("calendar.previousWeek", "Previous Calendar Week", ["Shift+Tab", "-"], "calendar"), group: "Navigation", repeatable: true },
+  { ...workspaceCommand("calendar.goToDate", "Go to Date…", ["Shift+t"], "calendar"), keywords: ["calendar", "jump", "date", "month"], group: "Navigation" },
+  { ...workspaceCommand("calendarSidebar.nextDay", "Next Day in Schedule", ["="], "mail"), group: "Navigation", repeatable: true },
+  { ...workspaceCommand("calendarSidebar.previousDay", "Previous Day in Schedule", ["-"], "mail"), group: "Navigation", repeatable: true },
   workspaceCommand("contacts.new", "New Contact", ["Shift+n"], "contacts"),
   workspaceCommand("contacts.newGroup", "New Group", ["Shift+g"], "contacts"),
-  { ...workspaceCommand("contacts.save", "Save Contact", ["Mod+Enter"], "contacts", true), enabled: (c) => c.focusedPane === "contacts" && !c.composerActive && workspaceCommandAvailable("contacts.save") },
-  { ...workspaceCommand("contacts.next", "Next Contact", ["j", "ArrowDown"], "contacts"), group: "Navigation", repeatable: true, enabled: (c) => !c.composerActive && c.focusedPane === "contacts" && workspaceCommandAvailable("contacts.next") },
-  { ...workspaceCommand("contacts.previous", "Previous Contact", ["k", "ArrowUp"], "contacts"), group: "Navigation", repeatable: true, enabled: (c) => !c.composerActive && c.focusedPane === "contacts" && workspaceCommandAvailable("contacts.previous") },
+  workspaceCommand("contacts.save", "Save Contact", ["Mod+Enter"], "contacts", true),
+  { ...workspaceCommand("contacts.next", "Next Contact", ["j", "ArrowDown"], "contacts"), group: "Navigation", repeatable: true },
+  { ...workspaceCommand("contacts.previous", "Previous Contact", ["k", "ArrowUp"], "contacts"), group: "Navigation", repeatable: true },
   workspaceCommand("agents.runAll", "Run Enabled Inbox Assistants", [], "agents"),
   { ...workspaceCommand("today.nextView", "Next Today View", ["Tab"], "today"), group: "Navigation" },
   { ...workspaceCommand("today.previousView", "Previous Today View", ["Shift+Tab"], "today"), group: "Navigation" },
-  { ...workspaceCommand("today.write", "Write Daily Note", ["Enter"], "today"), enabled: (c) => c.focusedPane === "today" && !c.composerActive && workspaceCommandAvailable("today.write") },
+  workspaceCommand("today.write", "Write Daily Note", ["Enter"], "today"),
   { ...workspaceCommand("today.previousDay", "Previous Day in Today", ["-"], "today"), group: "Navigation", repeatable: true },
   { ...workspaceCommand("today.nextDay", "Next Day in Today", ["="], "today"), group: "Navigation", repeatable: true },
   { ...workspaceCommand("today.nextInboxTab", "Next Planning Inbox Tab", ["ArrowRight", "]"], "today"), group: "Navigation", repeatable: true },
   { ...workspaceCommand("today.previousInboxTab", "Previous Planning Inbox Tab", ["ArrowLeft", "["], "today"), group: "Navigation", repeatable: true },
-  { ...workspaceCommand("today.nextItem", "Next Planning Item", ["j", "ArrowDown"], "today"), group: "Navigation", repeatable: true, enabled: (c) => c.focusedPane === "today" && !c.meetingPrepOpen && !c.composerActive },
-  { ...workspaceCommand("today.previousItem", "Previous Planning Item", ["k", "ArrowUp"], "today"), group: "Navigation", repeatable: true, enabled: (c) => c.focusedPane === "today" && !c.meetingPrepOpen && !c.composerActive },
-  { ...workspaceCommand("today.clearSelection", "Clear Planning Selection", ["Escape"], "today"), group: "Navigation", enabled: (c) => c.focusedPane === "today" && !c.meetingPrepOpen && !c.canGoBack && !c.composerActive && workspaceCommandAvailable("today.clearSelection") },
-  { ...workspaceCommand("today.openSelected", "Open Selected Planning Item", ["Enter"], "today"), group: "Navigation", enabled: (c) => c.focusedPane === "today" && !c.composerActive && workspaceCommandAvailable("today.openSelected") },
-  { ...workspaceCommand("today.openSource", "Open Planning Item Source", ["o"], "today"), group: "Navigation", enabled: (c) => c.focusedPane === "today" && !c.composerActive && workspaceCommandAvailable("today.openSource") },
-  { ...workspaceCommand("today.completeSelected", "Complete Selected Planning Item", ["e"], "today"), group: "Triage", enabled: (c) => c.focusedPane === "today" && !c.composerActive && workspaceCommandAvailable("today.completeSelected") },
-  { ...workspaceCommand("today.scheduleSelected", "Schedule Selected Planning Item", ["s"], "today"), group: "Triage", enabled: (c) => c.focusedPane === "today" && !c.composerActive && workspaceCommandAvailable("today.scheduleSelected") },
-  { ...workspaceCommand("today.addToPlan", "Add Selected Item to Today's Plan", ["a"], "today"), group: "Triage", enabled: (c) => c.focusedPane === "today" && !c.composerActive && workspaceCommandAvailable("today.addToPlan") },
-  { ...workspaceCommand("today.removeOrDismiss", "Remove From Plan or Dismiss", ["#"], "today"), group: "Triage", enabled: (c) => c.focusedPane === "today" && !c.composerActive && workspaceCommandAvailable("today.removeOrDismiss") },
+  { ...workspaceCommand("today.nextItem", "Next Planning Item", ["j", "ArrowDown"], "today"), group: "Navigation", repeatable: true, enabled: (c) => c.focusedPane === "today" && !c.meetingPrepOpen && !c.composerActive && workspaceCommandAvailable("today.nextItem", "today") },
+  { ...workspaceCommand("today.previousItem", "Previous Planning Item", ["k", "ArrowUp"], "today"), group: "Navigation", repeatable: true, enabled: (c) => c.focusedPane === "today" && !c.meetingPrepOpen && !c.composerActive && workspaceCommandAvailable("today.previousItem", "today") },
+  { ...workspaceCommand("today.clearSelection", "Clear Planning Selection", ["Escape"], "today"), group: "Navigation", enabled: (c) => c.focusedPane === "today" && !c.meetingPrepOpen && !c.canGoBack && !c.composerActive && workspaceCommandAvailable("today.clearSelection", "today") },
+  { ...workspaceCommand("today.openSelected", "Open Selected Planning Item", ["Enter"], "today"), group: "Navigation" },
+  { ...workspaceCommand("today.openSource", "Open Planning Item Source", ["o"], "today"), group: "Navigation" },
+  { ...workspaceCommand("today.completeSelected", "Complete Selected Planning Item", ["e"], "today"), group: "Triage" },
+  { ...workspaceCommand("today.scheduleSelected", "Schedule Selected Planning Item", ["s"], "today"), group: "Triage" },
+  { ...workspaceCommand("today.addToPlan", "Add Selected Item to Today's Plan", ["a"], "today"), group: "Triage" },
+  { ...workspaceCommand("today.removeOrDismiss", "Remove From Plan or Dismiss", ["#"], "today"), group: "Triage" },
   { ...workspaceCommand("notes.next", "Next Note", ["j", "ArrowDown"], "notes"), group: "Navigation", repeatable: true },
   { ...workspaceCommand("notes.previous", "Previous Note", ["k", "ArrowUp"], "notes"), group: "Navigation", repeatable: true },
   workspaceCommand("notes.new", "New Note", ["Shift+n"], "notes"),
   workspaceCommand("notes.star", "Star or Unstar Note", ["s"], "notes"),
   workspaceCommand("notes.copy", "Copy Note", [], "notes"),
-  { ...workspaceCommand("notes.nextView", "Next Notes View", ["Tab"], "notes"), group: "Navigation", enabled: (c) => c.focusedPane === "notes" && !c.composerActive && workspaceCommandAvailable("notes.nextView") },
-  { ...workspaceCommand("notes.previousView", "Previous Notes View", ["Shift+Tab"], "notes"), group: "Navigation", enabled: (c) => c.focusedPane === "notes" && !c.composerActive && workspaceCommandAvailable("notes.previousView") },
+  { ...workspaceCommand("notes.nextView", "Next Notes View", ["Tab"], "notes"), group: "Navigation" },
+  { ...workspaceCommand("notes.previousView", "Previous Notes View", ["Shift+Tab"], "notes"), group: "Navigation" },
   workspaceCommand("notes.trash", "Move Note to Trash", ["#"], "notes"),
   workspaceCommand("notes.link", "Link to Conversation, Task, or Event…", [], "notes"),
   // Reading a note works as reading a message: Space pages it, and Enter starts writing in it.
@@ -273,8 +273,8 @@ export const commands: Command[] = [
   {
     // Every view with a side panel.
     id: "sidePanel.toggle", title: "Toggle Side Panel", keywords: ["context", "sidebar", "hide", "show", "collapse"], keys: ["\\"], group: "Application",
-    enabled: (c) => !c.composerActive && SIDE_PANEL_PANES.includes(c.focusedPane),
-    run: () => complete(() => runWorkspaceCommand("sidePanel.toggle")),
+    enabled: (c) => !c.composerActive && SIDE_PANEL_PANES.includes(c.focusedPane) && workspaceCommandAvailable("sidePanel.toggle", c.focusedPane),
+    run: (c) => complete(() => runWorkspaceCommand("sidePanel.toggle", c.focusedPane)),
   },
   workspaceCommand("files.open", "Open Selected File", ["o"], "files"),
   workspaceCommand("files.save", "Save Selected File As…", ["Mod+Shift+s"], "files"),
@@ -288,9 +288,9 @@ export const commands: Command[] = [
   { id: "draft.forward", title: "Forward", keys: ["f"], group: "Compose", enabled: (c) => c.selectedId !== null && isThreadMailbox(c) && !c.composerActive, run: (c) => complete(c.forward) },
   { id: "draft.editAsNew", title: "Edit as New", keys: ["Shift+c"], keywords: ["send again", "resend", "copy", "duplicate", "use as draft"], group: "Compose", enabled: (c) => (c.mailbox === "outbox" ? c.focusedPane === "mail" : c.selectedId !== null && isThreadMailbox(c)) && !c.composerActive && c.canEditAsNew, run: (c) => complete(c.editAsNew) },
   // Before Go Back, so Escape leaves preparation first.
-  { id: "meetings.closePrepare", title: "Close Meeting Preparation", keys: ["Escape"], group: "Navigation", enabled: (c) => Boolean(c.meetingPrepOpen) && (c.focusedPane === "today" || c.focusedPane === "calendar" || c.focusedPane === "notes") && !c.composerActive, run: () => complete(() => runWorkspaceCommand("meetings.closePrepare")) },
-  { id: "meetings.next", title: "Prepare Next Meeting", keys: ["ArrowDown"], group: "Navigation", enabled: (c) => Boolean(c.meetingPrepOpen) && c.focusedPane === "today" && !c.composerActive, run: () => complete(() => runWorkspaceCommand("meetings.next")) },
-  { id: "meetings.previous", title: "Prepare Previous Meeting", keys: ["ArrowUp"], group: "Navigation", enabled: (c) => Boolean(c.meetingPrepOpen) && c.focusedPane === "today" && !c.composerActive, run: () => complete(() => runWorkspaceCommand("meetings.previous")) },
+  { id: "meetings.closePrepare", title: "Close Meeting Preparation", keys: ["Escape"], group: "Navigation", enabled: (c) => Boolean(c.meetingPrepOpen) && (c.focusedPane === "today" || c.focusedPane === "calendar" || c.focusedPane === "notes") && !c.composerActive && workspaceCommandAvailable("meetings.closePrepare", c.focusedPane), run: (c) => complete(() => runWorkspaceCommand("meetings.closePrepare", c.focusedPane)) },
+  { id: "meetings.next", title: "Prepare Next Meeting", keys: ["ArrowDown"], group: "Navigation", enabled: (c) => Boolean(c.meetingPrepOpen) && c.focusedPane === "today" && !c.composerActive && workspaceCommandAvailable("meetings.next", "today"), run: (c) => complete(() => runWorkspaceCommand("meetings.next", c.focusedPane)) },
+  { id: "meetings.previous", title: "Prepare Previous Meeting", keys: ["ArrowUp"], group: "Navigation", enabled: (c) => Boolean(c.meetingPrepOpen) && c.focusedPane === "today" && !c.composerActive && workspaceCommandAvailable("meetings.previous", "today"), run: (c) => complete(() => runWorkspaceCommand("meetings.previous", c.focusedPane)) },
   { id: "navigation.back", title: "Go Back", keys: ["Escape"], group: "Navigation", enabled: (c) => c.canGoBack && !c.composerActive, run: (c) => complete(c.goBack) },
   // Escape inside the search box closes it there; this covers focus on a result or the reader.
   { id: "search.close", title: "Close Search", keys: ["Escape"], group: "Navigation", enabled: (c) => Boolean(c.searchOpen) && c.focusedPane === "mail" && !c.canGoBack && !c.composerActive, run: (c) => complete(() => c.closeSearch?.()) },
@@ -338,8 +338,8 @@ export const commands: Command[] = [
     keys: ["j", "ArrowDown"],
     group: "Navigation",
     repeatable: true,
-    enabled: (context) => context.focusedPane === "mail" && !context.composerActive,
-    run: (context) => complete(context.sampleInbox ? () => runWorkspaceCommand("thread.next") : context.selectNext),
+    enabled: (context) => context.focusedPane === "mail" && !context.composerActive && (!context.sampleInbox || workspaceCommandAvailable("thread.next", "mail")),
+    run: (context) => complete(context.sampleInbox ? () => runWorkspaceCommand("thread.next", context.focusedPane) : context.selectNext),
   },
   {
     id: "thread.previous",
@@ -347,27 +347,27 @@ export const commands: Command[] = [
     keys: ["k", "ArrowUp"],
     group: "Navigation",
     repeatable: true,
-    enabled: (context) => context.focusedPane === "mail" && !context.composerActive,
-    run: (context) => complete(context.sampleInbox ? () => runWorkspaceCommand("thread.previous") : context.selectPrevious),
+    enabled: (context) => context.focusedPane === "mail" && !context.composerActive && (!context.sampleInbox || workspaceCommandAvailable("thread.previous", "mail")),
+    run: (context) => complete(context.sampleInbox ? () => runWorkspaceCommand("thread.previous", context.focusedPane) : context.selectPrevious),
   },
   { ...workspaceCommand("tasks.next", "Next Task", ["j", "ArrowDown"], "tasks"), group: "Navigation", repeatable: true },
   { ...workspaceCommand("tasks.previous", "Previous Task", ["k", "ArrowUp"], "tasks"), group: "Navigation", repeatable: true },
   { ...workspaceCommand("tasks.openDetails", "Open Task Details", ["Enter"], "tasks"), group: "Navigation" },
-  { ...workspaceCommand("tasks.openSelected", "Open Task Conversation", ["o"], "tasks"), group: "Navigation", enabled: (c) => c.focusedPane === "tasks" && !c.composerActive && workspaceCommandAvailable("tasks.openSelected") },
-  { ...workspaceCommand("tasks.completeSelected", "Complete Selected Task", ["e"], "tasks"), group: "Triage", enabled: (c) => c.focusedPane === "tasks" && !c.composerActive && workspaceCommandAvailable("tasks.completeSelected") },
-  { ...workspaceCommand("tasks.reopenSelected", "Reopen Selected Task", ["Shift+e"], "tasks"), group: "Triage", enabled: (c) => c.focusedPane === "tasks" && !c.composerActive && workspaceCommandAvailable("tasks.reopenSelected") },
-  { ...workspaceCommand("tasks.moveForward", "Move Task to Next Column", ["]", "Shift+ArrowRight"], "tasks"), group: "Triage", enabled: (c) => c.focusedPane === "tasks" && !c.composerActive && workspaceCommandAvailable("tasks.moveForward") },
-  { ...workspaceCommand("tasks.moveBack", "Move Task to Previous Column", ["[", "Shift+ArrowLeft"], "tasks"), group: "Triage", enabled: (c) => c.focusedPane === "tasks" && !c.composerActive && workspaceCommandAvailable("tasks.moveBack") },
-  { ...workspaceCommand("tasks.moveUpInColumn", "Move Task Up in Column", ["Alt+ArrowUp"], "tasks"), group: "Triage", enabled: (c) => c.focusedPane === "tasks" && !c.composerActive && workspaceCommandAvailable("tasks.moveUpInColumn") },
-  { ...workspaceCommand("tasks.moveDownInColumn", "Move Task Down in Column", ["Alt+ArrowDown"], "tasks"), group: "Triage", enabled: (c) => c.focusedPane === "tasks" && !c.composerActive && workspaceCommandAvailable("tasks.moveDownInColumn") },
-  { ...workspaceCommand("tasks.nextColumn", "Next Board Column", ["ArrowRight"], "tasks"), group: "Navigation", repeatable: true, enabled: (c) => c.focusedPane === "tasks" && !c.composerActive && workspaceCommandAvailable("tasks.nextColumn") },
-  { ...workspaceCommand("tasks.previousColumn", "Previous Board Column", ["ArrowLeft"], "tasks"), group: "Navigation", repeatable: true, enabled: (c) => c.focusedPane === "tasks" && !c.composerActive && workspaceCommandAvailable("tasks.previousColumn") },
+  { ...workspaceCommand("tasks.openSelected", "Open Task Conversation", ["o"], "tasks"), group: "Navigation" },
+  { ...workspaceCommand("tasks.completeSelected", "Complete Selected Task", ["e"], "tasks"), group: "Triage" },
+  { ...workspaceCommand("tasks.reopenSelected", "Reopen Selected Task", ["Shift+e"], "tasks"), group: "Triage" },
+  { ...workspaceCommand("tasks.moveForward", "Move Task to Next Column", ["]", "Shift+ArrowRight"], "tasks"), group: "Triage" },
+  { ...workspaceCommand("tasks.moveBack", "Move Task to Previous Column", ["[", "Shift+ArrowLeft"], "tasks"), group: "Triage" },
+  { ...workspaceCommand("tasks.moveUpInColumn", "Move Task Up in Column", ["Alt+ArrowUp"], "tasks"), group: "Triage" },
+  { ...workspaceCommand("tasks.moveDownInColumn", "Move Task Down in Column", ["Alt+ArrowDown"], "tasks"), group: "Triage" },
+  { ...workspaceCommand("tasks.nextColumn", "Next Board Column", ["ArrowRight"], "tasks"), group: "Navigation", repeatable: true },
+  { ...workspaceCommand("tasks.previousColumn", "Previous Board Column", ["ArrowLeft"], "tasks"), group: "Navigation", repeatable: true },
   { ...workspaceCommand("tasks.toggleLayout", "Toggle Task Board", ["v"], "tasks"), group: "Navigation" },
   { ...workspaceCommand("tasks.nextView", "Next Task View", ["Tab"], "tasks"), group: "Navigation" },
   { ...workspaceCommand("contacts.nextView", "Next Contacts View", ["Tab"], "contacts"), group: "Navigation" },
   { ...workspaceCommand("contacts.previousView", "Previous Contacts View", ["Shift+Tab"], "contacts"), group: "Navigation" },
   { ...workspaceCommand("tasks.focusGoals", "Go to Goals", ["g then g"], "tasks"), group: "Navigation" },
-  { ...workspaceCommand("tasks.linkGoal", "Link Task to a Goal", ["Shift+g"], "tasks"), group: "Triage", enabled: (c) => c.focusedPane === "tasks" && !c.composerActive && workspaceCommandAvailable("tasks.linkGoal") },
+  { ...workspaceCommand("tasks.linkGoal", "Link Task to a Goal", ["Shift+g"], "tasks"), group: "Triage" },
   { ...workspaceCommand("tasks.previousView", "Previous Task View", ["Shift+Tab"], "tasks"), group: "Navigation" },
   {
     id: "message.next",
@@ -393,10 +393,10 @@ export const commands: Command[] = [
     keys: ["e"],
     group: "Triage",
     enabled: (context) => !context.composerActive && (context.sampleInbox
-      ? workspaceCommandAvailable("thread.archive")
+      ? context.focusedPane === "mail" && workspaceCommandAvailable("thread.archive", "mail")
       : isThreadMailbox(context) && hasThreadTarget(context)),
     run: (context) => context.sampleInbox
-      ? complete(() => runWorkspaceCommand("thread.archive"))
+      ? complete(() => runWorkspaceCommand("thread.archive", context.focusedPane))
       : context.archiveSelected(),
     undo: undoResult,
   },
@@ -408,10 +408,10 @@ export const commands: Command[] = [
     group: "Triage",
     enabled: (context) =>
       !context.composerActive && (context.sampleInbox
-        ? workspaceCommandAvailable("thread.unarchive")
+        ? context.focusedPane === "mail" && workspaceCommandAvailable("thread.unarchive", "mail")
         : isThreadMailbox(context) && ((context.selectedId !== null && context.selectedArchived) || context.canUndoArchive)),
     run: (context) => {
-      if (context.sampleInbox) return complete(() => runWorkspaceCommand("thread.unarchive"));
+      if (context.sampleInbox) return complete(() => runWorkspaceCommand("thread.unarchive", context.focusedPane));
       return context.selectedId !== null && context.selectedArchived
         ? context.markNotDoneSelected()
         : complete(context.undoLastAction);
@@ -472,10 +472,10 @@ export const commands: Command[] = [
     keys: ["u"],
     group: "Triage",
     enabled: (context) => !context.composerActive && (context.sampleInbox
-      ? workspaceCommandAvailable("thread.read")
+      ? context.focusedPane === "mail" && workspaceCommandAvailable("thread.read", "mail")
       : isThreadMailbox(context) && hasThreadTarget(context)),
     run: (context) => context.sampleInbox
-      ? complete(() => runWorkspaceCommand("thread.read"))
+      ? complete(() => runWorkspaceCommand("thread.read", context.focusedPane))
       : context.toggleReadSelected(),
     undo: undoResult,
   },
@@ -493,10 +493,10 @@ export const commands: Command[] = [
     keys: ["s"],
     group: "Triage",
     enabled: (context) => !context.composerActive && (context.sampleInbox
-      ? workspaceCommandAvailable("thread.star")
+      ? context.focusedPane === "mail" && workspaceCommandAvailable("thread.star", "mail")
       : isThreadMailbox(context) && hasThreadTarget(context)),
     run: (context) => context.sampleInbox
-      ? complete(() => runWorkspaceCommand("thread.star"))
+      ? complete(() => runWorkspaceCommand("thread.star", context.focusedPane))
       : context.toggleStarSelected(),
     undo: undoResult,
   },
@@ -609,10 +609,15 @@ export const commands: Command[] = [
     keywords: ["calendar", "notes", "today", "schedule"],
     keys: ["t"],
     group: "Application",
-    enabled: (context) => !context.composerActive,
-    run: (context) => complete(() => context.focusedPane === "calendar" ? runWorkspaceCommand("calendar.goToday")
-      : context.focusedPane === "notes" ? runWorkspaceCommand("notes.goToday")
-      : context.focusedPane === "today" ? runWorkspaceCommand("today.goToday")
+    enabled: (context) => !context.composerActive && (
+      context.focusedPane === "calendar" ? workspaceCommandAvailable("calendar.goToday", "calendar")
+        : context.focusedPane === "notes" ? workspaceCommandAvailable("notes.goToday", "notes")
+        : context.focusedPane === "today" ? workspaceCommandAvailable("today.goToday", "today")
+        : true
+    ),
+    run: (context) => complete(() => context.focusedPane === "calendar" ? runWorkspaceCommand("calendar.goToday", context.focusedPane)
+      : context.focusedPane === "notes" ? runWorkspaceCommand("notes.goToday", context.focusedPane)
+      : context.focusedPane === "today" ? runWorkspaceCommand("today.goToday", context.focusedPane)
       : context.toggleSchedule()),
   },
   {
@@ -666,8 +671,8 @@ export const commands: Command[] = [
   {
     id: "meetings.prepare", title: "Prepare for Meeting", keywords: ["meeting prep", "agenda", "previous notes", "calendar", "event"], keys: ["p"], group: "Application",
     // On Today: the meeting in focus, else the next one. In Calendar: the event whose details are open.
-    enabled: (c) => !c.composerActive && (c.focusedPane === "today" || (c.focusedPane === "calendar" && Boolean(c.prepareMeeting))),
-    run: (c) => complete(() => c.focusedPane === "today" ? runWorkspaceCommand("meetings.prepare") : c.prepareMeeting?.()),
+    enabled: (c) => !c.composerActive && ((c.focusedPane === "today" && workspaceCommandAvailable("meetings.prepare", "today")) || (c.focusedPane === "calendar" && Boolean(c.prepareMeeting))),
+    run: (c) => complete(() => c.focusedPane === "today" ? runWorkspaceCommand("meetings.prepare", c.focusedPane) : c.prepareMeeting?.()),
   },
   // No single-key shortcuts: these stay in the palette.
   {
@@ -742,13 +747,13 @@ export const commands: Command[] = [
     group: "Application",
     keywords: ["new", "create", "todo", "email", "message", "thread", "today"],
     enabled: (context) => !context.composerActive && (
-      (context.focusedPane === "tasks" && workspaceCommandAvailable("tasks.new"))
-      || (context.focusedPane === "today" && workspaceCommandAvailable("today.addTask"))
+      (context.focusedPane === "tasks" && workspaceCommandAvailable("tasks.new", "tasks"))
+      || (context.focusedPane === "today" && workspaceCommandAvailable("today.addTask", "today"))
       || (context.focusedPane === "mail" && context.selectedId !== null)
     ),
     run: (context) => complete(() => {
-      if (context.focusedPane === "tasks") runWorkspaceCommand("tasks.new");
-      else if (context.focusedPane === "today") runWorkspaceCommand("today.addTask");
+      if (context.focusedPane === "tasks") runWorkspaceCommand("tasks.new", context.focusedPane);
+      else if (context.focusedPane === "today") runWorkspaceCommand("today.addTask", context.focusedPane);
       else context.newTask();
     }),
   },

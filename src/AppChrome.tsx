@@ -18,6 +18,7 @@ import { formatShortcut } from "./shortcutLabels";
 import type { NoteSearchHit } from "./domain";
 import { logBackgroundFailure } from "./errors";
 import { NoteMatchSnippet, noteLabel } from "./NoteMatchSnippet";
+import { useWorkspaceCommandVersion } from "./workspaceCommands";
 
 /** Most notes the palette lists under its commands. */
 export const PALETTE_NOTE_LIMIT = 5;
@@ -185,6 +186,7 @@ export function CommandPalette({
   }, [filter, searchNotes, onOpenNote]);
   // Commands that can run now come first, so a shortcut that is off (plain
   // keys while composing, say) never sits above the one that works.
+  useWorkspaceCommandVersion();
   const matching = [...commands, ...extraCommands].filter((command) => commandMatchesFilter(command, filter));
   const visible = [...matching.filter((command) => command.enabled(context)), ...matching.filter((command) => !command.enabled(context))];
   return (

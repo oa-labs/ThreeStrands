@@ -308,7 +308,8 @@ function TodayLayout({
     setNewEventRange({ start, end: new Date(start.getTime() + 60 * 60_000) });
   };
   const canCreateEvents = Boolean(schedule) && calendarAccounts.some((account) => account.status === "connected");
-  useWorkspaceCommands({
+  const canPrepareMeeting = Boolean(onAddNote && (next || ahead[0] || meetings[0]));
+  useWorkspaceCommands("today", {
     "today.nextView": () => selectPanel(otherPanel),
     "today.previousView": () => selectPanel(otherPanel),
     ...(panel === "note" && !inboxSelected ? { "today.write": () => dailyNote.current?.focus() } : {}),
@@ -316,11 +317,13 @@ function TodayLayout({
     "today.nextDay": () => onChangeDay?.(addDays(shownDay, 1)),
     "today.goToday": () => onChangeDay?.(null),
     ...(canCreateEvents ? { "today.newEvent": startNewEvent } : {}),
-    "meetings.prepare": () => {
-      const focused = document.activeElement instanceof HTMLElement ? document.activeElement.closest("[data-row-key]")?.getAttribute("data-row-key") : null;
-      const target = meetings.find((event) => focused === `meeting:${preparationKey(event)}`) ?? next ?? ahead[0] ?? meetings[0];
-      if (target) onAddNote?.(target);
-    },
+    ...(canPrepareMeeting ? {
+      "meetings.prepare": () => {
+        const focused = document.activeElement instanceof HTMLElement ? document.activeElement.closest("[data-row-key]")?.getAttribute("data-row-key") : null;
+        const target = meetings.find((event) => focused === `meeting:${preparationKey(event)}`) ?? next ?? ahead[0] ?? meetings[0];
+        if (target) onAddNote?.(target);
+      },
+    } : {}),
   });
 
   return <section ref={pageRef} className="today-workspace" data-backdrop={sky.enabled ? sky.phase : undefined} aria-label="Today" aria-busy={pull.refreshing}>

@@ -262,7 +262,7 @@ export function PlanningInbox({ ref, entries, commitments = [], hasContacts = tr
   const canSchedule = Boolean(selectedEntry && selectedEntry.schedule && !entryBusy(selectedEntry));
   const canAddToPlan = Boolean(selectedEntry && selectedEntry.addToPlan && !entryBusy(selectedEntry));
   const canRemoveOrDismiss = Boolean(selectedEntry && selectedEntry.removeOrDismiss && !entryBusy(selectedEntry));
-  useWorkspaceCommands({
+  useWorkspaceCommands("today", {
     "today.nextInboxTab": () => cycleFilter(1),
     "today.previousInboxTab": () => cycleFilter(-1),
     "today.nextItem": () => moveSelection(1),

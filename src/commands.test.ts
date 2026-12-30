@@ -1,5 +1,6 @@
 import { openUrl } from "./openExternal";
-import { describe, expect, it, vi } from "vitest";
+import { cleanup, renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   accountCommand,
   commandMatchesFilter,
@@ -11,8 +12,11 @@ import {
   type CommandContext,
 } from "./commands";
 import { formattingShortcuts } from "./richText";
+import { runWorkspaceCommand, useWorkspaceCommands, workspaceCommandAvailable, type WorkspaceCommandId, type WorkspacePane } from "./workspaceCommands";
 
 vi.mock("./openExternal", () => ({ openUrl: vi.fn(() => Promise.resolve()) }));
+
+afterEach(cleanup);
 
 function noopContext(): CommandContext {
   return {
@@ -107,12 +111,13 @@ function noopContext(): CommandContext {
   };
 }
 
-/** Records the workspace commands a command run dispatches, in order. */
-function dispatchedWorkspaceCommands(): { events: string[]; stop(): void } {
-  const events: string[] = [];
-  const listen = (event: Event) => { if (event instanceof CustomEvent) events.push(String(event.detail)); };
-  window.addEventListener("threestrands:workspace-command", listen);
-  return { events, stop: () => window.removeEventListener("threestrands:workspace-command", listen) };
+/** Mounts mock workspace command handlers for the given pane. */
+function mountWorkspaceCommands(pane: WorkspacePane, ids: WorkspaceCommandId[]) {
+  const calls: string[] = [];
+  const actions: Partial<Record<WorkspaceCommandId, () => void>> = {};
+  for (const id of ids) actions[id] = () => calls.push(id);
+  const hook = renderHook(() => useWorkspaceCommands(pane, actions));
+  return { calls, unmount: hook.unmount };
 }
 
 describe("command registry", () => {
@@ -157,7 +162,13 @@ describe("command registry", () => {
     expect(createCalendarEvent).toHaveBeenCalledOnce();
     expect(snooze.enabled({ ...context, composerActive: true })).toBe(false);
     expect(create.enabled({ ...context, composerActive: true })).toBe(false);
-    expect(create.enabled({ ...context, focusedPane: "calendar" })).toBe(true);
+    expect(create.enabled({ ...context, focusedPane: "calendar" })).toBe(false);
+    const mounted = mountWorkspaceCommands("calendar", ["calendar.new"]);
+    try {
+      expect(create.enabled({ ...context, focusedPane: "calendar" })).toBe(true);
+    } finally {
+      mounted.unmount();
+    }
   });
 
   it("disables New Message and Refresh Mail for a calendar-only user", () => {
@@ -194,18 +205,57 @@ describe("command registry", () => {
     expect(goToDate.group).toBe("Navigation");
     expect(matchesShortcut(new KeyboardEvent("keydown", { key: "T", shiftKey: true }), goToDate.keys[0]!)).toBe(true);
     expect(matchesShortcut(new KeyboardEvent("keydown", { key: "t" }), goToDate.keys[0]!)).toBe(false);
-    expect(goToDate.enabled({ ...noopContext(), focusedPane: "calendar" })).toBe(true);
-    expect(goToDate.enabled({ ...noopContext(), focusedPane: "mail" })).toBe(false);
-    expect(goToDate.enabled({ ...noopContext(), focusedPane: "calendar", composerActive: true })).toBe(false);
+    expect(goToDate.enabled({ ...noopContext(), focusedPane: "calendar" })).toBe(false);
+    const mounted = mountWorkspaceCommands("calendar", ["calendar.goToDate"]);
+    try {
+      expect(goToDate.enabled({ ...noopContext(), focusedPane: "calendar" })).toBe(true);
+      expect(goToDate.enabled({ ...noopContext(), focusedPane: "mail" })).toBe(false);
+      expect(goToDate.enabled({ ...noopContext(), focusedPane: "calendar", composerActive: true })).toBe(false);
+    } finally {
+      mounted.unmount();
+    }
   });
 
   it("toggles the side panel with a plain backslash in the views that have one", () => {
     const toggle = commands.find((command) => command.id === "sidePanel.toggle")!;
     expect(toggle.keys).toEqual(["\\"]);
     expect(matchesShortcut(new KeyboardEvent("keydown", { key: "\\" }), toggle.keys[0]!)).toBe(true);
-    for (const pane of ["mail", "contacts", "notes", "files", "tasks", "calendar"] as const) expect(toggle.enabled({ ...noopContext(), focusedPane: pane })).toBe(true);
-    for (const pane of ["today", "agents"] as const) expect(toggle.enabled({ ...noopContext(), focusedPane: pane })).toBe(false);
-    expect(toggle.enabled({ ...noopContext(), focusedPane: "notes", composerActive: true })).toBe(false);
+    for (const pane of ["mail", "contacts", "notes", "files", "tasks", "calendar"] as const) {
+      expect(toggle.enabled({ ...noopContext(), focusedPane: pane })).toBe(false);
+      const mounted = mountWorkspaceCommands(pane, ["sidePanel.toggle"]);
+      try {
+        expect(toggle.enabled({ ...noopContext(), focusedPane: pane })).toBe(true);
+        expect(toggle.enabled({ ...noopContext(), focusedPane: pane, composerActive: true })).toBe(false);
+      } finally {
+        mounted.unmount();
+      }
+    }
+    for (const pane of ["today", "agents"] as const) {
+      const mounted = mountWorkspaceCommands(pane, ["sidePanel.toggle"]);
+      try {
+        expect(toggle.enabled({ ...noopContext(), focusedPane: pane })).toBe(false);
+      } finally {
+        mounted.unmount();
+      }
+    }
+  });
+
+  it("dispatches workspace commands only to registrants in the focused pane", () => {
+    const notesHandler = vi.fn();
+    const filesHandler = vi.fn();
+    const notesHook = renderHook(() => useWorkspaceCommands("notes", { "sidePanel.toggle": notesHandler }));
+    const filesHook = renderHook(() => useWorkspaceCommands("files", { "sidePanel.toggle": filesHandler }));
+    try {
+      expect(workspaceCommandAvailable("sidePanel.toggle", "notes")).toBe(true);
+      expect(workspaceCommandAvailable("sidePanel.toggle", "files")).toBe(true);
+      expect(workspaceCommandAvailable("sidePanel.toggle", "calendar")).toBe(false);
+      runWorkspaceCommand("sidePanel.toggle", "notes");
+      expect(notesHandler).toHaveBeenCalledOnce();
+      expect(filesHandler).not.toHaveBeenCalled();
+    } finally {
+      notesHook.unmount();
+      filesHook.unmount();
+    }
   });
 
   it("toggles the calendar from a draft with Command or Control + Shift + T", async () => {
@@ -404,12 +454,19 @@ describe("command registry", () => {
 
   it("routes task navigation only while the Tasks pane is focused", () => {
     const taskContext = { ...noopContext(), focusedPane: "tasks" as const };
-    expect(commands.find((command) => command.id === "tasks.next")?.enabled(taskContext)).toBe(true);
-    expect(commands.find((command) => command.id === "thread.next")?.enabled(taskContext)).toBe(false);
-    expect(commands.find((command) => command.id === "tasks.openDetails")?.keys).toEqual(["Enter"]);
-    expect(commands.find((command) => command.id === "tasks.focusGoals")?.keys).toEqual(["g then g"]);
-    expect(commands.find((command) => command.id === "tasks.focusGoals")?.enabled(taskContext)).toBe(true);
-    expect(commands.find((command) => command.id === "tasks.focusGoals")?.enabled(noopContext())).toBe(false);
+    expect(commands.find((command) => command.id === "tasks.next")?.enabled(taskContext)).toBe(false);
+    expect(commands.find((command) => command.id === "tasks.focusGoals")?.enabled(taskContext)).toBe(false);
+    const mounted = mountWorkspaceCommands("tasks", ["tasks.next", "tasks.focusGoals"]);
+    try {
+      expect(commands.find((command) => command.id === "tasks.next")?.enabled(taskContext)).toBe(true);
+      expect(commands.find((command) => command.id === "thread.next")?.enabled(taskContext)).toBe(false);
+      expect(commands.find((command) => command.id === "tasks.openDetails")?.keys).toEqual(["Enter"]);
+      expect(commands.find((command) => command.id === "tasks.focusGoals")?.keys).toEqual(["g then g"]);
+      expect(commands.find((command) => command.id === "tasks.focusGoals")?.enabled(taskContext)).toBe(true);
+      expect(commands.find((command) => command.id === "tasks.focusGoals")?.enabled(noopContext())).toBe(false);
+    } finally {
+      mounted.unmount();
+    }
     expect(commands.find((command) => command.id === "tasks.linkGoal")?.keys).toEqual(["Shift+g"]);
     // Conditional task commands stay off until the mounted Tasks workspace
     // registers them for the selected task (covered in TaskSidebar tests).
@@ -428,20 +485,20 @@ describe("command registry", () => {
     // No Tasks workspace is mounted here, so the selection-dependent
     // commands are unregistered and stay off; their registration rules for
     // each selected-task status are covered in TaskSidebar tests.
-    for (const id of ["tasks.moveForward", "tasks.moveBack", "tasks.completeSelected", "tasks.reopenSelected", "tasks.nextColumn", "tasks.previousColumn"]) {
+    for (const id of ["tasks.moveForward", "tasks.moveBack", "tasks.completeSelected", "tasks.reopenSelected", "tasks.nextColumn", "tasks.previousColumn", "tasks.toggleLayout"]) {
       expect(commands.find((command) => command.id === id)?.enabled(taskContext)).toBe(false);
       expect(commands.find((command) => command.id === id)?.enabled(noopContext())).toBe(false);
     }
-    expect(commands.find((command) => command.id === "tasks.toggleLayout")?.enabled(taskContext)).toBe(true);
 
-    const dispatched = dispatchedWorkspaceCommands();
+    const mounted = mountWorkspaceCommands("tasks", ["tasks.moveBack", "tasks.moveForward", "tasks.toggleLayout"]);
     try {
+      expect(commands.find((command) => command.id === "tasks.toggleLayout")?.enabled(taskContext)).toBe(true);
       await commands.find((command) => command.id === "tasks.moveBack")?.run(taskContext);
       await commands.find((command) => command.id === "tasks.moveForward")?.run(taskContext);
     } finally {
-      dispatched.stop();
+      mounted.unmount();
     }
-    expect(dispatched.events).toEqual(["tasks.moveBack", "tasks.moveForward"]);
+    expect(mounted.calls).toEqual(["tasks.moveBack", "tasks.moveForward"]);
   });
 
   it("moves board cards within a column with Alt+Arrow, only for a selected To Do or In Progress task", async () => {
@@ -460,14 +517,14 @@ describe("command registry", () => {
       expect(command.enabled({ ...board, composerActive: true })).toBe(false);
       expect(command.enabled({ ...board, focusedPane: "mail" as const })).toBe(false);
     }
-    const dispatched = dispatchedWorkspaceCommands();
+    const mounted = mountWorkspaceCommands("tasks", ["tasks.moveUpInColumn", "tasks.moveDownInColumn"]);
     try {
       await up.run(board);
       await down.run(board);
     } finally {
-      dispatched.stop();
+      mounted.unmount();
     }
-    expect(dispatched.events).toEqual(["tasks.moveUpInColumn", "tasks.moveDownInColumn"]);
+    expect(mounted.calls).toEqual(["tasks.moveUpInColumn", "tasks.moveDownInColumn"]);
   });
 
   it("disables mail and task arrow-key navigation while the Contacts pane is focused", () => {
@@ -507,13 +564,19 @@ describe("command registry", () => {
     expect(today.enabled({ ...context, composerActive: true })).toBe(false);
   });
 
-  it.each([["notes.star", ["s"]], ["notes.copy", []], ["notes.next", ["j", "ArrowDown"]], ["notes.previous", ["k", "ArrowUp"]], ["notes.new", ["Shift+n"]], ["notes.trash", ["#"]], ["notes.link", []], ["notes.pageDown", ["Space"]], ["notes.pageUp", ["Shift+Space"]], ["notes.write", ["Enter"]]])("offers %s only in Notes, outside text fields", (id, keys) => {
+  it.each([["notes.star", ["s"]], ["notes.copy", []], ["notes.next", ["j", "ArrowDown"]], ["notes.previous", ["k", "ArrowUp"]], ["notes.new", ["Shift+n"]], ["notes.trash", ["#"]], ["notes.link", []], ["notes.pageDown", ["Space"]], ["notes.pageUp", ["Shift+Space"]], ["notes.write", ["Enter"]]] as const)("offers %s only in Notes, outside text fields, when registered", (id, keys) => {
     const command = commands.find((item) => item.id === id)!;
     expect(command.keys).toEqual(keys);
     expect(command.allowInEditable).toBe(false);
-    expect(command.enabled({ ...noopContext(), focusedPane: "notes" })).toBe(true);
-    expect(command.enabled({ ...noopContext(), focusedPane: "mail" })).toBe(false);
-    expect(command.enabled({ ...noopContext(), focusedPane: "notes", composerActive: true })).toBe(false);
+    expect(command.enabled({ ...noopContext(), focusedPane: "notes" })).toBe(false);
+    const mounted = mountWorkspaceCommands("notes", [id]);
+    try {
+      expect(command.enabled({ ...noopContext(), focusedPane: "notes" })).toBe(true);
+      expect(command.enabled({ ...noopContext(), focusedPane: "mail" })).toBe(false);
+      expect(command.enabled({ ...noopContext(), focusedPane: "notes", composerActive: true })).toBe(false);
+    } finally {
+      mounted.unmount();
+    }
   });
 
   it("adds the open calendar event to its day's note only when there is one to add", async () => {
@@ -605,14 +668,19 @@ describe("command registry", () => {
     await newTask?.run({ ...noopContext(), selectedId: "thread-1", newTask: start });
     expect(start).toHaveBeenCalledTimes(1);
     expect(newTask?.enabled({ ...noopContext(), focusedPane: "tasks", selectedId: null })).toBe(false);
-    const dispatched = dispatchedWorkspaceCommands();
+    const tasksMounted = mountWorkspaceCommands("tasks", ["tasks.new"]);
+    const todayMounted = mountWorkspaceCommands("today", ["today.addTask"]);
     try {
+      expect(newTask?.enabled({ ...noopContext(), focusedPane: "tasks", selectedId: null })).toBe(true);
+      expect(newTask?.enabled({ ...noopContext(), focusedPane: "today", selectedId: null })).toBe(true);
       await newTask?.run({ ...noopContext(), focusedPane: "tasks", newTask: start });
       await newTask?.run({ ...noopContext(), focusedPane: "today", newTask: start });
     } finally {
-      dispatched.stop();
+      tasksMounted.unmount();
+      todayMounted.unmount();
     }
-    expect(dispatched.events).toEqual(["tasks.new", "today.addTask"]);
+    expect(tasksMounted.calls).toEqual(["tasks.new"]);
+    expect(todayMounted.calls).toEqual(["today.addTask"]);
     expect(start).toHaveBeenCalledTimes(1);
     // A background Mail selection must not leak d into non-Mail workspaces.
     for (const focusedPane of ["calendar", "notes", "contacts", "files", "agents", "today"] as const) {
@@ -641,14 +709,23 @@ describe("command registry", () => {
     expect(prevItem.keys).toEqual(["k", "ArrowUp"]);
     expect(nextItem.repeatable).toBe(true);
     expect(prevItem.repeatable).toBe(true);
-    expect(nextTab.enabled(todayContext)).toBe(true);
-    expect(prevTab.enabled(todayContext)).toBe(true);
-    expect(nextItem.enabled(todayContext)).toBe(true);
-    expect(prevItem.enabled(todayContext)).toBe(true);
-    expect(nextItem.enabled({ ...todayContext, meetingPrepOpen: true })).toBe(false);
-    expect(prevItem.enabled({ ...todayContext, meetingPrepOpen: true })).toBe(false);
-    expect(nextTab.enabled(noopContext())).toBe(false);
-    expect(nextItem.enabled({ ...todayContext, composerActive: true })).toBe(false);
+    expect(nextTab.enabled(todayContext)).toBe(false);
+    expect(prevTab.enabled(todayContext)).toBe(false);
+    expect(nextItem.enabled(todayContext)).toBe(false);
+    expect(prevItem.enabled(todayContext)).toBe(false);
+    const mounted = mountWorkspaceCommands("today", ["today.nextInboxTab", "today.previousInboxTab", "today.nextItem", "today.previousItem"]);
+    try {
+      expect(nextTab.enabled(todayContext)).toBe(true);
+      expect(prevTab.enabled(todayContext)).toBe(true);
+      expect(nextItem.enabled(todayContext)).toBe(true);
+      expect(prevItem.enabled(todayContext)).toBe(true);
+      expect(nextItem.enabled({ ...todayContext, meetingPrepOpen: true })).toBe(false);
+      expect(prevItem.enabled({ ...todayContext, meetingPrepOpen: true })).toBe(false);
+      expect(nextTab.enabled(noopContext())).toBe(false);
+      expect(nextItem.enabled({ ...todayContext, composerActive: true })).toBe(false);
+    } finally {
+      mounted.unmount();
+    }
     for (const id of ["today.completeSelected", "today.scheduleSelected", "today.addToPlan", "today.removeOrDismiss"] as const) {
       expect(commands.find((command) => command.id === id)?.repeatable).toBeFalsy();
     }
@@ -964,19 +1041,21 @@ describe("command registry", () => {
     expect(previous?.keys).toEqual(["Shift+Tab"]);
 
     const taskContext = { ...noopContext(), focusedPane: "tasks" as const, splitInboxCount: 2 };
-    expect(next?.enabled(taskContext)).toBe(true);
-    expect(previous?.enabled(taskContext)).toBe(true);
-    expect(next?.enabled({ ...taskContext, composerActive: true })).toBe(false);
-    expect(next?.enabled({ ...taskContext, focusedPane: "mail" })).toBe(false);
+    expect(next?.enabled(taskContext)).toBe(false);
+    expect(previous?.enabled(taskContext)).toBe(false);
 
-    const dispatched = dispatchedWorkspaceCommands();
+    const mounted = mountWorkspaceCommands("tasks", ["tasks.nextView", "tasks.previousView"]);
     try {
+      expect(next?.enabled(taskContext)).toBe(true);
+      expect(previous?.enabled(taskContext)).toBe(true);
+      expect(next?.enabled({ ...taskContext, composerActive: true })).toBe(false);
+      expect(next?.enabled({ ...taskContext, focusedPane: "mail" })).toBe(false);
       await next?.run(taskContext);
       await previous?.run(taskContext);
     } finally {
-      dispatched.stop();
+      mounted.unmount();
     }
-    expect(dispatched.events).toEqual(["tasks.nextView", "tasks.previousView"]);
+    expect(mounted.calls).toEqual(["tasks.nextView", "tasks.previousView"]);
   });
 
   it("alternates contact views with Tab/Shift+Tab only while the Contacts pane is focused", async () => {
@@ -986,20 +1065,22 @@ describe("command registry", () => {
     expect(previous?.keys).toEqual(["Shift+Tab"]);
 
     const contactsContext = { ...noopContext(), focusedPane: "contacts" as const, splitInboxCount: 2 };
-    expect(next?.enabled(contactsContext)).toBe(true);
-    expect(previous?.enabled(contactsContext)).toBe(true);
-    expect(next?.enabled({ ...contactsContext, composerActive: true })).toBe(false);
-    expect(next?.enabled({ ...contactsContext, focusedPane: "mail" })).toBe(false);
-    expect(next?.enabled({ ...contactsContext, focusedPane: "tasks" })).toBe(false);
+    expect(next?.enabled(contactsContext)).toBe(false);
+    expect(previous?.enabled(contactsContext)).toBe(false);
 
-    const dispatched = dispatchedWorkspaceCommands();
+    const mounted = mountWorkspaceCommands("contacts", ["contacts.nextView", "contacts.previousView"]);
     try {
+      expect(next?.enabled(contactsContext)).toBe(true);
+      expect(previous?.enabled(contactsContext)).toBe(true);
+      expect(next?.enabled({ ...contactsContext, composerActive: true })).toBe(false);
+      expect(next?.enabled({ ...contactsContext, focusedPane: "mail" })).toBe(false);
+      expect(next?.enabled({ ...contactsContext, focusedPane: "tasks" })).toBe(false);
       await next?.run(contactsContext);
       await previous?.run(contactsContext);
     } finally {
-      dispatched.stop();
+      mounted.unmount();
     }
-    expect(dispatched.events).toEqual(["contacts.nextView", "contacts.previousView"]);
+    expect(mounted.calls).toEqual(["contacts.nextView", "contacts.previousView"]);
   });
 
   it("splits sequential shortcuts into independently matchable steps", () => {

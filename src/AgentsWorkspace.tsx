@@ -169,14 +169,13 @@ export function AgentsWorkspace({
     onOpenThread,
   };
 
-  useWorkspaceCommands({
-    "agents.runAll": () => { void controller.runEnabled(); },
-  });
-
   const aiConfigured = Boolean(readCurrentAiRunConfig());
   const enabledCount = snapshot.agents.filter((a) => a.enabled).length;
   const anyEnabled = enabledCount > 0;
   const anyRunning = snapshot.activeRuns.length > 0;
+  useWorkspaceCommands("agents", {
+    ...(!busy && snapshot.runnerEnabled && anyEnabled ? { "agents.runAll": () => { void controller.runEnabled(); } } : {}),
+  });
   const showAccount = accountId === null && accounts.filter((a) => a.onThisDevice !== false).length > 1;
   const sky = useWorkspaceBackdrop("agents");
 
@@ -539,7 +538,7 @@ export function AgentsWorkspace({
           ) : null}
         </div>
 
-        <WorkspaceContextRail label="Assistants" onReturn={focusActiveRow}>
+        <WorkspaceContextRail label="Assistants" pane="agents" onReturn={focusActiveRow}>
           {({ collapse }) => (
             <>
               <div className="context-section-header">

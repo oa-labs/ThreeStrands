@@ -697,7 +697,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
   }, []);
   const moveToTrash = () => act(async () => {
     const note = editor.note;
-    if (!note || note.trashed) return;
+    if (!note || note.trashed || readOnly) return;
     await editor.flush();
     if (editor.unsaved()) throw new Error("This note has changes that weren't saved. Resolve them before moving it to Trash.");
     const trashed = await mailClient.trashNote(note.id);
@@ -773,22 +773,25 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
     if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
     copiedTimer.current = window.setTimeout(() => setCopiedKey(null), COPIED_SHOWN_MS);
   });
-  useWorkspaceCommands({
-    "meetings.closePrepare": closePreparation,
-    "notes.next": () => moveSelection(1),
-    "notes.previous": () => moveSelection(-1),
-    "notes.new": () => setCreating(true),
+  const editorShown = !editor.loadError && !editor.missing;
+  const canStar = Boolean(editorShown && editor.note && !inTrash && !readOnly && !starConflict && !busy);
+  const canTrash = Boolean(editorShown && editor.note && !inTrash && !readOnly && !busy);
+  const canLink = editorShown && !readOnly;
+  const canWrite = editorShown && !readOnly;
+  const canCopyNote = editorShown && canCopy && !busy;
+  useWorkspaceCommands("notes", {
+    ...(preparationVisible ? { "meetings.closePrepare": closePreparation } : {}),
+    ...(list.length > 0 ? { "notes.next": () => moveSelection(1), "notes.previous": () => moveSelection(-1) } : {}),
+    ...(!busy ? { "notes.new": () => setCreating(true) } : {}),
     "notes.search": openSearch,
-    "notes.star": () => { if (editor.note && !inTrash && !readOnly && !starConflict) void toggleStar(editor.note.id); },
-    "notes.copy": () => void copyNote(),
+    ...(canStar ? { "notes.star": () => void toggleStar(editor.note!.id) } : {}),
+    ...(canCopyNote ? { "notes.copy": () => void copyNote() } : {}),
     ...(canCycleViews ? { "notes.nextView": () => cycleList(1), "notes.previousView": () => cycleList(-1) } : {}),
-    "notes.trash": () => void moveToTrash(),
-    "notes.link": () => { if (!readOnly) setLinkPicker(true); },
-    "notes.pageDown": () => pageNote(1),
-    "notes.pageUp": () => pageNote(-1),
-    "notes.write": () => { if (!readOnly) setFocusEditor(true); },
-    "notes.previousDay": () => shiftDay(-1),
-    "notes.nextDay": () => shiftDay(1),
+    ...(canTrash ? { "notes.trash": () => void moveToTrash() } : {}),
+    ...(canLink ? { "notes.link": () => setLinkPicker(true) } : {}),
+    ...(editorShown ? { "notes.pageDown": () => pageNote(1), "notes.pageUp": () => pageNote(-1) } : {}),
+    ...(canWrite ? { "notes.write": () => setFocusEditor(true) } : {}),
+    ...(daily ? { "notes.previousDay": () => shiftDay(-1), "notes.nextDay": () => shiftDay(1) } : {}),
     "notes.goToday": () => selectDay(todayTarget().date),
   });
 
@@ -1002,7 +1005,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
                 title={`Star note (${formatShortcut("s")})`} aria-keyshortcuts="s" disabled={busy || readOnly || Boolean(starConflict)} onClick={() => void toggleStar(editor.note!.id)}><Star size={ICON_SIZE.lg} fill={starredIds.has(editor.note.id) ? "currentColor" : "none"} aria-hidden="true" /></button> : null}
               {editor.note && !inTrash && notePublishingClient.available() ? <button type="button" className="btn btn-icon" title="Publish Note" aria-label="Publish Note"
                 disabled={busy || readOnly} onClick={() => void openPublishingPreview()}><Globe size={ICON_SIZE.lg} aria-hidden="true" /></button> : null}
-              {editor.note && !inTrash ? <button type="button" className="btn btn-icon" title={`Move to Trash (${formatShortcut("#")})`} aria-label={`Move to Trash (${formatShortcut("#")})`} aria-keyshortcuts="#" disabled={busy || Boolean(stale)} onClick={() => void moveToTrash()}><Trash2 size={ICON_SIZE.lg} aria-hidden="true" /></button> : null}
+              {editor.note && !inTrash ? <button type="button" className="btn btn-icon" title={`Move to Trash (${formatShortcut("#")})`} aria-label={`Move to Trash (${formatShortcut("#")})`} aria-keyshortcuts="#" disabled={busy || readOnly} onClick={() => void moveToTrash()}><Trash2 size={ICON_SIZE.lg} aria-hidden="true" /></button> : null}
             </div>
             {relinkNotice ? <p className="notes-relink-notice" role="status">{relinkNotice}</p> : null}
             <NoteEditor ref={body} noteKey={selectedKey} value={editor.text.body} label="Note text" readOnly={readOnly} mode={syntaxMode} files={files}
@@ -1016,7 +1019,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
       </div>
       {textSelected && !readOnly && !editor.loading ? <div className="notes-format-note"><FormattingHints /></div> : null}
       </div>
-      <WorkspaceContextRail label="Note context" onReturn={focusSelectedRow} onVisibilityChange={setRailVisible}>
+      <WorkspaceContextRail label="Note context" pane="notes" onReturn={focusSelectedRow} onVisibilityChange={setRailVisible}>
         {preparing?.noteId === selectedKey && !inTrash && renderMeetingPreparation ? <div ref={preparationPane} className="notes-meeting-preparation" tabIndex={-1} role="group" aria-label="Meeting Preparation" onKeyDown={(event) => {
           if (event.key === "Escape" && !event.nativeEvent.isComposing && !event.defaultPrevented && event.currentTarget.contains(event.target as Node) && !escapeDismissPending()) {
             event.preventDefault(); event.stopPropagation(); closePreparation();

@@ -13,16 +13,16 @@ describe("shared workspace context rail",()=>{
       useEscapeDismiss(dismiss);
       return <button>Overlay control</button>;
     }
-    const view = render(<WorkspaceContextRail label="Note context" onReturn={onReturn}><Overlay /></WorkspaceContextRail>);
+    const view = render(<WorkspaceContextRail label="Note context" pane="notes" onReturn={onReturn}><Overlay /></WorkspaceContextRail>);
     fireEvent.keyDown(screen.getByRole("button", { name: "Overlay control" }), { key: "Escape" });
     expect(dismiss).toHaveBeenCalledOnce();
     expect(onReturn).not.toHaveBeenCalled();
-    view.rerender(<WorkspaceContextRail label="Note context" onReturn={onReturn}><button>Panel control</button></WorkspaceContextRail>);
+    view.rerender(<WorkspaceContextRail label="Note context" pane="notes" onReturn={onReturn}><button>Panel control</button></WorkspaceContextRail>);
     fireEvent.keyDown(screen.getByRole("button", { name: "Panel control" }), { key: "Escape" });
     expect(onReturn).toHaveBeenCalledOnce();
   });
   it("uses the email framing and retains editable content while collapsed",async()=>{
-    render(<WorkspaceContextRail label="Task context"><input aria-label="Notes" defaultValue="Draft" /></WorkspaceContextRail>);
+    render(<WorkspaceContextRail label="Task context" pane="tasks"><input aria-label="Notes" defaultValue="Draft" /></WorkspaceContextRail>);
     const input=screen.getByRole("textbox",{name:"Notes"});
     expect(screen.getByRole("complementary",{name:"Task context"})).toHaveClass("context-panel");
     fireEvent.change(input,{target:{value:"Unsaved text"}});
@@ -37,7 +37,7 @@ describe("shared workspace context rail",()=>{
 
   describe("hiding from the divider", () => {
     const wide = Object.getOwnPropertyDescriptor(window, "innerWidth");
-    const rail = (label = "Note context", onReturn?: () => void) => render(<WorkspaceContextRail label={label} onReturn={onReturn}><button type="button">Inside</button></WorkspaceContextRail>);
+    const rail = (label = "Note context", onReturn?: () => void) => render(<WorkspaceContextRail label={label} pane={label === "File context" ? "files" : "notes"} onReturn={onReturn}><button type="button">Inside</button></WorkspaceContextRail>);
     const divider = (label = "Note context") => {
       const handle = screen.getByRole("separator", { name: `Resize ${label}`, hidden: true });
       handle.setPointerCapture = vi.fn();

@@ -7,6 +7,7 @@ import {
 } from "./appMenu";
 import { logBackgroundFailure } from "./errors";
 import { currentShortcutPlatform } from "./shortcutLabels";
+import { subscribeWorkspaceCommands } from "./workspaceCommands";
 
 const reportMenuFailure = logBackgroundFailure("Updating the menu bar");
 
@@ -89,4 +90,5 @@ export function useAppMenu(context: CommandContext, execute: (command: Command) 
   }, []);
 
   useEffect(syncEnabled, [context]);
+  useEffect(() => subscribeWorkspaceCommands(syncEnabled), []);
 }

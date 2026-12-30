@@ -6,7 +6,9 @@ import type { Note } from "./domain";
 import { todayTarget, writeLastNoteTarget } from "./noteDrafts";
 import { replicatedSyncConflicts, replicatedSyncDeviceRoster, replicatedSyncResolveConflict, type FrontierConflict } from "./replicatedSync";
 import { noteList, restoreClipboard, shortcuts, uniqueTitle } from "./test/notesWorkspaceHarness";
-import { runWorkspaceCommand } from "./workspaceCommands";
+import { runWorkspaceCommand, workspaceCommandAvailable } from "./workspaceCommands";
+import { CommandPalette } from "./AppChrome";
+import { commandContext } from "./test/commandContext";
 
 vi.mock("./refreshSyncedData", () => ({ refreshSyncedData: vi.fn(async () => {}) }));
 
@@ -67,12 +69,25 @@ describe("Notes workspace", () => {
       expect(screen.getByRole("textbox", { name: "Title" })).toHaveAttribute("readonly");
       expect(screen.queryByRole("button", { name: /Move to Trash/ })).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Link to…" })).not.toBeInTheDocument();
-      act(() => runWorkspaceCommand("notes.write"));
+      expect(workspaceCommandAvailable("notes.star", "notes")).toBe(false);
+      expect(workspaceCommandAvailable("notes.trash", "notes")).toBe(false);
+      expect(workspaceCommandAvailable("notes.link", "notes")).toBe(false);
+      expect(workspaceCommandAvailable("notes.write", "notes")).toBe(false);
+      const palette = render(<CommandPalette context={commandContext({ focusedPane: "notes" })} execute={vi.fn()} onClose={vi.fn()} />);
+      expect(palette.getByRole("button", { name: /Star or Unstar Note/ })).toBeDisabled();
+      expect(palette.getByRole("button", { name: /Move Note to Trash/ })).toBeDisabled();
+      expect(palette.getByRole("button", { name: /Link to Conversation, Task, or Event/ })).toBeDisabled();
+      palette.unmount();
+      act(() => runWorkspaceCommand("notes.write", "notes"));
       await act(() => new Promise(requestAnimationFrame));
       expect(screen.getByRole("textbox", { name: "Note text" })).not.toHaveFocus();
 
       fireEvent.click(within(banner).getByRole("button", { name: "Restore" }));
       await waitFor(() => expect(screen.queryByRole("region", { name: "Note in Trash" })).not.toBeInTheDocument());
+      await waitFor(() => expect(workspaceCommandAvailable("notes.star", "notes")).toBe(true));
+      expect(workspaceCommandAvailable("notes.trash", "notes")).toBe(true);
+      expect(workspaceCommandAvailable("notes.link", "notes")).toBe(true);
+      expect(workspaceCommandAvailable("notes.write", "notes")).toBe(true);
       expect(screen.getByRole("textbox", { name: "Note text" })).not.toHaveAttribute("readonly");
       expect((await mailClient.getNote(note.id))?.trashed).toBe(false);
       expect(trash.queryByRole("button", { name: new RegExp(note.title) })).not.toBeInTheDocument();
@@ -144,6 +159,11 @@ describe("Notes workspace", () => {
       expect(banner.getByRole("region", { name: "Changed passages in the shown version" })).toHaveTextContent("mine");
       expect(banner.getByRole("region", { name: "Changed passages from Work laptop" })).toHaveTextContent("theirs");
       expect(banner.getByRole("button", { name: "Hide Comparison" })).toHaveAttribute("aria-expanded", "true");
+      expect(workspaceCommandAvailable("notes.star", "notes")).toBe(false);
+      expect(workspaceCommandAvailable("notes.trash", "notes")).toBe(false);
+      expect(workspaceCommandAvailable("notes.link", "notes")).toBe(false);
+      expect(workspaceCommandAvailable("notes.write", "notes")).toBe(false);
+      expect(screen.getByRole("button", { name: /Move to Trash/ })).toBeDisabled();
     });
 
     it("offers star choices when unstar discovers a conflict, and keeps the note open and editable", async () => {
@@ -169,13 +189,30 @@ describe("Notes workspace", () => {
       expect(screen.getByRole("textbox", { name: "Title" })).not.toHaveAttribute("readonly");
       expect(screen.getByRole("textbox", { name: "Note text" })).not.toHaveAttribute("readonly");
       expect(screen.queryByText(/Choose which version to keep before editing it/)).not.toBeInTheDocument();
+      expect(workspaceCommandAvailable("notes.star", "notes")).toBe(false);
+      expect(workspaceCommandAvailable("notes.trash", "notes")).toBe(true);
+      expect(workspaceCommandAvailable("notes.link", "notes")).toBe(true);
       fireEvent.click(banner.getByRole("button", { name: "Keep Unstarred" }));
 
       await waitFor(() => expect(screen.getByRole("button", { name: "Star Note" })).toBeEnabled());
+      await waitFor(() => expect(workspaceCommandAvailable("notes.star", "notes")).toBe(true));
       expect(resolve).toHaveBeenCalledWith(starConflict, starConflict.candidates[1]);
       expect(screen.queryByRole("region", { name: "Note star conflict" })).not.toBeInTheDocument();
       expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue(note.title);
       expect(screen.getByRole("textbox", { name: "Note text" })).toHaveValue(note.body);
+    });
+
+    it("disables Star and Trash on an unwritten daily note while keeping Link and Edit available", async () => {
+      writeLastNoteTarget({ kind: "daily", date: "2031-12-30" });
+      render(<NotesWorkspace />);
+      const body = await screen.findByRole("textbox", { name: "Note text" });
+      await waitFor(() => expect(workspaceCommandAvailable("notes.link", "notes")).toBe(true));
+      expect(workspaceCommandAvailable("notes.write", "notes")).toBe(true);
+      expect(workspaceCommandAvailable("notes.star", "notes")).toBe(false);
+      expect(workspaceCommandAvailable("notes.trash", "notes")).toBe(false);
+      fireEvent.change(body, { target: { value: "Started writing" } });
+      await waitFor(() => expect(workspaceCommandAvailable("notes.star", "notes")).toBe(true));
+      expect(workspaceCommandAvailable("notes.trash", "notes")).toBe(true);
     });
 
     it("keeps the other version by choosing its value for each field", async () => {

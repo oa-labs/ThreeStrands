@@ -30,6 +30,7 @@ vi.mock("@tauri-apps/api/menu", () => ({
 import { commands } from "./commands";
 import { commandContext } from "./test/commandContext";
 import { useAppMenu } from "./useAppMenu";
+import { useWorkspaceCommands } from "./workspaceCommands";
 
 const setPlatform = (value: string) => Object.defineProperty(navigator, "platform", { value, configurable: true });
 const original = navigator.platform;
@@ -99,5 +100,18 @@ describe("useAppMenu", () => {
     expect(created.items.get("draft.reply")!.setEnabled).toHaveBeenCalledWith(true);
     expect(created.items.get("draft.new")!.setEnabled).not.toHaveBeenCalled();
     expect(created.items.get("settings.open")!.setEnabled).not.toHaveBeenCalled();
+  });
+
+  it("updates menu item enablement when workspace commands register or unregister", async () => {
+    renderHook(() => useAppMenu(commandContext({ focusedPane: "notes" }), vi.fn(), vi.fn()));
+    await waitFor(() => expect(created.setAsHelp).toHaveBeenCalled());
+    expect(created.items.get("sidePanel.toggle")!.options.enabled).toBe(false);
+    created.items.get("sidePanel.toggle")!.setEnabled.mockClear();
+
+    const registrant = renderHook(() => useWorkspaceCommands("notes", { "sidePanel.toggle": vi.fn() }));
+    await waitFor(() => expect(created.items.get("sidePanel.toggle")!.setEnabled).toHaveBeenLastCalledWith(true));
+
+    registrant.unmount();
+    await waitFor(() => expect(created.items.get("sidePanel.toggle")!.setEnabled).toHaveBeenLastCalledWith(false));
   });
 });

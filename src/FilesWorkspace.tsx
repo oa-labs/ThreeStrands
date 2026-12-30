@@ -165,12 +165,15 @@ export function FilesWorkspace({ accountId, accountIds, onOpenThread, onOpenNote
   const file = files.find((item) => keyFor(item)===selected);
   const risk = file ? attachmentRisk(file.attachment.filename, file.attachment.mimeType) : null;
   const action = (operation: Promise<void>) => { void operation.catch((reason) => setError(errorMessage(reason))); };
-  useWorkspaceCommands({
+  const canOpenOrSave = Boolean(file && file.availability !== "syncing");
+  useWorkspaceCommands("files", {
     "files.search": () => requestAnimationFrame(() => searchInput.current?.focus()),
-    "files.open": () => { if (file) action(openFile(file)); },
-    "files.save": () => { if (file) action(saveFile(file)); },
+    ...(canOpenOrSave && file ? {
+      "files.open": () => action(openFile(file)),
+      "files.save": () => action(saveFile(file)),
+    } : {}),
     // Reuse the button’s optimistic update, pending guard, and error recovery.
-    "files.star": () => starButton.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.click(),
+    ...(file ? { "files.star": () => starButton.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.click() } : {}),
   });
   return <section className="files-workspace" aria-label="Files" onKeyDown={(event) => {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isEditableTarget(event.target)) return;
@@ -252,7 +255,7 @@ export function FilesWorkspace({ accountId, accountIds, onOpenThread, onOpenNote
         {!loading && excludeCalendar && hiddenCalendar ? <p className="context-status">{hiddenCalendar} calendar {hiddenCalendar===1 ? "invitation" : "invitations"} hidden. <button type="button" className="btn-link" onClick={() => setShowInvitations(true)}>Show invitations</button></p> : null}
         {files.length<total ? <button type="button" className="btn" disabled={loading} onClick={() => setLoad((current) => ({ offset: files.length, count: PAGE_SIZE, attempt: current.attempt+1 }))}>Load more files</button> : null}
       </div>
-      <WorkspaceContextRail label="File context" onReturn={() => rows.current.get(selected ?? "")?.focus()}>
+      <WorkspaceContextRail label="File context" pane="files" onReturn={() => rows.current.get(selected ?? "")?.focus()}>
         <ContextSectionHeader title="File details" icon={<Files size={ICON_SIZE.md} />} />
         {file?.note ? <>
           <div className="file-detail">

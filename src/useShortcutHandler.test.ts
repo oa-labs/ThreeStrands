@@ -118,7 +118,10 @@ describe("useShortcutHandler", () => {
 
   it.each([["-", "today.previousDay"], ["=", "today.nextDay"]])("pages Today's agenda with %s, respecting editing and workspace scopes", (key, id) => {
     const execute = vi.fn();
-    const hook = renderHook(({ current }) => useShortcutHandler(current, execute), { initialProps: { current: context({ focusedPane: "today" }) } });
+    const hook = renderHook(({ current }) => {
+      useWorkspaceCommands("today", { "today.previousDay": vi.fn(), "today.nextDay": vi.fn() });
+      useShortcutHandler(current, execute);
+    }, { initialProps: { current: context({ focusedPane: "today" }) } });
     const button = document.createElement("button");
     const field = document.createElement("input");
     const modal = document.createElement("div");
@@ -159,7 +162,7 @@ describe("useShortcutHandler", () => {
     field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }));
     expect(execute.mock.calls.map(([command]) => command.id)).not.toContain("contacts.save");
     outside.unmount(); execute.mockClear();
-    renderHook(() => { useWorkspaceCommands({ "contacts.save": vi.fn() }); useShortcutHandler(context({ focusedPane: "contacts", canUndoAction: true, canUndoSend: true }), execute); });
+    renderHook(() => { useWorkspaceCommands("contacts", { "contacts.save": vi.fn() }); useShortcutHandler(context({ focusedPane: "contacts", canUndoAction: true, canUndoSend: true }), execute); });
     for (const target of [field, button]) target.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true }));
     expect(execute.mock.calls.map(([command]) => command.id)).toEqual(["contacts.save", "contacts.save"]);
     field.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true }));
@@ -336,7 +339,10 @@ describe("useShortcutHandler", () => {
   it("does not complete a two-step shortcut from a held prefix key", () => {
     const current = context({ focusedPane: "tasks" });
     const execute = vi.fn();
-    const hook = renderHook(() => useShortcutHandler(current, execute));
+    const hook = renderHook(() => {
+      useWorkspaceCommands("tasks", { "tasks.focusGoals": vi.fn() });
+      useShortcutHandler(current, execute);
+    });
 
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "g", cancelable: true }));
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "g", repeat: true, cancelable: true }));
