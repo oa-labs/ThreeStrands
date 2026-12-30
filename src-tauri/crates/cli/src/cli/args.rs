@@ -84,6 +84,98 @@ impl CliError {
     }
 }
 
+pub(super) fn usage(message: impl Into<String>) -> CliError {
+    CliError::usage(message)
+}
+
+pub(super) fn tool_call(tool: &str, map: Map<String, Value>) -> CliAction {
+    CliAction::ToolCall {
+        tool: tool.to_string(),
+        args: Value::Object(map),
+    }
+}
+
+/// Strips the group name from the first token if present. Dispatch can pass
+/// the full argv tail or the post-group slice. A group name in any
+/// other position is data.
+pub(super) fn strip_group<'a>(args: &'a [String], group: &str) -> &'a [String] {
+    match args.first() {
+        Some(first) if first == group => &args[1..],
+        _ => args,
+    }
+}
+
+pub(super) fn unknown_flag(token: &str, context: &str) -> CliError {
+    usage(format!("unknown flag for {context}: {token}"))
+}
+
+/// Builds the usage error for an unrecognized subcommand word,
+/// appending a `did you mean` suggestion when one is close.
+pub(super) fn unknown_subcommand(group: &str, other: &str, candidates: &[&str]) -> CliError {
+    let suggestion = suggest_word(other, candidates)
+        .map(|candidate| format!(" (did you mean '{candidate}'?)"))
+        .unwrap_or_default();
+    usage(format!("unknown {group} subcommand '{other}'{suggestion}"))
+}
+
+pub(super) fn validate_non_negative(value: Option<i64>, flag: &str) -> Result<(), CliError> {
+    if value.is_some_and(|value| value < 0) {
+        return Err(usage(format!("{flag} must be non-negative")));
+    }
+    Ok(())
+}
+
+/// Shared parsing for commands that accept both pagination flags.
+#[derive(Default)]
+pub(super) struct Pagination {
+    pub(super) limit: Option<i64>,
+    pub(super) offset: Option<i64>,
+}
+
+impl Pagination {
+    pub(super) fn take_flag<'a>(
+        &mut self,
+        cursor: &mut ArgCursor<'a>,
+        token: &'a str,
+    ) -> Result<bool, CliError> {
+        if let Some(value) = take_i64_flag(cursor, token, &["--limit", "-n"])? {
+            set_once(&mut self.limit, value, "--limit")?;
+        } else if let Some(value) = take_i64_flag(cursor, token, &["--offset"])? {
+            set_once(&mut self.offset, value, "--offset")?;
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    pub(super) fn validate(&self) -> Result<(), CliError> {
+        validate_non_negative(self.limit, "--limit")?;
+        validate_non_negative(self.offset, "--offset")
+    }
+
+    pub(super) fn insert_into(&self, map: &mut Map<String, Value>) {
+        insert_opt_i64(map, "limit", self.limit);
+        insert_opt_i64(map, "offset", self.offset);
+    }
+}
+
+/// Serialize a typed input once, for the JSON tool call on the socket.
+pub(super) fn typed_tool_call(
+    tool: &str,
+    input: impl serde::Serialize,
+) -> Result<CliAction, CliError> {
+    let args = serde_json::to_value(input).map_err(|error| {
+        CliError::runtime(
+            "serialization_error",
+            format!("could not serialize arguments for {tool}: {error}"),
+        )
+    })?;
+    Ok(CliAction::ToolCall {
+        tool: tool.to_string(),
+        args,
+    })
+}
+
 /// Known top-level CLI command names owned by `cli/`.
 pub const CLI_COMMANDS: &[&str] = &[
     "status",

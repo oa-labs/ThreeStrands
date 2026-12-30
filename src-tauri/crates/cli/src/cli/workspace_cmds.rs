@@ -25,67 +25,15 @@
 use chrono::NaiveDate;
 use serde_json::{Map, Value};
 
+use crate::mcp::schema::ListTasksIn;
+
 use crate::cli::args::{
     default_time_zone, insert_opt_bool, insert_opt_i64, insert_opt_str, insert_opt_str_vec,
     parse_duration_minutes, parse_local_or_rfc3339, require_non_empty, resolve_date_or_keyword,
-    resolve_text_input, set_once, suggest_word, take_bool_flag, take_i64_flag, take_str_flag,
-    today_in_zone, ArgCursor, CliAction, CliError,
+    resolve_text_input, set_once, strip_group, take_bool_flag, take_i64_flag, take_str_flag,
+    today_in_zone, tool_call, typed_tool_call, unknown_flag, unknown_subcommand, usage,
+    validate_non_negative, ArgCursor, CliAction, CliError, Pagination,
 };
-
-fn usage(message: impl Into<String>) -> CliError {
-    CliError::usage(message)
-}
-
-fn tool_call(tool: &str, map: Map<String, Value>) -> CliAction {
-    CliAction::ToolCall {
-        tool: tool.to_string(),
-        args: Value::Object(map),
-    }
-}
-
-/// Strips the group name when it is the first token, so dispatch may
-/// pass either the full argv tail including the group or the
-/// post-group slice (`mod.rs` passes the latter). Only the first
-/// token is examined: a value equal to the group name in second
-/// position (`notes search notes`) is data, not the group.
-fn strip_group<'a>(args: &'a [String], group: &str) -> &'a [String] {
-    match args.first() {
-        Some(first) if first == group => &args[1..],
-        _ => args,
-    }
-}
-
-fn unknown_flag(token: &str, context: &str) -> CliError {
-    usage(format!("unknown flag for {context}: {token}"))
-}
-
-/// Builds the usage error for an unrecognized subcommand word,
-/// appending a `did you mean` suggestion when one is close.
-fn unknown_subcommand(group: &str, other: &str, candidates: &[&str]) -> CliError {
-    let suggestion = suggest_word(other, candidates)
-        .map(|candidate| format!(" (did you mean '{candidate}'?)"))
-        .unwrap_or_default();
-    usage(format!("unknown {group} subcommand '{other}'{suggestion}"))
-}
-
-/// Rejects negative paging values (`limit`/`offset` must be >= 0,
-/// matching the core command parsers).
-fn validate_limit_offset(limit: Option<i64>, offset: Option<i64>) -> Result<(), CliError> {
-    if limit.is_some_and(|value| value < 0) {
-        return Err(usage("--limit must be non-negative"));
-    }
-    if offset.is_some_and(|value| value < 0) {
-        return Err(usage("--offset must be non-negative"));
-    }
-    Ok(())
-}
-
-fn validate_non_negative(value: Option<i64>, flag: &str) -> Result<(), CliError> {
-    if value.is_some_and(|value| value < 0) {
-        return Err(usage(format!("{flag} must be non-negative")));
-    }
-    Ok(())
-}
 
 /// Validates a strict zero-padded `YYYY-MM-DD` calendar date.
 fn validate_date(value: &str, flag: &str) -> Result<(), CliError> {
@@ -401,18 +349,12 @@ fn tasks_list(rest: &[String]) -> Result<CliAction, CliError> {
     let mut cursor = ArgCursor::new(rest);
     let mut account: Option<String> = None;
     let mut status: Option<String> = None;
-    let mut limit: Option<i64> = None;
-    let mut offset: Option<i64> = None;
+    let mut pagination = Pagination::default();
     while let Some(token) = cursor.next_arg() {
         if token == "--" {
             return Err(usage("tasks list takes no positional arguments"));
         }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit", "-n"])? {
-            set_once(&mut limit, value, "--limit")?;
-            continue;
-        }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--offset"])? {
-            set_once(&mut offset, value, "--offset")?;
+        if pagination.take_flag(&mut cursor, token)? {
             continue;
         }
         if let Some(value) =
@@ -434,13 +376,16 @@ fn tasks_list(rest: &[String]) -> Result<CliAction, CliError> {
         }
         return Err(usage("tasks list takes no positional arguments"));
     }
-    validate_limit_offset(limit, offset)?;
-    let mut map = Map::new();
-    insert_opt_str(&mut map, "accountId", account);
-    insert_opt_str(&mut map, "status", status);
-    insert_opt_i64(&mut map, "limit", limit);
-    insert_opt_i64(&mut map, "offset", offset);
-    Ok(tool_call("list_tasks", map))
+    pagination.validate()?;
+    typed_tool_call(
+        "list_tasks",
+        ListTasksIn {
+            account_id: account,
+            status,
+            limit: pagination.limit,
+            offset: pagination.offset,
+        },
+    )
 }
 
 /// `tasks create [--title <T> | <TITLE>...] [...]` -> `create_task`
@@ -514,18 +459,12 @@ fn tasks_update(rest: &[String]) -> Result<CliAction, CliError> {
 fn tasks_account_page(rest: &[String], context: &str) -> Result<Map<String, Value>, CliError> {
     let mut cursor = ArgCursor::new(rest);
     let mut account: Option<String> = None;
-    let mut limit: Option<i64> = None;
-    let mut offset: Option<i64> = None;
+    let mut pagination = Pagination::default();
     while let Some(token) = cursor.next_arg() {
         if token == "--" {
             return Err(usage(format!("{context} takes no positional arguments")));
         }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit", "-n"])? {
-            set_once(&mut limit, value, "--limit")?;
-            continue;
-        }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--offset"])? {
-            set_once(&mut offset, value, "--offset")?;
+        if pagination.take_flag(&mut cursor, token)? {
             continue;
         }
         if let Some(value) =
@@ -543,11 +482,10 @@ fn tasks_account_page(rest: &[String], context: &str) -> Result<Map<String, Valu
         }
         return Err(usage(format!("{context} takes no positional arguments")));
     }
-    validate_limit_offset(limit, offset)?;
+    pagination.validate()?;
     let mut map = Map::new();
     insert_opt_str(&mut map, "accountId", account);
-    insert_opt_i64(&mut map, "limit", limit);
-    insert_opt_i64(&mut map, "offset", offset);
+    pagination.insert_into(&mut map);
     Ok(map)
 }
 
@@ -583,18 +521,12 @@ fn notes_list(rest: &[String]) -> Result<CliAction, CliError> {
     let mut filter: Option<String> = None;
     let mut from: Option<String> = None;
     let mut to: Option<String> = None;
-    let mut limit: Option<i64> = None;
-    let mut offset: Option<i64> = None;
+    let mut pagination = Pagination::default();
     while let Some(token) = cursor.next_arg() {
         if token == "--" {
             return Err(usage("notes list takes no positional arguments"));
         }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit", "-n"])? {
-            set_once(&mut limit, value, "--limit")?;
-            continue;
-        }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--offset"])? {
-            set_once(&mut offset, value, "--offset")?;
+        if pagination.take_flag(&mut cursor, token)? {
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--filter"])? {
@@ -614,7 +546,7 @@ fn notes_list(rest: &[String]) -> Result<CliAction, CliError> {
         }
         return Err(usage("notes list takes no positional arguments"));
     }
-    validate_limit_offset(limit, offset)?;
+    pagination.validate()?;
     let tz_name = default_time_zone();
     let from_date = match &from {
         Some(value) => Some(resolve_date_or_keyword(value, &tz_name, "--from")?),
@@ -655,8 +587,7 @@ fn notes_list(rest: &[String]) -> Result<CliAction, CliError> {
     insert_opt_str(&mut map, "filter", filter);
     insert_opt_str(&mut map, "from", from);
     insert_opt_str(&mut map, "to", to);
-    insert_opt_i64(&mut map, "limit", limit);
-    insert_opt_i64(&mut map, "offset", offset);
+    pagination.insert_into(&mut map);
     Ok(tool_call("list_notes", map))
 }
 
@@ -664,8 +595,7 @@ fn notes_list(rest: &[String]) -> Result<CliAction, CliError> {
 fn notes_search(rest: &[String]) -> Result<CliAction, CliError> {
     let mut cursor = ArgCursor::new(rest);
     let mut query_flag: Option<String> = None;
-    let mut limit: Option<i64> = None;
-    let mut offset: Option<i64> = None;
+    let mut pagination = Pagination::default();
     let mut words: Vec<String> = Vec::new();
     while let Some(token) = cursor.next_arg() {
         if token == "--" {
@@ -674,12 +604,7 @@ fn notes_search(rest: &[String]) -> Result<CliAction, CliError> {
             }
             break;
         }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit", "-n"])? {
-            set_once(&mut limit, value, "--limit")?;
-            continue;
-        }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--offset"])? {
-            set_once(&mut offset, value, "--offset")?;
+        if pagination.take_flag(&mut cursor, token)? {
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--query"])? {
@@ -691,7 +616,7 @@ fn notes_search(rest: &[String]) -> Result<CliAction, CliError> {
         }
         words.push(token.to_string());
     }
-    validate_limit_offset(limit, offset)?;
+    pagination.validate()?;
     let query = match (query_flag, words.is_empty()) {
         (Some(flag), true) => flag,
         (Some(_), false) => {
@@ -707,8 +632,7 @@ fn notes_search(rest: &[String]) -> Result<CliAction, CliError> {
     }
     let mut map = Map::new();
     map.insert("query".to_string(), Value::String(query));
-    insert_opt_i64(&mut map, "limit", limit);
-    insert_opt_i64(&mut map, "offset", offset);
+    pagination.insert_into(&mut map);
     Ok(tool_call("search_notes", map))
 }
 
@@ -2104,8 +2028,7 @@ fn calendar_respond(rest: &[String]) -> Result<CliAction, CliError> {
 fn contacts_search(rest: &[String]) -> Result<CliAction, CliError> {
     let mut cursor = ArgCursor::new(rest);
     let mut query_flag: Option<String> = None;
-    let mut limit: Option<i64> = None;
-    let mut offset: Option<i64> = None;
+    let mut pagination = Pagination::default();
     let mut words: Vec<String> = Vec::new();
     let mut after_dashes = false;
     while let Some(token) = cursor.next_arg() {
@@ -2117,12 +2040,7 @@ fn contacts_search(rest: &[String]) -> Result<CliAction, CliError> {
             after_dashes = true;
             continue;
         }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit", "-n"])? {
-            set_once(&mut limit, value, "--limit")?;
-            continue;
-        }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--offset"])? {
-            set_once(&mut offset, value, "--offset")?;
+        if pagination.take_flag(&mut cursor, token)? {
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--query"])? {
@@ -2143,11 +2061,10 @@ fn contacts_search(rest: &[String]) -> Result<CliAction, CliError> {
             (None, false) => Some(words.join(" ")),
             (None, true) => None,
         };
-    validate_limit_offset(limit, offset)?;
+    pagination.validate()?;
     let mut map = Map::new();
     insert_opt_str(&mut map, "query", query);
-    insert_opt_i64(&mut map, "limit", limit);
-    insert_opt_i64(&mut map, "offset", offset);
+    pagination.insert_into(&mut map);
     Ok(tool_call("search_contacts", map))
 }
 
@@ -2157,8 +2074,7 @@ fn contacts_timeline(rest: &[String]) -> Result<CliAction, CliError> {
     let mut cursor = ArgCursor::new(rest);
     let mut contact_id_flag: Option<String> = None;
     let mut account: Option<String> = None;
-    let mut limit: Option<i64> = None;
-    let mut offset: Option<i64> = None;
+    let mut pagination = Pagination::default();
     let mut positionals: Vec<String> = Vec::new();
     let mut after_dashes = false;
     while let Some(token) = cursor.next_arg() {
@@ -2170,12 +2086,7 @@ fn contacts_timeline(rest: &[String]) -> Result<CliAction, CliError> {
             after_dashes = true;
             continue;
         }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit", "-n"])? {
-            set_once(&mut limit, value, "--limit")?;
-            continue;
-        }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--offset"])? {
-            set_once(&mut offset, value, "--offset")?;
+        if pagination.take_flag(&mut cursor, token)? {
             continue;
         }
         if let Some(value) =
@@ -2207,12 +2118,11 @@ fn contacts_timeline(rest: &[String]) -> Result<CliAction, CliError> {
         "contact id",
         "contacts timeline",
     )?;
-    validate_limit_offset(limit, offset)?;
+    pagination.validate()?;
     let mut map = Map::new();
     map.insert("contactId".to_string(), Value::String(contact_id));
     insert_opt_str(&mut map, "accountId", account);
-    insert_opt_i64(&mut map, "limit", limit);
-    insert_opt_i64(&mut map, "offset", offset);
+    pagination.insert_into(&mut map);
     Ok(tool_call("get_contact_timeline", map))
 }
 
@@ -2220,20 +2130,14 @@ fn contacts_timeline(rest: &[String]) -> Result<CliAction, CliError> {
 /// (`ListKeepInTouchIn`).
 fn contacts_keep_in_touch(rest: &[String]) -> Result<CliAction, CliError> {
     let mut cursor = ArgCursor::new(rest);
-    let mut limit: Option<i64> = None;
-    let mut offset: Option<i64> = None;
+    let mut pagination = Pagination::default();
     while let Some(token) = cursor.next_arg() {
         if token == "--" {
             return Err(usage(
                 "contacts keep-in-touch takes no positional arguments",
             ));
         }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit", "-n"])? {
-            set_once(&mut limit, value, "--limit")?;
-            continue;
-        }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--offset"])? {
-            set_once(&mut offset, value, "--offset")?;
+        if pagination.take_flag(&mut cursor, token)? {
             continue;
         }
         if token.starts_with('-') && token.len() > 1 {
@@ -2243,10 +2147,9 @@ fn contacts_keep_in_touch(rest: &[String]) -> Result<CliAction, CliError> {
             "contacts keep-in-touch takes no positional arguments",
         ));
     }
-    validate_limit_offset(limit, offset)?;
+    pagination.validate()?;
     let mut map = Map::new();
-    insert_opt_i64(&mut map, "limit", limit);
-    insert_opt_i64(&mut map, "offset", offset);
+    pagination.insert_into(&mut map);
     Ok(tool_call("list_keep_in_touch", map))
 }
 
@@ -2295,8 +2198,7 @@ fn meetings_list(rest: &[String]) -> Result<CliAction, CliError> {
     let mut event_id: Option<String> = None;
     let mut series: Option<String> = None;
     let mut event_ref_json: Option<String> = None;
-    let mut limit: Option<i64> = None;
-    let mut offset: Option<i64> = None;
+    let mut pagination = Pagination::default();
     let mut after_dashes = false;
     while let Some(token) = cursor.next_arg() {
         if after_dashes {
@@ -2306,12 +2208,7 @@ fn meetings_list(rest: &[String]) -> Result<CliAction, CliError> {
             after_dashes = true;
             continue;
         }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit", "-n"])? {
-            set_once(&mut limit, value, "--limit")?;
-            continue;
-        }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--offset"])? {
-            set_once(&mut offset, value, "--offset")?;
+        if pagination.take_flag(&mut cursor, token)? {
             continue;
         }
         if let Some(value) =
@@ -2372,13 +2269,12 @@ fn meetings_list(rest: &[String]) -> Result<CliAction, CliError> {
         }
         None => build_event_ref(account, calendar, event_id, series, "meetings list")?,
     };
-    validate_limit_offset(limit, offset)?;
+    pagination.validate()?;
     let mut map = Map::new();
     if let Some(event_ref) = event_ref {
         map.insert("eventRef".to_string(), event_ref);
     }
-    insert_opt_i64(&mut map, "limit", limit);
-    insert_opt_i64(&mut map, "offset", offset);
+    pagination.insert_into(&mut map);
     Ok(tool_call("list_recordings", map))
 }
 
@@ -2387,8 +2283,7 @@ fn meetings_list(rest: &[String]) -> Result<CliAction, CliError> {
 fn meetings_transcript(rest: &[String]) -> Result<CliAction, CliError> {
     let mut cursor = ArgCursor::new(rest);
     let mut recording_id_flag: Option<String> = None;
-    let mut limit: Option<i64> = None;
-    let mut offset: Option<i64> = None;
+    let mut pagination = Pagination::default();
     let mut positionals: Vec<String> = Vec::new();
     let mut after_dashes = false;
     while let Some(token) = cursor.next_arg() {
@@ -2400,12 +2295,7 @@ fn meetings_transcript(rest: &[String]) -> Result<CliAction, CliError> {
             after_dashes = true;
             continue;
         }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit", "-n"])? {
-            set_once(&mut limit, value, "--limit")?;
-            continue;
-        }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--offset"])? {
-            set_once(&mut offset, value, "--offset")?;
+        if pagination.take_flag(&mut cursor, token)? {
             continue;
         }
         if let Some(value) = take_str_flag(&mut cursor, token, &["--recording-id"])? {
@@ -2427,11 +2317,10 @@ fn meetings_transcript(rest: &[String]) -> Result<CliAction, CliError> {
         "recording id",
         "meetings transcript",
     )?;
-    validate_limit_offset(limit, offset)?;
+    pagination.validate()?;
     let mut map = Map::new();
     map.insert("recordingId".to_string(), Value::String(recording_id));
-    insert_opt_i64(&mut map, "offset", offset);
-    insert_opt_i64(&mut map, "limit", limit);
+    pagination.insert_into(&mut map);
     Ok(tool_call("get_recording_transcript", map))
 }
 
@@ -2962,18 +2851,12 @@ pub fn parse_calendar(args: &[String]) -> Result<CliAction, CliError> {
 /// with no query (`SearchContactsIn`).
 fn contacts_list(rest: &[String]) -> Result<CliAction, CliError> {
     let mut cursor = ArgCursor::new(rest);
-    let mut limit: Option<i64> = None;
-    let mut offset: Option<i64> = None;
+    let mut pagination = Pagination::default();
     while let Some(token) = cursor.next_arg() {
         if token == "--" {
             return Err(usage("contacts list takes no positional arguments"));
         }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit", "-n"])? {
-            set_once(&mut limit, value, "--limit")?;
-            continue;
-        }
-        if let Some(value) = take_i64_flag(&mut cursor, token, &["--offset"])? {
-            set_once(&mut offset, value, "--offset")?;
+        if pagination.take_flag(&mut cursor, token)? {
             continue;
         }
         if token.starts_with('-') && token.len() > 1 {
@@ -2981,10 +2864,9 @@ fn contacts_list(rest: &[String]) -> Result<CliAction, CliError> {
         }
         return Err(usage("contacts list takes no positional arguments"));
     }
-    validate_limit_offset(limit, offset)?;
+    pagination.validate()?;
     let mut map = Map::new();
-    insert_opt_i64(&mut map, "limit", limit);
-    insert_opt_i64(&mut map, "offset", offset);
+    pagination.insert_into(&mut map);
     Ok(tool_call("search_contacts", map))
 }
 
@@ -3051,8 +2933,8 @@ mod tests {
     use super::*;
     use crate::mcp::schema::{
         CreateEventIn, CreateTaskIn, FindAvailabilityIn, GetNoteIn, GetTodayIn, ListEventsIn,
-        ListOpenPromisesIn, ListTasksIn, RespondToEventIn, SearchContactsIn, SearchNotesIn,
-        UpdateEventIn, UpdateTaskIn,
+        ListOpenPromisesIn, RespondToEventIn, SearchContactsIn, SearchNotesIn, UpdateEventIn,
+        UpdateTaskIn,
     };
     use crate::mcp::tools::contacts::{GetContactTimelineIn, ListKeepInTouchIn};
     use crate::mcp::tools::meetings::{
@@ -3117,6 +2999,14 @@ mod tests {
         assert_usage(parse_tasks(&s(&["list", "--status", "bogus"])));
         assert_usage(parse_tasks(&s(&["list", "--limit", "x"])));
         assert_usage(parse_tasks(&s(&["list", "extra"])));
+
+        let args = call(
+            parse_tasks(&s(&["list", "-n", "0", "--offset=0"])).unwrap(),
+            "list_tasks",
+        );
+        assert_keys(&args, &["limit", "offset"]);
+        assert_eq!(args["limit"], 0);
+        assert_eq!(args["offset"], 0);
     }
 
     #[test]
