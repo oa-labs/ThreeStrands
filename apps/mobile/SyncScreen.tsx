@@ -55,7 +55,7 @@ export function SyncScreen({ state }: { state: ReturnType<typeof useSync> }) {
       <button className="primary" disabled={running || working} onClick={() => void sync()}>{running ? "Syncing…" : "Sync Now"}</button>
     </div>}
     {(error || issue || status?.lastError) && <p role="alert">{error || issue || status?.lastError}</p>}
-    {status && !status.enrolled && <form className="editor" onSubmit={pair}>
+    {status && !status.enrolled && <form className="editor" onSubmit={(event) => { void pair(event); }}>
       <p>On desktop, open Settings → Integrations → Replicated Sync. Add an HTTPS S3 connector, then choose Devices → Add a device and select only that connector for the join code.</p>
       <label>Join code
         <textarea value={code} spellCheck={false} autoComplete="off" autoCapitalize="off" onChange={event => {

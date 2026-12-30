@@ -107,7 +107,7 @@ describe("mail account settings", () => {
     expect(onSetDisplayName).toHaveBeenCalledWith(account.email, "Jody at Work");
     expect(status).toHaveTextContent("Saved");
 
-    act(() => vi.advanceTimersByTime(2000));
+    act(() => { vi.advanceTimersByTime(2000); });
     expect(status).toBeEmptyDOMElement();
   });
 
@@ -345,9 +345,9 @@ describe("mail account settings", () => {
     renderAccounts(onSetColor);
     const picker = screen.getByLabelText(`Color for ${account.email}`);
     fireEvent.change(picker, { target: { value: "#223344" } });
-    act(() => vi.advanceTimersByTime(150));
+    act(() => { vi.advanceTimersByTime(150); });
     fireEvent.change(picker, { target: { value: "#334455" } });
-    act(() => vi.advanceTimersByTime(150));
+    act(() => { vi.advanceTimersByTime(150); });
     expect(picker).toHaveValue("#334455");
     expect(onSetColor).not.toHaveBeenCalled();
 

@@ -263,14 +263,14 @@ describe("NoteEditor", () => {
       act(() => ref.current!.focus());
       const range = document.createRange(); range.selectNodeContents(box);
       window.getSelection()!.removeAllRanges(); window.getSelection()!.addRange(range);
-      act(() => document.dispatchEvent(new Event("selectionchange")));
+      act(() => { document.dispatchEvent(new Event("selectionchange")); });
       expect(onSelectionChange).toHaveBeenLastCalledWith(true);
       const other = document.createElement("input"); document.body.append(other);
       act(() => other.focus());
       expect(onSelectionChange).toHaveBeenLastCalledWith(false);
       act(() => ref.current!.focus());
       window.getSelection()!.collapseToEnd();
-      act(() => document.dispatchEvent(new Event("selectionchange")));
+      act(() => { document.dispatchEvent(new Event("selectionchange")); });
       expect(onSelectionChange).toHaveBeenLastCalledWith(false);
       rerender(<NoteEditor ref={ref} noteKey="note-1" value="Hello\n" label="Note text" mode="hide" readOnly onChange={vi.fn()} onLeave={vi.fn()} onSelectionChange={onSelectionChange} />);
       expect(onSelectionChange).toHaveBeenLastCalledWith(false);

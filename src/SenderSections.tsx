@@ -290,7 +290,7 @@ export function useTrustReport({ message, subject, bulk, prior, enabled = true, 
   useEffect(() => {
     if (!enabled) return;
     let active = true;
-    loadTrust().then((loaded) => { if (active) setReads(loaded); });
+    void loadTrust().then((loaded) => { if (active) setReads(loaded); });
     return () => { active = false; };
   }, [enabled, key, revision]);
   const links = useMemo(() => enabled && !signatureOnly ? analyzeLinks(message.bodyHtml, prior) : null, [enabled, signatureOnly, message.bodyHtml, prior]);

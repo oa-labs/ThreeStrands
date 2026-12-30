@@ -233,24 +233,26 @@ export function useCorrespondence(
   }, [reportExitError]);
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
-    return listenNativeEvent("compose-before-exit", async () => {
-      if (quitting.current) return;
-      quitting.current = true;
-      setExitState("closing");
-      try {
-        resumeComposer.current = await editor.current?.prepareExit();
-        await runBeforeExitTasks();
-      } catch (e) {
-        reportExitError(e);
-        return;
-      }
-      try {
-        await flushClientStorage();
-      } catch {
-        setExitState("preferences-unsaved");
-        return;
-      }
-      await finishExit();
+    return listenNativeEvent("compose-before-exit", () => {
+      void (async () => {
+        if (quitting.current) return;
+        quitting.current = true;
+        setExitState("closing");
+        try {
+          resumeComposer.current = await editor.current?.prepareExit();
+          await runBeforeExitTasks();
+        } catch (e) {
+          reportExitError(e);
+          return;
+        }
+        try {
+          await flushClientStorage();
+        } catch {
+          setExitState("preferences-unsaved");
+          return;
+        }
+        await finishExit();
+      })().catch(reportExitError);
     });
   }, [finishExit, reportExitError]);
   const start = useCallback(async (mode: ComposeMode | "editAsNew", messageId?: string, options?: ComposeOptions) => {

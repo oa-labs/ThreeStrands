@@ -228,7 +228,7 @@ describe("useNoteEditor", () => {
 
   it("after a restart, asks about typing in a note that went to Trash instead of retrying the save", async () => {
     const note = await mailClient.createNote(uniqueTitle("Trashed while closed"), "saved");
-    writeNoteDraft(note.id, { title: note.title, body: "typed before quitting", base: note.updatedAt });
+    await writeNoteDraft(note.id, { title: note.title, body: "typed before quitting", base: note.updatedAt });
     const trashed = await mailClient.trashNote(note.id);
     const update = vi.spyOn(mailClient, "updateNote");
     const { result } = open({ kind: "note", id: note.id });
@@ -254,7 +254,7 @@ describe("useNoteEditor", () => {
 
   it("restores unsaved text after a restart, asking first if the note changed since", async () => {
     const note = await mailClient.createNote(uniqueTitle("Restart"), "saved");
-    writeNoteDraft(note.id, { title: note.title, body: "typed before quitting", base: note.updatedAt });
+    await writeNoteDraft(note.id, { title: note.title, body: "typed before quitting", base: note.updatedAt });
     const restored = open({ kind: "note", id: note.id });
     await settle();
     expect(restored.result.current.text.body).toBe("typed before quitting");
@@ -263,7 +263,7 @@ describe("useNoteEditor", () => {
     expect((await mailClient.getNote(note.id))?.body).toBe("typed before quitting");
     restored.unmount();
 
-    writeNoteDraft(note.id, { title: note.title, body: "from an old version", base: note.updatedAt });
+    await writeNoteDraft(note.id, { title: note.title, body: "from an old version", base: note.updatedAt });
     const asked = open({ kind: "note", id: note.id });
     await settle();
     expect(asked.result.current.text.body).toBe("from an old version");
@@ -271,7 +271,7 @@ describe("useNoteEditor", () => {
   });
 
   it("keeps text typed into a note deleted elsewhere as a new note", async () => {
-    writeNoteDraft("gone", { title: uniqueTitle("Gone"), body: "rescued", base: "v1" });
+    await writeNoteDraft("gone", { title: uniqueTitle("Gone"), body: "rescued", base: "v1" });
     vi.spyOn(mailClient, "getNote").mockResolvedValue(null);
     const onReplaced = vi.fn();
     const { result } = open({ kind: "note", id: "gone" }, { onReplaced });

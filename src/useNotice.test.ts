@@ -17,10 +17,10 @@ describe("useNotice", () => {
     act(() => result.current[1]({ message: "Conversation archived" }));
     expect(result.current[0]?.message).toBe("Conversation archived");
 
-    act(() => vi.advanceTimersByTime(NOTICE_TIMEOUT_MS - 500));
+    act(() => { vi.advanceTimersByTime(NOTICE_TIMEOUT_MS - 500); });
     expect(result.current[0]).not.toBeNull();
 
-    act(() => vi.advanceTimersByTime(500));
+    act(() => { vi.advanceTimersByTime(500); });
     expect(result.current[0]).toBeNull();
   });
 
@@ -38,13 +38,13 @@ describe("useNotice", () => {
   it("keeps a replacement notice on screen for its own full timeout", () => {
     const { result } = renderHook(() => useNotice());
     act(() => result.current[1]({ message: "Conversation archived" }));
-    act(() => vi.advanceTimersByTime(NOTICE_TIMEOUT_MS - 1000));
+    act(() => { vi.advanceTimersByTime(NOTICE_TIMEOUT_MS - 1000); });
     act(() => result.current[1]({ message: "Conversation archived" }));
 
-    act(() => vi.advanceTimersByTime(1500));
+    act(() => { vi.advanceTimersByTime(1500); });
     expect(result.current[0]?.message).toBe("Conversation archived");
 
-    act(() => vi.advanceTimersByTime(NOTICE_TIMEOUT_MS));
+    act(() => { vi.advanceTimersByTime(NOTICE_TIMEOUT_MS); });
     expect(result.current[0]).toBeNull();
   });
 

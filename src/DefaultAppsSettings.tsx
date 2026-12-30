@@ -27,9 +27,10 @@ export function DefaultAppsSettings() {
   // The default can also change in the system's settings or another app, so
   // check again on return.
   useEffect(() => {
-    void refresh();
-    window.addEventListener("focus", refresh);
-    return () => window.removeEventListener("focus", refresh);
+    const onFocus = () => { void refresh(); };
+    onFocus();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
   }, [refresh]);
 
   return (

@@ -99,20 +99,22 @@ if (navigator.clipboard?.writeText && linkStatus) {
     copy.append(feedback);
 
     let hideFeedback = 0;
-    copy.addEventListener("click", async () => {
-      linkStatus.textContent = "";
-      try {
-        await navigator.clipboard.writeText(link.href);
-        linkStatus.textContent = "Section link copied";
-        feedback.hidden = false;
-        window.clearTimeout(hideFeedback);
-        hideFeedback = window.setTimeout(() => { feedback.hidden = true; }, 1600);
-      } catch {
-        copy.replaceWith(link);
-        link.click();
-        link.focus({ preventScroll: true });
-        linkStatus.textContent = "Clipboard unavailable. Section link opened.";
-      }
+    copy.addEventListener("click", () => {
+      void (async () => {
+        linkStatus.textContent = "";
+        try {
+          await navigator.clipboard.writeText(link.href);
+          linkStatus.textContent = "Section link copied";
+          feedback.hidden = false;
+          window.clearTimeout(hideFeedback);
+          hideFeedback = window.setTimeout(() => { feedback.hidden = true; }, 1600);
+        } catch {
+          copy.replaceWith(link);
+          link.click();
+          link.focus({ preventScroll: true });
+          linkStatus.textContent = "Clipboard unavailable. Section link opened.";
+        }
+      })();
     });
     link.replaceWith(copy);
   }

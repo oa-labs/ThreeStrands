@@ -302,11 +302,11 @@ export function MailSidePanel({
             <InboxAssistantBanner
               proposals={inboxAgents.proposalsForThread(visibleDetail.thread.id)}
               busy={inboxAgents.busy}
-              onArchive={assistantActions.archiveProposal}
-              onSaveToNoteAndArchive={assistantActions.saveProposalToNoteAndArchive}
-              onCreateTask={assistantActions.createTaskFromProposal}
-              onReopenTask={assistantActions.reopenAssistantTask}
-              onReviewDraft={assistantActions.reviewProposalDraft}
+              onArchive={(proposal) => { void assistantActions.archiveProposal(proposal); }}
+              onSaveToNoteAndArchive={(proposal) => { void assistantActions.saveProposalToNoteAndArchive(proposal); }}
+              onCreateTask={(proposal) => { void assistantActions.createTaskFromProposal(proposal); }}
+              onReopenTask={(proposal, taskId) => { void assistantActions.reopenAssistantTask(proposal, taskId); }}
+              onReviewDraft={(proposal, text) => { void assistantActions.reviewProposalDraft(proposal, text); }}
               onOpenEvidenceThread={onOpenThread}
               onOpenEvidenceTask={assistantActions.openAssistantTask}
               onDismiss={(p) => { void inboxAgents.resolveProposal(p.id, "dismissed"); }}

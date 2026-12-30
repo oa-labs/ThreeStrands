@@ -367,7 +367,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
     return undefined;
   });
   const pendingFocus = useRef<Extract<NotesRequest, { kind: "note" }> | null>(null);
-  useEffect(() => { loadLinks(noteId); }, [noteId, loadLinks]);
+  useEffect(() => { void loadLinks(noteId); }, [noteId, loadLinks]);
   // People: the note's contact references, then its links whose titles are
   // saved contacts' names, up to PEOPLE_LOOKUPS lookups in all.
   const linkTitles = links?.noteId === noteId ? links.links.links : null;
@@ -931,7 +931,7 @@ export function NotesWorkspace({ request = null, onRequestConsumed, refreshKey =
         {!visibleHits && listView === "trash" && !trashed.length ? <p className="context-status">Trash is empty.</p> : null}
         <div className="notes-list-footer">
           {listView !== "trash"
-            ? <button type="button" className="btn btn-sm" onClick={() => { setListView("trash"); loadTrash(); }}>
+            ? <button type="button" className="btn btn-sm" onClick={() => { setListView("trash"); void loadTrash(); }}>
               <Trash2 size={ICON_SIZE.sm} aria-hidden="true" />Trash{trashed.length ? <span className="notes-trash-count">{trashed.length}</span> : null}
             </button>
             : <button type="button" className="btn btn-sm" onClick={() => { setListView("notes"); }}>

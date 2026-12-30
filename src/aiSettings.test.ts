@@ -279,13 +279,13 @@ describe("AI API key storage (non-Tauri fallback)", () => {
   describe("catalog prices", () => {
     const model = (id: string, price?: { inputPerMillion: number; outputPerMillion: number; cacheReadPerMillion?: number; cacheWritePerMillion?: number } | null) => ({ id, label: null, price });
 
-    it("resolves the user's price over the catalog's, and falls back when it is cleared", () => {
+    it("resolves the user's price over the catalog's, and falls back when it is cleared", async () => {
       saveAiCatalogPrices("straitly", [model("a", { inputPerMillion: 3, outputPerMillion: 15 })]);
       expect(resolveAiPrice("straitly", "a")).toEqual({ inputPerMillion: 3, outputPerMillion: 15 });
-      saveAiPrice("straitly", "a", { inputPerMillion: 1, outputPerMillion: 2 });
+      await saveAiPrice("straitly", "a", { inputPerMillion: 1, outputPerMillion: 2 });
       expect(resolveAiPrice("straitly", "a")).toEqual({ inputPerMillion: 1, outputPerMillion: 2 });
       expect(catalogAiPrice("straitly", "a")).toEqual({ inputPerMillion: 3, outputPerMillion: 15 });
-      saveAiPrice("straitly", "a", null);
+      await saveAiPrice("straitly", "a", null);
       expect(resolveAiPrice("straitly", "a")).toEqual({ inputPerMillion: 3, outputPerMillion: 15 });
     });
 
@@ -336,7 +336,7 @@ describe("AI API key storage (non-Tauri fallback)", () => {
       expect(catalogAiPrice("anthropic", "bad-cache")).toBeUndefined();
     });
 
-    it("scopes custom prices by endpoint id with the legacy bare fallback in native order", () => {
+    it("scopes custom prices by endpoint id with the legacy bare fallback in native order", async () => {
       expect(aiPriceKey("custom", "m", "ep1")).toBe("custom:ep1:m");
       expect(aiPriceKey("custom", "m")).toBe("custom:m");
       expect(aiPriceKey("custom", "m", "  ")).toBe("custom:m");
@@ -344,17 +344,17 @@ describe("AI API key storage (non-Tauri fallback)", () => {
       saveAiCatalogPrices("custom", [model("m", { inputPerMillion: 9, outputPerMillion: 9 })], "ep1");
       saveAiCatalogPrices("custom", [model("m", { inputPerMillion: 8, outputPerMillion: 8 })]);
       // The user's legacy bare entry beats the endpoint-scoped catalog entry.
-      saveAiPrice("custom", "m", { inputPerMillion: 7, outputPerMillion: 7 });
+      await saveAiPrice("custom", "m", { inputPerMillion: 7, outputPerMillion: 7 });
       expect(readAiUserPrice("custom", "m", "ep1")).toEqual({ inputPerMillion: 7, outputPerMillion: 7 });
       expect(resolveAiPrice("custom", "m", "ep1")).toEqual({ inputPerMillion: 7, outputPerMillion: 7 });
       expect(catalogAiPrice("custom", "m", "ep1")).toEqual({ inputPerMillion: 9, outputPerMillion: 9 });
       // The endpoint-scoped user entry beats the legacy one.
-      saveAiPrice("custom", "m", { inputPerMillion: 6, outputPerMillion: 6 }, "ep1");
+      await saveAiPrice("custom", "m", { inputPerMillion: 6, outputPerMillion: 6 }, "ep1");
       expect(resolveAiPrice("custom", "m", "ep1")).toEqual({ inputPerMillion: 6, outputPerMillion: 6 });
       expect(resolveAiPrice("custom", "m")).toEqual({ inputPerMillion: 7, outputPerMillion: 7 });
       // Clearing both user entries falls back to the scoped catalog entry.
-      saveAiPrice("custom", "m", null, "ep1");
-      saveAiPrice("custom", "m", null);
+      await saveAiPrice("custom", "m", null, "ep1");
+      await saveAiPrice("custom", "m", null);
       expect(resolveAiPrice("custom", "m", "ep1")).toEqual({ inputPerMillion: 9, outputPerMillion: 9 });
     });
 
@@ -375,14 +375,14 @@ describe("AI API key storage (non-Tauri fallback)", () => {
       expect(readAiCatalogRefreshedAt()).toEqual({ openrouter: 123 });
     });
 
-    it("notifies subscribers and keeps the hook snapshot referentially stable", () => {
+    it("notifies subscribers and keeps the hook snapshot referentially stable", async () => {
       const listener = vi.fn();
       const unsubscribe = subscribeAiPrices(listener);
       const { result, rerender } = renderHook(() => useAiPrices());
       const first = result.current;
       rerender();
       expect(result.current).toBe(first);
-      act(() => { saveAiPrice("openai", "gpt", { inputPerMillion: 1, outputPerMillion: 2 }); });
+      await act(async () => { await saveAiPrice("openai", "gpt", { inputPerMillion: 1, outputPerMillion: 2 }); });
       expect(listener).toHaveBeenCalledTimes(1);
       expect(result.current).not.toBe(first);
       expect(result.current.effectivePrices["openai:gpt"]).toEqual({ inputPerMillion: 1, outputPerMillion: 2 });
@@ -390,7 +390,7 @@ describe("AI API key storage (non-Tauri fallback)", () => {
       rerender();
       expect(result.current).toBe(second);
       unsubscribe();
-      act(() => { saveAiPrice("openai", "gpt", null); });
+      await act(async () => { await saveAiPrice("openai", "gpt", null); });
       expect(listener).toHaveBeenCalledTimes(1);
     });
 
@@ -421,7 +421,7 @@ describe("AI API key storage (non-Tauri fallback)", () => {
 
     it("hydrates authoritative snapshots from sync_ai_model_prices and ignores malformed responses", async () => {
       installTauriInternals();
-      saveAiPrice("openai", "gpt-4o", { inputPerMillion: 2, outputPerMillion: 8 });
+      void saveAiPrice("openai", "gpt-4o", { inputPerMillion: 2, outputPerMillion: 8 });
       const invokeMock = vi.mocked(invoke);
       invokeMock.mockResolvedValueOnce({
         userPrices: { "openai:gpt-4o": { inputPerMillion: 5, outputPerMillion: 15 } },
@@ -460,8 +460,8 @@ describe("AI API key storage (non-Tauri fallback)", () => {
         });
       });
 
-      saveAiPrice("openai", "first", { inputPerMillion: 1, outputPerMillion: 2 });
-      saveAiPrice("openai", "second", { inputPerMillion: 3, outputPerMillion: 6 });
+      void saveAiPrice("openai", "first", { inputPerMillion: 1, outputPerMillion: 2 });
+      void saveAiPrice("openai", "second", { inputPerMillion: 3, outputPerMillion: 6 });
 
       await Promise.resolve();
       expect(order).toEqual(["start:first"]);

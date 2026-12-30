@@ -430,15 +430,15 @@ describe("Files workspace", () => {
     await screen.findByRole("listitem");
     expect(screen.queryByText("Download required")).not.toBeInTheDocument();
     expect(screen.queryByText("Availability not yet known")).not.toBeInTheDocument();
-    connection.mockReturnValue(false); act(()=>window.dispatchEvent(new Event("offline")));
+    connection.mockReturnValue(false); act(()=>{window.dispatchEvent(new Event("offline"));});
     expect(within(screen.getByRole("complementary",{name:"File context"})).getByRole("status")).toHaveTextContent("Connect to the internet to open this file.");
     expect(within(screen.getByRole("listitem")).queryByRole("status")).not.toBeInTheDocument();
-    connection.mockReturnValue(true); act(()=>window.dispatchEvent(new Event("online")));
+    connection.mockReturnValue(true); act(()=>{window.dispatchEvent(new Event("online"));});
     expect(screen.queryByText("Connect to the internet to open this file.")).not.toBeInTheDocument();
     query.mockResolvedValue({files:[{...report,availability:"offline"}],total:1});
     view.rerender(<FilesWorkspace {...props} refreshKey="2" />);
     expect(await screen.findByText("Available offline")).toBeInTheDocument();
-    connection.mockReturnValue(false); act(()=>window.dispatchEvent(new Event("offline")));
+    connection.mockReturnValue(false); act(()=>{window.dispatchEvent(new Event("offline"));});
     expect(screen.getByRole("button",{name:"Open"})).toBeEnabled();
     expect(screen.queryByText("Connect to the internet to open this file.")).not.toBeInTheDocument();
   });

@@ -1528,6 +1528,7 @@ const PREFLIGHT_FAST_COMMANDS = [
 
 const PREFLIGHT_JS_TEST_COMMANDS = [
   ["pnpm", "test"],
+  ["pnpm", "lint:types"],
   ["node", "--test", "scripts/release.test.mjs", "scripts/changelog.test.mjs", "scripts/license-rtf.test.mjs", "scripts/supply-chain.test.mjs"],
 ];
 
@@ -1641,7 +1642,7 @@ describe("release preflight script", () => {
     assert.equal(result.status, 29, result.stderr);
     const commands = await preflight.commands();
     assert.deepEqual(commands.slice(0, PREFLIGHT_FAST_COMMANDS.length), PREFLIGHT_FAST_COMMANDS);
-    assert.ok(!commands.some((command) => commandKey(command) === commandKey(PREFLIGHT_JS_TEST_COMMANDS[1])), "script tests must not run after pnpm test fails");
+    assert.ok(!commands.some((command) => commandKey(command) === commandKey(PREFLIGHT_JS_TEST_COMMANDS[1])), "later JS checks must not run after pnpm test fails");
     assert.doesNotMatch(result.stdout, /Release preflight passed/);
   });
 
