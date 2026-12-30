@@ -663,24 +663,29 @@ function applyAiPricesSnapshot(snapshot: unknown): boolean {
  * Mirrors a price change to native storage through a single serialized queue
  * so native commits always follow JS issue order, and adopts the returned
  * snapshot only when no newer local mutation was issued since it started.
- * The queue never rejects: a failed write (invoke rejection, or a malformed
- * snapshot failing `isAiPricesSnapshotShape`) reports `syncError` on the
- * price snapshot and runs the caller's rollback (guarded per key, so a newer
- * unrelated mutation never suppresses it), but never blocks or poisons
- * later queued writes. A confirmed current write clears any prior syncError.
+ * The queue never rejects or poisons later writes. User overrides (`reportError`)
+ * report failures as `syncError` and run per-key `onFailure` rollback (guarded
+ * per key so a newer unrelated edit never suppresses it); background catalog
+ * mirrors and startup hydrate are best-effort and never raise a user-price
+ * alert. A confirmed current write clears any prior syncError.
  */
 let priceMutationSeq = 0;
 let priceSyncQueue: Promise<void> = Promise.resolve();
 /** Latest `saveAiPrice` mutation seq per price key, for exact rollback. */
 const priceKeyMutationSeq = new Map<string, number>();
 
-function enqueueNativePriceSync(run: () => Promise<unknown>, onFailure?: () => void): Promise<void> {
+function enqueueNativePriceSync(
+  run: () => Promise<unknown>,
+  options: { reportError?: boolean; onFailure?: () => void } = {},
+): Promise<void> {
   const seq = priceMutationSeq;
+  const reportError = options.reportError === true || options.onFailure !== undefined;
   const fail = (reason: unknown): void => {
+    if (!reportError) return;
     priceSyncError = errorMessage(reason);
     priceSyncErrorSeq += 1;
     try {
-      onFailure?.();
+      options.onFailure?.();
     } catch {
       // Rollback is best-effort; it must not reject the queue.
     }
@@ -826,6 +831,7 @@ export function saveAiPrice(
   priceMutationSeq += 1;
   const seq = priceMutationSeq;
   priceKeyMutationSeq.set(key, seq);
+  priceSyncError = null;
   try {
     setStorageItem(PRICES_KEY, JSON.stringify(prices));
   } catch {
@@ -839,16 +845,19 @@ export function saveAiPrice(
     model,
     price,
   };
-  return enqueueNativePriceSync(() => invoke<unknown>("set_ai_model_price", args), () => {
-    if (priceKeyMutationSeq.get(key) !== seq) return;
-    const current = readAiPrices();
-    if (hadPreviousPrice && previousPrice !== undefined) current[key] = previousPrice;
-    else delete current[key];
-    try {
-      setStorageItem(PRICES_KEY, JSON.stringify(current));
-    } catch {
-      // Ignored; see readAiFeatures.
-    }
+  return enqueueNativePriceSync(() => invoke<unknown>("set_ai_model_price", args), {
+    reportError: true,
+    onFailure: () => {
+      if (priceKeyMutationSeq.get(key) !== seq) return;
+      const current = readAiPrices();
+      if (hadPreviousPrice && previousPrice !== undefined) current[key] = previousPrice;
+      else delete current[key];
+      try {
+        setStorageItem(PRICES_KEY, JSON.stringify(current));
+      } catch {
+        // Ignored; see readAiFeatures.
+      }
+    },
   });
 }
 

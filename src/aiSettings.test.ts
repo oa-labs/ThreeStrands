@@ -589,7 +589,7 @@ describe("AI API key storage (non-Tauri fallback)", () => {
       expect(result.current.syncError).toBeNull();
     });
 
-    it("keeps later native writes running after a failure and reports catalog sync errors", async () => {
+    it("keeps later native writes running after a failure and keeps background catalog errors from raising user-price alerts", async () => {
       installTauriInternals();
       const invokeMock = vi.mocked(invoke);
       invokeMock.mockRejectedValueOnce(new Error("first failed"));
@@ -606,9 +606,25 @@ describe("AI API key storage (non-Tauri fallback)", () => {
 
       invokeMock.mockRejectedValueOnce(new Error("catalog failed"));
       saveAiCatalogPrices("openrouter", [{ id: "m", label: null, price: { inputPerMillion: 1, outputPerMillion: 2 } }]);
-      const { result } = renderHook(() => useAiPrices());
-      await waitFor(() => expect(result.current.syncError).toBe("catalog failed"));
+      invokeMock.mockImplementationOnce(async () => ({
+        userPrices: readAiPrices(),
+        catalogPrices: readAiCatalogPrices(),
+        catalogRefreshedAt: readAiCatalogRefreshedAt(),
+      }));
+      await hydrateAiModelPrices();
+
       expect(catalogAiPrice("openrouter", "m")).toEqual({ inputPerMillion: 1, outputPerMillion: 2 });
+      expect(renderHook(() => useAiPrices()).result.current.syncError).toBeNull();
+
+      invokeMock.mockResolvedValueOnce({
+        userPrices: { "openai:second": { inputPerMillion: 3, outputPerMillion: 6 }, "openai:third": { inputPerMillion: 4, outputPerMillion: 8 } },
+        catalogPrices: readAiCatalogPrices(),
+        catalogRefreshedAt: {},
+      });
+      await expect(saveAiPrice("openai", "third", { inputPerMillion: 4, outputPerMillion: 8 })).resolves.toBeUndefined();
+      expect(invokeMock).toHaveBeenCalledWith("set_ai_model_price", expect.objectContaining({ model: "third" }));
+      expect(readAiPrices()["openai:third"]).toEqual({ inputPerMillion: 4, outputPerMillion: 8 });
+      expect(renderHook(() => useAiPrices()).result.current.syncError).toBeNull();
     });
 
     it("refreshes only the active provider with dedup, TTL checks, and error swallowing", async () => {
