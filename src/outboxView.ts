@@ -68,7 +68,7 @@ export function adjacentOutboxKey(entries: OutboxEntry[], key: string | null, di
   if (entries.length === 0) return null;
   const current = entries.findIndex((entry) => entry.key === selectedOutboxEntry(entries, key)?.key);
   const next = Math.min(Math.max(current + direction, 0), entries.length - 1);
-  return entries[next].key;
+  return entries[next]?.key ?? null;
 }
 
 /** The provider message an Outbox entry's Edit as New copies: only a delivered send whose message id is known. */

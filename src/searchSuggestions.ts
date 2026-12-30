@@ -87,13 +87,13 @@ export function tokenAt(query: string, caret: number): SearchToken {
   let start = 0;
   let inQuotes = false;
   for (let index = 0; index < position; index += 1) {
-    const char = query[index];
+    const char = query.charAt(index);
     if (char === "\"") inQuotes = !inQuotes;
     else if (!inQuotes && /\s/.test(char)) start = index + 1;
   }
   let end = position;
   for (; end < query.length; end += 1) {
-    const char = query[end];
+    const char = query.charAt(end);
     if (char === "\"") inQuotes = !inQuotes;
     else if (!inQuotes && /\s/.test(char)) break;
   }
@@ -101,8 +101,9 @@ export function tokenAt(query: string, caret: number): SearchToken {
   const negated = text.length > 1 && text.startsWith("-");
   const term = negated ? text.slice(1) : text;
   const match = /^([a-z]+):(.*)$/i.exec(term);
-  if (match && KNOWN_OPERATORS.has(match[1].toLowerCase())) {
-    return { start, end, negated, operator: match[1].toLowerCase(), value: match[2].replaceAll("\"", "") };
+  const operator = match?.[1]?.toLowerCase();
+  if (match && operator !== undefined && KNOWN_OPERATORS.has(operator)) {
+    return { start, end, negated, operator, value: (match[2] ?? "").replaceAll("\"", "") };
   }
   return { start, end, negated, operator: null, value: term };
 }
@@ -240,7 +241,7 @@ export function searchSuggestions(query: string, token: SearchToken, sources: Su
       break;
     case "is":
     case "has":
-      for (const state of STATE_VALUES[token.operator]) {
+      for (const state of STATE_VALUES[token.operator] ?? []) {
         if (startsWithFold(state.word, token.value)) {
           suggestions.push(valueSuggestion("value", state.word, state.word, state.detail));
         }

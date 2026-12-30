@@ -35,9 +35,14 @@ const emailOrTimestamp = /(?:(?<![\w.+-])[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b\d{1,2}:\
 function beforeHeaderBlock(text: string): string {
   const lines = text.split(/\r?\n/);
   for (let index = 1; index < lines.length; index++) {
-    if (!/^from\s*:/i.test(lines[index].trim())) continue;
-    const block = lines.slice(index, index + 6).map((line) => line.trim()).filter((line) => headerField.test(line));
-    const fields = new Set(block.map((line) => line.match(headerField)![1].toLowerCase()));
+    const line = lines[index];
+    if (line === undefined || !/^from\s*:/i.test(line.trim())) continue;
+    const block = lines.slice(index, index + 6).map((entry) => entry.trim()).filter((entry) => headerField.test(entry));
+    const fields = new Set<string>();
+    for (const entry of block) {
+      const field = headerField.exec(entry)?.[1];
+      if (field !== undefined) fields.add(field.toLowerCase());
+    }
     if (fields.size >= 3 && emailOrTimestamp.test(block.join(" "))) {
       const before = lines.slice(0, index).join("\n");
       if (before.trim()) return before;

@@ -148,11 +148,12 @@ function scriptTrick(word: string): string | null {
   // Only letters drawn like the word's own alphabet disguise it; a symbol
   // such as Greek Δ beside Latin letters reads as what it is.
   const lookalike = foreign.filter((character) => CONFUSABLE[character.toLocaleLowerCase()] !== undefined && !/\d/.test(character));
-  if (lookalike.length === 0) return null;
-  const shown = SCRIPT_NAMES[scriptOf(lookalike[0])];
+  const firstLookalike = lookalike[0];
+  if (firstLookalike === undefined) return null;
+  const shown = SCRIPT_NAMES[scriptOf(firstLookalike)] ?? "";
   return foreign.length === 1
-    ? `a ${shown} letter in place of a ${SCRIPT_NAMES[main]} one`
-    : `${shown} letters in place of ${SCRIPT_NAMES[main]} ones`;
+    ? `a ${shown} letter in place of a ${SCRIPT_NAMES[main] ?? ""} one`
+    : `${shown} letters in place of ${SCRIPT_NAMES[main] ?? ""} ones`;
 }
 
 function caseTrick(word: string): string | null {
@@ -164,7 +165,7 @@ function caseTrick(word: string): string | null {
   // A capitals word with a small l between capitals, or at its end: REVlEW, PAYPAl.
   if (lower.length > 0 && lower.every((character) => character === "l") && upper.length >= DISGUISED_WORD_MIN_LETTERS - 1) {
     const hidden = characters.some((character, index) => character === "l" && isUpper(characters[index - 1] ?? "")
-      && (index === characters.length - 1 || isUpper(characters[index + 1])));
+      && (index === characters.length - 1 || isUpper(characters[index + 1] ?? "")));
     if (hidden) return "a lowercase l in place of I";
   }
   // A small-letter word ending in a capital I: paypaI. Inside a word a capital
@@ -189,7 +190,10 @@ function digitTrick(word: string): string | null {
     && isLetter(characters[at - 1]) && isLetter(characters[at - 2]) && isLetter(characters[at + 1]) && isLetter(characters[at + 2]));
   if (index < 0) return null;
   const digit = characters[index];
-  return `the digit ${digit} in place of ${DIGIT_LETTERS[digit][capitals ? 0 : 1]}`;
+  if (digit === undefined) return null;
+  const replacement = DIGIT_LETTERS[digit]?.[capitals ? 0 : 1];
+  if (replacement === undefined) return null;
+  return `the digit ${digit} in place of ${replacement}`;
 }
 
 /**
@@ -206,7 +210,8 @@ export function disguisedWords(text: string): DisguisedWord[] {
     const word = raw.replace(INVISIBLE_ANY, "");
     // Joiners shape letters in scripts such as Arabic or Devanagari; between
     // the look-alike alphabets they only hide a word.
-    const hidden = [...raw.matchAll(INVISIBLE_INSIDE)].some(([, before, after]) => scriptOf(before) >= 0 && scriptOf(after) >= 0);
+    const hidden = [...raw.matchAll(INVISIBLE_INSIDE)].some(([, before, after]) =>
+      before !== undefined && after !== undefined && scriptOf(before) >= 0 && scriptOf(after) >= 0);
     const trick = hidden ? "an invisible character between letters" : scriptTrick(word) ?? caseTrick(word) ?? digitTrick(word);
     if (trick) found.push({ word, trick });
   }

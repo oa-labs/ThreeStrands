@@ -17,9 +17,11 @@ export function messageAtReadingLine(
   messages: { id: string; top: number }[],
 ): string | null {
   if (messages.length === 0) return null;
-  if (reader.atBottom) return messages[messages.length - 1].id;
+  if (reader.atBottom) return messages[messages.length - 1]?.id ?? null;
   const line = reader.top + reader.height * READING_LINE;
-  let reading = messages[0].id;
+  const first = messages[0];
+  if (!first) return null;
+  let reading = first.id;
   for (const message of messages) {
     if (message.top <= line) reading = message.id;
     else break;

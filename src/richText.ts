@@ -36,7 +36,10 @@ export const formattingShortcuts: FormattingShortcut[] = [
 
 /** The everyday formats offered as hints while body text is selected. */
 export const selectionFormattingHints = ["format.bold", "format.italic", "format.clear", "format.link", "format.normal", "format.codeBlock", "format.strike", "format.bullets", "format.numbers"]
-  .map((id) => formattingShortcuts.find((shortcut) => shortcut.id === id)!);
+  .flatMap((id) => {
+    const shortcut = formattingShortcuts.find((candidate) => candidate.id === id);
+    return shortcut ? [shortcut] : [];
+  });
 
 /**
  * Hints shown only while the composer has room for them on one line, keyed to
@@ -122,7 +125,9 @@ export function applyListShortcut(editor: HTMLElement): boolean {
   const found = caretMarkerBlock(editor, (text) => Object.hasOwn(listShortcutMarkers, text));
   if (!found) return false;
 
-  const list = document.createElement(listShortcutMarkers[found.marker]);
+  const listTag = listShortcutMarkers[found.marker];
+  if (!listTag) return false;
+  const list = document.createElement(listTag);
   const item = document.createElement("li");
   item.append(document.createElement("br"));
   list.append(item);
@@ -161,9 +166,12 @@ function unwrapCodeBlocks(blocks: HTMLPreElement[]) {
   });
   const selection = window.getSelection();
   if (!selection || !lines.length) return;
+  const first = lines[0];
+  const last = lines[lines.length - 1];
+  if (!first || !last) return;
   const range = document.createRange();
-  range.setStart(lines[0], 0);
-  range.setEnd(lines[lines.length - 1], lines[lines.length - 1].childNodes.length);
+  range.setStart(first, 0);
+  range.setEnd(last, last.childNodes.length);
   selection.removeAllRanges();
   selection.addRange(range);
 }
@@ -364,15 +372,23 @@ function appendCitation(parent: Element, lines: string[]) {
   quote.setAttribute("type", "cite");
   let continuesLine = false;
   for (let index = 0; index < lines.length;) {
-    if (lines[index].startsWith(">")) {
+    const line = lines[index];
+    if (line === undefined) break;
+    if (line.startsWith(">")) {
       const nested: string[] = [];
-      while (index < lines.length && lines[index].startsWith(">")) nested.push(lines[index++].replace(/^> ?/, ""));
+      while (index < lines.length) {
+        const nestedLine = lines[index];
+        if (nestedLine === undefined || !nestedLine.startsWith(">")) break;
+        nested.push(nestedLine.replace(/^> ?/, ""));
+        index++;
+      }
       appendCitation(quote, nested);
       continuesLine = false;
       continue;
     }
     if (continuesLine) quote.append(document.createElement("br"));
-    quote.append(document.createTextNode(lines[index++]));
+    quote.append(document.createTextNode(line));
+    index++;
     continuesLine = true;
   }
   parent.append(quote);
@@ -582,7 +598,7 @@ export function pastedMarkdownToComposeHtml(text: string): string | null {
   });
   if (!detected) return null;
   const first = tokens[0];
-  if (tokens.length === 1 && first.type === "paragraph" && first.tokens) {
+  if (tokens.length === 1 && first?.type === "paragraph" && "tokens" in first && first.tokens) {
     return sanitizeComposeHtml(composeMarkdown.Parser.parseInline(first.tokens, composeMarkdown.defaults));
   }
 
@@ -769,7 +785,8 @@ export function tabSeparatedToComposeHtml(text: string): string | null {
   if (tabCounts.some((count) => count === 0) || !tabCounts.every((count) => count === tabCounts[0])) return null;
   // A header row names every column. An empty header cell is far more often
   // tab-indented text or code than a table, so leave that as plain text.
-  if (lines[0].split("\t").some((cell) => !cell.trim())) return null;
+  const header = lines[0];
+  if (header === undefined || header.split("\t").some((cell) => !cell.trim())) return null;
 
   const table = document.createElement("table");
   const thead = document.createElement("thead");

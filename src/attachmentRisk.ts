@@ -41,7 +41,7 @@ const KIND_BY_EXTENSION = new Map(Object.entries(RISKY_EXTENSIONS).flatMap(([kin
 const DECOY_EXTENSIONS = new Set(["pdf", "docx", "xlsx", "pptx", "txt", "rtf", "jpg", "jpeg", "png", "gif", "zip", "csv"]);
 
 function riskFromMimeType(mimeType: string): Exclude<AttachmentRisk["kind"], "disguised"> | null {
-  const type = mimeType.split(";", 1)[0].trim().toLocaleLowerCase();
+  const type = (mimeType.split(";", 1)[0] ?? "").trim().toLocaleLowerCase();
   if (type === "application/x-apple-diskimage") return "diskImage";
   if (/^application\/(x-msdownload|x-msdos-program|x-ms-installer|x-msi|vnd\.microsoft\.portable-executable|x-dosexec|x-executable|x-sh|x-bat|java-archive|hta)$/.test(type)) return "program";
   if (/macroenabled/.test(type)) return "macro";
@@ -61,18 +61,18 @@ const SHARE_BLOCKED_EXTENSIONS = new Set([...RISKY_EXTENSIONS.program, ...RISKY_
 
 export function shareBlockReason(filename: string): string | null {
   const parts = filename.trim().toLocaleLowerCase().replace(/[\s.]+$/, "").split(".");
-  const extension = parts.length > 1 ? parts[parts.length - 1] : "";
+  const extension = parts.length > 1 ? (parts[parts.length - 1] ?? "") : "";
   if (!extension || !SHARE_BLOCKED_EXTENSIONS.has(extension)) return null;
   return `.${extension} files can run code or install software, so they can't be shared as links`;
 }
 
 export function attachmentRisk(filename: string, mimeType = ""): AttachmentRisk | null {
   const parts = filename.trim().toLocaleLowerCase().replace(/[\s.]+$/, "").split(".");
-  const extension = parts.length > 1 ? parts[parts.length - 1] : "";
+  const extension = parts.length > 1 ? (parts[parts.length - 1] ?? "") : "";
   const kind = KIND_BY_EXTENSION.get(extension) ?? riskFromMimeType(mimeType);
   if (!kind) return null;
   // "invoice.pdf.exe": a program dressed as a document.
-  if (kind === "program" && parts.length > 2 && DECOY_EXTENSIONS.has(parts[parts.length - 2].trim())) {
+  if (kind === "program" && parts.length > 2 && DECOY_EXTENSIONS.has((parts[parts.length - 2] ?? "").trim())) {
     return { kind: "disguised", reason: REASONS.disguised };
   }
   return { kind, reason: REASONS[kind] };

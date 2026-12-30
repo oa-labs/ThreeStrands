@@ -161,16 +161,17 @@ function boundaryAt(flat: FlatText, container: Element, offset: number): QuotedH
 }
 
 function isAttributionLine(lines: Line[], index: number): boolean {
-  const line = lines[index].text;
+  const line = lines[index]?.text ?? "";
   if (quotedHistoryMarker.test(line) || wroteMarker.test(line)) return true;
   if (!wroteOpenerLine.test(line) || /wrote:/i.test(line)) return false;
   let joinedLength = line.trim().length;
   let seen = 0;
   for (let next = index + 1; next < lines.length && seen < LIMITS.wrappedAttributionLookaheadLines; next++) {
-    if (lines[next].blank) return false;
+    const nextLine = lines[next];
+    if (!nextLine || nextLine.blank) return false;
     seen++;
-    joinedLength += 1 + lines[next].text.trim().length;
-    if (wroteContinuationLine.test(lines[next].text)) return joinedLength <= LIMITS.maxAttributionLength;
+    joinedLength += 1 + nextLine.text.trim().length;
+    if (wroteContinuationLine.test(nextLine.text)) return joinedLength <= LIMITS.maxAttributionLength;
   }
   return false;
 }
@@ -201,12 +202,15 @@ function preservesExtensionLayout(boundary: QuotedHistoryBoundary, original: Quo
 
 /** Base score for a From/Sent/To/Subject cluster starting at `index`, or 0. */
 function headerClusterScore(lines: Line[], index: number): number {
-  if (lines[index].blank || !headerField.test(lines[index].text.trim())) return 0;
+  const firstLine = lines[index];
+  if (!firstLine || firstLine.blank || !headerField.test(firstLine.text.trim())) return 0;
   const block: string[] = [];
-  for (let next = index; next < lines.length && !lines[next].blank && block.length < LIMITS.maxHeaderClusterLines; next++) {
-    block.push(lines[next].text.trim());
+  for (let next = index; next < lines.length && block.length < LIMITS.maxHeaderClusterLines; next++) {
+    const nextLine = lines[next];
+    if (!nextLine || nextLine.blank) break;
+    block.push(nextLine.text.trim());
   }
-  const fields = new Set(block.map((line) => line.match(headerField)?.[1].toLowerCase()).filter(Boolean));
+  const fields = new Set(block.map((line) => line.match(headerField)?.[1]?.toLowerCase()).filter((field): field is string => field !== undefined));
   if (!fields.has("from") || fields.size < LIMITS.minHeaderClusterFields || !emailOrTimestamp.test(block.join(" "))) return 0;
   const complete = fields.size >= LIMITS.completeHeaderClusterFields && (fields.has("sent") || fields.has("date"));
   return complete ? SCORE.completeHeaderCluster : SCORE.headerCluster;
@@ -247,8 +251,10 @@ function trailingQuoteRunStart(lines: Line[]): number {
   let start = -1;
   let quoted = 0;
   for (let index = lines.length - 1; index >= 0; index--) {
-    if (lines[index].blank) continue;
-    if (!quoteLine.test(lines[index].text)) break;
+    const line = lines[index];
+    if (!line) continue;
+    if (line.blank) continue;
+    if (!quoteLine.test(line.text)) break;
     start = index;
     quoted++;
   }
@@ -331,7 +337,8 @@ export function buildThreadTextIndexFromEntries(entries: readonly IndexedMessage
         if ((firstSeen.get(shingleAt(words, 0)) ?? Infinity) >= position) return false;
         const sequence = ` ${words.join(" ")} `;
         for (let index = 0; index < position && index < normalized.length; index++) {
-          if (normalized[index].includes(sequence)) return true;
+          const entry = normalized[index];
+          if (entry !== undefined && entry.includes(sequence)) return true;
         }
         return false;
       },
@@ -361,29 +368,38 @@ function classifyRepeatedLines(lines: readonly string[], prior: PriorThreadText)
   const matched = new Array<number>(lines.length).fill(0);
   for (let start = 0; start + LIMITS.shingleWords <= words.length; start++) {
     if (!prior.has(shingleAt(plain, start))) continue;
-    matched[words[start].line]++;
+    const word = words[start];
+    if (!word) continue;
+    matched[word.line] = (matched[word.line] ?? 0) + 1;
     covered.fill(true, start, start + LIMITS.shingleWords);
   }
   const totals = new Array<number>(lines.length).fill(0);
   const coveredCounts = new Array<number>(lines.length).fill(0);
   words.forEach(({ line }, index) => {
-    totals[line]++;
-    if (covered[index]) coveredCounts[line]++;
+    totals[line] = (totals[line] ?? 0) + 1;
+    if (covered[index]) coveredCounts[line] = (coveredCounts[line] ?? 0) + 1;
   });
-  return lines.map((_, index) => ({
-    kind: totals[index] === 0 ? "neutral"
-      : coveredCounts[index] / totals[index] >= LIMITS.minSeenLineCoverage ? "seen" : "new",
-    matched: matched[index],
-  }));
+  return lines.map((_, index) => {
+    const total = totals[index] ?? 0;
+    const coveredCount = coveredCounts[index] ?? 0;
+    const matchedCount = matched[index] ?? 0;
+    return {
+      kind: total === 0 ? "neutral"
+        : coveredCount / total >= LIMITS.minSeenLineCoverage ? "seen" : "new",
+      matched: matchedCount,
+    };
+  });
 }
 
 /** The contiguous run of seen or wordless lines ending just above `end`. */
 function repeatedRunAbove(lines: readonly RepeatedLine[], end: number): { top: number; matched: number } {
   let top = end;
   let matched = 0;
-  for (let index = end - 1; index >= 0 && lines[index].kind !== "new"; index--) {
+  for (let index = end - 1; index >= 0; index--) {
+    const line = lines[index];
+    if (!line || line.kind === "new") break;
     top = index;
-    matched += lines[index].matched;
+    matched += line.matched;
   }
   return { top, matched };
 }
@@ -438,17 +454,18 @@ function matchesQuotedSignature(
   const signature = ` ${words.join(" ")}`;
   return attributions.some((attribution, index) => {
     if (attribution.offset < quoteOffset) return false;
-    const line = lines[attribution.line].text.trim();
+    const line = lines[attribution.line]?.text.trim() ?? "";
     let first = attribution.line + 1;
     let end = attributions[index + 1]?.offset ?? flat.text.length;
     if (/^from\s*:/i.test(line) && attribution.base >= SCORE.completeHeaderCluster) {
       if (parseAddress(line.replace(/^from\s*:/i, "")).email.toLowerCase() !== email) return false;
-      while (first < lines.length && headerField.test(lines[first].text.trim())) first++;
+      while (first < lines.length && headerField.test(lines[first]?.text.trim() ?? "")) first++;
     } else {
-      if (!wroteMarker.test(line) || line.match(/<([^<>]+)>\s+wrote:$/i)?.[1].toLowerCase() !== email) return false;
+      if (!wroteMarker.test(line) || line.match(/<([^<>]+)>\s+wrote:$/i)?.[1]?.toLowerCase() !== email) return false;
       while (lines[first]?.blank) first++;
-      if (first >= lines.length) return false;
-      const quoteEnd = blockquoteEnds.get(attribution.lineStart) ?? blockquoteEnds.get(lines[first].start);
+      const firstLine = lines[first];
+      if (!firstLine) return false;
+      const quoteEnd = blockquoteEnds.get(attribution.lineStart) ?? blockquoteEnds.get(firstLine.start);
       if (quoteEnd === undefined) return false;
       end = Math.min(end, quoteEnd);
     }
@@ -515,8 +532,9 @@ function findQuotedHistoryFold(container: Element, prior?: PriorThreadText, send
 
   const attributions: Evidence[] = [];
   for (let index = 0; index < lines.length; index++) {
-    if (lines[index].blank) continue;
-    const lineStart = lines[index].start;
+    const currentLine = lines[index];
+    if (!currentLine || currentLine.blank) continue;
+    const lineStart = currentLine.start;
     if (isAttributionLine(lines, index) && hasMeaningfulQuoteContent(lines, index + 1)) {
       attributions.push({ line: index, lineStart, offset: lineStart, base: SCORE.separatorMarker, boundary: boundaryAt(flat, container, lineStart) });
       continue;
@@ -524,10 +542,11 @@ function findQuotedHistoryFold(container: Element, prior?: PriorThreadText, send
     const headerScore = headerClusterScore(lines, index);
     if (!headerScore || !hasMeaningfulQuoteContent(lines, index + 1)) continue;
     let previous = index - 1;
-    while (previous >= 0 && lines[previous].blank) previous--;
-    const afterPrevious = previous >= 0 ? lines[previous].end : -1;
+    while (previous >= 0 && lines[previous]?.blank) previous--;
+    const previousLine = previous >= 0 ? lines[previous] : undefined;
+    const afterPrevious = previousLine?.end ?? -1;
     const rule = rules.find(({ start }) => start > afterPrevious && start <= lineStart);
-    const separator = previous >= 0 && separatorLine.test(lines[previous].text) ? lines[previous] : null;
+    const separator = previousLine && separatorLine.test(previousLine.text) ? previousLine : null;
     const evidence: Evidence = { line: index, lineStart, offset: lineStart, base: headerScore, boundary: boundaryAt(flat, container, lineStart) };
     if (separator) {
       Object.assign(evidence, { offset: separator.start, base: headerScore + SCORE.precedingRule, boundary: boundaryAt(flat, container, separator.start) });
@@ -537,7 +556,7 @@ function findQuotedHistoryFold(container: Element, prior?: PriorThreadText, send
       evidence.base += SCORE.precedingRule;
     }
     attributions.push(evidence);
-    while (index + 1 < lines.length && headerField.test(lines[index + 1].text.trim())) index++;
+    while (index + 1 < lines.length && headerField.test(lines[index + 1]?.text.trim() ?? "")) index++;
   }
 
   const regions: Region[] = Array.from(container.querySelectorAll("blockquote, cite"))
@@ -545,8 +564,9 @@ function findQuotedHistoryFold(container: Element, prior?: PriorThreadText, send
     .map((node): Region => ({ ...(flat.spans.get(node) ?? { start: 0, end: 0 }), base: SCORE.quotedRegion, boundary: { kind: "element", node } }))
     .filter(({ start, end }) => hasMeaningfulQuoteContent(splitLines(flat.text.slice(start, end))));
   const quoteRun = trailingQuoteRunStart(lines);
-  if (quoteRun >= 0 && hasMeaningfulQuoteContent(lines, quoteRun)) {
-    regions.push({ start: lines[quoteRun].start, end: flat.text.length, base: SCORE.quotedLineRun, boundary: boundaryAt(flat, container, lines[quoteRun].start) });
+  const quoteRunLine = quoteRun >= 0 ? lines[quoteRun] : undefined;
+  if (quoteRunLine && hasMeaningfulQuoteContent(lines, quoteRun)) {
+    regions.push({ start: quoteRunLine.start, end: flat.text.length, base: SCORE.quotedLineRun, boundary: boundaryAt(flat, container, quoteRunLine.start) });
   }
 
   const opensRegion = (attribution: Evidence, region: Region) => region.start <= attribution.lineStart
@@ -582,7 +602,7 @@ function findQuotedHistoryFold(container: Element, prior?: PriorThreadText, send
   };
   const lineAt = (offset: number) => {
     let index = 0;
-    while (index + 1 < lines.length && lines[index + 1].start <= offset) index++;
+    while (index + 1 < lines.length && (lines[index + 1]?.start ?? Infinity) <= offset) index++;
     return index;
   };
 
@@ -611,7 +631,8 @@ function findQuotedHistoryFold(container: Element, prior?: PriorThreadText, send
 
   const repeated = classifyRepeatedLines(lines.map((line) => line.text), prior);
   const extendToLine = (line: number, original: Fold) => {
-    const boundary = boundaryAt(flat, container, lines[line].start);
+    const lineStart = lines[line]?.start;
+    const boundary = lineStart === undefined ? null : boundaryAt(flat, container, lineStart);
     return boundary && preservesExtensionLayout(boundary, original.boundary, container)
       ? visibleBefore(boundary) ?? original : original;
   };
@@ -625,11 +646,12 @@ function findQuotedHistoryFold(container: Element, prior?: PriorThreadText, send
   const run = repeatedRunAbove(repeated, lines.length);
   if (run.top >= lines.length) return null;
   const citation = regions.find((region) => {
-    if (region.start < lines[run.top].start) return false;
+    const topLine = lines[run.top];
+    if (!topLine || region.start < topLine.start) return false;
     // Evidence must come from the quote itself, not a repeated footer beside
     // it. Matching prose outside a citation cannot corroborate that citation.
     const [content] = classifyRepeatedLines([flat.text.slice(region.start, region.end)], prior);
-    return content.kind === "seen" && content.matched >= LIMITS.minCorroboratingShingles;
+    return content !== undefined && content.kind === "seen" && content.matched >= LIMITS.minCorroboratingShingles;
   });
   const citationFold = citation ? visibleBefore(citation.boundary) : null;
   return citationFold ? extendToLine(run.top, citationFold) : null;
@@ -640,7 +662,7 @@ function findQuoteRunStart(lines: string[]): number {
   let runStart = -1;
   let runLength = 0;
   for (let index = 0; index < lines.length; index++) {
-    if (quoteLine.test(lines[index])) {
+    if (quoteLine.test(lines[index] ?? "")) {
       if (runLength === 0) runStart = index;
       runLength++;
       if (runLength >= LIMITS.minQuoteRunLines) return runStart;
@@ -664,17 +686,19 @@ function structuralTextCut(lines: string[]): number {
   // A From/Sent/To/Subject block that starts on a header line, directly
   // below a separator line; the fold starts at the separator.
   for (let index = 1; index < lines.length; index++) {
-    if (!headerField.test(lines[index].trim())) continue;
+    if (!headerField.test(lines[index]?.trim() ?? "")) continue;
     const block: string[] = [];
-    for (let next = index; next < lines.length && lines[next].trim() && block.length < LIMITS.maxHeaderClusterLines; next++) {
-      block.push(lines[next].trim());
+    for (let next = index; next < lines.length && block.length < LIMITS.maxHeaderClusterLines; next++) {
+      const nextLine = lines[next]?.trim() ?? "";
+      if (!nextLine) break;
+      block.push(nextLine);
     }
-    const fields = new Set(block.map((line) => line.match(headerField)?.[1].toLowerCase()).filter(Boolean));
+    const fields = new Set(block.map((line) => line.match(headerField)?.[1]?.toLowerCase()).filter((field): field is string => field !== undefined));
     if (!fields.has("from") || fields.size < LIMITS.minHeaderClusterFields || !emailOrTimestamp.test(block.join(" "))
       || !hasMeaningfulQuoteContent(plainLines, index + 1)) continue;
     let separator = index - 1;
-    while (separator >= 0 && !lines[separator].trim()) separator--;
-    if (separator > 0 && separatorLine.test(lines[separator]) && lines.slice(0, separator).some((line) => line.trim())) {
+    while (separator >= 0 && !(lines[separator]?.trim() ?? "")) separator--;
+    if (separator > 0 && separatorLine.test(lines[separator] ?? "") && lines.slice(0, separator).some((line) => line.trim())) {
       return separator;
     }
   }

@@ -81,8 +81,8 @@ export function siteOf(host: string): string {
   if (/^[\d.]+$/.test(clean) || clean.includes(":")) return clean;
   const labels = clean.split(".");
   if (labels.length <= 2) return clean;
-  const last = labels[labels.length - 1];
-  const second = labels[labels.length - 2];
+  const last = labels[labels.length - 1] ?? "";
+  const second = labels[labels.length - 2] ?? "";
   return labels.slice(last.length === 2 && SECOND_LEVEL.has(second) ? -3 : -2).join(".");
 }
 
@@ -149,7 +149,7 @@ function wrappedDestination(url: URL): URL | null {
   const values = url.searchParams.getAll(parameter);
   if (values.length !== 1 || /%(?![a-f0-9]{2})/i.test(url.search)) return null;
   const value = values[0];
-  if (!/^https?:\/\//i.test(value) || value.includes("\uFFFD")) return null;
+  if (value === undefined || !/^https?:\/\//i.test(value) || value.includes("\uFFFD")) return null;
   return webUrl(value);
 }
 
@@ -464,7 +464,9 @@ function claimedInName(name: string, email: string): string | null {
   const senderName = registrableName(siteOf(domain));
   const address = NAME_ADDRESS.exec(name);
   if (address) {
-    return registrableName(siteOf(address[1])) === senderName ? null : address[0];
+    const addressHost = address[1];
+    if (addressHost === undefined) return null;
+    return registrableName(siteOf(addressHost)) === senderName ? null : address[0] ?? null;
   }
   const shown = NAME_DOMAIN.exec(name)?.[1];
   if (!shown || !LOWERCASE_SUFFIX.test(shown)) return null;
@@ -720,7 +722,7 @@ export function trustReport({ messageId, trust, links, familiarity, sender, subj
   const extra = linkWarnings.length - listed.length;
   if (extra > 0) {
     const last = listed[listed.length - 1];
-    listed[listed.length - 1] = { ...last, detail: `${last.detail} (and ${extra} more)` };
+    if (last !== undefined) listed[listed.length - 1] = { ...last, detail: `${last.detail} (and ${extra} more)` };
   }
   warnings.push(...listed);
 
@@ -792,7 +794,10 @@ export function trustReport({ messageId, trust, links, familiarity, sender, subj
   const rows = [...warnings, ...history];
   // With nothing to warn about or recall, the sender checks are the headline.
   if (rows.length === 0) {
-    while (details[0]?.kind === "authentication" || details[0]?.kind === "smime") rows.push(details.shift()!);
+    while (details[0]?.kind === "authentication" || details[0]?.kind === "smime") {
+      const detail = details.shift();
+      if (detail) rows.push(detail);
+    }
   }
   const summary = warnings.length > 0
     ? "careful"
@@ -807,6 +812,7 @@ export function trustReport({ messageId, trust, links, familiarity, sender, subj
  */
 export function trustHeadline(report: TrustReport): string | null {
   const warnings = report.rows.filter((finding) => finding.tone === "warning");
-  if (warnings.length === 0) return null;
-  return warnings.length === 1 ? warnings[0].title : `${warnings[0].title} · ${warnings.length - 1} more`;
+  const first = warnings[0];
+  if (!first) return null;
+  return warnings.length === 1 ? first.title : `${first.title} · ${warnings.length - 1} more`;
 }

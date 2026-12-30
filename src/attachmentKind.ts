@@ -15,7 +15,7 @@ const EXTENSIONS: Record<Exclude<AttachmentKind, "other">, string[]> = {
 const KIND_BY_EXTENSION = new Map(Object.entries(EXTENSIONS).flatMap(([kind, extensions]) => extensions.map((extension) => [extension, kind as AttachmentKind])));
 
 function kindFromMimeType(mimeType: string): AttachmentKind {
-  const type = mimeType.split(";", 1)[0].trim().toLocaleLowerCase();
+  const type = (mimeType.split(";", 1)[0] ?? "").trim().toLocaleLowerCase();
   if (type.startsWith("image/")) return "image";
   if (type.startsWith("audio/")) return "audio";
   if (type.startsWith("video/")) return "video";
@@ -49,7 +49,7 @@ export function fileTypeLabel(filename: string, mimeType = ""): string {
     txt: "Text document", md: "Markdown document", zip: "ZIP archive", ics: "Calendar invitation",
   };
   if (formats[extension]) return formats[extension];
-  const mime = mimeType.split(";", 1)[0].trim().toLocaleLowerCase();
+  const mime = (mimeType.split(";", 1)[0] ?? "").trim().toLocaleLowerCase();
   if (mime === "application/pdf") return "PDF document";
   if (mime === "text/calendar") return "Calendar invitation";
   const labels: Record<AttachmentKind, string> = {

@@ -46,10 +46,11 @@ function cleanLine(line: string, inComment: boolean): { text: string; inComment:
       else { out += line.slice(i, end + 3); i = end + 3; }
       continue;
     }
-    const ch = line[i]!;
+    const ch = line.charAt(i);
     if (ch === "\\") { out += line.slice(i, i + 2); i += 2; continue; }
     if (ch === "`") {
-      const run = /^`+/.exec(line.slice(i))![0];
+      const run = /^`+/.exec(line.slice(i))?.[0];
+      if (run === undefined) { out += ch; i++; continue; }
       const close = line.indexOf(run, i + run.length);
       if (close < 0) { out += run; i += run.length; }
       else { out += line.slice(i, close + run.length); i = close + run.length; }
@@ -76,14 +77,16 @@ function cleanBody(body: string): string {
   let inComment = false;
   for (const line of body.split("\n")) {
     const run = inComment ? null : FENCE.exec(line);
-    if (!fence && run && !(run[1][0] === "`" && run[2].includes("`"))) {
-      fence = { ch: run[1][0], size: run[1].length };
+    const runMark = run?.[1];
+    const runRest = run?.[2] ?? "";
+    if (!fence && runMark && !(runMark.startsWith("`") && runRest.includes("`"))) {
+      fence = { ch: runMark.charAt(0), size: runMark.length };
       out.push(line);
       continue;
     }
     if (fence) {
       out.push(line);
-      if (run && run[1][0] === fence.ch && run[1].length >= fence.size && !run[2].trim()) fence = null;
+      if (runMark && runMark.charAt(0) === fence.ch && runMark.length >= fence.size && !runRest.trim()) fence = null;
       continue;
     }
     const cleaned = cleanLine(line, inComment);
