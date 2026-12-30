@@ -46,7 +46,6 @@ pub(crate) fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + S
         commands::replicated_sync::replicated_sync_conflicts,
         commands::replicated_sync::replicated_sync_resolve_conflict,
         // App lifecycle
-        commands::client_storage::client_storage_load,
         commands::client_storage::client_storage_update,
         commands::client_storage::client_storage_migrate_legacy,
         commands::profiles::profiles_snapshot,
@@ -324,7 +323,6 @@ pub(crate) fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + S
         commands::ai::ai_configured_providers,
         commands::ai::ai_test_connection,
         commands::ai::ai_list_models,
-        commands::ai::ai_model_prices_snapshot,
         commands::ai::set_ai_model_price,
         commands::ai::set_ai_catalog_prices,
         commands::ai::sync_ai_model_prices,

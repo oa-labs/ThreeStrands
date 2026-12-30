@@ -1,8 +1,28 @@
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative, sep } from "node:path";
 import { describe, it } from "node:test";
 import { planValidation } from "./validate-changed.mjs";
 
 const cmd = (parts) => parts.join(" ");
+
+function rustFilesWithTauriCommands(dir, rootDir) {
+  const skipped = join(rootDir, "src-tauri", "src", "tests");
+  const found = [];
+  for (const entry of readdirSync(dir)) {
+    const path = join(dir, entry);
+    if (path === skipped) continue;
+    if (statSync(path).isDirectory()) {
+      found.push(...rustFilesWithTauriCommands(path, rootDir));
+    } else if (entry.endsWith(".rs")) {
+      const source = readFileSync(path, "utf8");
+      if (/^[ \t]*#\[tauri::command/m.test(source)) {
+        found.push(relative(rootDir, path).split(sep).join("/"));
+      }
+    }
+  }
+  return found.sort();
+}
 
 describe("planValidation", () => {
   it("runs only JS checks for a pure frontend edit", () => {
@@ -85,13 +105,34 @@ describe("planValidation", () => {
   });
 
   it("adds commandContract test when Tauri command handlers change", () => {
-    const plan = planValidation(["src-tauri/src/commands/desktop.rs"]);
-    assert.deepEqual(plan.jsCommands.map(cmd), [
-      "pnpm test src/data/commandContract.test.ts",
-    ]);
-    assert.deepEqual(plan.rustCommands.map(cmd), [
-      "cargo test --manifest-path src-tauri/Cargo.toml",
-    ]);
+    for (const file of [
+      "src-tauri/src/commands/desktop.rs",
+      "src-tauri/src/commands/mail.rs",
+      "src-tauri/src/commands/accounts/switch_to_imap.rs",
+      "src-tauri/src/system_fonts.rs",
+      "src-tauri/src/mobile.rs",
+    ]) {
+      const plan = planValidation([file]);
+      assert.deepEqual(plan.jsCommands.map(cmd), [
+        "pnpm test src/data/commandContract.test.ts",
+      ], file);
+      assert.deepEqual(plan.rustCommands.map(cmd), [
+        "cargo test --manifest-path src-tauri/Cargo.toml",
+      ], file);
+    }
+  });
+
+  it("triggers commandContract for every Rust file defining a #[tauri::command]", () => {
+    const rootDir = process.cwd();
+    const files = rustFilesWithTauriCommands(join(rootDir, "src-tauri", "src"), rootDir);
+    assert.ok(files.length > 25, `expected >25 command files, got ${files.length}`);
+    for (const file of files) {
+      const plan = planValidation([file]);
+      assert.ok(
+        plan.jsCommands.map(cmd).includes("pnpm test src/data/commandContract.test.ts"),
+        `${file} must trigger commandContract.test.ts`,
+      );
+    }
   });
 
   it("runs src-tauri and workspace tests for crates edits without pnpm test", () => {

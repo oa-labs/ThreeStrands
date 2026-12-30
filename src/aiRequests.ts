@@ -110,11 +110,10 @@ export async function testAiConnection(
   customEndpointId?: string | null,
 ): Promise<void> {
   if (!isTauri()) return;
-  const args: Record<string, unknown> = {
+  await invokeAi("ai_test_connection", {
     provider,
     model: model?.trim() || null,
     endpoint: endpoint.trim() || null,
-  };
-  if (provider === "custom" && customEndpointId) args.customEndpointId = customEndpointId;
-  await invokeAi("ai_test_connection", args);
+    ...(provider === "custom" && customEndpointId ? { customEndpointId } : {}),
+  });
 }

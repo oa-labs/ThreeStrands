@@ -83,7 +83,12 @@ export const tauriClient: MailClient = {
   mutateThreads: (mutations, options) => complete("mutate_threads", options ? { mutations, undoBlocks: options.undoBlocks, restoreBlocks: options.restoreBlocks } : { mutations }),
   recordTriageEvent: (event) => complete("record_triage_event", { event }),
   listTriageSenderStats: (accountId, limit) => read("list_triage_sender_stats", { accountId, limit }),
-  listContactSuggestions: (accountId, query, limit, context) => read("list_contact_suggestions", { accountId, query, limit, ...(context ?? {}) }),
+  listContactSuggestions: (accountId, query, limit, context) => read("list_contact_suggestions", {
+    accountId,
+    query,
+    limit,
+    ...(context ? { seeds: context.seeds, excluded: context.excluded } : {}),
+  }),
   rankContactGroupCandidates: (groupId, selectedIds, emails) => read("rank_contact_group_candidates", { groupId, selectedIds, emails }),
   systemContactsStatus: () => read("system_contacts_status"),
   discoverSystemContacts: () => complete("discover_system_contacts"),
@@ -310,7 +315,11 @@ export const tauriClient: MailClient = {
   recordingInputDevices: () => read("recording_input_devices"),
   openSystemAudioSettings: () => complete("open_system_audio_settings"),
   recordingStatus: () => read("recording_status"),
-  startRecording: (request) => complete("recording_start", request),
+  startRecording: (request) => complete("recording_start", {
+    eventRef: request.eventRef,
+    title: request.title,
+    ...(request.attendees !== undefined ? { attendees: request.attendees } : {}),
+  }),
   continueRecording: (recordingId) => complete("recording_continue", { recordingId }),
   pauseRecording: () => complete("recording_pause"),
   resumeRecording: () => complete("recording_resume"),
@@ -422,7 +431,11 @@ export const tauriClient: MailClient = {
   getTask: (id) => read("get_task", { id }),
   createTask: (request, options) => {
     const { attachments, ...taskRequest } = request;
-    return complete("create_task", { request: taskRequest, ...options, ...(attachments?.length ? { attachments } : {}) });
+    return complete("create_task", {
+      request: taskRequest,
+      ...(options?.completed !== undefined ? { completed: options.completed } : {}),
+      ...(attachments?.length ? { attachments } : {}),
+    });
   },
   listTaskAttachments: (taskId) => read("list_task_attachments", { taskId: taskId ?? null }),
   attachMessageFileToTask: (taskId, messageId, attachmentId) =>

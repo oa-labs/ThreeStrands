@@ -56,8 +56,17 @@ const PLAYWRIGHT_CONFIG_FILES = new Set([
 ]);
 
 const COMMAND_HANDLER_FILES = new Set([
-  "src-tauri/src/commands/desktop.rs",
   "src-tauri/src/mobile.rs",
+  "src-tauri/src/app_update.rs",
+  "src-tauri/src/attachment_sharing.rs",
+  "src-tauri/src/calendar_files.rs",
+  "src-tauri/src/default_apps.rs",
+  "src-tauri/src/gmail_signatures.rs",
+  "src-tauri/src/mail_links.rs",
+  "src-tauri/src/note_publishing.rs",
+  "src-tauri/src/open_external.rs",
+  "src-tauri/src/system_contacts.rs",
+  "src-tauri/src/system_fonts.rs",
 ]);
 
 const TAURI_ROOT_FILES = new Set([
@@ -177,7 +186,7 @@ export function planValidation(changedFiles) {
     } else if (file.startsWith("crates/") || file === "Cargo.toml" || file === "Cargo.lock") {
       workspaceTests = true;
       tauriTests = true;
-    } else if (COMMAND_HANDLER_FILES.has(file)) {
+    } else if (file.startsWith("src-tauri/src/commands/") || COMMAND_HANDLER_FILES.has(file)) {
       tauriTests = true;
       commandContractOnly = true;
       reasons.push(`${file} changes Tauri commands; adding commandContract check`);

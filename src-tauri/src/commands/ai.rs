@@ -172,14 +172,6 @@ pub(crate) async fn ai_list_models(
     Ok(models)
 }
 
-/// The native user and catalog price tables, for the settings price editors.
-#[tauri::command(async)]
-pub(crate) fn ai_model_prices_snapshot() -> AppResult<ai::requests::AiModelPricesSnapshot> {
-    ai::requests::RUNTIME
-        .prices_snapshot()
-        .map_err(AppError::from)
-}
-
 /// Saves (or with `price: null`, clears) the user's own price for one model.
 /// Returns the updated price tables.
 #[tauri::command]

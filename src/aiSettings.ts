@@ -745,12 +745,11 @@ export function saveAiCatalogPrices(
   writeAiPrices(readAiPrices(), { ...kept, ...fresh }, catalogRefreshedAt);
   notifyAiPriceListeners();
   if (isTauri()) {
-    const args = {
+    void enqueueNativePriceSync(() => invoke<unknown>("set_ai_catalog_prices", {
       provider,
       customEndpointId: nativeCustomEndpointId(provider, customEndpointId),
       prices: fresh,
-    };
-    void enqueueNativePriceSync(() => invoke<unknown>("set_ai_catalog_prices", args));
+    }));
   }
 }
 
@@ -840,13 +839,12 @@ export function saveAiPrice(
   }
   notifyAiPriceListeners();
   if (!isTauri()) return Promise.resolve();
-  const args = {
+  return enqueueNativePriceSync(() => invoke<unknown>("set_ai_model_price", {
     provider,
     customEndpointId: nativeCustomEndpointId(provider, customEndpointId),
     model,
     price,
-  };
-  return enqueueNativePriceSync(() => invoke<unknown>("set_ai_model_price", args), {
+  }), {
     reportError: true,
     onFailure: () => {
       if (priceKeyMutationSeq.get(key) !== seq) return;

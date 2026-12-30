@@ -39,14 +39,6 @@ pub(crate) fn bootstrap_script(
 }
 
 #[tauri::command]
-pub(crate) async fn client_storage_load(
-    state: State<'_, AppState>,
-) -> AppResult<ClientStorageSnapshot> {
-    let database = state.database.clone();
-    run_database_task(move || database.load_client_storage()).await
-}
-
-#[tauri::command]
 pub(crate) async fn client_storage_update(
     updates: Vec<ClientStorageUpdate>,
     state: State<'_, AppState>,
