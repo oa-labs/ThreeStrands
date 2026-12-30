@@ -28,7 +28,7 @@ use crate::{
 use chrono::{DateTime, Local, NaiveDate, TimeZone, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub use crate::meeting_prep_sources::{MeetingPrepSelection, MeetingSourcePreview};
 
@@ -412,35 +412,86 @@ fn linked_notes(
     excerpts: &[(NoteRow, MeetingBlock)],
     seen: &mut HashSet<String>,
 ) -> DbResult<Vec<MeetingNoteSource>> {
-    let mut out = Vec::new();
+    let mut keys = Vec::new();
+    let mut seen_keys = HashSet::new();
     for (note, block) in excerpts {
         for link in crate::notes::extract_links(&note.body[block.start..block.end]) {
-            let row = c
-                .query_row(
-                    "SELECT id,title,daily_date,body,updated_at FROM notes
-                     WHERE title_key=?1 AND trashed=0 AND daily_date IS NULL ORDER BY id LIMIT 1",
-                    [&link.key],
-                    note_row,
-                )
-                .optional()?;
-            let Some(row) = row else { continue };
-            if !seen.insert(row.id.clone()) {
-                continue;
+            if seen_keys.insert(link.key.clone()) {
+                keys.push(link.key);
             }
-            let (text, truncated) =
-                meeting_excerpt::bounded_text(&row.body, policy::MAX_LINKED_NOTE_PREVIEW_BYTES);
-            out.push(MeetingNoteSource {
-                end: text.len(),
-                note_id: row.id,
-                title: row.title,
-                daily_date: None,
-                revision: row.updated_at,
-                kind: MeetingSourceKind::LinkedNote,
-                text,
-                truncated,
-                start: 0,
-            });
         }
+    }
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Resolve each title_key to MIN(id) without reading note bodies so we keep
+    // the same tie-break semantics as `ORDER BY id LIMIT 1` before checking `seen`.
+    let keys_json = serde_json::to_string(&keys).map_err(super::serialization_error)?;
+    let id_by_key: HashMap<String, String> = {
+        let mut stmt = c.prepare_cached(
+            "SELECT n.title_key, MIN(n.id)
+             FROM json_each(?1) k
+             CROSS JOIN notes n
+               ON n.title_key = k.value AND n.trashed = 0 AND n.daily_date IS NULL
+             GROUP BY n.title_key",
+        )?;
+        let rows = stmt
+            .query_map([&keys_json], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<HashMap<_, _>, _>>()?;
+        rows
+    };
+
+    let mut ids_to_fetch = Vec::new();
+    for key in &keys {
+        let Some(id) = id_by_key.get(key) else {
+            continue;
+        };
+        if seen.insert(id.clone()) {
+            ids_to_fetch.push(id.clone());
+        }
+    }
+    if ids_to_fetch.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let ids_json = serde_json::to_string(&ids_to_fetch).map_err(super::serialization_error)?;
+    let mut rows_by_id: HashMap<String, NoteRow> = {
+        let mut stmt = c.prepare_cached(
+            "SELECT n.id, n.title, n.daily_date, n.body, n.updated_at
+             FROM json_each(?1) ids
+             CROSS JOIN notes n ON n.id = ids.value",
+        )?;
+        let rows = stmt
+            .query_map([&ids_json], note_row)?
+            .map(|row| {
+                let note = row?;
+                Ok((note.id.clone(), note))
+            })
+            .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+        rows
+    };
+
+    let mut out = Vec::with_capacity(ids_to_fetch.len());
+    for id in ids_to_fetch {
+        let Some(row) = rows_by_id.remove(&id) else {
+            continue;
+        };
+        let (text, truncated) =
+            meeting_excerpt::bounded_text(&row.body, policy::MAX_LINKED_NOTE_PREVIEW_BYTES);
+        out.push(MeetingNoteSource {
+            end: text.len(),
+            note_id: row.id,
+            title: row.title,
+            daily_date: None,
+            revision: row.updated_at,
+            kind: MeetingSourceKind::LinkedNote,
+            text,
+            truncated,
+            start: 0,
+        });
     }
     Ok(out)
 }

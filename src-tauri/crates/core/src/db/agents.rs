@@ -574,105 +574,119 @@ fn decode_agent_proposal(raw: AgentProposalTuple) -> DbResult<Option<InboxAgentP
     }))
 }
 
-fn list_proposals_conn(
-    conn: &Connection,
-    account_id: Option<&str>,
-    now: i64,
-) -> DbResult<Vec<InboxAgentProposal>> {
+const PROPOSAL_SUPERSEDED_PREDICATE: &str = "(
+    NOT EXISTS (
+        SELECT 1 FROM threads t
+        WHERE t.id = inbox_agent_proposals.thread_id
+          AND (inbox_agent_proposals.kind = 'draft_follow_up' OR t.archived = 0)
+          AND t.trashed = 0
+          AND t.last_message_at = inbox_agent_proposals.thread_revision
+          AND NOT EXISTS (
+              SELECT 1 FROM conversation_snoozes s
+              WHERE s.id = t.id AND json_extract(s.record_json, '$.state') = 'active'
+          )
+    )
+    OR (
+        kind = 'draft_follow_up'
+        AND (
+            EXISTS (
+                SELECT 1 FROM tasks k
+                WHERE k.thread_id = inbox_agent_proposals.thread_id
+                  AND k.status IN ('open', 'in_progress')
+                  AND k.kind IN ('waiting_for', 'follow_up')
+            )
+            OR EXISTS (
+                SELECT 1 FROM offered_time_holds h
+                JOIN threads t ON t.id = inbox_agent_proposals.thread_id
+                WHERE h.account_id = inbox_agent_proposals.account_id
+                  AND h.release_reason = 'booked'
+                  AND (
+                      h.thread_id = t.provider_thread_id
+                      OR (h.thread_id IS NULL
+                          AND h.sent_message_id IN (SELECT id FROM messages WHERE thread_id = t.id))
+                  )
+                  AND julianday(h.released_at) >= julianday(inbox_agent_proposals.thread_revision)
+            )
+        )
+    )
+    OR (
+        agent_id = 'sender_hygiene'
+        AND EXISTS (
+            SELECT 1 FROM sender_rules r
+            WHERE lower(r.account_id) = lower(inbox_agent_proposals.account_id)
+              AND (
+                  (r.match_kind = 'address'
+                   AND r.match_value = json_extract(inbox_agent_proposals.payload_json, '$.senderEmail'))
+                  OR (r.match_kind = 'domain'
+                   AND r.match_value = substr(
+                       json_extract(inbox_agent_proposals.payload_json, '$.senderEmail'),
+                       instr(json_extract(inbox_agent_proposals.payload_json, '$.senderEmail'), '@') + 1))
+              )
+        )
+    )
+)";
+
+const PROPOSAL_EXPIRED_PREDICATE: &str = "?1 - created_at >= CASE kind
+    WHEN 'draft_reply' THEN ?2
+    WHEN 'archive_with_summary' THEN ?3
+    WHEN 'archive_as_expired' THEN ?4
+    WHEN 'archive_as_resolved' THEN ?5
+    WHEN 'sender_hygiene' THEN ?6
+    WHEN 'digest_item' THEN ?7
+    WHEN 'draft_follow_up' THEN ?8
+    ELSE NULL END";
+
+fn expiry_params(now: i64) -> [i64; 8] {
+    [
+        now,
+        ProposalKind::DraftReply.expires_after_secs(),
+        ProposalKind::ArchiveWithSummary.expires_after_secs(),
+        ProposalKind::ArchiveAsExpired.expires_after_secs(),
+        ProposalKind::ArchiveAsResolved.expires_after_secs(),
+        ProposalKind::SenderHygiene.expires_after_secs(),
+        ProposalKind::DigestItem.expires_after_secs(),
+        ProposalKind::DraftFollowUp.expires_after_secs(),
+    ]
+}
+
+fn has_stale_pending_proposals_conn(conn: &Connection, now: i64) -> DbResult<bool> {
+    let sql = format!(
+        "SELECT EXISTS(
+             SELECT 1 FROM inbox_agent_proposals
+             WHERE state = 'pending'
+               AND ({PROPOSAL_SUPERSEDED_PREDICATE} OR ({PROPOSAL_EXPIRED_PREDICATE}))
+         )"
+    );
+    Ok(conn.query_row(&sql, params_from_iter(expiry_params(now)), |row| row.get(0))?)
+}
+
+fn settle_proposals_conn(conn: &Connection, now: i64) -> DbResult<()> {
     // Supersede proposals whose underlying thread moved out of Inbox (for
-    // inbox-bound kinds), received a new message, or is currently snoozed.
-    conn.execute(
+    // inbox-bound kinds), received a new message, or is currently snoozed;
+    // whose draft_follow_up is settled by a waiting/follow-up task or booked
+    // offered-time hold; or whose sender_hygiene sender is now muted/blocked.
+    let supersede_sql = format!(
         "UPDATE inbox_agent_proposals
          SET state = 'superseded', updated_at = ?1
-         WHERE state = 'pending'
-           AND NOT EXISTS (
-               SELECT 1 FROM threads t
-               WHERE t.id = inbox_agent_proposals.thread_id
-                 AND (inbox_agent_proposals.kind = 'draft_follow_up' OR t.archived = 0)
-                 AND t.trashed = 0
-                 AND t.last_message_at = inbox_agent_proposals.thread_revision
-                 AND NOT EXISTS (
-                     SELECT 1 FROM conversation_snoozes s
-                     WHERE s.id = t.id AND json_extract(s.record_json, '$.state') = 'active'
-                 )
-           )",
-        [now],
-    )?;
-    // A waiting/follow-up task or a booked offered-time hold settles an
-    // unanswered-sent follow-up suggestion.
-    conn.execute(
-        "UPDATE inbox_agent_proposals
-         SET state = 'superseded', updated_at = ?1
-         WHERE state = 'pending' AND kind = 'draft_follow_up'
-           AND (
-               EXISTS (
-                   SELECT 1 FROM tasks k
-                   WHERE k.thread_id = inbox_agent_proposals.thread_id
-                     AND k.status IN ('open', 'in_progress')
-                     AND k.kind IN ('waiting_for', 'follow_up')
-               )
-               OR EXISTS (
-                   SELECT 1 FROM offered_time_holds h
-                   JOIN threads t ON t.id = inbox_agent_proposals.thread_id
-                   WHERE h.account_id = inbox_agent_proposals.account_id
-                     AND h.release_reason = 'booked'
-                     AND (
-                         h.thread_id = t.provider_thread_id
-                         OR (h.thread_id IS NULL
-                             AND h.sent_message_id IN (SELECT id FROM messages WHERE thread_id = t.id))
-                     )
-                     AND julianday(h.released_at) >= julianday(inbox_agent_proposals.thread_revision)
-               )
-           )",
-        [now],
-    )?;
-    // A mute or block rule that now covers the sender settles a Sender Hygiene suggestion.
-    conn.execute(
-        "UPDATE inbox_agent_proposals
-         SET state = 'superseded', updated_at = ?1
-         WHERE state = 'pending' AND agent_id = 'sender_hygiene'
-           AND EXISTS (
-               SELECT 1 FROM sender_rules r
-               WHERE lower(r.account_id) = lower(inbox_agent_proposals.account_id)
-                 AND (
-                     (r.match_kind = 'address'
-                      AND r.match_value = json_extract(inbox_agent_proposals.payload_json, '$.senderEmail'))
-                     OR (r.match_kind = 'domain'
-                      AND r.match_value = substr(
-                          json_extract(inbox_agent_proposals.payload_json, '$.senderEmail'),
-                          instr(json_extract(inbox_agent_proposals.payload_json, '$.senderEmail'), '@') + 1))
-                 )
-           )",
-        [now],
-    )?;
+         WHERE state = 'pending' AND {PROPOSAL_SUPERSEDED_PREDICATE}"
+    );
+    conn.execute(&supersede_sql, [now])?;
 
     // What is still pending after those checks and past its kind's limit has
     // gone unanswered: it expires, which blocks re-proposal of the revision.
-    conn.execute(
+    let expire_sql = format!(
         "UPDATE inbox_agent_proposals
          SET state = 'expired', updated_at = ?1
-         WHERE state = 'pending'
-           AND ?1 - created_at >= CASE kind
-               WHEN 'draft_reply' THEN ?2
-               WHEN 'archive_with_summary' THEN ?3
-               WHEN 'archive_as_expired' THEN ?4
-               WHEN 'archive_as_resolved' THEN ?5
-               WHEN 'sender_hygiene' THEN ?6
-               WHEN 'digest_item' THEN ?7
-               WHEN 'draft_follow_up' THEN ?8
-               ELSE NULL END",
-        params![
-            now,
-            ProposalKind::DraftReply.expires_after_secs(),
-            ProposalKind::ArchiveWithSummary.expires_after_secs(),
-            ProposalKind::ArchiveAsExpired.expires_after_secs(),
-            ProposalKind::ArchiveAsResolved.expires_after_secs(),
-            ProposalKind::SenderHygiene.expires_after_secs(),
-            ProposalKind::DigestItem.expires_after_secs(),
-            ProposalKind::DraftFollowUp.expires_after_secs(),
-        ],
-    )?;
+         WHERE state = 'pending' AND ({PROPOSAL_EXPIRED_PREDICATE})"
+    );
+    conn.execute(&expire_sql, params_from_iter(expiry_params(now)))?;
+    Ok(())
+}
 
+fn list_proposals_conn(
+    conn: &Connection,
+    account_id: Option<&str>,
+) -> DbResult<Vec<InboxAgentProposal>> {
     let mut sql = format!("{AGENT_PROPOSAL_SELECT} WHERE p.state = 'pending'");
     if account_id.is_some() {
         sql.push_str(" AND p.account_id = ?1");
@@ -696,6 +710,18 @@ fn list_proposals_conn(
         }
     }
     Ok(proposals)
+}
+
+fn read_inbox_agents_snapshot_conn(
+    conn: &Connection,
+    account_id: Option<&str>,
+) -> DbResult<InboxAgentsSnapshot> {
+    Ok(InboxAgentsSnapshot {
+        runner_enabled: runner_enabled_conn(conn)?,
+        agents: load_configs_conn(conn)?,
+        active_runs: list_active_runs_conn(conn)?,
+        proposals: list_proposals_conn(conn, account_id)?,
+    })
 }
 
 impl Database {
@@ -1144,13 +1170,18 @@ impl Database {
         account_id: Option<&str>,
         now: i64,
     ) -> DbResult<InboxAgentsSnapshot> {
+        let fast = self.with_read_snapshot(|conn| {
+            if has_stale_pending_proposals_conn(conn, now)? {
+                return Ok(None);
+            }
+            Ok(Some(read_inbox_agents_snapshot_conn(conn, account_id)?))
+        })?;
+        if let Some(snapshot) = fast {
+            return Ok(snapshot);
+        }
         self.with_transaction(|conn| {
-            Ok(InboxAgentsSnapshot {
-                runner_enabled: runner_enabled_conn(conn)?,
-                agents: load_configs_conn(conn)?,
-                active_runs: list_active_runs_conn(conn)?,
-                proposals: list_proposals_conn(conn, account_id, now)?,
-            })
+            settle_proposals_conn(conn, now)?;
+            read_inbox_agents_snapshot_conn(conn, account_id)
         })
     }
 
@@ -2568,8 +2599,9 @@ mod tests {
     }
 
     fn pending_at(db: &Database, now: i64) -> usize {
-        db.with_transaction(|conn| list_proposals_conn(conn, None, now))
+        db.inbox_agents_snapshot_at(None, now)
             .unwrap()
+            .proposals
             .len()
     }
 
@@ -3959,5 +3991,86 @@ mod tests {
             .get_inbox_agent_proposal_for_accounts("missing", &["me@example.com".to_string()])
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn list_proposals_conn_is_read_only_and_leaves_stale_rows_untouched() {
+        let db = hygiene_db();
+        seed_thread(
+            &db,
+            "stale",
+            "S",
+            "a@x.example",
+            "2026-11-01T10:00:00Z",
+            "Body",
+            "[\"INBOX\"]",
+            None,
+        );
+        save_kind(
+            &db,
+            "stale",
+            "2026-11-01T10:00:00Z",
+            ProposalKind::DraftReply,
+            0,
+        );
+        db.connection()
+            .unwrap()
+            .execute("UPDATE threads SET archived = 1 WHERE id = 'stale'", [])
+            .unwrap();
+
+        let listed = db
+            .with_read_snapshot(|conn| list_proposals_conn(conn, None))
+            .unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(state_of(&db, "stale"), "pending");
+    }
+
+    #[test]
+    fn inbox_agents_snapshot_at_reads_without_writer_lock_when_proposals_are_fresh() {
+        use crate::db::test_support::TempDbPath;
+        use std::{sync::mpsc, thread, time::Duration};
+
+        let path = TempDbPath::new();
+        let db = Database::open(&path.path).unwrap();
+        db.adopt_account("me@example.com").unwrap();
+        seed_thread(
+            &db,
+            "fresh",
+            "S",
+            "a@x.example",
+            "2026-11-01T10:00:00Z",
+            "Body",
+            "[\"INBOX\"]",
+            None,
+        );
+        save_kind(
+            &db,
+            "fresh",
+            "2026-11-01T10:00:00Z",
+            ProposalKind::DraftReply,
+            1_000,
+        );
+        let db = &db;
+
+        thread::scope(|scope| {
+            let mut writer = db.connection().unwrap();
+            let transaction = writer.transaction().unwrap();
+            transaction
+                .execute("UPDATE threads SET archived = 1 WHERE id = 'fresh'", [])
+                .unwrap();
+
+            let (send, receive) = mpsc::channel();
+            let reader = scope.spawn(move || {
+                let snapshot = db.inbox_agents_snapshot_at(None, 1_060).unwrap();
+                send.send(snapshot).unwrap();
+            });
+            let snapshot = receive
+                .recv_timeout(Duration::from_secs(2))
+                .expect("fresh snapshot must read via ReaderPool while writer is held");
+            reader.join().unwrap();
+            assert_eq!(snapshot.proposals.len(), 1);
+            assert_eq!(snapshot.proposals[0].thread_id, "fresh");
+            drop(transaction);
+        });
     }
 }

@@ -1384,3 +1384,110 @@ fn transactional_coverage_and_retirement_propagate_query_errors() {
         .unwrap()
         .is_empty());
 }
+
+#[test]
+fn retirement_resolves_alias_chains_cycles_and_isolates_accounts() {
+    let store = store();
+    catalog_mb(&store, "INBOX");
+    catalog_mb(&store, "Vanished");
+    store
+        .database()
+        .with_connection(|c| {
+            c.execute_batch(
+                "INSERT INTO imap_locations(account_id, mailbox, uidvalidity, uid, message_id, flags_json, modseq) VALUES
+                    ('me@example.com', 'Vanished', 1, 1, 'm-chain', '[]', NULL),
+                    ('me@example.com', 'Vanished', 1, 2, 'm-cycle', '[]', NULL),
+                    ('me@example.com', 'Vanished', 1, 3, 'm-cold',  '[]', NULL),
+                    ('other@example.com', 'Vanished', 1, 1, 'm-other', '[]', NULL);
+                 INSERT INTO imap_threads(account_id, message_id, thread_id, created_generation) VALUES
+                    ('me@example.com', 'm-chain', 'old', 1),
+                    ('me@example.com', 'm-cycle', 'cyc-a', 1),
+                    ('me@example.com', 'm-cold',  'cold', 1),
+                    ('other@example.com', 'm-other', 'old', 1);
+                 INSERT INTO imap_thread_aliases(account_id, old_id, new_id) VALUES
+                    ('me@example.com', 'old', 'mid'),
+                    ('me@example.com', 'mid', 'root'),
+                    ('me@example.com', 'cyc-a', 'cyc-b'),
+                    ('me@example.com', 'cyc-b', 'cyc-a'),
+                    ('other@example.com', 'old', 'other-root');
+                 INSERT INTO imap_hot_threads(account_id, thread_id) VALUES
+                    ('me@example.com', 'old'),
+                    ('me@example.com', 'cyc-b'),
+                    ('other@example.com', 'cold');",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let gen_before = store.generation().unwrap();
+    let retired = store.retire_vanished_mailboxes(&["INBOX".into()]).unwrap();
+    assert_eq!(retired, vec!["Vanished".to_string()]);
+    let journaled = store.journal_since(gen_before).unwrap();
+    assert!(
+        journaled.contains(&"root".to_string()),
+        "chained alias survivor must be journaled: {journaled:?}"
+    );
+    assert!(
+        journaled.contains(&"cyc-a".to_string()) || journaled.contains(&"cyc-b".to_string()),
+        "cycle hot thread must terminate and journal a cycle member: {journaled:?}"
+    );
+    assert!(
+        !journaled.contains(&"cold".to_string()),
+        "cold thread must not be journaled (other account hotness must not leak)"
+    );
+    assert!(
+        !journaled.contains(&"other-root".to_string()),
+        "other account alias must not leak"
+    );
+}
+
+#[test]
+fn retirement_handles_large_vanished_mailbox_with_mixed_hot_and_cold_threads() {
+    let store = store();
+    catalog_mb(&store, "INBOX");
+    catalog_mb(&store, "Bulk");
+    store
+        .database()
+        .with_transaction(|tx| {
+            for i in 0..300 {
+                let msg = format!("m-{i}");
+                let tid = format!("t-{i}");
+                tx.execute(
+                    "INSERT INTO imap_locations(account_id, mailbox, uidvalidity, uid, message_id, flags_json, modseq)
+                     VALUES (?1, 'Bulk', 1, ?2, ?3, '[]', NULL)",
+                    rusqlite::params![store.account_id(), i as i64 + 1, msg],
+                )?;
+                tx.execute(
+                    "INSERT INTO imap_threads(account_id, message_id, thread_id, created_generation)
+                     VALUES (?1, ?2, ?3, 1)",
+                    rusqlite::params![store.account_id(), msg, tid],
+                )?;
+                if i % 2 == 0 {
+                    tx.execute(
+                        "INSERT INTO imap_hot_threads(account_id, thread_id) VALUES (?1, ?2)",
+                        rusqlite::params![store.account_id(), tid],
+                    )?;
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+
+    let gen_before = store.generation().unwrap();
+    let retired = store.retire_vanished_mailboxes(&["INBOX".into()]).unwrap();
+    assert_eq!(retired, vec!["Bulk".to_string()]);
+    let journaled: BTreeSet<String> = store
+        .journal_since(gen_before)
+        .unwrap()
+        .into_iter()
+        .collect();
+    assert_eq!(journaled.len(), 150);
+    for i in 0..300 {
+        let tid = format!("t-{i}");
+        assert_eq!(
+            journaled.contains(&tid),
+            i % 2 == 0,
+            "unexpected journal status for {tid}"
+        );
+    }
+}

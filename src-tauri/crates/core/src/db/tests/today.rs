@@ -247,6 +247,111 @@ fn today_mail_reports_invitations_and_the_size_of_the_to_line() {
     assert_eq!(find("pdf").to_count, 4);
 }
 
+#[test]
+fn today_mail_batches_multiple_accounts_own_only_threads_and_repeated_senders() {
+    let database = database();
+    clear_seed_threads(&database);
+    let other = "other@example.com";
+
+    // Prior outbound mail to Pat so Pat counts as corresponded.
+    let mut prior = message("prior-1", "outbound-pat", "2026-10-01T09:00:00Z", "Hi");
+    prior.from = ME.into();
+    prior.to = vec!["Pat <pat@example.org>".into()];
+    prior.labels = vec!["SENT".into()];
+    database.upsert_thread(ME, &[prior]).unwrap();
+
+    // Two unread threads from the same corresponded sender (Pat).
+    database
+        .upsert_thread(
+            ME,
+            &[unread(
+                "p-a",
+                "pat-1",
+                "2026-10-22T12:00:00Z",
+                "Pat <PAT@example.org>",
+                &[ME],
+            )],
+        )
+        .unwrap();
+    database
+        .upsert_thread(
+            ME,
+            &[unread(
+                "p-b",
+                "pat-2",
+                "2026-10-22T11:00:00Z",
+                "Pat <pat@example.org>",
+                &[ME],
+            )],
+        )
+        .unwrap();
+
+    // Thread with only own-sent messages marked unread (sender: None).
+    let mut own_only = unread("o-1", "own-only", "2026-10-22T10:00:00Z", ME, &["x@y.org"]);
+    own_only.labels = vec!["INBOX".into(), "SENT".into(), "UNREAD".into()];
+    database.upsert_thread(ME, &[own_only]).unwrap();
+
+    // Unread thread on a second account from a stranger, plus one with SENT label.
+    database
+        .upsert_thread(
+            other,
+            &[unread(
+                "other-1",
+                "other-stranger",
+                "2026-10-22T09:00:00Z",
+                "Sam <sam@example.org>",
+                &[other],
+            )],
+        )
+        .unwrap();
+    let mut other_replied = unread(
+        "other-2",
+        "other-replied",
+        "2026-10-22T08:00:00Z",
+        "Lee <lee@example.org>",
+        &[other],
+    );
+    other_replied.labels = vec!["INBOX".into(), "SENT".into(), "UNREAD".into()];
+    database.upsert_thread(other, &[other_replied]).unwrap();
+
+    // Empty account returns empty page cleanly.
+    let empty = database
+        .list_today_mail(Some("nobody@example.com"))
+        .unwrap();
+    assert_eq!(empty.total, 0);
+    assert!(empty.threads.is_empty());
+
+    let page = database.list_today_mail(None).unwrap();
+    assert_eq!(page.total, 5);
+    assert_eq!(page.threads.len(), 5);
+    let find = |provider_id: &str| {
+        page.threads
+            .iter()
+            .find(|item| item.thread.provider_thread_id == provider_id)
+            .unwrap()
+    };
+
+    assert!(find("pat-1").corresponded);
+    assert!(find("pat-2").corresponded);
+
+    let own = find("own-only");
+    assert_eq!(own.sender, None);
+    assert!(own.corresponded);
+    assert!(!own.addressed_to_me);
+    assert_eq!(own.to_count, 0);
+
+    let other_stranger = find("other-stranger");
+    assert_eq!(
+        other_stranger.sender.as_deref(),
+        Some("Sam <sam@example.org>")
+    );
+    assert!(other_stranger.addressed_to_me);
+    assert!(!other_stranger.corresponded);
+
+    let replied = find("other-replied");
+    assert!(replied.corresponded);
+}
+
 fn sent(id: &str, thread_id: &str, date: &str, to: &[&str], body: &str) -> NormalizedMessage {
     let mut message = message(id, thread_id, date, body);
     message.from = format!("Me <{ME}>");

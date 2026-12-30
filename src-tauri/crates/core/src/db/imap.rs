@@ -1319,10 +1319,11 @@ impl ImapStateStore {
     }
 
     fn retire_vanished_mailboxes_inner(&self, present: &[String]) -> DbResult<Vec<String>> {
-        self.database.with_transaction(|transaction| {
-            // Current catalog names.
+        let present_set: std::collections::BTreeSet<&str> =
+            present.iter().map(String::as_str).collect();
+        let mailboxes_to_retire = |connection: &rusqlite::Connection| -> DbResult<Vec<String>> {
             let catalog: Vec<String> = {
-                let mut statement = transaction.prepare(
+                let mut statement = connection.prepare(
                     "SELECT name FROM imap_mailboxes WHERE account_id = ?1 ORDER BY name",
                 )?;
                 let rows = statement
@@ -1335,13 +1336,21 @@ impl ImapStateStore {
             if present.is_empty() && !catalog.is_empty() {
                 return Ok(Vec::new());
             }
-            let present_set: std::collections::BTreeSet<&str> =
-                present.iter().map(String::as_str).collect();
-            let to_retire: Vec<String> = catalog
+            Ok(catalog
                 .into_iter()
                 .filter(|name| !name.eq_ignore_ascii_case(plan::INBOX))
                 .filter(|name| !present_set.contains(name.as_str()))
-                .collect();
+                .collect())
+        };
+
+        // Read-only fast path: skip the writer lock when no catalog row vanished.
+        let candidate_retire = self.database.with_read_connection(mailboxes_to_retire)?;
+        if candidate_retire.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        self.database.with_transaction(|transaction| {
+            let to_retire = mailboxes_to_retire(transaction)?;
             if to_retire.is_empty() {
                 return Ok(Vec::new());
             }
@@ -1350,30 +1359,55 @@ impl ImapStateStore {
             // locations, resolving each through the alias chain so a merge
             // survivor is journaled. We journal exactly the hot ones (cold
             // threads are never reported to the engine).
-            let mut affected_hot: std::collections::BTreeSet<String> =
-                std::collections::BTreeSet::new();
-            for mailbox in &to_retire {
-                let threads: Vec<String> = {
-                    let mut statement = transaction.prepare(
-                        "SELECT DISTINCT t.thread_id
-                         FROM imap_locations l JOIN imap_threads t
-                           ON t.account_id = l.account_id AND t.message_id = l.message_id
-                         WHERE l.account_id = ?1 AND l.mailbox = ?2",
-                    )?;
-                    let rows = statement
-                        .query_map(rusqlite::params![self.account_id, mailbox], |row| {
-                            row.get::<_, String>(0)
-                        })?
-                        .collect::<Result<Vec<_>, _>>()?;
-                    rows
-                };
-                for thread_id in threads {
-                    let resolved = self.resolve_thread_alias_conn(transaction, &thread_id)?;
-                    if self.is_thread_hot_conn(transaction, &resolved)? {
-                        affected_hot.insert(resolved);
-                    }
-                }
-            }
+            let retired_json =
+                serde_json::to_string(&to_retire).map_err(super::serialization_error)?;
+            let affected_hot: Vec<String> = {
+                let mut statement = transaction.prepare_cached(
+                    "WITH RECURSIVE
+                         seed(thread_id) AS (
+                             SELECT DISTINCT t.thread_id
+                             FROM json_each(?2) m
+                             CROSS JOIN imap_locations l
+                               ON l.account_id = ?1 AND l.mailbox = m.value
+                             CROSS JOIN imap_threads t
+                               ON t.account_id = l.account_id AND t.message_id = l.message_id
+                         ),
+                         resolved(thread_id, depth) AS (
+                             SELECT thread_id, 0 FROM seed
+                             UNION ALL
+                             SELECT a.new_id, r.depth + 1
+                             FROM resolved r
+                             CROSS JOIN imap_thread_aliases a
+                               ON a.account_id = ?1 AND a.old_id = r.thread_id
+                             WHERE a.new_id != r.thread_id AND r.depth < 64
+                         ),
+                         survivors(thread_id) AS (
+                             SELECT DISTINCT r.thread_id
+                             FROM resolved r
+                             LEFT JOIN imap_thread_aliases a
+                               ON a.account_id = ?1 AND a.old_id = r.thread_id AND a.new_id != r.thread_id
+                             WHERE a.old_id IS NULL OR r.depth = 64
+                         ),
+                         family(survivor_id, member_id) AS (
+                             SELECT thread_id, thread_id FROM survivors
+                             UNION
+                             SELECT f.survivor_id, a.old_id
+                             FROM family f
+                             CROSS JOIN imap_thread_aliases a
+                               ON a.account_id = ?1 AND a.new_id = f.member_id
+                         )
+                     SELECT DISTINCT f.survivor_id
+                     FROM family f
+                     CROSS JOIN imap_hot_threads h
+                       ON h.account_id = ?1 AND h.thread_id = f.member_id",
+                )?;
+                let rows = statement
+                    .query_map(rusqlite::params![self.account_id, retired_json], |row| {
+                        row.get::<_, String>(0)
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                rows
+            };
 
             // Delete catalog row, sync-state row and locations for each retired
             // mailbox.
@@ -1413,12 +1447,12 @@ impl ImapStateStore {
                      ON CONFLICT(account_id) DO UPDATE SET generation = excluded.generation",
                     rusqlite::params![self.account_id, next],
                 )?;
+                let mut journal_insert = transaction.prepare_cached(
+                    "INSERT OR IGNORE INTO imap_change_journal
+                        (account_id, generation, thread_id) VALUES (?1, ?2, ?3)",
+                )?;
                 for thread_id in &affected_hot {
-                    transaction.execute(
-                        "INSERT OR IGNORE INTO imap_change_journal
-                            (account_id, generation, thread_id) VALUES (?1, ?2, ?3)",
-                        rusqlite::params![self.account_id, next, thread_id],
-                    )?;
+                    journal_insert.execute(rusqlite::params![self.account_id, next, thread_id])?;
                 }
             }
 
@@ -2109,7 +2143,7 @@ impl ImapStateStore {
                 round.changed_threads.iter().cloned().collect();
             for (old_id, new_id) in &round.aliases {
                 let survivor = self.resolve_thread_alias_conn(transaction, new_id)?;
-                if self.is_thread_hot_conn(transaction, &survivor)? {
+                if self.is_resolved_thread_family_hot(transaction, &survivor)? {
                     transaction.execute(
                         "INSERT OR IGNORE INTO imap_hot_threads (account_id, thread_id)
                          VALUES (?1, ?2)",

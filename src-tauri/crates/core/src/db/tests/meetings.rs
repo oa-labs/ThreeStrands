@@ -140,6 +140,72 @@ fn this_meeting_shows_its_own_block_linked_notes_and_references_but_not_neighbor
 }
 
 #[test]
+fn linked_notes_deduplicates_in_encounter_order_and_preserves_min_id_seen_semantics() {
+    let db = setup(&[event("evt-dup", None, "Dup", "2026-11-16T15:00:00Z", &[])]);
+    let alpha = db.create_note("Alpha", "Alpha body").unwrap();
+    let beta = db.create_note("Beta", "Beta body").unwrap();
+
+    // Two reusable notes share the title_key "shared". The lower-id note links
+    // the meeting directly (so it is already in `seen`); linked_notes must NOT
+    // fall through to the higher-id note with the same title_key.
+    let first = db.create_note("Shared", "Shared placeholder 1").unwrap();
+    let second = db
+        .create_note("Shared copy", "Shared placeholder 2")
+        .unwrap();
+    let (low, high) = if first.id < second.id {
+        (&first, &second)
+    } else {
+        (&second, &first)
+    };
+    db.update_note(
+        &low.id,
+        &low.title,
+        &format!(
+            "- [3pm]({}) for Dup\n  - See [[Alpha]] and [[Beta]] and [[Shared]] and [[Alpha]]",
+            href("evt-dup", None)
+        ),
+    )
+    .unwrap();
+    db.update_note(&high.id, &high.title, "Higher id duplicate body")
+        .unwrap();
+    // Simulate two synced/legacy reusable notes sharing the same `title_key`.
+    db.with_connection(|c| {
+        let key: String = c.query_row(
+            "SELECT title_key FROM notes WHERE id = ?1",
+            [&first.id],
+            |r| r.get(0),
+        )?;
+        c.execute(
+            "UPDATE notes SET title_key = ?1 WHERE id = ?2",
+            params![key, &second.id],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    db.save_daily_note(
+        "2026-11-16",
+        &format!(
+            "- [3pm]({}) for Dup\n  - Repeat [[Beta]] and [[Alpha]] and [[Shared]]",
+            href("evt-dup", None)
+        ),
+    )
+    .unwrap();
+
+    let result = context(&db, &occurrence("evt-dup", None));
+    let linked: Vec<&str> = result
+        .this_meeting
+        .items
+        .iter()
+        .filter(|source| source.kind == MeetingSourceKind::LinkedNote)
+        .map(|source| source.note_id.as_str())
+        .collect();
+    // Daily note is ordered before non-daily note (`low_id`), so encounter order
+    // is Beta, then Alpha. Neither `low_id` (already seen) nor `high_id` appears.
+    assert_eq!(linked, vec![beta.id.as_str(), alpha.id.as_str()]);
+}
+
+#[test]
 fn previous_meetings_are_earlier_occurrences_of_the_exact_series_newest_first() {
     let series = "series-1";
     let db = setup(&[

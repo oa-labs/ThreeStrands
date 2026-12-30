@@ -100,7 +100,7 @@ impl Database {
     /// first, split inbox matches included. `account_id` scopes to one
     /// account, or merges every account when absent.
     pub fn list_today_mail(&self, account_id: Option<&str>) -> DbResult<TodayMailPage> {
-        self.with_connection(|connection| {
+        self.with_read_snapshot(|connection| {
             let scope = if account_id.is_some() { "AND account_id = ?1" } else { "" };
             let total: i64 = match account_id {
                 Some(id) => connection.query_row(&format!("SELECT COUNT(*) FROM threads AS t WHERE {UNREAD_FILTER} {scope}"), [id], |row| row.get(0))?,
@@ -116,39 +116,101 @@ impl Database {
                 Some(id) => statement.query_map(params![id, MAX_TODAY_MAIL as i64], thread_from_row)?.collect::<Result<Vec<_>, _>>()?,
                 None => statement.query_map([MAX_TODAY_MAIL as i64], thread_from_row)?.collect::<Result<Vec<_>, _>>()?,
             };
+            if threads.is_empty() {
+                return Ok(TodayMailPage { threads: Vec::new(), total });
+            }
 
-            let mut newest_first = connection.prepare(
-                "SELECT sender, recipients_json, unsubscribe_json IS NOT NULL, attachments_json FROM messages WHERE thread_id = ?1 ORDER BY sent_at DESC",
-            )?;
-            let mut wrote_to = connection.prepare(
-                "SELECT EXISTS(SELECT 1 FROM contact_interactions WHERE direction = 'sent' AND email = ?1)",
-            )?;
             // Each account's addresses are read once, not once per conversation.
             let mut identity_sets: HashMap<String, BTreeSet<String>> = HashMap::new();
-            let mut listed = Vec::with_capacity(threads.len());
-            for thread in threads {
-                let mine = identity_sets
+            let mut thread_account: HashMap<&str, &str> = HashMap::with_capacity(threads.len());
+            let mut thread_ids: Vec<&str> = Vec::with_capacity(threads.len());
+            for thread in &threads {
+                identity_sets
                     .entry(thread.account_id.clone())
                     .or_insert_with(|| sending_addresses_for_account(connection, &thread.account_id));
-                let mut inbound: Option<(String, String, bool, String)> = None;
-                let mut rows = newest_first.query([&thread.id])?;
+                thread_account.insert(thread.id.as_str(), thread.account_id.as_str());
+                thread_ids.push(thread.id.as_str());
+            }
+
+            // Fetch messages for the page in one query, scanning messages_by_thread
+            // backwards so each thread's newest non-self message is picked first.
+            let thread_ids_json = serde_json::to_string(&thread_ids).map_err(super::serialization_error)?;
+            let mut inbound_by_thread: HashMap<String, (String, String, bool, String)> =
+                HashMap::with_capacity(threads.len());
+            {
+                let mut messages_stmt = connection.prepare(
+                    "SELECT m.thread_id, m.sender, m.recipients_json, m.unsubscribe_json IS NOT NULL, m.attachments_json
+                     FROM messages m
+                     WHERE m.thread_id IN (SELECT value FROM json_each(?1))
+                     ORDER BY m.thread_id DESC, m.sent_at DESC",
+                )?;
+                let mut rows = messages_stmt.query([&thread_ids_json])?;
                 while let Some(row) = rows.next()? {
-                    let sender: String = row.get(0)?;
+                    let thread_id = row.get_ref(0)?.as_str().map_err(|error| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            0,
+                            rusqlite::types::Type::Text,
+                            Box::new(error),
+                        )
+                    })?;
+                    if inbound_by_thread.contains_key(thread_id) {
+                        continue;
+                    }
+                    let Some(owner) = thread_account.get(thread_id) else {
+                        continue;
+                    };
+                    let mine = &identity_sets[*owner];
+                    let sender: String = row.get(1)?;
                     if !mine.contains(&normalize_sender(&sender).0) {
-                        inbound = Some((sender, row.get(1)?, row.get(2)?, row.get(3)?));
-                        break;
+                        inbound_by_thread.insert(
+                            thread_id.to_owned(),
+                            (sender, row.get(2)?, row.get(3)?, row.get(4)?),
+                        );
                     }
                 }
-                drop(rows);
+            }
+
+            // Check correspondence history in at most one query across unique senders.
+            let mut senders_to_check: BTreeSet<String> = BTreeSet::new();
+            for thread in &threads {
+                if thread.labels.iter().any(|label| label == "SENT") {
+                    continue;
+                }
+                if let Some((sender, _, _, _)) = inbound_by_thread.get(&thread.id) {
+                    senders_to_check.insert(normalize_sender(sender).0);
+                }
+            }
+            let corresponded_senders: HashSet<String> = if senders_to_check.is_empty() {
+                HashSet::new()
+            } else {
+                let senders_json =
+                    serde_json::to_string(&senders_to_check).map_err(super::serialization_error)?;
+                let mut wrote_to_stmt = connection.prepare(
+                    "SELECT ids.value
+                     FROM json_each(?1) ids
+                     WHERE EXISTS (
+                         SELECT 1 FROM contact_interactions ci
+                         WHERE ci.direction = 'sent' AND ci.email = ids.value
+                     )",
+                )?;
+                let found = wrote_to_stmt
+                    .query_map([&senders_json], |row| row.get::<_, String>(0))?
+                    .collect::<Result<HashSet<_>, _>>()?;
+                found
+            };
+
+            let mut listed = Vec::with_capacity(threads.len());
+            for thread in threads {
+                let mine = &identity_sets[&thread.account_id];
                 let replied_here = thread.labels.iter().any(|label| label == "SENT");
+                let inbound = inbound_by_thread.remove(&thread.id);
                 let item = match inbound {
                     Some((sender, recipients_json, list_unsubscribe, attachments_json)) => {
                         let recipients: Vec<String> = serde_json::from_str(&recipients_json).unwrap_or_default();
                         let attachments: Vec<MessageAttachment> = serde_json::from_str(&attachments_json).unwrap_or_default();
                         let has_invitation = attachments.iter().any(is_calendar_attachment);
                         let addressed_to_me = recipients.iter().any(|recipient| mine.contains(&normalize_sender(recipient).0));
-                        let corresponded = replied_here
-                            || wrote_to.query_row([normalize_sender(&sender).0], |row| row.get::<_, bool>(0))?;
+                        let corresponded = replied_here || corresponded_senders.contains(&normalize_sender(&sender).0);
                         TodayMail { thread, sender: Some(sender), list_unsubscribe, addressed_to_me, to_count: recipients.len(), has_invitation, corresponded }
                     }
                     None => TodayMail { thread, sender: None, list_unsubscribe: false, addressed_to_me: false, to_count: 0, has_invitation: false, corresponded: replied_here },
