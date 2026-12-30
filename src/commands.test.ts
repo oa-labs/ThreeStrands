@@ -206,14 +206,14 @@ describe("command registry", () => {
     expect(toggle.enabled({ ...noopContext(), focusedPane: "notes", composerActive: true })).toBe(false);
   });
 
-  it("toggles the calendar from a draft with Command or Control + Shift + T", () => {
+  it("toggles the calendar from a draft with Command or Control + Shift + T", async () => {
     const calendar = commands.find((command) => command.id === "draft.calendar")!;
     const toggleSchedule = vi.fn();
     expect(calendar.keys).toEqual(["Mod+Shift+t"]);
     expect(calendar.enabled(noopContext())).toBe(false);
     const composing = { ...noopContext(), composerActive: true, toggleSchedule };
     expect(calendar.enabled(composing)).toBe(true);
-    calendar.run(composing);
+    await calendar.run(composing);
     expect(toggleSchedule).toHaveBeenCalledOnce();
     for (const modifier of [{ metaKey: true }, { ctrlKey: true }]) {
       expect(matchesShortcut(new KeyboardEvent("keydown", { key: "T", shiftKey: true, ...modifier }), calendar.keys[0])).toBe(true);
@@ -221,7 +221,7 @@ describe("command registry", () => {
     }
   });
 
-  it("returns to a parked draft with g then c only when one is parked and nothing is being composed", () => {
+  it("returns to a parked draft with g then c only when one is parked and nothing is being composed", async () => {
     const resume = commands.find((command) => command.id === "draft.resume")!;
     const resumeParkedDraft = vi.fn();
     expect(resume.keys).toEqual(["g then c"]);
@@ -229,7 +229,7 @@ describe("command registry", () => {
     expect(resume.enabled({ ...noopContext(), resumeParkedDraft, composerActive: true })).toBe(false);
     const parked = { ...noopContext(), resumeParkedDraft };
     expect(resume.enabled(parked)).toBe(true);
-    resume.run(parked);
+    await resume.run(parked);
     expect(resumeParkedDraft).toHaveBeenCalledOnce();
   });
 
@@ -379,7 +379,7 @@ describe("command registry", () => {
     expect(back.enabled({ ...noopContext(), canGoBack: true, composerActive: true })).toBe(false);
   });
 
-  it("closes search with Escape from a result, after Back and never while composing", () => {
+  it("closes search with Escape from a result, after Back and never while composing", async () => {
     const close = commands.find((command) => command.id === "search.close")!;
     const closeSearch = vi.fn();
     const searching = { ...noopContext(), searchOpen: true, closeSearch };
@@ -392,7 +392,7 @@ describe("command registry", () => {
     expect(close.enabled({ ...searching, canGoBack: true })).toBe(false);
     const escape = new KeyboardEvent("keydown", { key: "Escape" });
     expect(commands.find((command) => command.enabled(searching) && command.keys.some((key) => matchesShortcut(escape, key)))?.id).toBe("search.close");
-    close.run(searching);
+    await close.run(searching);
     expect(closeSearch).toHaveBeenCalledOnce();
   });
 

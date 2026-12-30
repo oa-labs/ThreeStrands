@@ -21,7 +21,7 @@ export function SettingsCopyDetails({ label, value, copyName = label }: {
       <summary>{label}</summary>
       <div className="settings-copy-details-row">
         <code>{value}</code>
-        <button type="button" className="btn btn-sm" onClick={copy}>Copy {copyName}</button>
+        <button type="button" className="btn btn-sm" onClick={() => { void copy(); }}>Copy {copyName}</button>
       </div>
       <div aria-live="polite">{feedback}</div>
     </details>

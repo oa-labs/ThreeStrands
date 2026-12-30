@@ -1039,7 +1039,7 @@ describe("TodayWorkspace", () => {
       await cardAction("Draft the memo", "Remove from Today's Plan");
       await waitFor(() => expect(remove).toHaveBeenCalledWith("2026-10-28", "r1", "memo"));
       await waitFor(() => expect(onNotice).toHaveBeenCalledWith(expect.objectContaining({ message: "Removed “Draft the memo” from today's plan" })));
-      act(() => onNotice.mock.calls.at(-1)![0].undo());
+      await act(async () => { await onNotice.mock.calls.at(-1)![0].undo(); });
       await waitFor(() => expect(save).toHaveBeenCalledWith("2026-10-28", "## Plan\n\n- old\n", "r2"));
     });
 
@@ -1765,7 +1765,7 @@ describe("TodayWorkspace", () => {
         accountId: "cal@example.com", calendarId: "primary", title: "Draft the memo", start: at(10, 45).toISOString(), end: at(11, 15).toISOString(), sourceTaskId: "note:daily:2026-10-28:m1",
       })));
       await waitFor(() => expect(onNotice).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/^Booked 10:45\s?am for “Draft the memo”$/) })));
-      act(() => onNotice.mock.calls.at(-1)![0].undo());
+      await act(async () => { await onNotice.mock.calls.at(-1)![0].undo(); });
       await waitFor(() => expect(remove).toHaveBeenCalledWith(expect.objectContaining({ id: "booked" })));
     });
 
@@ -1975,7 +1975,7 @@ describe("TodayWorkspace", () => {
       renderToday({ calendarConnected: true, calendarAccounts, workingHours, onNotice });
       await waitFor(() => expect(within(screen.getByRole("group", { name: "Day view" })).getAllByRole("button", { name: /^Check in with Ada/ })).toHaveLength(2));
       expect(inbox().queryByText("Ada Lovelace")).not.toBeInTheDocument();
-      act(() => undo());
+      await act(async () => { await undo(); });
       await waitFor(() => expect(inbox().getAllByText("Ada Lovelace")).toHaveLength(1));
       expect(create.mock.calls[0][0]).not.toHaveProperty("sourceTaskId");
     });

@@ -41,7 +41,7 @@ export function UpdateNotice() {
 
   useEffect(() => {
     check().catch(reportCheckFailure);
-    const interval = window.setInterval(() => check().catch(reportCheckFailure), UPDATE_CHECK_INTERVAL_MS);
+    const interval = window.setInterval(() => { void check().catch(reportCheckFailure); }, UPDATE_CHECK_INTERVAL_MS);
     return () => window.clearInterval(interval);
   }, [check]);
 
@@ -56,7 +56,7 @@ export function UpdateNotice() {
 
   if (!update || update.version === dismissedVersion) return null;
 
-  const openRelease = () => openUrl(update.releaseUrl).catch(reportOpenFailure);
+  const openRelease = () => { void openUrl(update.releaseUrl).catch(reportOpenFailure); };
   const install = async () => {
     installing.current = true;
     setInstallState("installing");
@@ -91,7 +91,7 @@ export function UpdateNotice() {
       <div className="toast update-toast" role="alert">
         <Download className="update-toast-icon" size={ICON_SIZE.lg} aria-hidden="true" />
         <span className="update-toast-message">ThreeStrands {update.version} couldn't be installed.</span>
-        <button className="btn-link" onClick={install}>Try again</button>
+        <button className="btn-link" onClick={() => { void install(); }}>Try again</button>
         <button className="btn-link" onClick={openRelease}>Download</button>
         {dismiss}
       </div>
@@ -110,7 +110,7 @@ export function UpdateNotice() {
       {update.installMode === "inPlace" ? (
         <>
           <button className="btn-link" onClick={openRelease}>What's new</button>
-          <button className="btn-link" onClick={install}>Install and restart</button>
+          <button className="btn-link" onClick={() => { void install(); }}>Install and restart</button>
         </>
       ) : (
         <button className="btn-link" onClick={openRelease}>Download</button>

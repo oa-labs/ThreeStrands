@@ -570,7 +570,8 @@ const markdownFormatting = new Set(["strong", "em", "del", "heading", "codespan"
 export function pastedMarkdownToComposeHtml(text: string): string | null {
   const tokens = composeMarkdown.lexer(text);
   let detected = false;
-  composeMarkdown.walkTokens(tokens, (token) => {
+  // The callback is synchronous; ignore the Promise array walkTokens may return.
+  void composeMarkdown.walkTokens(tokens, (token) => {
     // A lone dash item, indented text, email quotes, and automatic links are
     // common in plain-text clipboard content.
     detected ||= markdownFormatting.has(token.type)

@@ -9,6 +9,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "lint": "eslint --concurrency=auto .",
+    "lint:types": "eslint --concurrency=off -c eslint.typecheck.config.js src apps/mobile site",
     "test": "node scripts/test-frontend.mjs",
     "test:coverage": "vitest run --coverage",
     "test:watch": "node scripts/test-frontend.mjs --watch",

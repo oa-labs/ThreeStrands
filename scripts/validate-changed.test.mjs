@@ -10,6 +10,7 @@ describe("planValidation", () => {
     assert.equal(plan.fullFallback, false);
     assert.deepEqual(plan.jsCommands.map(cmd), [
       "pnpm lint",
+      "pnpm lint:types",
       "pnpm exec tsc --noEmit",
       "pnpm test",
     ]);
@@ -30,6 +31,7 @@ describe("planValidation", () => {
       ]);
       assert.deepEqual(plan.jsCommands.map(cmd), [
         "pnpm lint",
+        "pnpm lint:types",
         "pnpm exec tsc --noEmit",
         "pnpm test",
       ]);
@@ -40,6 +42,7 @@ describe("planValidation", () => {
     const plan = planValidation(["src/shortcutCatalog.ts"]);
     assert.deepEqual(plan.jsCommands.map(cmd), [
       "pnpm lint",
+      "pnpm lint:types",
       "pnpm exec tsc --noEmit",
       "pnpm exec tsc --noEmit -p site",
       "pnpm test",
@@ -51,9 +54,25 @@ describe("planValidation", () => {
     const plan = planValidation(["site/docs/compose.md"]);
     assert.deepEqual(plan.jsCommands.map(cmd), [
       "pnpm lint",
+      "pnpm lint:types",
       "pnpm exec tsc --noEmit -p site",
     ]);
     assert.deepEqual(plan.rustCommands, []);
+  });
+
+  it("runs type-checked lint for mobile and eslint config edits", () => {
+    for (const file of ["apps/mobile/App.tsx", "eslint.typecheck.config.js"]) {
+      const plan = planValidation([file]);
+      assert.ok(plan.jsCommands.map(cmd).includes("pnpm lint:types"), `${file} must run lint:types`);
+    }
+  });
+
+  it("does not run type-checked lint for Playwright-only tests edits", () => {
+    const plan = planValidation(["tests/compose.spec.ts"]);
+    assert.deepEqual(plan.jsCommands.map(cmd), [
+      "pnpm lint",
+      "pnpm exec tsc --noEmit",
+    ]);
   });
 
   it("runs only src-tauri tests for a src-tauri-only edit", () => {
@@ -115,6 +134,7 @@ describe("planValidation", () => {
       assert.equal(plan.fullFallback, true);
       assert.deepEqual(plan.jsCommands.map(cmd), [
         "pnpm lint",
+        "pnpm lint:types",
         "pnpm exec tsc --noEmit",
         "pnpm exec tsc --noEmit -p site",
         "pnpm test",

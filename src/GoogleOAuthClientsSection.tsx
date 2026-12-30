@@ -110,7 +110,7 @@ export function GoogleOAuthClientsSection({ settings, importBusy, onImport, impo
                   {renaming ? (
                     <form
                       className="oauth-client-rename-form"
-                      onSubmit={(event) => handleSaveRename(event, client.clientId)}
+                      onSubmit={(event) => { void handleSaveRename(event, client.clientId); }}
                     >
                       <input
                         type="text"
@@ -172,7 +172,7 @@ export function GoogleOAuthClientsSection({ settings, importBusy, onImport, impo
                             ? "Share this setup as a join code or QR code"
                             : "Re-import the setup file before sharing a join code"
                         }
-                        onClick={() => handleExportClient(client)}
+                        onClick={() => { void handleExportClient(client); }}
                       >
                         {sharingId === client.clientId ? "Preparing Join Code…" : "Share Google Setup…"}
                       </button>

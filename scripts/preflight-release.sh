@@ -59,6 +59,8 @@ js_status=0
 (
   echo "==> pnpm test" &&
   pnpm test &&
+  echo "==> pnpm lint:types" &&
+  pnpm lint:types &&
   echo "==> node --test scripts/release.test.mjs scripts/changelog.test.mjs scripts/license-rtf.test.mjs scripts/supply-chain.test.mjs" &&
   node --test scripts/release.test.mjs scripts/changelog.test.mjs scripts/license-rtf.test.mjs scripts/supply-chain.test.mjs
 ) || js_status=$?

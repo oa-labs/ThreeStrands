@@ -336,7 +336,7 @@ describe("MeetingScheduler", () => {
     expect(screen.getByText(`${first}: notFound`)).toBeVisible();
     expect(screen.getByText(`${second}: internalError`)).toBeVisible();
     find.mockResolvedValue({ candidates: [candidate(20)], checkedCalendarCount: 1, totalCalendarCount: 1, uncheckedCalendars: [], errors: [] });
-    act(() => window.dispatchEvent(new Event(CALENDAR_AVAILABILITY_CHANGED)));
+    act(() => { window.dispatchEvent(new Event(CALENDAR_AVAILABILITY_CHANGED)); });
     await waitFor(() => expect(screen.queryByRole("note")).not.toBeInTheDocument());
     expect(screen.queryByText("Calendar check details")).not.toBeInTheDocument();
   });

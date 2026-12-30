@@ -264,35 +264,39 @@ export function ImapAccountSetup({ onConnected, onCancel, initialEmail, gmailApp
         busy={busy}
         error={error}
         status={status}
-        onConfirm={async (commit) => {
-          setError(null);
-          setStatus("Saving the mailbox mapping…");
-          setBusy(true);
-          try {
-            await mailClient.commitImapMailboxMapping(commit);
-            await mailClient.finishImapAccountSetup(savedAccount.email);
-            setStatus("Account connected. Syncing mail…");
-            await onConnected(savedAccount);
-          } catch (e) {
-            setError(String(e));
-            setStatus(null);
-          } finally {
-            setBusy(false);
-          }
+        onConfirm={(commit) => {
+          void (async () => {
+            setError(null);
+            setStatus("Saving the mailbox mapping…");
+            setBusy(true);
+            try {
+              await mailClient.commitImapMailboxMapping(commit);
+              await mailClient.finishImapAccountSetup(savedAccount.email);
+              setStatus("Account connected. Syncing mail…");
+              await onConnected(savedAccount);
+            } catch (e) {
+              setError(String(e));
+              setStatus(null);
+            } finally {
+              setBusy(false);
+            }
+          })();
         }}
-        onSkip={async () => {
-          setError(null);
-          setStatus("Connecting your account…");
-          setBusy(true);
-          try {
-            await mailClient.finishImapAccountSetup(savedAccount.email);
-            await onConnected(savedAccount);
-          } catch (e) {
-            setError(String(e));
-            setStatus(null);
-          } finally {
-            setBusy(false);
-          }
+        onSkip={() => {
+          void (async () => {
+            setError(null);
+            setStatus("Connecting your account…");
+            setBusy(true);
+            try {
+              await mailClient.finishImapAccountSetup(savedAccount.email);
+              await onConnected(savedAccount);
+            } catch (e) {
+              setError(String(e));
+              setStatus(null);
+            } finally {
+              setBusy(false);
+            }
+          })();
         }}
       />
     ) : (

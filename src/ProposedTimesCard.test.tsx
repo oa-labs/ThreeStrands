@@ -286,7 +286,7 @@ describe("proposed times", () => {
     expect(screen.getAllByRole("checkbox", {name:/^Include \d+\./})[1]).not.toBeChecked();
     view.rerender(<ProposedTimesCard {...current} preferences={{...preferences, driveTimeBufferMinutes:30}} />);
     await waitFor(() => expect(check).toHaveBeenCalledTimes(3));
-    act(() => window.dispatchEvent(new Event(CALENDAR_AVAILABILITY_CHANGED)));
+    act(() => { window.dispatchEvent(new Event(CALENDAR_AVAILABILITY_CHANGED)); });
     await waitFor(() => expect(check).toHaveBeenCalledTimes(4));
   });
 

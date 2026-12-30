@@ -59,9 +59,9 @@ describe("McpApprovalSheet", () => {
     const allow = within(dialog).getByRole("button", { name: "Allow" });
     expect(allow).toBeDisabled();
     fireEvent.click(allow);
-    act(() => vi.advanceTimersByTime(APPROVAL_ARMING_DELAY_MS - 1));
+    act(() => { vi.advanceTimersByTime(APPROVAL_ARMING_DELAY_MS - 1); });
     expect(allow).toBeDisabled();
-    act(() => vi.advanceTimersByTime(1));
+    act(() => { vi.advanceTimersByTime(1); });
     expect(allow).toBeEnabled();
     expect(onDecide).not.toHaveBeenCalled();
   });
@@ -70,7 +70,7 @@ describe("McpApprovalSheet", () => {
     vi.useFakeTimers();
     const onDecide = vi.fn().mockResolvedValue(undefined);
     const { rerender } = render(<McpApprovalSheet request={request()} onDecide={onDecide} />);
-    act(() => vi.advanceTimersByTime(APPROVAL_ARMING_DELAY_MS));
+    act(() => { vi.advanceTimersByTime(APPROVAL_ARMING_DELAY_MS); });
     expect(screen.getByRole("button", { name: "Allow" })).toBeEnabled();
     rerender(<McpApprovalSheet request={request({ id: "approval-2" })} onDecide={onDecide} />);
     expect(screen.getByRole("button", { name: "Allow" })).toBeDisabled();
@@ -80,7 +80,7 @@ describe("McpApprovalSheet", () => {
     vi.useFakeTimers();
     const onDecide = vi.fn().mockResolvedValue(undefined);
     render(<McpApprovalSheet request={request()} onDecide={onDecide} />);
-    act(() => vi.advanceTimersByTime(APPROVAL_ARMING_DELAY_MS));
+    act(() => { vi.advanceTimersByTime(APPROVAL_ARMING_DELAY_MS); });
     const dialog = screen.getByRole("dialog", { name: "Claude Desktop wants to use ThreeStrands" });
     const allow = within(dialog).getByRole("button", { name: "Allow" });
     fireEvent.keyDown(allow, { key: "Enter" });
@@ -99,7 +99,7 @@ describe("McpApprovalSheet", () => {
       .mockRejectedValueOnce(new Error("Could not record approval"))
       .mockResolvedValue(undefined);
     render(<McpApprovalSheet request={request()} onDecide={onDecide} />);
-    act(() => vi.advanceTimersByTime(APPROVAL_ARMING_DELAY_MS));
+    act(() => { vi.advanceTimersByTime(APPROVAL_ARMING_DELAY_MS); });
     vi.useRealTimers();
     const dialog = screen.getByRole("dialog", { name: "Claude Desktop wants to use ThreeStrands" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Allow" }));
@@ -245,7 +245,7 @@ describe("McpApprovalSheet", () => {
     expect(edit).toBeDisabled();
     fireEvent.click(edit);
     expect(onDecide).not.toHaveBeenCalled();
-    act(() => vi.advanceTimersByTime(APPROVAL_ARMING_DELAY_MS));
+    act(() => { vi.advanceTimersByTime(APPROVAL_ARMING_DELAY_MS); });
     expect(edit).toBeEnabled();
     fireEvent.click(edit);
     await act(async () => Promise.resolve());

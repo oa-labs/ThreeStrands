@@ -157,16 +157,14 @@ export function changelogPage(): Plugin {
     },
     configureServer(server) {
       server.watcher.add(changelogSource);
-      server.middlewares.use(async (request, response, next) => {
-        const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
-        if (!pathname.endsWith("/changelog.html")) return next();
-        try {
+      server.middlewares.use((request, response, next) => {
+        void (async () => {
+          const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
+          if (!pathname.endsWith("/changelog.html")) return next();
           const html = await server.transformIndexHtml(pathname, renderChangelogPage(), request.originalUrl);
           response.setHeader("Content-Type", "text/html");
           response.end(html);
-        } catch (error) {
-          next(error);
-        }
+        })().catch(next);
       });
     },
   };

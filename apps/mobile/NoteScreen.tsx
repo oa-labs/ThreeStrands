@@ -152,9 +152,9 @@ export function NoteScreen({ target, revision, focused, startEditing, onOpen, on
     {data && !daily && !note && !draft && <p>This note is unavailable.</p>}
     <div className="note-actions note-toolbar">
       {isEditable && !editing && <button className="quiet" onClick={() => setEditing(true)}>{daily && !body ? "Write in Daily Note" : "Edit"}</button>}
-      {editing && isEditable && !stale && <button className="primary" disabled={saving || composing} onClick={async () => {
+      {editing && isEditable && !stale && <button className="primary" disabled={saving || composing} onClick={() => { void (async () => {
         if (await editor.save()) { setEditing(false); onChange(); }
-      }}>Done</button>}
+      })(); }}>Done</button>}
       {note && !note.trashed && <ActionsMenu label="Note actions">
         <button disabled={working} onClick={() => changeNote(note.starred ? "unstar" : "star")}>{note.starred ? "Unstar" : "Star"}</button>
         <button className="danger" disabled={working || !!draft || saving} onClick={() => changeNote("trash")}>Move to Trash</button>
@@ -275,7 +275,7 @@ export function NewNote({ onSave, onCancel }: { onSave(note: Note): void; onCanc
     } catch (error) { setIssue(errorText(error)); }
     finally { setSaving(false); }
   }
-  return <form className="editor" onSubmit={submit}>
+  return <form className="editor" onSubmit={(event) => { void submit(event); }}>
     <label>Title<input disabled={!journal.ready || saving} value={draft.title} autoFocus required onChange={event => edit({ title: event.target.value })} /></label>
     <label>Note text<textarea disabled={!journal.ready || saving} value={draft.body} onChange={event => edit({ body: event.target.value })} /></label>
     {(issue || journal.error) && <p role="alert">{issue || journal.error} {!journal.ready && <button type="button" onClick={journal.retry}>Retry</button>}</p>}

@@ -11,7 +11,8 @@ function passages(body: string) {
     const html = parser.parser([token]).trim();
     if (!html) return [];
     const links: Link[] = [];
-    parser.walkTokens([token], (inline) => {
+    // walkTokens' callback is synchronous; ignore the Promise array it may return.
+    void parser.walkTokens([token], (inline) => {
       if (inline.type === "link" || inline.type === "image" || inline.type === "noteWikiLabel") {
         links.push({ label: inline.text, href: inline.href, kind: inline.type });
       }

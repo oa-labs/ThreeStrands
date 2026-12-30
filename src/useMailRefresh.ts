@@ -102,7 +102,7 @@ export function useMailRefresh({ activeAccountId, query, loadThreadsRef, setSync
       }, 150);
     };
     const catchUp = createForegroundRefreshController(() => {
-      if (!calendarOnlyRef.current) catchUpRef.current(true);
+      if (!calendarOnlyRef.current) void catchUpRef.current(true);
     });
     const onVisibility = () => {
       if (document.visibilityState === "hidden") {

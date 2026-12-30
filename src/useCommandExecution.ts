@@ -97,7 +97,7 @@ export function useCommandExecution({ context, accounts, accountSplitInboxes, ch
   }, [context, rememberUndo, setNotice]);
   const executeById = useCallback((id: string) => {
     const command = commands.find((candidate) => candidate.id === id);
-    if (command?.enabled(context)) executeCommand(command);
+    if (command?.enabled(context)) void executeCommand(command);
   }, [context, executeCommand]);
   const accountCommands = useMemo<Command[]>(
     () =>
@@ -114,10 +114,10 @@ export function useCommandExecution({ context, accounts, accountSplitInboxes, ch
     () => [...accountCommands, ...splitInboxCommands],
     [accountCommands, splitInboxCommands],
   );
-  useShortcutHandler(context, executeCommand, paletteExtraCommands);
+  useShortcutHandler(context, (command) => { void executeCommand(command); }, paletteExtraCommands);
 
   const runOnSelection = useCallback((title: string, template: MutationTemplate) => {
-    executeCommand({
+    void executeCommand({
       id: "selection.batch",
       title,
       keys: [],

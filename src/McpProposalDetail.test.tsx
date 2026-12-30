@@ -117,9 +117,9 @@ describe("McpProposalDetail", () => {
     const send = screen.getByRole("button", { name: "Send" });
     expect(send).toBeDisabled();
     fireEvent.click(send);
-    act(() => vi.advanceTimersByTime(APPROVAL_ARMING_DELAY_MS - 1));
+    act(() => { vi.advanceTimersByTime(APPROVAL_ARMING_DELAY_MS - 1); });
     expect(send).toBeDisabled();
-    act(() => vi.advanceTimersByTime(1));
+    act(() => { vi.advanceTimersByTime(1); });
     expect(send).toBeEnabled();
     expect(onResolve).not.toHaveBeenCalled();
 
@@ -138,7 +138,7 @@ describe("McpProposalDetail", () => {
     vi.useFakeTimers();
     const onResolve = vi.fn().mockResolvedValue(true);
     render(<McpProposalDetail proposal={sendProposal()} busy={false} showAccount={false} onResolve={onResolve} />);
-    act(() => vi.advanceTimersByTime(APPROVAL_ARMING_DELAY_MS));
+    act(() => { vi.advanceTimersByTime(APPROVAL_ARMING_DELAY_MS); });
     vi.useRealTimers();
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() => expect(onResolve).toHaveBeenCalledWith("mcp-1", "approved"));
@@ -285,7 +285,7 @@ describe("McpProposalDetail", () => {
 
     const send = screen.getByRole("button", { name: "Send Invitation" });
     expect(send).toBeDisabled();
-    act(() => vi.advanceTimersByTime(APPROVAL_ARMING_DELAY_MS));
+    act(() => { vi.advanceTimersByTime(APPROVAL_ARMING_DELAY_MS); });
     expect(send).toBeEnabled();
     vi.useRealTimers();
     fireEvent.click(send);

@@ -911,20 +911,22 @@ export function App() {
   const {
     executeCommand, executeById, paletteExtraCommands, runOnSelection,
   } = useCommandExecution({ context, accounts, accountSplitInboxes, checkedIds, mutateIds, rememberUndo, setNotice });
-  useAppMenu(context, executeCommand, checkForUpdates);
+  useAppMenu(context, (command) => { void executeCommand(command); }, checkForUpdates);
   const senderActions = useMemo<SenderActions>(() => ({
     splits: splitInboxCatalog.splitInboxes,
     onUnsubscribe: canUnsubscribe ? () => executeById("thread.unsubscribe") : undefined,
     // Reaches conversations the list has not paged in, and offers Undo like any archive.
-    onArchiveThreads: (ids) => executeCommand({
-      id: "sender.archiveInbox",
-      title: "Archive",
-      keys: [],
-      group: "Triage",
-      enabled: () => true,
-      run: () => mutateIds(ids, { kind: "archive", value: true }, { includeUnloaded: true }),
-      undo: undoResult,
-    }),
+    onArchiveThreads: (ids) => {
+      void executeCommand({
+        id: "sender.archiveInbox",
+        title: "Archive",
+        keys: [],
+        group: "Triage",
+        enabled: () => true,
+        run: () => mutateIds(ids, { kind: "archive", value: true }, { includeUnloaded: true }),
+        undo: undoResult,
+      });
+    },
     onNewSplit: (target) => { setSplitProposalId(null); setSplitTarget(target); },
     rules: senderRuleCatalog.senderRules,
     onMute: (target, inboxThreadIds) => setMuteTarget({ target, inboxThreadIds }),
@@ -1339,7 +1341,7 @@ export function App() {
           checkableOutbox={checkableOutbox}
           returnableSends={returnableSends}
           discardableSends={discardableSends}
-          onDiscardWithUndo={discardWithUndo}
+          onDiscardWithUndo={(discard, describe) => { void discardWithUndo(discard, describe).catch(logBackgroundFailure("Discarding drafts")); }}
           allSelectedThreadsStarred={allSelectedThreadsStarred}
           openTaskThreadIds={openTaskThreadIds}
           ownAddressList={ownAddressList}
@@ -1358,8 +1360,8 @@ export function App() {
           onNotice={showNoticeMessage}
           onImageClick={setLightboxImageSrc}
           onShowTrustLink={showTrustLink}
-          onMarkShownSpam={markShownThreadSpam}
-          onNotSpamShown={notSpamShownThread}
+          onMarkShownSpam={(threadId) => { void markShownThreadSpam(threadId); }}
+          onNotSpamShown={(threadId) => { void notSpamShownThread(threadId); }}
           sendAndMarkDone={context.canSendAndMarkDone ? context.sendAndMarkDone : undefined}
           aiDraftFeatureEnabled={aiDraftFeatureEnabled}
           aiDraftAvailable={aiDraftAvailable}
@@ -1556,12 +1558,12 @@ export function App() {
               accountId={activeAccountId}
               onOpenThread={jumpToThread}
               onOpenTask={assistantActions.openAssistantTask}
-              onArchiveProposal={assistantActions.archiveProposal}
-              onArchiveBatch={assistantActions.archiveProposals}
-              onSaveToNoteAndArchive={assistantActions.saveProposalToNoteAndArchive}
-              onCreateTask={assistantActions.createTaskFromProposal}
-              onReopenTask={assistantActions.reopenAssistantTask}
-              onReviewDraft={assistantActions.reviewProposalDraft}
+              onArchiveProposal={(proposal) => { void assistantActions.archiveProposal(proposal); }}
+              onArchiveBatch={(proposals) => { void assistantActions.archiveProposals(proposals); }}
+              onSaveToNoteAndArchive={(proposal) => { void assistantActions.saveProposalToNoteAndArchive(proposal); }}
+              onCreateTask={(proposal) => { void assistantActions.createTaskFromProposal(proposal); }}
+              onReopenTask={(proposal, taskId) => { void assistantActions.reopenAssistantTask(proposal, taskId); }}
+              onReviewDraft={(proposal, text) => { void assistantActions.reviewProposalDraft(proposal, text); }}
               onOpenAiSettings={() => openSettingsAt("ai")}
               senderHygiene={assistantActions.senderHygiene}
               onOpenDraft={editApprovedDraft}
@@ -1574,7 +1576,7 @@ export function App() {
         meetingPreparation={notePreparation} onMeetingPreparationChange={setNotePreparation} onPreparationVisibilityChange={setNotePreparationVisible}
         renderMeetingPreparation={(event, close, noteId) => renderPreparation("notes", noteId)(event, close)}
         calendars={calendar.calendars} onOpenEvent={(event) => openCalendarView(eventDate(event), event)} onAddNote={(event) => { void openMeetingNote(event); }} /></Suspense></ErrorBoundary> : null}
-      {rightWorkspace === "files" ? <ErrorBoundary area="Files" variant="side" resetKey={activeAccountId}><Suspense fallback={null}><FilesWorkspace refreshKey={syncStatus?.lastSuccessfulSync ?? ""} key={activeAccountId ?? "all"} sessions={fileSessions} accountId={activeAccountId} accountIds={accounts.map((account) => account.email)} onOpenThread={jumpToThread} onOpenNote={openNote} onOpenContact={contactCardActions.onOpenContact} onReportSpam={markFileSourceSpam} /></Suspense></ErrorBoundary> : null}
+      {rightWorkspace === "files" ? <ErrorBoundary area="Files" variant="side" resetKey={activeAccountId}><Suspense fallback={null}><FilesWorkspace refreshKey={syncStatus?.lastSuccessfulSync ?? ""} key={activeAccountId ?? "all"} sessions={fileSessions} accountId={activeAccountId} accountIds={accounts.map((account) => account.email)} onOpenThread={jumpToThread} onOpenNote={openNote} onOpenContact={contactCardActions.onOpenContact} onReportSpam={(threadId) => { void markFileSourceSpam(threadId); }} /></Suspense></ErrorBoundary> : null}
       {rightWorkspace === "contacts" ? <ErrorBoundary area="Contacts" variant="side" resetKey={activeAccountId}><Suspense fallback={null}><ContactsWorkspace key={`${activeAccountId ?? "all"}:${contactAddressBookTarget ?? ""}`} accountId={activeAccountId} onOpenThread={jumpToThread} onOpenNote={openNote} onOpenTask={(id) => { void openEntityReference(noteReferenceHref({ version: 1, kind: "task", id })).catch((reason: unknown) => setNotice({ message: errorMessage(reason) })); }} commitmentsRefreshKey={`${syncStatus?.lastSuccessfulSync ?? ""}:${taskRevision}:${contactRevision}`} onCompose={(to) => { if (!calendarOnly) setRightWorkspace(null); guardedComposeMailto({ to, cc: "", bcc: "", subject: "", body: "" }); }} onSaved={() => { setNotice({ message: "Contact saved" }); setContactRevision((current) => current + 1); void refreshKeepInTouchCount(); }} initialContactId={contactAddressBookTarget} view={contactsView} onViewChange={setContactsView} onKeepInTouchChanged={() => void refreshKeepInTouchCount()} onOpenAiSettings={() => { setRightWorkspace(null); openSettingsAt("ai"); }} /></Suspense></ErrorBoundary> : null}
       {rightWorkspace === "tasks" ? (
         <ErrorBoundary area="Tasks" variant="side" resetKey={activeAccountId}>
@@ -1654,7 +1656,7 @@ export function App() {
     </main>
     )}
       <AppOverlays
-        palette={paletteOpen ? { context, execute: executeCommand, onClose: () => setPaletteOpen(false), onOpenNote: openNote } : null}
+        palette={paletteOpen ? { context, execute: (command) => { void executeCommand(command); }, onClose: () => setPaletteOpen(false), onOpenNote: openNote } : null}
         extraCommands={paletteExtraCommands}
         closeShortcutHelp={shortcutHelpOpen ? () => setShortcutHelpOpen(false) : undefined}
         settings={settingsOpen ? {
@@ -1697,7 +1699,7 @@ export function App() {
           onCreate: createLabel,
           onDelete: deleteLabel,
           onRename: renameLabel,
-          onToggle: (label, value) => { executeCommand(labelCommand(label.id, label.name, value)); },
+          onToggle: (label, value) => { void executeCommand(labelCommand(label.id, label.name, value)); },
         } : null}
         openSettingsAt={openSettingsAt}
         availableAccounts={{ accounts: newlyAvailableAccounts, suppressed: viewingAccountSettings, onDismiss: acknowledgeAvailableAccounts }}

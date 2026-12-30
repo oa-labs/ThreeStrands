@@ -143,7 +143,7 @@ export function TaskForm({ task, onSaved, onCancel }: { task?: ThreadTask; onSav
     finally { setSaving(false); }
   }
 
-  return <form className="editor" onSubmit={submit}>
+  return <form className="editor" onSubmit={(event) => { void submit(event); }}>
     {task?.subjectSnapshot && <p className="muted">Linked to “{task.subjectSnapshot}” on desktop.</p>}
     <label>Title<input required autoFocus={!task} value={title} onChange={event => setTitle(event.target.value)} /></label>
     <label>Notes<textarea value={notes} onChange={event => setNotes(event.target.value)} /></label>

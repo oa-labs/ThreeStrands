@@ -1296,7 +1296,7 @@ describe("CalendarWeekView", () => {
       expect(onNotice.mock.calls[0]![0].message.replace(/\s/gu, " ")).toBe("Booked Tue 9:15–9:45 am for “Write proposal”");
       expect(onCreated).toHaveBeenCalledOnce();
 
-      act(() => onNotice.mock.calls[0]![0].undo());
+      await act(async () => { await onNotice.mock.calls[0]![0].undo(); });
       await waitFor(() => expect(remove).toHaveBeenCalledWith(created));
       await waitFor(() => expect(onNotice).toHaveBeenLastCalledWith({ message: "Booked time removed" }));
     });
@@ -1454,7 +1454,7 @@ describe("CalendarWeekView", () => {
       expect(await within(openTasks()).findByText("No open tasks.")).toBeInTheDocument();
 
       vi.mocked(mailClient.listTasks).mockResolvedValue([proposal]);
-      act(() => onNotice.mock.calls[0]![0].undo());
+      await act(async () => { await onNotice.mock.calls[0]![0].undo(); });
       expect(await within(openTasks()).findByRole("checkbox", { name: "Mark Write proposal done" })).not.toBeChecked();
       await waitFor(() => expect(setStatus).toHaveBeenLastCalledWith("proposal", "open"));
     });
@@ -1544,7 +1544,7 @@ describe("CalendarWeekView", () => {
       fireEvent.click(await within(openTasks()).findByRole("checkbox", { name: "Mark Draft launch post done" }));
       await waitFor(() => expect(patch).toHaveBeenCalledWith("n1", "m1", "2026-09-20T10:00:00Z", true, undefined));
       await waitFor(() => expect(onNotice).toHaveBeenCalledWith(expect.objectContaining({ message: "Completed: Draft launch post" })));
-      act(() => onNotice.mock.calls[0]![0].undo());
+      await act(async () => { await onNotice.mock.calls[0]![0].undo(); });
       await waitFor(() => expect(patch).toHaveBeenLastCalledWith("n1", "m1", "2026-09-22T14:30:01Z", false, undefined));
       expect(setStatus).not.toHaveBeenCalled();
     });
