@@ -561,19 +561,19 @@ impl Database {
         &self,
         fetch: &AttachmentFetch,
         bytes: &[u8],
-    ) -> DbResult<bool> {
+    ) -> DbResult<Option<String>> {
         if bytes.len() as u64 != fetch.size || sha256_hex(bytes) != fetch.sha256 {
             return Err(DatabaseError::invalid(
                 "The downloaded file doesn't match its description",
             ));
         }
         self.with_transaction(|tx| {
-            let current: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM note_attachments WHERE id=?1 AND index_cid=?2 AND sha256=?3)",
+            let note_id = tx.query_row(
+                "SELECT note_id FROM note_attachments WHERE id=?1 AND index_cid=?2 AND sha256=?3",
                 params![fetch.id, fetch.index_cid, fetch.sha256],
                 |row| row.get(0),
-            )?;
-            if current {
+            ).optional()?;
+            if note_id.is_some() {
                 tx.execute(
                     "INSERT OR REPLACE INTO note_attachment_data(id, bytes) VALUES (?1, ?2)",
                     params![fetch.id, bytes],
@@ -583,7 +583,7 @@ impl Database {
                     [&fetch.id],
                 )?;
             }
-            Ok(current)
+            Ok(note_id)
         })
     }
 

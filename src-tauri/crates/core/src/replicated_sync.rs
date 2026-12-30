@@ -1450,22 +1450,21 @@ async fn fetch_attachment(
 
 /// Downloads other devices' files this device doesn't have, up to a byte
 /// budget per cycle. A failure is recorded and retried later with backoff;
-/// it never fails the sync cycle. Returns the parent note ids of the
-/// files actually stored, so the cycle can refresh those notes.
+/// it never fails the sync cycle. Collects parent note IDs as bytes land.
 pub async fn fetch_note_attachments(
     database: &Database,
     keys: &LocalKeys,
     transports: &[Arc<dyn SyncTransport>],
-) -> Vec<String> {
+    stored_notes: &mut Vec<String>,
+) {
     let pending = match database.note_attachments_to_fetch() {
         Ok(pending) => pending,
         Err(error) => {
             log::warn!(target: "replicated_sync", "listing note attachments to download failed: {error}");
-            return Vec::new();
+            return;
         }
     };
     let mut fetched_bytes = 0u64;
-    let mut stored_notes = Vec::new();
     for fetch in pending {
         if fetched_bytes > 0 && fetched_bytes + fetch.size > MAX_ATTACHMENT_FETCH_BYTES_PER_CYCLE {
             break;
@@ -1480,12 +1479,8 @@ pub async fn fetch_note_attachments(
             Err(error) => Err(error),
         };
         match result {
-            Ok(true) => {
-                if let Ok(Some(attachment)) = database.note_attachment(&fetch.id) {
-                    stored_notes.push(attachment.note_id);
-                }
-            }
-            Ok(false) => {}
+            Ok(Some(note_id)) => stored_notes.push(note_id),
+            Ok(None) => {}
             Err(error) => {
                 log::debug!(target: "replicated_sync", "downloading note attachment {} failed: {error}", fetch.id);
                 if let Err(error) = database.record_note_attachment_fetch_failure(&fetch.id, &error)
@@ -1495,27 +1490,25 @@ pub async fn fetch_note_attachments(
             }
         }
     }
-    stored_notes
 }
 
 /// Downloads other devices' task files this device doesn't have, up to a
 /// byte budget per cycle. A failure is recorded and retried later with
-/// backoff; it never fails the sync cycle. Returns how many files were
-/// stored.
+/// backoff; it never fails the sync cycle. Counts files as bytes land.
 pub async fn fetch_task_attachments(
     database: &Database,
     keys: &LocalKeys,
     transports: &[Arc<dyn SyncTransport>],
-) -> usize {
+    stored: &mut usize,
+) {
     let pending = match database.task_attachments_to_fetch() {
         Ok(pending) => pending,
         Err(error) => {
             log::warn!(target: "replicated_sync", "listing task attachments to download failed: {error}");
-            return 0;
+            return;
         }
     };
     let mut fetched_bytes = 0u64;
-    let mut stored = 0;
     for fetch in pending {
         if fetched_bytes > 0 && fetched_bytes + fetch.size > MAX_ATTACHMENT_FETCH_BYTES_PER_CYCLE {
             break;
@@ -1530,7 +1523,7 @@ pub async fn fetch_task_attachments(
             Err(error) => Err(error),
         };
         match result {
-            Ok(true) => stored += 1,
+            Ok(true) => *stored += 1,
             Ok(false) => {}
             Err(error) => {
                 log::debug!(target: "replicated_sync", "downloading task attachment {} failed: {error}", fetch.id);
@@ -1541,7 +1534,6 @@ pub async fn fetch_task_attachments(
             }
         }
     }
-    stored
 }
 
 /// The result of one pull cycle.
@@ -1608,6 +1600,40 @@ fn emit_workspace_data_changed(
             "workspace-data-changed",
             &json!({ "kind": "tasks" }),
         );
+    }
+}
+
+/// Collect changes at each committed write and deliver one notification per
+/// workspace even if a timeout drops the cycle during a later network read.
+struct WorkspaceInvalidation {
+    events: Option<Arc<dyn crate::runtime_events::AppEventSink>>,
+    pull: PullOutcome,
+    fetched_notes: Vec<String>,
+    fetched_task_files: usize,
+}
+
+impl WorkspaceInvalidation {
+    fn new(events: Option<Arc<dyn crate::runtime_events::AppEventSink>>) -> Self {
+        Self {
+            events,
+            pull: PullOutcome::default(),
+            fetched_notes: Vec::new(),
+            fetched_task_files: 0,
+        }
+    }
+}
+
+impl Drop for WorkspaceInvalidation {
+    fn drop(&mut self) {
+        if self.events.is_none() {
+            return;
+        }
+        let (note_ids, tasks_changed) = workspace_change_sets(
+            &self.pull.projected,
+            &self.fetched_notes,
+            self.fetched_task_files > 0,
+        );
+        emit_workspace_data_changed(&self.events, &note_ids, tasks_changed);
     }
 }
 
@@ -2314,9 +2340,10 @@ impl ReplicatedSync {
         self.database.acknowledge_imap_label_editors()?;
         self.database.ensure_protocol_marker_object()?;
 
+        let mut invalidation = WorkspaceInvalidation::new(self.event_sink());
         let push_result = push_local_state(&self.database, &keys, &transports).await;
-        let mut pull = PullOutcome::default();
-        let pull_result = pull_with_projection(&self.database, &keys, &transports, &mut pull).await;
+        let pull_result =
+            pull_with_projection(&self.database, &keys, &transports, &mut invalidation.pull).await;
         // Files whose note was deleted on another device while they were
         // being added go before anything downloads them.
         match self.database.delete_orphaned_note_attachments() {
@@ -2341,14 +2368,22 @@ impl ReplicatedSync {
         }
         // Android v1 displays file references and does not need their bytes.
         #[cfg(desktop)]
-        let fetched_note_ids = fetch_note_attachments(&self.database, &keys, &transports).await;
-        #[cfg(not(desktop))]
-        let fetched_note_ids: Vec<String> = Vec::new();
-        #[cfg(desktop)]
-        let task_files_fetched =
-            fetch_task_attachments(&self.database, &keys, &transports).await > 0;
-        #[cfg(not(desktop))]
-        let task_files_fetched = false;
+        {
+            fetch_note_attachments(
+                &self.database,
+                &keys,
+                &transports,
+                &mut invalidation.fetched_notes,
+            )
+            .await;
+            fetch_task_attachments(
+                &self.database,
+                &keys,
+                &transports,
+                &mut invalidation.fetched_task_files,
+            )
+            .await;
+        }
         if let Err(error) =
             crate::enrollment::share_keys_with_lagging_peers(&self.database, &keys, &transports)
                 .await
@@ -2372,19 +2407,11 @@ impl ReplicatedSync {
             }
         }
 
-        // Report what the pull actually projected, whatever push or a
-        // failed transport did: a partially successful pull still changed
-        // these notes and tasks. An idle pull projects nothing and emits
-        // nothing here; the periodic loop's status heartbeat in `spawn`
-        // is separate and unchanged.
-        let (note_ids, tasks_changed) =
-            workspace_change_sets(&pull.projected, &fetched_note_ids, task_files_fetched);
-        emit_workspace_data_changed(&self.event_sink(), &note_ids, tasks_changed);
         let _push = push_result?;
         pull_result?;
         #[cfg(target_os = "android")]
         {
-            if pull.failed_transports > 0 {
+            if invalidation.pull.failed_transports > 0 {
                 return Err("Some changes could not be downloaded. Retry sync and check that both apps are up to date.".into());
             }
             if _push.failed > 0 {

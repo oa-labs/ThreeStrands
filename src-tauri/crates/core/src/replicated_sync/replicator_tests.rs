@@ -830,6 +830,40 @@ async fn pull_reports_projected_notes_and_tasks_then_idle_pull_reports_none() {
 }
 
 #[tokio::test]
+async fn cancelled_cycle_reports_peer_notes_already_committed() {
+    let (local, peer) = (Database::open_memory(), Database::open_memory());
+    peer.set_beta_features_enabled(true).unwrap();
+    let note = peer.create_note("Peer note", "body").unwrap();
+    let transports = fake("shared");
+    let peer_keys = test_keys(&peer);
+    push_local_state(&peer, &peer_keys, &transports)
+        .await
+        .unwrap();
+    let local_keys = test_keys(&local);
+    trust(&local, &peer_keys);
+
+    let sink = Arc::new(crate::runtime_events::BroadcastEventSink::new());
+    let mut received = sink.subscribe();
+    let (ready, projected) = tokio::sync::oneshot::channel();
+    tokio::select! {
+        () = async {
+            let mut change = WorkspaceInvalidation::new(Some(sink.clone()));
+            pull_with_projection(&local, &local_keys, &transports, &mut change.pull).await.unwrap();
+            ready.send(()).unwrap();
+            std::future::pending().await
+        } => panic!("the cycle should be cancelled"),
+        result = projected => result.unwrap(),
+    }
+    let event = received.try_recv().unwrap();
+    assert_eq!(event.event, "workspace-data-changed");
+    assert_eq!(
+        event.payload,
+        json!({"kind": "notes", "noteIds": [note.id]})
+    );
+    assert!(received.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn pull_reports_a_projected_note_file_against_its_note() {
     let (database_a, database_b) = (Database::open_memory(), Database::open_memory());
     database_b.set_beta_features_enabled(true).unwrap();
@@ -1136,10 +1170,9 @@ async fn a_note_attachment_travels_in_its_own_objects_and_leaves_with_its_note()
             .unwrap()
             .available
     );
-    assert_eq!(
-        fetch_note_attachments(&database_a, &keys_a, &transports).await,
-        vec![note.id.clone()]
-    );
+    let mut stored_notes = Vec::new();
+    fetch_note_attachments(&database_a, &keys_a, &transports, &mut stored_notes).await;
+    assert_eq!(stored_notes, vec![note.id.clone()]);
     assert_eq!(
         database_a
             .note_attachment_bytes(&file.id)
@@ -1191,9 +1224,9 @@ async fn a_note_attachment_with_altered_or_forged_parts_is_refused() {
 
     // Every object read comes back corrupted: the CID check refuses it.
     fake_transport.inject_corruption_on_get(100);
-    assert!(fetch_note_attachments(&database_a, &keys_a, &transports)
-        .await
-        .is_empty());
+    let mut stored_notes = Vec::new();
+    fetch_note_attachments(&database_a, &keys_a, &transports, &mut stored_notes).await;
+    assert!(stored_notes.is_empty());
     assert!(
         !database_a
             .note_attachment(&file.id)
@@ -1289,10 +1322,9 @@ async fn a_task_attachment_travels_in_its_own_objects_and_leaves_with_its_task()
     assert!(!seen.available);
     assert_eq!(seen.source_message_id.as_deref(), Some("msg-1"));
     assert_eq!(seen.source_attachment_id.as_deref(), Some("att-1"));
-    assert_eq!(
-        fetch_task_attachments(&database_a, &keys_a, &transports).await,
-        1
-    );
+    let mut stored_tasks = 0;
+    fetch_task_attachments(&database_a, &keys_a, &transports, &mut stored_tasks).await;
+    assert_eq!(stored_tasks, 1);
     assert_eq!(
         database_a
             .task_attachment_bytes(&file.id)
@@ -1358,10 +1390,9 @@ async fn a_task_attachment_with_altered_or_forged_parts_is_refused() {
 
     // Every object read comes back corrupted: the CID check refuses it.
     fake_transport.inject_corruption_on_get(100);
-    assert_eq!(
-        fetch_task_attachments(&database_a, &keys_a, &transports).await,
-        0
-    );
+    let mut stored_tasks = 0;
+    fetch_task_attachments(&database_a, &keys_a, &transports, &mut stored_tasks).await;
+    assert_eq!(stored_tasks, 0);
     assert!(
         !database_a
             .task_attachment(&file.id)
