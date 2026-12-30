@@ -25,66 +25,14 @@
 use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone};
 use serde_json::{Map, Value};
 
+use crate::mcp::schema::ListThreadsIn;
+
 use crate::cli::args::{
     default_time_zone, insert_opt_bool, insert_opt_i64, insert_opt_str, parse_local_or_rfc3339,
-    require_non_empty, resolve_text_input, set_once, suggest_word, take_bool_flag, take_i64_flag,
-    take_str_flag, ArgCursor, CliAction, CliError,
+    require_non_empty, resolve_text_input, set_once, strip_group, take_bool_flag, take_i64_flag,
+    take_str_flag, tool_call, typed_tool_call, unknown_flag, unknown_subcommand, usage,
+    validate_non_negative, ArgCursor, CliAction, CliError, Pagination,
 };
-
-fn usage(message: impl Into<String>) -> CliError {
-    CliError::usage(message)
-}
-
-fn tool_call(tool: &str, map: Map<String, Value>) -> CliAction {
-    CliAction::ToolCall {
-        tool: tool.to_string(),
-        args: Value::Object(map),
-    }
-}
-
-/// Strips the group name (`mail` / `drafts`) when it is the first
-/// token, so dispatch may pass either the full argv tail including
-/// the group or the post-group slice (`mod.rs` passes the latter).
-/// Only the first token is examined: a value equal to the group name
-/// in second position (`notes search notes`) is data, not the group.
-fn strip_group<'a>(args: &'a [String], group: &str) -> &'a [String] {
-    match args.first() {
-        Some(first) if first == group => &args[1..],
-        _ => args,
-    }
-}
-
-fn unknown_flag(token: &str, context: &str) -> CliError {
-    usage(format!("unknown flag for {context}: {token}"))
-}
-
-/// Builds the usage error for an unrecognized subcommand word,
-/// appending a `did you mean` suggestion when one is close.
-fn unknown_subcommand(group: &str, other: &str, candidates: &[&str]) -> CliError {
-    let suggestion = suggest_word(other, candidates)
-        .map(|candidate| format!(" (did you mean '{candidate}'?)"))
-        .unwrap_or_default();
-    usage(format!("unknown {group} subcommand '{other}'{suggestion}"))
-}
-
-/// Rejects negative paging values (`limit`/`offset` must be >= 0,
-/// matching the core command parsers).
-fn validate_limit_offset(limit: Option<i64>, offset: Option<i64>) -> Result<(), CliError> {
-    if limit.is_some_and(|value| value < 0) {
-        return Err(usage("--limit must be non-negative"));
-    }
-    if offset.is_some_and(|value| value < 0) {
-        return Err(usage("--offset must be non-negative"));
-    }
-    Ok(())
-}
-
-fn validate_non_negative(value: Option<i64>, flag: &str) -> Result<(), CliError> {
-    if value.is_some_and(|value| value < 0) {
-        return Err(usage(format!("{flag} must be non-negative")));
-    }
-    Ok(())
-}
 
 /// Collects plain positionals (after `--` everything is positional);
 /// any flag token is a usage error naming `context`.
@@ -258,8 +206,7 @@ fn mail_list(rest: &[String]) -> Result<CliAction, CliError> {
     let mut split: Option<String> = None;
     let mut unread: Option<bool> = None;
     let mut starred: Option<bool> = None;
-    let mut limit: Option<i64> = None;
-    let mut offset: Option<i64> = None;
+    let mut pagination = Pagination::default();
     let mut positionals: Vec<String> = Vec::new();
     while let Some(token) = cursor.next_arg() {
         if token == "--" {
@@ -267,10 +214,8 @@ fn mail_list(rest: &[String]) -> Result<CliAction, CliError> {
                 positionals.push(extra.to_string());
             }
             break;
-        } else if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit", "-n"])? {
-            set_once(&mut limit, value, "--limit")?;
-        } else if let Some(value) = take_i64_flag(&mut cursor, token, &["--offset"])? {
-            set_once(&mut offset, value, "--offset")?;
+        } else if pagination.take_flag(&mut cursor, token)? {
+            continue;
         } else if let Some(flag) = take_bool_flag(&mut cursor, token, &["--unread"])? {
             set_once(&mut unread, flag, "--unread")?;
         } else if let Some(flag) = take_bool_flag(&mut cursor, token, &["--starred"])? {
@@ -302,7 +247,7 @@ fn mail_list(rest: &[String]) -> Result<CliAction, CliError> {
     if !positionals.is_empty() {
         return Err(usage("mail list takes no positional arguments"));
     }
-    validate_limit_offset(limit, offset)?;
+    pagination.validate()?;
     if starred == Some(true) {
         if let Some(existing) = &view {
             if existing != "starred" {
@@ -317,25 +262,24 @@ fn mail_list(rest: &[String]) -> Result<CliAction, CliError> {
             "inbox".to_string()
         }
     });
-    let mut map = Map::new();
-    // `view` is required by ListThreadsIn's serde contract.
-    map.insert("view".to_string(), Value::String(view));
-    insert_opt_str(&mut map, "splitInboxId", split);
-    insert_opt_str(&mut map, "accountId", account);
-    if unread == Some(true) {
-        map.insert("unreadOnly".to_string(), Value::Bool(true));
-    }
-    insert_opt_i64(&mut map, "limit", limit);
-    insert_opt_i64(&mut map, "offset", offset);
-    Ok(tool_call("list_threads", map))
+    typed_tool_call(
+        "list_threads",
+        ListThreadsIn {
+            view,
+            split_inbox_id: split,
+            account_id: account,
+            unread_only: unread.filter(|value| *value),
+            limit: pagination.limit,
+            offset: pagination.offset,
+        },
+    )
 }
 
 /// `mail search <QUERY>` -> `search_threads` (`SearchThreadsIn`).
 fn mail_search(rest: &[String]) -> Result<CliAction, CliError> {
     let mut cursor = ArgCursor::new(rest);
     let mut account: Option<String> = None;
-    let mut limit: Option<i64> = None;
-    let mut offset: Option<i64> = None;
+    let mut pagination = Pagination::default();
     let mut include_server: Option<bool> = None;
     let mut include_archived: Option<bool> = None;
     let mut words: Vec<String> = Vec::new();
@@ -345,10 +289,8 @@ fn mail_search(rest: &[String]) -> Result<CliAction, CliError> {
                 words.push(extra.to_string());
             }
             break;
-        } else if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit", "-n"])? {
-            set_once(&mut limit, value, "--limit")?;
-        } else if let Some(value) = take_i64_flag(&mut cursor, token, &["--offset"])? {
-            set_once(&mut offset, value, "--offset")?;
+        } else if pagination.take_flag(&mut cursor, token)? {
+            continue;
         } else if let Some(flag) = take_bool_flag(&mut cursor, token, &["--include-server"])? {
             set_once(&mut include_server, flag, "--include-server")?;
         } else if let Some(flag) = take_bool_flag(&mut cursor, token, &["--include-archived"])? {
@@ -367,7 +309,7 @@ fn mail_search(rest: &[String]) -> Result<CliAction, CliError> {
             words.push(token.to_string());
         }
     }
-    validate_limit_offset(limit, offset)?;
+    pagination.validate()?;
     let query = words.join(" ");
     if query.trim().is_empty() {
         return Err(usage("mail search requires a <QUERY> argument"));
@@ -375,8 +317,7 @@ fn mail_search(rest: &[String]) -> Result<CliAction, CliError> {
     let mut map = Map::new();
     map.insert("query".to_string(), Value::String(query));
     insert_opt_str(&mut map, "accountId", account);
-    insert_opt_i64(&mut map, "limit", limit);
-    insert_opt_i64(&mut map, "offset", offset);
+    pagination.insert_into(&mut map);
     insert_opt_bool(&mut map, "includeArchived", include_archived);
     insert_opt_bool(&mut map, "includeServer", include_server);
     Ok(tool_call("search_threads", map))
@@ -385,8 +326,7 @@ fn mail_search(rest: &[String]) -> Result<CliAction, CliError> {
 /// `mail get <THREAD_ID>` -> `get_thread` (`GetThreadIn`).
 fn mail_get(rest: &[String]) -> Result<CliAction, CliError> {
     let mut cursor = ArgCursor::new(rest);
-    let mut limit: Option<i64> = None;
-    let mut offset: Option<i64> = None;
+    let mut pagination = Pagination::default();
     let mut thread_id_flag: Option<String> = None;
     let mut positionals: Vec<String> = Vec::new();
     while let Some(token) = cursor.next_arg() {
@@ -395,10 +335,8 @@ fn mail_get(rest: &[String]) -> Result<CliAction, CliError> {
                 positionals.push(extra.to_string());
             }
             break;
-        } else if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit", "-n"])? {
-            set_once(&mut limit, value, "--limit")?;
-        } else if let Some(value) = take_i64_flag(&mut cursor, token, &["--offset"])? {
-            set_once(&mut offset, value, "--offset")?;
+        } else if pagination.take_flag(&mut cursor, token)? {
+            continue;
         } else if let Some(value) = take_str_flag(&mut cursor, token, &["--thread-id"])? {
             set_once(
                 &mut thread_id_flag,
@@ -411,7 +349,7 @@ fn mail_get(rest: &[String]) -> Result<CliAction, CliError> {
             positionals.push(token.to_string());
         }
     }
-    validate_limit_offset(limit, offset)?;
+    pagination.validate()?;
     // One positional thread id, or --thread-id (not both when different).
     let thread_id =
         match (thread_id_flag, positionals.len()) {
@@ -428,8 +366,7 @@ fn mail_get(rest: &[String]) -> Result<CliAction, CliError> {
     }
     let mut map = Map::new();
     map.insert("threadId".to_string(), Value::String(thread_id));
-    insert_opt_i64(&mut map, "limit", limit);
-    insert_opt_i64(&mut map, "offset", offset);
+    pagination.insert_into(&mut map);
     Ok(tool_call("get_thread", map))
 }
 
@@ -798,7 +735,7 @@ pub(crate) fn sender_history_with_context(
         (Some(flag), _) => Some(flag),
         (None, pos) => pos,
     };
-    validate_limit_offset(limit, None)?;
+    validate_non_negative(limit, "--limit")?;
     let account = account
         .filter(|value| !value.is_empty())
         .ok_or_else(|| usage(format!("{context} requires --account <ACCOUNT>")))?;
@@ -1053,15 +990,12 @@ fn insert_draft_edit_fields(
 fn drafts_list(rest: &[String]) -> Result<CliAction, CliError> {
     let mut cursor = ArgCursor::new(rest);
     let mut account: Option<String> = None;
-    let mut limit: Option<i64> = None;
-    let mut offset: Option<i64> = None;
+    let mut pagination = Pagination::default();
     while let Some(token) = cursor.next_arg() {
         if token == "--" {
             return Err(usage("drafts list takes no positional arguments"));
-        } else if let Some(value) = take_i64_flag(&mut cursor, token, &["--limit", "-n"])? {
-            set_once(&mut limit, value, "--limit")?;
-        } else if let Some(value) = take_i64_flag(&mut cursor, token, &["--offset"])? {
-            set_once(&mut offset, value, "--offset")?;
+        } else if pagination.take_flag(&mut cursor, token)? {
+            continue;
         } else if let Some(value) =
             take_str_flag(&mut cursor, token, &["--account", "--account-id", "-a"])?
         {
@@ -1076,11 +1010,10 @@ fn drafts_list(rest: &[String]) -> Result<CliAction, CliError> {
             return Err(usage("drafts list takes no positional arguments"));
         }
     }
-    validate_limit_offset(limit, offset)?;
+    pagination.validate()?;
     let mut map = Map::new();
     insert_opt_str(&mut map, "accountId", account);
-    insert_opt_i64(&mut map, "limit", limit);
-    insert_opt_i64(&mut map, "offset", offset);
+    pagination.insert_into(&mut map);
     Ok(tool_call("list_drafts", map))
 }
 
@@ -1483,9 +1416,9 @@ mod tests {
     use super::*;
     use crate::mcp::schema::{
         CancelSendIn, CreateDraftIn, DiscardDraftIn, EmptyIn, GetAttachmentTextIn, GetDraftIn,
-        GetMessageIn, GetSendStatusIn, GetThreadIn, ListDraftsIn, ListLabelsIn, ListThreadsIn,
-        SearchThreadsIn, SendDraftIn, SnoozeThreadsIn, TrashThreadsIn, UnsnoozeThreadsIn,
-        UpdateDraftIn, UpdateThreadsIn,
+        GetMessageIn, GetSendStatusIn, GetThreadIn, ListDraftsIn, ListLabelsIn, SearchThreadsIn,
+        SendDraftIn, SnoozeThreadsIn, TrashThreadsIn, UnsnoozeThreadsIn, UpdateDraftIn,
+        UpdateThreadsIn,
     };
     use crate::mcp::tools::contacts::{GetMessageTrustIn, GetSenderHistoryIn};
     use std::collections::BTreeSet;
@@ -1522,6 +1455,11 @@ mod tests {
         let parsed: ListThreadsIn = serde_json::from_value(args.clone()).unwrap();
         assert_eq!(parsed.view, "inbox");
         assert_eq!(parsed.account_id, None);
+        assert_keys(&args, &["view"]);
+        let args = call(
+            parse_mail(&s(&["list", "--unread=false"])).unwrap(),
+            "list_threads",
+        );
         assert_keys(&args, &["view"]);
 
         let args = call(

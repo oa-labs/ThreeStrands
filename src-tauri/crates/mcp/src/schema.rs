@@ -158,16 +158,21 @@ pub struct SearchThreadsOut {
 
 // ---- list_threads ---------------------------------------------------------
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListThreadsIn {
     /// One of `inbox`, `starred`, `sent`, `snoozed`, `trash`, `all_mail`,
     /// `today`, or a Split Inbox id (with `split_inbox_id` unset).
     pub view: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub split_inbox_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub unread_only: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub offset: Option<i64>,
 }
 
@@ -640,12 +645,16 @@ impl From<crate::models::ThreadTask> for TaskSummary {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ListTasksIn {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub offset: Option<i64>,
 }
 
