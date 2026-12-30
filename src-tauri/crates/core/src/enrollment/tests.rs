@@ -6304,16 +6304,17 @@ mod join_code_flows {
         assert!(b.database.configured_transports().unwrap().is_empty());
 
         // add_transport inserts the row before storing the keychain secret.
-        secret_store::fail_next_set_for_domain(KeychainDomain::ReplicatedSyncS3);
-
-        let error = join_with_code(
-            &b.database,
-            &b.identity,
-            &b.epoch_keys,
-            &code,
-            &[],
-            vec![],
-            now,
+        let error = secret_store::with_next_set_failure(
+            KeychainDomain::ReplicatedSyncS3,
+            join_with_code(
+                &b.database,
+                &b.identity,
+                &b.epoch_keys,
+                &code,
+                &[],
+                vec![],
+                now,
+            ),
         )
         .await
         .unwrap_err();

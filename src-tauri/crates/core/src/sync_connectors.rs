@@ -347,20 +347,24 @@ use crate::keychain as secret_store;
 #[cfg(test)]
 pub mod secret_store {
     use crate::keychain::KeychainDomain;
+    use std::cell::Cell;
     use std::collections::HashMap;
+    use std::future::Future;
     use std::sync::{Mutex, OnceLock};
 
     type AccountKey = (KeychainDomain, String);
 
+    tokio::task_local! {
+        static FAIL_NEXT_SET_DOMAIN: Cell<Option<KeychainDomain>>;
+    }
+
     #[derive(Default)]
     struct Store {
         values: HashMap<AccountKey, String>,
-        // Keyed by account (or domain) so parallel tests never inject
-        // failures into another test's entries. Each value counts how many
-        // calls still succeed before failing once, then clears itself.
+        // Account-specific failures are keyed by accounts unique to each test.
+        // Each value counts the successful calls before a one-shot failure.
         fail_get: HashMap<AccountKey, usize>,
         fail_set: HashMap<AccountKey, usize>,
-        fail_set_domains: HashMap<KeychainDomain, usize>,
         fail_delete: HashMap<AccountKey, usize>,
     }
 
@@ -409,10 +413,15 @@ pub mod secret_store {
             .insert((domain, account.to_string()), successes);
     }
 
-    /// Fails the next `set` in `domain` whatever account it writes, for tests
-    /// where a connector's generated instance id isn't known in advance.
-    pub fn fail_next_set_for_domain(domain: KeychainDomain) {
-        store().lock().unwrap().fail_set_domains.insert(domain, 0);
+    /// Fails the next write to `domain` within `work`, where the connector's
+    /// generated instance ID is unknown. The failure is discarded with the scope.
+    pub async fn with_next_set_failure<T>(
+        domain: KeychainDomain,
+        work: impl Future<Output = T>,
+    ) -> T {
+        FAIL_NEXT_SET_DOMAIN
+            .scope(Cell::new(Some(domain)), work)
+            .await
     }
 
     pub fn fail_next_delete(domain: KeychainDomain, account: &str) {
@@ -440,11 +449,12 @@ pub mod secret_store {
             &(domain, account.to_string()),
             "injected keychain write failure",
         )?;
-        check_failure(
-            &mut store.fail_set_domains,
-            &domain,
-            "injected keychain write failure",
-        )?;
+        let fail_scoped_write = FAIL_NEXT_SET_DOMAIN
+            .try_with(|pending| pending.get() == Some(domain) && pending.take().is_some())
+            .unwrap_or(false);
+        if fail_scoped_write {
+            return Err("injected keychain write failure".to_string());
+        }
         store
             .values
             .insert((domain, account.to_string()), value.to_string());
@@ -460,6 +470,29 @@ pub mod secret_store {
         )?;
         store.values.remove(&(domain, account.to_string()));
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn scoped_write_failure_is_one_shot_and_local_to_the_task() {
+        let domain = KeychainDomain::ReplicatedSyncS3;
+        let account = uuid::Uuid::new_v4().to_string();
+
+        with_next_set_failure(domain, async {
+            let spawned_account = account.clone();
+            tokio::spawn(async move { set(domain, &spawned_account, "other task") })
+                .await
+                .unwrap()
+                .unwrap();
+
+            assert_eq!(
+                set(domain, &account, "injected failure").unwrap_err(),
+                "injected keychain write failure"
+            );
+            set(domain, &account, "retry").unwrap();
+        })
+        .await;
+
+        delete(domain, &account).unwrap();
     }
 
     /// Every stored value, for tests asserting where a secret did or
