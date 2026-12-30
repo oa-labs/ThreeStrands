@@ -330,18 +330,20 @@ fn settings_import_writes_exactly_these_rows() {
         defaults: vec![defaults("existing@example.com", "", Some("work"), None)],
     };
     db.import_transfer_data(
-        &accounts,
+        TransferImportData {
+            accounts: &accounts,
+            split_inboxes: &splits,
+            snippets: &snippets,
+            contacts: &contacts,
+            contact_groups: Some(&groups),
+            sender_rules: Some(&rules),
+            blocked_senders: Some(&blocks),
+            calendar_accounts: &[],
+            retention_days: Some(180),
+            signatures: Some(&library),
+            ..Default::default()
+        },
         &not_here,
-        &splits,
-        &snippets,
-        &contacts,
-        Some(&groups),
-        Some(&rules),
-        Some(&blocks),
-        &[],
-        Some(180),
-        Some(&library),
-        None,
     )
     .unwrap();
 

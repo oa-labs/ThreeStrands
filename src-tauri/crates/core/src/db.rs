@@ -121,6 +121,7 @@ pub use sender::{
     StoredSmimeCertificate, StoredSmimeSigner, StoredSmimeVerification, StoredVerification,
     MAX_SENDER_THREADS,
 };
+pub use settings_transfer::TransferImportData;
 pub use signing_preferences::SigningPreference;
 pub use threads::MailViewFlags;
 pub use today::PROMISE_LOOKBACK_DAYS;

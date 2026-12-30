@@ -13,28 +13,53 @@ use crate::transfer::{
 };
 use chrono::Utc;
 
+/// The transfer rows to apply in [`Database::import_transfer_data`].
+///
+/// The `Option` fields (`contact_groups`, `sender_rules`,
+/// `blocked_senders`, `signatures`, `signing_preferences`) mean "the bundle
+/// had none to offer", so `None` preserves this device's existing rows
+/// instead of replacing them with an empty set.
+#[derive(Clone, Copy, Default)]
+pub struct TransferImportData<'a> {
+    pub accounts: &'a [TransferAccount],
+    pub split_inboxes: &'a [TransferSplitInbox],
+    pub snippets: &'a [TransferSnippet],
+    pub contacts: &'a [TransferContact],
+    pub contact_groups: Option<&'a [TransferContactGroup]>,
+    pub sender_rules: Option<&'a [TransferSenderRule]>,
+    pub blocked_senders: Option<&'a [TransferBlockedSender]>,
+    pub calendar_accounts: &'a [crate::transfer::TransferCalendarAccount],
+    pub retention_days: Option<i64>,
+    pub signatures: Option<&'a crate::signatures::SignatureLibrary>,
+    pub signing_preferences: Option<&'a [SigningPreference]>,
+}
+
 impl Database {
     /// Applies the native portion of a settings transfer atomically. Existing
     /// destination accounts keep their connection status because their
     /// keychain credentials are deliberately not part of the transfer. An
     /// account seen only in the imported file is created as `needs_reauth`.
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// `not_here` holds lowercased emails the user chose not to set up on
+    /// this device; keys are already lowercased by the caller.
     pub fn import_transfer_data(
         &self,
-        accounts: &[TransferAccount],
-        // Lowercased emails the user chose not to set up on this device.
+        data: TransferImportData<'_>,
         not_here: &std::collections::HashSet<String>,
-        split_inboxes: &[TransferSplitInbox],
-        snippets: &[TransferSnippet],
-        contacts: &[TransferContact],
-        contact_groups: Option<&[TransferContactGroup]>,
-        sender_rules: Option<&[TransferSenderRule]>,
-        blocked_senders: Option<&[TransferBlockedSender]>,
-        calendar_accounts: &[crate::transfer::TransferCalendarAccount],
-        retention_days: Option<i64>,
-        signatures: Option<&crate::signatures::SignatureLibrary>,
-        signing_preferences: Option<&[SigningPreference]>,
     ) -> DbResult<()> {
+        let TransferImportData {
+            accounts,
+            split_inboxes,
+            snippets,
+            contacts,
+            contact_groups,
+            sender_rules,
+            blocked_senders,
+            calendar_accounts,
+            retention_days,
+            signatures,
+            signing_preferences,
+        } = data;
         let sync_signatures = signatures.is_some() && self.replicated_sync_active()?;
         self.with_transaction(|transaction| {
             accounts::shift_account_order(transaction, accounts.len() as i64)?;
