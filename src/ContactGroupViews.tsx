@@ -261,8 +261,10 @@ export function ContactMemberPicker({
     [email.toLowerCase(), profile.displayName?.trim() || email] as const)));
   const relatedName = (email: string) => namesByEmail.get(email.toLowerCase()) ?? email;
   const compactReason = (related: string[]) => {
+    const first = related[0];
+    if (first === undefined) return "";
     const others = related.length - 1;
-    return `Often emailed with ${relatedName(related[0])}${others ? ` and ${others} ${others === 1 ? "other" : "others"}` : ""}`;
+    return `Often emailed with ${relatedName(first)}${others ? ` and ${others} ${others === 1 ? "other" : "others"}` : ""}`;
   };
   const candidates = groupCandidates(group, profiles).sort((a, b) =>
     Number(b.favorite) - Number(a.favorite) ||

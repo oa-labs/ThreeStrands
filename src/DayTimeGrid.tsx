@@ -213,7 +213,7 @@ export function DayTimeGrid({
           <span className="calendar-week-gutter">All day</span>
           {days.map((day, index) => (
             <div key={day.toDateString()}>
-              {locationsByDay[index].map((event) => (
+              {(locationsByDay[index] ?? []).map((event) => (
                 <WorkingLocationChip
                   key={`${event.accountId}:${event.calendarId}:${event.id}`}
                   event={event}
@@ -223,7 +223,7 @@ export function DayTimeGrid({
                   style={calendarColorStyle(calendarColors, event.accountId, event.calendarId)}
                 />
               ))}
-              {allDayByDay[index].map((event, eventIndex) => { const decoration = decorate(event, `all-day-${index}-${eventIndex}`); return (<div className="calendar-all-day-entry" key={`${event.accountId}:${event.calendarId}:${event.id}`}>
+              {(allDayByDay[index] ?? []).map((event, eventIndex) => { const decoration = decorate(event, `all-day-${index}-${eventIndex}`); return (<div className="calendar-all-day-entry" key={`${event.accountId}:${event.calendarId}:${event.id}`}>
                 <button
                   type="button"
                   className={`calendar-all-day-event${decoration.action ? " calendar-event-has-action" : ""}`}
@@ -245,7 +245,7 @@ export function DayTimeGrid({
           ))}
         </div>
       ) : null}
-      {showTimeZone ? <div className="calendar-week-timezone"><span className="calendar-week-gutter">{timeZoneLabel(timeZoneAt)}</span></div> : null}
+      {showTimeZone ? <div className="calendar-week-timezone"><span className="calendar-week-gutter">{timeZoneAt ? timeZoneLabel(timeZoneAt) : ""}</span></div> : null}
       <div
         className="calendar-week-scroll"
         tabIndex={-1}
@@ -284,7 +284,7 @@ export function DayTimeGrid({
                   {preview.detail ? <span className="calendar-create-selection-detail">{preview.detail}</span> : null}
                 </div>
               ) : null}
-              {timedByDay[dayIndex].map(({ event, lane, lanes, span, layer }, eventIndex) => {
+              {(timedByDay[dayIndex] ?? []).map(({ event, lane, lanes, span, layer }, eventIndex) => {
                 const box = eventColumnBox({ lane, lanes, span, layer });
                 const decoration = decorate(event, `timed-${dayIndex}-${eventIndex}`);
                 const start = new Date(event.start);

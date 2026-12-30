@@ -123,7 +123,8 @@ export function groupIconLabel(icon: string | null | undefined): string {
 
 /** A group's icon at suggestion size, tinted with its palette color when it has one. */
 export function GroupIcon({ color, icon, size = "xs" }: { color?: string | null; icon?: string | null; size?: keyof typeof ICON_SIZE }) {
-  const Icon = normalizeGroupIcon(icon) ? GROUP_ICONS[icon as string] : Users;
+  const normalizedIcon = normalizeGroupIcon(icon);
+  const Icon = (normalizedIcon ? GROUP_ICONS[normalizedIcon] : undefined) ?? Users;
   const hex = groupColorHex(color);
   return <span className="group-icon" style={hex ? { color: hex } : undefined}>
     <Icon size={ICON_SIZE[size]} aria-hidden="true" />
@@ -138,7 +139,8 @@ export function GroupIcon({ color, icon, size = "xs" }: { color?: string | null;
  */
 export function GroupAvatar({ color, icon, large = false }: ContactGroupStyle & { large?: boolean }) {
   const hex = groupColorHex(color);
-  const Icon = normalizeGroupIcon(icon) ? GROUP_ICONS[icon as string] : Users;
+  const normalizedIcon = normalizeGroupIcon(icon);
+  const Icon = (normalizedIcon ? GROUP_ICONS[normalizedIcon] : undefined) ?? Users;
   const avatarSize = large ? "display" : "sm";
   return <span
     className={`contact-avatar ${large ? "large" : "small"} contact-group-avatar${hex ? " group-avatar-colored" : ""}`}
@@ -181,7 +183,9 @@ function StyleRadioGroup({ label, options, value, onChange, disabled = false, cl
   const checkedIndex = Math.max(0, options.findIndex((option) => option.value === value));
   const select = (index: number, focus: boolean) => {
     const wrapped = (index + options.length) % options.length;
-    onChange(options[wrapped].value);
+    const option = options[wrapped];
+    if (!option) return;
+    onChange(option.value);
     if (focus) buttonRefs.current[wrapped]?.focus();
   };
   const onKeyDown = (index: number) => (event: ReactKeyboardEvent) => {

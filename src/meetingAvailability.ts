@@ -21,8 +21,10 @@ export function schedulingDayStart(day: string, timeZone: string): number {
   // first real wall time, rather than crashing or selecting the previous day.
   for (let minute = 0; minute <= 180; minute += 1) {
     const clock = `${String(Math.floor(minute / 60)).padStart(2, "0")}:${String(minute % 60).padStart(2, "0")}`;
-    try { return previewScheduleChoices(`${day}T${clock}`, timeZone)[0].scheduledAt; }
-    catch { /* Try the next wall minute across a midnight clock change. */ }
+    try {
+      const choice = previewScheduleChoices(`${day}T${clock}`, timeZone)[0];
+      if (choice) return choice.scheduledAt;
+    } catch { /* Try the next wall minute across a midnight clock change. */ }
   }
   throw new Error(`Cannot resolve the start of ${day} in ${timeZone}`);
 }

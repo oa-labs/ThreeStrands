@@ -162,7 +162,7 @@ export function ContactsWorkspace({onOpenThread,onOpenNote,onOpenTask,commitment
     if(!ids.some(item=>item.startsWith("derived:")))return;
     void load();
     // The open profile was mail-derived: show it under its new saved id.
-    if(profile?.id.startsWith("derived:")&&ids.includes(profile.id)){const owners=await mailClient.resolveContactIds(profile.addresses);const savedId=owners[profile.addresses[0]];const saved=savedId?await mailClient.getContactProfile(savedId):null;if(saved)onSectionChanged(saved);}
+    if(profile?.id.startsWith("derived:")&&ids.includes(profile.id)){const owners=await mailClient.resolveContactIds(profile.addresses);const primaryAddress=profile.addresses[0];const savedId=primaryAddress===undefined?undefined:owners[primaryAddress];const saved=savedId?await mailClient.getContactProfile(savedId):null;if(saved)onSectionChanged(saved);}
   };
   const keepInTouchChanged=(updated:ContactProfile[],previousId?:string|null)=>{
     setProfiles(current=>{const ids=new Set([...updated.map(item=>item.id),...(previousId?[previousId]:[])]);const kept=current.filter(item=>!ids.has(item.id)&&!updated.some(next=>next.addresses.some(address=>item.addresses.includes(address))));return [...kept,...updated.map(next=>{const prior=current.find(item=>item.id===next.id||item.id===previousId);return prior?{...next,sentCount:prior.sentCount,receivedCount:prior.receivedCount,lastInteractedAt:prior.lastInteractedAt}:next;})];});

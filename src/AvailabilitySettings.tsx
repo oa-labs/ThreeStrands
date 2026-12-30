@@ -38,7 +38,7 @@ function dailyMeetingLimitLabel(value: number): string {
 }
 
 function clockMinutes(value: string): number {
-  const [hour, minute] = value.split(":").map(Number);
+  const [hour = 0, minute = 0] = value.split(":").map(Number);
   return hour * 60 + minute;
 }
 
@@ -57,7 +57,10 @@ export function nextWorkingWindow(weekday: number, dayWindows: AvailabilityWindo
 
 export function windowsOverlap(dayWindows: AvailabilityWindow[]): boolean {
   const sorted = [...dayWindows].sort((a, b) => a.start.localeCompare(b.start));
-  return sorted.some((window, index) => index > 0 && window.start < sorted[index - 1].end);
+  return sorted.some((window, index) => {
+    const previous = sorted[index - 1];
+    return previous !== undefined && window.start < previous.end;
+  });
 }
 
 type ProfileHours = Pick<AvailabilityProfile, "workingWindows" | "defaultDurationMinutes">;
@@ -142,7 +145,7 @@ function accountLabel(account: Account): string {
 }
 
 export function meetingTypeLabel(type: MeetingType): string {
-  return type[0].toUpperCase() + type.slice(1);
+  return type.charAt(0).toUpperCase() + type.slice(1);
 }
 
 const SHORT_WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -159,13 +162,18 @@ function summaryDays(weekdays: number[]): string {
   const runs: number[][] = [];
   for (const weekday of weekdays) {
     const run = runs.at(-1);
+    const lastInRun = run?.at(-1);
     const position = SUMMARY_WEEKDAY_ORDER.indexOf(weekday);
-    if (run && SUMMARY_WEEKDAY_ORDER.indexOf(run.at(-1)!) === position - 1) run.push(weekday);
+    if (run && lastInRun !== undefined && SUMMARY_WEEKDAY_ORDER.indexOf(lastInRun) === position - 1) run.push(weekday);
     else runs.push([weekday]);
   }
-  return runs.map((run) => run.length > 2
-    ? `${SHORT_WEEKDAYS[run[0]]}–${SHORT_WEEKDAYS[run.at(-1)!]}`
-    : run.map((weekday) => SHORT_WEEKDAYS[weekday]).join(", ")).join(", ");
+  return runs.map((run) => {
+    const start = run[0];
+    const end = run.at(-1);
+    return run.length > 2 && start !== undefined && end !== undefined
+      ? `${SHORT_WEEKDAYS[start] ?? ""}–${SHORT_WEEKDAYS[end] ?? ""}`
+      : run.map((weekday) => SHORT_WEEKDAYS[weekday] ?? "").join(", ");
+  }).join(", ");
 }
 
 /**

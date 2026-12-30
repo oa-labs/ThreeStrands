@@ -21,13 +21,13 @@ export function goalPeriodMatches(horizon: GoalHorizon, period: string): boolean
 
 /** Readable period name: "2026", "H2 2026", "Q4 2026". */
 export function formatPeriod(period: string): string {
-  const [year, part] = period.split("-");
+  const [year = "", part] = period.split("-");
   return part ? `${part} ${year}` : year;
 }
 
 /** The adjacent period of the same horizon, for stepping a period picker. */
 export function shiftPeriod(horizon: GoalHorizon, period: string, direction: -1 | 1): string {
-  const [yearText, part] = period.split("-");
+  const [yearText = "", part = ""] = period.split("-");
   const year = Number(yearText);
   if (horizon === "year") return `${year + direction}`;
   const count = horizon === "half" ? 2 : 4;

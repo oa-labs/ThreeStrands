@@ -134,8 +134,9 @@ export function FilesWorkspace({ accountId, accountIds, onOpenThread, onOpenNote
         if (!active) return;
         const page = results.flatMap((result) => result.files);
         setFiles((previous) => load.offset ? [...previous,...page.filter((file) => !previous.some((existing) => keyFor(existing)===keyFor(file)))] : page);
-        setTotal(results[results.length-1].total);
-        setHiddenCalendar(results[results.length-1].hiddenCalendar ?? 0);
+        const lastResult = results[results.length-1];
+        setTotal(lastResult?.total ?? 0);
+        setHiddenCalendar(lastResult?.hiddenCalendar ?? 0);
         loadedQuery.current = queryKey;
         if (!load.offset) setSelected((current) => page.some((file) => keyFor(file)===current) ? current : page[0] ? keyFor(page[0]) : null);
       }).catch((reason) => {
@@ -154,7 +155,7 @@ export function FilesWorkspace({ accountId, accountIds, onOpenThread, onOpenNote
   useLayoutEffect(() => { if (!loading && !scrollRestored.current && main.current) { main.current.scrollTop=restored.current?.scroll ?? 0; scrollRestored.current=true; } }, [loading]);
   const filterChips = [
     ...(sender ? [{ id: "sender", label: `Sender: ${sender}`, clear: () => setSender("") }] : []),
-    ...(type ? [{ id: "type", label: `Type: ${type[0].toUpperCase()}${type.slice(1)}`, clear: () => setType("") }] : []),
+    ...(type ? [{ id: "type", label: `Type: ${type.charAt(0).toUpperCase()}${type.slice(1)}`, clear: () => setType("") }] : []),
     ...(direction ? [{ id: "direction", label: direction === "sent" ? "Sent" : "Received", clear: () => setDirection("") }] : []),
     ...(!accountId && scope && accountIds.includes(scope) ? [{ id: "account", label: `Account: ${scope}`, clear: () => setScope("") }] : []),
     ...(after ? [{ id: "after", label: `From: ${formatFullDate(new Date(localDayStart(after)))}`, clear: () => setAfter("") }] : []),
@@ -203,7 +204,7 @@ export function FilesWorkspace({ accountId, accountIds, onOpenThread, onOpenNote
           if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setFiltersOpen(false); filtersButton.current?.focus(); }
         }}>
           <label>Sender<input {...SEARCH_INPUT_ATTRIBUTES} value={sender} onChange={(event) => setSender(event.target.value)} /></label>
-          <label>File Type<select value={type} onChange={(event) => setType(event.target.value)}><option value="">All Types</option>{["document","spreadsheet","presentation","image","audio","video","archive","calendar"].map((kind) => <option key={kind} value={kind}>{kind[0].toUpperCase()+kind.slice(1)}</option>)}</select></label>
+          <label>File Type<select value={type} onChange={(event) => setType(event.target.value)}><option value="">All Types</option>{["document","spreadsheet","presentation","image","audio","video","archive","calendar"].map((kind) => <option key={kind} value={kind}>{kind.charAt(0).toUpperCase()+kind.slice(1)}</option>)}</select></label>
           <label>Direction<select value={direction} onChange={(event) => setDirection(event.target.value as typeof direction)}><option value="">Received and Sent</option><option value="received">Received</option><option value="sent">Sent</option></select></label>
           {!accountId ? <label>Account<select value={scope} onChange={(event) => setScope(event.target.value)}><option value="">All Accounts</option>{accountIds.map((email) => <option key={email}>{email}</option>)}</select></label> : null}
           <FileDateFilter label="From Date" value={after} onChange={setAfter} />

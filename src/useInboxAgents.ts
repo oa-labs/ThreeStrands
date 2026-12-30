@@ -180,6 +180,7 @@ async function drainAiConfigSync(): Promise<void> {
       // so a later trigger retries.
       if (aiSyncAttempt >= AI_SYNC_BACKOFF_MS.length) break;
       const delay = AI_SYNC_BACKOFF_MS[aiSyncAttempt];
+      if (delay === undefined) break;
       aiSyncAttempt += 1;
       // An explicit request with resetBackoff (or reset/last unmount) wakes
       // this sleep early; plain requests leave the backoff schedule intact.

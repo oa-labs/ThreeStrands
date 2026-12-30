@@ -12,6 +12,6 @@ export function eventTimeInZone(value: string, timeZone: string, previous?: numb
   try {
     const choices = previewScheduleChoices(value, timeZone);
     // Retain the selected instant during the repeated hour when fields did not change.
-    return choices.find((choice) => choice.scheduledAt === previous)?.scheduledAt ?? choices[0].scheduledAt;
+    return choices.find((choice) => choice.scheduledAt === previous)?.scheduledAt ?? choices[0]?.scheduledAt ?? NaN;
   } catch { return NaN; }
 }

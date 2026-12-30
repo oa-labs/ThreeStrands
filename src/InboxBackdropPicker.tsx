@@ -24,11 +24,14 @@ export function InboxBackdropPicker({ accounts, active }: { accounts: string[]; 
   const [choices, setChoices] = useState(readChoices);
   const buttons = useRef<Array<HTMLButtonElement | null>>([]);
   // With just one account both views represent the same inbox.
-  const scope = active ?? (accounts.length === 1 ? accounts[0] : "all");
-  const scene = choices.get(scope) ?? scenes[inboxScene(accounts, active)].scene;
+  const onlyAccount = accounts[0];
+  const scope = active ?? (accounts.length === 1 && onlyAccount !== undefined ? onlyAccount : "all");
+  const scene = choices.get(scope) ?? scenes[inboxScene(accounts, active)]?.scene ?? scenes[0]?.scene ?? 0;
 
   function select(index: number) {
-    const next = new Map(choices).set(scope, scenes[index].scene);
+    const option = scenes[index];
+    if (!option) return;
+    const next = new Map(choices).set(scope, option.scene);
     writeLocalStorage(INBOX_BACKDROP_BY_ACCOUNT_KEY, JSON.stringify(Object.fromEntries(next)));
     setChoices(next);
     buttons.current[index]?.focus();

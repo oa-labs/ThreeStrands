@@ -55,8 +55,9 @@ export function usePullToRefresh(targetRef: RefObject<HTMLElement | null>, refre
       run();
     };
     const onTouchStart = (event: TouchEvent) => {
-      touch = event.touches.length === 1 && atTop()
-        ? { id: event.touches[0].identifier, x: event.touches[0].clientX, y: event.touches[0].clientY, distance: 0 }
+      const point = event.touches[0];
+      touch = event.touches.length === 1 && point && atTop()
+        ? { id: point.identifier, x: point.clientX, y: point.clientY, distance: 0 }
         : null;
     };
     const onTouchMove = (event: TouchEvent) => {

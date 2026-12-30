@@ -9,7 +9,7 @@ export function EventDateTimeField({ label, allDay, value, onChange }: {
   onChange(value: string): void;
 }) {
   const prefix = label === "Starts" ? "Start" : "End";
-  const [date, time = ""] = value.split("T");
+  const [date = "", time = ""] = value.split("T");
   return <fieldset className={`event-date-time-field${allDay ? " event-date-time-all-day" : ""}`}>
     <legend>{label}</legend>
     <div className="event-date-time-inputs">

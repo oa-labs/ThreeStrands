@@ -742,8 +742,10 @@ export function MeetingFollowThroughDialog({
             {commitments.length ? <ul className="follow-through-picks" aria-label="Existing tasks">
               {commitments.map((task) => {
                 const note = /^note:(.+):([^:]+)$/.exec(task.id);
+                const noteId = note?.[1];
+                const markerId = note?.[2];
                 return <li key={task.id}><span>{task.title}</span>
-                  <button type="button" className="btn btn-sm" disabled={saving} onClick={() => add({ kind: "link", title: task.title, task: note ? { version: 1, kind: "task", id: note[2], note: note[1] } : { version: 1, kind: "task", id: task.id } })}>Link Task</button>
+                  <button type="button" className="btn btn-sm" disabled={saving} onClick={() => add({ kind: "link", title: task.title, task: noteId !== undefined && markerId !== undefined ? { version: 1, kind: "task", id: markerId, note: noteId } : { version: 1, kind: "task", id: task.id } })}>Link Task</button>
                 </li>;
               })}
             </ul> : null}

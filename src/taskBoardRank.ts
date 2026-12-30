@@ -29,7 +29,8 @@ export function planBoardRanks(order: readonly BoardRankEntry[], moved: string):
     const previous = index > 0 ? (others[index - 1] as number) : null;
     const next = index < others.length ? (others[index] as number) : null;
     const fits = (rank: number) => (previous === null || previous < rank) && (next === null || rank < next);
-    const current = rankOf(order[index]);
+    const currentEntry = order[index];
+    const current = currentEntry ? rankOf(currentEntry) : null;
     if (current !== null && fits(current)) return new Map();
     let rank: number | null;
     if (previous !== null && next !== null) rank = next - previous > MIN_BOARD_RANK_GAP ? previous + (next - previous) / 2 : null;

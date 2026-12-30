@@ -340,7 +340,8 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
       setSelectedTaskId(null);
       return;
     }
-    setSelectedTaskId((current) => current && orderedTasks.some((task) => task.id === current) ? current : orderedTasks[0].id);
+    const firstTask = orderedTasks[0];
+    setSelectedTaskId((current) => current && orderedTasks.some((task) => task.id === current) ? current : firstTask?.id ?? null);
   }, [orderedTasks,loading]);
 
   useEffect(() => {
@@ -480,13 +481,13 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
     if (board) {
       // On the board, up and down stay inside the selected card's column and stop at its ends.
       const column = boardColumns.find((candidate) => candidate.tasks.some((task) => task.id === selectedTaskId));
-      if (!column) return orderedTasks[0].id;
+      if (!column) return orderedTasks[0]?.id ?? null;
       const index = column.tasks.findIndex((task) => task.id === selectedTaskId);
-      return column.tasks[Math.max(0, Math.min(column.tasks.length - 1, index + direction))].id;
+      return column.tasks[Math.max(0, Math.min(column.tasks.length - 1, index + direction))]?.id ?? null;
     }
     const currentIndex = orderedTasks.findIndex((task) => task.id === selectedTaskId);
     const from = currentIndex === -1 ? 0 : currentIndex;
-    return orderedTasks[(from + direction + orderedTasks.length) % orderedTasks.length].id;
+    return orderedTasks[(from + direction + orderedTasks.length) % orderedTasks.length]?.id ?? null;
   }, [board, boardColumns, orderedTasks, selectedTaskId]);
 
   const moveSelection = useCallback((direction: -1 | 1) => {
@@ -589,11 +590,13 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
   const selectAdjacentTaskColumn = useCallback((direction: -1 | 1) => {
     if (!board) return;
     const from = selectedTask ? TASK_BOARD_COLUMNS.indexOf(taskBoardColumn(selectedTask.status)) : 0;
-    const row = selectedTask ? boardColumns[from].tasks.indexOf(selectedTask) : 0;
+    const fromColumn = boardColumns[from];
+    const row = selectedTask && fromColumn ? fromColumn.tasks.indexOf(selectedTask) : 0;
     for (let index = from + direction; index >= 0 && index < boardColumns.length; index += direction) {
-      const target = boardColumns[index].tasks;
-      if (target.length > 0) {
-        setSelectedTaskId(target[Math.min(row, target.length - 1)].id);
+      const target = boardColumns[index]?.tasks;
+      if (target && target.length > 0) {
+        const nextTask = target[Math.min(row, target.length - 1)];
+        if (nextTask) setSelectedTaskId(nextTask.id);
         return;
       }
     }
@@ -603,7 +606,7 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
   const linkSelectedToGoal = useCallback(() => { if (selectedTask && !selectedTask.noteSource) setGoalLinkTaskId(selectedTask.id); }, [selectedTask]);
   const cycleTaskView = useCallback((direction: -1 | 1) => {
     const views: readonly TaskView[] = board ? BOARD_TASK_VIEWS : TASK_VIEWS;
-    setView((current) => views[(Math.max(0, views.indexOf(current)) + direction + views.length) % views.length]);
+    setView((current) => views[(Math.max(0, views.indexOf(current)) + direction + views.length) % views.length] ?? current);
   }, [board, setView]);
 
   // The handle stays for cross-workspace callers (new-task and open-task

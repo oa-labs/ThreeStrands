@@ -16,6 +16,7 @@ export function AvailableAccountsNotice({ accounts, suppressed, onReview, onDism
 }) {
   if (suppressed || accounts.length === 0) return null;
   const [first] = accounts;
+  if (!first) return null;
   const name = first.nickname?.trim() || first.displayName || first.email;
   return (
     <div className="toast available-accounts-toast" role="status" aria-live="polite">

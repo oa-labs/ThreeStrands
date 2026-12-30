@@ -76,8 +76,10 @@ export function useAppMenu(context: CommandContext, execute: (command: Command) 
       await menu.setAsAppMenu();
       const windowIndex = MENU_LAYOUT.findIndex((section) => section.role === "window");
       const helpIndex = MENU_LAYOUT.findIndex((section) => section.role === "help");
-      if (windowIndex >= 0) await submenus[windowIndex].setAsWindowsMenuForNSApp();
-      if (helpIndex >= 0) await submenus[helpIndex].setAsHelpMenuForNSApp();
+      const windowMenu = submenus[windowIndex];
+      const helpMenu = submenus[helpIndex];
+      if (windowIndex >= 0 && windowMenu) await windowMenu.setAsWindowsMenuForNSApp();
+      if (helpIndex >= 0 && helpMenu) await helpMenu.setAsHelpMenuForNSApp();
       applied.current = initial;
       items.current = built;
       syncEnabled();

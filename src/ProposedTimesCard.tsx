@@ -125,7 +125,7 @@ export function ProposedTimesCard({ times: offered, preferences: givenPreference
     const resolvable = rows.flatMap((row, index) => row.day || (row.start && row.end) ? [index] : []);
     if (!previewInitialized.current) {
       previewInitialized.current = true;
-      setPreviewing(resolvable.length === 1 ? resolvable[0] : null);
+      setPreviewing(resolvable.length === 1 ? resolvable[0] ?? null : null);
       return;
     }
     setPreviewing((current) => current !== null && resolvable.includes(current) ? current : null);
@@ -140,12 +140,16 @@ export function ProposedTimesCard({ times: offered, preferences: givenPreference
       setSpanEvents(null);
       return;
     }
-    const bounds = spanKey.split(",").map((part) => {
+    const bounds = spanKey.split(",").flatMap((part) => {
       const [start, end] = part.split("|");
-      return { start, end };
+      return start !== undefined && end !== undefined ? [{ start, end }] : [];
     });
     const start = bounds.map((bound) => bound.start).sort()[0];
-    const end = bounds.map((bound) => bound.end).sort().at(-1)!;
+    const end = bounds.map((bound) => bound.end).sort().at(-1);
+    if (start === undefined || end === undefined) {
+      setSpanEvents(null);
+      return;
+    }
     setSpanEvents(cachedEventsInRange(start, end));
     let current = true;
     eventsInRange(start, end)
@@ -191,30 +195,46 @@ export function ProposedTimesCard({ times: offered, preferences: givenPreference
   const dayIsWhole = (day: ProposedDay): boolean => {
     if (!day.openings.length) return false;
     const sorted = [...day.openings].sort((left, right) => Date.parse(left.start) - Date.parse(right.start));
-    if (Date.parse(sorted[0].start) !== Date.parse(day.hoursStart) || Date.parse(sorted.at(-1)!.end) !== Date.parse(day.hoursEnd)) return false;
-    return sorted.every((opening, index) => index === 0 || Date.parse(sorted[index - 1].end) === Date.parse(opening.start));
+    const first = sorted[0];
+    const last = sorted.at(-1);
+    if (!first || !last) return false;
+    if (Date.parse(first.start) !== Date.parse(day.hoursStart) || Date.parse(last.end) !== Date.parse(day.hoursEnd)) return false;
+    return sorted.every((opening, index) => {
+      const previous = sorted[index - 1];
+      return index === 0 || (previous !== undefined && Date.parse(previous.end) === Date.parse(opening.start));
+    });
   };
   const reply = () => recheck((fresh, chosen) => onReplyWithTimes(chosen.flatMap((index) => {
     const checked = fresh[index];
-    return checked.day
-      ? checked.day.openings.map((opening) => ({
+    if (!checked) return [];
+    if (checked.day) {
+      const day = checked.day;
+      return day.openings.map((opening) => ({
         start: opening.start, end: opening.end, status: "verified" as const,
-        day: { date: checked.day!.date, whole: dayIsWhole(checked.day!), meetingType },
-      }))
-      : [{ start: checked.start!, end: checked.end!, status: "verified" as const }];
+        day: { date: day.date, whole: dayIsWhole(day), meetingType },
+      }));
+    }
+    if (checked.start === null || checked.end === null) return [];
+    return [{ start: checked.start, end: checked.end, status: "verified" as const }];
   })), "reply");
-  const accept = () => recheck((fresh, [index]) => onAcceptTime?.({ start: fresh[index].start!, end: fresh[index].end! }), "accept");
+  const accept = () => recheck((fresh, [index]) => {
+    const checked = index === undefined ? undefined : fresh[index];
+    if (!checked?.start || !checked.end) return;
+    onAcceptTime?.({ start: checked.start, end: checked.end });
+  }, "accept");
   // One ticked day can be taken at its first opening; the reply stays primary.
   const chooseTime = () => recheck((fresh, [index]) => {
-    const first = fresh[index].day?.openings[0];
+    if (index === undefined) return;
+    const first = fresh[index]?.day?.openings[0];
     if (!first) return;
     const minutes = times[index]?.durationMinutes ?? length;
     onAcceptTime?.({ start: first.start, end: new Date(Date.parse(first.start) + minutes * 60_000).toISOString() });
   }, "choose");
-  const acceptable = Boolean(onAcceptTime) && !intoDraft && selected.size === 1
-    && !(selected.size === 1 && rows?.[[...selected][0]]?.day);
-  const chooseable = Boolean(onAcceptTime) && !intoDraft && selected.size === 1
-    && Boolean(rows?.[[...selected][0]]?.day);
+  const singleSelected = selected.size === 1 ? [...selected][0] : undefined;
+  const acceptable = Boolean(onAcceptTime) && !intoDraft && singleSelected !== undefined
+    && !rows?.[singleSelected]?.day;
+  const chooseable = Boolean(onAcceptTime) && !intoDraft && singleSelected !== undefined
+    && Boolean(rows?.[singleSelected]?.day);
   const dateInputCount = offered.filter((time) => !time.localStart && time.localDate).length;
   const exactInputCount = offered.filter((time) => Boolean(time.localStart)).length;
   // Names what is ticked, or what the email offers until something is.
@@ -281,6 +301,7 @@ export function ProposedTimesCard({ times: offered, preferences: givenPreference
   }
   const renderRow = (index: number) => {
     const time = offered[index];
+    if (!time) return null;
     const row = rows?.[index];
     const day = row?.day ?? null;
     // Keep one sender option number. Dates such as "10.31" are not list markers.

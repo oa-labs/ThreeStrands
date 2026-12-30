@@ -103,7 +103,7 @@ function SnowVillageScene({ palette: p, phase, lit, now }: SceneCtx) {
       <path d={`M${x + 30} ${y + 8} V${y + w * 0.58} M${x + w - 30} ${y + 8} V${y + w * 0.58}`} fill="none" strokeWidth="3" opacity="0.2" style={{ stroke: p.snowFar }} />
       <path d={`M${x - 14} ${y + 6} L${x + w / 2} ${y - 44} L${x + w + 14} ${y + 6} L${x + w - 6} ${y + 6} Q${x + w / 2} ${y - 14} ${x + 6} ${y + 6} Z`} style={{ fill: p.snowFar }} />
       <path d={`M${x - 14} ${y + 6} L${x + w / 2} ${y - 44} L${x + w + 14} ${y + 6}`} fill="none" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" opacity="0.7" style={{ stroke: p.snowNear }} />
-      {[[0.18, 8], [0.32, 11], [0.5, 7], [0.68, 10], [0.82, 7]].map(([f, len]) =>
+      {([[0.18, 8], [0.32, 11], [0.5, 7], [0.68, 10], [0.82, 7]] as const).map(([f, len]) =>
         <path key={f} d={`M${x + w * f - 2} ${y - 2} h4 l-2 ${len} Z`} opacity="0.85" style={{ fill: p.snowNear }} />)}
       <rect x={x + w - 34} y={y - 36} width="13" height="30" style={{ fill: p.fore }} />
       <g className="village-smoke-static vista-static-only" style={{ fill: p.snowFar }}>

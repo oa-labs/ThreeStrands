@@ -239,7 +239,10 @@ export function createDemoContacts(sources: ContactsSources, seed: { contacts: D
       const members = profiles.filter((p) => group.memberIds.includes(p.id) || selectedIds.includes(p.id));
       const people = new Map(members.flatMap((p) => p.addresses.map((address) => [address.toLowerCase(), p.id] as const)));
       const relations = relatedContacts(undefined, [...emails, ...members.flatMap((p) => p.addresses)], people);
-      const ranked = profiles.filter((p) => !group.memberIds.includes(p.id) && !suppressedContacts.has(p.addresses[0])).flatMap((p) => {
+      const ranked = profiles.filter((p) => {
+        const primary = p.addresses[0];
+        return !group.memberIds.includes(p.id) && (primary === undefined || !suppressedContacts.has(primary));
+      }).flatMap((p) => {
         const best = p.addresses.filter((email) => !suppressedContacts.has(email)).map((email) => relations.get(email)).filter((item) => item != null).sort(compareRelations)[0];
         return best ? [{ id: p.id, favorite: p.favorite, ...best }] : [];
       });
@@ -313,7 +316,7 @@ export function createDemoContacts(sources: ContactsSources, seed: { contacts: D
       const needle = query.trim().toLocaleLowerCase();
       const phoneNeedle = /^[\d\s\-().+]+$/.test(needle) && /\d/.test(needle) ? needle.replace(/[\s\-().+]/g, "") : "";
       return structuredClone(values.filter((profile) => !needle || `${profile.displayName ?? ""} ${profile.addresses.join(" ")} ${profile.company ?? ""} ${profile.phone ?? ""} ${profile.role ?? ""} ${profile.location ?? ""} ${profile.bio ?? ""} ${profile.notes ?? ""}`.toLocaleLowerCase().includes(needle) || (!!phoneNeedle && !!profile.phone && profile.phone.replace(/[\s\-().+]/g, "").toLocaleLowerCase().includes(phoneNeedle)))
-        .sort((a,b) => Number(b.favorite)-Number(a.favorite) || (b.lastInteractedAt ?? "").localeCompare(a.lastInteractedAt ?? "") || (a.displayName ?? a.addresses[0]).localeCompare(b.displayName ?? b.addresses[0])).slice(0,limit));
+        .sort((a,b) => Number(b.favorite)-Number(a.favorite) || (b.lastInteractedAt ?? "").localeCompare(a.lastInteractedAt ?? "") || (a.displayName ?? a.addresses[0] ?? "").localeCompare(b.displayName ?? b.addresses[0] ?? "")).slice(0,limit));
     },
     async resolveContactIds(emails) {
       const owners: Record<string, string> = {};
@@ -665,7 +668,10 @@ export function createDemoContacts(sources: ContactsSources, seed: { contacts: D
           .filter((profile) => profile.displayName?.trim().toLocaleLowerCase() === folded)
           .flatMap((profile) => profile.addresses.map((item) => item.toLocaleLowerCase()))
           .filter((item) => item !== address).slice(0, 3) : [],
-        knownDomains: [...new Set([...knownAddresses].map((item) => item.split("@")[1]).filter(Boolean))].sort(),
+        knownDomains: [...new Set([...knownAddresses].flatMap((item) => {
+          const domain = item.split("@")[1];
+          return domain ? [domain] : [];
+        }))].sort(),
         deliveryPatterns: structuredClone(deliveryPatterns.filter((pattern) => pattern.accountId === sources.threads().find((thread) => thread.id === current?.threadId)?.accountId && pattern.requester === address)),
       };
     },

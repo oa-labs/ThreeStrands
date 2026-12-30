@@ -14,9 +14,11 @@ function meetingParts(tokens: Token[]) {
   let title: Token[] = [];
   for (let index = 0; index < tail.length; index++) {
     const token = tail[index];
+    if (!token) continue;
     if (token.type === "text" && token.raw.startsWith(" for ")) {
       const text = token.text.slice(5);
-      title = [...(text ? [{ ...token, text, raw: token.raw.slice(5) }] : []), ...tail.slice(index + 1)];
+      const trimmed: Token = { ...token, type: "text", text, raw: token.raw.slice(5) };
+      title = [...(text ? [trimmed] : []), ...tail.slice(index + 1)];
       break;
     }
     if (token.type !== "text" || token.raw !== (attendees.length ? ", " : " met with ")) return;

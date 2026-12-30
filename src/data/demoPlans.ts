@@ -158,10 +158,12 @@ export function createDemoPlans(sources: Sources): Pick<MailClient, "dailyPlan" 
       }));
       const checkIns = async () => (await sources.contacts()).filter((profile) => !profile.id.startsWith("derived:") && profile.keepInTouchDueAt && profile.addresses.length && localDay(new Date(profile.keepInTouchDueAt)) <= date)
         .sort((a, b) => Date.parse(a.keepInTouchDueAt!) - Date.parse(b.keepInTouchDueAt!))
-        .map((profile) => {
-          const reference: NoteReference = { version: 1, kind: "contact", id: normalizeContactAddress(profile.addresses[0]), contact: profile.id };
-          const title = profile.displayName?.trim() || profile.addresses[0];
-          return { ...base(planItemKey(reference), title, "keepInTouch", link(reference, title)), due: profile.keepInTouchDueAt, contactId: profile.id };
+        .flatMap((profile) => {
+          const address = profile.addresses[0];
+          if (!address) return [];
+          const reference: NoteReference = { version: 1, kind: "contact", id: normalizeContactAddress(address), contact: profile.id };
+          const title = profile.displayName?.trim() || address;
+          return [{ ...base(planItemKey(reference), title, "keepInTouch", link(reference, title)), due: profile.keepInTouchDueAt, contactId: profile.id }];
         });
       const rank: PlanCandidateReason[] = ["overdue", "dueToday", "inProgress", "waiting"];
       let all: PlanCandidate[];

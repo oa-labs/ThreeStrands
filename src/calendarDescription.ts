@@ -40,7 +40,8 @@ export function calendarInvitationDetails(location: string | null, description: 
   const text = description ? calendarDescriptionText(description) : "";
   const lines = text.split("\n");
   const joinLine = lines.findIndex((line) => /^(?:Join(?: with [^:\n]+)?|Meeting link|Video call):\s*https?:\/\/\S+\s*$/i.test(line.trim()));
-  const written = joinLine < 0 ? null : lines[joinLine].trim().replace(/^[^:]+:\s*/, "");
+  const joinLineText = joinLine < 0 ? undefined : lines[joinLine];
+  const written = joinLineText === undefined ? null : joinLineText.trim().replace(/^[^:]+:\s*/, "");
   const joinUrl = safeWebUrl(written);
   if (!joinUrl) return { location: location ?? "", description: text, joinUrl: null };
   // Only remove an identical URL token. A different path, query, or trailing text stays intact.

@@ -208,6 +208,7 @@ export function createDemoTasks(sources: TasksSources): Pick<MailClient,
       const index = sources.tasks().findIndex((task) => task.id === request.id);
       if (index === -1) throw new Error("Task not found");
       const current = sources.tasks()[index];
+      if (!current) throw new Error("Task not found");
       if (request.goalId !== undefined) ensureGoalLink(current.accountId, request.goalId);
       const next: ThreadTask = {
         ...current,
@@ -288,7 +289,7 @@ export function createDemoTasks(sources: TasksSources): Pick<MailClient,
       }
       const nextDue = current.dueValue ? new Date(current.dueValue) : new Date();
       if (current.dueKind === "date") {
-        const [year, month, day] = (current.dueValue ?? "").split("-").map(Number);
+        const [year = 0, month = 1, day = 1] = (current.dueValue ?? "").split("-").map(Number);
         nextDue.setFullYear(year, month - 1, day);
         nextDue.setHours(12, 0, 0, 0);
       }

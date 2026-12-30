@@ -42,7 +42,7 @@ export function activeDayChoice(choice: DayChoice | null, today: string): DayCho
 /** A stored day as a local midnight, or null when it isn't a real date. */
 export function localDay(value: string): Date | null {
   if (!DAY.test(value)) return null;
-  const [year, month, day] = value.split("-").map(Number);
+  const [year = 0, month = 1, day = 1] = value.split("-").map(Number);
   const date = new Date(year, month - 1, day);
   return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day ? date : null;
 }

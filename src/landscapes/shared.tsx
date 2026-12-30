@@ -136,8 +136,8 @@ export function CloudLayer({ palette, phase, seed }: { palette: Palette; phase: 
   // Two high banks framing the text, then a thin shelf of haze at the horizon.
   return <g opacity={phase === "day" ? 0.9 : phase === "dusk" ? 0.48 : 0.25} fill={palette.cloud}>
     {[0, 1, 2].map(i => {
-      const x = [110, 1120, 240][i] + hash01(seed + i) * 64;
-      const y = [87, 190, 248][i] + hash01(seed * 5 + i) * 45;
+      const x = ([110, 1120, 240][i] ?? 0) + hash01(seed + i) * 64;
+      const y = ([87, 190, 248][i] ?? 0) + hash01(seed * 5 + i) * 45;
       const s = 0.76 + hash01(seed * 7 + i) * 0.45;
       return <g key={i} transform={`translate(${x} ${y}) scale(${i === 1 ? -s : s} ${i === 2 ? 0.42 : s})`}
         fill={i === 2 && phase === "day" ? mix(palette.cloud, palette.horizon, 40) : undefined}

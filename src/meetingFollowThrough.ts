@@ -88,12 +88,13 @@ function validateSummaryLines(raw: string | null | undefined): { structured: boo
   if (!raw) return null;
   const normalized = raw.replace(/\r\n/g, "\n");
   const nonEmpty = normalized.split("\n").map((line) => line.trim()).filter(Boolean);
-  if (!nonEmpty.length) return null;
+  const first = nonEmpty[0];
+  if (!first) return null;
   const structured = normalized.includes("\n")
-    || nonEmpty[0].startsWith("- ")
-    || nonEmpty[0].startsWith("* ")
-    || nonEmpty[0].startsWith("• ")
-    || nonEmpty[0].startsWith("**");
+    || first.startsWith("- ")
+    || first.startsWith("* ")
+    || first.startsWith("• ")
+    || first.startsWith("**");
   if (!structured) {
     const out = collapse(normalized);
     if ([...out].length > MAX_FOLLOW_THROUGH_SUMMARY_CHARS) throw new Error(`Shorten the summary to ${MAX_FOLLOW_THROUGH_SUMMARY_CHARS} characters or fewer.`);
@@ -115,14 +116,14 @@ function validateSummaryLines(raw: string | null | undefined): { structured: boo
 function checkedSummaryLinesIndented(raw: string | null | undefined, baseIndent: string): string[] {
   const validated = validateSummaryLines(raw);
   if (!validated) return [];
-  if (!validated.structured) return [`${baseIndent}- Summary: ${escapeMarkdownText(validated.lines[0])}`];
+  if (!validated.structured) return [`${baseIndent}- Summary: ${escapeMarkdownText(validated.lines[0] ?? "")}`];
 
   const out: string[] = [];
   let hasParent = false;
   for (const [index, line] of validated.lines.entries()) {
     const bulletMatch = /^(?:- |\* |• )(.*)$/.exec(line);
     if (bulletMatch) {
-      const safe = sanitizeSummaryLine(bulletMatch[1]);
+      const safe = sanitizeSummaryLine(bulletMatch[1] ?? "");
       if (!safe) continue;
       out.push(hasParent ? `${baseIndent}  - ${safe}` : `${baseIndent}- ${safe}`);
     } else {
@@ -152,14 +153,14 @@ export function summaryNoteMarkdown(raw: string): string {
 function checkedSummaryHeadings(raw: string | null | undefined): string[] {
   const validated = validateSummaryLines(raw);
   if (!validated) return [];
-  if (!validated.structured) return [escapeMarkdownText(validated.lines[0])];
+  if (!validated.structured) return [escapeMarkdownText(validated.lines[0] ?? "")];
 
   const out: string[] = [];
   let lastWasBullet = false;
   for (const [index, line] of validated.lines.entries()) {
     const bulletMatch = /^(?:- |\* |• )(.*)$/.exec(line);
     if (bulletMatch) {
-      const safe = sanitizeSummaryLine(bulletMatch[1]);
+      const safe = sanitizeSummaryLine(bulletMatch[1] ?? "");
       if (!safe) continue;
       if (out.length && !lastWasBullet) out.push("");
       out.push(`- ${safe}`);
@@ -285,7 +286,7 @@ export function isSectionLine(line: string): boolean {
 
 function isLabeledFollowThroughItem(line: string): boolean {
   const match = /^[ \t]*(?:[-+*]|\d+[.)])[ \t]+(.*)$/.exec(line);
-  return Boolean(match && match[1].trimStart().startsWith(FOLLOW_THROUGH_LABEL));
+  return Boolean(match && (match[1] ?? "").trimStart().startsWith(FOLLOW_THROUGH_LABEL));
 }
 
 function sectionDate(line: string): string | null {
@@ -296,10 +297,11 @@ function sectionDate(line: string): string | null {
 }
 
 function childIndentOf(body: string, start: number): string {
-  const itemLine = body.slice(start).split("\n")[0];
+  const itemLine = body.slice(start).split("\n")[0] ?? "";
   const match = /^([ \t]*)(\S+)([ \t]+)/.exec(itemLine);
   if (!match) throw new Error("Invalid meeting line");
-  return `${match[1]}${" ".repeat(match[2].length + match[3].length)}`;
+  const [, leadingIndent = "", marker = "", spacing = ""] = match;
+  return `${leadingIndent}${" ".repeat(marker.length + spacing.length)}`;
 }
 
 /** Follow-through sections inside this occurrence's meeting blocks; mirrors
@@ -315,6 +317,7 @@ export function followThroughSections(body: string, occurrence: NoteReference): 
     let fence: { mark: string; run: number } | null = null;
     for (let at = first; at < all.length; at++) {
       const line = all[at];
+      if (!line) break;
       if (line.start >= block.end) break;
       const run = fenceRun(line.text);
       if (fence) {
@@ -335,6 +338,7 @@ export function followThroughSections(body: string, occurrence: NoteReference): 
         let innerFence: { mark: string; run: number } | null = null;
         for (let j = at + 1; j < all.length; j++) {
           const next = all[j];
+          if (!next) break;
           if (next.start >= block.end) break;
           const nextRun = fenceRun(next.text);
           if (innerFence) {
@@ -425,7 +429,7 @@ export function insertFollowThrough(
   if (!isDate(date)) throw new Error("Invalid date");
   const blocks = occurrenceBlocks(body, occurrence).filter((block) => block.kind === "excerpt");
   const meetingBullet = blocks.find((block) => {
-    const firstLine = body.slice(block.start).split("\n")[0];
+    const firstLine = body.slice(block.start).split("\n")[0] ?? "";
     return isListItem(firstLine) && !isSectionLine(firstLine);
   });
   let at: number, chunk: string;
@@ -600,7 +604,7 @@ export function itemsFromSection(text: string): FollowThroughItem[] {
     // A valid AI origin marker may sit anywhere in the trailing comment
     // run (before the task id, or before a follow-through marker); an
     // escaped one is typed text.
-    let trailing = match[1];
+    let trailing = match[1] ?? "";
     let hasOrigin = false;
     for (;;) {
       const comment = /[ \t]*<!--[\s\S]*?-->[ \t]*$/.exec(trailing);
@@ -612,8 +616,8 @@ export function itemsFromSection(text: string): FollowThroughItem[] {
     }
     const line = trailing.trim();
     const link = /^\[((?:\\.|[^\]\\])*)\]\((threestrands:task\/[^)]+)\)$/.exec(line);
-    const linked = link ? parseNoteReference(link[2]) : null;
-    if (link && linked) items.push({ kind: "link", task: linked, title: unescape(link[1]) });
+    const linked = link ? parseNoteReference(link[2] ?? "") : null;
+    if (link && linked) items.push({ kind: "link", task: linked, title: unescape(link[1] ?? "") });
     else if (/^\([ xX]\)\s/.test(line)) items.push(hasOrigin ? { kind: "task", text: unescape(line.slice(4)), origin: "ai" } : { kind: "task", text: unescape(line.slice(4)) });
     else if (/^\[[ xX]\]\s/.test(line)) items.push({ kind: "checklist", text: unescape(line.slice(4)) });
     else if (line.startsWith("Decision: ")) items.push({ kind: "decision", text: unescape(line.slice(10)) });

@@ -13,7 +13,8 @@ const composeHintLabels: [id: string, label: string][] = [["draft.calendar", "Ca
 /** Compose shortcuts that work from inside the draft, shown while nothing is selected. */
 export function ComposeShortcutHints() {
   return <span className="compose-format-hints" aria-label="Compose shortcuts">{composeHintLabels.map(([id, label]) => {
-    const key = commands.find((command) => command.id === id)!.keys[0];
+    const key = commands.find((command) => command.id === id)?.keys[0];
+    if (key === undefined) return null;
     return <span key={id}>{label} <kbd>{formatShortcut(key)}</kbd></span>;
   })}</span>;
 }

@@ -324,7 +324,7 @@ export function createDemoMail(
       return starred.slice(0, 32).flatMap((thread) => {
         const message = messagesFor(thread).at(-1);
         if (!message || message.sentByAccount || normalize(message.sender) === thread.accountId.toLowerCase()
-          || message.recipients.length !== 1 || normalize(message.recipients[0]) !== thread.accountId.toLowerCase()
+          || message.recipients.length !== 1 || normalize(message.recipients[0] ?? "") !== thread.accountId.toLowerCase()
           || message.unsubscribe || message.attachments.some((part) => part.mimeType === "text/calendar" || /\.ics$/i.test(part.filename))) return [];
         const text = collapseQuotedHistoryText(message.bodyText) ?? message.bodyText;
         const excerpt = text.match(/(?:^|[.!?\n])\s*((?:please (?:reply|respond|confirm|let me know|get back to me)|(?:can|could|would) you (?:confirm|tell me|let me know|reply))\b[^.!?\n]*[.!?]?)/i)?.[1];
