@@ -1190,31 +1190,58 @@ impl ImapProvider {
         // reset test mirrors the decision's, as before), and a chunked
         // mailbox's backfill read happens only while chunked.
         let now = (self.now)();
-        // The COVERAGE EPOCH this successful visit belongs to (Slice 5b-2):
-        // stable during a poll — only the end-of-poll
-        // `advance_coverage_epoch_if_complete` changes it.
-        let epoch = self.store.complete_walks().map_err(db_err)? as i64;
-        let local_uidvalidity_pre = self.store.location_uidvalidity(mailbox).map_err(db_err)?;
-        let uidvalidity_changed =
-            matches!(local_uidvalidity_pre, Some(stored) if stored != server_uidvalidity);
-        let stored = self.store.mailbox_sync_state(mailbox).map_err(db_err)?;
-        let backfill_incomplete = is_chunked
-            && policy::sent_backfill_incomplete(
-                self.store.sent_backfill_low_uid(mailbox).map_err(db_err)?,
-            );
-        let has_expired_pins = !uidvalidity_changed
-            && !self
-                .store
-                .expired_pins(mailbox, server_uidvalidity, policy::search_pin_cutoff(now))
-                .map_err(db_err)?
-                .is_empty();
         // The server's HIGHESTMODSEQ (see `decide_mailbox_sweep`).
         let server_modseq = status
             .highest_modseq
             .filter(|_| session.supports_condstore())
             .and_then(|modseq| i64::try_from(modseq).ok())
             .filter(|modseq| *modseq > 0);
-        let stored_modseq = self.store.mailbox_modseq(mailbox).map_err(db_err)?;
+        // The sweep-facts store reads run as one blocking job, in the
+        // original read order and with the same short-circuits: the epoch
+        // (the COVERAGE EPOCH this visit belongs to — stable during a poll,
+        // only the end-of-poll `advance_coverage_epoch_if_complete` changes
+        // it), local UIDVALIDITY/cadence state, the chunked-backfill flag
+        // (chunked mailboxes only) and the expired-pin probe (skipped on a
+        // UIDVALIDITY reset), then the stored modseq.
+        let store = self.store.clone();
+        let name = mailbox.to_owned();
+        let (
+            epoch,
+            local_uidvalidity_pre,
+            stored,
+            backfill_incomplete,
+            has_expired_pins,
+            stored_modseq,
+        ) = mail_work::run(move || {
+            let epoch = store.complete_walks().map_err(db_err)? as i64;
+            let local_uidvalidity_pre = store.location_uidvalidity(&name).map_err(db_err)?;
+            let reset = matches!(
+                local_uidvalidity_pre,
+                Some(stored_uidvalidity) if stored_uidvalidity != server_uidvalidity
+            );
+            let stored = store.mailbox_sync_state(&name).map_err(db_err)?;
+            let backfill_incomplete = is_chunked
+                && policy::sent_backfill_incomplete(
+                    store.sent_backfill_low_uid(&name).map_err(db_err)?,
+                );
+            let has_expired_pins = !reset
+                && !store
+                    .expired_pins(&name, server_uidvalidity, policy::search_pin_cutoff(now))
+                    .map_err(db_err)?
+                    .is_empty();
+            let stored_modseq = store.mailbox_modseq(&name).map_err(db_err)?;
+            Ok((
+                epoch,
+                local_uidvalidity_pre,
+                stored,
+                backfill_incomplete,
+                has_expired_pins,
+                stored_modseq,
+            ))
+        })
+        .await?;
+        let uidvalidity_changed =
+            matches!(local_uidvalidity_pre, Some(stored) if stored != server_uidvalidity);
         let facts = MailboxSweepFacts {
             now,
             epoch,
@@ -1283,50 +1310,53 @@ impl ImapProvider {
         // and, once released, no longer protects its UID — it drops from the
         // effective set, so an out-of-window evicting location ages out
         // normally. Re-acquiring (the acquire path) refreshes `pinned_at`.
-        let mut pin_releases: Vec<(String, i64, i64)> = Vec::new();
-        let effective_pins: std::collections::BTreeSet<u32> = if uidvalidity_changed {
-            // Reset: drop every pin under the OLD incarnation. The local UID's
-            // uidvalidity (what we stored) is the incarnation whose pins die.
-            if let Some(old_uidvalidity) = local_uidvalidity {
-                for uid in self
-                    .store
-                    .pinned_uids(mailbox, old_uidvalidity)
-                    .map_err(db_err)?
-                {
-                    pin_releases.push((mailbox.to_string(), old_uidvalidity, uid as i64));
+        // The pin reads run as one blocking job, in the original order:
+        // a UIDVALIDITY reset drops every pin under the OLD incarnation
+        // (the local UID's uidvalidity — what we stored — is the incarnation
+        // whose pins die) and the effective set is empty; otherwise expired
+        // pins are released, and the effective set is the live pins plus
+        // active snoozes (which retain their locations independently of
+        // search-pin TTLs/caps; expunges still remove a location, and
+        // cancellation or return releases this workflow hold next round).
+        let store = self.store.clone();
+        let name = mailbox.to_owned();
+        let (pin_releases, effective_pins) = mail_work::run(move || {
+            let mut pin_releases: Vec<(String, i64, i64)> = Vec::new();
+            let effective_pins = if uidvalidity_changed {
+                if let Some(old_uidvalidity) = local_uidvalidity {
+                    for uid in store.pinned_uids(&name, old_uidvalidity).map_err(db_err)? {
+                        pin_releases.push((name.clone(), old_uidvalidity, uid as i64));
+                    }
                 }
-            }
-            std::collections::BTreeSet::new()
-        } else {
-            let cutoff = policy::search_pin_cutoff(now);
-            let expired: std::collections::BTreeSet<u32> = self
-                .store
-                .expired_pins(mailbox, server_uidvalidity, cutoff)
-                .map_err(db_err)?
-                .into_iter()
-                .collect();
-            for uid in &expired {
-                pin_releases.push((mailbox.to_string(), server_uidvalidity, *uid as i64));
-            }
-            let all_pins: std::collections::BTreeSet<u32> = self
-                .store
-                .pinned_uids(mailbox, server_uidvalidity)
-                .map_err(db_err)?
-                .into_iter()
-                .collect();
-            // Effective = pinned AND not expired.
-            let mut effective: std::collections::BTreeSet<u32> =
-                all_pins.difference(&expired).copied().collect();
-            // Active snoozes retain their locations independently of search
-            // pin TTLs/caps. Expunges still remove a location; cancellation or
-            // return releases this workflow hold on the next round.
-            effective.extend(
-                self.store
-                    .snoozed_uids(mailbox, server_uidvalidity)
-                    .map_err(db_err)?,
-            );
-            effective
-        };
+                std::collections::BTreeSet::new()
+            } else {
+                let cutoff = policy::search_pin_cutoff(now);
+                let expired: std::collections::BTreeSet<u32> = store
+                    .expired_pins(&name, server_uidvalidity, cutoff)
+                    .map_err(db_err)?
+                    .into_iter()
+                    .collect();
+                for uid in &expired {
+                    pin_releases.push((name.clone(), server_uidvalidity, *uid as i64));
+                }
+                let all_pins: std::collections::BTreeSet<u32> = store
+                    .pinned_uids(&name, server_uidvalidity)
+                    .map_err(db_err)?
+                    .into_iter()
+                    .collect();
+                // Effective = pinned AND not expired, plus active snoozes.
+                let mut effective: std::collections::BTreeSet<u32> =
+                    all_pins.difference(&expired).copied().collect();
+                effective.extend(
+                    store
+                        .snoozed_uids(&name, server_uidvalidity)
+                        .map_err(db_err)?,
+                );
+                effective
+            };
+            Ok((pin_releases, effective_pins))
+        })
+        .await?;
 
         // 3. The server's UIDs. With CONDSTORE and unchanged EXISTS/UIDNEXT
         // no message arrived or was expunged since the last round, so the
@@ -1447,7 +1477,10 @@ impl ImapProvider {
                 let prior = if delta.uidvalidity_reset {
                     None
                 } else {
-                    self.store.sent_backfill_low_uid(mailbox).map_err(db_err)?
+                    let store = self.store.clone();
+                    let name = mailbox.to_owned();
+                    mail_work::run(move || store.sent_backfill_low_uid(&name).map_err(db_err))
+                        .await?
                 };
                 sent_backfill_write = Some(Some(chunked_backfill_low_uid(
                     prior,
