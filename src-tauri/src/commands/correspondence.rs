@@ -111,29 +111,41 @@ pub(crate) async fn create_draft(
         .await
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DraftHandoffArgs {
+    pub handoff_id: String,
+    pub account: String,
+    pub mode: String,
+    pub source_id: Option<String>,
+    pub to: String,
+    pub cc: String,
+    pub subject: String,
+    pub body: String,
+}
+
 #[tauri::command]
 pub(crate) async fn draft_handoff(
+    handoff: DraftHandoffArgs,
     state: State<'_, AppState>,
     activity: State<'_, sync::SyncActivity>,
-    handoff_id: String,
-    account: String,
-    mode: String,
-    source_id: Option<String>,
-    to: String,
-    cc: String,
-    subject: String,
-    body: String,
 ) -> AppResult<DraftHandoff> {
     let _user = activity.user_work();
     let seed = HandoffSeed {
-        to,
-        cc,
-        subject,
-        body,
+        to: handoff.to,
+        cc: handoff.cc,
+        subject: handoff.subject,
+        body: handoff.body,
     };
     state
         .correspondence
-        .draft_handoff(&handoff_id, &account, &mode, source_id, seed)
+        .draft_handoff(
+            &handoff.handoff_id,
+            &handoff.account,
+            &handoff.mode,
+            handoff.source_id,
+            seed,
+        )
         .await
 }
 

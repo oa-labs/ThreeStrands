@@ -37,11 +37,8 @@ export type AiConfigCommand =
   | "ai_suggest_note_layout"
   | "ai_generate_reply"
   | "ai_verify_commitments"
-  | "summarize_recording";
-
-/** Commands outside `ai.rs` that keep the flat provider/model/endpoint/
- * customEndpointId/reasoning/control fields. */
-export type AiFlatCommand = "prepare_meeting_brief";
+  | "summarize_recording"
+  | "prepare_meeting_brief";
 
 function nestedConfigPayload(
   args: Record<string, unknown>,
@@ -62,7 +59,7 @@ function nestedConfigPayload(
 
 /** Retain the native promise until cancellation is acknowledged; rejecting a
  * webview promise alone cannot abort a provider request. No payloads are kept. */
-async function invokeAiRequest<T>(command: string, args: Record<string, unknown>, owner: string | undefined, nested: boolean): Promise<T> {
+async function invokeAiRequest<T>(command: string, args: Record<string, unknown>, owner: string | undefined): Promise<T> {
   const requestId = crypto.randomUUID();
   const request = args.request as { threadId?: string; sourceMessageId?: string } | undefined;
   const target = owner ?? (args.threadId as string | undefined) ?? request?.threadId ?? request?.sourceMessageId ?? (args.id as string | undefined) ?? null;
@@ -82,11 +79,7 @@ async function invokeAiRequest<T>(command: string, args: Record<string, unknown>
     price: price ?? null,
     ...(effectiveCustomEndpointId ? { customEndpointId: effectiveCustomEndpointId } : {}),
   };
-  const payload = nested
-    ? nestedConfigPayload(args, defaultCustomEndpointId, control)
-    : defaultCustomEndpointId
-      ? { ...args, customEndpointId: defaultCustomEndpointId, control }
-      : { ...args, control };
+  const payload = nestedConfigPayload(args, defaultCustomEndpointId, control);
   pending = [...pending, { requestId, command, owner: target }]; publish();
   try {
     return await invokeWithPolicy<T>(command, payload, WAIT_FOR_NATIVE_COMPLETION);
@@ -96,11 +89,7 @@ async function invokeAiRequest<T>(command: string, args: Record<string, unknown>
 }
 
 export function invokeAi<T>(command: AiConfigCommand, args: Record<string, unknown>, owner?: string): Promise<T> {
-  return invokeAiRequest(command, args, owner, true);
-}
-
-export function invokeAiFlat<T>(command: AiFlatCommand, args: Record<string, unknown>, owner?: string): Promise<T> {
-  return invokeAiRequest(command, args, owner, false);
+  return invokeAiRequest(command, args, owner);
 }
 export function cancelAiRequest(requestId: string): Promise<void> { return invoke("cancel_ai_request", { requestId }); }
 const demoSnapshot: AiRequestSnapshot = { policy: { dailyBudgetUsd: null }, day: "", chargedUsd: 0, active: [], records: [], maxConcurrent: 2, maxPending: 8 };

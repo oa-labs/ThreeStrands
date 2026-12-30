@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 import { invoke } from "@tauri-apps/api/core";
 import { AiCancelButton, AiRequestControls } from "./AiRequestControls";
-import { invokeAi, invokeAiFlat, testAiConnection } from "./aiRequests";
+import { invokeAi, testAiConnection } from "./aiRequests";
 import { saveAiCatalogPrices, saveAiCustomEndpointId, saveAiPrice } from "./aiSettings";
 import { installTauriInternals } from "./test/tauriInternals";
 
@@ -85,18 +85,20 @@ describe("native AI request controls", () => {
       config: { customEndpointId: "explicit", control: { customEndpointId: "explicit", price: { inputPerMillion: 5, outputPerMillion: 10 } } },
     });
   });
-  it("keeps the flat payload for the remaining legacy command", async () => {
+  it("nests the config for prepare_meeting_brief and keeps reference top-level", async () => {
     vi.mocked(invoke).mockResolvedValue(undefined);
     saveAiCustomEndpointId("default-endpoint");
-    await invokeAiFlat("prepare_meeting_brief", { reference: { kind: "event", id: "evt-1" }, provider: "custom", model: "m", endpoint: null, reasoning: "off" });
+    await invokeAi("prepare_meeting_brief", { reference: { kind: "event", id: "evt-1" }, provider: "custom", model: "m", endpoint: null, reasoning: "off" });
     expect(invoke).toHaveBeenLastCalledWith("prepare_meeting_brief", {
       reference: { kind: "event", id: "evt-1" },
-      provider: "custom",
-      model: "m",
-      endpoint: null,
-      reasoning: "off",
-      customEndpointId: "default-endpoint",
-      control: { requestId: expect.any(String), price: null, customEndpointId: "default-endpoint" },
+      config: {
+        provider: "custom",
+        model: "m",
+        endpoint: null,
+        customEndpointId: "default-endpoint",
+        reasoning: "off",
+        control: { requestId: expect.any(String), price: null, customEndpointId: "default-endpoint" },
+      },
     });
   });
   it("nests the config for summarize_recording and keeps id and options top-level", async () => {

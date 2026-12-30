@@ -90,10 +90,10 @@ describe("native AI request payloads", () => {
     }
   });
 
-  it("keeps the meeting brief request flat", async () => {
+  it("nests the meeting brief invocation options under config", async () => {
     const reference = { version: 1 as const, kind: "event" as const, id: "evt", account: "me@example.com", calendar: "work" };
     await client.prepareMeetingBrief(reference, null, null, "rev-1", "openai", "gpt-4o", null, "off");
-    expect(sent("prepare_meeting_brief")).toEqual({ control: { requestId: expect.any(String), price: null }, reference, mailScope: null, selection: null, expectedPayloadRevision: "rev-1", provider: "openai", model: "gpt-4o", endpoint: null, reasoning: "off" });
+    expect(sent("prepare_meeting_brief")).toEqual({ reference, mailScope: null, selection: null, expectedPayloadRevision: "rev-1", config: { provider: "openai", model: "gpt-4o", endpoint: null, reasoning: "off", control: { requestId: expect.any(String), price: null } } });
   });
 });
 
@@ -173,7 +173,7 @@ describe("native account requests", () => {
     expect(invoke).toHaveBeenLastCalledWith("undo_meeting_follow_through", { operationId: "op" });
     const handoff = { handoffId: "h", account: "me@example.com", mode: "new" as const, sourceId: null, to: "a@example.org", cc: "", subject: "S", body: "B" };
     await client.draftHandoff(handoff);
-    expect(invoke).toHaveBeenLastCalledWith("draft_handoff", handoff);
+    expect(invoke).toHaveBeenLastCalledWith("draft_handoff", { handoff });
     await client.draftHandoffStatus("h");
     expect(invoke).toHaveBeenLastCalledWith("draft_handoff_status", { handoffId: "h" });
     await client.dailyPlan("2026-11-16");
