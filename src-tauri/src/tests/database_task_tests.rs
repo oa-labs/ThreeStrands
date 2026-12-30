@@ -10,11 +10,6 @@ async fn database_work_runs_off_the_async_worker() {
     assert_ne!(database_thread, async_thread);
 }
 
-/// Tauri runs plain `#[tauri::command] fn` handlers on the main thread,
-/// which also services WebView input and painting. A command that waits
-/// on the shared database lock there freezes the window, so only
-/// commands that must stay on the main thread (native file dialogs) or do
-/// trivial in-memory work may be synchronous.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn contended_database_tasks_serialize_without_losing_updates() {
     use std::collections::HashSet;
@@ -52,9 +47,16 @@ async fn contended_database_tasks_serialize_without_losing_updates() {
     assert!(thread_ids.lock().unwrap().len() > 1);
 }
 
+/// Tauri runs plain `#[tauri::command] fn` handlers on the main thread,
+/// which also services WebView input and painting. A command that waits
+/// on the shared database lock there freezes the window, so only
+/// commands that must stay on the main thread (native file dialogs) or do
+/// trivial in-memory work may be synchronous.
 #[test]
 fn only_allowlisted_commands_run_on_the_main_thread() {
     const MAIN_THREAD_COMMANDS: &[&str] = &[
+        "export_settings",
+        "preview_settings_import",
         "ai_api_key_configured",
         "set_ai_api_key",
         "recovery_status",

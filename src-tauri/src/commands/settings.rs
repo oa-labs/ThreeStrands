@@ -13,49 +13,20 @@ use crate::{
 use crate::{models, signatures, transfer};
 
 #[tauri::command]
-pub(crate) async fn export_settings(
+pub(crate) fn export_settings(
     preferences: transfer::TransferPreferences,
     password: String,
     state: State<'_, AppState>,
 ) -> AppResult<Option<String>> {
-    let database = state.database.clone();
-    let encoded =
-        run_database_task(move || transfer::build_export(&database, preferences, &password))
-            .await?;
-    let Some(file) = rfd::AsyncFileDialog::new()
-        .set_title("Export ThreeStrands settings")
-        .add_filter("ThreeStrands settings", &[transfer::EXTENSION])
-        .set_file_name("settings.threestrands-settings")
-        .save_file()
-        .await
-    else {
-        return Ok(None);
-    };
-    let path = file.path().to_path_buf();
-    let written = tokio::task::spawn_blocking(move || transfer::write_export_file(&path, &encoded))
-        .await
-        .map_err(|error| AppError::message(format!("Could not write the export: {error}")))?;
-    written.map(Some).map_err(AppError::from)
+    transfer::export(&state.database, preferences, &password).map_err(AppError::from)
 }
 
 #[tauri::command]
-pub(crate) async fn preview_settings_import(
+pub(crate) fn preview_settings_import(
     password: String,
     state: State<'_, AppState>,
 ) -> AppResult<Option<transfer::ImportPreview>> {
-    let Some(file) = rfd::AsyncFileDialog::new()
-        .set_title("Import ThreeStrands settings")
-        .add_filter("ThreeStrands settings", &[transfer::EXTENSION])
-        .pick_file()
-        .await
-    else {
-        return Ok(None);
-    };
-    let database = state.database.clone();
-    let staged = state.staged_import.clone();
-    let path = file.path().to_path_buf();
-    run_database_task(move || transfer::preview_import_path(&database, &staged, &path, &password))
-        .await
+    transfer::preview_import(&state.database, &state.staged_import, &password)
         .map_err(AppError::from)
 }
 

@@ -7,7 +7,7 @@ use crate::auth::{AccountAuth, GoogleConnection, ImapCredential, OAuthProvider};
 use crate::credentials::ImapPassword;
 use crate::db::Database;
 use crate::models::{Account, AuthStatus, MailProviderKind, SyncStatus};
-use tauri::State;
+use tauri::{Manager, State};
 
 // Phase 2 Slice 2 account-setup surface (autodiscovery, cert probe,
 // non-secret settings, test-and-save). The provider connection/sync types
@@ -21,6 +21,16 @@ use crate::{
     resolve_account, run_database_task, spawn_synced_account, AccountRegistry, AppError, AppResult,
     AppState, ConnectedAccount,
 };
+
+/// Once an account change starts it must finish its durable write and
+/// either replace or resume the poller, even if the caller is cancelled.
+pub(super) async fn run_account_change<T: Send + 'static>(
+    operation: impl std::future::Future<Output = AppResult<T>> + Send + 'static,
+) -> AppResult<T> {
+    tokio::spawn(operation)
+        .await
+        .map_err(|error| AppError::message(format!("Account change interrupted: {error}")))?
+}
 
 fn record_mail_account_with(
     database: &Database,
@@ -125,7 +135,7 @@ pub(crate) async fn disconnect_google(
         run_database_task(move || Ok::<_, crate::db::DatabaseError>(database.primary_account_id()))
             .await?
     };
-    remove_account(primary, state, app).await
+    remove_account(primary, app).await
 }
 
 #[tauri::command]
@@ -1060,6 +1070,17 @@ fn merge_imap_connection_update(
 #[tauri::command]
 pub(crate) async fn update_imap_connection(
     update: ImapConnectionUpdate,
+    app: tauri::AppHandle,
+) -> AppResult<Account> {
+    run_account_change(async move {
+        let state = app.state::<AppState>();
+        update_imap_connection_internal(update, state, app.clone()).await
+    })
+    .await
+}
+
+async fn update_imap_connection_internal(
+    update: ImapConnectionUpdate,
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> AppResult<Account> {
@@ -1180,12 +1201,12 @@ pub(crate) async fn update_imap_connection(
 }
 
 #[tauri::command]
-pub(crate) async fn remove_account(
-    email: String,
-    state: State<'_, AppState>,
-    app: tauri::AppHandle,
-) -> AppResult<()> {
-    remove_account_internal(email, state, app, false).await
+pub(crate) async fn remove_account(email: String, app: tauri::AppHandle) -> AppResult<()> {
+    run_account_change(async move {
+        let state = app.state::<AppState>();
+        remove_account_internal(email, state, app.clone(), false).await
+    })
+    .await
 }
 
 async fn remove_account_internal(
@@ -1337,6 +1358,17 @@ pub(super) const NOT_SYNC_ENROLLED: &str = "Turn on cross-device sync and finish
 #[tauri::command]
 pub(crate) async fn remove_synced_mail_account(
     email: String,
+    app: tauri::AppHandle,
+) -> AppResult<()> {
+    run_account_change(async move {
+        let state = app.state::<AppState>();
+        remove_synced_mail_account_internal(email, state, app.clone()).await
+    })
+    .await
+}
+
+async fn remove_synced_mail_account_internal(
+    email: String,
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> AppResult<()> {
@@ -1456,6 +1488,18 @@ async fn ensure_placeholder_account(state: &AppState, app: tauri::AppHandle) {
 
 #[tauri::command]
 pub(crate) async fn reconnect_account(
+    email: String,
+    oauth_client_id: Option<String>,
+    app: tauri::AppHandle,
+) -> AppResult<Account> {
+    run_account_change(async move {
+        let state = app.state::<AppState>();
+        reconnect_account_internal(email, oauth_client_id, state, app.clone()).await
+    })
+    .await
+}
+
+async fn reconnect_account_internal(
     email: String,
     oauth_client_id: Option<String>,
     state: State<'_, AppState>,
@@ -1757,6 +1801,25 @@ mod imap_setup_tests {
     use crate::{
         auth::AuthConfig, db::Database, models::MailProviderKind, startup_account_credentials,
     };
+
+    #[tokio::test]
+    async fn started_account_change_completes_after_its_caller_cancels() {
+        let (started, entered) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel();
+        let (finished, completed) = tokio::sync::oneshot::channel();
+
+        let caller = tokio::spawn(super::run_account_change(async move {
+            started.send(()).unwrap();
+            released.await.unwrap();
+            finished.send(()).unwrap();
+            Ok(())
+        }));
+        entered.await.unwrap();
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+        release.send(()).unwrap();
+        completed.await.unwrap();
+    }
 
     #[test]
     fn failed_imap_settings_write_restores_the_previous_keychain_entry() {

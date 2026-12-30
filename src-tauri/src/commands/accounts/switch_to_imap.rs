@@ -1,8 +1,8 @@
 use std::time::Duration;
 
-use tauri::State;
+use tauri::{Manager, State};
 
-use super::{register_finished_imap_account, AccountAuth, MailProviderKind};
+use super::{register_finished_imap_account, run_account_change, AccountAuth, MailProviderKind};
 use crate::db::{GmailImapSwitchPreview, SplitLabelChoice};
 use crate::models::{Account, Label};
 use crate::provider::imap::{
@@ -67,6 +67,19 @@ pub(crate) async fn preview_gmail_imap_switch(
 
 #[tauri::command]
 pub(crate) async fn switch_gmail_to_imap(
+    email: String,
+    password: String,
+    choices: Vec<SplitLabelChoice>,
+    app: tauri::AppHandle,
+) -> AppResult<Account> {
+    run_account_change(async move {
+        let state = app.state::<AppState>();
+        switch_gmail_to_imap_internal(email, password, choices, state, app.clone()).await
+    })
+    .await
+}
+
+async fn switch_gmail_to_imap_internal(
     email: String,
     password: String,
     choices: Vec<SplitLabelChoice>,

@@ -1834,22 +1834,25 @@ pub(crate) fn set_ai_diagnostic_capture(enabled: bool) -> ai::diagnostics::Snaps
     ai::diagnostics::set_capture(enabled)
 }
 
-#[tauri::command(async)]
-pub(crate) fn clear_ai_diagnostics() -> AppResult<ai::diagnostics::Snapshot> {
-    ai::diagnostics::clear().map_err(AppError::from)
+#[tauri::command]
+pub(crate) async fn clear_ai_diagnostics() -> AppResult<ai::diagnostics::Snapshot> {
+    tokio::task::spawn_blocking(ai::diagnostics::clear)
+        .await
+        .map_err(|error| AppError::message(error.to_string()))?
+        .map_err(AppError::from)
 }
 
 #[tauri::command]
 pub(crate) async fn open_logs_folder(app: tauri::AppHandle) -> AppResult<()> {
     use tauri::Manager;
     let path = app.path().app_log_dir().map_err(|e| e.to_string())?;
-    let path_for_create = path.clone();
-    tokio::task::spawn_blocking(move || std::fs::create_dir_all(&path_for_create))
-        .await
-        .map_err(|error| AppError::message(error.to_string()))?
-        .map_err(|e| e.to_string())?;
-    crate::open_external::open_path_detached(&path, None).map_err(|e| e.to_string())?;
-    Ok(())
+    tokio::task::spawn_blocking(move || {
+        std::fs::create_dir_all(&path)?;
+        crate::open_external::open_path_detached(&path, None)
+    })
+    .await
+    .map_err(|error| AppError::message(error.to_string()))?
+    .map_err(|error| AppError::message(error.to_string()))
 }
 
 #[tauri::command(async)]
