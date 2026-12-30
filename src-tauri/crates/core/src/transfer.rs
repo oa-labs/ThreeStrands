@@ -1665,18 +1665,20 @@ fn apply_import_choosing(
                 .collect()
         });
     database.import_transfer_data(
-        &payload.accounts,
+        crate::db::TransferImportData {
+            accounts: &payload.accounts,
+            split_inboxes: &payload.split_inboxes,
+            snippets: &payload.snippets,
+            contacts: &payload.contacts,
+            contact_groups: payload.contact_groups.as_deref(),
+            sender_rules: payload.sender_rules.as_deref(),
+            blocked_senders: payload.blocked_senders.as_deref(),
+            calendar_accounts: &payload.calendar_accounts,
+            retention_days: payload.retention_days,
+            signatures: payload.signatures.as_ref(),
+            signing_preferences: signing_preferences.as_deref(),
+        },
         not_here,
-        &payload.split_inboxes,
-        &payload.snippets,
-        &payload.contacts,
-        payload.contact_groups.as_deref(),
-        payload.sender_rules.as_deref(),
-        payload.blocked_senders.as_deref(),
-        &payload.calendar_accounts,
-        payload.retention_days,
-        payload.signatures.as_ref(),
-        signing_preferences.as_deref(),
     )?;
     Ok(ImportResult {
         preferences: payload.preferences,

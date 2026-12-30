@@ -12,55 +12,52 @@ fn import_transfer_preserves_local_credentials_and_marks_new_accounts_for_connec
 
     database
         .import_transfer_data(
-            &[
-                TransferAccount {
-                    email: "new@example.com".to_string(),
-                    nickname: Some("Personal".to_string()),
-                    display_name: Some("New account".to_string()),
-                    color: "#123456".to_string(),
-                    provider: "gmail".to_string(),
+            TransferImportData {
+                accounts: &[
+                    TransferAccount {
+                        email: "new@example.com".to_string(),
+                        nickname: Some("Personal".to_string()),
+                        display_name: Some("New account".to_string()),
+                        color: "#123456".to_string(),
+                        provider: "gmail".to_string(),
+                        sort_order: 0,
+                        imap: None,
+                        imap_label_bindings: Vec::new(),
+                        gmail_imap_converted: false,
+                    },
+                    TransferAccount {
+                        email: "connected@example.com".to_string(),
+                        nickname: Some("Work".to_string()),
+                        display_name: Some("Connected account".to_string()),
+                        color: "#654321".to_string(),
+                        provider: "gmail".to_string(),
+                        sort_order: 1,
+                        imap: None,
+                        imap_label_bindings: Vec::new(),
+                        gmail_imap_converted: false,
+                    },
+                ],
+                split_inboxes: &[TransferSplitInbox {
+                    id: "imported-split".to_string(),
+                    name: "Imported rule".to_string(),
+                    match_kind: "pattern".to_string(),
+                    match_value: "newsletter".to_string(),
                     sort_order: 0,
-                    imap: None,
-                    imap_label_bindings: Vec::new(),
-                    gmail_imap_converted: false,
-                },
-                TransferAccount {
-                    email: "connected@example.com".to_string(),
-                    nickname: Some("Work".to_string()),
-                    display_name: Some("Connected account".to_string()),
-                    color: "#654321".to_string(),
-                    provider: "gmail".to_string(),
-                    sort_order: 1,
-                    imap: None,
-                    imap_label_bindings: Vec::new(),
-                    gmail_imap_converted: false,
-                },
-            ],
+                    created_at: "2026-03-06T00:00:00Z".to_string(),
+                    account_id: "new@example.com".to_string(),
+                    label_bindings: Vec::new(),
+                }],
+                snippets: &[TransferSnippet {
+                    id: "imported-snippet".to_string(),
+                    name: "Imported snippet".to_string(),
+                    body: "Body".to_string(),
+                    created_at: "2026-03-06T00:00:00Z".to_string(),
+                }],
+                contacts: &[],
+                retention_days: Some(90),
+                ..Default::default()
+            },
             &Default::default(),
-            &[TransferSplitInbox {
-                id: "imported-split".to_string(),
-                name: "Imported rule".to_string(),
-                match_kind: "pattern".to_string(),
-                match_value: "newsletter".to_string(),
-                sort_order: 0,
-                created_at: "2026-03-06T00:00:00Z".to_string(),
-                account_id: "new@example.com".to_string(),
-                label_bindings: Vec::new(),
-            }],
-            &[TransferSnippet {
-                id: "imported-snippet".to_string(),
-                name: "Imported snippet".to_string(),
-                body: "Body".to_string(),
-                created_at: "2026-03-06T00:00:00Z".to_string(),
-            }],
-            &[],
-            None,
-            None,
-            None,
-            &[],
-            Some(90),
-            None,
-            None,
         )
         .unwrap();
 
@@ -115,18 +112,11 @@ fn importing_retention_replaces_a_new_installations_default_including_forever() 
         assert_eq!(database.chosen_retention_days().unwrap(), None);
         database
             .import_transfer_data(
-                &[],
+                TransferImportData {
+                    retention_days: choice,
+                    ..Default::default()
+                },
                 &Default::default(),
-                &[],
-                &[],
-                &[],
-                None,
-                None,
-                None,
-                &[],
-                choice,
-                None,
-                None,
             )
             .unwrap();
         assert_eq!(database.retention_days().unwrap(), choice);
@@ -160,23 +150,16 @@ fn import_sets_up_only_the_chosen_accounts_and_never_disconnects_one() {
 
     database
         .import_transfer_data(
-            &[
-                account("chosen@example.com"),
-                account("Skipped@example.com"),
-                account("connected@example.com"),
-                account("available@example.com"),
-            ],
+            TransferImportData {
+                accounts: &[
+                    account("chosen@example.com"),
+                    account("Skipped@example.com"),
+                    account("connected@example.com"),
+                    account("available@example.com"),
+                ],
+                ..Default::default()
+            },
             &not_here,
-            &[],
-            &[],
-            &[],
-            None,
-            None,
-            None,
-            &[],
-            None,
-            None,
-            None,
         )
         .unwrap();
 
@@ -346,18 +329,18 @@ fn a_late_settings_failure_rolls_back_every_imported_feature() {
             .unwrap();
         let import = || {
             database.import_transfer_data(
-                &accounts,
+                TransferImportData {
+                    accounts: &accounts,
+                    split_inboxes: &splits,
+                    snippets: &snippets,
+                    contacts: &contacts,
+                    contact_groups: Some(&groups),
+                    calendar_accounts: &calendar_accounts,
+                    retention_days: retention,
+                    signing_preferences: Some(&signing_preferences),
+                    ..Default::default()
+                },
                 &Default::default(),
-                &splits,
-                &snippets,
-                &contacts,
-                Some(&groups),
-                None,
-                None,
-                &calendar_accounts,
-                retention,
-                None,
-                Some(&signing_preferences),
             )
         };
         let error = import().unwrap_err();
