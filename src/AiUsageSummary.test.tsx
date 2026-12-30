@@ -1,5 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+import { invoke } from "@tauri-apps/api/core";
+import { installTauriInternals } from "./test/tauriInternals";
 import { AiUsageSummary } from "./AiUsageSummary";
 import { localDay } from "./calendarTime";
 import { readAiPrices, saveAiCatalogPrices, saveAiPrice } from "./aiSettings";
@@ -17,7 +20,13 @@ function row(overrides: Partial<AiUsageDay>): AiUsageDay {
 }
 
 describe("AiUsageSummary", () => {
-  afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); });
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+    vi.mocked(invoke).mockReset();
+    delete (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    localStorage.clear();
+  });
 
   it("shows today and the week, and estimates cost once prices are entered", async () => {
     const summary = vi.spyOn(mailClient, "aiUsageSummary").mockResolvedValue([
@@ -226,5 +235,65 @@ describe("AiUsageSummary", () => {
     vi.spyOn(mailClient, "aiUsageSummary").mockRejectedValue(new Error("Database is locked"));
     render(<AiUsageSummary provider="openai" model="gpt-4o" />);
     expect(await screen.findByRole("alert")).toHaveTextContent("Database is locked");
+  });
+
+  it("reverts the field and estimate to the previous override when the native save fails", async () => {
+    saveAiCatalogPrices("openai", [{ id: "gpt-4o", label: null, price: { inputPerMillion: 2.4, outputPerMillion: 12 } }]);
+    saveAiPrice("openai", "gpt-4o", { inputPerMillion: 2, outputPerMillion: 10 });
+    vi.spyOn(mailClient, "aiUsageSummary").mockResolvedValue([
+      row({ requests: 1, inputTokens: 1_000_000, outputTokens: 0 }),
+    ]);
+    installTauriInternals();
+    vi.mocked(invoke).mockRejectedValue(new Error("keychain locked"));
+    render(<AiUsageSummary provider="openai" model="gpt-4o" />);
+
+    const usage = screen.getByRole("region", { name: "AI usage" });
+    expect(await within(usage).findAllByText("1 request · 1M tokens · $2.00")).toHaveLength(2);
+    const group = within(usage).getByRole("group", { name: "Prices for gpt-4o" });
+    expect(within(group).getByLabelText("Input Price")).toHaveValue(2);
+
+    fireEvent.change(within(group).getByLabelText("Input Price"), { target: { value: "5" } });
+    expect(await within(usage).findByText("keychain locked")).toBeInTheDocument();
+    expect(within(usage).getAllByRole("alert")).toHaveLength(1);
+    expect(within(group).getByLabelText("Input Price")).toHaveValue(2);
+    expect(readAiPrices()).toEqual({ "openai:gpt-4o": { inputPerMillion: 2, outputPerMillion: 10 } });
+    expect(within(usage).getAllByText("1 request · 1M tokens · $2.00")).toHaveLength(2);
+  });
+
+  it("reverts the field and estimate to the catalog price when a failed save had no previous override", async () => {
+    saveAiCatalogPrices("openai", [{ id: "gpt-4o", label: null, price: { inputPerMillion: 2.4, outputPerMillion: 12 } }]);
+    vi.spyOn(mailClient, "aiUsageSummary").mockResolvedValue([
+      row({ requests: 1, inputTokens: 1_000_000, outputTokens: 0 }),
+    ]);
+    installTauriInternals();
+    vi.mocked(invoke).mockRejectedValue(new Error("disk full"));
+    render(<AiUsageSummary provider="openai" model="gpt-4o" />);
+
+    const usage = screen.getByRole("region", { name: "AI usage" });
+    expect(await within(usage).findAllByText("1 request · 1M tokens · $2.40")).toHaveLength(2);
+    const group = within(usage).getByRole("group", { name: "Prices for gpt-4o" });
+    expect(within(group).getByLabelText("Input Price")).toHaveValue(2.4);
+
+    fireEvent.change(within(group).getByLabelText("Input Price"), { target: { value: "5" } });
+    expect(await within(usage).findByText("disk full")).toBeInTheDocument();
+    expect(within(group).getByLabelText("Input Price")).toHaveValue(2.4);
+    expect(readAiPrices()).toEqual({});
+    expect(within(usage).getAllByText("1 request · 1M tokens · $2.40")).toHaveLength(2);
+  });
+
+  it("does not call native storage for a price over the native cap", async () => {
+    vi.spyOn(mailClient, "aiUsageSummary").mockResolvedValue([]);
+    installTauriInternals();
+    vi.mocked(invoke).mockResolvedValue({
+      userPrices: {},
+      catalogPrices: {},
+      catalogRefreshedAt: {},
+    });
+    render(<AiUsageSummary provider="openai" model="gpt-4o" />);
+    await screen.findByText("Today");
+
+    fireEvent.change(screen.getByLabelText("Input Price"), { target: { value: "1000001" } });
+    expect(readAiPrices()).toEqual({});
+    expect(vi.mocked(invoke)).not.toHaveBeenCalled();
   });
 });

@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import { isTauri } from "./runtime";
 import { getStorageItem, removeStorageItem, setStorageItem } from "./clientStorage";
 import { invoke } from "@tauri-apps/api/core";
+import { errorMessage } from "./errors";
 
 export const AI_PROVIDERS = [
   { id: "none", label: "None", modelPlaceholder: "", modelSuggestions: [] },
@@ -476,11 +477,16 @@ function validRate(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
+/** A price rate in native bounds (`ModelPrice::valid`): finite, >= 0, <= 1_000_000. */
+function validPriceRate(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1_000_000;
+}
+
 function validPrices(saved: Record<string, Partial<AiModelPrice>>): Record<string, AiModelPrice> {
   return Object.fromEntries(Object.entries(saved).flatMap(([key, price]) => {
-    if (!price || !validRate(price.inputPerMillion) || !validRate(price.outputPerMillion)) return [];
-    if (price.cacheReadPerMillion !== undefined && !validRate(price.cacheReadPerMillion)) return [];
-    if (price.cacheWritePerMillion !== undefined && !validRate(price.cacheWritePerMillion)) return [];
+    if (!price || !validPriceRate(price.inputPerMillion) || !validPriceRate(price.outputPerMillion)) return [];
+    if (price.cacheReadPerMillion !== undefined && !validPriceRate(price.cacheReadPerMillion)) return [];
+    if (price.cacheWritePerMillion !== undefined && !validPriceRate(price.cacheWritePerMillion)) return [];
     return [[key, {
       inputPerMillion: price.inputPerMillion,
       outputPerMillion: price.outputPerMillion,
@@ -558,7 +564,14 @@ export type AiPricesSnapshot = {
   effectivePrices: Record<string, AiModelPrice>;
   catalogRefreshedAt: Record<string, number>;
   version: number;
+  /** Last native price-sync failure, or null once a write confirms. */
+  syncError: string | null;
+  /** Bumped on every newly reported sync failure, so identical repeats still re-render. */
+  syncErrorSeq: number;
 };
+
+let priceSyncError: string | null = null;
+let priceSyncErrorSeq = 0;
 
 function notifyAiPriceListeners(): void {
   pricesVersion += 1;
@@ -575,7 +588,7 @@ function aiPricesSnapshot(): AiPricesSnapshot {
   const userPrices = readAiPrices();
   const catalogPrices = readAiCatalogPrices();
   const catalogRefreshedAt = readAiCatalogRefreshedAt();
-  const key = `${pricesVersion}|${JSON.stringify(userPrices)}|${JSON.stringify(catalogPrices)}|${JSON.stringify(catalogRefreshedAt)}`;
+  const key = `${pricesVersion}|${priceSyncErrorSeq}|${priceSyncError ?? ""}|${JSON.stringify(userPrices)}|${JSON.stringify(catalogPrices)}|${JSON.stringify(catalogRefreshedAt)}`;
   if (cachedPricesSnapshot && cachedPricesKey === key) return cachedPricesSnapshot;
   cachedPricesSnapshot = {
     userPrices,
@@ -583,6 +596,8 @@ function aiPricesSnapshot(): AiPricesSnapshot {
     effectivePrices: { ...catalogPrices, ...userPrices },
     catalogRefreshedAt,
     version: pricesVersion,
+    syncError: priceSyncError,
+    syncErrorSeq: priceSyncErrorSeq,
   };
   cachedPricesKey = key;
   return cachedPricesSnapshot;
@@ -640,20 +655,42 @@ function applyAiPricesSnapshot(snapshot: unknown): boolean {
  * Mirrors a price change to native storage through a single serialized queue
  * so native commits always follow JS issue order, and adopts the returned
  * snapshot only when no newer local mutation was issued since it started.
- * Failures are swallowed: the local save already applied, and the next
- * hydrate reconciles the tables.
+ * The queue never rejects: a failed write (invoke rejection, or a malformed
+ * snapshot where `applyAiPricesSnapshot` returns false) reports `syncError`
+ * on the price snapshot and runs the caller's rollback, but never blocks or
+ * poisons later queued writes. A confirmed write clears any prior syncError.
  */
 let priceMutationSeq = 0;
 let priceSyncQueue: Promise<void> = Promise.resolve();
+/** Latest `saveAiPrice` mutation seq per price key, for exact rollback. */
+const priceKeyMutationSeq = new Map<string, number>();
 
-function enqueueNativePriceSync(run: () => Promise<unknown>): Promise<void> {
+function enqueueNativePriceSync(run: () => Promise<unknown>, onFailure?: () => void): Promise<void> {
   const seq = priceMutationSeq;
+  const fail = (reason: unknown): void => {
+    priceSyncError = errorMessage(reason);
+    priceSyncErrorSeq += 1;
+    try {
+      onFailure?.();
+    } catch {
+      // Rollback is best-effort; it must not reject the queue.
+    }
+    try {
+      notifyAiPriceListeners();
+    } catch {
+      // A throwing listener must not reject the queue.
+    }
+  };
   const next = priceSyncQueue.then(async () => {
     try {
       const snapshot = await run();
-      if (seq === priceMutationSeq) applyAiPricesSnapshot(snapshot);
-    } catch {
-      // Ignored; see `applyAiPricesSnapshot`.
+      if (seq !== priceMutationSeq) return;
+      priceSyncError = null;
+      if (!applyAiPricesSnapshot(snapshot)) {
+        fail(new Error("Native price storage returned an unexpected response."));
+      }
+    } catch (reason) {
+      fail(reason);
     }
   });
   priceSyncQueue = next;
@@ -756,33 +793,52 @@ export function resolveAiPrice(
   return catalogAiPrice(provider, model, customEndpointId);
 }
 
-/** Saves or, with `null`, clears the price for one provider and model. */
+/**
+ * Saves or, with `null`, clears the price for one provider and model. The
+ * local write is synchronous; the returned promise always resolves (never
+ * rejects) once the native write settles. On native failure the local entry
+ * rolls back to its previous value — unless a newer save already touched the
+ * same key — and the failure is reported as `syncError` on the snapshot.
+ */
 export function saveAiPrice(
   provider: AiProvider,
   model: string,
   price: AiModelPrice | null,
   customEndpointId?: string | null,
-): void {
+): Promise<void> {
   const prices = readAiPrices();
   const key = aiPriceKey(provider, model, customEndpointId);
+  const hadPreviousPrice = Object.prototype.hasOwnProperty.call(prices, key);
+  const previousPrice = prices[key];
   if (price) prices[key] = price;
   else delete prices[key];
   priceMutationSeq += 1;
+  const seq = priceMutationSeq;
+  priceKeyMutationSeq.set(key, seq);
   try {
     setStorageItem(PRICES_KEY, JSON.stringify(prices));
   } catch {
     // Ignored; see readAiFeatures.
   }
   notifyAiPriceListeners();
-  if (isTauri()) {
-    const args = {
-      provider,
-      customEndpointId: nativeCustomEndpointId(provider, customEndpointId),
-      model,
-      price,
-    };
-    void enqueueNativePriceSync(() => invoke<unknown>("set_ai_model_price", args));
-  }
+  if (!isTauri()) return Promise.resolve();
+  const args = {
+    provider,
+    customEndpointId: nativeCustomEndpointId(provider, customEndpointId),
+    model,
+    price,
+  };
+  return enqueueNativePriceSync(() => invoke<unknown>("set_ai_model_price", args), () => {
+    if (priceKeyMutationSeq.get(key) !== seq) return;
+    const current = readAiPrices();
+    if (hadPreviousPrice && previousPrice !== undefined) current[key] = previousPrice;
+    else delete current[key];
+    try {
+      setStorageItem(PRICES_KEY, JSON.stringify(current));
+    } catch {
+      // Ignored; see readAiFeatures.
+    }
+  });
 }
 
 /** How long a refreshed catalog stays fresh before the startup refresh runs again. */

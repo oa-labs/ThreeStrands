@@ -314,6 +314,19 @@ describe("AI API key storage (non-Tauri fallback)", () => {
       expect(readAiPrices()).toEqual({});
     });
 
+    it("enforces the native 1,000,000 rate cap without capping refresh timestamps", () => {
+      saveAiCatalogPrices("openai", [
+        model("over", { inputPerMillion: 1_000_001, outputPerMillion: 2 }),
+        model("over-cache", { inputPerMillion: 1, outputPerMillion: 2, cacheReadPerMillion: 1_000_001 }),
+        model("edge", { inputPerMillion: 1_000_000, outputPerMillion: 2 }),
+      ]);
+      expect(catalogAiPrice("openai", "over")).toBeUndefined();
+      expect(catalogAiPrice("openai", "over-cache")).toBeUndefined();
+      expect(catalogAiPrice("openai", "edge")).toEqual({ inputPerMillion: 1_000_000, outputPerMillion: 2 });
+      saveAiCatalogPrices("openrouter", [model("m", { inputPerMillion: 1, outputPerMillion: 2 })], null, 1_800_000_000);
+      expect(readAiCatalogRefreshedAt().openrouter).toBe(1_800_000_000);
+    });
+
     it("keeps valid cache rates and drops prices with invalid cache rates", () => {
       saveAiCatalogPrices("anthropic", [
         model("claude", { inputPerMillion: 3, outputPerMillion: 15, cacheReadPerMillion: 0.3, cacheWritePerMillion: 3.75 }),
@@ -462,6 +475,113 @@ describe("AI API key storage (non-Tauri fallback)", () => {
 
       expect(order).toEqual(["start:first", "start:second"]);
       expect(readAiPrices()).toEqual({ "openai:second": { inputPerMillion: 3, outputPerMillion: 6 } });
+    });
+
+    it("rolls back a failed native price save to the previous override and reports syncError", async () => {
+      installTauriInternals();
+      const invokeMock = vi.mocked(invoke);
+      invokeMock.mockResolvedValueOnce({
+        userPrices: { "openai:gpt-4o": { inputPerMillion: 2, outputPerMillion: 8 } },
+        catalogPrices: {},
+        catalogRefreshedAt: {},
+      });
+      await saveAiPrice("openai", "gpt-4o", { inputPerMillion: 2, outputPerMillion: 8 });
+      expect(readAiPrices()).toEqual({ "openai:gpt-4o": { inputPerMillion: 2, outputPerMillion: 8 } });
+
+      const listener = vi.fn();
+      const unsubscribe = subscribeAiPrices(listener);
+      const { result } = renderHook(() => useAiPrices());
+      const seqBefore = result.current.syncErrorSeq;
+
+      invokeMock.mockRejectedValueOnce(new Error("keychain locked"));
+      await act(async () => {
+        await saveAiPrice("openai", "gpt-4o", { inputPerMillion: 5, outputPerMillion: 15 });
+      });
+      expect(readAiPrices()).toEqual({ "openai:gpt-4o": { inputPerMillion: 2, outputPerMillion: 8 } });
+      expect(listener).toHaveBeenCalled();
+      expect(result.current.syncError).toBe("keychain locked");
+      expect(result.current.syncErrorSeq).toBe(seqBefore + 1);
+      unsubscribe();
+
+      // The rolled-back table is what the next startup sync sends natively,
+      // so hydrate cannot silently revert a price native never accepted.
+      invokeMock.mockResolvedValueOnce({
+        userPrices: { "openai:gpt-4o": { inputPerMillion: 2, outputPerMillion: 8 } },
+        catalogPrices: {},
+        catalogRefreshedAt: {},
+      });
+      await hydrateAiModelPrices();
+      expect(invokeMock).toHaveBeenCalledWith("sync_ai_model_prices", {
+        userPrices: { "openai:gpt-4o": { inputPerMillion: 2, outputPerMillion: 8 } },
+        catalogPrices: {},
+      });
+      expect(readAiPrices()).toEqual({ "openai:gpt-4o": { inputPerMillion: 2, outputPerMillion: 8 } });
+    });
+
+    it("rolls back a failed native price save to no override when none existed", async () => {
+      installTauriInternals();
+      vi.mocked(invoke).mockRejectedValueOnce("disk full");
+      await expect(saveAiPrice("openai", "gpt-4o", { inputPerMillion: 5, outputPerMillion: 15 })).resolves.toBeUndefined();
+      expect(readAiPrices()).toEqual({});
+      const { result } = renderHook(() => useAiPrices());
+      expect(result.current.syncError).toBe("disk full");
+    });
+
+    it("treats a malformed native snapshot as a failed save and rolls back", async () => {
+      installTauriInternals();
+      vi.mocked(invoke).mockResolvedValueOnce("not-a-snapshot");
+      await expect(saveAiPrice("openai", "gpt-4o", { inputPerMillion: 5, outputPerMillion: 15 })).resolves.toBeUndefined();
+      expect(readAiPrices()).toEqual({});
+      const { result } = renderHook(() => useAiPrices());
+      expect(result.current.syncError).not.toBeNull();
+      expect(result.current.syncErrorSeq).toBeGreaterThan(0);
+    });
+
+    it("does not roll back a newer same-key edit when the older native write fails", async () => {
+      installTauriInternals();
+      const invokeMock = vi.mocked(invoke);
+      let rejectFirst!: (reason: unknown) => void;
+      invokeMock.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectFirst = reject; }));
+      invokeMock.mockResolvedValueOnce({
+        userPrices: { "openai:gpt-4o": { inputPerMillion: 7, outputPerMillion: 21 } },
+        catalogPrices: {},
+        catalogRefreshedAt: {},
+      });
+      const first = saveAiPrice("openai", "gpt-4o", { inputPerMillion: 5, outputPerMillion: 15 });
+      const second = saveAiPrice("openai", "gpt-4o", { inputPerMillion: 7, outputPerMillion: 21 });
+      expect(readAiPrices()).toEqual({ "openai:gpt-4o": { inputPerMillion: 7, outputPerMillion: 21 } });
+
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      rejectFirst(new Error("write failed"));
+      await expect(first).resolves.toBeUndefined();
+      expect(readAiPrices()).toEqual({ "openai:gpt-4o": { inputPerMillion: 7, outputPerMillion: 21 } });
+
+      await expect(second).resolves.toBeUndefined();
+      expect(readAiPrices()).toEqual({ "openai:gpt-4o": { inputPerMillion: 7, outputPerMillion: 21 } });
+      const { result } = renderHook(() => useAiPrices());
+      expect(result.current.syncError).toBeNull();
+    });
+
+    it("keeps later native writes running after a failure and reports catalog sync errors", async () => {
+      installTauriInternals();
+      const invokeMock = vi.mocked(invoke);
+      invokeMock.mockRejectedValueOnce(new Error("first failed"));
+      invokeMock.mockResolvedValueOnce({
+        userPrices: { "openai:second": { inputPerMillion: 3, outputPerMillion: 6 } },
+        catalogPrices: {},
+        catalogRefreshedAt: {},
+      });
+      await expect(saveAiPrice("openai", "first", { inputPerMillion: 1, outputPerMillion: 2 })).resolves.toBeUndefined();
+      await expect(saveAiPrice("openai", "second", { inputPerMillion: 3, outputPerMillion: 6 })).resolves.toBeUndefined();
+      expect(invokeMock).toHaveBeenCalledWith("set_ai_model_price", expect.objectContaining({ model: "second" }));
+      expect(readAiPrices()).toEqual({ "openai:second": { inputPerMillion: 3, outputPerMillion: 6 } });
+      expect(renderHook(() => useAiPrices()).result.current.syncError).toBeNull();
+
+      invokeMock.mockRejectedValueOnce(new Error("catalog failed"));
+      saveAiCatalogPrices("openrouter", [{ id: "m", label: null, price: { inputPerMillion: 1, outputPerMillion: 2 } }]);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(catalogAiPrice("openrouter", "m")).toEqual({ inputPerMillion: 1, outputPerMillion: 2 });
+      expect(renderHook(() => useAiPrices()).result.current.syncError).toBe("catalog failed");
     });
 
     it("refreshes only the active provider with dedup, TTL checks, and error swallowing", async () => {
