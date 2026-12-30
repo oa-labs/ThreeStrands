@@ -1,7 +1,16 @@
 import { isTauri } from "./runtime";
 import { invoke } from "@tauri-apps/api/core";
 import { applyExportablePreferences, readExportablePreferences, type ExportablePreferences } from "./userPreferences";
-import { refreshAiCatalogPricesIfStale } from "./aiSettings";
+import {
+  AI_PROVIDERS,
+  DEFAULT_AI_FEATURES,
+  refreshAiCatalogPricesIfStale,
+  type AiCustomEndpoint,
+  type AiFeatureFlags,
+  type AiProvider,
+} from "./aiSettings";
+import { logBackgroundFailure } from "./errors";
+import { AFTER_TRIAGE_CHOICES, type AfterTriage } from "./settings";
 import {
   isDefaultMeetingSummaryInstructions,
   readStoredMeetingSummaryInstructions,
@@ -9,11 +18,22 @@ import {
   USE_DEFAULT_MEETING_SUMMARY_INSTRUCTIONS,
 } from "./meetingSummaryInstructions";
 
-type SyncedPreferences = Omit<Partial<ExportablePreferences>, "meetingSummaryInstructions"> & {
-  meetingSummaryInstructions?: unknown;
-};
-
 const pendingWrites = new Set<Promise<void>>();
+
+const BOOLEAN_PREFERENCE_KEYS = [
+  "showStarredInbox",
+  "markReadOnArchive",
+  "markReadOnOpen",
+  "markReadOnTrash",
+  "showTotalInboxCount",
+  "markReadOnSnooze",
+  "snoozeReturnsUnread",
+  "loadRemoteImages",
+] as const;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 /**
  * Records this device's portable preferences for cross-device sync. The
@@ -23,7 +43,7 @@ const pendingWrites = new Set<Promise<void>>();
  */
 export function queuePortablePreferences(): void {
   if (!isTauri()) return;
-  void queuePortablePreferencesAndWait();
+  void queuePortablePreferencesAndWait().catch(logBackgroundFailure("Saving synced preferences"));
 }
 
 /** Queues the current portable preference record and waits for native storage. */
@@ -71,9 +91,8 @@ export async function pullSyncedPreferences(): Promise<boolean> {
   // Older replicas may still contain appearance fields and selectedAccountId.
   // Keep them local even when reading a preference record produced by an
   // earlier version.
-  const synced = await invoke<SyncedPreferences | null>("synced_preferences");
-  if (!synced) return false;
-  const { meetingSummaryInstructions: syncedInstructions, ...preferences } = synced;
+  const synced: unknown = await invoke<unknown>("synced_preferences");
+  if (!isPlainObject(synced)) return false;
   const local = readExportablePreferences();
   const localInstructions = readStoredMeetingSummaryInstructions();
   // A settings edit can happen while the native read is in flight. Preserve
@@ -83,7 +102,6 @@ export async function pullSyncedPreferences(): Promise<boolean> {
     .filter((key) => JSON.stringify(beforePull[key]) !== JSON.stringify(local[key]));
   const merged: ExportablePreferences = {
     ...local,
-    ...preferences,
     theme: local.theme,
     accent: local.accent,
     fontScale: local.fontScale,
@@ -93,12 +111,57 @@ export async function pullSyncedPreferences(): Promise<boolean> {
     emailTextColors: local.emailTextColors,
     selectedAccountId: local.selectedAccountId,
   };
+  for (const key of BOOLEAN_PREFERENCE_KEYS) {
+    if (typeof synced[key] === "boolean") merged[key] = synced[key];
+  }
+  if (typeof synced.afterTriage === "string" && (AFTER_TRIAGE_CHOICES as readonly string[]).includes(synced.afterTriage)) {
+    merged.afterTriage = synced.afterTriage as AfterTriage;
+  }
+  if (typeof synced.autoReadDelaySeconds === "number" && Number.isFinite(synced.autoReadDelaySeconds)) {
+    merged.autoReadDelaySeconds = synced.autoReadDelaySeconds;
+  }
+  if (typeof synced.aiProvider === "string" && AI_PROVIDERS.some((provider) => provider.id === synced.aiProvider)) {
+    merged.aiProvider = synced.aiProvider as AiProvider;
+  }
+  if (typeof synced.aiModel === "string") merged.aiModel = synced.aiModel;
+  if (typeof synced.aiFastModel === "string") merged.aiFastModel = synced.aiFastModel;
+  if (typeof synced.aiEndpoint === "string") merged.aiEndpoint = synced.aiEndpoint;
+  if (Array.isArray(synced.aiCustomEndpoints)) {
+    merged.aiCustomEndpoints = synced.aiCustomEndpoints.filter((entry): entry is AiCustomEndpoint =>
+      isPlainObject(entry)
+      && typeof entry.id === "string"
+      && typeof entry.name === "string"
+      && typeof entry.endpoint === "string",
+    );
+  }
+  if (synced.aiCustomEndpointId === null || typeof synced.aiCustomEndpointId === "string") {
+    merged.aiCustomEndpointId = synced.aiCustomEndpointId;
+  }
   // Older devices may send an aiFeatures object without newer flags. An
   // omitted flag carries no change, so retain its value on this device.
-  if (preferences.aiFeatures) {
-    merged.aiFeatures = { ...local.aiFeatures, ...preferences.aiFeatures };
+  if (isPlainObject(synced.aiFeatures)) {
+    const nextFeatures: AiFeatureFlags = { ...local.aiFeatures };
+    for (const key of Object.keys(DEFAULT_AI_FEATURES) as (keyof AiFeatureFlags)[]) {
+      if (typeof synced.aiFeatures[key] === "boolean") {
+        nextFeatures[key] = synced.aiFeatures[key];
+      }
+    }
+    merged.aiFeatures = nextFeatures;
+  }
+  if (isPlainObject(synced.availabilityPreferences)) {
+    merged.availabilityPreferences = synced.availabilityPreferences as ExportablePreferences["availabilityPreferences"];
+  }
+  if (isPlainObject(synced.availabilityProfiles)) {
+    merged.availabilityProfiles = synced.availabilityProfiles as ExportablePreferences["availabilityProfiles"];
+  }
+  if (isPlainObject(synced.calendarColors)) {
+    merged.calendarColors = synced.calendarColors as ExportablePreferences["calendarColors"];
+  }
+  if (isPlainObject(synced.writingProfiles)) {
+    merged.writingProfiles = synced.writingProfiles as ExportablePreferences["writingProfiles"];
   }
   for (const key of changedDuringPull) Object.assign(merged, { [key]: local[key] });
+  const syncedInstructions = synced.meetingSummaryInstructions;
   const instructions = isDefaultMeetingSummaryInstructions(syncedInstructions)
     ? ""
     : sanitizeMeetingSummaryInstructions(syncedInstructions) || undefined;

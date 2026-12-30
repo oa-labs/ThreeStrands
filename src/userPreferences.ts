@@ -205,10 +205,12 @@ export function applyExportablePreferences(
   saveAiCustomEndpointId(preferences.aiCustomEndpointId ?? null);
   saveAiFeatures(preferences.aiFeatures);
   // Exports from before the buffer was shared hold one per profile; keep the largest.
-  saveAvailabilityPreferences({
-    ...preferences.availabilityPreferences,
-    driveTimeBufferMinutes: sharedDriveTimeBuffer(preferences.availabilityPreferences.driveTimeBufferMinutes, preferences.availabilityProfiles),
-  });
+  if (typeof preferences.availabilityPreferences === "object" && preferences.availabilityPreferences !== null && !Array.isArray(preferences.availabilityPreferences)) {
+    saveAvailabilityPreferences({
+      ...preferences.availabilityPreferences,
+      driveTimeBufferMinutes: sharedDriveTimeBuffer(preferences.availabilityPreferences.driveTimeBufferMinutes, preferences.availabilityProfiles),
+    });
+  }
   // Absent from exports made before profiles, or with only the default profile.
   saveAvailabilityProfiles(preferences.availabilityProfiles ?? DEFAULT_AVAILABILITY_PROFILES);
   // Absent from exports made before calendar colors, or with none set.

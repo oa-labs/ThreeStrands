@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { firstNameFromRecipient, renderSnippetBody } from "./snippets";
+import { firstNameFromRecipient, renderSnippetBody, snippetBodyPreview } from "./snippets";
 
 describe("renderSnippetBody", () => {
   it("replaces {first_name} with the resolved value", () => {
@@ -58,5 +58,14 @@ describe("firstNameFromRecipient", () => {
 
   it("returns undefined for an empty recipient field", () => {
     expect(firstNameFromRecipient("")).toBeUndefined();
+  });
+});
+
+describe("snippetBodyPreview", () => {
+  it("strips style and script contents and collapses whitespace without running handlers", () => {
+    delete (window as { previewProbe?: boolean }).previewProbe;
+    const html = '<style>body{display:none}</style><script>window.previewProbe = true</script><img src="x" onerror="window.previewProbe = true"><p>Line one<br>  Line two</p><div>Three</div>';
+    expect(snippetBodyPreview(html)).toBe("Line one Line two Three");
+    expect((window as { previewProbe?: boolean }).previewProbe).toBeUndefined();
   });
 });

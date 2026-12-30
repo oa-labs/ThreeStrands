@@ -169,4 +169,24 @@ describe("useAppPreferences", () => {
     act(() => result.current.adjustFontScale(-1));
     expect(result.current.fontScale).toBe(130);
   });
+
+  it("handles preference sync rejections on mount and status events without unhandled rejections", async () => {
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {};
+    const unhandled = vi.fn();
+    window.addEventListener("unhandledrejection", unhandled);
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    pullMock.mockRejectedValueOnce(new Error("bad payload"));
+    renderHook(() => useAppPreferences());
+    await waitFor(() => expect(listenMock).toHaveBeenCalled());
+    const onSyncStatus = (listenMock.mock.calls[0] as unknown as [string, () => void])[1];
+    pullMock.mockRejectedValueOnce(new Error("bad payload again"));
+    await act(async () => {
+      onSyncStatus();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    window.removeEventListener("unhandledrejection", unhandled);
+    warnSpy.mockRestore();
+    expect(unhandled).not.toHaveBeenCalled();
+    expect(pullMock).toHaveBeenCalledTimes(2);
+  });
 });

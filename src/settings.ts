@@ -261,7 +261,9 @@ function legacyProfileDriveTime(profile: unknown): number | null {
  * devices or exports: the largest one, so nobody loses a buffer they relied on.
  */
 export function sharedDriveTimeBuffer(sharedMinutes: number | undefined, profiles: { otherProfiles: readonly unknown[] } | undefined): number {
-  return Math.max(sharedMinutes ?? 0, ...(profiles?.otherProfiles ?? []).map((profile) => {
+  const base = typeof sharedMinutes === "number" && Number.isFinite(sharedMinutes) ? sharedMinutes : 0;
+  const others = Array.isArray(profiles?.otherProfiles) ? profiles.otherProfiles : [];
+  return Math.max(base, ...others.map((profile) => {
     const value = legacyProfileDriveTime(profile);
     return Number.isInteger(value) && value! > 0 && value! <= MAX_DRIVE_TIME_BUFFER_MINUTES ? value! : 0;
   }));

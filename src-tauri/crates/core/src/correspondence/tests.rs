@@ -4075,6 +4075,13 @@ async fn confirmed_local_sent_messages_support_responses_without_a_provider_copy
         )
         .await
         .is_err());
+    for account in [None, Some(d.account.clone())] {
+        let err = service
+            .create_draft("bogus".into(), None, account)
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "Unknown compose mode");
+    }
     for state in ["undo_pending", "sending", "failed", "uncertain", "canceled"] {
         service
             .database

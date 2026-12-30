@@ -26,7 +26,7 @@ import { ContextSectionHeader } from "./ContextSections";
 import { TaskDetailDialog, type TaskDetailDrafts } from "./TaskDetailDialog";
 import { errorMessage } from "./errors";
 import { planBoardRanks } from "./taskBoardRank";
-import { adjacentTaskStatus, compareTasksForBoard, compareTasksForDisplay, formatDue, isActiveTaskStatus, isDue, isOverdue, TASK_BOARD_COLUMNS, isAddedByUser, isAllTasksView, TASK_VIEWS, taskBoardColumn, taskBoardColumnStatus, taskMatchesView, taskViewForAll, type TaskBoardColumn, type TaskView } from "./taskViews";
+import { adjacentTaskStatus, compareTasksForBoard, compareTasksForDisplay, formatDue, isActiveTaskStatus, isDue, isOverdue, normalizeTaskStatus, TASK_BOARD_COLUMNS, isAddedByUser, isAllTasksView, TASK_VIEWS, taskBoardColumn, taskBoardColumnStatus, taskMatchesView, taskViewForAll, type TaskBoardColumn, type TaskView } from "./taskViews";
 import { ICON_SIZE } from "./iconSizes";
 import { subscribeTaskAttachmentsChanged } from "./taskAttachments";
 import { SEARCH_INPUT_ATTRIBUTES } from "./searchInputAttributes";
@@ -641,7 +641,8 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
   });
 
   const renderCard = (task: ThreadTask) => {
-    const active = isActiveTaskStatus(task.status);
+    const status = normalizeTaskStatus(task.status);
+    const active = isActiveTaskStatus(status);
     // Finished work has no deadline left to show.
     const due = active ? formatDue(task) : null;
     const kindLabel = TASK_CARD_KIND_LABELS[task.kind];
@@ -652,21 +653,21 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
     const followUp = onDraftFollowUp && task.threadId && task.kind === "follow_up" && isDue(task) ? (
       <button type="button" className="btn btn-sm task-follow-up-button" onClick={() => onDraftFollowUp(task)}>Draft Follow-Up</button>
     ) : null;
-    const StatusIcon = STATUS_ICONS[task.status];
+    const StatusIcon = STATUS_ICONS[status];
     const statusMenu = board ? <MoreActionsMenu
       className="task-status-menu"
       triggerClassName="task-board-status"
       compact
       label={`Change status of ${task.title}`}
-      description={`Status: ${STATUS_NAMES[task.status]}`}
+      description={`Status: ${STATUS_NAMES[status]}`}
       disabled={task.noteSource?.conflicted}
       open={statusMenuTaskId === task.id}
       onOpenChange={(open) => setStatusMenuTaskId((current) => open ? task.id : current === task.id ? null : current)}
       onBeforeOpen={() => setSelectedTaskId(task.id)}
       actions={TASK_BOARD_COLUMNS.filter((column) => !(task.noteSource && column === "In Progress")).map((column) => ({
         label: column,
-        checked: column === taskBoardColumn(task.status),
-        onSelect: () => { if (column !== taskBoardColumn(task.status)) void setStatus(task, taskBoardColumnStatus(column)); },
+        checked: column === taskBoardColumn(status),
+        onSelect: () => { if (column !== taskBoardColumn(status)) void setStatus(task, taskBoardColumnStatus(column)); },
       }))}
     /> : null;
     const main = (
@@ -709,9 +710,9 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
         onPointerCancel={board ? () => setCardDrag(null) : undefined}
       >
         <strong>{task.title}</strong>
-        {!board && task.status === "in_progress" ? <span className="task-progress-badge">In progress</span> : null}
-        {due || kindLabel || task.threadId || task.status === "cancelled" || cardGoal || attachmentCount > 0 ? <span className="task-card-meta">
-          {task.status === "cancelled" ? <small className="task-card-kind">Cancelled</small> : null}
+        {!board && status === "in_progress" ? <span className="task-progress-badge">In progress</span> : null}
+        {due || kindLabel || task.threadId || status === "cancelled" || cardGoal || attachmentCount > 0 ? <span className="task-card-meta">
+          {status === "cancelled" ? <small className="task-card-kind">Cancelled</small> : null}
           {due ? <small className={isOverdue(task) ? "task-due-overdue" : undefined}><Clock3 size={ICON_SIZE.xs} /> {due}</small> : null}
           {kindLabel ? <small className="task-card-kind">{kindLabel}</small> : null}
           {task.threadId ? <small className="task-card-source" title={sourceLabel}><Mail size={ICON_SIZE.xs} aria-hidden="true" /><span className="sr-only">{sourceLabel}</span></small> : null}
@@ -724,7 +725,7 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
     return <article
       id={`task-${task.id}`}
       ref={(node) => { if (node) taskCards.current.set(task.id, node); else taskCards.current.delete(task.id); }}
-      className={`task-card task-${task.status}${selectedTaskId === task.id ? " selected" : ""}${isOverdue(task) ? " task-card-overdue" : ""}${cardDrag?.active && cardDrag.taskId === task.id ? " dragging" : ""}`}
+      className={`task-card task-${status}${selectedTaskId === task.id ? " selected" : ""}${isOverdue(task) ? " task-card-overdue" : ""}${cardDrag?.active && cardDrag.taskId === task.id ? " dragging" : ""}`}
       aria-current={selectedTaskId === task.id ? "true" : undefined}
       key={task.id}
       onContextMenu={board && !task.noteSource?.conflicted ? (event) => {
@@ -735,10 +736,10 @@ export const TaskSidebar = forwardRef<TaskWorkspaceHandle, {
     >
       {board ? <div className="task-card-head">
         <button type="button"
-          className={`btn-icon btn-icon-sm task-board-status task-board-status-${task.status}`}
+          className={`btn-icon btn-icon-sm task-board-status task-board-status-${status}`}
           disabled={task.noteSource?.conflicted}
           aria-label={active ? `Complete ${task.title}` : `Reopen ${task.title}`}
-          aria-description={`Status: ${STATUS_NAMES[task.status]}`}
+          aria-description={`Status: ${STATUS_NAMES[status]}`}
           onClick={() => {
             setSelectedTaskId(task.id);
             void setStatus(task, active ? "completed" : "open");

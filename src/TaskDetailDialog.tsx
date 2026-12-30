@@ -10,6 +10,7 @@ import { AttachmentIcon } from "./AttachmentIcon";
 import { InlineConfirm } from "./InlineConfirm";
 import { mailClient } from "./data/client";
 import { MAX_TASK_ATTACHMENT_BYTES, subscribeTaskAttachmentsChanged, TASK_ATTACHMENTS_CHANGED } from "./taskAttachments";
+import { normalizeTaskStatus } from "./taskViews";
 import { formatAttachmentSize } from "./threadPresentation";
 
 /** The longest repeat interval the task store accepts. */
@@ -352,7 +353,8 @@ export function TaskDetailDialog({
   const repeatChoice = customRepeatTaskId === task.id || (repeatRaw !== "" && !REPEAT_PRESETS.some((preset) => preset.value === repeatRaw)) ? "custom" : repeatRaw;
   const goalOptions = goalOptionsForTask(goals, task);
   const messages = [...errors, ...(saveError ? [saveError] : [])];
-  const statusOptions = task.status === "cancelled" ? [...STATUS_OPTIONS, { value: "cancelled" as const, label: "Cancelled" }] : STATUS_OPTIONS;
+  const status = normalizeTaskStatus(task.status);
+  const statusOptions = status === "cancelled" ? [...STATUS_OPTIONS, { value: "cancelled" as const, label: "Cancelled" }] : STATUS_OPTIONS;
 
   const content = (
       <div ref={bodyRef} className="modal-form task-detail-form" tabIndex={-1} onKeyDown={onKeyDown}>
@@ -368,7 +370,7 @@ export function TaskDetailDialog({
           />
         </label>
         <div className="task-detail-row">
-          <label><span>Status</span><select value={task.status} onChange={(event) => onSetStatus(event.target.value as TaskStatus)}>
+          <label><span>Status</span><select value={status} onChange={(event) => onSetStatus(event.target.value as TaskStatus)}>
             {statusOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
           </select></label>
           <label><span>Type</span><select value={drafts.kind} onChange={(event) => change("kind", event.target.value as TaskKind, true)}>

@@ -629,7 +629,7 @@ export const ComposeBodyEditor = forwardRef<ComposeBodyEditorHandle, ComposeBody
             range.selectNodeContents(editor);
             range.collapse(false);
           }
-          const rendered = renderSnippetBody(snippet.body, { firstName: firstNameFromRecipient(recipientTo) });
+          const rendered = sanitizeComposeHtml(renderSnippetBody(snippet.body, { firstName: firstNameFromRecipient(recipientTo) }));
           insertHtmlAtRange(editor, range, rendered);
           editBody();
         }}

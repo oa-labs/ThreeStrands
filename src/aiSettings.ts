@@ -331,6 +331,7 @@ export function readAiCustomEndpoints(): AiCustomEndpoint[] {
 }
 
 export function saveAiCustomEndpoints(endpoints: readonly AiCustomEndpoint[]): void {
+  if (!Array.isArray(endpoints)) return;
   try {
     if (endpoints.length === 0) removeStorageItem(CUSTOM_ENDPOINTS_KEY);
     else setStorageItem(CUSTOM_ENDPOINTS_KEY, JSON.stringify(endpoints));
@@ -350,7 +351,7 @@ export function readAiCustomEndpointId(): string | null {
 
 export function saveAiCustomEndpointId(id: string | null): void {
   try {
-    const trimmed = id?.trim() ?? "";
+    const trimmed = typeof id === "string" ? id.trim() : "";
     if (!trimmed) removeStorageItem(CUSTOM_ENDPOINT_ID_KEY);
     else setStorageItem(CUSTOM_ENDPOINT_ID_KEY, trimmed);
   } catch {

@@ -1,5 +1,6 @@
 import { parseAddress, splitAddressList } from "./emailAddress";
 import { escapeHtml } from "./escapeHtml";
+import { htmlToPlainText } from "./htmlPlainText";
 
 type SnippetVariables = { firstName?: string };
 
@@ -29,9 +30,7 @@ export function firstNameFromRecipient(to: string): string | undefined {
 
 /** Strips a snippet's stored HTML body down to a single-line plain-text preview. */
 export function snippetBodyPreview(html: string): string {
-  const container = document.createElement("div");
-  container.innerHTML = html;
-  return (container.textContent ?? "").replace(/\s+/g, " ").trim();
+  return htmlToPlainText(html, { whitespace: "collapse" }).replace(/\s+/g, " ").trim();
 }
 
 /** Wording shared by every confirmation that deletes a snippet. */

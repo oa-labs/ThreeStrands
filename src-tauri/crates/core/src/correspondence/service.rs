@@ -746,6 +746,9 @@ impl Correspondence {
         source_id: Option<String>,
         account: Option<String>,
     ) -> AppResult<Draft> {
+        if !matches!(mode.as_str(), "new" | "reply" | "replyAll" | "forward") {
+            return Err(DatabaseError::invalid("Unknown compose mode").into());
+        }
         let resolved_account = match account {
             Some(account) => account,
             None if mode == "new" => {

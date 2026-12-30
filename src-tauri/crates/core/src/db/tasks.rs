@@ -35,6 +35,34 @@ fn sent_recipients(draft: &crate::correspondence::Draft) -> Vec<String> {
 /// Bounds the open tasks returned for one person's conversations.
 pub const MAX_CONTACT_TASKS: usize = 50;
 
+fn validate_task_kind(kind: &str) -> DbResult<()> {
+    if !matches!(kind, "action" | "follow_up" | "waiting_for") {
+        return Err(DatabaseError::invalid("Unknown task kind"));
+    }
+    Ok(())
+}
+
+fn validate_task_due_kind(due_kind: &str) -> DbResult<()> {
+    if !matches!(due_kind, "none" | "date" | "datetime") {
+        return Err(DatabaseError::invalid("Unknown task due kind"));
+    }
+    Ok(())
+}
+
+fn validate_task_status(status: &str) -> DbResult<()> {
+    if !matches!(status, "open" | "in_progress" | "completed" | "cancelled") {
+        return Err(DatabaseError::invalid("Unknown task status"));
+    }
+    Ok(())
+}
+
+fn validate_completion_source(source: &str) -> DbResult<()> {
+    if !matches!(source, "user" | "reply" | "external") {
+        return Err(DatabaseError::invalid("Unknown task completion source"));
+    }
+    Ok(())
+}
+
 fn validate_task_fields(
     title: &str,
     kind: &str,
@@ -48,12 +76,8 @@ fn validate_task_fields(
             "Task title must be between 1 and {MAX_TITLE} characters"
         )));
     }
-    if !matches!(kind, "action" | "follow_up" | "waiting_for") {
-        return Err(DatabaseError::invalid("Unknown task kind"));
-    }
-    if !matches!(due_kind, "none" | "date" | "datetime") {
-        return Err(DatabaseError::invalid("Unknown task due kind"));
-    }
+    validate_task_kind(kind)?;
+    validate_task_due_kind(due_kind)?;
     if due_kind == "none" && due_value.is_some_and(|value| !value.trim().is_empty()) {
         return Err(DatabaseError::invalid(
             "A task without a due date cannot have a due value",
@@ -561,12 +585,8 @@ impl Database {
         source: &str,
         expected: Option<&str>,
     ) -> DbResult<ThreadTask> {
-        if !matches!(status, "open" | "in_progress" | "completed" | "cancelled") {
-            return Err(DatabaseError::invalid("Unknown task status"));
-        }
-        if !matches!(source, "user" | "reply" | "external") {
-            return Err(DatabaseError::invalid("Unknown task completion source"));
-        }
+        validate_task_status(status)?;
+        validate_completion_source(source)?;
         let now = Utc::now().to_rfc3339();
         self.with_transaction(|connection| {
             let before: Option<String> = connection
@@ -992,6 +1012,12 @@ impl Database {
     /// Stores a task another device wrote. An existing row keeps its
     /// `created_at`.
     pub fn upsert_synced_task(&self, mut task: ThreadTask) -> DbResult<()> {
+        validate_task_kind(&task.kind)?;
+        validate_task_due_kind(&task.due_kind)?;
+        validate_task_status(&task.status)?;
+        if let Some(source) = task.completion_source.as_deref() {
+            validate_completion_source(source)?;
+        }
         self.with_connection(|connection| {
             if let (Some(_), Some(message)) = (&task.thread_id, &task.source_message_id) {
                 let verified: Option<String> = connection.query_row(
@@ -1392,6 +1418,62 @@ mod tests {
             peer.list_tasks(None, None).unwrap()[0].completed_by_email,
             None
         );
+    }
+
+    #[test]
+    fn upsert_synced_task_rejects_unknown_enum_values() {
+        let peer = Database::open_memory();
+        let valid = ThreadTask {
+            id: "t1".into(),
+            account_id: "account@example.com".into(),
+            thread_id: None,
+            source_message_id: None,
+            subject_snapshot: None,
+            title: "Check enums".into(),
+            notes: None,
+            kind: "action".into(),
+            due_kind: "none".into(),
+            due_value: None,
+            time_zone: None,
+            repeat_interval_days: None,
+            status: "open".into(),
+            completion_source: None,
+            evidence_text: None,
+            wait_after: None,
+            created_at: "2026-11-25T10:00:00Z".into(),
+            updated_at: "2026-11-25T10:00:00Z".into(),
+            completed_at: None,
+            goal_id: None,
+            completed_by_email: None,
+            board_rank: None,
+        };
+        let mut bad_status = valid.clone();
+        bad_status.status = "archived".into();
+        assert_eq!(
+            peer.upsert_synced_task(bad_status).unwrap_err().to_string(),
+            "Unknown task status"
+        );
+        let mut bad_kind = valid.clone();
+        bad_kind.kind = "reminder".into();
+        assert_eq!(
+            peer.upsert_synced_task(bad_kind).unwrap_err().to_string(),
+            "Unknown task kind"
+        );
+        let mut bad_due_kind = valid.clone();
+        bad_due_kind.due_kind = "week".into();
+        assert_eq!(
+            peer.upsert_synced_task(bad_due_kind)
+                .unwrap_err()
+                .to_string(),
+            "Unknown task due kind"
+        );
+        let mut bad_source = valid;
+        bad_source.completion_source = Some("bot".into());
+        assert_eq!(
+            peer.upsert_synced_task(bad_source).unwrap_err().to_string(),
+            "Unknown task completion source"
+        );
+        assert!(peer.list_tasks(None, None).unwrap().is_empty());
     }
 
     #[test]

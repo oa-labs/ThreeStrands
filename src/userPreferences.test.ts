@@ -126,6 +126,16 @@ describe("exportable preferences", () => {
     expect(readExportablePreferences().availabilityPreferences).toEqual({ ...previous, driveTimeBufferMinutes: 0, meetingBreakMinutes: 0, maxMeetingsPerDay: 0 });
   });
 
+  it("ignores a non-object availabilityPreferences value without throwing or clearing local preferences", () => {
+    applyExportablePreferences(nativeContractFixture);
+    const before = readExportablePreferences().availabilityPreferences;
+    expect(() => applyExportablePreferences({
+      ...nativeContractFixture,
+      availabilityPreferences: null as unknown as ExportablePreferences["availabilityPreferences"],
+    })).not.toThrow();
+    expect(readExportablePreferences().availabilityPreferences).toEqual(before);
+  });
+
   it("imports an export whose non-default profile has the larger buffer, keeping the largest as the shared one", () => {
     const legacy = {
       ...nativeContractFixture,

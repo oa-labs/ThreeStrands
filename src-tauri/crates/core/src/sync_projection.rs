@@ -189,9 +189,14 @@ impl Database {
                     }
                     self.upsert_scheduled_summary(entity_id, &payload["report"].to_string())?;
                 }
-                EntityType::Task => self.upsert_synced_task(
-                    serde_json::from_value(payload.clone()).map_err(serialization_error)?,
-                )?,
+                EntityType::Task => {
+                    entity_type
+                        .validate_payload(payload)
+                        .map_err(DatabaseError::invalid)?;
+                    self.upsert_synced_task(
+                        serde_json::from_value(payload.clone()).map_err(serialization_error)?,
+                    )?
+                }
                 EntityType::Signature => {
                     let item = crate::signatures::signature_from_sync(payload)
                         .map_err(DatabaseError::invalid)?;
@@ -292,6 +297,9 @@ impl Database {
                 EntityType::CalendarAccount => self.upsert_synced_calendar(payload)?,
                 EntityType::CalendarSelection => self.upsert_synced_calendar_selection(payload)?,
                 EntityType::Preferences => {
+                    entity_type
+                        .validate_payload(payload)
+                        .map_err(DatabaseError::invalid)?;
                     if let Some(fields) = payload.as_object() {
                         for (field, value) in fields
                             .iter()
@@ -1005,7 +1013,7 @@ mod tests {
         db.set_beta_features_enabled(true).unwrap();
         let original = json!({
             "fontFamily": "system", "fontScale": 100,
-            "deviceName:123": "Laptop", "futurePreference": true,
+            "deviceName:0123456789abcdef0123456789abcdef": "Laptop", "futurePreference": true,
         });
         db.update_synced_preferences(original).unwrap();
         let before = db.load_replica_state().unwrap();
@@ -1035,7 +1043,8 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            serde_json::from_str::<Value>(&stored).unwrap()["deviceName:123"],
+            serde_json::from_str::<Value>(&stored).unwrap()
+                ["deviceName:0123456789abcdef0123456789abcdef"],
             "Laptop"
         );
     }
@@ -1422,5 +1431,38 @@ mod tests {
             db.synced_preferences().unwrap(),
             Some(json!({"theme": "dark"}))
         );
+    }
+
+    #[test]
+    fn synced_task_materialization_rejects_unknown_status() {
+        let db = Database::open_memory();
+        let payload = json!({
+            "id": "bad-task",
+            "accountId": "you@example.com",
+            "title": "Bad status",
+            "kind": "action",
+            "dueKind": "none",
+            "status": "archived",
+            "createdAt": "2026-10-14T00:00:00Z",
+            "updatedAt": "2026-10-14T00:00:00Z",
+        });
+        assert!(db
+            .materialize_entity(EntityType::Task, "bad-task", Some(&payload), false)
+            .is_err());
+        assert!(db.list_tasks(None, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn synced_preferences_materialization_rejects_null_availability_preferences() {
+        let db = Database::open_memory();
+        assert!(db
+            .materialize_entity(
+                EntityType::Preferences,
+                "portable",
+                Some(&json!({"availabilityPreferences": null})),
+                false,
+            )
+            .is_err());
+        assert_eq!(db.synced_preferences().unwrap(), None);
     }
 }

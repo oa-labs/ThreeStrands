@@ -58,6 +58,54 @@ describe("crash reporting", () => {
     expect(localCrashReports()[0]?.message).toBe("from [email]");
     remove();
   });
+
+  it("ignores non-array, invalid JSON, and malformed entries in local storage", () => {
+    for (const raw of ["null", "{}", "42", '"hello"', "{not json"]) {
+      localStorage.setItem("threestrands.crash-reports", raw);
+      expect(localCrashReports()).toEqual([]);
+    }
+    const valid = {
+      id: "r1",
+      occurredAt: "2026-12-30T00:00:00.000Z",
+      kind: "error",
+      message: "boom",
+      stack: null,
+      appVersion: "test",
+      userAgent: "vitest",
+    };
+    localStorage.setItem("threestrands.crash-reports", JSON.stringify([
+      valid,
+      null,
+      {},
+      { ...valid, kind: "warn" },
+      { ...valid, message: 123 },
+      { ...valid, stack: 456 },
+    ]));
+    expect(localCrashReports()).toEqual([valid]);
+  });
+
+  it("persists new reports without throwing when stored crash reports are corrupted", () => {
+    setCrashReportingEnabled(true);
+    const remove = installCrashReporter({ appVersion: "test" });
+    for (const raw of ["null", "{}"]) {
+      localStorage.setItem("threestrands.crash-reports", raw);
+      expect(() => {
+        window.dispatchEvent(new ErrorEvent("error", { error: new Error("real error") }));
+      }).not.toThrow();
+      expect(localCrashReports()).toHaveLength(1);
+      expect(localCrashReports()[0]?.message).toBe("real error");
+
+      localStorage.setItem("threestrands.crash-reports", raw);
+      const rejection = new Event("unhandledrejection") as PromiseRejectionEvent;
+      Object.defineProperty(rejection, "reason", { value: new Error("real rejection") });
+      expect(() => {
+        window.dispatchEvent(rejection);
+      }).not.toThrow();
+      expect(localCrashReports()).toHaveLength(1);
+      expect(localCrashReports()[0]?.message).toBe("real rejection");
+    }
+    remove();
+  });
 });
 
 describe("native log", () => {

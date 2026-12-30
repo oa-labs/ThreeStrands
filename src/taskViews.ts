@@ -6,16 +6,24 @@ export const TASK_VIEWS = ["All", "Added by Me", "Overdue", "Today", "Upcoming",
 export type TaskView = typeof TASK_VIEWS[number];
 type OpenTaskView = Exclude<TaskView, "All" | "Added by Me" | "Completed">;
 
+export function normalizeTaskStatus(status: unknown): TaskStatus {
+  return status === "open" || status === "in_progress" || status === "completed" || status === "cancelled"
+    ? status
+    : "open";
+}
+
 export function isActiveTaskStatus(status: TaskStatus): boolean {
-  return status === "open" || status === "in_progress";
+  const normalized = normalizeTaskStatus(status);
+  return normalized === "open" || normalized === "in_progress";
 }
 
 export const TASK_BOARD_COLUMNS = ["To Do", "In Progress", "Done"] as const;
 export type TaskBoardColumn = typeof TASK_BOARD_COLUMNS[number];
 
 export function taskBoardColumn(status: TaskStatus): TaskBoardColumn {
-  if (status === "open") return "To Do";
-  return status === "in_progress" ? "In Progress" : "Done";
+  const normalized = normalizeTaskStatus(status);
+  if (normalized === "open") return "To Do";
+  return normalized === "in_progress" ? "In Progress" : "Done";
 }
 
 const COLUMN_STATUS: Record<TaskBoardColumn, TaskStatus> = { "To Do": "open", "In Progress": "in_progress", Done: "completed" };

@@ -26,9 +26,22 @@ export function setCrashReportingEnabled(enabled: boolean): void {
   setStorageItem(CONSENT_KEY, String(enabled));
 }
 
+function isCrashReport(value: unknown): value is CrashReport {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const candidate = value as Record<string, unknown>;
+  return typeof candidate.id === "string"
+    && typeof candidate.occurredAt === "string"
+    && (candidate.kind === "error" || candidate.kind === "unhandledrejection")
+    && typeof candidate.message === "string"
+    && (candidate.stack === null || typeof candidate.stack === "string")
+    && typeof candidate.appVersion === "string"
+    && typeof candidate.userAgent === "string";
+}
+
 export function localCrashReports(): CrashReport[] {
   try {
-    return JSON.parse(getStorageItem(REPORTS_KEY) ?? "[]") as CrashReport[];
+    const parsed: unknown = JSON.parse(getStorageItem(REPORTS_KEY) ?? "[]");
+    return Array.isArray(parsed) ? parsed.filter(isCrashReport) : [];
   } catch {
     return [];
   }
@@ -92,8 +105,12 @@ export function reportCaughtError(context: string, reason: unknown, componentSta
 }
 
 function persist(report: CrashReport): void {
-  const reports = [...localCrashReports(), report].slice(-MAX_LOCAL_REPORTS);
-  setStorageItem(REPORTS_KEY, JSON.stringify(reports));
+  try {
+    const reports = [...localCrashReports(), report].slice(-MAX_LOCAL_REPORTS);
+    setStorageItem(REPORTS_KEY, JSON.stringify(reports));
+  } catch {
+    // Local retention must never throw inside global error handlers.
+  }
 }
 
 export function appVersionString(): string {

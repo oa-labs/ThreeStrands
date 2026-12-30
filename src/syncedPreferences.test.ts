@@ -419,4 +419,29 @@ describe("synced preferences data boundary", () => {
     expect((writes[0][1] as { preferences: { aiFeatures: { contactEnrichment: boolean } } }).preferences.aiFeatures.contactEnrichment).toBe(true);
     expect((writes[1][1] as { preferences: { aiFeatures: { contactEnrichment: boolean } } }).preferences.aiFeatures.contactEnrichment).toBe(false);
   });
+
+  it("ignores malformed field types and non-object synced preference payloads", async () => {
+    const before = readAvailabilityPreferences();
+    saveAiFeatures({ ...DEFAULT_AI_FEATURES, contactEnrichment: true });
+    vi.mocked(invoke).mockResolvedValueOnce({
+      availabilityPreferences: null,
+      availabilityProfiles: { otherProfiles: "bad" },
+      aiFeatures: null,
+      aiCustomEndpointId: 123,
+      markReadOnArchive: "yes",
+      autoReadDelaySeconds: "fast",
+    });
+
+    expect(await pullSyncedPreferences()).toBe(true);
+    expect(readAvailabilityPreferences()).toEqual(before);
+    expect(readAiFeatures().contactEnrichment).toBe(true);
+    expect(localStorage.getItem("threestrands.settings.markReadOnArchive")).toBe("false");
+    expect(localStorage.getItem("threestrands.settings.autoReadDelaySeconds")).toBe("2");
+    expect(localStorage.getItem("threestrands.settings.ai.customEndpointId")).toBeNull();
+
+    for (const bad of ["bad", [], null]) {
+      vi.mocked(invoke).mockResolvedValueOnce(bad);
+      expect(await pullSyncedPreferences()).toBe(false);
+    }
+  });
 });

@@ -97,6 +97,7 @@ impl Database {
     /// Stores a snippet another device wrote. An existing row keeps its
     /// `created_at`; `updated_at` records when it arrived here.
     pub fn upsert_synced_snippet(&self, item: Snippet) -> DbResult<()> {
+        validate_snippet_fields(item.name.trim(), item.body.trim())?;
         self.with_connection(|connection| {
             connection.execute(
                 "INSERT INTO snippets(id,name,body,created_at,updated_at) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(id) DO UPDATE SET name=excluded.name,body=excluded.body,updated_at=excluded.updated_at",
@@ -186,5 +187,27 @@ mod tests {
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].name, "updated");
         assert_eq!(stored[0].body, emoji_at_limit);
+    }
+
+    #[test]
+    fn upsert_synced_snippet_enforces_empty_and_length_limits() {
+        let db = Database::open_memory();
+        let make = |name: &str, body: &str| Snippet {
+            id: "s1".into(),
+            name: name.into(),
+            body: body.into(),
+            created_at: "2026-11-25T10:00:00Z".into(),
+        };
+        assert!(db.upsert_synced_snippet(make("   ", "body")).is_err());
+        assert!(db.upsert_synced_snippet(make("name", "   ")).is_err());
+        assert!(db
+            .upsert_synced_snippet(make(&"n".repeat(MAX_SNIPPET_NAME_CHARS + 1), "body"))
+            .is_err());
+        assert!(db
+            .upsert_synced_snippet(make("name", &"a".repeat(MAX_SNIPPET_BODY_CHARS + 1)))
+            .is_err());
+        assert!(db.list_snippets().unwrap().is_empty());
+        db.upsert_synced_snippet(make("ok", "hello")).unwrap();
+        assert_eq!(db.list_snippets().unwrap().len(), 1);
     }
 }

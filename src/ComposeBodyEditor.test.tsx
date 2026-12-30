@@ -3,17 +3,18 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ComposeBodyEditor, type ComposeBodyEditorHandle } from "./ComposeBodyEditor";
 import type { Draft } from "./correspondence";
+import type { Snippet } from "./domain";
 import { baseDraft } from "./test/draftFixture";
 
 /** Renders the editor alone, with an input beside it to take focus away. */
-function renderEditor(draft: Partial<Draft> = {}) {
+function renderEditor(draft: Partial<Draft> = {}, { snippets = [] as Snippet[], recipientTo = "" } = {}) {
   const ref = createRef<ComposeBodyEditorHandle>();
   render(
     <>
       <input aria-label="Elsewhere" />
       <ComposeBodyEditor
-        ref={ref} initial={baseDraft(draft)} attachments={[]} busy={false} recipientTo="" availabilityText={null}
-        snippets={[]} onCreateSnippet={vi.fn()} onUpdateSnippet={vi.fn()} onDeleteSnippet={vi.fn()}
+        ref={ref} initial={baseDraft(draft)} attachments={[]} busy={false} recipientTo={recipientTo} availabilityText={null}
+        snippets={snippets} onCreateSnippet={vi.fn()} onUpdateSnippet={vi.fn()} onDeleteSnippet={vi.fn()}
         onChange={vi.fn()} onError={vi.fn()} onAttachImage={vi.fn()} onRemoveImage={vi.fn()} readInlineImage={vi.fn()}
       />
     </>,
@@ -146,5 +147,33 @@ describe("ComposeBodyEditor caret", () => {
     expect(slider).toHaveFocus();
     expect(body.querySelector("br[data-caret-anchor]")).toBeNull();
     expect(window.getSelection()?.anchorNode).not.toBe(body);
+  });
+});
+
+describe("ComposeBodyEditor snippet insertion", () => {
+  afterEach(cleanup);
+
+  it("sanitizes snippet HTML after variable substitution before inserting it into the editor", () => {
+    const snippet: Snippet = {
+      id: "malicious",
+      name: "Malicious",
+      body: '<style>body{display:none}</style><script>window.x=1</script><form action="https://evil.test"><input name="a"></form><img src="https://evil.test/p.png" onerror="window.x=2"><a href="java{first_name}:alert(1)">click</a><b>Hi {first_name}</b>',
+      createdAt: "2026-12-30T00:00:00Z",
+    };
+    const { body } = renderEditor({}, { snippets: [snippet], recipientTo: "script <a@example.com>" });
+    body.focus();
+    fireEvent.keyDown(body, { key: ";", ctrlKey: true });
+    fireEvent.click(screen.getByRole("option", { name: /Malicious/ }));
+
+    expect(body.querySelector("b")?.textContent).toBe("Hi script");
+    const link = body.querySelector("a");
+    expect(link?.textContent).toBe("click");
+    expect(link?.hasAttribute("href")).toBe(false);
+    expect(body.querySelector("style")).toBeNull();
+    expect(body.querySelector("script")).toBeNull();
+    expect(body.querySelector("form")).toBeNull();
+    expect(body.querySelector("input")).toBeNull();
+    expect(body.querySelector("img")).toBeNull();
+    expect(body.innerHTML).not.toContain("onerror");
   });
 });

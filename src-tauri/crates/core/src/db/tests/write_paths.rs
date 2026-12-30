@@ -219,7 +219,7 @@ fn synced_projection_writes_exactly_these_rows() {
     project(
         EntityType::Preferences,
         "portable",
-        json!({"fontSize": 14, "deviceName:abc123": "Laptop"}),
+        json!({"fontSize": 14, "deviceName:0123456789abcdef0123456789abcdef": "Laptop"}),
     );
     db.update_synced_preferences(json!({"fontSize": 16, "theme": "dark"}))
         .unwrap();
@@ -383,9 +383,9 @@ id=00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-0000000000a1 | r
 id=block-1 | account_id=me@example.com | match_kind=address | match_value=prize@lottery.example | action=block | created_at=2020-01-02T03:04:05+00:00 | updated_at=<now> | last_matched_at=NULL
 id=rule-1 | account_id=me@example.com | match_kind=address | match_value=spam@example.com | action=mute | created_at=2020-01-02T03:04:05+00:00 | updated_at=<now> | last_matched_at=NULL
 [synced_preferences]
-key=portable | value={"deviceName:abc123":"Laptop","fontSize":16,"theme":"dark"} | updated_at=<now>
+key=portable | value={"deviceName:0123456789abcdef0123456789abcdef":"Laptop","fontSize":16,"theme":"dark"} | updated_at=<now>
 [sync_device_labels]
-device_id=abc123 | label=Laptop
+device_id=0123456789abcdef0123456789abcdef | label=Laptop
 [compose_settings]
 key=retention_days | value=30
 "##;

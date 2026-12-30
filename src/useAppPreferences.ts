@@ -85,8 +85,10 @@ export function useAppPreferences() {
 
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
+    let active = true;
     const applySynced = () => {
       void pullSyncedPreferences().then((changed) => {
+        if (!active) return;
         if (changed) {
           setThemeState(readTheme());
           setShowStarredInboxState(readShowStarredInbox());
@@ -115,10 +117,14 @@ export function useAppPreferences() {
         // native command records only changed fields, so this is safe after
         // every sync-status refresh and also retries once sync is enabled.
         queuePortablePreferences();
-      });
+      }).catch(logBackgroundFailure("Syncing preferences"));
     };
     applySynced();
-    return listenNativeEvent("replicated-sync-status", applySynced);
+    const stop = listenNativeEvent("replicated-sync-status", applySynced);
+    return () => {
+      active = false;
+      stop();
+    };
   }, []);
 
   useEffect(() => applyTheme(theme), [theme]);

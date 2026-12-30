@@ -2225,4 +2225,17 @@ describe("TaskSidebar board status menu", () => {
     await waitFor(() => expect(within(files).queryByRole("button", { name: /pinned\.pdf/ })).not.toBeInTheDocument());
     expect(files.querySelector(".context-count")).toHaveTextContent("1");
   });
+
+  it("renders a task with an unknown runtime status in To Do without crashing", async () => {
+    vi.spyOn(mailClient, "listTasks").mockResolvedValue([
+      workspaceTask("future", { title: "Future task", status: "future_status" as ThreadTask["status"] }),
+    ]);
+    vi.spyOn(mailClient, "listGoals").mockResolvedValue([]);
+    render(<TaskSidebar accountId="you@example.com" onOpenThread={vi.fn()} />);
+
+    const toDo = await screen.findByRole("region", { name: "To Do" });
+    expect(await within(toDo).findByText("Future task", { selector: "strong" })).toBeInTheDocument();
+    const statusButton = within(toDo).getByRole("button", { name: "Complete Future task" });
+    expect(statusButton).toHaveAccessibleDescription("Status: To Do");
+  });
 });

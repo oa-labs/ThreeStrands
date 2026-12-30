@@ -471,7 +471,54 @@ fn validate_preferences(object: &Map<String, Value>) -> Result<(), String> {
     }
     optional_string(object, "fontFamily", 200)?;
     optional_string(object, "aiModel", 2_048)?;
+    optional_string(object, "aiFastModel", 2_048)?;
     optional_string(object, "aiEndpoint", 2_048)?;
+    for key in [
+        "availabilityPreferences",
+        "availabilityProfiles",
+        "aiFeatures",
+        "calendarColors",
+        "writingProfiles",
+    ] {
+        if let Some(value) = object.get(key) {
+            if !value.is_object() {
+                return Err(format!("The synchronized {key} must be an object"));
+            }
+        }
+    }
+    if let Some(value) = object.get("aiCustomEndpoints") {
+        if !value.is_array() {
+            return Err("The synchronized aiCustomEndpoints must be an array".to_string());
+        }
+    }
+    for key in ["aiCustomEndpointId", "selectedAccountId"] {
+        if let Some(value) = object.get(key) {
+            if !matches!(value, Value::Null | Value::String(_)) {
+                return Err(format!("The synchronized {key} must be a string or null"));
+            }
+        }
+    }
+    for key in [
+        "showStarredInbox",
+        "markReadOnArchive",
+        "markReadOnOpen",
+        "markReadOnTrash",
+        "showTotalInboxCount",
+        "markReadOnSnooze",
+        "snoozeReturnsUnread",
+        "loadRemoteImages",
+    ] {
+        if let Some(value) = object.get(key) {
+            if !value.is_boolean() {
+                return Err(format!("The synchronized {key} must be a boolean"));
+            }
+        }
+    }
+    if let Some(value) = object.get("autoReadDelaySeconds") {
+        if !value.is_number() {
+            return Err("The synchronized autoReadDelaySeconds must be a number".to_string());
+        }
+    }
     for (key, value) in object
         .iter()
         .filter(|(key, _)| key.starts_with("deviceName:"))
@@ -2272,6 +2319,35 @@ mod snippet_and_field_limit_tests {
                 "name": "Work",
                 "html": large_html,
                 "text": "hello",
+            }))
+            .is_ok());
+    }
+
+    #[test]
+    fn preferences_payload_rejects_malformed_known_fields_and_allows_unknown_keys() {
+        for invalid in [
+            json!({"availabilityPreferences": null}),
+            json!({"aiFeatures": "bad"}),
+            json!({"availabilityProfiles": []}),
+            json!({"calendarColors": null}),
+            json!({"writingProfiles": 42}),
+            json!({"aiCustomEndpoints": {}}),
+            json!({"aiCustomEndpointId": 123}),
+            json!({"selectedAccountId": false}),
+            json!({"markReadOnArchive": "yes"}),
+            json!({"autoReadDelaySeconds": "fast"}),
+        ] {
+            assert!(
+                EntityType::Preferences.validate_payload(&invalid).is_err(),
+                "expected invalid: {invalid}"
+            );
+        }
+        assert!(EntityType::Preferences
+            .validate_payload(&json!({
+                "availabilityPreferences": {"timeZone": "UTC"},
+                "aiFeatures": {"summarize": true},
+                "aiCustomEndpointId": null,
+                "futurePreference": {"nested": true},
             }))
             .is_ok());
     }

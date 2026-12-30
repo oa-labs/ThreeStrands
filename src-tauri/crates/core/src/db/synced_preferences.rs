@@ -118,6 +118,7 @@ impl Database {
         {
             incoming.remove(MEETING_SUMMARY_INSTRUCTIONS);
         }
+        EntityType::Preferences.validate_payload(&Value::Object(incoming.clone()))?;
         if !self.replicated_sync_active()? {
             return Ok(false);
         }
@@ -159,5 +160,19 @@ impl Database {
             Ok(true)
         })
         .map_err(String::from)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn update_synced_preferences_rejects_null_availability_preferences() {
+        let db = Database::open_memory();
+        assert!(db
+            .update_synced_preferences(json!({"availabilityPreferences": null}))
+            .is_err());
+        assert_eq!(db.synced_preferences().unwrap(), None);
     }
 }

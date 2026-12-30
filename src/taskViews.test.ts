@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ThreadTask } from "./domain";
-import { adjacentTaskStatus, compareTasksForBoard, compareTasksForDisplay, isAllTasksView, isCompletedToday, taskBoardColumn, taskBoardColumnStatus, taskMatchesView, taskViewForAll } from "./taskViews";
+import { adjacentTaskStatus, compareTasksForBoard, compareTasksForDisplay, isActiveTaskStatus, isAllTasksView, isCompletedToday, normalizeTaskStatus, taskBoardColumn, taskBoardColumnStatus, taskMatchesView, taskViewForAll } from "./taskViews";
 
 const now = new Date(2026, 8, 25, 12, 0);
 const task = (overrides: Partial<ThreadTask> = {}): ThreadTask => ({
@@ -91,6 +91,16 @@ describe("task board columns", () => {
     expect(taskBoardColumnStatus("To Do")).toBe("open");
     expect(taskBoardColumnStatus("In Progress")).toBe("in_progress");
     expect(taskBoardColumnStatus("Done")).toBe("completed");
+  });
+
+  it("normalizes unknown runtime statuses to open and keeps them active in To Do", () => {
+    const unknown = "archived" as ThreadTask["status"];
+    expect(normalizeTaskStatus(unknown)).toBe("open");
+    expect(isActiveTaskStatus(unknown)).toBe(true);
+    expect(taskBoardColumn(unknown)).toBe("To Do");
+    expect(taskViewForAll(task({ status: unknown }), now)).toBe("Anytime");
+    expect(taskMatchesView(task({ status: unknown }), "Completed", now)).toBe(false);
+    expect(taskMatchesView(task({ status: unknown }), "All", now)).toBe(true);
   });
 });
 
