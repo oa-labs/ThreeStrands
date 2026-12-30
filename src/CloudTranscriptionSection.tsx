@@ -37,9 +37,14 @@ export function CloudTranscriptionSection({ settings, setError, change, onOpenAi
   useEffect(() => {
     let active = true;
     const idsList = readAiCustomEndpointsWithLegacy().map((entry) => entry.id);
-    void listConfiguredAiProviders(idsList).then((found) => {
-      if (active) setConfiguredAiProviders(found);
-    });
+    void listConfiguredAiProviders(idsList)
+      .then((found) => {
+        if (active) setConfiguredAiProviders(found);
+      })
+      .catch(() => {
+        // Keep configuredAiProviders null: unknown, not missing, so the
+        // provider is not reported as having no saved key.
+      });
     return () => { active = false; };
   }, []);
 

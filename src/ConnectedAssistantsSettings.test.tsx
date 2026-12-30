@@ -17,6 +17,12 @@ const mailAccount: Account = {
   onThisDevice: true,
 };
 
+const secondAccount: Account = {
+  ...mailAccount,
+  email: "other@example.com",
+  sortOrder: 1,
+};
+
 const calendarAccount: CalendarAccount = {
   email: "cal@example.com",
   connectedAt: "2026-10-08T12:00:00Z",
@@ -38,7 +44,7 @@ import { invoke } from "@tauri-apps/api/core";
 const baseSettings = {
   enabled: false,
   accessLevel: "read_organize",
-  visibleAccounts: null,
+  visibleAccounts: null as string[] | null,
   calendarEnabled: true,
   tasksEnabled: true,
   notesEnabled: true,
@@ -93,6 +99,9 @@ function installMocks(overrides: {
     pathExportHint: string | null;
   };
   cliInstallError?: string;
+  getSettingsImpl?: () => unknown;
+  saveSettingsImpl?: (settings: typeof baseSettings) => unknown;
+  setEnabledImpl?: (enabled: boolean) => unknown;
 } = {}) {
   const settings = overrides.settings ?? baseSettings;
   const clients = overrides.clients ?? [];
@@ -116,12 +125,16 @@ function installMocks(overrides: {
   vi.mocked(invoke).mockImplementation(async (command: string, args?: unknown) => {
     switch (command) {
       case "mcp_get_settings":
-        return settings;
+        return overrides.getSettingsImpl ? overrides.getSettingsImpl() : settings;
       case "mcp_save_settings":
-        return (args as { settings: typeof settings }).settings;
+        return overrides.saveSettingsImpl
+          ? overrides.saveSettingsImpl((args as { settings: typeof settings }).settings)
+          : (args as { settings: typeof settings }).settings;
       case "mcp_set_enabled": {
         const enabled = (args as { enabled: boolean }).enabled;
-        return { ...settings, enabled };
+        return overrides.setEnabledImpl
+          ? overrides.setEnabledImpl(enabled)
+          : { ...settings, enabled };
       }
       case "mcp_list_clients":
         return clients;
@@ -817,5 +830,121 @@ describe("connected assistants settings", () => {
       (option) => option.textContent,
     );
     expect(options).toEqual(["Read Only", "Read and Organize"]);
+  });
+
+  it("shows an error and Retry instead of adopting defaults when mcp_get_settings is malformed, then loads real settings on Retry", async () => {
+    const malformed: Record<string, unknown> = {
+      ...baseSettings,
+      enabled: true,
+      accessLevel: "read_organize",
+    };
+    delete malformed.visibleAccounts;
+    let getPayload: unknown = malformed;
+    installMocks({ getSettingsImpl: () => getPayload });
+    render(<ConnectedAssistantsSettings accounts={[mailAccount, secondAccount]} />);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/invalid settings/i);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("checkbox", {
+        name: "Allow AI assistants on this computer to use ThreeStrands",
+      }),
+    ).toBeNull();
+    expect(
+      vi.mocked(invoke).mock.calls.some(([command]) => command === "mcp_save_settings"),
+    ).toBe(false);
+
+    getPayload = {
+      ...baseSettings,
+      enabled: true,
+      accessLevel: "read_only",
+      visibleAccounts: ["me@example.com"],
+      calendarEnabled: false,
+    };
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    const account = await screen.findByRole("checkbox", {
+      name: "me@example.com (me@example.com)",
+    });
+    expect(account).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "other@example.com (other@example.com)" })).not.toBeChecked();
+    expect(screen.getByRole("radio", { name: "Read Only" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Calendar" })).not.toBeChecked();
+  });
+
+  it("preserves the real reason when mcp_get_settings rejects", async () => {
+    installMocks({
+      getSettingsImpl: () => {
+        throw new Error("database is locked");
+      },
+    });
+    render(<ConnectedAssistantsSettings accounts={[mailAccount]} />);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("database is locked");
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+  });
+
+  it("keeps prior settings and shows an action error when mcp_save_settings returns malformed settings", async () => {
+    installMocks({
+      settings: { ...baseSettings, enabled: true },
+      saveSettingsImpl: () => ({ ...baseSettings, calendarEnabled: "bad" }),
+    });
+    render(<ConnectedAssistantsSettings accounts={[mailAccount]} />);
+    const calendar = await screen.findByRole("checkbox", { name: "Calendar" });
+    expect(calendar).toBeChecked();
+    fireEvent.click(calendar);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/invalid settings/i);
+    expect(screen.getByRole("checkbox", { name: "Calendar" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "Read and Organize" })).toBeChecked();
+  });
+
+  it("keeps prior settings and shows an action error when mcp_set_enabled returns malformed settings", async () => {
+    installMocks({
+      setEnabledImpl: () => ({ enabled: true }),
+    });
+    render(<ConnectedAssistantsSettings accounts={[mailAccount]} />);
+    const toggle = await screen.findByRole("checkbox", {
+      name: "Allow AI assistants on this computer to use ThreeStrands",
+    });
+    expect(toggle).not.toBeChecked();
+    fireEvent.click(toggle);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/invalid settings/i);
+    expect(
+      screen.getByRole("checkbox", {
+        name: "Allow AI assistants on this computer to use ThreeStrands",
+      }),
+    ).not.toBeChecked();
+    expect(screen.getByRole("radio", { name: "Read and Organize" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Calendar" })).toBeChecked();
+  });
+
+  it("reverts the optimistic account check when mcp_save_settings returns malformed settings", async () => {
+    installMocks({
+      settings: {
+        ...baseSettings,
+        enabled: true,
+        visibleAccounts: ["me@example.com", "other@example.com"],
+      },
+      saveSettingsImpl: () => null,
+    });
+    render(<ConnectedAssistantsSettings accounts={[mailAccount, secondAccount]} />);
+    const other = await screen.findByRole("checkbox", {
+      name: "other@example.com (other@example.com)",
+    });
+    expect(other).toBeChecked();
+    fireEvent.click(other);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/invalid settings/i);
+    await waitFor(() => {
+      expect(
+        screen.getByRole("checkbox", { name: "other@example.com (other@example.com)" }),
+      ).toBeChecked();
+    });
+    expect(
+      screen.getByRole("checkbox", { name: "me@example.com (me@example.com)" }),
+    ).toBeChecked();
   });
 });

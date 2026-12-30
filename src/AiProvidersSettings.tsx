@@ -29,7 +29,12 @@ import { isCloudTranscriptionProvider } from "./recordingPolicy";
 
 type ConnectionTestStatus = "verified" | "failed";
 
-function renderConnectionStatus(configured: boolean, testStatus: ConnectionTestStatus | undefined) {
+function renderConnectionStatus(configured: boolean | null, testStatus: ConnectionTestStatus | undefined) {
+  if (configured === null) {
+    // Key status unknown (initial load or a failed load with no prior
+    // result): never claim "Not configured" for a key that may be saved.
+    return null;
+  }
   if (!configured) {
     return (
       <span className="settings-connection-status" role="status">
@@ -76,6 +81,7 @@ export function AiProvidersSettings({
   onOpenModelsSettings?: () => void;
 }) {
   const [configuredSlots, setConfiguredSlots] = useState<Set<string> | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [customEndpoints, setCustomEndpoints] = useState<AiCustomEndpoint[]>(readAiCustomEndpointsWithLegacy);
   const [expandedSlot, setExpandedSlot] = useState<string | null>(null);
   const [keyInputs, setKeyInputs] = useState<Record<string, string>>({});
@@ -95,11 +101,18 @@ export function AiProvidersSettings({
   const [addError, setAddError] = useState<string | null>(null);
 
   const refreshConfigured = useCallback(async (endpoints: readonly AiCustomEndpoint[]) => {
-    const activeProvider = readAiProvider();
-    const activeCustomId = readAiCustomEndpointId();
-    await migrateLegacyAiApiKey(activeProvider, activeCustomId);
-    const configured = await listConfiguredAiProviders(endpoints.map((entry) => entry.id));
-    setConfiguredSlots(configured);
+    try {
+      const activeProvider = readAiProvider();
+      const activeCustomId = readAiCustomEndpointId();
+      await migrateLegacyAiApiKey(activeProvider, activeCustomId);
+      const configured = await listConfiguredAiProviders(endpoints.map((entry) => entry.id));
+      setConfiguredSlots(configured);
+      setLoadError(null);
+    } catch (reason) {
+      // Keep the previous configuredSlots: a failed refresh must not make
+      // saved keys look missing, nor report a successful key save as failed.
+      setLoadError(errorMessage(reason));
+    }
   }, []);
 
   useEffect(() => {
@@ -279,11 +292,12 @@ export function AiProvidersSettings({
       <p className="settings-hint">
         Connect one or more AI providers with their own API keys—for example, Straitly for email and chat alongside OpenRouter for cloud meeting transcription. Keys are stored in your OS keychain, never in the mail database.
       </p>
+      {loadError ? <p className="form-error" role="alert">{loadError}</p> : null}
 
       <div className="ai-provider-list" role="list" aria-label="Built-in AI providers">
         {CONFIGURABLE_AI_PROVIDERS.map((entry) => {
           const slot = aiProviderKeySlot(entry.id);
-          const configured = configuredSlots?.has(slot) ?? false;
+          const configured = configuredSlots === null ? null : configuredSlots.has(slot);
           const expanded = expandedSlot === slot;
           const busy = busySlot === slot;
           const testing = testingSlot === slot;
@@ -432,7 +446,9 @@ export function AiProvidersSettings({
         <div className="ai-provider-list" role="list" aria-label="Custom AI endpoints">
           {customEndpoints.map((entry) => {
             const slot = aiProviderKeySlot("custom", entry.id);
-            const configured = (configuredSlots?.has(slot) ?? false) || (entry.id === "default" && (configuredSlots?.has("custom") ?? false));
+            const configured = configuredSlots === null
+              ? null
+              : configuredSlots.has(slot) || (entry.id === "default" && configuredSlots.has("custom"));
             const expanded = expandedSlot === slot;
             const busy = busySlot === slot;
             const testing = testingSlot === slot;
