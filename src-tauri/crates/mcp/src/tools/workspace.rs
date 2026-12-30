@@ -12,7 +12,8 @@
 
 use super::{
     check_id, emit_workspace_changed, fail, input_schema, map_db_error, ok, organize_access_ok,
-    output_schema, parse, read_annotations, scoped_accounts, WorkspaceKind, UNTRUSTED_GUARD,
+    output_schema, parse, read_access_ok, read_annotations, scoped_accounts, WorkspaceKind,
+    UNTRUSTED_GUARD,
 };
 use crate::db::mcp::McpActivityOutcome;
 use crate::mcp::host::ToolContext;
@@ -27,75 +28,107 @@ use rmcp::model::{JsonObject, Tool};
 
 // ---- definitions -----------------------------------------------------------
 
-pub fn tool_definitions() -> Vec<Tool> {
-    vec![
-        define_read(
-            "list_tasks",
-            "List tasks, optionally for one account or status.",
-            input_schema::<ListTasksIn>(),
-            output_schema::<ListTasksOut>(),
-        ),
-        define_write(
-            "create_task",
-            "Create a task, optionally linked to a thread or a goal. The new task appears in the app without a window switch.",
-            input_schema::<CreateTaskIn>(),
-            output_schema::<CreateTaskOut>(),
-            false,
-        ),
-        define_write(
-            "update_task",
-            "Change a task's title, notes, kind, due time, goal, or status. An omitted field keeps its current value.",
-            input_schema::<UpdateTaskIn>(),
-            output_schema::<UpdateTaskOut>(),
-            true,
-        ),
-        define_read(
-            "list_open_promises",
-            "List possible commitments found in recent sent mail that still look open.",
-            input_schema::<ListOpenPromisesIn>(),
-            output_schema::<ListOpenPromisesOut>(),
-        ),
-        define_read(
-            "get_today",
-            "Today's unread mail that needs attention, plus open promises and tasks due today or earlier.",
-            input_schema::<GetTodayIn>(),
-            output_schema::<GetTodayOut>(),
-        ),
-        define_read(
-            "search_notes",
-            "Search note titles and bodies. Notes marked Exclude from AI are never returned.",
-            input_schema::<SearchNotesIn>(),
-            output_schema::<SearchNotesOut>(),
-        ),
-        define_read(
-            "get_note",
-            "Read one note in full. Notes marked Exclude from AI answer as not found.",
-            input_schema::<GetNoteIn>(),
-            output_schema::<GetNoteOut>(),
-        ),
-        define_read(
-            "search_contacts",
-            "Search contacts and contact groups by name, address, or detail.",
-            input_schema::<SearchContactsIn>(),
-            output_schema::<SearchContactsOut>(),
-        ),
-    ]
+fn define_list_tasks() -> Tool {
+    define_read(
+        "list_tasks",
+        "List tasks, optionally for one account or status.",
+        input_schema::<ListTasksIn>(),
+        output_schema::<ListTasksOut>(),
+    )
 }
 
-const KNOWN_TOOLS: &[&str] = &[
-    "list_tasks",
-    "create_task",
-    "update_task",
-    "list_open_promises",
-    "get_today",
-    "search_notes",
-    "get_note",
-    "search_contacts",
+fn define_create_task() -> Tool {
+    define_write(
+        "create_task",
+        "Create a task, optionally linked to a thread or a goal. The new task appears in the app without a window switch.",
+        input_schema::<CreateTaskIn>(),
+        output_schema::<CreateTaskOut>(),
+        false,
+    )
+}
+
+fn define_update_task() -> Tool {
+    define_write(
+        "update_task",
+        "Change a task's title, notes, kind, due time, goal, or status. An omitted field keeps its current value.",
+        input_schema::<UpdateTaskIn>(),
+        output_schema::<UpdateTaskOut>(),
+        true,
+    )
+}
+
+fn define_list_open_promises() -> Tool {
+    define_read(
+        "list_open_promises",
+        "List possible commitments found in recent sent mail that still look open.",
+        input_schema::<ListOpenPromisesIn>(),
+        output_schema::<ListOpenPromisesOut>(),
+    )
+}
+
+fn define_get_today() -> Tool {
+    define_read(
+        "get_today",
+        "Today's unread mail that needs attention, plus open promises and tasks due today or earlier.",
+        input_schema::<GetTodayIn>(),
+        output_schema::<GetTodayOut>(),
+    )
+}
+
+fn define_search_notes() -> Tool {
+    define_read(
+        "search_notes",
+        "Search note titles and bodies. Notes marked Exclude from AI are never returned.",
+        input_schema::<SearchNotesIn>(),
+        output_schema::<SearchNotesOut>(),
+    )
+}
+
+fn define_get_note() -> Tool {
+    define_read(
+        "get_note",
+        "Read one note in full. Notes marked Exclude from AI answer as not found.",
+        input_schema::<GetNoteIn>(),
+        output_schema::<GetNoteOut>(),
+    )
+}
+
+fn define_search_contacts() -> Tool {
+    define_read(
+        "search_contacts",
+        "Search contacts and contact groups by name, address, or detail.",
+        input_schema::<SearchContactsIn>(),
+        output_schema::<SearchContactsOut>(),
+    )
+}
+
+crate::mcp_handler!(handle_list_tasks, list_tasks);
+crate::mcp_handler!(handle_create_task, create_task);
+crate::mcp_handler!(handle_update_task, update_task);
+crate::mcp_handler!(handle_list_open_promises, list_open_promises);
+crate::mcp_handler!(handle_get_today, get_today);
+crate::mcp_handler!(handle_search_notes, search_notes);
+crate::mcp_handler!(handle_get_note, get_note);
+crate::mcp_handler!(handle_search_contacts, search_contacts);
+
+pub(super) const TOOLS: &[super::ToolSpec] = &[
+    crate::mcp_tool_spec!("list_tasks", define_list_tasks, handle_list_tasks),
+    crate::mcp_tool_spec!("create_task", define_create_task, handle_create_task),
+    crate::mcp_tool_spec!("update_task", define_update_task, handle_update_task),
+    crate::mcp_tool_spec!(
+        "list_open_promises",
+        define_list_open_promises,
+        handle_list_open_promises
+    ),
+    crate::mcp_tool_spec!("get_today", define_get_today, handle_get_today),
+    crate::mcp_tool_spec!("search_notes", define_search_notes, handle_search_notes),
+    crate::mcp_tool_spec!("get_note", define_get_note, handle_get_note),
+    crate::mcp_tool_spec!(
+        "search_contacts",
+        define_search_contacts,
+        handle_search_contacts
+    ),
 ];
-
-pub fn is_known_tool(name: &str) -> bool {
-    KNOWN_TOOLS.contains(&name)
-}
 
 fn define_read(
     name: &'static str,
@@ -125,14 +158,6 @@ fn define_write(
 }
 
 // ---- helpers ---------------------------------------------------------------
-
-/// Every reading tool passes `ReadOnly` (all access levels allow it), so
-/// the helper stays honest about the gate without refusing.
-fn read_ok(context: &ToolContext) -> Result<(), super::ToolReturn> {
-    context
-        .require_access(crate::db::mcp::McpAccessLevel::ReadOnly)
-        .map_err(|error| fail(error, McpActivityOutcome::Refused, None, None, None))
-}
 
 fn toggle_ok(context: &ToolContext, what: &str) -> Result<(), super::ToolReturn> {
     let enabled = match what {
@@ -370,17 +395,10 @@ pub async fn dispatch(
     name: &str,
     arguments: Option<JsonObject>,
 ) -> super::ToolReturn {
-    match name {
-        "list_tasks" => list_tasks(context, arguments).await,
-        "create_task" => create_task(context, arguments).await,
-        "update_task" => update_task(context, arguments).await,
-        "list_open_promises" => list_open_promises(context, arguments).await,
-        "get_today" => get_today(context, arguments).await,
-        "search_notes" => search_notes(context, arguments).await,
-        "get_note" => get_note(context, arguments).await,
-        "search_contacts" => search_contacts(context, arguments).await,
-        other => fail(
-            format!("unknown tool: {other}"),
+    match TOOLS.iter().find(|spec| spec.name == name) {
+        Some(spec) => (spec.handler)(context, arguments).await,
+        None => fail(
+            format!("unknown tool: {name}"),
             McpActivityOutcome::Refused,
             None,
             None,
@@ -392,7 +410,7 @@ pub async fn dispatch(
 // ---- list_tasks --------------------------------------------------------------
 
 async fn list_tasks(context: &ToolContext, arguments: Option<JsonObject>) -> super::ToolReturn {
-    if let Err(ret) = read_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     if let Err(ret) = tasks_enabled(context) {
@@ -646,7 +664,7 @@ async fn list_open_promises(
     context: &ToolContext,
     arguments: Option<JsonObject>,
 ) -> super::ToolReturn {
-    if let Err(ret) = read_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     let input: ListOpenPromisesIn = match parse(arguments) {
@@ -678,7 +696,7 @@ async fn list_open_promises(
 // ---- get_today ---------------------------------------------------------------
 
 async fn get_today(context: &ToolContext, arguments: Option<JsonObject>) -> super::ToolReturn {
-    if let Err(ret) = read_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     let input: GetTodayIn = match parse(arguments) {
@@ -796,7 +814,7 @@ async fn get_note_or_refuse(
 }
 
 async fn search_notes(context: &ToolContext, arguments: Option<JsonObject>) -> super::ToolReturn {
-    if let Err(ret) = read_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     if let Err(ret) = notes_enabled(context) {
@@ -850,7 +868,7 @@ async fn search_notes(context: &ToolContext, arguments: Option<JsonObject>) -> s
 }
 
 async fn get_note(context: &ToolContext, arguments: Option<JsonObject>) -> super::ToolReturn {
-    if let Err(ret) = read_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     if let Err(ret) = notes_enabled(context) {
@@ -890,7 +908,7 @@ async fn search_contacts(
     context: &ToolContext,
     arguments: Option<JsonObject>,
 ) -> super::ToolReturn {
-    if let Err(ret) = read_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     if let Err(ret) = contacts_enabled(context) {

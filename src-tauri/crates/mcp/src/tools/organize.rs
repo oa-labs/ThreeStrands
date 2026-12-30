@@ -21,53 +21,73 @@ use rmcp::model::{JsonObject, Tool};
 
 // ---- definitions ----------------------------------------------------------
 
-pub fn tool_definitions() -> Vec<Tool> {
-    vec![
-        define(
-            "update_threads",
-            "Archive or restore, mark read or unread, star or unstar, and add or remove a label on a batch of threads (at most 50). Spam is not offered.",
-            input_schema::<UpdateThreadsIn>(),
-            output_schema::<UpdateThreadsOut>(),
-            false,
-            true,
-        ),
-        define(
-            "trash_threads",
-            "Move a batch of threads to Trash, or restore them from Trash with `trashed: false`. The move is restorable.",
-            input_schema::<TrashThreadsIn>(),
-            output_schema::<TrashThreadsOut>(),
-            true,
-            true,
-        ),
-        define(
-            "snooze_threads",
-            "Snooze a batch of threads until a future RFC 3339 time; they return to the inbox then.",
-            input_schema::<SnoozeThreadsIn>(),
-            output_schema::<SnoozeThreadsOut>(),
-            false,
-            true,
-        ),
-        define(
-            "unsnooze_threads",
-            "Return snoozed threads to the inbox now.",
-            input_schema::<UnsnoozeThreadsIn>(),
-            output_schema::<UnsnoozeThreadsOut>(),
-            false,
-            true,
-        ),
-    ]
+fn define_update_threads() -> Tool {
+    define(
+        "update_threads",
+        "Archive or restore, mark read or unread, star or unstar, and add or remove a label on a batch of threads (at most 50). Spam is not offered.",
+        input_schema::<UpdateThreadsIn>(),
+        output_schema::<UpdateThreadsOut>(),
+        false,
+        true,
+    )
 }
 
-const KNOWN_TOOLS: &[&str] = &[
-    "update_threads",
-    "trash_threads",
-    "snooze_threads",
-    "unsnooze_threads",
+fn define_trash_threads() -> Tool {
+    define(
+        "trash_threads",
+        "Move a batch of threads to Trash, or restore them from Trash with `trashed: false`. The move is restorable.",
+        input_schema::<TrashThreadsIn>(),
+        output_schema::<TrashThreadsOut>(),
+        true,
+        true,
+    )
+}
+
+fn define_snooze_threads() -> Tool {
+    define(
+        "snooze_threads",
+        "Snooze a batch of threads until a future RFC 3339 time; they return to the inbox then.",
+        input_schema::<SnoozeThreadsIn>(),
+        output_schema::<SnoozeThreadsOut>(),
+        false,
+        true,
+    )
+}
+
+fn define_unsnooze_threads() -> Tool {
+    define(
+        "unsnooze_threads",
+        "Return snoozed threads to the inbox now.",
+        input_schema::<UnsnoozeThreadsIn>(),
+        output_schema::<UnsnoozeThreadsOut>(),
+        false,
+        true,
+    )
+}
+
+crate::mcp_handler!(handle_update_threads, update_threads);
+crate::mcp_handler!(handle_trash_threads, trash_threads);
+crate::mcp_handler!(handle_snooze_threads, snooze_threads);
+crate::mcp_handler!(handle_unsnooze_threads, unsnooze_threads);
+
+pub(super) const TOOLS: &[super::ToolSpec] = &[
+    crate::mcp_tool_spec!(
+        "update_threads",
+        define_update_threads,
+        handle_update_threads
+    ),
+    crate::mcp_tool_spec!("trash_threads", define_trash_threads, handle_trash_threads),
+    crate::mcp_tool_spec!(
+        "snooze_threads",
+        define_snooze_threads,
+        handle_snooze_threads
+    ),
+    crate::mcp_tool_spec!(
+        "unsnooze_threads",
+        define_unsnooze_threads,
+        handle_unsnooze_threads
+    ),
 ];
-
-pub fn is_known_tool(name: &str) -> bool {
-    KNOWN_TOOLS.contains(&name)
-}
 
 fn define(
     name: &'static str,
@@ -89,13 +109,10 @@ pub async fn dispatch(
     name: &str,
     arguments: Option<JsonObject>,
 ) -> ToolReturn {
-    match name {
-        "update_threads" => update_threads(context, arguments).await,
-        "trash_threads" => trash_threads(context, arguments).await,
-        "snooze_threads" => snooze_threads(context, arguments).await,
-        "unsnooze_threads" => unsnooze_threads(context, arguments).await,
-        other => fail(
-            format!("unknown tool: {other}"),
+    match TOOLS.iter().find(|spec| spec.name == name) {
+        Some(spec) => (spec.handler)(context, arguments).await,
+        None => fail(
+            format!("unknown tool: {name}"),
             McpActivityOutcome::Refused,
             None,
             None,
