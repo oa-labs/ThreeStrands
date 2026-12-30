@@ -28,7 +28,7 @@ use crate::{
 
 const FORMAT: &str = "threestrands-settings";
 const VERSION: u32 = 5;
-const EXTENSION: &str = "threestrands-settings";
+pub const EXTENSION: &str = "threestrands-settings";
 const ARGON_MEMORY_KIB: u32 = 19_456;
 const ARGON_ITERATIONS: u32 = 2;
 const ARGON_PARALLELISM: u32 = 1;
@@ -1518,18 +1518,37 @@ fn build_export_payload(
     })
 }
 
-#[cfg(desktop)]
-pub fn export(
+/// Builds and encrypts the export bytes without touching any dialog or
+/// file, so async callers can run it on a blocking thread and present
+/// the save dialog themselves.
+pub fn build_export(
     database: &Database,
     preferences: TransferPreferences,
     password: &str,
-) -> Result<Option<String>, String> {
+) -> Result<Vec<u8>, String> {
     let preferences = sanitize_local_export_preferences(preferences);
     preferences.validate()?;
     validate_password(password)?;
     let payload = build_export_payload(database, preferences)?;
     let encoded = encrypt(&payload, password)?;
     validate_export_size(encoded.len() as u64)?;
+    Ok(encoded)
+}
+
+/// Writes encoded export bytes to `path`, returning the path as shown
+/// to the user.
+pub fn write_export_file(path: &Path, encoded: &[u8]) -> Result<String, String> {
+    fs::write(path, encoded).map_err(|error| format!("Could not write the export: {error}"))?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+#[cfg(desktop)]
+pub fn export(
+    database: &Database,
+    preferences: TransferPreferences,
+    password: &str,
+) -> Result<Option<String>, String> {
+    let encoded = build_export(database, preferences, password)?;
     let Some(path) = rfd::FileDialog::new()
         .set_title("Export ThreeStrands settings")
         .add_filter("ThreeStrands settings", &[EXTENSION])
@@ -1538,8 +1557,7 @@ pub fn export(
     else {
         return Ok(None);
     };
-    fs::write(&path, encoded).map_err(|error| format!("Could not write the export: {error}"))?;
-    Ok(Some(path.to_string_lossy().into_owned()))
+    write_export_file(&path, &encoded).map(Some)
 }
 
 fn validate_export_size(size: u64) -> Result<(), String> {
@@ -1553,8 +1571,8 @@ fn validate_export_size(size: u64) -> Result<(), String> {
 /// A decrypted, validated import waiting for the user to choose which of its
 /// accounts to set up on this device. Held in memory only, never on disk, and
 /// replaced by the next preview.
-#[derive(Default)]
-pub struct StagedImport(std::sync::Mutex<Option<TransferPayload>>);
+#[derive(Clone, Default)]
+pub struct StagedImport(std::sync::Arc<std::sync::Mutex<Option<TransferPayload>>>);
 
 /// One account in a staged import, as the import dialog lists it.
 #[derive(Debug, Serialize)]
@@ -1592,6 +1610,20 @@ pub fn preview_import(
         return Ok(None);
     };
     let payload = read_and_decrypt(&path, password)?;
+    stage_import(database, staged, payload).map(Some)
+}
+
+/// [`preview_import`] from an already-chosen file, for async callers that
+/// present the picker themselves and run this on a blocking thread.
+#[cfg(desktop)]
+pub fn preview_import_path(
+    database: &Database,
+    staged: &StagedImport,
+    path: &Path,
+    password: &str,
+) -> Result<Option<ImportPreview>, String> {
+    validate_password(password)?;
+    let payload = read_and_decrypt(path, password)?;
     stage_import(database, staged, payload).map(Some)
 }
 

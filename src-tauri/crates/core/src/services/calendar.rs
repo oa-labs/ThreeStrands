@@ -6,6 +6,7 @@
 //! resolution, writability, caching, and coverage cannot drift.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use crate::auth;
 use crate::availability;
@@ -46,6 +47,55 @@ pub fn connected_calendar_accounts(
                 .is_ok_and(|credential| credential.available())
         },
     ))
+}
+
+/// [`resolve_calendar_credential`] on a blocking thread, for async callers.
+async fn resolve_credential_task(
+    auth_config: &auth::AuthConfig,
+    database: &Arc<Database>,
+    email: &str,
+) -> Result<auth::OAuthCredential, String> {
+    let auth_config = auth_config.clone();
+    let database = database.clone();
+    let email = email.to_string();
+    crate::run_database_task(move || resolve_calendar_credential(&auth_config, &database, &email))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// [`connected_calendar_accounts`] on a blocking thread, for async callers.
+async fn connected_accounts_task(
+    auth_config: &auth::AuthConfig,
+    database: &Arc<Database>,
+) -> AppResult<Vec<CalendarAccount>> {
+    let auth_config = auth_config.clone();
+    let database = database.clone();
+    crate::run_database_task(move || connected_calendar_accounts(&auth_config, &database)).await
+}
+
+/// The connected calendar account for `email`, read on a blocking thread.
+async fn connected_account_task(
+    database: &Arc<Database>,
+    email: &str,
+) -> AppResult<Option<CalendarAccount>> {
+    let database = database.clone();
+    let email = email.to_string();
+    crate::run_database_task(move || {
+        Ok::<_, crate::db::DatabaseError>(
+            database
+                .list_calendar_accounts()?
+                .into_iter()
+                .find(|account| account.email == email && account.status == "connected"),
+        )
+    })
+    .await
+}
+
+/// [`availability_calendar_ids`] on a blocking thread, for async callers.
+async fn availability_ids_task(database: &Arc<Database>, email: &str) -> AppResult<Vec<String>> {
+    let database = database.clone();
+    let email = email.to_string();
+    crate::run_database_task(move || availability_calendar_ids(&database, &email)).await
 }
 
 fn usable_calendar_accounts(
@@ -120,7 +170,7 @@ impl From<calendar::CalendarListError> for CalendarOptionsError {
 
 pub async fn calendar_options_for_account(
     auth_config: &auth::AuthConfig,
-    database: &Database,
+    database: Arc<Database>,
     email: &str,
 ) -> AppResult<Vec<CalendarOption>> {
     detailed_calendar_options_for_account(auth_config, database, email)
@@ -133,14 +183,20 @@ pub async fn calendar_options_for_account(
 /// the error returns, so every caller sees the same state.
 pub async fn detailed_calendar_options_for_account(
     auth_config: &auth::AuthConfig,
-    database: &Database,
+    database: Arc<Database>,
     email: &str,
 ) -> Result<Vec<CalendarOption>, CalendarOptionsError> {
-    let credential = resolve_calendar_credential(auth_config, database, email)?;
+    let credential = resolve_credential_task(auth_config, &database, email).await?;
     let mut options = match calendar::list_calendar_options(credential, email).await {
         Ok(options) => options,
         Err(error) if error.needs_reconnect() => {
-            if let Err(mark_error) = database.mark_calendar_account_needs_reauth(email) {
+            let database_for_mark = database.clone();
+            let email_for_mark = email.to_string();
+            if let Err(mark_error) = crate::run_database_task(move || {
+                database_for_mark.mark_calendar_account_needs_reauth(&email_for_mark)
+            })
+            .await
+            {
                 log::warn!(
                     target: "calendar_accounts",
                     "marking {email} needs_reauth failed: {mark_error}"
@@ -152,19 +208,26 @@ pub async fn detailed_calendar_options_for_account(
         }
         Err(error) => return Err(CalendarOptionsError::from(error)),
     };
-    let selected = match database.calendar_selection(email)? {
-        Some(selected) => selected,
-        None => {
-            let defaults = options
-                .iter()
-                .filter(|option| option.primary)
-                .map(|option| option.id.clone())
-                .collect::<Vec<_>>();
-            database.set_calendar_selection(email, &defaults)?;
-            defaults
-        }
-    };
-    let availability = database.availability_calendar_selection(email)?;
+    let defaults: Vec<String> = options
+        .iter()
+        .filter(|option| option.primary)
+        .map(|option| option.id.clone())
+        .collect();
+    let database_for_selection = database.clone();
+    let email_for_selection = email.to_string();
+    let (selected, availability) = crate::run_database_task(move || -> AppResult<_> {
+        let selected = match database_for_selection.calendar_selection(&email_for_selection)? {
+            Some(selected) => selected,
+            None => {
+                database_for_selection.set_calendar_selection(&email_for_selection, &defaults)?;
+                defaults
+            }
+        };
+        let availability =
+            database_for_selection.availability_calendar_selection(&email_for_selection)?;
+        Ok((selected, availability))
+    })
+    .await?;
     apply_calendar_selections(&mut options, &selected, availability.as_deref());
     Ok(options)
 }
@@ -194,13 +257,13 @@ fn availability_calendar_ids(database: &Database, email: &str) -> AppResult<Vec<
 
 async fn optional_holiday_busy(
     auth_config: &auth::AuthConfig,
-    database: &Database,
+    database: &Arc<Database>,
     email: &str,
     start: &str,
     end: &str,
     zone: &str,
 ) -> Vec<Result<Vec<BusyInterval>, String>> {
-    let credential = match resolve_calendar_credential(auth_config, database, email) {
+    let credential = match resolve_credential_task(auth_config, database, email).await {
         Ok(credential) => credential,
         Err(error) => return vec![Err(error)],
     };
@@ -244,14 +307,14 @@ pub struct FreeBusyCoverage {
 /// the calendar ID when the account's calendar list cannot be read.
 async fn calendar_names(
     auth_config: &auth::AuthConfig,
-    database: &Database,
+    database: &Arc<Database>,
     email: &str,
     ids: &[String],
 ) -> Vec<String> {
     if ids.is_empty() {
         return Vec::new();
     }
-    let options = match resolve_calendar_credential(auth_config, database, email) {
+    let options = match resolve_credential_task(auth_config, database, email).await {
         Ok(credential) => calendar::list_calendar_options(credential, email)
             .await
             .unwrap_or_default(),
@@ -276,7 +339,7 @@ fn calendar_labels(options: &[CalendarOption], email: &str, ids: &[String]) -> V
 
 pub async fn freebusy_coverage(
     auth_config: &auth::AuthConfig,
-    database: &Database,
+    database: Arc<Database>,
     time_min: &str,
     time_max: &str,
     time_zone: &str,
@@ -292,8 +355,9 @@ pub async fn freebusy_coverage(
     if !auth_config.has_calendar_oauth() {
         return Ok(coverage);
     }
-    for account in connected_calendar_accounts(auth_config, database)? {
-        let credential = match resolve_calendar_credential(auth_config, database, &account.email) {
+    for account in connected_accounts_task(auth_config, &database).await? {
+        let credential = match resolve_credential_task(auth_config, &database, &account.email).await
+        {
             Ok(credential) => credential,
             Err(error) => {
                 coverage.unchecked.push(account.email.clone());
@@ -301,7 +365,7 @@ pub async fn freebusy_coverage(
                 continue;
             }
         };
-        let calendar_ids = match availability_calendar_ids(database, &account.email) {
+        let calendar_ids = match availability_ids_task(&database, &account.email).await {
             Ok(ids) => ids,
             Err(error) => {
                 coverage.unchecked.push(account.email.clone());
@@ -321,7 +385,7 @@ pub async fn freebusy_coverage(
             ),
             optional_holiday_busy(
                 auth_config,
-                database,
+                &database,
                 &account.email,
                 time_min,
                 time_max,
@@ -335,7 +399,7 @@ pub async fn freebusy_coverage(
                 coverage.busy.extend(result.busy);
                 let names = calendar_names(
                     auth_config,
-                    database,
+                    &database,
                     &account.email,
                     &result.unchecked_calendar_ids,
                 )
@@ -357,7 +421,7 @@ pub async fn freebusy_coverage(
             }
             Err(error) => {
                 let names =
-                    calendar_names(auth_config, database, &account.email, &calendar_ids).await;
+                    calendar_names(auth_config, &database, &account.email, &calendar_ids).await;
                 coverage
                     .errors
                     .extend(names.iter().map(|name| format!("{name}: {error}")));
@@ -410,7 +474,7 @@ fn whole_local_days(
 
 async fn daily_meeting_counts(
     auth_config: &auth::AuthConfig,
-    database: &Database,
+    database: &Arc<Database>,
     time_min: &str,
     time_max: &str,
     time_zone: &str,
@@ -431,7 +495,7 @@ async fn daily_meeting_counts(
     let (time_min, time_max) = whole_local_days(time_min, time_max, zone)
         .unwrap_or_else(|| (time_min.to_string(), time_max.to_string()));
     let (time_min, time_max) = (time_min.as_str(), time_max.as_str());
-    let accounts = match connected_calendar_accounts(auth_config, database) {
+    let accounts = match connected_accounts_task(auth_config, database).await {
         Ok(accounts) => accounts,
         Err(error) => {
             log::warn!(target: "availability", "daily meeting counts could not be read: {error}");
@@ -441,14 +505,15 @@ async fn daily_meeting_counts(
     let mut events = Vec::new();
     let mut errors = Vec::new();
     for account in accounts {
-        let credential = match resolve_calendar_credential(auth_config, database, &account.email) {
+        let credential = match resolve_credential_task(auth_config, database, &account.email).await
+        {
             Ok(credential) => credential,
             Err(error) => {
                 log::warn!(target: "availability", "daily meeting count for {} could not be read: {error}", account.email);
                 continue;
             }
         };
-        let calendar_ids = match availability_calendar_ids(database, &account.email) {
+        let calendar_ids = match availability_ids_task(database, &account.email).await {
             Ok(ids) => ids,
             Err(error) => {
                 log::warn!(target: "availability", "daily meeting count for {} could not be read: {error}", account.email);
@@ -564,17 +629,15 @@ pub fn validate_calendar_event_fields(
 /// drift between the UI and the assistant paths.
 pub async fn create_calendar_event_with(
     auth_config: &auth::AuthConfig,
-    database: &Database,
+    database: Arc<Database>,
     recording: Option<&crate::recording::runtime::RecordingRuntime>,
     request: CreateCalendarEventRequest,
 ) -> AppResult<ScheduleEvent> {
     validate_calendar_event_request(&request)?;
-    let account = database
-        .list_calendar_accounts()?
-        .into_iter()
-        .find(|account| account.email == request.account_id && account.status == "connected")
+    let account = connected_account_task(&database, &request.account_id)
+        .await?
         .ok_or_else(|| "Connect this calendar account in Settings first".to_string())?;
-    let credential = resolve_calendar_credential(auth_config, database, &account.email)?;
+    let credential = resolve_credential_task(auth_config, &database, &account.email).await?;
     let options = calendar::list_calendar_options(credential.clone(), &account.email).await?;
     if !options
         .iter()
@@ -595,12 +658,28 @@ pub async fn create_calendar_event_with(
             start: event.start.clone(),
             end: event.end.clone(),
         });
-        if let Err(error) = database.release_offered_holds_for_message(message_id, booked.as_ref())
+        let database_for_release = database.clone();
+        let message_id = message_id.to_string();
+        if let Err(error) = crate::run_database_task(move || {
+            database_for_release.release_offered_holds_for_message(&message_id, booked.as_ref())
+        })
+        .await
         {
             log::warn!(target: "offered_holds", "booking did not release offered times: {error}");
         }
     }
-    database.cache_note_events(&event.account_id, &[], "", "", std::slice::from_ref(&event))?;
+    let database_for_cache = database.clone();
+    let event_for_cache = event.clone();
+    crate::run_database_task(move || {
+        database_for_cache.cache_note_events(
+            &event_for_cache.account_id,
+            &[],
+            "",
+            "",
+            std::slice::from_ref(&event_for_cache),
+        )
+    })
+    .await?;
     if let Some(recording) = recording {
         recording.invalidate_calendar_offers();
     }
@@ -612,16 +691,14 @@ pub async fn create_calendar_event_with(
 /// Shared by the Tauri commands and the MCP calendar tools.
 pub async fn writable_calendar_account(
     auth_config: &auth::AuthConfig,
-    database: &Database,
+    database: Arc<Database>,
     account_id: &str,
     calendar_id: &str,
 ) -> AppResult<String> {
-    let account = database
-        .list_calendar_accounts()?
-        .into_iter()
-        .find(|account| account.email == account_id && account.status == "connected")
+    let account = connected_account_task(&database, account_id)
+        .await?
         .ok_or_else(|| "Connect this calendar account in Settings first".to_string())?;
-    let credential = resolve_calendar_credential(auth_config, database, &account.email)?;
+    let credential = resolve_credential_task(auth_config, &database, &account.email).await?;
     let options = calendar::list_calendar_options(credential, &account.email).await?;
     if !options
         .iter()
@@ -636,28 +713,45 @@ pub async fn writable_calendar_account(
 /// same function, so the writable check and caching cannot drift.
 pub async fn update_calendar_event_with(
     auth_config: &auth::AuthConfig,
-    database: &Database,
+    database: Arc<Database>,
     recording: Option<&crate::recording::runtime::RecordingRuntime>,
     request: UpdateCalendarEventRequest,
 ) -> AppResult<ScheduleEvent> {
     validate_calendar_event_update(&request)?;
     let email = writable_calendar_account(
         auth_config,
-        database,
+        database.clone(),
         &request.account_id,
         &request.calendar_id,
     )
     .await?;
-    let credential = resolve_calendar_credential(auth_config, database, &email)?;
+    let credential = resolve_credential_task(auth_config, &database, &email).await?;
     let event = calendar::update_event(credential, &request).await?;
-    if request.scope == EventChangeScope::Series {
-        // The returned master is not an occurrence another device lists, so
-        // drop the series' cached occurrences and let the next fetch refill
-        // them with the edited series.
-        database.forget_note_events_for_series(&event.account_id, &event.calendar_id, &event.id)?;
-    } else {
-        database.cache_note_events(&event.account_id, &[], "", "", std::slice::from_ref(&event))?;
-    }
+    let database_for_cache = database.clone();
+    let event_for_cache = event.clone();
+    let series_scope = request.scope == EventChangeScope::Series;
+    crate::run_database_task(move || -> AppResult<()> {
+        if series_scope {
+            // The returned master is not an occurrence another device lists, so
+            // drop the series' cached occurrences and let the next fetch refill
+            // them with the edited series.
+            database_for_cache.forget_note_events_for_series(
+                &event_for_cache.account_id,
+                &event_for_cache.calendar_id,
+                &event_for_cache.id,
+            )?;
+        } else {
+            database_for_cache.cache_note_events(
+                &event_for_cache.account_id,
+                &[],
+                "",
+                "",
+                std::slice::from_ref(&event_for_cache),
+            )?;
+        }
+        Ok(())
+    })
+    .await?;
     if let Some(recording) = recording {
         recording.invalidate_calendar_offers();
     }
@@ -669,40 +763,50 @@ pub async fn update_calendar_event_with(
 /// drift. `recording` is `None` only in tests that run without an app.
 pub async fn fetch_and_cache_schedule(
     auth_config: &auth::AuthConfig,
-    database: &Database,
+    database: Arc<Database>,
     recording: Option<&crate::recording::runtime::RecordingRuntime>,
     time_min: &str,
     time_max: &str,
     time_zone: &str,
 ) -> AppResult<ScheduleResult> {
-    let accounts = connected_calendar_accounts(auth_config, database)?;
+    let accounts = connected_accounts_task(auth_config, &database).await?;
     if accounts.is_empty() {
         return Err("Connect a Google Calendar account in Settings first.".into());
     }
     let mut merged = Vec::new();
     let mut errors = Vec::new();
     for account in accounts {
-        let credential = match resolve_calendar_credential(auth_config, database, &account.email) {
+        let credential = match resolve_credential_task(auth_config, &database, &account.email).await
+        {
             Ok(credential) => credential,
             Err(error) => {
                 errors.push(format!("{}: {error}", account.email));
                 continue;
             }
         };
-        let calendar_ids = match database.calendar_selection(&account.email)? {
+        let database_for_selection = database.clone();
+        let email_for_selection = account.email.clone();
+        let selection = crate::run_database_task(move || {
+            database_for_selection.calendar_selection(&email_for_selection)
+        })
+        .await?;
+        let calendar_ids = match selection {
             Some(selected) => selected,
-            None => match calendar_options_for_account(auth_config, database, &account.email).await
-            {
-                Ok(options) => options
-                    .into_iter()
-                    .filter(|option| option.selected)
-                    .map(|option| option.id)
-                    .collect(),
-                Err(error) => {
-                    errors.push(format!("{}: {error}", account.email));
-                    continue;
+            None => {
+                match calendar_options_for_account(auth_config, database.clone(), &account.email)
+                    .await
+                {
+                    Ok(options) => options
+                        .into_iter()
+                        .filter(|option| option.selected)
+                        .map(|option| option.id)
+                        .collect(),
+                    Err(error) => {
+                        errors.push(format!("{}: {error}", account.email));
+                        continue;
+                    }
                 }
-            },
+            }
         };
         if calendar_ids.is_empty() {
             continue;
@@ -718,13 +822,22 @@ pub async fn fetch_and_cache_schedule(
         .await
         {
             Ok(mut events) => {
-                database.cache_note_events(
-                    &account.email,
-                    &calendar_ids,
-                    time_min,
-                    time_max,
-                    &events,
-                )?;
+                let database_for_cache = database.clone();
+                let email_for_cache = account.email.clone();
+                let calendar_ids_for_cache = calendar_ids.clone();
+                let time_min_owned = time_min.to_string();
+                let time_max_owned = time_max.to_string();
+                let events_for_cache = events.clone();
+                crate::run_database_task(move || {
+                    database_for_cache.cache_note_events(
+                        &email_for_cache,
+                        &calendar_ids_for_cache,
+                        &time_min_owned,
+                        &time_max_owned,
+                        &events_for_cache,
+                    )
+                })
+                .await?;
                 if let Some(recording) = recording {
                     recording.invalidate_calendar_offers();
                 }
@@ -744,20 +857,27 @@ pub async fn fetch_and_cache_schedule(
 /// this same function.
 pub async fn update_calendar_response_with(
     auth_config: &auth::AuthConfig,
-    database: &Database,
+    database: Arc<Database>,
     account_id: &str,
     calendar_id: &str,
     event_id: &str,
     response_status: &str,
 ) -> AppResult<models::ScheduleEvent> {
-    if !database
-        .list_calendar_accounts()?
-        .iter()
-        .any(|account| account.email == account_id)
-    {
+    let database_for_check = database.clone();
+    let account_id_owned = account_id.to_string();
+    let connected = crate::run_database_task(move || {
+        Ok::<_, crate::db::DatabaseError>(
+            database_for_check
+                .list_calendar_accounts()?
+                .iter()
+                .any(|account| account.email == account_id_owned),
+        )
+    })
+    .await?;
+    if !connected {
         return Err("Calendar account is not connected".into());
     }
-    let credential = resolve_calendar_credential(auth_config, database, account_id)?;
+    let credential = resolve_credential_task(auth_config, &database, account_id).await?;
     calendar::update_response(
         credential,
         account_id,
@@ -822,7 +942,7 @@ fn include_coworker_coverage(
 
 async fn coworker_coverage(
     auth_config: &auth::AuthConfig,
-    database: &Database,
+    database: &Arc<Database>,
     request: &FindAvailabilityRequest,
     emails: &[String],
 ) -> AppResult<Vec<models::AttendeeAvailability>> {
@@ -832,12 +952,13 @@ async fn coworker_coverage(
     if let Some(coworkers) = &request.coworkers {
         // Never query through a different connected account: permissions belong
         // to the sending account, independently of the user's own calendars.
-        if let Some(account) = connected_calendar_accounts(auth_config, database)?
+        if let Some(account) = connected_accounts_task(auth_config, database)
+            .await?
             .into_iter()
             .find(|account| account.email.eq_ignore_ascii_case(&coworkers.account_id))
         {
             if let Ok(credential) =
-                resolve_calendar_credential(auth_config, database, &account.email)
+                resolve_credential_task(auth_config, database, &account.email).await
             {
                 return Ok(calendar::fetch_guest_availability(
                     credential,
@@ -865,7 +986,7 @@ async fn coworker_coverage(
 /// validation, coverage, and candidate ranking cannot drift.
 pub async fn find_availability_with(
     auth_config: &auth::AuthConfig,
-    database: &Database,
+    database: Arc<Database>,
     request: FindAvailabilityRequest,
 ) -> AppResult<models::AvailabilityResult> {
     availability::validate_preferences(&request.preferences)?;
@@ -878,7 +999,7 @@ pub async fn find_availability_with(
     let emails = coworker_emails(&request)?;
     let mut coverage = freebusy_coverage(
         auth_config,
-        database,
+        database.clone(),
         &request.range_start,
         &request.range_end,
         &request.preferences.time_zone,
@@ -887,7 +1008,7 @@ pub async fn find_availability_with(
     .await?;
     include_coworker_coverage(
         &mut coverage,
-        coworker_coverage(auth_config, database, &request, &emails).await?,
+        coworker_coverage(auth_config, &database, &request, &emails).await?,
     );
     let FreeBusyCoverage {
         busy,
@@ -901,7 +1022,7 @@ pub async fn find_availability_with(
     let meeting_counts = if request.preferences.max_meetings_per_day > 0 {
         let (counts, count_errors) = daily_meeting_counts(
             auth_config,
-            database,
+            &database,
             &request.range_start,
             &request.range_end,
             &request.preferences.time_zone,
@@ -915,14 +1036,21 @@ pub async fn find_availability_with(
     // A flexible offer commits the whole interval, so its search needs to
     // know which parts have already been offered. Exact slots can still be
     // shown with their existing best-effort hold labels.
-    let holds = database.held_slots(request.thread_id.as_deref());
-    let holds = if request.flexible_windows {
-        holds?
-    } else {
-        holds.unwrap_or_else(|error| {
+    let database_for_holds = database.clone();
+    let thread_id_for_holds = request.thread_id.clone();
+    let holds_result = crate::run_database_task(move || {
+        database_for_holds.held_slots(thread_id_for_holds.as_deref())
+    })
+    .await;
+    let holds = match holds_result {
+        Ok(holds) => holds,
+        Err(error) => {
+            if request.flexible_windows {
+                return Err(error);
+            }
             log::warn!(target: "offered_holds", "offered-time holds could not be read: {error}");
             Vec::new()
-        })
+        }
     };
     let candidates = availability::find_candidates_for(
         &request.range_start,

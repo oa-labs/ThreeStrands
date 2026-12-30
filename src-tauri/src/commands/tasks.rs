@@ -9,8 +9,8 @@ use crate::models::{
 use tauri::State;
 
 use crate::{
-    attachment_security, kick_replicated_sync, record_synced_value, run_database_task, AppError,
-    AppResult, AppState,
+    attachment_security, kick_replicated_sync, record_local_entity_write_with, run_database_task,
+    AppError, AppResult, AppState,
 };
 
 #[tauri::command]
@@ -94,12 +94,12 @@ pub(crate) async fn create_task(
     state: State<'_, AppState>,
 ) -> AppResult<ThreadTask> {
     let Some(attachments) = attachments.filter(|refs| !refs.is_empty()) else {
-        return crate::services::create_task(
-            &state.database,
-            Some(&state.replicated_sync),
-            request,
-            completed,
-        );
+        let database = state.database.clone();
+        let replicated = state.replicated_sync.clone();
+        return run_database_task(move || {
+            crate::services::create_task(&database, Some(&replicated), request, completed)
+        })
+        .await;
     };
     let refs = prepare_mail_refs(request.thread_id.as_deref(), attachments)?;
     let thread_id = request.thread_id.clone().ok_or_else(|| {
@@ -296,12 +296,15 @@ pub(crate) async fn task_attachment_save(
         .await
 }
 
-#[tauri::command(async)]
-pub(crate) fn update_task(
+#[tauri::command]
+pub(crate) async fn update_task(
     request: UpdateTaskRequest,
     state: State<'_, AppState>,
 ) -> AppResult<ThreadTask> {
-    crate::services::update_task(&state.database, Some(&state.replicated_sync), request)
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    run_database_task(move || crate::services::update_task(&database, Some(&replicated), request))
+        .await
 }
 
 #[tauri::command]
@@ -313,24 +316,30 @@ pub(crate) async fn list_goals(
     run_database_task(move || database.list_goals(account_id.as_deref())).await
 }
 
-#[tauri::command(async)]
-pub(crate) fn create_goal(
+#[tauri::command]
+pub(crate) async fn create_goal(
     request: CreateGoalRequest,
     state: State<'_, AppState>,
 ) -> AppResult<Goal> {
-    let goal = state.database.create_goal(&request)?;
-    record_synced_value(
-        &state,
-        threestrands_sync_protocol::EntityType::Goal,
-        &goal.id,
-        &goal,
-        None,
-    )?;
-    Ok(goal)
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    run_database_task(move || -> AppResult<Goal> {
+        let goal = database.create_goal(&request)?;
+        record_local_entity_write_with(
+            &database,
+            &replicated,
+            threestrands_sync_protocol::EntityType::Goal,
+            &goal.id,
+            &goal,
+            None,
+        )?;
+        Ok(goal)
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub(crate) fn update_goal(
+#[tauri::command]
+pub(crate) async fn update_goal(
     request: UpdateGoalRequest,
     state: State<'_, AppState>,
 ) -> AppResult<Goal> {
@@ -353,99 +362,119 @@ pub(crate) fn update_goal(
     if request.parent_goal_id.is_some() {
         fields.insert("parentGoalId".to_string());
     }
-    let goal = state.database.update_goal(&request)?;
-    record_synced_value(
-        &state,
-        threestrands_sync_protocol::EntityType::Goal,
-        &goal.id,
-        &goal,
-        Some(fields),
-    )?;
-    Ok(goal)
-}
-
-#[tauri::command(async)]
-pub(crate) fn delete_goal(id: String, state: State<'_, AppState>) -> AppResult<()> {
-    let deletion = state.database.delete_goal(&id)?;
-    state
-        .database
-        .record_local_entity_deletion(threestrands_sync_protocol::EntityType::Goal, &id)?;
-    for task in &deletion.tasks {
-        record_synced_value(
-            &state,
-            threestrands_sync_protocol::EntityType::Task,
-            &task.id,
-            task,
-            Some(std::collections::BTreeSet::from([
-                "goalId".to_string(),
-                "updatedAt".to_string(),
-            ])),
-        )?;
-    }
-    for goal in &deletion.children {
-        record_synced_value(
-            &state,
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    run_database_task(move || -> AppResult<Goal> {
+        let goal = database.update_goal(&request)?;
+        record_local_entity_write_with(
+            &database,
+            &replicated,
             threestrands_sync_protocol::EntityType::Goal,
             &goal.id,
-            goal,
-            Some(std::collections::BTreeSet::from([
-                "parentGoalId".to_string(),
-                "updatedAt".to_string(),
-            ])),
+            &goal,
+            Some(fields),
         )?;
-    }
+        Ok(goal)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn delete_goal(id: String, state: State<'_, AppState>) -> AppResult<()> {
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    run_database_task(move || -> AppResult<()> {
+        let deletion = database.delete_goal(&id)?;
+        database.record_local_entity_deletion(threestrands_sync_protocol::EntityType::Goal, &id)?;
+        for task in &deletion.tasks {
+            record_local_entity_write_with(
+                &database,
+                &replicated,
+                threestrands_sync_protocol::EntityType::Task,
+                &task.id,
+                task,
+                Some(std::collections::BTreeSet::from([
+                    "goalId".to_string(),
+                    "updatedAt".to_string(),
+                ])),
+            )?;
+        }
+        for goal in &deletion.children {
+            record_local_entity_write_with(
+                &database,
+                &replicated,
+                threestrands_sync_protocol::EntityType::Goal,
+                &goal.id,
+                goal,
+                Some(std::collections::BTreeSet::from([
+                    "parentGoalId".to_string(),
+                    "updatedAt".to_string(),
+                ])),
+            )?;
+        }
+        Ok(())
+    })
+    .await?;
     kick_replicated_sync(&state);
     Ok(())
 }
 
-#[tauri::command(async)]
-pub(crate) fn set_task_status(
+#[tauri::command]
+pub(crate) async fn set_task_status(
     id: String,
     status: String,
     source: String,
     state: State<'_, AppState>,
 ) -> AppResult<ThreadTask> {
-    crate::services::set_task_status(
-        &state.database,
-        Some(&state.replicated_sync),
-        id,
-        status,
-        source,
-    )
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    run_database_task(move || {
+        crate::services::set_task_status(&database, Some(&replicated), id, status, source)
+    })
+    .await
 }
 
 /// Places a task in a task board column; see `Database::place_task_on_board`.
-#[tauri::command(async)]
-pub(crate) fn place_task_on_board(
+#[tauri::command]
+pub(crate) async fn place_task_on_board(
     id: String,
     status: String,
     ordered_ids: Vec<String>,
     state: State<'_, AppState>,
 ) -> AppResult<Vec<ThreadTask>> {
-    let tasks = state
-        .database
-        .place_task_on_board(&id, &status, &ordered_ids)?;
+    let database = state.database.clone();
+    let tasks =
+        run_database_task(move || database.place_task_on_board(&id, &status, &ordered_ids)).await?;
     kick_replicated_sync(&state);
     Ok(tasks)
 }
 
-#[tauri::command(async)]
-pub(crate) fn record_follow_up(id: String, state: State<'_, AppState>) -> AppResult<ThreadTask> {
-    let task = state.database.record_follow_up(&id)?;
-    record_synced_value(
-        &state,
-        threestrands_sync_protocol::EntityType::Task,
-        &task.id,
-        &task,
-        Some(std::collections::BTreeSet::from([
-            "dueValue".to_string(),
-            "waitAfter".to_string(),
-            "completionSource".to_string(),
-            "completedAt".to_string(),
-            "updatedAt".to_string(),
-        ])),
-    )?;
-    Ok(task)
+#[tauri::command]
+pub(crate) async fn record_follow_up(
+    id: String,
+    state: State<'_, AppState>,
+) -> AppResult<ThreadTask> {
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    run_database_task(move || -> AppResult<ThreadTask> {
+        let task = database.record_follow_up(&id)?;
+        record_local_entity_write_with(
+            &database,
+            &replicated,
+            threestrands_sync_protocol::EntityType::Task,
+            &task.id,
+            &task,
+            Some(std::collections::BTreeSet::from([
+                "dueValue".to_string(),
+                "waitAfter".to_string(),
+                "completionSource".to_string(),
+                "completedAt".to_string(),
+                "updatedAt".to_string(),
+            ])),
+        )?;
+        Ok(task)
+    })
+    .await
 }
 
 /// The one open task the message just queued probably finishes. A suggestion
@@ -470,25 +499,26 @@ pub(crate) async fn suggest_task_for_outbox(
 }
 
 /// Links a queued or sent message to a task the user chose to finish with it.
-#[tauri::command(async)]
-pub(crate) fn link_task_to_outbox(
+#[tauri::command]
+pub(crate) async fn link_task_to_outbox(
     outbox_id: String,
     task_id: String,
     state: State<'_, AppState>,
 ) -> AppResult<crate::db::task_suggestions::LinkedSend> {
-    let linked = state
-        .database
-        .link_task_to_outbox_now(&outbox_id, &task_id)?;
+    let database = state.database.clone();
+    let linked =
+        run_database_task(move || database.link_task_to_outbox_now(&outbox_id, &task_id)).await?;
     if linked == crate::db::task_suggestions::LinkedSend::Sent {
         kick_replicated_sync(&state);
     }
     Ok(linked)
 }
 
-#[tauri::command(async)]
-pub(crate) fn reconcile_tasks(state: State<'_, AppState>) -> AppResult<usize> {
+#[tauri::command]
+pub(crate) async fn reconcile_tasks(state: State<'_, AppState>) -> AppResult<usize> {
     // Records each task it completes for sync itself.
-    let count = state.database.reconcile_waiting_tasks()?;
+    let database = state.database.clone();
+    let count = run_database_task(move || database.reconcile_waiting_tasks()).await?;
     if count > 0 {
         kick_replicated_sync(&state);
     }

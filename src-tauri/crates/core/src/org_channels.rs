@@ -529,21 +529,35 @@ fn remove_client(
 }
 
 pub async fn poll_and_apply_subscription(
-    database: &Database,
+    database: &std::sync::Arc<Database>,
     auth_config: &AuthConfig,
     secrets: &dyn OrgSecretStore,
     org_id: &str,
     allow_http_for_test: bool,
     in_memory_auth_for_test: bool,
 ) -> Result<OrgPollOutcome, String> {
-    let sub = database
-        .get_org_subscription(org_id)
-        .map_err(|err| err.to_string())?
-        .ok_or_else(|| "Organization subscription not found.".to_string())?;
+    let sub = {
+        let database = database.clone();
+        let org_id = org_id.to_string();
+        let fetched = crate::run_database_task(move || -> Result<_, String> {
+            database
+                .get_org_subscription(&org_id)
+                .map_err(|err| err.to_string())
+        })
+        .await
+        .map_err(|error| error.to_string())?;
+        fetched.ok_or_else(|| "Organization subscription not found.".to_string())?
+    };
     let read_key = if sub.has_read_key {
         let Some(key) = load_sub_read_key(secrets, &sub.org_id)? else {
             let msg = "Organization read key is missing from this device's keychain.".to_string();
-            let _ = database.record_org_subscription_error(&sub.org_id, &msg);
+            let database_for_error = database.clone();
+            let org_id_for_error = sub.org_id.clone();
+            let msg_for_error = msg.clone();
+            let _ = crate::run_database_task(move || {
+                database_for_error.record_org_subscription_error(&org_id_for_error, &msg_for_error)
+            })
+            .await;
             return Err(msg);
         };
         Some(key)
@@ -557,7 +571,14 @@ pub async fn poll_and_apply_subscription(
         {
             Ok(bytes) => bytes,
             Err(err) => {
-                let _ = database.record_org_subscription_error(&sub.org_id, &err);
+                let database_for_error = database.clone();
+                let org_id_for_error = sub.org_id.clone();
+                let err_for_record = err.clone();
+                let _ = crate::run_database_task(move || {
+                    database_for_error
+                        .record_org_subscription_error(&org_id_for_error, &err_for_record)
+                })
+                .await;
                 return Err(err);
             }
         };
@@ -571,9 +592,14 @@ pub async fn poll_and_apply_subscription(
         sub.last_revision,
     ) {
         Ok(VerifiedOrgManifest::UpToDate) => {
-            database
-                .record_org_subscription_poll_ok(&sub.org_id)
-                .map_err(|err| err.to_string())?;
+            let database_for_ok = database.clone();
+            let org_id_for_ok = sub.org_id.clone();
+            crate::run_database_task(move || -> Result<_, String> {
+                database_for_ok
+                    .record_org_subscription_poll_ok(&org_id_for_ok)
+                    .map_err(|err| err.to_string())
+            })
+            .await?;
             return Ok(OrgPollOutcome::UpToDate);
         }
         Ok(VerifiedOrgManifest::Applied {
@@ -581,16 +607,18 @@ pub async fn poll_and_apply_subscription(
             used_verify_key_hex,
         }) => (opened, used_verify_key_hex),
         Err(msg) => {
-            let _ = database.record_org_subscription_error(&sub.org_id, &msg);
+            let database_for_error = database.clone();
+            let org_id_for_error = sub.org_id.clone();
+            let msg_for_error = msg.clone();
+            let _ = crate::run_database_task(move || {
+                database_for_error.record_org_subscription_error(&org_id_for_error, &msg_for_error)
+            })
+            .await;
             return Err(msg);
         }
     };
 
-    let logo_png = opened
-        .manifest
-        .logo_png
-        .as_deref()
-        .map(|bytes| bytes.as_slice());
+    let logo_png = opened.manifest.logo_png.clone();
 
     let mut active_ids = Vec::with_capacity(opened.manifest.google_oauth_clients.len());
     for oauth in &opened.manifest.google_oauth_clients {
@@ -598,42 +626,68 @@ pub async fn poll_and_apply_subscription(
             .display_name
             .as_deref()
             .filter(|name| !name.trim().is_empty())
-            .unwrap_or(&opened.manifest.org_name);
-        register_client(
-            auth_config,
-            oauth.client_id.clone(),
-            oauth.client_secret.clone(),
-            in_memory_auth_for_test,
-        )?;
-        database
-            .upsert_google_oauth_client_for_org(
-                &oauth.client_id,
-                label,
-                oauth.project_id.as_deref(),
-                Some((&sub.org_id, &opened.manifest.org_name)),
-            )
-            .map_err(|err| err.to_string())?;
+            .unwrap_or(&opened.manifest.org_name)
+            .to_string();
+        let database_for_upsert = database.clone();
+        let auth_config_for_register = auth_config.clone();
+        let client_id = oauth.client_id.clone();
+        let client_secret = oauth.client_secret.clone();
+        let project_id = oauth.project_id.clone();
+        let org_id_for_upsert = sub.org_id.clone();
+        let org_name = opened.manifest.org_name.clone();
+        crate::run_database_task(move || -> Result<(), String> {
+            register_client(
+                &auth_config_for_register,
+                client_id.clone(),
+                client_secret,
+                in_memory_auth_for_test,
+            )?;
+            database_for_upsert
+                .upsert_google_oauth_client_for_org(
+                    &client_id,
+                    &label,
+                    project_id.as_deref(),
+                    Some((&org_id_for_upsert, &org_name)),
+                )
+                .map(|_| ())
+                .map_err(|err| err.to_string())
+        })
+        .await?;
         active_ids.push(oauth.client_id.clone());
     }
 
     // Retire previously org-owned clients that were dropped from the manifest,
     // ONLY if zero mail/calendar accounts remain bound to them.
-    let existing_for_org = database
-        .list_google_oauth_clients_for_org(&sub.org_id)
-        .map_err(|err| err.to_string())?;
-    for existing in existing_for_org {
-        if active_ids.contains(&existing.client_id) {
-            continue;
-        }
-        let (mail, cal) = database
-            .google_oauth_client_usage(&existing.client_id)
-            .map_err(|err| err.to_string())?;
-        if mail.is_empty() && cal.is_empty() {
-            database
-                .delete_google_oauth_client(&existing.client_id)
+    {
+        let database_for_retire = database.clone();
+        let auth_config_for_retire = auth_config.clone();
+        let org_id_for_retire = sub.org_id.clone();
+        let active_ids_for_retire = active_ids.clone();
+        crate::run_database_task(move || -> Result<(), String> {
+            let existing_for_org = database_for_retire
+                .list_google_oauth_clients_for_org(&org_id_for_retire)
                 .map_err(|err| err.to_string())?;
-            let _ = remove_client(auth_config, &existing.client_id, in_memory_auth_for_test);
-        }
+            for existing in existing_for_org {
+                if active_ids_for_retire.contains(&existing.client_id) {
+                    continue;
+                }
+                let (mail, cal) = database_for_retire
+                    .google_oauth_client_usage(&existing.client_id)
+                    .map_err(|err| err.to_string())?;
+                if mail.is_empty() && cal.is_empty() {
+                    database_for_retire
+                        .delete_google_oauth_client(&existing.client_id)
+                        .map_err(|err| err.to_string())?;
+                    let _ = remove_client(
+                        &auth_config_for_retire,
+                        &existing.client_id,
+                        in_memory_auth_for_test,
+                    );
+                }
+            }
+            Ok(())
+        })
+        .await?;
     }
 
     let key_rotated = opened.manifest.next_verify_key.is_some();
@@ -651,16 +705,25 @@ pub async fn poll_and_apply_subscription(
         }
     };
 
-    database
-        .record_org_subscription_applied(
-            &sub.org_id,
-            &manifest_org_name,
-            &used_verify_key_hex,
-            pending_verify_key_hex.as_deref(),
-            opened.revision,
-            logo_png,
-        )
-        .map_err(|err| err.to_string())?;
+    {
+        let database_for_applied = database.clone();
+        let org_id_for_applied = sub.org_id.clone();
+        let revision = opened.revision;
+        crate::run_database_task(move || -> Result<(), String> {
+            database_for_applied
+                .record_org_subscription_applied(
+                    &org_id_for_applied,
+                    &manifest_org_name,
+                    &used_verify_key_hex,
+                    pending_verify_key_hex.as_deref(),
+                    revision,
+                    logo_png.as_ref().map(|bytes| bytes.as_slice()),
+                )
+                .map(|_| ())
+                .map_err(|err| err.to_string())
+        })
+        .await?;
+    }
 
     Ok(OrgPollOutcome::Applied {
         revision: opened.revision,
@@ -689,7 +752,11 @@ pub fn spawn_org_channel_loop(
         tokio::time::sleep(POLL_LOOP_INITIAL_DELAY).await;
         let secrets = KeychainOrgSecretStore;
         loop {
-            if let Ok(subs) = database.list_org_subscriptions() {
+            let database_for_list = database.clone();
+            let subs = crate::run_database_task(move || database_for_list.list_org_subscriptions())
+                .await
+                .unwrap_or_default();
+            {
                 let now = Utc::now();
                 let mut changed = false;
                 for sub in subs {
@@ -802,7 +869,7 @@ mod tests {
             .with_state(app_state);
         let (origin, _) = crate::test_util::serve(router).await;
 
-        let database = Database::open_memory();
+        let database = std::sync::Arc::new(Database::open_memory());
         let auth_config = AuthConfig::with_clients_for_test(None, None, vec![]);
         let secrets = MemorySecretStore::default();
 
@@ -974,7 +1041,7 @@ mod tests {
     async fn folder_source_poll_fetches_and_verifies_encrypted_manifest() {
         let temp = crate::test_util::TempDir::named("org-folder");
         let temp_dir = temp.path().to_path_buf();
-        let database = Database::open_memory();
+        let database = std::sync::Arc::new(Database::open_memory());
         let auth_config = AuthConfig::with_clients_for_test(None, None, vec![]);
         let secrets = MemorySecretStore::default();
 

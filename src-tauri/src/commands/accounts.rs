@@ -17,23 +17,25 @@ use crate::provider::imap::ImapSession as _;
 
 use crate::auth;
 use crate::{
-    authorize_interactively, catalogued_mail_provider, log_failure, record_synced_value,
+    authorize_interactively, catalogued_mail_provider, log_failure, record_local_entity_write_with,
     resolve_account, run_database_task, spawn_synced_account, AccountRegistry, AppError, AppResult,
     AppState, ConnectedAccount,
 };
 
-fn record_mail_account(state: &State<'_, AppState>, account: &Account) -> AppResult<()> {
-    let fields = state
-        .database
-        .is_gmail_imap_conversion(&account.email)?
-        .then(|| {
-            ["email", "displayName", "nickname", "color", "sortOrder"]
-                .into_iter()
-                .map(String::from)
-                .collect()
-        });
-    record_synced_value(
-        state,
+fn record_mail_account_with(
+    database: &Database,
+    replicated: &crate::replicated_sync::ReplicatedSync,
+    account: &Account,
+) -> AppResult<()> {
+    let fields = database.is_gmail_imap_conversion(&account.email)?.then(|| {
+        ["email", "displayName", "nickname", "color", "sortOrder"]
+            .into_iter()
+            .map(String::from)
+            .collect()
+    });
+    record_local_entity_write_with(
+        database,
+        replicated,
         threestrands_sync_protocol::EntityType::MailAccount,
         &account.email.to_ascii_lowercase(),
         &serde_json::json!({
@@ -41,7 +43,7 @@ fn record_mail_account(state: &State<'_, AppState>, account: &Account) -> AppRes
             "displayName": account.display_name,
             "nickname": account.nickname,
             "color": account.color,
-            "provider": state.database.replicated_mail_provider(account)?,
+            "provider": database.replicated_mail_provider(account)?,
             "sortOrder": account.sort_order,
         }),
         fields,
@@ -50,7 +52,11 @@ fn record_mail_account(state: &State<'_, AppState>, account: &Account) -> AppRes
 
 #[tauri::command]
 pub(crate) async fn google_auth_status(state: State<'_, AppState>) -> AppResult<AuthStatus> {
-    let primary = state.database.primary_account_id();
+    let primary = {
+        let database = state.database.clone();
+        run_database_task(move || Ok::<_, crate::db::DatabaseError>(database.primary_account_id()))
+            .await?
+    };
     let auth = resolve_account(&state, Some(&primary), |account| account.auth.clone()).await;
     if let Ok(auth) = &auth {
         auth.prime().await;
@@ -60,10 +66,12 @@ pub(crate) async fn google_auth_status(state: State<'_, AppState>) -> AppResult<
     Ok(AuthStatus {
         configured: gmail_configured || calendar_configured,
         connected: auth.is_ok_and(|auth| auth.available()),
-        calendar_connected: state
-            .database
-            .has_connected_calendar_account()
-            .unwrap_or(false),
+        calendar_connected: {
+            let database = state.database.clone();
+            run_database_task(move || database.has_connected_calendar_account())
+                .await
+                .unwrap_or(false)
+        },
         gmail_configured,
         calendar_configured,
         bundled_calendar: state.auth_config.has_bundled_calendar(),
@@ -76,10 +84,22 @@ pub(crate) async fn connect_google(
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> AppResult<SyncStatus> {
-    if !state.active_profile.is_default_storage && state.database.list_accounts()?.is_empty() {
+    let needs_placeholder = {
+        let database = state.database.clone();
+        let is_default_storage = state.active_profile.is_default_storage;
+        run_database_task(move || -> AppResult<bool> {
+            Ok(!is_default_storage && database.list_accounts()?.is_empty())
+        })
+        .await?
+    };
+    if needs_placeholder {
         ensure_placeholder_account(&state, app).await;
     }
-    let primary = state.database.primary_account_id();
+    let primary = {
+        let database = state.database.clone();
+        run_database_task(move || Ok::<_, crate::db::DatabaseError>(database.primary_account_id()))
+            .await?
+    };
     let (auth, service) = resolve_account(&state, Some(&primary), |account| {
         (account.auth.clone(), account.sync.clone())
     })
@@ -100,7 +120,11 @@ pub(crate) async fn disconnect_google(
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> AppResult<()> {
-    let primary = state.database.primary_account_id();
+    let primary = {
+        let database = state.database.clone();
+        run_database_task(move || Ok::<_, crate::db::DatabaseError>(database.primary_account_id()))
+            .await?
+    };
     remove_account(primary, state, app).await
 }
 
@@ -143,19 +167,35 @@ pub(crate) async fn add_account(
     let client_id = oauth_client_id
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty());
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
     let auth = state
         .auth_config
-        .pending_mail_account_with_client(provider, client_id)?;
+        .pending_mail_account_with_client(provider, client_id.as_deref())?;
     let email = authorize_interactively(&state, auth.require_oauth_credential()?).await?;
-    let account = state
-        .database
-        .adopt_mail_account_with_client(&email, provider, client_id)?;
+    let account = {
+        let database = state.database.clone();
+        let email_for_adopt = email.clone();
+        run_database_task(move || {
+            database.adopt_mail_account_with_client(
+                &email_for_adopt,
+                provider,
+                client_id.as_deref(),
+            )
+        })
+        .await?
+    };
     let connected = spawn_synced_account(state.database.clone(), auth, true, app);
     if let Some(previous) = state.accounts.lock().await.insert(email, connected) {
         previous.poll_task.abort();
     }
-    record_mail_account(&state, &account)?;
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    let account_for_record = account.clone();
+    run_database_task(move || {
+        record_mail_account_with(&database, &replicated, &account_for_record)
+    })
+    .await?;
     Ok(account)
 }
 
@@ -298,15 +338,26 @@ pub(crate) async fn test_and_save_imap_account(
     mut request: ImapSetupRequest,
     state: State<'_, AppState>,
 ) -> AppResult<Account> {
-    if let Some(email) = state.database.catalogued_account_email(&request.email)? {
-        request.email = email;
-    }
-    if state
-        .database
-        .get_account(&request.email)?
-        .is_some_and(|account| account.provider != MailProviderKind::Imap.as_str())
     {
-        return Err("This address is already set up with a different mail connection.".into());
+        let database = state.database.clone();
+        let email_for_checks = request.email.clone();
+        let catalogued = run_database_task(move || -> AppResult<Option<String>> {
+            let resolved = database.catalogued_account_email(&email_for_checks)?;
+            let effective = resolved.as_deref().unwrap_or(&email_for_checks);
+            if database
+                .get_account(effective)?
+                .is_some_and(|account| account.provider != MailProviderKind::Imap.as_str())
+            {
+                return Err(
+                    "This address is already set up with a different mail connection.".into(),
+                );
+            }
+            Ok(resolved)
+        })
+        .await?;
+        if let Some(email) = catalogued {
+            request.email = email;
+        }
     }
     let imap_pinned = match &request.imap_pinned_fingerprint {
         Some(hex) => Some(imap::parse_sha256_fingerprint(hex)?),
@@ -346,18 +397,31 @@ pub(crate) async fn test_and_save_imap_account(
     let AccountAuth::Imap(credential) = &auth else {
         return Err("expected an IMAP credential for an IMAP account".into());
     };
-    let previous_password = credential.load().ok();
-    let account = persist_with_imap_password(
-        credential,
-        Some(&password),
-        previous_password.as_ref(),
-        || save_tested_imap_settings(&state.database, &request, imap_pinned, smtp_pinned),
-    )?;
+    let account = {
+        let database = state.database.clone();
+        let credential = credential.clone();
+        run_database_task(move || -> AppResult<Account> {
+            let previous_password = credential.load().ok();
+            persist_with_imap_password(
+                &credential,
+                Some(&password),
+                previous_password.as_ref(),
+                || save_tested_imap_settings(&database, &request, imap_pinned, smtp_pinned),
+            )
+        })
+        .await?
+    };
 
     // Polling starts when the mapping review finishes, so the first sync
     // uses the user's confirmed role destinations.
 
-    record_mail_account(&state, &account)?;
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    let account_for_record = account.clone();
+    run_database_task(move || {
+        record_mail_account_with(&database, &replicated, &account_for_record)
+    })
+    .await?;
     Ok(account)
 }
 
@@ -419,14 +483,21 @@ pub(crate) async fn discover_imap_mailboxes(
     email: String,
     state: State<'_, AppState>,
 ) -> AppResult<imap::MailboxMapping> {
-    let settings = state
-        .database
-        .imap_account_settings(&email)?
-        .ok_or_else(|| "This account has no saved IMAP settings.".to_string())?;
-    // The password lives only in the keychain.
-    let password = crate::auth::ImapCredential::for_account(&email)
-        .load()?
-        .imap;
+    let (settings, password) = {
+        let database = state.database.clone();
+        let email_for_reads = email.clone();
+        run_database_task(move || -> AppResult<_> {
+            let settings = database
+                .imap_account_settings(&email_for_reads)?
+                .ok_or_else(|| "This account has no saved IMAP settings.".to_string())?;
+            // The password lives only in the keychain.
+            let password = crate::auth::ImapCredential::for_account(&email_for_reads)
+                .load()?
+                .imap;
+            Ok((settings, password))
+        })
+        .await?
+    };
     let session = imap::connect_with_settings(&settings, &password)
         .await
         .map_err(|error| AppError::message(imap::plain_language(&error)))?;
@@ -438,7 +509,10 @@ pub(crate) async fn discover_imap_mailboxes(
                 .capabilities()
                 .await
                 .map_err(|error| AppError::message(imap::plain_language(&error)))?;
-            store.set_native_labels(session.supports_label_extensions())?;
+            let store_for_labels = store.clone();
+            let native_labels = session.supports_label_extensions();
+            crate::run_database_task(move || store_for_labels.set_native_labels(native_labels))
+                .await?;
             imap::discover_and_persist(session, &store)
                 .await
                 .map(|mut mapping| {
@@ -521,19 +595,33 @@ pub(crate) async fn commit_imap_mailbox_mapping(
     commit: ImapMailboxMappingCommit,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    let settings = state
-        .database
-        .imap_account_settings(&commit.email)?
-        .ok_or_else(|| "This account has no saved IMAP settings.".to_string())?;
+    let settings = {
+        let database = state.database.clone();
+        let email_for_read = commit.email.clone();
+        run_database_task(move || -> AppResult<_> {
+            Ok(database
+                .imap_account_settings(&email_for_read)?
+                .ok_or_else(|| "This account has no saved IMAP settings.".to_string())?)
+        })
+        .await?
+    };
 
     // Resolve the Archive mailbox: an explicit create wins (and actually
     // creates it on the server), otherwise the chosen existing mailbox.
     if commit.archive_choice().is_err() {
         // Never trust a frontend discovery hint to relax the mapping contract.
         // Re-check the live capability and the catalog's standard \All role.
-        let password = crate::auth::ImapCredential::for_account(&commit.email)
-            .load()?
-            .imap;
+        let password = {
+            let email_for_password = commit.email.clone();
+            run_database_task(move || -> AppResult<String> {
+                Ok(
+                    crate::auth::ImapCredential::for_account(&email_for_password)
+                        .load()?
+                        .imap,
+                )
+            })
+            .await?
+        };
         let session = imap::connect_with_settings(&settings, &password)
             .await
             .map_err(|error| AppError::message(imap::plain_language(&error)))?;
@@ -541,17 +629,25 @@ pub(crate) async fn commit_imap_mailbox_mapping(
         let (checked, label_archive) = imap::with_session(session, |mut session| async move {
             let session = &mut *session;
             let checked = session.capabilities().await;
-            let label_archive = checked.is_ok()
-                && session.supports_label_extensions()
-                && store
-                    .mailboxes()?
+            let label_archive = if checked.is_ok() && session.supports_label_extensions() {
+                let store_for_mailboxes = store.clone();
+                let mailboxes =
+                    crate::run_database_task(move || store_for_mailboxes.mailboxes()).await?;
+                mailboxes
                     .iter()
-                    .any(|mailbox| mailbox.special_use.as_deref() == Some("\\All"));
+                    .any(|mailbox| mailbox.special_use.as_deref() == Some("\\All"))
+            } else {
+                false
+            };
             Ok::<_, AppError>((checked, label_archive))
         })
         .await?;
         checked.map_err(|error| AppError::message(imap::plain_language(&error)))?;
-        return save_imap_mailbox_mapping(&state.database, settings, commit, label_archive);
+        let database = state.database.clone();
+        return run_database_task(move || {
+            save_imap_mailbox_mapping(&database, settings, commit, label_archive)
+        })
+        .await;
     }
     let archive = commit.archive_choice()?;
     if commit
@@ -559,9 +655,17 @@ pub(crate) async fn commit_imap_mailbox_mapping(
         .as_deref()
         .is_some_and(|name| !name.is_empty())
     {
-        let password = crate::auth::ImapCredential::for_account(&commit.email)
-            .load()?
-            .imap;
+        let password = {
+            let email_for_password = commit.email.clone();
+            run_database_task(move || -> AppResult<String> {
+                Ok(
+                    crate::auth::ImapCredential::for_account(&email_for_password)
+                        .load()?
+                        .imap,
+                )
+            })
+            .await?
+        };
         let session = imap::connect_with_settings(&settings, &password)
             .await
             .map_err(|error| AppError::message(imap::plain_language(&error)))?;
@@ -574,7 +678,8 @@ pub(crate) async fn commit_imap_mailbox_mapping(
         .await?;
     }
 
-    save_imap_mailbox_mapping(&state.database, settings, commit, false)
+    let database = state.database.clone();
+    run_database_task(move || save_imap_mailbox_mapping(&database, settings, commit, false)).await
 }
 
 /// Make a newly saved IMAP account usable without restarting the app. Both
@@ -585,13 +690,21 @@ pub(crate) async fn finish_imap_account_setup(
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> AppResult<()> {
-    let provider = catalogued_mail_provider(&state.database, &email)?;
-    if provider != MailProviderKind::Imap {
-        return Err("This account is not an IMAP account.".into());
-    }
-    if state.database.imap_account_settings(&email)?.is_none() {
-        return Err("This account has no saved IMAP settings.".into());
-    }
+    let provider = {
+        let database = state.database.clone();
+        let email_for_check = email.clone();
+        run_database_task(move || -> AppResult<MailProviderKind> {
+            let provider = catalogued_mail_provider(&database, &email_for_check)?;
+            if provider != MailProviderKind::Imap {
+                return Err("This account is not an IMAP account.".into());
+            }
+            if database.imap_account_settings(&email_for_check)?.is_none() {
+                return Err("This account has no saved IMAP settings.".into());
+            }
+            Ok(provider)
+        })
+        .await?
+    };
     let auth = state.auth_config.mail_account(provider, &email)?;
     register_finished_imap_account(&state.accounts, email, || {
         spawn_synced_account(state.database.clone(), auth, true, app)
@@ -658,20 +771,24 @@ fn imap_settings_or_reject(
 
 /// Read an IMAP account's sending options for the Settings panel. Refuses a
 /// non-IMAP or unknown account (no settings row). Offline-safe.
-#[tauri::command(async)]
-pub(crate) fn get_imap_sending_options(
+#[tauri::command]
+pub(crate) async fn get_imap_sending_options(
     account: String,
     state: State<'_, AppState>,
 ) -> AppResult<ImapSendingOptions> {
-    let settings = imap_settings_or_reject(&state.database, &account)?;
-    let identities = state.database.account_sending_identities(&account)?;
-    let store = imap::ImapStateStore::new(state.database.clone(), account.clone());
-    let sent_copy_detected = store.sent_copy_detection()?;
-    Ok(ImapSendingOptions {
-        identities,
-        server_saves_sent_override: settings.server_saves_sent,
-        sent_copy_detected,
+    let database = state.database.clone();
+    run_database_task(move || -> AppResult<ImapSendingOptions> {
+        let settings = imap_settings_or_reject(&database, &account)?;
+        let identities = database.account_sending_identities(&account)?;
+        let store = imap::ImapStateStore::new(database.clone(), account.clone());
+        let sent_copy_detected = store.sent_copy_detection()?;
+        Ok(ImapSendingOptions {
+            identities,
+            server_saves_sent_override: settings.server_saves_sent,
+            sent_copy_detected,
+        })
     })
+    .await
 }
 
 /// Replace an IMAP account's sending identities. Validates STRICTLY (unlike
@@ -682,62 +799,72 @@ pub(crate) fn get_imap_sending_options(
 /// other settings column is round-tripped unchanged). Hostile input is
 /// rejected with ZERO writes. Returns the saved identities (login first, with
 /// display names). Refuses a non-IMAP/unknown account.
-#[tauri::command(async)]
-pub(crate) fn set_imap_identities(
+#[tauri::command]
+pub(crate) async fn set_imap_identities(
     account: String,
     identities: Vec<SendingIdentityInput>,
     state: State<'_, AppState>,
 ) -> AppResult<Vec<crate::provider::SendingIdentity>> {
-    let mut settings = imap_settings_or_reject(&state.database, &account)?;
-    let submitted: Vec<imap::Identity> = identities
-        .into_iter()
-        .map(|input| imap::Identity {
-            address: input.address,
-            display_name: input.display_name,
-            reply_to: input.reply_to,
-            is_default: input.is_default,
-        })
-        .collect();
-    // Validate first; nothing is written unless this returns Ok. The login/
-    // account address anchors the list and cannot be removed or renamed away.
-    let validated = imap::validate_identity_edit(&account, &submitted)?;
-    settings.identities = validated;
-    state
-        .database
-        .save_imap_account_settings(&account, &settings)?;
-    Ok(state.database.account_sending_identities(&account)?)
+    let database = state.database.clone();
+    run_database_task(
+        move || -> AppResult<Vec<crate::provider::SendingIdentity>> {
+            let mut settings = imap_settings_or_reject(&database, &account)?;
+            let submitted: Vec<imap::Identity> = identities
+                .into_iter()
+                .map(|input| imap::Identity {
+                    address: input.address,
+                    display_name: input.display_name,
+                    reply_to: input.reply_to,
+                    is_default: input.is_default,
+                })
+                .collect();
+            // Validate first; nothing is written unless this returns Ok. The login/
+            // account address anchors the list and cannot be removed or renamed away.
+            let validated = imap::validate_identity_edit(&account, &submitted)?;
+            settings.identities = validated;
+            database.save_imap_account_settings(&account, &settings)?;
+            Ok(database.account_sending_identities(&account)?)
+        },
+    )
+    .await
 }
 
 /// Set the "server saves its own sent mail" user override only (true = never
 /// save a copy). Writes just that column; everything else is round-tripped.
 /// Refuses a non-IMAP/unknown account.
-#[tauri::command(async)]
-pub(crate) fn set_imap_server_saves_sent(
+#[tauri::command]
+pub(crate) async fn set_imap_server_saves_sent(
     account: String,
     enabled: bool,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    let mut settings = imap_settings_or_reject(&state.database, &account)?;
-    settings.server_saves_sent = enabled;
-    state
-        .database
-        .save_imap_account_settings(&account, &settings)?;
-    Ok(())
+    let database = state.database.clone();
+    run_database_task(move || -> AppResult<()> {
+        let mut settings = imap_settings_or_reject(&database, &account)?;
+        settings.server_saves_sent = enabled;
+        database.save_imap_account_settings(&account, &settings)?;
+        Ok(())
+    })
+    .await
 }
 
 /// Clear this device's local Sent-copy detection result, so the next send
 /// re-detects from scratch ("Check again"). Refuses a non-IMAP/unknown
 /// account. Confirm-free: undoable by nature (the next send re-detects).
-#[tauri::command(async)]
-pub(crate) fn reset_imap_sent_copy_detection(
+#[tauri::command]
+pub(crate) async fn reset_imap_sent_copy_detection(
     account: String,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    // Reject a non-IMAP/unknown account before touching local state.
-    imap_settings_or_reject(&state.database, &account)?;
-    let store = imap::ImapStateStore::new(state.database.clone(), account);
-    store.clear_sent_copy_detection()?;
-    Ok(())
+    let database = state.database.clone();
+    run_database_task(move || -> AppResult<()> {
+        // Reject a non-IMAP/unknown account before touching local state.
+        imap_settings_or_reject(&database, &account)?;
+        let store = imap::ImapStateStore::new(database.clone(), account);
+        store.clear_sent_copy_detection()?;
+        Ok(())
+    })
+    .await
 }
 
 /// An IMAP account's non-secret connection settings for the Settings
@@ -781,12 +908,13 @@ impl From<&imap::ImapAccountSettings> for ImapConnectionSettings {
 
 /// Read an IMAP account's server settings. Refuses a non-IMAP or unknown
 /// account. Offline-safe; never touches the keychain.
-#[tauri::command(async)]
-pub(crate) fn get_imap_connection_settings(
+#[tauri::command]
+pub(crate) async fn get_imap_connection_settings(
     account: String,
     state: State<'_, AppState>,
 ) -> AppResult<ImapConnectionSettings> {
-    let settings = imap_settings_or_reject(&state.database, &account)?;
+    let database = state.database.clone();
+    let settings = run_database_task(move || imap_settings_or_reject(&database, &account)).await?;
     Ok(ImapConnectionSettings::from(&settings))
 }
 
@@ -822,7 +950,10 @@ pub(crate) async fn check_imap_certificate_changes(
     account: String,
     state: State<'_, AppState>,
 ) -> AppResult<ImapCertificateChanges> {
-    let settings = imap_settings_or_reject(&state.database, &account)?;
+    let settings = {
+        let database = state.database.clone();
+        run_database_task(move || imap_settings_or_reject(&database, &account)).await?
+    };
     let imap = match settings.pinned_for(&settings.imap_host, settings.imap_port) {
         Some(_) => {
             let probe = imap::probe_imap_certificate(
@@ -933,7 +1064,11 @@ pub(crate) async fn update_imap_connection(
     app: tauri::AppHandle,
 ) -> AppResult<Account> {
     let email = update.email.clone();
-    let previous = imap_settings_or_reject(&state.database, &email)?;
+    let previous = {
+        let database = state.database.clone();
+        let email_for_read = email.clone();
+        run_database_task(move || imap_settings_or_reject(&database, &email_for_read)).await?
+    };
     let imap_pin = resolve_connection_pin(
         &previous,
         &update.imap_host,
@@ -960,7 +1095,10 @@ pub(crate) async fn update_imap_connection(
     };
     let credential = credential.clone();
     credential.prime().await;
-    let saved_password = credential.load().ok();
+    let saved_password = {
+        let credential_for_load = credential.clone();
+        run_database_task(move || Ok::<_, String>(credential_for_load.load().ok())).await?
+    };
     let password = match &new_password {
         Some(password) => ImapPassword {
             imap: password.clone(),
@@ -1000,22 +1138,24 @@ pub(crate) async fn update_imap_connection(
     if let Some(service) = &service {
         service.retire().await;
     }
-    let persisted = (|| -> AppResult<Account> {
-        persist_with_imap_password(
-            &credential,
-            new_password.as_ref().map(|_| &password),
-            saved_password.as_ref(),
-            || {
-                state
-                    .database
-                    .save_imap_connection_settings(&email, &settings)
-                    .map_err(AppError::from)
-            },
-        )?;
-        Ok(state
-            .database
-            .adopt_mail_account(&email, MailProviderKind::Imap)?)
-    })();
+    let persisted = {
+        let database = state.database.clone();
+        let email_for_persist = email.clone();
+        run_database_task(move || -> AppResult<Account> {
+            persist_with_imap_password(
+                &credential,
+                new_password.as_ref().map(|_| &password),
+                saved_password.as_ref(),
+                || {
+                    database
+                        .save_imap_connection_settings(&email_for_persist, &settings)
+                        .map_err(AppError::from)
+                },
+            )?;
+            Ok(database.adopt_mail_account(&email_for_persist, MailProviderKind::Imap)?)
+        })
+        .await
+    };
     let account = match persisted {
         Ok(account) => account,
         Err(error) => {
@@ -1029,7 +1169,13 @@ pub(crate) async fn update_imap_connection(
         spawn_synced_account(state.database.clone(), auth, true, app)
     })
     .await;
-    record_mail_account(&state, &account)?;
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    let account_for_record = account.clone();
+    run_database_task(move || {
+        record_mail_account_with(&database, &replicated, &account_for_record)
+    })
+    .await?;
     Ok(account)
 }
 
@@ -1049,14 +1195,27 @@ async fn remove_account_internal(
     remove_catalog: bool,
 ) -> AppResult<()> {
     let _guard = state.correspondence.gate.write().await;
-    let provider = catalogued_mail_provider(&state.database, &email)?;
-    let mail_client_id = state.database.account_oauth_client_id(&email)?;
-    let calendar_client_id = state.database.calendar_account_oauth_client_id(&email)?;
+    let (provider, mail_client_id, calendar_client_id, removes_everywhere) = {
+        let database = state.database.clone();
+        let email_for_reads = email.clone();
+        run_database_task(move || -> AppResult<_> {
+            let provider = catalogued_mail_provider(&database, &email_for_reads)?;
+            let mail_client_id = database.account_oauth_client_id(&email_for_reads)?;
+            let calendar_client_id = database.calendar_account_oauth_client_id(&email_for_reads)?;
+            let removes_everywhere = remove_catalog || !database.cross_device_sync_enrolled()?;
+            Ok((
+                provider,
+                mail_client_id,
+                calendar_client_id,
+                removes_everywhere,
+            ))
+        })
+        .await?
+    };
     let fallback = state
         .auth_config
         .mail_account_with_client(provider, &email, mail_client_id.as_deref())
         .ok();
-    let removes_everywhere = remove_catalog || !state.database.cross_device_sync_enrolled()?;
     // Sign out at Google before anything else changes, so a failed
     // revocation leaves the account intact and retryable instead of
     // discarding a refresh token that still works. Removing it from this
@@ -1072,7 +1231,11 @@ async fn remove_account_internal(
             )
             .await?;
     }
-    state.correspondence.pause_account_schedules(&email)?;
+    {
+        let correspondence = state.correspondence.clone();
+        let email_for_pause = email.clone();
+        run_database_task(move || correspondence.pause_account_schedules(&email_for_pause)).await?;
+    }
     // Stop every sync run for the account before purging, including ones
     // started outside the polling loop (foreground, backfill, manual
     // refresh): a run still waiting on the provider would otherwise write
@@ -1090,14 +1253,19 @@ async fn remove_account_internal(
     // its credentials are still live, so the caller can safely retry rather
     // than being left with a still-listed account whose credentials are
     // already gone.
-    let purged = (|| -> AppResult<()> {
-        if !remove_catalog && state.database.cross_device_sync_enrolled()? {
-            state.database.disconnect_account_locally(&email)?;
-        } else {
-            state.database.remove_account(&email)?;
-        }
-        Ok(())
-    })();
+    let purged = {
+        let database = state.database.clone();
+        let email_for_purge = email.clone();
+        run_database_task(move || -> AppResult<()> {
+            if !remove_catalog && database.cross_device_sync_enrolled()? {
+                database.disconnect_account_locally(&email_for_purge)?;
+            } else {
+                database.remove_account(&email_for_purge)?;
+            }
+            Ok(())
+        })
+        .await
+    };
     if let Err(error) = purged {
         if let Some(service) = &service {
             service.resume();
@@ -1119,7 +1287,15 @@ async fn remove_account_internal(
     };
     scrub_removed_account_files(&state).await;
     // Restore the legacy startup placeholder in the built-in default profile.
-    if state.active_profile.is_default_storage && state.database.list_accounts()?.is_empty() {
+    let needs_placeholder = {
+        let database = state.database.clone();
+        let is_default_storage = state.active_profile.is_default_storage;
+        run_database_task(move || -> AppResult<bool> {
+            Ok(is_default_storage && database.list_accounts()?.is_empty())
+        })
+        .await?
+    };
+    if needs_placeholder {
         ensure_placeholder_account(&state, app).await;
     }
     result.map_err(AppError::from)
@@ -1133,10 +1309,20 @@ async fn remove_account_internal(
 /// Runs after the rows are gone, so a failure here cannot leave a listed
 /// account without credentials. Each step is best effort and logged.
 async fn scrub_removed_account_files(state: &AppState) {
-    if let Err(error) = state.correspondence.cleanup() {
+    let correspondence = state.correspondence.clone();
+    let attachment_reader = state.attachment_reader.clone();
+    let (cleanup_error, clear_error) = tokio::task::spawn_blocking(move || {
+        (
+            correspondence.cleanup().err().map(|e| e.to_string()),
+            attachment_reader.clear().err().map(|e| e.to_string()),
+        )
+    })
+    .await
+    .unwrap_or_else(|error| (Some(error.to_string()), None));
+    if let Some(error) = cleanup_error {
         log::warn!(target: "accounts", "could not remove unused attachment files: {error}");
     }
-    if let Err(error) = state.attachment_reader.clear() {
+    if let Some(error) = clear_error {
         log::warn!(target: "accounts", "could not clear opened attachment copies: {error}");
     }
     let database = state.database.clone();
@@ -1154,95 +1340,96 @@ pub(crate) async fn remove_synced_mail_account(
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> AppResult<()> {
-    if !state.database.cross_device_sync_enrolled()? {
-        return Err(NOT_SYNC_ENROLLED.into());
-    }
-    state.database.record_local_entity_deletion(
-        threestrands_sync_protocol::EntityType::MailAccount,
-        &email.to_ascii_lowercase(),
-    )?;
-    // Tasks and goals a calendar account at this address still owns are
-    // kept, so no deletion is recorded for them.
-    state
-        .database
-        .record_mail_account_task_goal_deletions(&email)?;
-    for split in state
-        .database
-        .list_split_inboxes()?
-        .into_iter()
-        .filter(|split| split.account_id == email)
-    {
-        state.database.record_local_entity_deletion(
-            threestrands_sync_protocol::EntityType::SplitInbox,
-            &split.id,
+    let database = state.database.clone();
+    let correspondence = state.correspondence.clone();
+    let email_for_removal = email.clone();
+    run_database_task(move || -> AppResult<()> {
+        let email = email_for_removal.as_str();
+        if !database.cross_device_sync_enrolled()? {
+            return Err(NOT_SYNC_ENROLLED.into());
+        }
+        database.record_local_entity_deletion(
+            threestrands_sync_protocol::EntityType::MailAccount,
+            &email.to_ascii_lowercase(),
         )?;
-    }
-    for rule in state
-        .database
-        .list_sender_rules()?
-        .into_iter()
-        .filter(|rule| rule.account_id.eq_ignore_ascii_case(&email))
-    {
-        state.database.record_local_entity_deletion(
-            threestrands_sync_protocol::EntityType::SenderRule,
-            &rule.id,
-        )?;
-    }
-    for record in state
-        .database
-        .list_sender_confirmations()?
-        .into_iter()
-        .filter(|record| record.account_id.eq_ignore_ascii_case(&email))
-    {
-        // Remove the readable row too, so the backfill in sync_once cannot
-        // publish it again while removing the account everywhere.
-        state.database.forget_sender_delivery(&record.id)?;
-    }
-    // The account's conversation return schedules, signature choices, and
-    // scheduled-send summaries replicate too. Each readable row goes with
-    // its recorded deletion, for the same reason as above.
-    for snooze in state.database.list_snooze_records(Some(&email))? {
-        state.database.record_local_entity_deletion(
-            threestrands_sync_protocol::EntityType::ConversationSnooze,
-            &snooze.id,
-        )?;
-        state.database.delete_synced_snooze(&snooze.id)?;
-    }
-    for id in state.database.offered_hold_ids_for_account(&email)? {
-        state.database.record_local_entity_deletion(
-            threestrands_sync_protocol::EntityType::OfferedTimeHold,
-            &id,
-        )?;
-        state.database.delete_synced_offered_hold(&id)?;
-    }
-    for defaults in state
-        .database
-        .signature_library()?
-        .defaults
-        .into_iter()
-        .filter(|defaults| defaults.account.eq_ignore_ascii_case(&email))
-    {
-        // Records the replicated deletion itself while sync is active.
-        state.database.delete_signature_defaults(&defaults.id)?;
-    }
-    // Pausing publishes each changed schedule's report, so it runs before
-    // the deletions are recorded rather than (in remove_account_internal)
-    // after them, where it would publish the summaries again.
-    state.correspondence.pause_account_schedules(&email)?;
-    let own_schedules = state
-        .database
-        .outbox()?
-        .into_iter()
-        .filter(|item| item.draft.account.eq_ignore_ascii_case(&email))
-        .filter_map(|item| item.schedule.map(|schedule| schedule.report.entity_id()));
-    let summaries = state.database.scheduled_summary_ids_for_account(&email)?;
-    for id in own_schedules.chain(summaries) {
-        state.database.record_local_entity_deletion(
-            threestrands_sync_protocol::EntityType::ScheduledSendSummary,
-            &id,
-        )?;
-        state.database.delete_scheduled_summary(&id)?;
-    }
+        // Tasks and goals a calendar account at this address still owns are
+        // kept, so no deletion is recorded for them.
+        database.record_mail_account_task_goal_deletions(&email)?;
+        for split in database
+            .list_split_inboxes()?
+            .into_iter()
+            .filter(|split| split.account_id == email)
+        {
+            database.record_local_entity_deletion(
+                threestrands_sync_protocol::EntityType::SplitInbox,
+                &split.id,
+            )?;
+        }
+        for rule in database
+            .list_sender_rules()?
+            .into_iter()
+            .filter(|rule| rule.account_id.eq_ignore_ascii_case(&email))
+        {
+            database.record_local_entity_deletion(
+                threestrands_sync_protocol::EntityType::SenderRule,
+                &rule.id,
+            )?;
+        }
+        for record in database
+            .list_sender_confirmations()?
+            .into_iter()
+            .filter(|record| record.account_id.eq_ignore_ascii_case(&email))
+        {
+            // Remove the readable row too, so the backfill in sync_once cannot
+            // publish it again while removing the account everywhere.
+            database.forget_sender_delivery(&record.id)?;
+        }
+        // The account's conversation return schedules, signature choices, and
+        // scheduled-send summaries replicate too. Each readable row goes with
+        // its recorded deletion, for the same reason as above.
+        for snooze in database.list_snooze_records(Some(&email))? {
+            database.record_local_entity_deletion(
+                threestrands_sync_protocol::EntityType::ConversationSnooze,
+                &snooze.id,
+            )?;
+            database.delete_synced_snooze(&snooze.id)?;
+        }
+        for id in database.offered_hold_ids_for_account(&email)? {
+            database.record_local_entity_deletion(
+                threestrands_sync_protocol::EntityType::OfferedTimeHold,
+                &id,
+            )?;
+            database.delete_synced_offered_hold(&id)?;
+        }
+        for defaults in database
+            .signature_library()?
+            .defaults
+            .into_iter()
+            .filter(|defaults| defaults.account.eq_ignore_ascii_case(&email))
+        {
+            // Records the replicated deletion itself while sync is active.
+            database.delete_signature_defaults(&defaults.id)?;
+        }
+        // Pausing publishes each changed schedule's report, so it runs before
+        // the deletions are recorded rather than (in remove_account_internal)
+        // after them, where it would publish the summaries again.
+        correspondence.pause_account_schedules(&email)?;
+        let own_schedules = database
+            .outbox()?
+            .into_iter()
+            .filter(|item| item.draft.account.eq_ignore_ascii_case(&email))
+            .filter_map(|item| item.schedule.map(|schedule| schedule.report.entity_id()));
+        let summaries = database.scheduled_summary_ids_for_account(&email)?;
+        for id in own_schedules.chain(summaries) {
+            database.record_local_entity_deletion(
+                threestrands_sync_protocol::EntityType::ScheduledSendSummary,
+                &id,
+            )?;
+            database.delete_scheduled_summary(&id)?;
+        }
+        Ok(())
+    })
+    .await?;
     state.replicated_sync.sync_once().await?;
     remove_account_internal(email, state, app, true).await
 }
@@ -1274,8 +1461,17 @@ pub(crate) async fn reconnect_account(
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> AppResult<Account> {
-    let provider = catalogued_mail_provider(&state.database, &email)?;
-    let current_client_id = state.database.account_oauth_client_id(&email)?;
+    let (provider, current_client_id) = {
+        let database = state.database.clone();
+        let email_for_reads = email.clone();
+        run_database_task(move || -> AppResult<_> {
+            Ok((
+                catalogued_mail_provider(&database, &email_for_reads)?,
+                database.account_oauth_client_id(&email_for_reads)?,
+            ))
+        })
+        .await?
+    };
     let requested_client_id = oauth_client_id
         .as_deref()
         .map(str::trim)
@@ -1304,20 +1500,34 @@ pub(crate) async fn reconnect_account(
         if let Some(service) = &old_service {
             service.retire().await;
         }
-        let account = match state.database.adopt_mail_account_with_client(
-            &email,
-            provider,
-            target_client_id.as_deref(),
-        ) {
-            Ok(account) => account,
-            Err(error) => {
-                if let Some(service) = &old_service {
-                    service.resume();
+        let account = {
+            let database = state.database.clone();
+            let email_for_adopt = email.clone();
+            let target_for_adopt = target_client_id.clone();
+            match run_database_task(move || {
+                database.adopt_mail_account_with_client(
+                    &email_for_adopt,
+                    provider,
+                    target_for_adopt.as_deref(),
+                )
+            })
+            .await
+            {
+                Ok(account) => account,
+                Err(error) => {
+                    if let Some(service) = &old_service {
+                        service.resume();
+                    }
+                    return Err(error);
                 }
-                return Err(error.into());
             }
         };
-        state.database.ensure_compose_identity(&email)?;
+        {
+            let database = state.database.clone();
+            let email_for_identity = email.clone();
+            run_database_task(move || database.ensure_compose_identity(&email_for_identity))
+                .await?;
+        }
         let service = {
             let mut accounts = state.accounts.lock().await;
             if let Some(previous) = accounts.remove(&email) {
@@ -1336,7 +1546,13 @@ pub(crate) async fn reconnect_account(
                 auth::delete_mail_oauth_keychain_entry(&email, current_client_id.as_deref()),
             );
         }
-        record_mail_account(&state, &account)?;
+        let database = state.database.clone();
+        let replicated = state.replicated_sync.clone();
+        let account_for_record = account.clone();
+        run_database_task(move || {
+            record_mail_account_with(&database, &replicated, &account_for_record)
+        })
+        .await?;
         start_first_sync(service);
         return Ok(account);
     }
@@ -1354,10 +1570,17 @@ pub(crate) async fn reconnect_account(
     // Make the persisted status authoritative before any newly spawned
     // service checks it. Previously the service could observe needs_reauth,
     // skip its initial sync, and sleep until the first polling interval.
-    let account = state
-        .database
-        .adopt_mail_account(&email, auth.mail_provider())?;
-    state.database.ensure_compose_identity(&email)?;
+    let account = {
+        let database = state.database.clone();
+        let email_for_adopt = email.clone();
+        let provider_kind = auth.mail_provider();
+        run_database_task(move || -> AppResult<Account> {
+            let account = database.adopt_mail_account(&email_for_adopt, provider_kind)?;
+            database.ensure_compose_identity(&email_for_adopt)?;
+            Ok(account)
+        })
+        .await?
+    };
     let service = {
         // Self-heal: an account already in the `accounts` table should
         // always have a live poller from startup, but reconnecting is a
@@ -1375,7 +1598,13 @@ pub(crate) async fn reconnect_account(
             }
         }
     };
-    record_mail_account(&state, &account)?;
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    let account_for_record = account.clone();
+    run_database_task(move || {
+        record_mail_account_with(&database, &replicated, &account_for_record)
+    })
+    .await?;
     start_first_sync(service);
     Ok(account)
 }
@@ -1392,85 +1621,93 @@ fn start_first_sync(service: crate::sync::SyncService) {
     });
 }
 
-#[tauri::command(async)]
-pub(crate) fn set_account_color(
+/// Records one changed mail-account field for replicated sync, reading the
+/// provider from the same blocking section as the write.
+fn record_account_field_with(
+    database: &Database,
+    replicated: &crate::replicated_sync::ReplicatedSync,
+    account: &Account,
+    field: &str,
+) -> AppResult<()> {
+    record_local_entity_write_with(
+        database,
+        replicated,
+        threestrands_sync_protocol::EntityType::MailAccount,
+        &account.email.to_ascii_lowercase(),
+        &serde_json::json!({"email":account.email,"displayName":account.display_name,"nickname":account.nickname,"color":account.color,"provider":database.replicated_mail_provider(account)?,"sortOrder":account.sort_order}),
+        Some(std::collections::BTreeSet::from([field.to_string()])),
+    )
+}
+
+#[tauri::command]
+pub(crate) async fn set_account_color(
     email: String,
     color: String,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    state.database.set_account_color(&email, &color)?;
-    let account = state
-        .database
-        .get_account(&email)?
-        .ok_or_else(|| "Account not found".to_string())?;
-    record_synced_value(
-        &state,
-        threestrands_sync_protocol::EntityType::MailAccount,
-        &email.to_ascii_lowercase(),
-        &serde_json::json!({"email":account.email,"displayName":account.display_name,"nickname":account.nickname,"color":account.color,"provider":state.database.replicated_mail_provider(&account)?,"sortOrder":account.sort_order}),
-        Some(std::collections::BTreeSet::from(["color".to_string()])),
-    )
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    run_database_task(move || -> AppResult<()> {
+        database.set_account_color(&email, &color)?;
+        let account = database
+            .get_account(&email)?
+            .ok_or_else(|| "Account not found".to_string())?;
+        record_account_field_with(&database, &replicated, &account, "color")
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub(crate) fn set_account_display_name(
+#[tauri::command]
+pub(crate) async fn set_account_display_name(
     email: String,
     display_name: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    state
-        .database
-        .set_account_display_name(&email, display_name.as_deref())?;
-    let account = state
-        .database
-        .get_account(&email)?
-        .ok_or_else(|| "Account not found".to_string())?;
-    record_synced_value(
-        &state,
-        threestrands_sync_protocol::EntityType::MailAccount,
-        &email.to_ascii_lowercase(),
-        &serde_json::json!({"email":account.email,"displayName":account.display_name,"nickname":account.nickname,"color":account.color,"provider":state.database.replicated_mail_provider(&account)?,"sortOrder":account.sort_order}),
-        Some(std::collections::BTreeSet::from(
-            ["displayName".to_string()],
-        )),
-    )
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    run_database_task(move || -> AppResult<()> {
+        database.set_account_display_name(&email, display_name.as_deref())?;
+        let account = database
+            .get_account(&email)?
+            .ok_or_else(|| "Account not found".to_string())?;
+        record_account_field_with(&database, &replicated, &account, "displayName")
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub(crate) fn set_account_nickname(
+#[tauri::command]
+pub(crate) async fn set_account_nickname(
     email: String,
     nickname: Option<String>,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    state
-        .database
-        .set_account_nickname(&email, nickname.as_deref())?;
-    let account = state
-        .database
-        .get_account(&email)?
-        .ok_or_else(|| "Account not found".to_string())?;
-    record_synced_value(
-        &state,
-        threestrands_sync_protocol::EntityType::MailAccount,
-        &email.to_ascii_lowercase(),
-        &serde_json::json!({"email":account.email,"displayName":account.display_name,"nickname":account.nickname,"color":account.color,"provider":state.database.replicated_mail_provider(&account)?,"sortOrder":account.sort_order}),
-        Some(std::collections::BTreeSet::from(["nickname".to_string()])),
-    )
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    run_database_task(move || -> AppResult<()> {
+        database.set_account_nickname(&email, nickname.as_deref())?;
+        let account = database
+            .get_account(&email)?
+            .ok_or_else(|| "Account not found".to_string())?;
+        record_account_field_with(&database, &replicated, &account, "nickname")
+    })
+    .await
 }
 
-#[tauri::command(async)]
-pub(crate) fn reorder_accounts(emails: Vec<String>, state: State<'_, AppState>) -> AppResult<()> {
-    state.database.reorder_accounts(&emails)?;
-    for account in state.database.list_accounts()? {
-        record_synced_value(
-            &state,
-            threestrands_sync_protocol::EntityType::MailAccount,
-            &account.email.to_ascii_lowercase(),
-            &serde_json::json!({"email":account.email,"displayName":account.display_name,"nickname":account.nickname,"color":account.color,"provider":state.database.replicated_mail_provider(&account)?,"sortOrder":account.sort_order}),
-            Some(std::collections::BTreeSet::from(["sortOrder".to_string()])),
-        )?;
-    }
-    Ok(())
+#[tauri::command]
+pub(crate) async fn reorder_accounts(
+    emails: Vec<String>,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    let database = state.database.clone();
+    let replicated = state.replicated_sync.clone();
+    run_database_task(move || -> AppResult<()> {
+        database.reorder_accounts(&emails)?;
+        for account in database.list_accounts()? {
+            record_account_field_with(&database, &replicated, &account, "sortOrder")?;
+        }
+        Ok(())
+    })
+    .await
 }
 
 /// Gmail owns alias verification. This only refreshes the local allowlist;
@@ -1480,25 +1717,38 @@ pub(crate) async fn refresh_gmail_aliases(
     account: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<crate::provider::SendingIdentity>, String> {
-    state
-        .database
-        .require_local_gmail_account(&account)
-        .map_err(|error| error.to_string())?;
+    {
+        let database = state.database.clone();
+        let account_for_check = account.clone();
+        run_database_task(move || database.require_local_gmail_account(&account_for_check))
+            .await
+            .map_err(|error| error.to_string())?;
+    }
     let auth = resolve_account(&state, Some(&account), |connected| connected.auth.clone())
         .await
         .map_err(|error| error.to_string())?;
-    let provider = auth
-        .provider(&state.database)
-        .map_err(|error| error.to_string())?;
+    let provider = {
+        let database = state.database.clone();
+        run_database_task(move || auth.provider(&database))
+            .await
+            .map_err(|error| error.to_string())?
+    };
     let identities = provider
         .refresh_sending_identities(&account)
         .await
         .map_err(|error| error.to_string())?
         .ok_or("Gmail sending addresses are unavailable")?;
-    state
-        .database
-        .store_gmail_sending_identities(&account, &identities, crate::clock::unix_millis())
+    {
+        let database = state.database.clone();
+        let account_for_store = account.clone();
+        let identities_for_store = identities.clone();
+        let now = crate::clock::unix_millis();
+        run_database_task(move || {
+            database.store_gmail_sending_identities(&account_for_store, &identities_for_store, now)
+        })
+        .await
         .map_err(|error| error.to_string())?;
+    }
     Ok(identities)
 }
 
