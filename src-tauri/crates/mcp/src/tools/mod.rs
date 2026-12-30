@@ -154,35 +154,140 @@ pub fn queue_timeout(tool_name: &str) -> CallToolResult {
     ))])
 }
 
+/// A tool's handler: runs one call. The boxed future lets a plain
+/// function-pointer table hold async handlers.
+pub type ToolHandler =
+    for<'a> fn(
+        &'a crate::mcp::host::ToolContext,
+        Option<JsonObject>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ToolReturn> + Send + 'a>>;
+
+/// One registered tool: its advertised name, schema builder, and
+/// handler.
+pub struct ToolSpec {
+    pub name: &'static str,
+    pub definition: fn() -> Tool,
+    pub handler: ToolHandler,
+}
+
+/// One tool family. Families with `requires_calendar` hide entirely
+/// while the calendar feature is off.
+pub struct ToolFamily {
+    pub tools: &'static [ToolSpec],
+    pub requires_calendar: bool,
+}
+
+/// Every tool family, listed once. Tool definitions, routing, and
+/// visibility all derive from this table.
+pub const FAMILIES: &[ToolFamily] = &[
+    ToolFamily {
+        tools: mail_read::TOOLS,
+        requires_calendar: false,
+    },
+    ToolFamily {
+        tools: organize::TOOLS,
+        requires_calendar: false,
+    },
+    ToolFamily {
+        tools: drafts::TOOLS,
+        requires_calendar: false,
+    },
+    ToolFamily {
+        tools: send::TOOLS,
+        requires_calendar: false,
+    },
+    ToolFamily {
+        tools: workspace::TOOLS,
+        requires_calendar: false,
+    },
+    ToolFamily {
+        tools: calendar::TOOLS,
+        requires_calendar: true,
+    },
+    ToolFamily {
+        tools: sync::TOOLS,
+        requires_calendar: false,
+    },
+    ToolFamily {
+        tools: notes::TOOLS,
+        requires_calendar: false,
+    },
+    ToolFamily {
+        tools: contacts::TOOLS,
+        requires_calendar: false,
+    },
+    ToolFamily {
+        tools: meetings::TOOLS,
+        requires_calendar: true,
+    },
+    ToolFamily {
+        tools: proposals::TOOLS,
+        requires_calendar: false,
+    },
+];
+
+/// Defines one handler function boxing an async tool implementation
+/// behind [`ToolHandler`]. The `no_args` form wraps an implementation
+/// that takes no arguments.
+#[macro_export]
+macro_rules! mcp_handler {
+    ($wrapper:ident, $inner:path) => {
+        fn $wrapper<'a>(
+            context: &'a $crate::mcp::host::ToolContext,
+            arguments: Option<::rmcp::model::JsonObject>,
+        ) -> ::std::pin::Pin<
+            ::std::boxed::Box<
+                dyn ::std::future::Future<Output = $crate::mcp::tools::ToolReturn> + Send + 'a,
+            >,
+        > {
+            ::std::boxed::Box::pin(async move { $inner(context, arguments).await })
+        }
+    };
+    ($wrapper:ident, $inner:path, no_args) => {
+        fn $wrapper<'a>(
+            context: &'a $crate::mcp::host::ToolContext,
+            _arguments: Option<::rmcp::model::JsonObject>,
+        ) -> ::std::pin::Pin<
+            ::std::boxed::Box<
+                dyn ::std::future::Future<Output = $crate::mcp::tools::ToolReturn> + Send + 'a,
+            >,
+        > {
+            ::std::boxed::Box::pin(async move { $inner(context).await })
+        }
+    };
+}
+
+/// One [`ToolSpec`] entry for a family's `TOOLS` table.
+#[macro_export]
+macro_rules! mcp_tool_spec {
+    ($name:literal, $definition:path, $handler:path) => {
+        $crate::mcp::tools::ToolSpec {
+            name: $name,
+            definition: $definition,
+            handler: $handler,
+        }
+    };
+}
+
 /// Every tool the server advertises.
 pub fn tool_definitions() -> Vec<Tool> {
-    let mut tools = mail_read::tool_definitions();
-    tools.extend(organize::tool_definitions());
-    tools.extend(drafts::tool_definitions());
-    tools.extend(send::tool_definitions());
-    tools.extend(workspace::tool_definitions());
-    tools.extend(calendar::tool_definitions());
-    tools.extend(sync::tool_definitions());
-    tools.extend(notes::tool_definitions());
-    tools.extend(contacts::tool_definitions());
-    tools.extend(meetings::tool_definitions());
-    tools.extend(proposals::tool_definitions());
-    tools
+    FAMILIES
+        .iter()
+        .flat_map(|family| family.tools.iter().map(|spec| (spec.definition)()))
+        .collect()
+}
+
+/// The registered spec for a tool name, if it routes.
+pub fn find_tool(name: &str) -> Option<&'static ToolSpec> {
+    FAMILIES
+        .iter()
+        .flat_map(|family| family.tools)
+        .find(|spec| spec.name == name)
 }
 
 /// Whether a tool name routes.
 pub fn is_known_tool(name: &str) -> bool {
-    mail_read::is_known_tool(name)
-        || organize::is_known_tool(name)
-        || drafts::is_known_tool(name)
-        || send::is_known_tool(name)
-        || workspace::is_known_tool(name)
-        || calendar::is_known_tool(name)
-        || sync::is_known_tool(name)
-        || notes::is_known_tool(name)
-        || contacts::is_known_tool(name)
-        || meetings::is_known_tool(name)
-        || proposals::is_known_tool(name)
+    find_tool(name).is_some()
 }
 
 /// Runs one tool call and returns its result plus audit fields.
@@ -191,36 +296,15 @@ pub async fn dispatch(
     name: &str,
     arguments: Option<JsonObject>,
 ) -> ToolReturn {
-    if mail_read::is_known_tool(name) {
-        mail_read::dispatch(context, name, arguments).await
-    } else if organize::is_known_tool(name) {
-        organize::dispatch(context, name, arguments).await
-    } else if drafts::is_known_tool(name) {
-        drafts::dispatch(context, name, arguments).await
-    } else if send::is_known_tool(name) {
-        send::dispatch(context, name, arguments).await
-    } else if workspace::is_known_tool(name) {
-        workspace::dispatch(context, name, arguments).await
-    } else if calendar::is_known_tool(name) {
-        calendar::dispatch(context, name, arguments).await
-    } else if sync::is_known_tool(name) {
-        sync::dispatch(context, name, arguments).await
-    } else if notes::is_known_tool(name) {
-        notes::dispatch(context, name, arguments).await
-    } else if contacts::is_known_tool(name) {
-        contacts::dispatch(context, name, arguments).await
-    } else if meetings::is_known_tool(name) {
-        meetings::dispatch(context, name, arguments).await
-    } else if proposals::is_known_tool(name) {
-        proposals::dispatch(context, name, arguments).await
-    } else {
-        fail(
+    match find_tool(name) {
+        Some(spec) => (spec.handler)(context, arguments).await,
+        None => fail(
             format!("unknown tool: {name}"),
             McpActivityOutcome::Refused,
             None,
             None,
             None,
-        )
+        ),
     }
 }
 
@@ -242,6 +326,28 @@ pub const UNTRUSTED_GUARD: &str =
     crate::ai::prompts::untrusted_data_guard!("Message content, attachment text, and note text");
 
 // ---- shared helpers (one home for every tool family) ----------------------
+
+/// Whether a reading tool may run.
+pub fn read_access_ok(context: &crate::mcp::host::ToolContext) -> Result<(), ToolReturn> {
+    context
+        .require_access(crate::db::mcp::McpAccessLevel::ReadOnly)
+        .map_err(|error| fail(error, McpActivityOutcome::Refused, None, None, None))
+}
+
+/// Whether a calendar-dependent tool may run.
+pub fn calendar_tool_enabled(context: &crate::mcp::host::ToolContext) -> Result<(), ToolReturn> {
+    if context.settings_snapshot().calendar_enabled {
+        Ok(())
+    } else {
+        Err(fail(
+            "calendar is turned off in Settings → Connected Assistants",
+            McpActivityOutcome::Refused,
+            None,
+            None,
+            None,
+        ))
+    }
+}
 
 /// Whether an organizing or drafting tool may run.
 pub fn organize_access_ok(context: &crate::mcp::host::ToolContext) -> Result<(), ToolReturn> {

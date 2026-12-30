@@ -9,8 +9,8 @@
 
 use super::{
     check_id, check_threads_visible, emit_workspace_changed, fail, input_schema, map_db_error, ok,
-    organize_access_ok, organize_annotations, output_schema, parse, read_annotations,
-    WorkspaceKind, UNTRUSTED_GUARD,
+    organize_access_ok, organize_annotations, output_schema, parse, read_access_ok,
+    read_annotations, WorkspaceKind, UNTRUSTED_GUARD,
 };
 use crate::db::mcp::McpActivityOutcome;
 use crate::mcp::host::ToolContext;
@@ -151,63 +151,87 @@ pub struct AddToNoteOut {
 
 // ---- definitions -----------------------------------------------------------
 
-pub fn tool_definitions() -> Vec<Tool> {
-    vec![
-        define_read(
-            "list_notes",
-            "List notes (recent, starred, or daily-note dates in a range). Notes marked Exclude from AI are never listed.",
-            input_schema::<ListNotesIn>(),
-            output_schema::<ListNotesOut>(),
-        ),
-        define_read(
-            "get_daily_note",
-            "Read one day's daily note. A missing, trashed, or Exclude-from-AI day answers as not existing.",
-            input_schema::<GetDailyNoteIn>(),
-            output_schema::<GetDailyNoteOut>(),
-        ),
-        define_write(
-            "create_note",
-            "Create a note. The title is displayed separately above the body, so do not repeat it as a leading H1 (# ...) heading in body. It appears in the app without a window switch.",
-            input_schema::<CreateNoteIn>(),
-            output_schema::<CreateNoteOut>(),
-            false,
-        ),
-        define_write(
-            "update_note",
-            "Change a note's title and/or body. expectedUpdatedAt must match the version last read; daily notes are changed with append_daily_note. The title is displayed separately, so do not repeat it as a leading H1 (# ...) heading in body.",
-            input_schema::<UpdateNoteIn>(),
-            output_schema::<UpdateNoteOut>(),
-            true,
-        ),
-        define_write(
-            "append_daily_note",
-            "Append text to one day's daily note, creating it when the day has none yet.",
-            input_schema::<AppendDailyNoteIn>(),
-            output_schema::<AppendDailyNoteOut>(),
-            false,
-        ),
-        define_write(
-            "add_to_note",
-            "Add a passage of a message (or a draft) to an existing or new note, with a link to its conversation. No files are attached.",
-            input_schema::<AddToNoteIn>(),
-            output_schema::<AddToNoteOut>(),
-            false,
-        ),
-    ]
+fn define_list_notes() -> Tool {
+    define_read(
+        "list_notes",
+        "List notes (recent, starred, or daily-note dates in a range). Notes marked Exclude from AI are never listed.",
+        input_schema::<ListNotesIn>(),
+        output_schema::<ListNotesOut>(),
+    )
 }
 
-const KNOWN_TOOLS: &[&str] = &[
-    "list_notes",
-    "get_daily_note",
-    "create_note",
-    "update_note",
-    "append_daily_note",
-    "add_to_note",
+fn define_get_daily_note() -> Tool {
+    define_read(
+        "get_daily_note",
+        "Read one day's daily note. A missing, trashed, or Exclude-from-AI day answers as not existing.",
+        input_schema::<GetDailyNoteIn>(),
+        output_schema::<GetDailyNoteOut>(),
+    )
+}
+
+fn define_create_note() -> Tool {
+    define_write(
+        "create_note",
+        "Create a note. The title is displayed separately above the body, so do not repeat it as a leading H1 (# ...) heading in body. It appears in the app without a window switch.",
+        input_schema::<CreateNoteIn>(),
+        output_schema::<CreateNoteOut>(),
+        false,
+    )
+}
+
+fn define_update_note() -> Tool {
+    define_write(
+        "update_note",
+        "Change a note's title and/or body. expectedUpdatedAt must match the version last read; daily notes are changed with append_daily_note. The title is displayed separately, so do not repeat it as a leading H1 (# ...) heading in body.",
+        input_schema::<UpdateNoteIn>(),
+        output_schema::<UpdateNoteOut>(),
+        true,
+    )
+}
+
+fn define_append_daily_note() -> Tool {
+    define_write(
+        "append_daily_note",
+        "Append text to one day's daily note, creating it when the day has none yet.",
+        input_schema::<AppendDailyNoteIn>(),
+        output_schema::<AppendDailyNoteOut>(),
+        false,
+    )
+}
+
+fn define_add_to_note() -> Tool {
+    define_write(
+        "add_to_note",
+        "Add a passage of a message (or a draft) to an existing or new note, with a link to its conversation. No files are attached.",
+        input_schema::<AddToNoteIn>(),
+        output_schema::<AddToNoteOut>(),
+        false,
+    )
+}
+
+crate::mcp_handler!(handle_list_notes, list_notes);
+crate::mcp_handler!(handle_get_daily_note, get_daily_note);
+crate::mcp_handler!(handle_create_note, create_note);
+crate::mcp_handler!(handle_update_note, update_note);
+crate::mcp_handler!(handle_append_daily_note, append_daily_note);
+crate::mcp_handler!(handle_add_to_note, add_to_note);
+
+pub(super) const TOOLS: &[super::ToolSpec] = &[
+    crate::mcp_tool_spec!("list_notes", define_list_notes, handle_list_notes),
+    crate::mcp_tool_spec!(
+        "get_daily_note",
+        define_get_daily_note,
+        handle_get_daily_note
+    ),
+    crate::mcp_tool_spec!("create_note", define_create_note, handle_create_note),
+    crate::mcp_tool_spec!("update_note", define_update_note, handle_update_note),
+    crate::mcp_tool_spec!(
+        "append_daily_note",
+        define_append_daily_note,
+        handle_append_daily_note
+    ),
+    crate::mcp_tool_spec!("add_to_note", define_add_to_note, handle_add_to_note),
 ];
-
-pub fn is_known_tool(name: &str) -> bool {
-    KNOWN_TOOLS.contains(&name)
-}
 
 fn define_read(
     name: &'static str,
@@ -237,12 +261,6 @@ fn define_write(
 }
 
 // ---- helpers ---------------------------------------------------------------
-
-fn read_ok(context: &ToolContext) -> Result<(), super::ToolReturn> {
-    context
-        .require_access(crate::db::mcp::McpAccessLevel::ReadOnly)
-        .map_err(|error| fail(error, McpActivityOutcome::Refused, None, None, None))
-}
 
 /// Every notes tool honors the Settings → Connected Assistants toggle.
 fn notes_enabled(context: &ToolContext) -> Result<(), super::ToolReturn> {
@@ -297,21 +315,22 @@ pub async fn dispatch(
     name: &str,
     arguments: Option<JsonObject>,
 ) -> super::ToolReturn {
-    match name {
-        "list_notes" => list_notes(context, arguments).await,
-        "get_daily_note" => get_daily_note(context, arguments).await,
-        "create_note" => create_note(context, arguments).await,
-        "update_note" => update_note(context, arguments).await,
-        "append_daily_note" => append_daily_note(context, arguments).await,
-        "add_to_note" => add_to_note(context, arguments).await,
-        other => refused(format!("unknown tool: {other}")),
+    match TOOLS.iter().find(|spec| spec.name == name) {
+        Some(spec) => (spec.handler)(context, arguments).await,
+        None => fail(
+            format!("unknown tool: {name}"),
+            McpActivityOutcome::Refused,
+            None,
+            None,
+            None,
+        ),
     }
 }
 
 // ---- list_notes ------------------------------------------------------------
 
 async fn list_notes(context: &ToolContext, arguments: Option<JsonObject>) -> super::ToolReturn {
-    if let Err(ret) = read_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     if let Err(ret) = notes_enabled(context) {
@@ -403,7 +422,7 @@ async fn list_notes(context: &ToolContext, arguments: Option<JsonObject>) -> sup
 // ---- get_daily_note --------------------------------------------------------
 
 async fn get_daily_note(context: &ToolContext, arguments: Option<JsonObject>) -> super::ToolReturn {
-    if let Err(ret) = read_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     if let Err(ret) = notes_enabled(context) {
@@ -1598,7 +1617,7 @@ mod tests {
 
     #[test]
     fn create_and_update_note_schemas_warn_against_repeating_title_in_body() {
-        let defs = tool_definitions();
+        let defs: Vec<Tool> = TOOLS.iter().map(|spec| (spec.definition)()).collect();
         for name in ["create_note", "update_note"] {
             let tool = defs
                 .iter()

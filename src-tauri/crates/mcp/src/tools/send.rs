@@ -36,19 +36,19 @@ const STATUS_FAILED: &str = "failed";
 
 // ---- definitions -----------------------------------------------------------
 
-pub fn tool_definitions() -> Vec<Tool> {
-    vec![
-        define_send_draft(),
-        define_get_send_status(),
-        define_cancel_send(),
-    ]
-}
+crate::mcp_handler!(handle_send_draft, send_draft);
+crate::mcp_handler!(handle_get_send_status, get_send_status);
+crate::mcp_handler!(handle_cancel_send, cancel_send);
 
-const KNOWN_TOOLS: &[&str] = &["send_draft", "get_send_status", "cancel_send"];
-
-pub fn is_known_tool(name: &str) -> bool {
-    KNOWN_TOOLS.contains(&name)
-}
+pub(super) const TOOLS: &[super::ToolSpec] = &[
+    crate::mcp_tool_spec!("send_draft", define_send_draft, handle_send_draft),
+    crate::mcp_tool_spec!(
+        "get_send_status",
+        define_get_send_status,
+        handle_get_send_status
+    ),
+    crate::mcp_tool_spec!("cancel_send", define_cancel_send, handle_cancel_send),
+];
 
 fn define_send_draft() -> Tool {
     Tool::new(
@@ -455,12 +455,10 @@ pub async fn dispatch(
     name: &str,
     arguments: Option<JsonObject>,
 ) -> ToolReturn {
-    match name {
-        "send_draft" => send_draft(context, arguments).await,
-        "get_send_status" => get_send_status(context, arguments).await,
-        "cancel_send" => cancel_send(context, arguments).await,
-        other => fail(
-            format!("unknown tool: {other}"),
+    match TOOLS.iter().find(|spec| spec.name == name) {
+        Some(spec) => (spec.handler)(context, arguments).await,
+        None => fail(
+            format!("unknown tool: {name}"),
             McpActivityOutcome::Refused,
             None,
             None,

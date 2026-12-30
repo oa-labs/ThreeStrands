@@ -1516,18 +1516,15 @@ fn effective_access_level(context: &ToolContext) -> McpAccessLevel {
     }
 }
 
-/// The tools a session may see: every tool, minus the calendar
-/// family while the calendar feature is off (as `list_tools` does).
+/// The tools a session may see: every tool, minus the families that
+/// require the calendar feature while it is off (as `list_tools` does).
 pub(crate) fn visible_tool_definitions(context: &ToolContext) -> Vec<Tool> {
-    let tools = crate::mcp::tools::tool_definitions();
-    if context.settings_snapshot().calendar_enabled {
-        tools
-    } else {
-        tools
-            .into_iter()
-            .filter(|tool| !crate::mcp::tools::calendar::is_known_tool(&tool.name))
-            .collect()
-    }
+    let include_calendar = context.settings_snapshot().calendar_enabled;
+    crate::mcp::tools::FAMILIES
+        .iter()
+        .filter(|family| include_calendar || !family.requires_calendar)
+        .flat_map(|family| family.tools.iter().map(|spec| (spec.definition)()))
+        .collect()
 }
 
 /// The text of a tool result's text blocks, for CLI error lines.

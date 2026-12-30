@@ -21,25 +21,17 @@ use rmcp::model::{JsonObject, Tool};
 
 // ---- definitions ----------------------------------------------------------
 
-pub fn tool_definitions() -> Vec<Tool> {
-    vec![
-        define_create(),
-        define_update(),
-        define_discard(),
-        define_list_snippets(),
-    ]
-}
+crate::mcp_handler!(handle_create_draft, create_draft);
+crate::mcp_handler!(handle_update_draft, update_draft);
+crate::mcp_handler!(handle_discard_draft, discard_draft);
+crate::mcp_handler!(handle_list_snippets, list_snippets, no_args);
 
-const KNOWN_TOOLS: &[&str] = &[
-    "create_draft",
-    "update_draft",
-    "discard_draft",
-    "list_snippets",
+pub(super) const TOOLS: &[super::ToolSpec] = &[
+    crate::mcp_tool_spec!("create_draft", define_create, handle_create_draft),
+    crate::mcp_tool_spec!("update_draft", define_update, handle_update_draft),
+    crate::mcp_tool_spec!("discard_draft", define_discard, handle_discard_draft),
+    crate::mcp_tool_spec!("list_snippets", define_list_snippets, handle_list_snippets),
 ];
-
-pub fn is_known_tool(name: &str) -> bool {
-    KNOWN_TOOLS.contains(&name)
-}
 
 fn define_create() -> Tool {
     Tool::new(
@@ -94,13 +86,10 @@ pub async fn dispatch(
     name: &str,
     arguments: Option<JsonObject>,
 ) -> ToolReturn {
-    match name {
-        "create_draft" => create_draft(context, arguments).await,
-        "update_draft" => update_draft(context, arguments).await,
-        "discard_draft" => discard_draft(context, arguments).await,
-        "list_snippets" => list_snippets(context).await,
-        other => fail(
-            format!("unknown tool: {other}"),
+    match TOOLS.iter().find(|spec| spec.name == name) {
+        Some(spec) => (spec.handler)(context, arguments).await,
+        None => fail(
+            format!("unknown tool: {name}"),
             McpActivityOutcome::Refused,
             None,
             None,

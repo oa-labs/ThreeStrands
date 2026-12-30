@@ -6,8 +6,8 @@
 //! visible-account filter runs before any mail is read.
 
 use super::{
-    check_id, fail, input_schema, map_db_error, ok, output_schema, parse, read_annotations,
-    scoped_accounts, ToolReturn, UNTRUSTED_GUARD,
+    check_id, fail, input_schema, map_db_error, ok, output_schema, parse, read_access_ok,
+    read_annotations, scoped_accounts, ToolReturn, UNTRUSTED_GUARD,
 };
 use crate::db::mcp::McpActivityOutcome;
 use crate::mcp::host::ToolContext;
@@ -23,97 +23,137 @@ use rmcp::model::{JsonObject, Tool};
 
 // ---- definitions ----------------------------------------------------------
 
-pub fn tool_definitions() -> Vec<Tool> {
-    vec![
-        define(
-            "list_accounts",
-            "List the mail accounts visible to this assistant.",
-            input_schema::<EmptyIn>(),
-            output_schema::<ListAccountsOut>(),
-            false,
-        ),
-        define(
-            "search_threads",
-            "Search thread subjects, senders, recipients, and bodies with the app's search language (from:, to:, subject:, label:, in:, before:, after:, is:unread, is:starred, has:attachment, quoted phrases). By default the search runs over mail already on this device only; `includeServer: true` asks the mail server for older matches on visible accounts before searching locally.",
-            input_schema::<SearchThreadsIn>(),
-            output_schema::<SearchThreadsOut>(),
-            true,
-        ),
-        define(
-            "list_threads",
-            "List threads in one mailbox view (inbox, starred, sent, snoozed, trash, all_mail, today) or one Split Inbox.",
-            input_schema::<ListThreadsIn>(),
-            output_schema::<ListThreadsOut>(),
-            false,
-        ),
-        define(
-            "get_thread",
-            "Read one thread's newest messages in full, with quoted history folded, plus headers for older messages.",
-            input_schema::<GetThreadIn>(),
-            output_schema::<GetThreadOut>(),
-            false,
-        ),
-        define(
-            "get_message",
-            "Read one message in full, with quoted history folded unless asked for.",
-            input_schema::<GetMessageIn>(),
-            output_schema::<GetMessageOut>(),
-            false,
-        ),
-        define(
-            "get_attachment_text",
-            "Extract the readable text of one attachment (text, PDF, Word, Excel, PowerPoint). It may reach the mail server when the attachment is not already on this device.",
-            input_schema::<GetAttachmentTextIn>(),
-            output_schema::<GetAttachmentTextOut>(),
-            true,
-        ),
-        define(
-            "list_labels",
-            "List the cached labels for one account, or for every visible account.",
-            input_schema::<ListLabelsIn>(),
-            output_schema::<ListLabelsOut>(),
-            false,
-        ),
-        define(
-            "list_splits",
-            "List the Split Inboxes with their unread and total counts.",
-            input_schema::<EmptyIn>(),
-            output_schema::<ListSplitsOut>(),
-            false,
-        ),
-        define(
-            "list_drafts",
-            "List drafts with recipients, subject, and preview.",
-            input_schema::<ListDraftsIn>(),
-            output_schema::<ListDraftsOut>(),
-            false,
-        ),
-        define(
-            "get_draft",
-            "Read one draft in full.",
-            input_schema::<GetDraftIn>(),
-            output_schema::<GetDraftOut>(),
-            false,
-        ),
-    ]
+fn define_list_accounts() -> Tool {
+    define(
+        "list_accounts",
+        "List the mail accounts visible to this assistant.",
+        input_schema::<EmptyIn>(),
+        output_schema::<ListAccountsOut>(),
+        false,
+    )
 }
 
-const KNOWN_TOOLS: &[&str] = &[
-    "list_accounts",
-    "search_threads",
-    "list_threads",
-    "get_thread",
-    "get_message",
-    "get_attachment_text",
-    "list_labels",
-    "list_splits",
-    "list_drafts",
-    "get_draft",
+fn define_search_threads() -> Tool {
+    define(
+        "search_threads",
+        "Search thread subjects, senders, recipients, and bodies with the app's search language (from:, to:, subject:, label:, in:, before:, after:, is:unread, is:starred, has:attachment, quoted phrases). By default the search runs over mail already on this device only; `includeServer: true` asks the mail server for older matches on visible accounts before searching locally.",
+        input_schema::<SearchThreadsIn>(),
+        output_schema::<SearchThreadsOut>(),
+        true,
+    )
+}
+
+fn define_list_threads() -> Tool {
+    define(
+        "list_threads",
+        "List threads in one mailbox view (inbox, starred, sent, snoozed, trash, all_mail, today) or one Split Inbox.",
+        input_schema::<ListThreadsIn>(),
+        output_schema::<ListThreadsOut>(),
+        false,
+    )
+}
+
+fn define_get_thread() -> Tool {
+    define(
+        "get_thread",
+        "Read one thread's newest messages in full, with quoted history folded, plus headers for older messages.",
+        input_schema::<GetThreadIn>(),
+        output_schema::<GetThreadOut>(),
+        false,
+    )
+}
+
+fn define_get_message() -> Tool {
+    define(
+        "get_message",
+        "Read one message in full, with quoted history folded unless asked for.",
+        input_schema::<GetMessageIn>(),
+        output_schema::<GetMessageOut>(),
+        false,
+    )
+}
+
+fn define_get_attachment_text() -> Tool {
+    define(
+        "get_attachment_text",
+        "Extract the readable text of one attachment (text, PDF, Word, Excel, PowerPoint). It may reach the mail server when the attachment is not already on this device.",
+        input_schema::<GetAttachmentTextIn>(),
+        output_schema::<GetAttachmentTextOut>(),
+        true,
+    )
+}
+
+fn define_list_labels() -> Tool {
+    define(
+        "list_labels",
+        "List the cached labels for one account, or for every visible account.",
+        input_schema::<ListLabelsIn>(),
+        output_schema::<ListLabelsOut>(),
+        false,
+    )
+}
+
+fn define_list_splits() -> Tool {
+    define(
+        "list_splits",
+        "List the Split Inboxes with their unread and total counts.",
+        input_schema::<EmptyIn>(),
+        output_schema::<ListSplitsOut>(),
+        false,
+    )
+}
+
+fn define_list_drafts() -> Tool {
+    define(
+        "list_drafts",
+        "List drafts with recipients, subject, and preview.",
+        input_schema::<ListDraftsIn>(),
+        output_schema::<ListDraftsOut>(),
+        false,
+    )
+}
+
+fn define_get_draft() -> Tool {
+    define(
+        "get_draft",
+        "Read one draft in full.",
+        input_schema::<GetDraftIn>(),
+        output_schema::<GetDraftOut>(),
+        false,
+    )
+}
+
+crate::mcp_handler!(handle_list_accounts, list_accounts, no_args);
+crate::mcp_handler!(handle_search_threads, search_threads);
+crate::mcp_handler!(handle_list_threads, list_threads);
+crate::mcp_handler!(handle_get_thread, get_thread);
+crate::mcp_handler!(handle_get_message, get_message);
+crate::mcp_handler!(handle_get_attachment_text, get_attachment_text);
+crate::mcp_handler!(handle_list_labels, list_labels);
+crate::mcp_handler!(handle_list_splits, list_splits, no_args);
+crate::mcp_handler!(handle_list_drafts, list_drafts);
+crate::mcp_handler!(handle_get_draft, get_draft);
+
+pub(super) const TOOLS: &[super::ToolSpec] = &[
+    crate::mcp_tool_spec!("list_accounts", define_list_accounts, handle_list_accounts),
+    crate::mcp_tool_spec!(
+        "search_threads",
+        define_search_threads,
+        handle_search_threads
+    ),
+    crate::mcp_tool_spec!("list_threads", define_list_threads, handle_list_threads),
+    crate::mcp_tool_spec!("get_thread", define_get_thread, handle_get_thread),
+    crate::mcp_tool_spec!("get_message", define_get_message, handle_get_message),
+    crate::mcp_tool_spec!(
+        "get_attachment_text",
+        define_get_attachment_text,
+        handle_get_attachment_text
+    ),
+    crate::mcp_tool_spec!("list_labels", define_list_labels, handle_list_labels),
+    crate::mcp_tool_spec!("list_splits", define_list_splits, handle_list_splits),
+    crate::mcp_tool_spec!("list_drafts", define_list_drafts, handle_list_drafts),
+    crate::mcp_tool_spec!("get_draft", define_get_draft, handle_get_draft),
 ];
-
-pub fn is_known_tool(name: &str) -> bool {
-    KNOWN_TOOLS.contains(&name)
-}
 
 /// One tool. Every reading tool's description carries the untrusted-data
 /// sentence from `ai/prompts.rs`.
@@ -140,19 +180,10 @@ pub async fn dispatch(
     name: &str,
     arguments: Option<JsonObject>,
 ) -> ToolReturn {
-    match name {
-        "list_accounts" => list_accounts(context).await,
-        "search_threads" => search_threads(context, arguments).await,
-        "list_threads" => list_threads(context, arguments).await,
-        "get_thread" => get_thread(context, arguments).await,
-        "get_message" => get_message(context, arguments).await,
-        "get_attachment_text" => get_attachment_text(context, arguments).await,
-        "list_labels" => list_labels(context, arguments).await,
-        "list_splits" => list_splits(context).await,
-        "list_drafts" => list_drafts(context, arguments).await,
-        "get_draft" => get_draft(context, arguments).await,
-        other => fail(
-            format!("unknown tool: {other}"),
+    match TOOLS.iter().find(|spec| spec.name == name) {
+        Some(spec) => (spec.handler)(context, arguments).await,
+        None => fail(
+            format!("unknown tool: {name}"),
             McpActivityOutcome::Refused,
             None,
             None,
@@ -161,13 +192,7 @@ pub async fn dispatch(
     }
 }
 
-// ---- shared helpers (shared across families via `super`) ------------------
-
-fn access_ok(context: &ToolContext) -> Result<(), ToolReturn> {
-    context
-        .require_access(crate::db::mcp::McpAccessLevel::ReadOnly)
-        .map_err(|error| fail(error, McpActivityOutcome::Refused, None, None, None))
-}
+// ---- helpers --------------------------------------------------------------
 
 /// The single-account filter for a database call, or `None` to scan every
 /// account and filter afterwards (visible ones only).
@@ -227,7 +252,7 @@ fn attachment_metas(
 // ---- list_accounts --------------------------------------------------------
 
 async fn list_accounts(context: &ToolContext) -> ToolReturn {
-    if let Err(ret) = access_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     let database = context.database.clone();
@@ -269,7 +294,7 @@ async fn list_accounts(context: &ToolContext) -> ToolReturn {
 // ---- search_threads -------------------------------------------------------
 
 async fn search_threads(context: &ToolContext, arguments: Option<JsonObject>) -> ToolReturn {
-    if let Err(ret) = access_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     let input: SearchThreadsIn = match parse(arguments) {
@@ -429,7 +454,7 @@ fn server_search_summary(
 // ---- list_threads ---------------------------------------------------------
 
 async fn list_threads(context: &ToolContext, arguments: Option<JsonObject>) -> ToolReturn {
-    if let Err(ret) = access_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     let input: ListThreadsIn = match parse(arguments) {
@@ -634,7 +659,7 @@ async fn list_split_threads(
 // ---- get_thread -----------------------------------------------------------
 
 async fn get_thread(context: &ToolContext, arguments: Option<JsonObject>) -> ToolReturn {
-    if let Err(ret) = access_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     let input: GetThreadIn = match parse(arguments) {
@@ -749,7 +774,7 @@ async fn get_thread(context: &ToolContext, arguments: Option<JsonObject>) -> Too
 // ---- get_message ----------------------------------------------------------
 
 async fn get_message(context: &ToolContext, arguments: Option<JsonObject>) -> ToolReturn {
-    if let Err(ret) = access_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     let input: GetMessageIn = match parse(arguments) {
@@ -878,7 +903,7 @@ async fn get_message(context: &ToolContext, arguments: Option<JsonObject>) -> To
 // ---- get_attachment_text --------------------------------------------------
 
 async fn get_attachment_text(context: &ToolContext, arguments: Option<JsonObject>) -> ToolReturn {
-    if let Err(ret) = access_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     let input: GetAttachmentTextIn = match parse(arguments) {
@@ -996,7 +1021,7 @@ async fn get_attachment_text(context: &ToolContext, arguments: Option<JsonObject
 // ---- list_labels ----------------------------------------------------------
 
 async fn list_labels(context: &ToolContext, arguments: Option<JsonObject>) -> ToolReturn {
-    if let Err(ret) = access_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     let input: ListLabelsIn = match parse(arguments) {
@@ -1041,7 +1066,7 @@ async fn list_labels(context: &ToolContext, arguments: Option<JsonObject>) -> To
 // ---- list_splits ----------------------------------------------------------
 
 async fn list_splits(context: &ToolContext) -> ToolReturn {
-    if let Err(ret) = access_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     let database = context.database.clone();
@@ -1087,7 +1112,7 @@ async fn list_splits(context: &ToolContext) -> ToolReturn {
 // ---- list_drafts ----------------------------------------------------------
 
 async fn list_drafts(context: &ToolContext, arguments: Option<JsonObject>) -> ToolReturn {
-    if let Err(ret) = access_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     let input: ListDraftsIn = match parse(arguments) {
@@ -1144,7 +1169,7 @@ async fn list_drafts(context: &ToolContext, arguments: Option<JsonObject>) -> To
 // ---- get_draft ------------------------------------------------------------
 
 async fn get_draft(context: &ToolContext, arguments: Option<JsonObject>) -> ToolReturn {
-    if let Err(ret) = access_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     let input: GetDraftIn = match parse(arguments) {

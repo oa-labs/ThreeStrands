@@ -12,8 +12,8 @@
 //! changes the RSVP without inviting anyone.
 
 use super::{
-    check_id, emit_calendar_changed, fail, input_schema, map_db_error, ok, output_schema, parse,
-    ToolReturn, UNTRUSTED_GUARD,
+    calendar_tool_enabled, check_id, emit_calendar_changed, fail, input_schema, map_db_error, ok,
+    output_schema, parse, read_access_ok, ToolReturn, UNTRUSTED_GUARD,
 };
 use crate::db::mcp::McpActivityOutcome;
 use crate::db::mcp_proposals::{McpProposalKind, NewMcpProposal};
@@ -45,27 +45,27 @@ const RESPONSES: &[&str] = &["accepted", "declined", "tentative"];
 
 // ---- definitions -----------------------------------------------------------
 
-pub fn tool_definitions() -> Vec<Tool> {
-    vec![
-        define_list_events(),
-        define_find_availability(),
-        define_create_event(),
-        define_update_event(),
-        define_respond_to_event(),
-    ]
-}
+crate::mcp_handler!(handle_list_events, list_events);
+crate::mcp_handler!(handle_find_availability, find_availability);
+crate::mcp_handler!(handle_create_event, create_event);
+crate::mcp_handler!(handle_update_event, update_event);
+crate::mcp_handler!(handle_respond_to_event, respond_to_event);
 
-const KNOWN_TOOLS: &[&str] = &[
-    "list_events",
-    "find_availability",
-    "create_event",
-    "update_event",
-    "respond_to_event",
+pub(super) const TOOLS: &[super::ToolSpec] = &[
+    crate::mcp_tool_spec!("list_events", define_list_events, handle_list_events),
+    crate::mcp_tool_spec!(
+        "find_availability",
+        define_find_availability,
+        handle_find_availability
+    ),
+    crate::mcp_tool_spec!("create_event", define_create_event, handle_create_event),
+    crate::mcp_tool_spec!("update_event", define_update_event, handle_update_event),
+    crate::mcp_tool_spec!(
+        "respond_to_event",
+        define_respond_to_event,
+        handle_respond_to_event
+    ),
 ];
-
-pub fn is_known_tool(name: &str) -> bool {
-    KNOWN_TOOLS.contains(&name)
-}
 
 fn define_list_events() -> Tool {
     Tool::new(
@@ -607,40 +607,16 @@ pub async fn dispatch(
     name: &str,
     arguments: Option<JsonObject>,
 ) -> ToolReturn {
-    match name {
-        "list_events" => list_events(context, arguments).await,
-        "find_availability" => find_availability(context, arguments).await,
-        "create_event" => create_event(context, arguments).await,
-        "update_event" => update_event(context, arguments).await,
-        "respond_to_event" => respond_to_event(context, arguments).await,
-        other => fail(
-            format!("unknown tool: {other}"),
+    match TOOLS.iter().find(|spec| spec.name == name) {
+        Some(spec) => (spec.handler)(context, arguments).await,
+        None => fail(
+            format!("unknown tool: {name}"),
             McpActivityOutcome::Refused,
             None,
             None,
             None,
         ),
     }
-}
-
-fn calendar_enabled(context: &ToolContext) -> Result<(), ToolReturn> {
-    if context.settings_snapshot().calendar_enabled {
-        Ok(())
-    } else {
-        Err(fail(
-            "calendar is turned off in Settings → Connected Assistants",
-            McpActivityOutcome::Refused,
-            None,
-            None,
-            None,
-        ))
-    }
-}
-
-fn read_ok(context: &ToolContext) -> Result<(), ToolReturn> {
-    context
-        .require_access(crate::db::mcp::McpAccessLevel::ReadOnly)
-        .map_err(|error| fail(error, McpActivityOutcome::Refused, None, None, None))
 }
 
 fn organize_ok(context: &ToolContext) -> Result<(), ToolReturn> {
@@ -971,10 +947,10 @@ fn calendar_event_view(event: crate::models::ScheduleEvent) -> CalendarEventView
 // ---- list_events -----------------------------------------------------------
 
 async fn list_events(context: &ToolContext, arguments: Option<JsonObject>) -> ToolReturn {
-    if let Err(ret) = calendar_enabled(context) {
+    if let Err(ret) = calendar_tool_enabled(context) {
         return ret;
     }
-    if let Err(ret) = read_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     let input: ListEventsIn = match parse(arguments) {
@@ -1036,10 +1012,10 @@ const DEFAULT_SLOT_INCREMENT_MINUTES: u32 = 15;
 const DEFAULT_DRIVE_TIME_BUFFER_MINUTES: u32 = 0;
 
 async fn find_availability(context: &ToolContext, arguments: Option<JsonObject>) -> ToolReturn {
-    if let Err(ret) = calendar_enabled(context) {
+    if let Err(ret) = calendar_tool_enabled(context) {
         return ret;
     }
-    if let Err(ret) = read_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     let input: FindAvailabilityIn = match parse(arguments) {
@@ -1177,7 +1153,7 @@ async fn find_availability(context: &ToolContext, arguments: Option<JsonObject>)
 // ---- create_event ----------------------------------------------------------
 
 async fn create_event(context: &ToolContext, arguments: Option<JsonObject>) -> ToolReturn {
-    if let Err(ret) = calendar_enabled(context) {
+    if let Err(ret) = calendar_tool_enabled(context) {
         return ret;
     }
     let input: CreateEventIn = match parse(arguments) {
@@ -1288,7 +1264,7 @@ async fn create_event(context: &ToolContext, arguments: Option<JsonObject>) -> T
 // ---- update_event ----------------------------------------------------------
 
 async fn update_event(context: &ToolContext, arguments: Option<JsonObject>) -> ToolReturn {
-    if let Err(ret) = calendar_enabled(context) {
+    if let Err(ret) = calendar_tool_enabled(context) {
         return ret;
     }
     let input: UpdateEventIn = match parse(arguments) {
@@ -1418,7 +1394,7 @@ async fn update_event(context: &ToolContext, arguments: Option<JsonObject>) -> T
 // ---- respond_to_event ------------------------------------------------------
 
 async fn respond_to_event(context: &ToolContext, arguments: Option<JsonObject>) -> ToolReturn {
-    if let Err(ret) = calendar_enabled(context) {
+    if let Err(ret) = calendar_tool_enabled(context) {
         return ret;
     }
     if let Err(ret) = organize_ok(context) {

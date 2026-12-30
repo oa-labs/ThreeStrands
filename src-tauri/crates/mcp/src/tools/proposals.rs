@@ -12,7 +12,7 @@
 
 use super::{
     check_id, fail, input_schema, map_db_error, ok, organize_access_ok, output_schema, parse,
-    read_annotations, ToolReturn, UNTRUSTED_GUARD,
+    read_access_ok, read_annotations, ToolReturn, UNTRUSTED_GUARD,
 };
 use crate::agents::{InboxAgentConfig, InboxAgentProposal, ProposalState, RunState};
 use crate::db::mcp::McpActivityOutcome;
@@ -34,25 +34,29 @@ const DETAIL_JSON_MAX_CHARS: usize = 8192;
 
 // ---- definitions -----------------------------------------------------------
 
-pub fn tool_definitions() -> Vec<Tool> {
-    vec![
-        define_list_proposals(),
-        define_get_proposal(),
-        define_cancel_proposal(),
-        define_list_inbox_assistants(),
-    ]
-}
+crate::mcp_handler!(handle_list_proposals, list_proposals);
+crate::mcp_handler!(handle_get_proposal, get_proposal);
+crate::mcp_handler!(handle_cancel_proposal, cancel_proposal);
+crate::mcp_handler!(handle_list_inbox_assistants, list_inbox_assistants);
 
-const KNOWN_TOOLS: &[&str] = &[
-    "list_proposals",
-    "get_proposal",
-    "cancel_proposal",
-    "list_inbox_assistants",
+pub(super) const TOOLS: &[super::ToolSpec] = &[
+    crate::mcp_tool_spec!(
+        "list_proposals",
+        define_list_proposals,
+        handle_list_proposals
+    ),
+    crate::mcp_tool_spec!("get_proposal", define_get_proposal, handle_get_proposal),
+    crate::mcp_tool_spec!(
+        "cancel_proposal",
+        define_cancel_proposal,
+        handle_cancel_proposal
+    ),
+    crate::mcp_tool_spec!(
+        "list_inbox_assistants",
+        define_list_inbox_assistants,
+        handle_list_inbox_assistants
+    ),
 ];
-
-pub fn is_known_tool(name: &str) -> bool {
-    KNOWN_TOOLS.contains(&name)
-}
 
 fn define_list_proposals() -> Tool {
     Tool::new(
@@ -226,12 +230,6 @@ pub struct ListInboxAssistantsOut {
 }
 
 // ---- shared helpers --------------------------------------------------------
-
-fn read_ok(context: &ToolContext) -> Result<(), ToolReturn> {
-    context
-        .require_access(crate::db::mcp::McpAccessLevel::ReadOnly)
-        .map_err(|error| fail(error, McpActivityOutcome::Refused, None, None, None))
-}
 
 /// Case-insensitive membership: account spellings differ between the
 /// mail list, the calendar list, and stored proposal rows.
@@ -462,13 +460,10 @@ pub async fn dispatch(
     name: &str,
     arguments: Option<JsonObject>,
 ) -> ToolReturn {
-    match name {
-        "list_proposals" => list_proposals(context, arguments).await,
-        "get_proposal" => get_proposal(context, arguments).await,
-        "cancel_proposal" => cancel_proposal(context, arguments).await,
-        "list_inbox_assistants" => list_inbox_assistants(context, arguments).await,
-        other => fail(
-            format!("unknown tool: {other}"),
+    match TOOLS.iter().find(|spec| spec.name == name) {
+        Some(spec) => (spec.handler)(context, arguments).await,
+        None => fail(
+            format!("unknown tool: {name}"),
             McpActivityOutcome::Refused,
             None,
             None,
@@ -478,7 +473,7 @@ pub async fn dispatch(
 }
 
 async fn list_proposals(context: &ToolContext, arguments: Option<JsonObject>) -> ToolReturn {
-    if let Err(ret) = read_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     let input: ListProposalsIn = match parse(arguments) {
@@ -625,7 +620,7 @@ async fn list_proposals(context: &ToolContext, arguments: Option<JsonObject>) ->
 }
 
 async fn get_proposal(context: &ToolContext, arguments: Option<JsonObject>) -> ToolReturn {
-    if let Err(ret) = read_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     let input: GetProposalIn = match parse(arguments) {
@@ -737,7 +732,7 @@ async fn cancel_proposal(context: &ToolContext, arguments: Option<JsonObject>) -
 }
 
 async fn list_inbox_assistants(context: &ToolContext, arguments: Option<JsonObject>) -> ToolReturn {
-    if let Err(ret) = read_ok(context) {
+    if let Err(ret) = read_access_ok(context) {
         return ret;
     }
     let input: ListInboxAssistantsIn = match parse(arguments) {
