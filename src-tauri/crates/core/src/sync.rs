@@ -2520,7 +2520,9 @@ async fn deliver_mutations(
                         )),
                     }
                 }
-                _ => {
+                ThreadMutation::Archive { .. }
+                | ThreadMutation::Trash { .. }
+                | ThreadMutation::Read { value: true, .. } => {
                     provider
                         .modify_thread(&mutation.provider_thread_id, &add, &remove)
                         .await
@@ -2641,34 +2643,51 @@ fn mutation_labels(mutation: &PendingMutation) -> (Vec<String>, Vec<String>) {
     // Trashing/untrashing moves the thread across INBOX as well as TRASH,
     // matching Gmail's own trash/untrash behavior, so it needs both arrays
     // rather than the single label toggle the other mutation kinds use.
-    if let ThreadMutation::Trash { value, .. } = &mutation.mutation {
-        return if *value {
-            (vec!["TRASH".to_string()], vec!["INBOX".to_string()])
-        } else {
-            (vec!["INBOX".to_string()], vec!["TRASH".to_string()])
-        };
-    }
-    if let ThreadMutation::Spam { value, .. } = &mutation.mutation {
-        return if *value {
-            (vec!["SPAM".to_string()], vec!["INBOX".to_string()])
-        } else {
-            (vec!["INBOX".to_string()], vec!["SPAM".to_string()])
-        };
-    }
-    let (label, value) = match &mutation.mutation {
-        ThreadMutation::Archive { value, .. } => ("INBOX", !value),
-        ThreadMutation::Trash { .. } => unreachable!(),
-        ThreadMutation::Spam { .. } => unreachable!(),
-        ThreadMutation::Read { value, .. } => ("UNREAD", !value),
-        ThreadMutation::Star { value, .. } => ("STARRED", *value),
+    match &mutation.mutation {
+        ThreadMutation::Trash { value, .. } => {
+            if *value {
+                (vec!["TRASH".to_string()], vec!["INBOX".to_string()])
+            } else {
+                (vec!["INBOX".to_string()], vec!["TRASH".to_string()])
+            }
+        }
+        ThreadMutation::Spam { value, .. } => {
+            if *value {
+                (vec!["SPAM".to_string()], vec!["INBOX".to_string()])
+            } else {
+                (vec!["INBOX".to_string()], vec!["SPAM".to_string()])
+            }
+        }
+        ThreadMutation::Archive { value, .. } => {
+            if *value {
+                (vec![], vec!["INBOX".to_string()])
+            } else {
+                (vec!["INBOX".to_string()], vec![])
+            }
+        }
+        ThreadMutation::Read { value, .. } => {
+            if *value {
+                (vec![], vec!["UNREAD".to_string()])
+            } else {
+                (vec!["UNREAD".to_string()], vec![])
+            }
+        }
+        ThreadMutation::Star { value, .. } => {
+            if *value {
+                (vec!["STARRED".to_string()], vec![])
+            } else {
+                (vec![], vec!["STARRED".to_string()])
+            }
+        }
         ThreadMutation::Label {
             label_id, value, ..
-        } => (label_id.as_str(), *value),
-    };
-    if value {
-        (vec![label.to_string()], vec![])
-    } else {
-        (vec![], vec![label.to_string()])
+        } => {
+            if *value {
+                (vec![label_id.clone()], vec![])
+            } else {
+                (vec![], vec![label_id.clone()])
+            }
+        }
     }
 }
 

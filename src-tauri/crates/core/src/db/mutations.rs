@@ -82,15 +82,15 @@ impl Database {
         transaction: &Transaction<'_>,
         mutation: &ThreadMutation,
     ) -> DbResult<usize> {
-        let value = match mutation {
-            ThreadMutation::Archive { value, .. }
-            | ThreadMutation::Trash { value, .. }
-            | ThreadMutation::Spam { value, .. }
-            | ThreadMutation::Read { value, .. }
-            | ThreadMutation::Star { value, .. }
-            | ThreadMutation::Label { value, .. } => *value,
-        };
         let changed = match mutation {
+            ThreadMutation::Archive { thread_id, value } => transaction.execute(
+                "UPDATE threads SET archived = ?1 WHERE id = ?2",
+                params![value, thread_id],
+            )?,
+            ThreadMutation::Trash { thread_id, value } => transaction.execute(
+                "UPDATE threads SET trashed = ?1 WHERE id = ?2",
+                params![value, thread_id],
+            )?,
             ThreadMutation::Spam { thread_id, value } => {
                 let labels_json = Self::updated_thread_labels_json(
                     transaction,
@@ -161,23 +161,10 @@ impl Database {
                 }
                 changed
             }
-            _ => {
-                let column = match mutation {
-                    ThreadMutation::Archive { .. } => "archived",
-                    ThreadMutation::Trash { .. } => "trashed",
-                    ThreadMutation::Spam { .. } => unreachable!(),
-                    ThreadMutation::Read { .. } => unreachable!(),
-                    ThreadMutation::Star { .. } => "starred",
-                    ThreadMutation::Label { .. } => unreachable!(),
-                };
-                let stored_value = match mutation {
-                    ThreadMutation::Read { .. } => unreachable!(),
-                    ThreadMutation::Spam { .. } => unreachable!(),
-                    _ => value,
-                };
-                let sql = format!("UPDATE threads SET {column} = ?1 WHERE id = ?2");
-                transaction.execute(&sql, params![stored_value, mutation.thread_id()])?
-            }
+            ThreadMutation::Star { thread_id, value } => transaction.execute(
+                "UPDATE threads SET starred = ?1 WHERE id = ?2",
+                params![value, thread_id],
+            )?,
         };
         Ok(changed)
     }

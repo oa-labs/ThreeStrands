@@ -2646,6 +2646,108 @@ fn undoing_spam_restores_inbox_and_removes_spam() {
     );
 }
 
+#[test]
+fn mutation_labels_covers_all_variants_both_values() {
+    for (kind, expected) in [
+        (
+            ThreadMutation::Archive {
+                thread_id: "welcome".into(),
+                value: true,
+            },
+            (vec![], vec!["INBOX".to_string()]),
+        ),
+        (
+            ThreadMutation::Archive {
+                thread_id: "welcome".into(),
+                value: false,
+            },
+            (vec!["INBOX".to_string()], vec![]),
+        ),
+        (
+            ThreadMutation::Trash {
+                thread_id: "welcome".into(),
+                value: true,
+            },
+            (vec!["TRASH".to_string()], vec!["INBOX".to_string()]),
+        ),
+        (
+            ThreadMutation::Trash {
+                thread_id: "welcome".into(),
+                value: false,
+            },
+            (vec!["INBOX".to_string()], vec!["TRASH".to_string()]),
+        ),
+        (
+            ThreadMutation::Spam {
+                thread_id: "welcome".into(),
+                value: true,
+            },
+            (vec!["SPAM".to_string()], vec!["INBOX".to_string()]),
+        ),
+        (
+            ThreadMutation::Spam {
+                thread_id: "welcome".into(),
+                value: false,
+            },
+            (vec!["INBOX".to_string()], vec!["SPAM".to_string()]),
+        ),
+        (
+            ThreadMutation::Read {
+                thread_id: "welcome".into(),
+                value: true,
+            },
+            (vec![], vec!["UNREAD".to_string()]),
+        ),
+        (
+            ThreadMutation::Read {
+                thread_id: "welcome".into(),
+                value: false,
+            },
+            (vec!["UNREAD".to_string()], vec![]),
+        ),
+        (
+            ThreadMutation::Star {
+                thread_id: "welcome".into(),
+                value: true,
+            },
+            (vec!["STARRED".to_string()], vec![]),
+        ),
+        (
+            ThreadMutation::Star {
+                thread_id: "welcome".into(),
+                value: false,
+            },
+            (vec![], vec!["STARRED".to_string()]),
+        ),
+        (
+            ThreadMutation::Label {
+                thread_id: "welcome".into(),
+                label_id: "work".into(),
+                value: true,
+            },
+            (vec!["work".to_string()], vec![]),
+        ),
+        (
+            ThreadMutation::Label {
+                thread_id: "welcome".into(),
+                label_id: "work".into(),
+                value: false,
+            },
+            (vec![], vec!["work".to_string()]),
+        ),
+    ] {
+        let description = format!("{kind:?}");
+        let mutation = PendingMutation {
+            id: "m1".into(),
+            provider_thread_id: "gmail-thread".into(),
+            target_message_id: None,
+            attempts: 1,
+            mutation: kind,
+        };
+        assert_eq!(mutation_labels(&mutation), expected, "{description}");
+    }
+}
+
 #[tokio::test]
 async fn spam_delivery_batches_every_message_with_the_gmail_payload() {
     let database = Arc::new(Database::open_memory());
