@@ -211,7 +211,20 @@ impl MailVerificationService {
         if needs_dkim && over_gate && !needs_smime_signed {
             log::debug!("dkim verification skipped: message too large to fetch raw");
         }
-        let fetch_needed = needs_smime_signed || (needs_dkim && dkim_may_run && !over_gate);
+        // On a partial IMAP message (lazy attachments), automatic verification
+        // must not trigger a full-message BODY.PEEK[] download. Explicit checks
+        // still run.
+        let partial_skip = !gmail_size_gate
+            && !explicit
+            && !needs_smime_signed
+            && payload_message
+                .as_ref()
+                .is_some_and(|message| has_unfetched_parts(&message.payload));
+        if needs_dkim && partial_skip {
+            log::debug!("dkim verification skipped: message has unfetched parts");
+        }
+        let fetch_needed =
+            needs_smime_signed || (needs_dkim && dkim_may_run && !over_gate && !partial_skip);
         let raw = if fetch_needed {
             match fetch.raw_message(message_id).await {
                 Ok(raw) => Some(raw),
@@ -472,6 +485,19 @@ impl MailVerificationService {
             .flatten()?;
         serde_json::from_str::<RawMessage>(&json).ok()
     }
+}
+
+/// Whether any MIME part in `root` is still unfetched (metadata only).
+/// Iterative so a hostile part tree cannot overflow the stack.
+fn has_unfetched_parts(root: &MimePart) -> bool {
+    let mut stack: Vec<&MimePart> = vec![root];
+    while let Some(part) = stack.pop() {
+        if part.body.data.is_none() && part.body.attachment_id.is_some() {
+            return true;
+        }
+        stack.extend(part.parts.iter());
+    }
+    false
 }
 
 /// Estimated raw RFC 5322 size of a stored payload. Iterative so a
@@ -1142,6 +1168,83 @@ mod tests {
             .0
             .expect("IMAP verifies from cache");
         assert_eq!(verdict.dkim_summary, "aligned_pass");
+        assert_eq!(fetch.call_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn partial_imap_message_skips_automatic_raw_fetch_but_runs_explicit() {
+        let database = Arc::new(Database::open_memory());
+        database.adopt_account(ACCOUNT).unwrap();
+        let partial_raw = RawMessage {
+            id: "m-partial".into(),
+            thread_id: "t-m-partial".into(),
+            label_ids: vec!["INBOX".into()],
+            snippet: String::new(),
+            internal_date: String::new(),
+            smime_unwrapped: false,
+            decode_body_charset: false,
+            payload: MimePart {
+                mime_type: "multipart/mixed".into(),
+                filename: String::new(),
+                headers: base_headers()
+                    .into_iter()
+                    .map(|(name, value)| MimeHeader { name, value })
+                    .collect(),
+                body: MimeBody::default(),
+                parts: vec![
+                    MimePart {
+                        mime_type: "text/plain".into(),
+                        filename: String::new(),
+                        headers: Vec::new(),
+                        body: MimeBody {
+                            data: Some(
+                                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode("hi"),
+                            ),
+                            attachment_id: None,
+                            size: 2,
+                        },
+                        parts: Vec::new(),
+                    },
+                    MimePart {
+                        mime_type: "application/pdf".into(),
+                        filename: "big.pdf".into(),
+                        headers: Vec::new(),
+                        body: MimeBody {
+                            data: None,
+                            attachment_id: Some("2".into()),
+                            size: 5_000_000,
+                        },
+                        parts: Vec::new(),
+                    },
+                ],
+            },
+        };
+        let normalized = crate::mime::normalize(&partial_raw).unwrap();
+        database.upsert_thread(ACCOUNT, &[normalized]).unwrap();
+
+        let resolver = MockResolver::new();
+        script_answers(&resolver);
+        let fetch = FakeFetch::new(signed_message());
+        let service = service(database.clone(), resolver);
+        database
+            .set_signature_verification(SignatureVerification::All)
+            .unwrap();
+
+        // Automatic check skips fetching raw bytes for a partial IMAP message.
+        let automatic = service
+            .ensure_verdicts_automatic("m-partial", &fetch, false)
+            .await
+            .0;
+        assert!(automatic.is_none());
+        assert_eq!(fetch.call_count(), 0);
+
+        // Explicit check still fetches and verifies.
+        let explicit = service
+            .ensure_verdicts("m-partial", &fetch, false)
+            .await
+            .0
+            .expect("explicit check fetches raw");
+        assert_eq!(explicit.dkim_summary, "aligned_pass");
         assert_eq!(fetch.call_count(), 1);
     }
 

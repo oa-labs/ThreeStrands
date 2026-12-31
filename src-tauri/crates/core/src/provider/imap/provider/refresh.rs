@@ -13,8 +13,9 @@ use crate::{imap_diagnostics, mail_work, mime::RawMessage};
 use crate::db::imap::MailboxLocation;
 use crate::provider::imap::delta::MailboxDelta;
 use crate::provider::imap::fetch::{
-    cache_bodies, fetch_identity_index, threading_headers_from_header_section, PendingBodyFetch,
-    SessionBodyFetcher,
+    cache_bodies_with_overflow, fetch_identity_index, fetch_partial_or_fallback,
+    parse_threading_headers, threading_headers_from_header_section, PartialFetchOutcome,
+    PendingBodyFetch, SessionBodyFetcher,
 };
 use crate::provider::imap::labels::merge_label_sets;
 use crate::provider::imap::plan::{self, CatalogMailbox, SyncPlan};
@@ -865,26 +866,27 @@ impl ImapProvider {
         let mut skipped: Vec<(String, String)> = Vec::new();
         for (message_id, labels) in &copies {
             let label_ids = merge_label_sets(&[labels.clone(), thread_dynamic.clone()]);
-            // Body: cache first, else fetch from the best live location.
-            let raw = match self.cached_body(message_id).await? {
-                Some(raw) => raw,
+            // Body: cache first (full or partial), else fetch per account policy.
+            let cached = match self.cached_message_body(message_id).await? {
+                Some(cached) => cached,
                 None => {
                     let fetched = match repair_session.as_mut() {
                         Some(session) => {
-                            self.fetch_body_from_server(&mut **session, message_id)
+                            self.fetch_cached_body_from_server(&mut **session, message_id)
                                 .await
                         }
                         None => {
                             let session = self.open_session().await?;
                             with_session(session, |mut session| async move {
                                 let session = &mut **session;
-                                self.fetch_body_from_server(session, message_id).await
+                                self.fetch_cached_body_from_server(session, message_id)
+                                    .await
                             })
                             .await
                         }
                     };
                     match fetched {
-                        Ok(Some(raw)) => raw,
+                        Ok(Some(cached)) => cached,
                         // The server returned no body although this device
                         // still holds a location for the message. That is not
                         // proof it was expunged: async-imap drops a tagged
@@ -919,7 +921,7 @@ impl ImapProvider {
 
             let id = message_id.clone();
             match mail_work::run(move || {
-                crate::smime::to_raw_message_for_ingest(&raw, &id, label_ids)
+                super::body_fetch::cached_to_raw_message(cached, &id, label_ids)
             })
             .await
             {
@@ -1779,22 +1781,80 @@ impl ImapProvider {
             }
 
             if !to_fetch.is_empty() {
-                let pending: Vec<PendingBodyFetch<'_>> = to_fetch
-                    .iter()
-                    .map(
-                        |(uid, message_id, advertised_size, read_threading)| PendingBodyFetch {
-                            uid: *uid,
-                            message_id,
-                            advertised_size: *advertised_size,
-                            read_threading: *read_threading,
-                        },
+                let mode = self.settings.attachment_download_mode;
+                let mut eager_fetch = Vec::new();
+                let mut lazy_fetch = Vec::new();
+                for item in &to_fetch {
+                    if policy::should_use_bodystructure(mode, item.2) {
+                        lazy_fetch.push(item.clone());
+                    } else {
+                        eager_fetch.push(item);
+                    }
+                }
+
+                let now = (self.now)();
+                if !eager_fetch.is_empty() {
+                    let pending: Vec<PendingBodyFetch<'_>> = eager_fetch
+                        .iter()
+                        .map(|(uid, message_id, advertised_size, read_threading)| {
+                            PendingBodyFetch {
+                                uid: *uid,
+                                message_id,
+                                advertised_size: *advertised_size,
+                                read_threading: *read_threading,
+                            }
+                        })
+                        .collect();
+                    let mut fetcher = SessionBodyFetcher { session };
+                    let (stored_ids, fetched_threading, overflow) =
+                        cache_bodies_with_overflow(&mut fetcher, &self.cache, &pending, now)
+                            .await?;
+                    cached.extend(stored_ids);
+                    from_body.extend(fetched_threading);
+                    lazy_fetch.extend(overflow);
+                }
+
+                for (uid, message_id, advertised_size, read_threading) in lazy_fetch {
+                    match fetch_partial_or_fallback(
+                        session,
+                        &self.cache,
+                        uid,
+                        &message_id,
+                        advertised_size,
+                        now,
                     )
-                    .collect();
-                let mut fetcher = SessionBodyFetcher { session };
-                let (stored_ids, fetched_threading) =
-                    cache_bodies(&mut fetcher, &self.cache, &pending, (self.now)()).await?;
-                cached.extend(stored_ids);
-                from_body.extend(fetched_threading);
+                    .await?
+                    {
+                        PartialFetchOutcome::Partial { cached: partial } => {
+                            if read_threading {
+                                from_body.insert(
+                                    message_id.clone(),
+                                    parse_threading_headers(&partial.headers),
+                                );
+                            }
+                            cached.insert(message_id);
+                        }
+                        PartialFetchOutcome::Full { raw } => {
+                            if read_threading {
+                                from_body.insert(
+                                    message_id.clone(),
+                                    threading_headers_from_header_section(&raw),
+                                );
+                            }
+                            cached.insert(message_id);
+                        }
+                        PartialFetchOutcome::TooLarge(size) => {
+                            log::warn!(
+                                "imap sync: skipping body for {message_id} ({size} bytes over cache limit)"
+                            );
+                        }
+                        PartialFetchOutcome::Missing => {
+                            return Err(ProviderError::TransientTransport(format!(
+                                "no body returned for {message_id}; treating as a dropped fetch"
+                            )));
+                        }
+                    }
+                }
             }
 
             if !cached_candidates.is_empty() {
@@ -1811,8 +1871,15 @@ impl ImapProvider {
                         if threaded.contains_key(&id) {
                             continue;
                         }
-                        if let Some(body) = cache.get(&id).map_err(db_err)? {
-                            headers.insert(id, threading_headers_from_header_section(&body.raw));
+                        match cache.get_cached(&id).map_err(db_err)? {
+                            Some(crate::db::imap::CachedMessageBody::Full(body)) => {
+                                headers
+                                    .insert(id, threading_headers_from_header_section(&body.raw));
+                            }
+                            Some(crate::db::imap::CachedMessageBody::Partial(partial)) => {
+                                headers.insert(id, parse_threading_headers(&partial.headers));
+                            }
+                            None => {}
                         }
                     }
                     Ok(headers)
@@ -2283,9 +2350,16 @@ impl ImapProvider {
                 // Reconstruct this message's token set from its cached body.
                 // No body (expunged, oversize-skipped, index-tier) => only the
                 // stable-id anchor, exactly as c77fa3f seeded such a message.
-                let tokens = match cache.get(message_id).map_err(db_err)? {
+                let tokens = match cache.get_cached(message_id).map_err(db_err)? {
                     Some(cached) => {
-                        let headers = threading_headers_from_header_section(&cached.raw);
+                        let headers = match cached {
+                            crate::db::imap::CachedMessageBody::Full(body) => {
+                                threading_headers_from_header_section(&body.raw)
+                            }
+                            crate::db::imap::CachedMessageBody::Partial(partial) => {
+                                parse_threading_headers(&partial.headers)
+                            }
+                        };
                         let input = ThreadingInput {
                             message_id: message_id.clone(),
                             message_id_header: headers
@@ -2372,8 +2446,15 @@ impl ImapProvider {
             let mut tokens: Vec<String> = Vec::new();
             for message_id in &message_ids {
                 tokens.push(message_id.clone());
-                if let Some(cached) = self.cache.get(message_id).map_err(db_err)? {
-                    let headers = threading_headers_from_header_section(&cached.raw);
+                if let Some(cached) = self.cache.get_cached(message_id).map_err(db_err)? {
+                    let headers = match cached {
+                        crate::db::imap::CachedMessageBody::Full(body) => {
+                            threading_headers_from_header_section(&body.raw)
+                        }
+                        crate::db::imap::CachedMessageBody::Partial(partial) => {
+                            parse_threading_headers(&partial.headers)
+                        }
+                    };
                     let input = ThreadingInput {
                         message_id: message_id.clone(),
                         message_id_header: headers.message_id.clone(),

@@ -36,6 +36,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::bodystructure::{self, BodyPartTree, EagerPartRequest, PartEncoding};
 #[cfg(test)]
 use super::identity::derive_message_id;
 use super::identity::IdentityInputs;
@@ -44,6 +45,7 @@ use super::session::{flag_to_wire, ImapSession};
 #[cfg(test)]
 use super::ImapStateStore;
 use crate::provider::ProviderError;
+use async_imap::imap_proto::{MessageSection, SectionPath};
 
 /// The identity/flags pass: cheap, no body. `BODY.PEEK[HEADER.FIELDS (...)]`
 /// returns only those four headers and never sets `\Seen`.
@@ -65,6 +67,277 @@ pub const INDEX_IDENTITY_ITEMS: &str =
 /// to detect oversize instead of silently truncating. PEEK never sets `\Seen`.
 pub static BODY_ITEMS: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| format!("(UID BODY.PEEK[]<0.{}>)", policy::MAX_RAW_FETCH_BYTES));
+
+/// Minimal `RFC822.SIZE` fetch item for choosing whole-message vs
+/// `BODYSTRUCTURE` text-first fetching on a cache miss.
+pub const RFC822_SIZE_ITEMS: &str = "(UID RFC822.SIZE)";
+
+/// Bounded `BODYSTRUCTURE` + header fetch item. Always uses `BODY.PEEK`.
+pub static BODYSTRUCTURE_HEADER_ITEMS: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| {
+        format!(
+            "(UID BODYSTRUCTURE BODY.PEEK[HEADER]<0.{}>)",
+            policy::MAX_HEADER_SECTION_FETCH_BYTES
+        )
+    });
+
+/// Build a single PEEK-only `UID FETCH` item list for all eager parts.
+pub fn eager_part_fetch_items(requests: &[EagerPartRequest]) -> String {
+    let mut parts = Vec::with_capacity(requests.len() + 1);
+    parts.push("UID".to_string());
+    for req in requests {
+        let sentinel = req.wire_limit.saturating_add(1);
+        parts.push(format!("BODY.PEEK[{}]<0.{sentinel}>", req.section));
+    }
+    format!("({})", parts.join(" "))
+}
+
+/// Build a bounded PEEK-only `UID FETCH` item list for one lazy attachment.
+pub fn attachment_part_fetch_items(section: &str) -> String {
+    format!(
+        "(UID BODY.PEEK[{section}]<0.{}>)",
+        policy::MAX_LAZY_ATTACHMENT_FETCH_BYTES
+    )
+}
+
+fn find_matching_fetch<'a>(
+    fetches: &'a [async_imap::types::Fetch],
+    uid: u32,
+) -> Option<&'a async_imap::types::Fetch> {
+    fetches
+        .iter()
+        .find(|fetch| fetch.uid == Some(uid))
+        .or_else(|| fetches.iter().find(|fetch| fetch.uid.is_none()))
+}
+
+/// Fetch only `RFC822.SIZE` for a single UID.
+pub async fn fetch_rfc822_size(
+    session: &mut dyn ImapSession,
+    uid: u32,
+) -> Result<Option<usize>, ProviderError> {
+    let fetches = session
+        .uid_fetch(&uid.to_string(), RFC822_SIZE_ITEMS)
+        .await?;
+    Ok(find_matching_fetch(&fetches, uid)
+        .and_then(|fetch| fetch.size)
+        .map(|size| size as usize))
+}
+
+/// Fetch `BODYSTRUCTURE` and bounded message headers for `uid`.
+///
+/// Returns `Ok(None)` when the server omits `BODYSTRUCTURE`, returns an
+/// unusable tree, or returns headers over [`policy::MAX_HEADER_SECTION_BYTES`],
+/// so callers fall back cleanly to bounded `BODY.PEEK[]`.
+pub async fn fetch_bodystructure_and_header(
+    session: &mut dyn ImapSession,
+    uid: u32,
+) -> Result<Option<(BodyPartTree, Vec<u8>)>, ProviderError> {
+    let fetches = session
+        .uid_fetch(&uid.to_string(), &BODYSTRUCTURE_HEADER_ITEMS)
+        .await?;
+    let Some(fetch) = find_matching_fetch(&fetches, uid) else {
+        return Ok(None);
+    };
+    let Some(headers) = fetch.header() else {
+        return Ok(None);
+    };
+    if policy::check_header_section_bytes(headers.len()).is_err() {
+        log::warn!("imap lazy fetch: UID {uid} header section exceeded limit; falling back");
+        return Ok(None);
+    }
+    let Some(bs) = fetch.bodystructure() else {
+        return Ok(None);
+    };
+    match bodystructure::from_imap_bodystructure(bs) {
+        Ok(tree) => Ok(Some((tree, headers.to_vec()))),
+        Err(error) => {
+            log::warn!("imap lazy fetch: UID {uid} unusable BODYSTRUCTURE ({error}); falling back");
+            Ok(None)
+        }
+    }
+}
+
+/// Fetch and transfer-decode the selected eager text/inline parts in one
+/// `UID FETCH` round trip. Oversize or undecodable individual parts are
+/// omitted (staying lazy) rather than cached truncated or failing the message.
+pub async fn fetch_eager_parts(
+    session: &mut dyn ImapSession,
+    uid: u32,
+    requests: &[EagerPartRequest],
+) -> Result<HashMap<String, Vec<u8>>, ProviderError> {
+    if requests.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let items = eager_part_fetch_items(requests);
+    let fetches = session.uid_fetch(&uid.to_string(), &items).await?;
+    let Some(fetch) = find_matching_fetch(&fetches, uid) else {
+        return Ok(HashMap::new());
+    };
+    let mut out = HashMap::with_capacity(requests.len());
+    for req in requests {
+        let Ok(components) = bodystructure::parse_section_components(&req.section) else {
+            continue;
+        };
+        let path = SectionPath::Part(components, None);
+        let Some(raw) = fetch.section(&path).or_else(|| {
+            // Single-part messages returned as `BODY[1]` are handled above;
+            // some servers omit the section on degenerate responses, so never
+            // guess across multiple requested parts.
+            (requests.len() == 1)
+                .then(|| fetch.section(&SectionPath::Full(MessageSection::Text)))
+                .flatten()
+        }) else {
+            continue;
+        };
+        if raw.len() > req.wire_limit {
+            log::warn!(
+                "imap lazy fetch: skipping eager part {} on UID {uid} ({} bytes > {} limit)",
+                req.section,
+                raw.len(),
+                req.wire_limit
+            );
+            continue;
+        }
+        match bodystructure::decode_part_bytes(raw, &req.encoding) {
+            Ok(decoded) => {
+                out.insert(req.section.clone(), decoded);
+            }
+            Err(error) => {
+                log::warn!(
+                    "imap lazy fetch: failed to decode part {} on UID {uid}: {error}",
+                    req.section
+                );
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Lazily fetch and transfer-decode one attachment section with bounded wire
+/// and decoded size checks.
+pub async fn fetch_attachment_part(
+    session: &mut dyn ImapSession,
+    uid: u32,
+    section: &str,
+    encoding: &PartEncoding,
+) -> Result<Option<Vec<u8>>, ProviderError> {
+    let components = bodystructure::parse_section_components(section)?;
+    let items = attachment_part_fetch_items(section);
+    let fetches = session.uid_fetch(&uid.to_string(), &items).await?;
+    let Some(fetch) = find_matching_fetch(&fetches, uid) else {
+        return Ok(None);
+    };
+    let path = SectionPath::Part(components, None);
+    let Some(raw) = fetch.section(&path) else {
+        return Ok(None);
+    };
+    policy::check_lazy_attachment_wire_bytes(raw.len())?;
+    let decoded = bodystructure::decode_part_bytes(raw, encoding)?;
+    if decoded.len() > threestrands_mail_mime::MAX_ATTACHMENT_BYTES {
+        return Err(ProviderError::PermanentClientRejection(format!(
+            "attachment is {} bytes, over the {} MB local limit",
+            decoded.len(),
+            threestrands_mail_mime::MAX_ATTACHMENT_BYTES / 1024 / 1024
+        )));
+    }
+    Ok(Some(decoded))
+}
+
+/// Outcome of attempting a `BODYSTRUCTURE` text-first fetch (with automatic
+/// whole-message `BODY.PEEK[]` fallback for S/MIME or unusable structures).
+pub(super) enum PartialFetchOutcome {
+    Partial {
+        cached: crate::db::imap::CachedPartialBody,
+    },
+    Full {
+        raw: Vec<u8>,
+    },
+    TooLarge(usize),
+    Missing,
+}
+
+/// Fetch a message via `BODYSTRUCTURE` + headers + eager text/inline parts,
+/// storing the result in the sidecar cache. Falls back to bounded
+/// `BODY.PEEK[]` for S/MIME containers or missing/unusable `BODYSTRUCTURE`.
+pub(super) async fn fetch_partial_or_fallback(
+    session: &mut dyn ImapSession,
+    cache: &BodyCache,
+    uid: u32,
+    message_id: &str,
+    advertised_size: usize,
+    fetched_at: i64,
+) -> Result<PartialFetchOutcome, ProviderError> {
+    if let Some((tree, headers)) = fetch_bodystructure_and_header(session, uid).await? {
+        if !bodystructure::is_smime(&tree) {
+            let eager = bodystructure::select_eager_parts(&tree);
+            let parts = fetch_eager_parts(session, uid, &eager).await?;
+            let structure_json = serde_json::to_string(&tree).map_err(|error| {
+                ProviderError::Other(format!("failed to serialize BODYSTRUCTURE: {error}"))
+            })?;
+            let size = headers
+                .len()
+                .saturating_add(structure_json.len())
+                .saturating_add(parts.values().map(Vec::len).sum::<usize>())
+                as i64;
+            let cache_clone = cache.clone();
+            let id = message_id.to_owned();
+            let headers_clone = headers.clone();
+            let structure_clone = structure_json.clone();
+            let parts_clone = parts.clone();
+            crate::mail_work::run(move || {
+                let refs: Vec<(&str, &[u8])> = parts_clone
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_slice()))
+                    .collect();
+                cache_clone
+                    .put_partial(
+                        &id,
+                        &headers_clone,
+                        &structure_clone,
+                        &refs,
+                        size,
+                        fetched_at,
+                    )
+                    .map_err(db_to_provider)
+            })
+            .await?;
+            return Ok(PartialFetchOutcome::Partial {
+                cached: crate::db::imap::CachedPartialBody {
+                    headers,
+                    structure_json,
+                    parts,
+                    size,
+                    fetched_at,
+                },
+            });
+        }
+    }
+
+    // Fallback: S/MIME message or unusable/missing BODYSTRUCTURE.
+    if advertised_size > 0 && policy::check_raw_message_bytes(advertised_size).is_err() {
+        return Ok(PartialFetchOutcome::TooLarge(advertised_size));
+    }
+    let mut fetcher = SessionBodyFetcher { session };
+    match fetcher.read_for_sync(uid).await? {
+        BodyRead::Bytes(raw) => {
+            if policy::check_raw_message_bytes(raw.len()).is_err() {
+                return Ok(PartialFetchOutcome::TooLarge(raw.len()));
+            }
+            let cache_clone = cache.clone();
+            let id = message_id.to_owned();
+            let raw_clone = raw.clone();
+            crate::mail_work::run(move || {
+                cache_clone
+                    .put(&id, &raw_clone, fetched_at)
+                    .map_err(db_to_provider)
+            })
+            .await?;
+            Ok(PartialFetchOutcome::Full { raw })
+        }
+        BodyRead::TooLarge(size) => Ok(PartialFetchOutcome::TooLarge(size)),
+        BodyRead::Missing => Ok(PartialFetchOutcome::Missing),
+    }
+}
 
 /// One message's identity/flags row from the cheap pass.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -614,6 +887,7 @@ pub(super) struct PendingBodyFetch<'a> {
 /// (`> MAX_RAW_MESSAGE_BYTES`) are skipped before any wire fetch. Returns the
 /// stored message IDs and any in-memory threading headers requested via
 /// `read_threading`.
+#[cfg(test)]
 pub(super) async fn cache_bodies(
     body_fetcher: &mut dyn BodyFetcher,
     cache: &BodyCache,
@@ -626,24 +900,52 @@ pub(super) async fn cache_bodies(
     ),
     ProviderError,
 > {
+    let (stored, threading, _overflow) =
+        cache_bodies_with_overflow(body_fetcher, cache, pending, fetched_at).await?;
+    Ok((stored, threading))
+}
+
+/// Same as `cache_bodies`, also returning any pending indices whose actual
+/// body exceeded [`policy::MAX_RAW_MESSAGE_BYTES`] so the caller can fall back
+/// to `BODYSTRUCTURE` text-first fetching instead of dropping the message.
+pub(super) async fn cache_bodies_with_overflow(
+    body_fetcher: &mut dyn BodyFetcher,
+    cache: &BodyCache,
+    pending: &[PendingBodyFetch<'_>],
+    fetched_at: i64,
+) -> Result<
+    (
+        Vec<String>,
+        HashMap<String, super::rfc822::ThreadingHeaders>,
+        Vec<(u32, String, usize, bool)>,
+    ),
+    ProviderError,
+> {
     if pending.is_empty() {
-        return Ok((Vec::new(), HashMap::new()));
+        return Ok((Vec::new(), HashMap::new(), Vec::new()));
     }
 
     let mut eligible: Vec<&PendingBodyFetch<'_>> = Vec::with_capacity(pending.len());
+    let mut overflow: Vec<(u32, String, usize, bool)> = Vec::new();
     for item in pending {
         if policy::check_raw_message_bytes(item.advertised_size).is_err() {
             log::warn!(
-                "imap sync: skipping body for {} (advertised {} bytes over cache limit)",
+                "imap sync: body for {} advertised {} bytes over cache limit; marking for BODYSTRUCTURE fallback",
                 item.message_id,
                 item.advertised_size
             );
+            overflow.push((
+                item.uid,
+                item.message_id.to_owned(),
+                item.advertised_size,
+                item.read_threading,
+            ));
             continue;
         }
         eligible.push(item);
     }
     if eligible.is_empty() {
-        return Ok((Vec::new(), HashMap::new()));
+        return Ok((Vec::new(), HashMap::new(), overflow));
     }
 
     let sizes: Vec<usize> = eligible.iter().map(|item| item.advertised_size).collect();
@@ -668,17 +970,29 @@ pub(super) async fn cache_bodies(
             match reads.remove(&item.uid).unwrap_or(BodyRead::Missing) {
                 BodyRead::TooLarge(size) => {
                     log::warn!(
-                        "imap sync: skipping body for {} ({size} bytes over cache limit)",
+                        "imap sync: body for {} ({size} bytes) over cache limit; marking for BODYSTRUCTURE fallback",
                         item.message_id
                     );
+                    overflow.push((
+                        item.uid,
+                        item.message_id.to_owned(),
+                        size,
+                        item.read_threading,
+                    ));
                 }
                 BodyRead::Bytes(raw) => {
                     if policy::check_raw_message_bytes(raw.len()).is_err() {
                         log::warn!(
-                            "imap sync: skipping body for {} ({} bytes over cache limit)",
+                            "imap sync: body for {} ({} bytes) over cache limit; marking for BODYSTRUCTURE fallback",
                             item.message_id,
                             raw.len()
                         );
+                        overflow.push((
+                            item.uid,
+                            item.message_id.to_owned(),
+                            raw.len(),
+                            item.read_threading,
+                        ));
                         continue;
                     }
                     to_store.push((item.message_id.to_owned(), raw, item.read_threading));
@@ -722,7 +1036,7 @@ pub(super) async fn cache_bodies(
         }
     }
 
-    Ok((stored_ids, threading_headers))
+    Ok((stored_ids, threading_headers, overflow))
 }
 
 #[cfg(test)]
@@ -735,7 +1049,20 @@ mod tests {
 
     #[test]
     fn the_fetch_item_lists_are_peek_only() {
-        for items in [IDENTITY_ITEMS, INDEX_IDENTITY_ITEMS, BODY_ITEMS.as_str()] {
+        let eager = eager_part_fetch_items(&[EagerPartRequest {
+            section: "1.2".into(),
+            wire_limit: policy::MAX_LAZY_TEXT_PART_WIRE_BYTES,
+            encoding: PartEncoding::QuotedPrintable,
+        }]);
+        let attachment = attachment_part_fetch_items("2");
+        for items in [
+            IDENTITY_ITEMS,
+            INDEX_IDENTITY_ITEMS,
+            BODY_ITEMS.as_str(),
+            BODYSTRUCTURE_HEADER_ITEMS.as_str(),
+            eager.as_str(),
+            attachment.as_str(),
+        ] {
             assert!(items.contains("BODY.PEEK["), "{items} must use BODY.PEEK");
             // No non-peek BODY[ fetch anywhere — that would set \Seen.
             assert!(

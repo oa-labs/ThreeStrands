@@ -13,8 +13,8 @@
 
 use std::collections::HashMap;
 
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use async_imap::imap_proto::{BodyParams, BodyStructure, ContentDisposition, ContentEncoding};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use mail_parser::decoders::charsets::map::charset_decoder;
 use mail_parser::{HeaderValue, MessageParser};
 use serde::{Deserialize, Serialize};
@@ -802,9 +802,7 @@ fn synthesize_leaf_headers(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use async_imap::imap_proto::{
-        BodyContentCommon, BodyContentSinglePart, ContentType, Envelope,
-    };
+    use async_imap::imap_proto::{BodyContentCommon, BodyContentSinglePart, ContentType, Envelope};
     use std::borrow::Cow;
 
     fn leaf_text(

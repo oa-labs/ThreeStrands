@@ -10,7 +10,7 @@ use std::{
 
 mod identity;
 
-pub use super::imap_bodies::BodyCache;
+pub use super::imap_bodies::{BodyCache, CachedBody, CachedMessageBody, CachedPartialBody};
 
 use rusqlite::OptionalExtension;
 

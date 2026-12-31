@@ -39,6 +39,11 @@ struct FakeMessage {
     sparse_wire_headers: bool,
     /// CONDSTORE mod-sequence of the message's last change (0 without one).
     modseq: u64,
+    /// Omit `BODYSTRUCTURE` from responses to test fallback to `BODY.PEEK[]`.
+    omit_bodystructure: bool,
+    /// Emit this raw string as `BODYSTRUCTURE` (e.g. empty multipart) to test
+    /// unusable-`BODYSTRUCTURE` fallback.
+    corrupt_bodystructure: Option<String>,
 }
 
 /// One named mailbox (folder) on the fake server: its UIDVALIDITY, next
@@ -126,6 +131,8 @@ impl FakeFolder {
             gmail_labels: None,
             sparse_wire_headers: false,
             modseq,
+            omit_bodystructure: false,
+            corrupt_bodystructure: None,
         });
         uid
     }
@@ -374,7 +381,17 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
                     .and_then(|(_, tail)| tail.split(')').next())
                     .and_then(|value| value.trim().parse::<u64>().ok());
                 let wants_body = upper.contains("BODY.PEEK[]");
+                let wants_bodystructure = upper.contains("BODYSTRUCTURE");
+                let wants_header_full =
+                    upper.contains("BODY.PEEK[HEADER]") || upper.contains("BODY.PEEK[HEADER]<");
                 let is_identity = upper.contains("HEADER.FIELDS");
+                let requested_sections = parse_requested_peek_sections(rest);
+                let wants_size_only = upper.contains("RFC822.SIZE")
+                    && !wants_body
+                    && !wants_bodystructure
+                    && !wants_header_full
+                    && !is_identity
+                    && requested_sections.is_empty();
                 {
                     let mut c = counts.lock().unwrap();
                     let entry = c.entry(selected.clone()).or_default();
@@ -390,7 +407,12 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
                         continue;
                     }
                 }
-                let flags_only = !wants_body && !is_identity;
+                let flags_only = !wants_body
+                    && !wants_bodystructure
+                    && !wants_header_full
+                    && !is_identity
+                    && requested_sections.is_empty()
+                    && !wants_size_only;
                 let wants_gmail_id = upper.contains("X-GM-MSGID");
                 if wants_gmail_id && !capabilities.iter().any(|cap| cap == "X-GM-EXT-1") {
                     reply(
@@ -421,15 +443,37 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
                             }
                             body_fetches += 1;
                         }
-                        out.push_str(&fetch_response(
-                            seq as u32 + 1,
-                            message,
-                            wants_body,
-                            flags_only,
-                            wants_gmail_id,
-                            upper.contains("X-GM-LABELS"),
-                            changed_since.is_some(),
-                        ));
+                        if wants_bodystructure || wants_header_full {
+                            out.push_str(&fetch_bodystructure_response(
+                                seq as u32 + 1,
+                                message,
+                                wants_bodystructure,
+                                wants_header_full,
+                            ));
+                        } else if !requested_sections.is_empty() {
+                            out.push_str(&fetch_sections_response(
+                                seq as u32 + 1,
+                                message,
+                                &requested_sections,
+                            ));
+                        } else if wants_size_only {
+                            let size = message.advertised_size.unwrap_or(message.raw.len());
+                            out.push_str(&format!(
+                                "* {} FETCH (UID {} RFC822.SIZE {size})\r\n",
+                                seq + 1,
+                                message.uid
+                            ));
+                        } else {
+                            out.push_str(&fetch_response(
+                                seq as u32 + 1,
+                                message,
+                                wants_body,
+                                flags_only,
+                                wants_gmail_id,
+                                upper.contains("X-GM-LABELS"),
+                                changed_since.is_some(),
+                            ));
+                        }
                     }
                 }
                 if dropped {
@@ -1470,8 +1514,9 @@ async fn an_oversize_message_in_the_middle_of_a_batch_does_not_fail_the_round() 
     let threads = provider.list_inbox(None).await.unwrap();
     assert_eq!(threads.thread_ids.len(), 3, "every message threaded");
 
-    // The oversize message's body was SKIPPED (never cached); the two
-    // normal messages' bodies are cached.
+    // The oversize message is never cached in full raw `bodies`; instead it
+    // falls back to the partial `BODYSTRUCTURE` cache while the two normal
+    // messages are cached whole.
     let huge_id = store
         .locations_in_mailbox("INBOX")
         .unwrap()
@@ -1480,8 +1525,12 @@ async fn an_oversize_message_in_the_middle_of_a_batch_does_not_fail_the_round() 
         .unwrap()
         .message_id;
     assert!(
-        !provider.cache.contains(&huge_id).unwrap(),
-        "the oversize message's body is skipped, not cached"
+        provider.cache.get(&huge_id).unwrap().is_none(),
+        "the oversize message's raw body must never be cached whole"
+    );
+    assert!(
+        provider.cache.get_partial(&huge_id).unwrap().is_some(),
+        "the oversize message falls back to partial BODYSTRUCTURE caching"
     );
     // The two normal messages are fully fetchable.
     let mut fetched = 0;
@@ -2186,7 +2235,24 @@ async fn understated_oversize_does_not_abort_the_round() {
         let locations = store.locations_in_mailbox("INBOX").unwrap();
         assert_eq!(locations.len(), 2);
         assert!(provider.cache.contains(&locations[0].message_id).unwrap());
-        assert!(!provider.cache.contains(&locations[1].message_id).unwrap());
+        assert!(
+            provider
+                .cache
+                .get(&locations[1].message_id)
+                .unwrap()
+                .is_none(),
+            "oversize raw body must never be cached whole"
+        );
+        if let Some(partial) = provider
+            .cache
+            .get_partial(&locations[1].message_id)
+            .unwrap()
+        {
+            assert!(
+                partial.parts.is_empty(),
+                "oversize text part must not be eagerly cached"
+            );
+        }
         let generation = store.generation().unwrap();
         provider
             .poll(&SyncCursor::from_generation(generation))
@@ -2424,6 +2490,9 @@ async fn loader_threads_a_reply_to_a_message_with_no_cached_body() {
         &message("<nobody@x>", "NoBody", ""),
         Some(policy::MAX_RAW_MESSAGE_BYTES + 1),
     );
+    // Omit BODYSTRUCTURE so the oversize fallback cannot cache a partial body
+    // either, preserving this test's truly body-less message contract.
+    mb.inbox().messages[1].omit_bodystructure = true;
     let mailbox = Arc::new(Mutex::new(mb));
     let (provider, store) = provider_with(mailbox.clone());
     provider.baseline_cursor().await.unwrap();
@@ -5684,7 +5753,10 @@ async fn inbox_sync_batches_by_size_isolates_large_and_unknown_and_skips_cached_
     let uid7_med2 = mb.add_sized(&[], &message("<b7@x>", "Med 2", ""), Some(half_limit + 1));
 
     let mailbox = Arc::new(Mutex::new(mb));
-    let (provider, store) = provider_with(mailbox.clone());
+    let (mut provider, store) = provider_with(mailbox.clone());
+    // Use `All` mode so `uid4_large` (> 4 MiB) and `uid7_med2` (> 2 MiB) stay
+    // on the batched `BODY.PEEK[]` path under test here.
+    provider.settings.attachment_download_mode = crate::provider::imap::AttachmentDownloadMode::All;
 
     // Pre-cache uid2_cached with its derived stable ID so sync skips fetching it.
     let cached_inputs = IdentityInputs {
@@ -5740,7 +5812,8 @@ async fn inbox_sync_batches_by_size_isolates_large_and_unknown_and_skips_cached_
         .location_message_id("INBOX", 100, uid5_oversize as i64)
         .unwrap()
         .unwrap();
-    assert!(!provider.cache.contains(&oversize_id).unwrap());
+    assert!(provider.cache.get(&oversize_id).unwrap().is_none());
+    assert!(provider.cache.get_partial(&oversize_id).unwrap().is_some());
 }
 
 #[tokio::test]
@@ -5793,3 +5866,212 @@ async fn duplicate_message_id_in_same_chunk_fetches_body_once_and_threads_both()
         store.thread_of_message(&root_id).unwrap()
     );
 }
+
+fn parse_requested_peek_sections(command: &str) -> Vec<String> {
+    let mut sections = Vec::new();
+    let mut rest = command;
+    while let Some(idx) = rest.to_ascii_uppercase().find("BODY.PEEK[") {
+        let after = &rest[idx + "BODY.PEEK[".len()..];
+        let Some(end) = after.find(']') else {
+            break;
+        };
+        let section = &after[..end];
+        if !section.is_empty() && section.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+            sections.push(section.to_string());
+        }
+        rest = &after[end + 1..];
+    }
+    sections
+}
+
+fn quote_imap_str(value: &str) -> String {
+    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}
+
+fn render_imap_params(attrs: Option<&[mail_parser::Attribute<'_>]>) -> String {
+    let Some(attrs) = attrs.filter(|a| !a.is_empty()) else {
+        return "NIL".to_string();
+    };
+    let pairs: Vec<String> = attrs
+        .iter()
+        .map(|attr| {
+            format!(
+                "{} {}",
+                quote_imap_str(&attr.name),
+                quote_imap_str(&attr.value)
+            )
+        })
+        .collect();
+    format!("({})", pairs.join(" "))
+}
+
+fn render_imap_disposition(part: &mail_parser::MessagePart<'_>) -> String {
+    use mail_parser::MimeHeaders;
+    let Some(disp) = part.content_disposition() else {
+        return "NIL".to_string();
+    };
+    format!(
+        "({} {})",
+        quote_imap_str(&disp.c_type),
+        render_imap_params(disp.attributes())
+    )
+}
+
+fn render_imap_encoding(encoding: mail_parser::Encoding) -> &'static str {
+    match encoding {
+        mail_parser::Encoding::None => "\"7BIT\"",
+        mail_parser::Encoding::Base64 => "\"BASE64\"",
+        mail_parser::Encoding::QuotedPrintable => "\"QUOTED-PRINTABLE\"",
+    }
+}
+
+fn render_bodystructure(message: &mail_parser::Message<'_>, idx: usize) -> String {
+    use mail_parser::{MimeHeaders, PartType};
+    let part = &message.parts[idx];
+    match &part.body {
+        PartType::Multipart(children) => {
+            let subtype = part
+                .content_type()
+                .and_then(|ct| ct.c_subtype.as_deref())
+                .unwrap_or("mixed");
+            let rendered_children: String = children
+                .iter()
+                .map(|&child| render_bodystructure(message, child as usize))
+                .collect();
+            format!(
+                "({rendered_children} {})",
+                quote_imap_str(&subtype.to_ascii_uppercase())
+            )
+        }
+        PartType::Text(_) | PartType::Html(_) => {
+            let ct = part.content_type();
+            let subtype = ct.and_then(|c| c.c_subtype.as_deref()).unwrap_or("plain");
+            let params = render_imap_params(ct.and_then(|c| c.attributes()));
+            let id = part
+                .content_id()
+                .map(quote_imap_str)
+                .unwrap_or_else(|| "NIL".into());
+            let enc = render_imap_encoding(part.encoding);
+            let octets = part.offset_end.saturating_sub(part.offset_body);
+            let disp = render_imap_disposition(part);
+            format!(
+                "(\"TEXT\" {} {params} {id} NIL {enc} {octets} 1 NIL {disp})",
+                quote_imap_str(&subtype.to_ascii_uppercase())
+            )
+        }
+        PartType::Message(sub) => {
+            let ct = part.content_type();
+            let params = render_imap_params(ct.and_then(|c| c.attributes()));
+            let enc = render_imap_encoding(part.encoding);
+            let octets = part.offset_end.saturating_sub(part.offset_body);
+            let inner = render_bodystructure(sub, 0);
+            let disp = render_imap_disposition(part);
+            format!(
+                "(\"MESSAGE\" \"RFC822\" {params} NIL NIL {enc} {octets} (NIL NIL NIL NIL NIL NIL NIL NIL NIL NIL) {inner} 1 NIL {disp})"
+            )
+        }
+        PartType::Binary(_) | PartType::InlineBinary(_) => {
+            let ct = part.content_type();
+            let main = ct.map(|c| c.c_type.as_ref()).unwrap_or("application");
+            let subtype = ct
+                .and_then(|c| c.c_subtype.as_deref())
+                .unwrap_or("octet-stream");
+            let params = render_imap_params(ct.and_then(|c| c.attributes()));
+            let id = part
+                .content_id()
+                .map(quote_imap_str)
+                .unwrap_or_else(|| "NIL".into());
+            let enc = render_imap_encoding(part.encoding);
+            let octets = part.offset_end.saturating_sub(part.offset_body);
+            let disp = render_imap_disposition(part);
+            format!(
+                "({} {} {params} {id} NIL {enc} {octets} NIL {disp})",
+                quote_imap_str(&main.to_ascii_uppercase()),
+                quote_imap_str(&subtype.to_ascii_uppercase())
+            )
+        }
+    }
+}
+
+fn fetch_bodystructure_response(
+    seq: u32,
+    message: &FakeMessage,
+    wants_bodystructure: bool,
+    wants_header_full: bool,
+) -> String {
+    let mut attrs = Vec::new();
+    attrs.push(format!("UID {}", message.uid));
+    if wants_bodystructure && !message.omit_bodystructure {
+        if let Some(corrupt) = &message.corrupt_bodystructure {
+            attrs.push(format!("BODYSTRUCTURE {corrupt}"));
+        } else if let Some(parsed) =
+            mail_parser::MessageParser::default().parse(message.raw.as_bytes())
+        {
+            attrs.push(format!(
+                "BODYSTRUCTURE {}",
+                render_bodystructure(&parsed, 0)
+            ));
+        }
+    }
+    if wants_header_full {
+        let all_headers = message
+            .raw
+            .split_once("\r\n\r\n")
+            .map(|(h, _)| format!("{h}\r\n\r\n"))
+            .unwrap_or_else(|| message.raw.clone());
+        attrs.push(format!(
+            "BODY[HEADER]<0> {{{}}}\r\n{}",
+            all_headers.len(),
+            all_headers
+        ));
+    }
+    format!("* {seq} FETCH ({})\r\n", attrs.join(" "))
+}
+
+fn resolve_fake_section<'a>(
+    message: &'a mail_parser::Message<'_>,
+    components: &[usize],
+) -> Option<&'a [u8]> {
+    let root = message.parts.first()?;
+    let mut part = root;
+    let mut rest = components;
+    if !matches!(root.body, mail_parser::PartType::Multipart(_)) {
+        if rest == [1] {
+            return message
+                .raw_message
+                .get(root.offset_body as usize..root.offset_end as usize);
+        }
+        return None;
+    }
+    while let Some((&n, tail)) = rest.split_first() {
+        match &part.body {
+            mail_parser::PartType::Multipart(children) => {
+                let child = *children.get(n.checked_sub(1)?)?;
+                part = message.parts.get(child as usize)?;
+                rest = tail;
+            }
+            _ => return None,
+        }
+    }
+    message
+        .raw_message
+        .get(part.offset_body as usize..part.offset_end as usize)
+}
+
+fn fetch_sections_response(seq: u32, message: &FakeMessage, sections: &[String]) -> String {
+    let Some(parsed) = mail_parser::MessageParser::default().parse(message.raw.as_bytes()) else {
+        return format!("* {seq} FETCH (UID {})\r\n", message.uid);
+    };
+    let mut attrs = vec![format!("UID {}", message.uid)];
+    for section in sections {
+        let components: Vec<usize> = section.split('.').filter_map(|t| t.parse().ok()).collect();
+        if let Some(bytes) = resolve_fake_section(&parsed, &components) {
+            let text = String::from_utf8_lossy(bytes);
+            attrs.push(format!("BODY[{section}]<0> {{{}}}\r\n{text}", bytes.len()));
+        }
+    }
+    format!("* {seq} FETCH ({})\r\n", attrs.join(" "))
+}
+
+mod lazy_attachments;

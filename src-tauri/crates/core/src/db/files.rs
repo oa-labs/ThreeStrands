@@ -248,7 +248,24 @@ impl Database {
                 if let Ok(local) =
                     crate::mime::attachment_payload_available(message, &file.attachment.id)
                 {
-                    file.availability = if local { "offline" } else { "download" }.into();
+                    let cached_part = !local
+                        && crate::mime::provider_attachment_id_from_payload(
+                            message,
+                            &file.attachment.id,
+                        )
+                        .ok()
+                        .flatten()
+                        .is_some_and(|section| {
+                            self.imap_bodies
+                                .has_part(&file.account_id, &file.message_id, &section)
+                                .unwrap_or(false)
+                        });
+                    file.availability = if local || cached_part {
+                        "offline"
+                    } else {
+                        "download"
+                    }
+                    .into();
                 }
             }
         }
