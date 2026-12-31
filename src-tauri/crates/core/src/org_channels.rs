@@ -1296,15 +1296,25 @@ mod tests {
             next_mldsa_verify_key_hash: None,
             logo_png: None,
         };
-        let bad_v1 =
-            seal_org_manifest(key_1.ed25519(), org_id_bytes, 2, Some(&read_key), &v1_downgrade)
-                .unwrap();
+        let bad_v1 = seal_org_manifest(
+            key_1.ed25519(),
+            org_id_bytes,
+            2,
+            Some(&read_key),
+            &v1_downgrade,
+        )
+        .unwrap();
         std::fs::write(temp_dir.join(DEFAULT_MANIFEST_FILENAME), bad_v1).unwrap();
-        assert!(
-            poll_and_apply_subscription(&database, &auth_config, &secrets, &org_id, false, true)
-                .await
-                .is_err()
-        );
+        assert!(poll_and_apply_subscription(
+            &database,
+            &auth_config,
+            &secrets,
+            &org_id,
+            false,
+            true
+        )
+        .await
+        .is_err());
 
         // Rotation to key_2 succeeds and updates both stored key fields.
         let env2 =
@@ -1319,7 +1329,10 @@ mod tests {
             sub.verify_key_hex,
             hex_encode(&key_2.verifying_key().ed25519().to_bytes())
         );
-        assert_eq!(sub.mldsa_verify_key_hash_hex.as_deref(), Some(hash_2.as_str()));
+        assert_eq!(
+            sub.mldsa_verify_key_hash_hex.as_deref(),
+            Some(hash_2.as_str())
+        );
         assert_eq!(sub.pending_verify_key_hex, None);
         assert_eq!(sub.pending_mldsa_verify_key_hash_hex, None);
     }

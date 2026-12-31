@@ -37,9 +37,7 @@ use crate::limits::{
     MAX_JOIN_CONNECTOR_KIND_BYTES, MAX_JOIN_CONNECTOR_SECRETS_BYTES, MAX_JOIN_NAME_CHARS,
     MLDSA_SEED_LEN, MLKEM_SEED_LEN,
 };
-use crate::{
-    canonical_dag_cbor, decode_canonical_dag_cbor, validate_cid_reference, SigningKey,
-};
+use crate::{canonical_dag_cbor, decode_canonical_dag_cbor, validate_cid_reference, SigningKey};
 
 pub const JOIN_CODE_PREFIX: &str = "TSJOIN1-";
 pub const JOIN_CODE_VERSION: u16 = 1;
@@ -114,7 +112,10 @@ pub fn invite_mldsa_seed(secret: &[u8; INVITE_SECRET_LEN]) -> [u8; MLDSA_SEED_LE
 /// The invite hybrid Ed25519 + ML-DSA-65 signing key derived from the invite
 /// secret.
 pub fn invite_hybrid_signing_key(secret: &[u8; INVITE_SECRET_LEN]) -> HybridSigningKey {
-    HybridSigningKey::from_parts(invite_ed25519_signing_key(secret), invite_mldsa_seed(secret))
+    HybridSigningKey::from_parts(
+        invite_ed25519_signing_key(secret),
+        invite_mldsa_seed(secret),
+    )
 }
 
 // ================================= Join code =================================
@@ -472,8 +473,8 @@ pub fn verify_invitation_redemption(
         .as_slice()
         .try_into()
         .map_err(|_| EnvelopeError::SignatureInvalid)?;
-    let device_key =
-        HybridVerifyingKey::from_bytes(&ed_bytes, &ml_bytes).map_err(|_| EnvelopeError::SignatureInvalid)?;
+    let device_key = HybridVerifyingKey::from_bytes(&ed_bytes, &ml_bytes)
+        .map_err(|_| EnvelopeError::SignatureInvalid)?;
     crypto::verify_hybrid_bytes(
         &device_key,
         REDEMPTION_DEVICE_SIGNATURE_DOMAIN,

@@ -12,7 +12,9 @@ use rand::Rng;
 use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519StaticSecret};
 
-use crate::dsa::{mldsa_sign_deterministic, mldsa_verify, HybridSignature, HybridSigningKey, HybridVerifyingKey};
+use crate::dsa::{
+    mldsa_sign_deterministic, mldsa_verify, HybridSignature, HybridSigningKey, HybridVerifyingKey,
+};
 use crate::error::EnvelopeError;
 use crate::header::NONCE_LEN;
 use crate::kem::{
@@ -227,7 +229,11 @@ pub fn verify_hybrid_object(
         .ed25519()
         .verify(&preimage, &ed)
         .map_err(|_| EnvelopeError::SignatureInvalid)?;
-    if !mldsa_verify(verifying_key.mldsa_bytes(), &preimage, signature.mldsa_bytes()) {
+    if !mldsa_verify(
+        verifying_key.mldsa_bytes(),
+        &preimage,
+        signature.mldsa_bytes(),
+    ) {
         return Err(EnvelopeError::SignatureInvalid);
     }
     Ok(())
@@ -263,7 +269,11 @@ pub fn verify_hybrid_bytes(
         .ed25519()
         .verify(&preimage, &ed)
         .map_err(|_| EnvelopeError::SignatureInvalid)?;
-    if !mldsa_verify(verifying_key.mldsa_bytes(), &preimage, signature.mldsa_bytes()) {
+    if !mldsa_verify(
+        verifying_key.mldsa_bytes(),
+        &preimage,
+        signature.mldsa_bytes(),
+    ) {
         return Err(EnvelopeError::SignatureInvalid);
     }
     Ok(())

@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
 
 use crate::crypto;
-use crate::dsa::{is_valid_mldsa_public_key, HybridSignature, HybridSigningKey, HybridVerifyingKey};
+use crate::dsa::{
+    is_valid_mldsa_public_key, HybridSignature, HybridSigningKey, HybridVerifyingKey,
+};
 use crate::error::EnvelopeError;
 use crate::ids::{DeviceId, RequestId};
 use crate::kem::is_valid_mlkem_public_key;
@@ -582,7 +584,10 @@ mod tests {
         )
     }
 
-    fn sample_request(signing_key: &HybridSigningKey, x25519_public: [u8; 32]) -> EnrollmentRequest {
+    fn sample_request(
+        signing_key: &HybridSigningKey,
+        x25519_public: [u8; 32],
+    ) -> EnrollmentRequest {
         let vk = signing_key.verifying_key();
         EnrollmentRequest {
             request_id: RequestId::from_bytes([1u8; 16]),
@@ -772,7 +777,8 @@ mod tests {
             created_at_ms: current.created_at_ms,
         };
         let legacy_canonical = canonical_dag_cbor(&legacy).unwrap();
-        let signature = crypto::sign_hybrid_bytes(&approver, GRANT_SIGNATURE_DOMAIN, &legacy_canonical);
+        let signature =
+            crypto::sign_hybrid_bytes(&approver, GRANT_SIGNATURE_DOMAIN, &legacy_canonical);
         let legacy_bytes = canonical_dag_cbor(&PreKeyringSignedGrant {
             grant: legacy,
             signature,
@@ -1144,8 +1150,14 @@ mod tests {
         let again = enrollment_fingerprint(&[1u8; 32], &[2u8; 32], &mlkem, &mldsa);
         assert_eq!(a, again);
 
-        assert_ne!(a, enrollment_fingerprint(&[9u8; 32], &[2u8; 32], &mlkem, &mldsa));
-        assert_ne!(a, enrollment_fingerprint(&[1u8; 32], &[9u8; 32], &mlkem, &mldsa));
+        assert_ne!(
+            a,
+            enrollment_fingerprint(&[9u8; 32], &[2u8; 32], &mlkem, &mldsa)
+        );
+        assert_ne!(
+            a,
+            enrollment_fingerprint(&[1u8; 32], &[9u8; 32], &mlkem, &mldsa)
+        );
         assert_ne!(
             a,
             enrollment_fingerprint(&[1u8; 32], &[2u8; 32], &valid_mlkem(0x42), &mldsa)
@@ -1256,7 +1268,11 @@ mod tests {
         let good_mldsa = valid_mldsa(0x61);
 
         let mut oversized_grant = sample_grant(&signer, 4, vec![]);
-        oversized_grant.roster = roster_of(MAX_ROSTER_ENTRIES + 1, good_mlkem.clone(), good_mldsa.clone());
+        oversized_grant.roster = roster_of(
+            MAX_ROSTER_ENTRIES + 1,
+            good_mlkem.clone(),
+            good_mldsa.clone(),
+        );
         assert_eq!(
             sign_enrollment_grant(&signer, oversized_grant.clone()).unwrap_err(),
             EnvelopeError::LimitExceeded("roster size")
@@ -1272,7 +1288,8 @@ mod tests {
         );
 
         let mut oversized_stanzas = sample_rotation(1);
-        oversized_stanzas.sealed_stanzas = vec![ByteBuf::from(vec![7u8; 8]); MAX_SEALED_STANZAS + 1];
+        oversized_stanzas.sealed_stanzas =
+            vec![ByteBuf::from(vec![7u8; 8]); MAX_SEALED_STANZAS + 1];
         assert_eq!(
             sign_key_rotation(
                 &signer,

@@ -293,7 +293,11 @@ fn earlier_protocol_rotations_are_refused_under_protocol_6() {
 
 #[test]
 fn earlier_protocol_versions_heads_are_refused() {
-    for (label, hex) in [("v1", V1_HEAD_HEX), ("v2", V2_HEAD_HEX), ("v3", V3_HEAD_HEX)] {
+    for (label, hex) in [
+        ("v1", V1_HEAD_HEX),
+        ("v2", V2_HEAD_HEX),
+        ("v3", V3_HEAD_HEX),
+    ] {
         assert_eq!(
             decode_signed_head(&hex_decode(hex)).map(|_| ()),
             Err(EnvelopeError::DecodingFailed),

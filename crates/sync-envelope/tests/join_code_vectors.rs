@@ -223,9 +223,12 @@ fn regenerate() {
         device_name: "Golden phone".to_string(),
         created_at_ms: 1_700_000_100_000,
     };
-    let signed =
-        sign_invitation_redemption(&invite_hybrid_signing_key(&INVITE_SECRET), &joiner, redemption)
-            .unwrap();
+    let signed = sign_invitation_redemption(
+        &invite_hybrid_signing_key(&INVITE_SECRET),
+        &joiner,
+        redemption,
+    )
+    .unwrap();
     std::fs::write(
         dir.join("invitation_redemption_v6.hex"),
         format!(

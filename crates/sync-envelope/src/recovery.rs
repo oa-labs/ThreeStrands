@@ -140,7 +140,10 @@ pub fn recovery_mldsa_seed(seed: &[u8; RECOVERY_SEED_LEN]) -> [u8; MLDSA_SEED_LE
 /// The recovery hybrid Ed25519 + ML-DSA-65 signing key derived from the
 /// recovery seed.
 pub fn recovery_hybrid_signing_key(seed: &[u8; RECOVERY_SEED_LEN]) -> HybridSigningKey {
-    HybridSigningKey::from_parts(recovery_ed25519_signing_key(seed), recovery_mldsa_seed(seed))
+    HybridSigningKey::from_parts(
+        recovery_ed25519_signing_key(seed),
+        recovery_mldsa_seed(seed),
+    )
 }
 
 #[cfg(test)]

@@ -575,13 +575,11 @@ impl Database {
                     params![org_id, logo],
                 )?;
             }
-            let record = tx
-                .query_row(
-                    &format!("SELECT {MANAGED_COLUMNS} FROM managed_org_channels WHERE org_id = ?1"),
-                    [org_id],
-                    managed_from_row,
-                )
-                ?;
+            let record = tx.query_row(
+                &format!("SELECT {MANAGED_COLUMNS} FROM managed_org_channels WHERE org_id = ?1"),
+                [org_id],
+                managed_from_row,
+            )?;
             tx.commit()?;
             Ok(record)
         })

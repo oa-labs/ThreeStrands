@@ -419,7 +419,8 @@ async fn save_taken_import_with(
             if let Some(channel) = code.channel.clone() {
                 let org_id_hex = hex_encode(code.org_id.as_slice());
                 let verify_key_hex = hex_encode(channel.verify_key.as_slice());
-                let mldsa_verify_key_hash_hex = channel.mldsa_verify_key_hash().map(|h| hex_encode(&h));
+                let mldsa_verify_key_hash_hex =
+                    channel.mldsa_verify_key_hash().map(|h| hex_encode(&h));
                 let read_key: Option<[u8; ORG_READ_KEY_LEN]> = channel.read_key();
 
                 // Phase 1: Check existing subscription and signing key off the async worker.
