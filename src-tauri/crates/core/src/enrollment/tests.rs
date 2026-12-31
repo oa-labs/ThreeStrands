@@ -11,7 +11,8 @@ use threestrands_sync_envelope::{
     protocol_marker_cid, seal_to_recipient, sign_device_head, sign_enrollment_grant,
     sign_key_rotation, try_open_sealed_box, verify_enrollment_grant, DeviceHead,
     DeviceId as EnvelopeDeviceId, EnrollmentGrant, KeyRotation, RequestId, RosterEntry,
-    RotationProof, SignedEnrollmentGrant, SignedKeyRotation, X25519PublicKey, PROTOCOL_MARKER,
+    RotationProof, SignedEnrollmentGrant, SignedKeyRotation, X25519PublicKey,
+    LEGACY_PROTOCOL_MARKERS, PROTOCOL_MARKER,
 };
 use threestrands_sync_protocol::EntityType;
 use threestrands_sync_transport::fake::FakeTransport;
@@ -2923,6 +2924,246 @@ async fn an_incomplete_scan_is_unknown_rather_than_empty() {
     let fake = Arc::new(FakeTransport::new("flaky"));
     fake.inject_transient_outage(1);
     let transports: Vec<Arc<dyn SyncTransport>> = vec![fake];
+    assert_eq!(
+        inspect_sync_space(&transports).await,
+        SyncSpacePresence::Unknown
+    );
+}
+
+struct InspectCountingTransport {
+    inner: Arc<FakeTransport>,
+    get_count: std::sync::atomic::AtomicUsize,
+    scan_count: std::sync::atomic::AtomicUsize,
+    transient_get_cid: std::sync::Mutex<Option<String>>,
+}
+
+impl InspectCountingTransport {
+    fn new(inner: Arc<FakeTransport>) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            get_count: std::sync::atomic::AtomicUsize::new(0),
+            scan_count: std::sync::atomic::AtomicUsize::new(0),
+            transient_get_cid: std::sync::Mutex::new(None),
+        })
+    }
+
+    fn gets(&self) -> usize {
+        self.get_count.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn scans(&self) -> usize {
+        self.scan_count.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn fail_get_transient(&self, cid: String) {
+        *self.transient_get_cid.lock().unwrap() = Some(cid);
+    }
+}
+
+#[async_trait::async_trait]
+impl SyncTransport for InspectCountingTransport {
+    fn instance_id(&self) -> threestrands_sync_transport::TransportInstanceId {
+        self.inner.instance_id()
+    }
+
+    fn capabilities(&self) -> threestrands_sync_transport::TransportCapabilities {
+        self.inner.capabilities()
+    }
+
+    async fn put_object(
+        &self,
+        cid: &TransportCid,
+        bytes: &[u8],
+    ) -> Result<
+        threestrands_sync_transport::ObjectLocator,
+        threestrands_sync_transport::TransportError,
+    > {
+        self.inner.put_object(cid, bytes).await
+    }
+
+    async fn get_object(
+        &self,
+        cid: &TransportCid,
+    ) -> Result<Vec<u8>, threestrands_sync_transport::TransportError> {
+        self.get_count
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.transient_get_cid.lock().unwrap().as_deref() == Some(cid.0.as_str()) {
+            return Err(threestrands_sync_transport::TransportError::Transient(
+                "injected marker outage".to_string(),
+            ));
+        }
+        self.inner.get_object(cid).await
+    }
+
+    async fn publish_head(
+        &self,
+        head: &threestrands_sync_envelope::SignedDeviceHead,
+    ) -> Result<threestrands_sync_transport::HeadLocator, threestrands_sync_transport::TransportError>
+    {
+        self.inner.publish_head(head).await
+    }
+
+    async fn resolve_heads(
+        &self,
+        known: &[threestrands_sync_transport::HeadLocator],
+    ) -> Result<
+        Vec<threestrands_sync_envelope::SignedDeviceHead>,
+        threestrands_sync_transport::TransportError,
+    > {
+        self.inner.resolve_heads(known).await
+    }
+
+    async fn scan(
+        &self,
+        cursor: Option<&str>,
+    ) -> Result<
+        Option<threestrands_sync_transport::ScanPage>,
+        threestrands_sync_transport::TransportError,
+    > {
+        self.scan_count
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.scan(cursor).await
+    }
+
+    async fn delete_object(
+        &self,
+        cid: &TransportCid,
+    ) -> Result<(), threestrands_sync_transport::TransportError> {
+        self.inner.delete_object(cid).await
+    }
+
+    async fn health(
+        &self,
+    ) -> Result<
+        threestrands_sync_transport::TransportHealth,
+        threestrands_sync_transport::TransportError,
+    > {
+        self.inner.health().await
+    }
+}
+
+async fn populate_dummy_objects(transport: &dyn SyncTransport, count: usize) {
+    for index in 0..count {
+        let bytes = format!("legacy-dummy-object-{index}");
+        let cid = TransportCid(compute_cid(bytes.as_bytes()));
+        transport.put_object(&cid, bytes.as_bytes()).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn inspecting_an_existing_protocol_6_connector_fetches_only_the_marker() {
+    let fake = Arc::new(FakeTransport::new("existing"));
+    let base: Vec<Arc<dyn SyncTransport>> = vec![fake.clone()];
+    let founder = Member::new();
+    begin_genesis(
+        &founder.database,
+        &founder.identity,
+        &founder.epoch_keys,
+        &base,
+        false,
+    )
+    .await
+    .unwrap();
+    populate_dummy_objects(fake.as_ref(), 50).await;
+
+    let counted = InspectCountingTransport::new(fake);
+    let transports: Vec<Arc<dyn SyncTransport>> = vec![counted.clone()];
+    assert_eq!(
+        inspect_sync_space(&transports).await,
+        SyncSpacePresence::Existing
+    );
+    assert_eq!(counted.gets(), 1);
+    assert_eq!(counted.scans(), 0);
+}
+
+#[tokio::test]
+async fn inspecting_an_empty_connector_checks_marker_and_one_scan_page() {
+    let counted = InspectCountingTransport::new(Arc::new(FakeTransport::new("empty")));
+    let transports: Vec<Arc<dyn SyncTransport>> = vec![counted.clone()];
+    assert_eq!(
+        inspect_sync_space(&transports).await,
+        SyncSpacePresence::None
+    );
+    assert_eq!(counted.gets(), 1);
+    assert_eq!(counted.scans(), 1);
+}
+
+#[tokio::test]
+async fn inspecting_legacy_protocol_markers_short_circuits_without_downloading_objects() {
+    for marker in LEGACY_PROTOCOL_MARKERS {
+        for paginated in [false, true] {
+            let fake = Arc::new(FakeTransport::new("legacy"));
+            populate_dummy_objects(fake.as_ref(), 50).await;
+            fake.put_object(&TransportCid(compute_cid(marker)), marker)
+                .await
+                .unwrap();
+            if paginated {
+                fake.set_page_size(10);
+            }
+            let counted = InspectCountingTransport::new(fake);
+            let transports: Vec<Arc<dyn SyncTransport>> = vec![counted.clone()];
+            assert_eq!(
+                inspect_sync_space(&transports).await,
+                SyncSpacePresence::Legacy
+            );
+            assert!(
+                counted.gets() <= 1 + LEGACY_PROTOCOL_MARKERS.len(),
+                "expected O(1) marker fetches (paginated={paginated}), got {}",
+                counted.gets()
+            );
+            assert_eq!(counted.scans(), 1);
+
+            let newcomer = Member::new();
+            let refused = begin_genesis(
+                &newcomer.database,
+                &newcomer.identity,
+                &newcomer.epoch_keys,
+                &transports,
+                false,
+            )
+            .await;
+            assert!(matches!(refused.unwrap_err(), EnrollmentError::LegacySpace));
+        }
+    }
+}
+
+#[tokio::test]
+async fn current_protocol_marker_takes_precedence_over_a_legacy_marker() {
+    let transports = fake_transports("both");
+    let v5_marker = b"threestrands-sync protocol 5\n";
+    publish_to_all(&transports, v5_marker).await;
+    publish_to_all(&transports, PROTOCOL_MARKER).await;
+    assert_eq!(
+        inspect_sync_space(&transports).await,
+        SyncSpacePresence::Existing
+    );
+}
+
+#[tokio::test]
+async fn an_s3_protocol_5_bucket_is_reported_as_legacy() {
+    use crate::s3_transport::fake_server::FakeS3Server;
+    let server = FakeS3Server::spawn().await;
+    let (transports, _) = shared_s3_transports(&server).await;
+    let v5_marker = b"threestrands-sync protocol 5\n";
+    publish_to_all(&transports, v5_marker).await;
+    populate_dummy_objects(transports[0].as_ref(), 20).await;
+
+    let engine = crate::replicated_sync::ReplicatedSync::new(Arc::new(Database::open_memory()));
+    let found = engine
+        .probe_s3(&server.config("group"), &FakeS3Server::credentials())
+        .await
+        .unwrap();
+    assert_eq!(found.space_presence, Some(SyncSpacePresence::Legacy));
+}
+
+#[tokio::test]
+async fn transient_failure_while_probing_legacy_markers_is_unknown() {
+    let fake = Arc::new(FakeTransport::new("flaky-legacy"));
+    populate_dummy_objects(fake.as_ref(), 20).await;
+    fake.set_page_size(10);
+    let counted = InspectCountingTransport::new(fake);
+    counted.fail_get_transient(compute_cid(LEGACY_PROTOCOL_MARKERS[0]));
+    let transports: Vec<Arc<dyn SyncTransport>> = vec![counted];
     assert_eq!(
         inspect_sync_space(&transports).await,
         SyncSpacePresence::Unknown

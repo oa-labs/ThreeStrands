@@ -20,7 +20,8 @@ use threestrands_sync_envelope::{
     sign_key_rotation, verify_device_head, verify_key_rotation, verify_rotation_anchor,
     verify_rotation_link, DeviceHead, DeviceId, EntityType, EnvelopeError, HybridSigningKey,
     KeyRotation, ObjectKind, OpenParams, ReplicaSnapshot, RosterEntry, RotationProof, SealParams,
-    SequenceEntry, SigningKey, SnapshotField, SnapshotValue, PROTOCOL_MARKER, PROTOCOL_VERSION,
+    SequenceEntry, SigningKey, SnapshotField, SnapshotValue, LEGACY_PROTOCOL_MARKERS,
+    PROTOCOL_MARKER, PROTOCOL_VERSION,
 };
 
 const SYNC_SPACE_ID: &[u8] = b"golden-vector-sync-space";
@@ -236,6 +237,16 @@ fn signed_head_encodes_to_the_frozen_bytes() {
 #[test]
 fn the_protocol_marker_names_protocol_6() {
     assert_eq!(PROTOCOL_MARKER, b"threestrands-sync protocol 6\n");
+    assert_eq!(
+        LEGACY_PROTOCOL_MARKERS,
+        &[
+            b"threestrands-sync protocol 5\n".as_slice(),
+            b"threestrands-sync protocol 4\n".as_slice(),
+            b"threestrands-sync protocol 3\n".as_slice(),
+            b"threestrands-sync protocol 2\n".as_slice(),
+        ]
+    );
+    assert!(!LEGACY_PROTOCOL_MARKERS.contains(&PROTOCOL_MARKER));
 }
 
 #[test]

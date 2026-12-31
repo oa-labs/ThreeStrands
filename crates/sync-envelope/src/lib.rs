@@ -112,21 +112,32 @@ pub use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519Stati
 use header::{build_aad, EnvelopeHeader, HEADER_LEN, MESSAGE_ID_LEN, NONCE_LEN, TAG_LEN};
 
 /// The exact bytes of the protocol marker: an ordinary content-addressed
-/// object every protocol-version-5 group stores on each of its connectors.
+/// object every protocol-version-6 group stores on each of its connectors.
 /// Its presence is how a device tells a group it can join from one created
 /// by an earlier, incompatible build — the key rotation objects every
 /// version publishes look alike.
 ///
-/// Protocol 5 adds the hybrid X25519 + ML-KEM-768 sealed box (see
-/// [`crate::crypto::seal_to_recipient`]) and the mandatory ML-KEM public
-/// key fields on enrollment objects. A protocol-4 group's rotations carry
-/// neither, so a recovery-phrase join could never trust them.
+/// Protocol 6 adds hybrid Ed25519 + ML-DSA-65 signatures across sealed
+/// objects, device heads, enrollment objects, key rotations, and join codes.
+/// Earlier protocol groups carry neither, so they can never be trusted or
+/// joined by a Protocol 6 device.
 pub const PROTOCOL_MARKER: &[u8] = b"threestrands-sync protocol 6\n";
 
 /// The CID of [`PROTOCOL_MARKER`].
 pub fn protocol_marker_cid() -> String {
     compute_cid(PROTOCOL_MARKER)
 }
+
+/// Protocol markers written by earlier, incompatible sync protocols
+/// (Protocols 2–5), newest first. Space inspection probes these directly
+/// so a connector populated by an older protocol is recognized in O(1)
+/// requests without downloading every object in the bucket.
+pub const LEGACY_PROTOCOL_MARKERS: &[&[u8]] = &[
+    b"threestrands-sync protocol 5\n",
+    b"threestrands-sync protocol 4\n",
+    b"threestrands-sync protocol 3\n",
+    b"threestrands-sync protocol 2\n",
+];
 
 /// What every sealed object's plaintext body is: the canonical body and
 /// its author's signature over `domain || message_id || canonical(body)`,

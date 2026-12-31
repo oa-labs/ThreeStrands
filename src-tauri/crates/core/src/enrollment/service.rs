@@ -5,6 +5,8 @@
 use std::sync::Arc;
 
 use chrono::Utc;
+use futures::future::join_all;
+use futures::stream::{self, StreamExt};
 use serde::Serialize;
 use serde_bytes::ByteBuf;
 use threestrands_sync_envelope::limits::{MLDSA_PUBLIC_KEY_LEN, MLKEM_PUBLIC_KEY_LEN};
@@ -22,7 +24,7 @@ use threestrands_sync_envelope::{
     EnrollmentRequest, HybridVerifyingKey, KeyRotation, RequestId, RosterEntry, RotationProof,
     SignedEnrollmentGrant, SignedEnrollmentRequest, SignedKeyRotation, X25519PublicKey,
 };
-use threestrands_sync_envelope::{protocol_marker_cid, PROTOCOL_MARKER};
+use threestrands_sync_envelope::{protocol_marker_cid, LEGACY_PROTOCOL_MARKERS, PROTOCOL_MARKER};
 use threestrands_sync_transport::{Cid as TransportCid, SyncTransport, TransportError};
 
 use crate::db::{Database, DatabaseError, DbResult};
@@ -126,19 +128,25 @@ pub(super) async fn publish_to_all(transports: &[Arc<dyn SyncTransport>], bytes:
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SyncSpacePresence {
-    /// A self-consistently signed key-rotation object exists on at least
-    /// one transport, so another device already started a space here.
+    /// The current protocol marker or a self-consistently signed Protocol 6
+    /// key-rotation object paired with that marker exists on at least one
+    /// transport, so another device already started a space here.
     Existing,
-    /// Every transport was scanned completely and none holds a rotation.
+    /// Every transport was checked completely and holds neither a protocol
+    /// marker nor a self-consistently signed key rotation.
     None,
-    /// No transport is configured, or at least one could not be scanned
-    /// completely, and no rotation was found on the ones that could.
+    /// No transport is configured, or at least one could not be checked
+    /// completely, and no current or legacy space was found on the ones
+    /// that could.
     Unknown,
-    /// A rotation exists but the protocol marker doesn't: a group created
-    /// by an earlier test build, which this version can neither join nor
-    /// share a connector with.
+    /// A legacy protocol marker (Protocols 2–5) exists without the current
+    /// marker, or a self-consistent rotation exists without the current
+    /// marker: a group created by an earlier test build, which this version
+    /// can neither join nor share a connector with.
     Legacy,
 }
+
+const INSPECT_FETCH_CONCURRENCY: usize = 16;
 
 pub const EXISTING_SPACE_REFUSAL: &str =
     "A sync group already exists in this connector. Join it with a join code, its recovery phrase, or approval from another device, or confirm that you want a separate new group.";
@@ -178,27 +186,85 @@ pub async fn inspect_sync_space(transports: &[Arc<dyn SyncTransport>]) -> SyncSp
     }
 }
 
-/// Scans one transport until it finds a self-consistent rotation, then
-/// asks whether the protocol marker is there too. Only a definite absence
-/// counts as a legacy group; a marker that can't be fetched for any other
-/// reason is unknown, never legacy, so a flaky connector is never mistaken
-/// for one to delete.
+/// Inspects one transport using marker-first checks before falling back to
+/// scanning objects with bounded concurrency:
+/// 1. Check the current Protocol 6 marker CID directly (1 `GET`).
+/// 2. Check the first scan page (empty short-circuit) and probe legacy
+///    protocol markers (Protocols 2–5) in parallel. On a single complete
+///    page, only probe legacy markers whose CID appears in the listing.
+/// 3. If neither marker was found, fall back to a bounded-concurrency scan
+///    for a self-consistent Protocol 6 rotation (covering markerless legacy
+///    groups and mid-sync shared folders).
+///
+/// Only a definite absence counts as empty or legacy; any unexpected
+/// marker bytes or non-`NotFound` fetch error yields `Unknown` so a flaky
+/// connector is never mistaken for one to delete.
 async fn inspect_transport(transport: &dyn SyncTransport) -> TransportSpace {
+    let current_marker_cid = TransportCid(protocol_marker_cid());
+    match transport.get_object(&current_marker_cid).await {
+        Ok(marker) if marker == PROTOCOL_MARKER => return TransportSpace::Current,
+        Ok(_) => return TransportSpace::Unknown,
+        Err(TransportError::NotFound) => {}
+        Err(_) => return TransportSpace::Unknown,
+    }
+
+    let first_page = match transport.scan(None).await {
+        Ok(Some(page)) => {
+            if page.objects.is_empty() && page.next_cursor.is_none() {
+                return TransportSpace::Empty;
+            }
+            Some(page)
+        }
+        Ok(None) => None,
+        Err(_) => return TransportSpace::Unknown,
+    };
+
+    let legacy_markers: Vec<(TransportCid, &[u8])> = LEGACY_PROTOCOL_MARKERS
+        .iter()
+        .copied()
+        .map(|marker| (TransportCid(compute_cid(marker)), marker))
+        .collect();
+    let single_complete_page = first_page
+        .as_ref()
+        .filter(|page| page.next_cursor.is_none());
+    let markers_to_probe: Vec<(TransportCid, &[u8])> = match single_complete_page {
+        Some(page) => legacy_markers
+            .into_iter()
+            .filter(|(cid, _)| page.objects.iter().any(|locator| locator.cid == *cid))
+            .collect(),
+        None => legacy_markers,
+    };
+
     let mut incomplete = false;
-    let mut cursor: Option<String> = None;
-    loop {
-        let page = match transport.scan(cursor.as_deref()).await {
-            Ok(Some(page)) => page,
-            Ok(None) => break,
-            Err(_) => return TransportSpace::Unknown,
-        };
-        for locator in &page.objects {
-            match transport.get_object(&locator.cid).await {
+    let marker_futs: Vec<_> = markers_to_probe
+        .iter()
+        .map(|(cid, _)| transport.get_object(cid))
+        .collect();
+    let marker_results = join_all(marker_futs).await;
+    for (result, (_, expected)) in marker_results.into_iter().zip(markers_to_probe.iter()) {
+        match result {
+            Ok(bytes) if bytes.as_slice() == *expected => return TransportSpace::Legacy,
+            Ok(_) => incomplete = true,
+            Err(TransportError::NotFound) => {}
+            Err(_) => incomplete = true,
+        }
+    }
+
+    let mut next_page = first_page;
+    while let Some(page) = next_page {
+        let cids: Vec<TransportCid> = page
+            .objects
+            .iter()
+            .map(|locator| locator.cid.clone())
+            .collect();
+        let mut fetches = stream::iter(cids)
+            .map(|cid| async move { transport.get_object(&cid).await })
+            .buffer_unordered(INSPECT_FETCH_CONCURRENCY);
+        while let Some(result) = fetches.next().await {
+            match result {
                 Ok(bytes) if is_self_consistent_rotation(&bytes) => {
-                    return match transport
-                        .get_object(&TransportCid(protocol_marker_cid()))
-                        .await
-                    {
+                    drop(fetches);
+                    return match transport.get_object(&current_marker_cid).await {
                         Ok(marker) if marker == PROTOCOL_MARKER => TransportSpace::Current,
                         Err(TransportError::NotFound) => TransportSpace::Legacy,
                         _ => TransportSpace::Unknown,
@@ -208,10 +274,14 @@ async fn inspect_transport(transport: &dyn SyncTransport) -> TransportSpace {
                 Err(_) => incomplete = true,
             }
         }
-        cursor = page.next_cursor;
-        if cursor.is_none() {
-            break;
-        }
+        drop(fetches);
+        next_page = match page.next_cursor {
+            Some(cursor) => match transport.scan(Some(&cursor)).await {
+                Ok(page) => page,
+                Err(_) => return TransportSpace::Unknown,
+            },
+            None => None,
+        };
     }
     if incomplete {
         TransportSpace::Unknown
