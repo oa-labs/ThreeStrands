@@ -548,11 +548,17 @@ async fn check_replica_rename_after_server_change(recreate_source: bool) {
     b.set_beta_features_enabled(true).unwrap();
     let a_id = a.local_sync_device_id().unwrap();
     let b_id = b.local_sync_device_id().unwrap();
-    use threestrands_sync_envelope::SigningKey;
-    a.trust_device_public_key(&b_id, &SigningKey::from_bytes(&[2; 32]).verifying_key())
-        .unwrap();
-    b.trust_device_public_key(&a_id, &SigningKey::from_bytes(&[1; 32]).verifying_key())
-        .unwrap();
+    use threestrands_sync_envelope::{HybridSigningKey, SigningKey};
+    a.trust_device_public_key(
+        &b_id,
+        &HybridSigningKey::from_parts(SigningKey::from_bytes(&[2; 32]), [2; 32]).verifying_key(),
+    )
+    .unwrap();
+    b.trust_device_public_key(
+        &a_id,
+        &HybridSigningKey::from_parts(SigningKey::from_bytes(&[1; 32]), [1; 32]).verifying_key(),
+    )
+    .unwrap();
     a.reconcile_replicated_sync_backlog().unwrap();
     exchange_label_replica(a, b);
 

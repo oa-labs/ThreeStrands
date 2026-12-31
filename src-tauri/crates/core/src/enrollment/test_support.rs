@@ -10,7 +10,8 @@ use super::crypto::EpochKeyStore;
 use super::EnrollmentResult;
 use crate::db::Database;
 use crate::replicated_sync::{
-    mlkem_public_bytes, x25519_public_bytes, DeviceIdentity, LocalKeys, SPACE_ID,
+    mldsa_public_bytes, mlkem_public_bytes, x25519_public_bytes, DeviceIdentity, LocalKeys,
+    SPACE_ID,
 };
 
 /// Builds a synthetic device identity directly, exactly as `test_keys`
@@ -25,17 +26,27 @@ pub fn test_identity(database: &Database) -> DeviceIdentity {
     };
     let signing_key = SigningKey::generate(&mut threestrands_sync_envelope::os_rng());
     let verifying_key = signing_key.verifying_key();
+    let mldsa_seed = threestrands_sync_envelope::generate_mldsa_seed();
+    let mldsa_public = mldsa_public_bytes(&mldsa_seed);
     let mut x25519_secret = [0u8; 32];
     threestrands_sync_envelope::os_rng().fill_bytes(&mut x25519_secret);
     let mlkem_seed = threestrands_sync_envelope::generate_mlkem_seed();
     let x25519_public = x25519_public_bytes(&x25519_secret);
     let mlkem_public = mlkem_public_bytes(&mlkem_seed);
     database
-        .trust_device_keys(&device_id, &verifying_key, &x25519_public, &mlkem_public)
+        .trust_device_keys(
+            &device_id,
+            &verifying_key,
+            &x25519_public,
+            &mlkem_public,
+            &mldsa_public,
+        )
         .unwrap();
     DeviceIdentity {
         signing_key,
         verifying_key,
+        mldsa_seed,
+        mldsa_public,
         x25519_secret,
         mlkem_seed,
         mlkem_public,
@@ -99,7 +110,7 @@ pub fn local_keys_for(
         .map(|(epoch, key)| (*epoch, *key))
         .collect();
     LocalKeys {
-        signing_key: identity.signing_key.clone(),
+        signing_key: identity.hybrid_signing_key(),
         k_epoch,
         key_epoch: active_epoch,
         earlier_epoch_keys,

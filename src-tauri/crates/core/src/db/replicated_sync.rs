@@ -8,10 +8,10 @@ use chrono::Utc;
 use rusqlite::{params, OptionalExtension, Transaction};
 use serde_json::Value;
 use threestrands_sync_core::EntityType;
-use threestrands_sync_envelope::limits::MLKEM_PUBLIC_KEY_LEN;
+use threestrands_sync_envelope::limits::{MLDSA_PUBLIC_KEY_LEN, MLKEM_PUBLIC_KEY_LEN};
 use threestrands_sync_envelope::{
-    compute_cid, protocol_marker_cid, DeviceHead, DeviceId as EnvelopeDeviceId, VerifyingKey,
-    PROTOCOL_MARKER,
+    compute_cid, protocol_marker_cid, DeviceHead, DeviceId as EnvelopeDeviceId, HybridVerifyingKey,
+    VerifyingKey, PROTOCOL_MARKER,
 };
 use threestrands_sync_transport::TransportInstanceId;
 
@@ -104,13 +104,17 @@ impl Database {
     pub fn trust_device_public_key(
         &self,
         device_id: &[u8; 16],
-        verifying_key: &VerifyingKey,
+        verifying_key: &HybridVerifyingKey,
     ) -> DbResult<()> {
         self.with_connection(|connection| {
             connection.execute(
-                "INSERT INTO sync_devices(device_id, public_key, status) VALUES (?1,?2,'active')
-                 ON CONFLICT(device_id) DO UPDATE SET public_key=excluded.public_key",
-                params![encode_id(device_id), verifying_key.to_bytes().to_vec()],
+                "INSERT INTO sync_devices(device_id, public_key, mldsa_public, status) VALUES (?1,?2,?3,'active')
+                 ON CONFLICT(device_id) DO UPDATE SET public_key=excluded.public_key, mldsa_public=excluded.mldsa_public",
+                params![
+                    encode_id(device_id),
+                    verifying_key.ed25519().to_bytes().to_vec(),
+                    verifying_key.mldsa_bytes().to_vec(),
+                ],
             )?;
             Ok(())
         })
@@ -125,12 +129,13 @@ impl Database {
         verifying_key: &VerifyingKey,
         x25519_public: &[u8; 32],
         mlkem_public: &[u8; MLKEM_PUBLIC_KEY_LEN],
+        mldsa_public: &[u8; MLDSA_PUBLIC_KEY_LEN],
     ) -> DbResult<()> {
         self.with_connection(|connection| {
             connection.execute(
-                "INSERT INTO sync_devices(device_id, public_key, x25519_public, mlkem_public, status) VALUES (?1,?2,?3,?4,'active')
-                 ON CONFLICT(device_id) DO UPDATE SET public_key=excluded.public_key, x25519_public=excluded.x25519_public, mlkem_public=excluded.mlkem_public, status='active'",
-                params![encode_id(device_id), verifying_key.to_bytes().to_vec(), x25519_public.to_vec(), mlkem_public.to_vec()],
+                "INSERT INTO sync_devices(device_id, public_key, x25519_public, mlkem_public, mldsa_public, status) VALUES (?1,?2,?3,?4,?5,'active')
+                 ON CONFLICT(device_id) DO UPDATE SET public_key=excluded.public_key, x25519_public=excluded.x25519_public, mlkem_public=excluded.mlkem_public, mldsa_public=excluded.mldsa_public, status='active'",
+                params![encode_id(device_id), verifying_key.to_bytes().to_vec(), x25519_public.to_vec(), mlkem_public.to_vec(), mldsa_public.to_vec()],
             )?;
             Ok(())
         })
@@ -149,13 +154,14 @@ impl Database {
         verifying_key: &VerifyingKey,
         x25519_public: &[u8; 32],
         mlkem_public: &[u8; MLKEM_PUBLIC_KEY_LEN],
+        mldsa_public: &[u8; MLDSA_PUBLIC_KEY_LEN],
     ) -> DbResult<()> {
         self.with_connection(|connection| {
             connection.execute(
-                "INSERT INTO sync_devices(device_id, public_key, x25519_public, mlkem_public, status) VALUES (?1,?2,?3,?4,'active')
-                 ON CONFLICT(device_id) DO UPDATE SET public_key=excluded.public_key, x25519_public=excluded.x25519_public, mlkem_public=excluded.mlkem_public, status='active'
+                "INSERT INTO sync_devices(device_id, public_key, x25519_public, mlkem_public, mldsa_public, status) VALUES (?1,?2,?3,?4,?5,'active')
+                 ON CONFLICT(device_id) DO UPDATE SET public_key=excluded.public_key, x25519_public=excluded.x25519_public, mlkem_public=excluded.mlkem_public, mldsa_public=excluded.mldsa_public, status='active'
                  WHERE sync_devices.status <> 'revoked'",
-                params![encode_id(device_id), verifying_key.to_bytes().to_vec(), x25519_public.to_vec(), mlkem_public.to_vec()],
+                params![encode_id(device_id), verifying_key.to_bytes().to_vec(), x25519_public.to_vec(), mlkem_public.to_vec(), mldsa_public.to_vec()],
             )?;
             Ok(())
         })
@@ -175,53 +181,63 @@ impl Database {
         })
     }
 
-    /// The public key this database holds for `device_id_hex`, revoked or
-    /// not. Note attachments use it: a file's objects are pinned by CID in a
-    /// snapshot an active device vouched for, so a file sealed before its
-    /// device was removed stays readable.
-    pub fn device_verifying_key(&self, device_id_hex: &str) -> DbResult<Option<VerifyingKey>> {
-        let bytes: Option<Vec<u8>> = self.with_connection(|connection| {
+    /// The hybrid verifying key this database holds for `device_id_hex`,
+    /// revoked or not. Note attachments use it: a file's objects are pinned by
+    /// CID in a snapshot an active device vouched for, so a file sealed before
+    /// its device was removed stays readable.
+    pub fn device_verifying_key(
+        &self,
+        device_id_hex: &str,
+    ) -> DbResult<Option<HybridVerifyingKey>> {
+        let row: Option<(Vec<u8>, Vec<u8>)> = self.with_connection(|connection| {
             Ok(connection
                 .query_row(
-                    "SELECT public_key FROM sync_devices WHERE device_id=?1 AND public_key IS NOT NULL",
+                    "SELECT public_key, mldsa_public FROM sync_devices WHERE device_id=?1 AND public_key IS NOT NULL AND mldsa_public IS NOT NULL",
                     params![device_id_hex],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?)
         })?;
-        bytes
-            .map(|bytes| {
-                let key: [u8; 32] = bytes
-                    .try_into()
-                    .map_err(|_| DatabaseError::corrupt("Stored device public key is invalid"))?;
-                VerifyingKey::from_bytes(&key)
-                    .map_err(|_| DatabaseError::corrupt("Stored device public key is invalid"))
-            })
-            .transpose()
+        row.map(|(ed_bytes, ml_bytes)| {
+            let ed_array: [u8; 32] = ed_bytes
+                .try_into()
+                .map_err(|_| DatabaseError::corrupt("Stored device public key is invalid"))?;
+            let ml_array: [u8; MLDSA_PUBLIC_KEY_LEN] = ml_bytes
+                .try_into()
+                .map_err(|_| DatabaseError::corrupt("Stored device ML-DSA key is invalid"))?;
+            HybridVerifyingKey::from_bytes(&ed_array, &ml_array)
+                .map_err(|_| DatabaseError::corrupt("Stored device hybrid public key is invalid"))
+        })
+        .transpose()
     }
 
-    /// Every device this local database currently trusts a public key for
-    /// and considers active (not revoked).
-    pub fn known_device_roster(&self) -> DbResult<Vec<(EnvelopeDeviceId, VerifyingKey)>> {
-        let rows: Vec<(String, Vec<u8>)> = self.with_connection(|connection| {
+    /// Every device this local database currently trusts a hybrid public key
+    /// for and considers active (not revoked).
+    pub fn known_device_roster(&self) -> DbResult<Vec<(EnvelopeDeviceId, HybridVerifyingKey)>> {
+        let rows: Vec<(String, Vec<u8>, Vec<u8>)> = self.with_connection(|connection| {
             let mut statement = connection.prepare(
-                "SELECT device_id, public_key FROM sync_devices WHERE public_key IS NOT NULL AND status='active'",
+                "SELECT device_id, public_key, mldsa_public FROM sync_devices WHERE public_key IS NOT NULL AND mldsa_public IS NOT NULL AND status='active'",
             )?;
             let rows = statement
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(rows)
         })?;
         rows.into_iter()
-            .map(|(device_id_hex, key_bytes)| {
+            .map(|(device_id_hex, ed_bytes, ml_bytes)| {
                 let device_id = EnvelopeDeviceId::from_bytes(
                     decode_id(&device_id_hex).map_err(DatabaseError::Corrupt)?,
                 );
-                let key_array: [u8; 32] = key_bytes
+                let ed_array: [u8; 32] = ed_bytes
                     .try_into()
                     .map_err(|_| DatabaseError::corrupt("Stored device public key is invalid"))?;
-                let verifying_key = VerifyingKey::from_bytes(&key_array)
-                    .map_err(|_| DatabaseError::corrupt("Stored device public key is invalid"))?;
+                let ml_array: [u8; MLDSA_PUBLIC_KEY_LEN] = ml_bytes
+                    .try_into()
+                    .map_err(|_| DatabaseError::corrupt("Stored device ML-DSA key is invalid"))?;
+                let verifying_key =
+                    HybridVerifyingKey::from_bytes(&ed_array, &ml_array).map_err(|_| {
+                        DatabaseError::corrupt("Stored device hybrid public key is invalid")
+                    })?;
                 Ok((device_id, verifying_key))
             })
             .collect()

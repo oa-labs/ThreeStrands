@@ -1,7 +1,6 @@
 use super::*;
 use crate::test_util::TempDir;
-use threestrands_sync_envelope::os_rng;
-use threestrands_sync_envelope::{sign_device_head, DeviceHead, SigningKey};
+use threestrands_sync_envelope::{sign_device_head, DeviceHead, HybridSigningKey};
 use threestrands_sync_transport::conformance;
 use uuid::Uuid;
 
@@ -28,7 +27,7 @@ async fn a_corpus_copied_byte_for_byte_bootstraps_identically() {
     let cid = Cid::for_bytes(&bytes);
     source.put_object(&cid, &bytes).await.unwrap();
 
-    let signing_key = SigningKey::generate(&mut os_rng());
+    let signing_key = HybridSigningKey::generate();
     let head = DeviceHead {
         sync_space_id: b"space".to_vec(),
         device_id: DeviceId::from_bytes([3u8; 16]),

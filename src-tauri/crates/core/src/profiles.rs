@@ -1164,6 +1164,10 @@ fn clear_profile_keychain_entries(scope: &KeychainScope, target_dir: &Path) -> R
             KeychainDomain::ReplicatedSync,
             "device-mlkem-seed".to_string(),
         ),
+        (
+            KeychainDomain::ReplicatedSync,
+            "device-mldsa-seed".to_string(),
+        ),
     ];
     for provider in [
         "openai",

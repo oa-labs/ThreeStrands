@@ -8,7 +8,9 @@ use std::collections::BTreeSet;
 use chrono::Utc;
 use rusqlite::{params, OptionalExtension};
 use serde_bytes::ByteBuf;
-use threestrands_sync_envelope::limits::{MAX_EARLIER_EPOCH_KEYS, MLKEM_PUBLIC_KEY_LEN};
+use threestrands_sync_envelope::limits::{
+    MAX_EARLIER_EPOCH_KEYS, MLDSA_PUBLIC_KEY_LEN, MLKEM_PUBLIC_KEY_LEN,
+};
 use threestrands_sync_envelope::{
     decode_signed_enrollment_grant, enrollment_fingerprint, DeviceId as EnvelopeDeviceId,
     RosterEntry,
@@ -21,9 +23,19 @@ use crate::enrollment::{
 };
 use crate::replicated_sync::{decode_id, SPACE_ID};
 
-pub type RecoveryPublicKeys = ([u8; 32], [u8; 32], [u8; MLKEM_PUBLIC_KEY_LEN]);
-type RawRecoveryPublicKeyRow = (Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>);
-type UnresolvedRequest = (String, Vec<u8>, Vec<u8>, Vec<u8>);
+pub type RecoveryPublicKeys = (
+    [u8; 32],
+    [u8; 32],
+    [u8; MLKEM_PUBLIC_KEY_LEN],
+    [u8; MLDSA_PUBLIC_KEY_LEN],
+);
+type RawRecoveryPublicKeyRow = (
+    Option<Vec<u8>>,
+    Option<Vec<u8>>,
+    Option<Vec<u8>>,
+    Option<Vec<u8>>,
+);
+type UnresolvedRequest = (String, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>);
 
 pub fn default_device_name() -> String {
     let hostname = gethostname::gethostname()
@@ -121,6 +133,7 @@ impl Database {
                         &entry.ed25519_public,
                         roster_entry_x25519(&entry).ok()?.as_slice(),
                         &entry.mlkem_public,
+                        &entry.mldsa_public,
                     ))
                 })
                 .unwrap_or_else(|| "(unavailable)".to_string());
@@ -386,7 +399,7 @@ impl Database {
                  fetch_attempts=0, fetch_after=NULL, fetch_error=NULL;",
         )?;
         tx.execute(
-            "UPDATE sync_spaces SET active_epoch=0, lamport=0, recovery_public_key=NULL, recovery_x25519_public=NULL, recovery_mlkem_public=NULL, last_error=NULL WHERE id=?1",
+            "UPDATE sync_spaces SET active_epoch=0, lamport=0, recovery_public_key=NULL, recovery_x25519_public=NULL, recovery_mlkem_public=NULL, recovery_mldsa_public=NULL, last_error=NULL WHERE id=?1",
             params![SPACE_ID],
         )
         ?;
@@ -414,7 +427,7 @@ impl Database {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         let connection = self.connection()?;
         let mut devices = connection.prepare(
-            "SELECT device_id, public_key, x25519_public, mlkem_public, status FROM sync_devices ORDER BY device_id",
+            "SELECT device_id, public_key, x25519_public, mlkem_public, mldsa_public, status FROM sync_devices ORDER BY device_id",
         )?;
         let rows = devices.query_map([], |row| {
             Ok((
@@ -422,20 +435,22 @@ impl Database {
                 row.get::<_, Option<Vec<u8>>>(1)?,
                 row.get::<_, Option<Vec<u8>>>(2)?,
                 row.get::<_, Option<Vec<u8>>>(3)?,
-                row.get::<_, String>(4)?,
+                row.get::<_, Option<Vec<u8>>>(4)?,
+                row.get::<_, String>(5)?,
             ))
         })?;
         for row in rows {
             row?.hash(&mut hasher);
         }
         let mut invitations = connection.prepare(
-            "SELECT invitation_cid, direction, invite_ed25519_public FROM replicated_sync_invitations ORDER BY invitation_cid",
+            "SELECT invitation_cid, direction, invite_ed25519_public, invite_mldsa_public FROM replicated_sync_invitations ORDER BY invitation_cid",
         )?;
         let rows = invitations.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, Option<Vec<u8>>>(2)?,
+                row.get::<_, Option<Vec<u8>>>(3)?,
             ))
         })?;
         for row in rows {
@@ -501,10 +516,17 @@ impl Database {
         ed25519_public: &[u8; 32],
         x25519_public: &[u8; 32],
         mlkem_public: &[u8; MLKEM_PUBLIC_KEY_LEN],
+        mldsa_public: &[u8; MLDSA_PUBLIC_KEY_LEN],
     ) -> DbResult<()> {
         self.connection()?.execute(
-            "UPDATE sync_spaces SET recovery_public_key=?2, recovery_x25519_public=?3, recovery_mlkem_public=?4 WHERE id=?1",
-            params![SPACE_ID, ed25519_public.to_vec(), x25519_public.to_vec(), mlkem_public.to_vec()],
+            "UPDATE sync_spaces SET recovery_public_key=?2, recovery_x25519_public=?3, recovery_mlkem_public=?4, recovery_mldsa_public=?5 WHERE id=?1",
+            params![
+                SPACE_ID,
+                ed25519_public.to_vec(),
+                x25519_public.to_vec(),
+                mlkem_public.to_vec(),
+                mldsa_public.to_vec(),
+            ],
         )?;
         Ok(())
     }
@@ -513,15 +535,17 @@ impl Database {
         let row: Option<RawRecoveryPublicKeyRow> = self
             .connection()?
             .query_row(
-                "SELECT recovery_public_key, recovery_x25519_public, recovery_mlkem_public FROM sync_spaces WHERE id=?1",
+                "SELECT recovery_public_key, recovery_x25519_public, recovery_mlkem_public, recovery_mldsa_public FROM sync_spaces WHERE id=?1",
                 params![SPACE_ID],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()?;
-        let Some((ed25519, x25519, mlkem)) = row else {
+        let Some((ed25519, x25519, mlkem, mldsa)) = row else {
             return Ok(None);
         };
-        let (Some(ed25519), Some(x25519), Some(mlkem)) = (ed25519, x25519, mlkem) else {
+        let (Some(ed25519), Some(x25519), Some(mlkem), Some(mldsa)) =
+            (ed25519, x25519, mlkem, mldsa)
+        else {
             return Ok(None);
         };
         let ed25519: [u8; 32] = ed25519
@@ -533,7 +557,10 @@ impl Database {
         let mlkem: [u8; MLKEM_PUBLIC_KEY_LEN] = mlkem
             .try_into()
             .map_err(|_| DatabaseError::corrupt("Invalid stored recovery ML-KEM key"))?;
-        Ok(Some((ed25519, x25519, mlkem)))
+        let mldsa: [u8; MLDSA_PUBLIC_KEY_LEN] = mldsa
+            .try_into()
+            .map_err(|_| DatabaseError::corrupt("Invalid stored recovery ML-DSA key"))?;
+        Ok(Some((ed25519, x25519, mlkem, mldsa)))
     }
 
     /// Every device this local database knows about, active *or* revoked —
@@ -543,10 +570,12 @@ impl Database {
     /// omission, which a device that missed the rotation could not do.
     pub fn full_roster_snapshot(&self) -> DbResult<Vec<RosterEntry>> {
         let connection = self.connection()?;
-        let mut statement = connection
-            .prepare("SELECT device_id, public_key, x25519_public, mlkem_public, status FROM sync_devices WHERE public_key IS NOT NULL AND x25519_public IS NOT NULL AND mlkem_public IS NOT NULL")
-            ?;
-        let rows: Vec<(String, Vec<u8>, Vec<u8>, Vec<u8>, String)> = statement
+        let mut statement = connection.prepare(
+            "SELECT device_id, public_key, x25519_public, mlkem_public, mldsa_public, status
+             FROM sync_devices
+             WHERE public_key IS NOT NULL AND x25519_public IS NOT NULL AND mlkem_public IS NOT NULL AND mldsa_public IS NOT NULL",
+        )?;
+        let rows: Vec<(String, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, String)> = statement
             .query_map([], |row| {
                 Ok((
                     row.get(0)?,
@@ -554,11 +583,12 @@ impl Database {
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
+                    row.get(5)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
         rows.into_iter()
-            .map(|(device_id_hex, ed25519, x25519, mlkem, status)| {
+            .map(|(device_id_hex, ed25519, x25519, mlkem, mldsa, status)| {
                 Ok(RosterEntry {
                     device_id: EnvelopeDeviceId::from_bytes(
                         decode_id(&device_id_hex).map_err(DatabaseError::Corrupt)?,
@@ -566,6 +596,7 @@ impl Database {
                     ed25519_public: ByteBuf::from(ed25519),
                     x25519_public: ByteBuf::from(x25519),
                     mlkem_public: ByteBuf::from(mlkem),
+                    mldsa_public: ByteBuf::from(mldsa),
                     status,
                 })
             })
@@ -576,6 +607,7 @@ impl Database {
 
     /// Records a request this device sent (`outgoing`) or received
     /// (`incoming`) as pending, unless it is already known.
+    #[allow(clippy::too_many_arguments)]
     pub fn record_enrollment_request(
         &self,
         direction: &str,
@@ -584,13 +616,14 @@ impl Database {
         ed25519_public: &[u8],
         x25519_public: &[u8],
         mlkem_public: &[u8],
+        mldsa_public: &[u8],
         fingerprint: &str,
     ) -> DbResult<()> {
         self.connection()?.execute(
-            "INSERT INTO replicated_sync_enrollment_requests(request_id, direction, device_id, ed25519_public, x25519_public, mlkem_public, fingerprint, status, created_at)
-             VALUES (?1,?8,?2,?3,?4,?5,?6,'pending',?7)
+            "INSERT INTO replicated_sync_enrollment_requests(request_id, direction, device_id, ed25519_public, x25519_public, mlkem_public, mldsa_public, fingerprint, status, created_at)
+             VALUES (?1,?9,?2,?3,?4,?5,?6,?7,'pending',?8)
              ON CONFLICT(request_id) DO NOTHING",
-            params![request_id, device_id, ed25519_public, x25519_public, mlkem_public, fingerprint, Utc::now().to_rfc3339(), direction],
+            params![request_id, device_id, ed25519_public, x25519_public, mlkem_public, mldsa_public, fingerprint, Utc::now().to_rfc3339(), direction],
         )?;
         Ok(())
     }
@@ -603,7 +636,7 @@ impl Database {
         Ok(self
             .connection()?
             .query_row(
-                "SELECT device_id, ed25519_public, x25519_public, mlkem_public FROM replicated_sync_enrollment_requests
+                "SELECT device_id, ed25519_public, x25519_public, mlkem_public, mldsa_public FROM replicated_sync_enrollment_requests
                  WHERE request_id=?1 AND direction='incoming' AND status IN ('pending','rejected')",
                 params![request_id],
                 |row| {
@@ -612,6 +645,7 @@ impl Database {
                         row.get(1)?,
                         row.get(2)?,
                         row.get::<_, Option<Vec<u8>>>(3)?.unwrap_or_default(),
+                        row.get::<_, Option<Vec<u8>>>(4)?.unwrap_or_default(),
                     ))
                 },
             )
@@ -619,12 +653,9 @@ impl Database {
     }
 
     /// The requester of an incoming request still pending.
-    pub fn pending_incoming_request(
-        &self,
-        request_id: &str,
-    ) -> DbResult<(String, Vec<u8>, Vec<u8>, Vec<u8>)> {
+    pub fn pending_incoming_request(&self, request_id: &str) -> DbResult<UnresolvedRequest> {
         Ok(self.connection()?.query_row(
-            "SELECT device_id, ed25519_public, x25519_public, mlkem_public FROM replicated_sync_enrollment_requests WHERE request_id=?1 AND direction='incoming' AND status='pending'",
+            "SELECT device_id, ed25519_public, x25519_public, mlkem_public, mldsa_public FROM replicated_sync_enrollment_requests WHERE request_id=?1 AND direction='incoming' AND status='pending'",
             params![request_id],
             |row| {
                 Ok((
@@ -632,6 +663,7 @@ impl Database {
                     row.get(1)?,
                     row.get(2)?,
                     row.get::<_, Option<Vec<u8>>>(3)?.unwrap_or_default(),
+                    row.get::<_, Option<Vec<u8>>>(4)?.unwrap_or_default(),
                 ))
             },
         )?)
@@ -647,6 +679,7 @@ impl Database {
 
     /// Records an incoming request another device already approved, so this
     /// device stops offering it.
+    #[allow(clippy::too_many_arguments)]
     pub fn record_approved_incoming_request(
         &self,
         request_id: &str,
@@ -654,12 +687,13 @@ impl Database {
         ed25519_public: &[u8],
         x25519_public: &[u8],
         mlkem_public: &[u8],
+        mldsa_public: &[u8],
         fingerprint: &str,
     ) -> DbResult<()> {
         self.connection()?.execute(
-            "INSERT OR IGNORE INTO replicated_sync_enrollment_requests(request_id, direction, device_id, ed25519_public, x25519_public, mlkem_public, fingerprint, status, created_at)
-             VALUES (?1,'incoming',?2,?3,?4,?5,?6,'approved',?7)",
-            params![request_id, device_id, ed25519_public, x25519_public, mlkem_public, fingerprint, Utc::now().to_rfc3339()],
+            "INSERT OR IGNORE INTO replicated_sync_enrollment_requests(request_id, direction, device_id, ed25519_public, x25519_public, mlkem_public, mldsa_public, fingerprint, status, created_at)
+             VALUES (?1,'incoming',?2,?3,?4,?5,?6,?7,'approved',?8)",
+            params![request_id, device_id, ed25519_public, x25519_public, mlkem_public, mldsa_public, fingerprint, Utc::now().to_rfc3339()],
         )?;
         Ok(())
     }

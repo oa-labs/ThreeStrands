@@ -3973,7 +3973,7 @@ async fn due_snooze_pulls_peer_cancellation_before_waking() {
         pull_from_transports, push_local_state, LocalKeys, ReplicatedSync,
     };
     use std::collections::BTreeMap;
-    use threestrands_sync_envelope::{os_rng, DeviceId as EnvelopeDeviceId, SigningKey};
+    use threestrands_sync_envelope::{DeviceId as EnvelopeDeviceId, HybridSigningKey};
     use threestrands_sync_transport::{fake::FakeTransport, SyncTransport};
 
     let make_keys = |db: &Database| {
@@ -3984,7 +3984,7 @@ async fn due_snooze_pulls_peer_cancellation_before_waking() {
             tx.commit().unwrap();
             id
         };
-        let signing_key = SigningKey::generate(&mut os_rng());
+        let signing_key = HybridSigningKey::generate();
         db.trust_device_public_key(&device_id, &signing_key.verifying_key())
             .unwrap();
         LocalKeys {
@@ -4084,7 +4084,7 @@ async fn due_snooze_pulls_peer_cancellation_before_waking() {
     let replicated = ReplicatedSync::new(peer_b.clone()).with_test_sync_once(Arc::new(move || {
         let db = pull_db.clone();
         let keys = LocalKeys {
-            signing_key: SigningKey::from_bytes(&keys_b.signing_key.to_bytes()),
+            signing_key: keys_b.signing_key.clone(),
             k_epoch: keys_b.k_epoch,
             key_epoch: keys_b.key_epoch,
             earlier_epoch_keys: keys_b.earlier_epoch_keys.clone(),

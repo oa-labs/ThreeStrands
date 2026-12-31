@@ -11,8 +11,7 @@ use threestrands_sync_envelope::{
     protocol_marker_cid, seal_to_recipient, sign_device_head, sign_enrollment_grant,
     sign_key_rotation, try_open_sealed_box, verify_enrollment_grant, DeviceHead,
     DeviceId as EnvelopeDeviceId, EnrollmentGrant, KeyRotation, RequestId, RosterEntry,
-    RotationProof, SignedEnrollmentGrant, SignedKeyRotation, SigningKey, X25519PublicKey,
-    PROTOCOL_MARKER,
+    RotationProof, SignedEnrollmentGrant, SignedKeyRotation, X25519PublicKey, PROTOCOL_MARKER,
 };
 use threestrands_sync_protocol::EntityType;
 use threestrands_sync_transport::fake::FakeTransport;
@@ -40,6 +39,10 @@ fn fake_transports(name: &str) -> Vec<Arc<dyn SyncTransport>> {
 /// signing accepts: the encapsulation key expanded from a fixed seed.
 fn valid_mlkem_public(byte: u8) -> Vec<u8> {
     mlkem_encapsulation_key_from_seed(&[byte; 64]).to_vec()
+}
+
+fn valid_mldsa_public(byte: u8) -> Vec<u8> {
+    threestrands_sync_envelope::mldsa_verifying_key_from_seed(&[byte; 32]).to_vec()
 }
 
 #[test]
@@ -1026,7 +1029,7 @@ async fn a_grant_whose_earlier_keys_are_not_sealed_to_this_device_is_refused() {
         .expect("stranger recipient is valid"),
     );
     let resigned = encode_signed_enrollment_grant(
-        &sign_enrollment_grant(&a.identity.signing_key, grant).unwrap(),
+        &sign_enrollment_grant(&a.identity.hybrid_signing_key(), grant).unwrap(),
     )
     .unwrap();
     b.database
@@ -1599,10 +1602,10 @@ async fn a_stale_roster_cannot_reactivate_a_revoked_device() {
         x25519_public_bytes(&c.identity.x25519_secret),
         c.identity.mlkem_public,
     );
-    let (recovery_ed25519, recovery_x25519, recovery_mlkem) =
+    let (recovery_ed25519, recovery_x25519, recovery_mlkem, recovery_mldsa) =
         a.database.recovery_public_keys().unwrap().unwrap();
     let lagging = sign_enrollment_grant(
-        &a.identity.signing_key,
+        &a.identity.hybrid_signing_key(),
         EnrollmentGrant {
             request_id: RequestId::from_bytes(random_id()),
             approver_device_id: a.identity.device_id,
@@ -1616,6 +1619,7 @@ async fn a_stale_roster_cannot_reactivate_a_revoked_device() {
             recovery_ed25519_public: ByteBuf::from(recovery_ed25519.to_vec()),
             recovery_x25519_public: ByteBuf::from(recovery_x25519.to_vec()),
             recovery_mlkem_public: ByteBuf::from(recovery_mlkem.to_vec()),
+            recovery_mldsa_public: ByteBuf::from(recovery_mldsa.to_vec()),
             created_at_ms: now_ms(),
             earlier_epoch_keys: seal_earlier_epoch_keys(&keys, &c_recipient).unwrap(),
         },
@@ -1661,13 +1665,12 @@ async fn a_key_share_from_a_revoked_or_unknown_member_is_not_applied() {
     a.sweep(&transports).await;
     a.rotate(&transports).await;
     // A share signed by a stranger, sealed to C, carrying a made-up key.
-    let stranger =
-        threestrands_sync_envelope::SigningKey::generate(&mut threestrands_sync_envelope::os_rng());
+    let stranger = threestrands_sync_envelope::HybridSigningKey::generate();
     let c_recipient = threestrands_sync_envelope::KemRecipient::new(
         x25519_public_bytes(&c.identity.x25519_secret),
         c.identity.mlkem_public,
     );
-    let (recovery_ed25519, recovery_x25519, recovery_mlkem) =
+    let (recovery_ed25519, recovery_x25519, recovery_mlkem, recovery_mldsa) =
         a.database.recovery_public_keys().unwrap().unwrap();
     let forged = sign_enrollment_grant(
         &stranger,
@@ -1683,6 +1686,7 @@ async fn a_key_share_from_a_revoked_or_unknown_member_is_not_applied() {
             recovery_ed25519_public: ByteBuf::from(recovery_ed25519.to_vec()),
             recovery_x25519_public: ByteBuf::from(recovery_x25519.to_vec()),
             recovery_mlkem_public: ByteBuf::from(recovery_mlkem.to_vec()),
+            recovery_mldsa_public: ByteBuf::from(recovery_mldsa.to_vec()),
             created_at_ms: now_ms(),
             earlier_epoch_keys: vec![],
         },
@@ -1736,14 +1740,13 @@ async fn a_key_share_from_a_revoked_or_unknown_member_is_not_applied() {
             recovery_ed25519_public: ByteBuf::from(recovery_ed25519.to_vec()),
             recovery_x25519_public: ByteBuf::from(recovery_x25519.to_vec()),
             recovery_mlkem_public: ByteBuf::from(recovery_mlkem.to_vec()),
+            recovery_mldsa_public: ByteBuf::from(recovery_mldsa.to_vec()),
             created_at_ms: now_ms(),
             earlier_epoch_keys: vec![],
         },
     )
     .unwrap();
-    assert!(
-        verify_enrollment_grant(&a.identity.signing_key.verifying_key(), &impersonating).is_err()
-    );
+    assert!(verify_enrollment_grant(&a.identity.hybrid_verifying_key(), &impersonating).is_err());
     assert!(matches!(
         apply_key_share(
             &c.database,
@@ -1771,7 +1774,7 @@ async fn a_key_share_from_a_revoked_or_unknown_member_is_not_applied() {
         let keys = a.keys();
         let recipient = c_recipient;
         sign_enrollment_grant(
-            &a.identity.signing_key,
+            &a.identity.hybrid_signing_key(),
             EnrollmentGrant {
                 request_id: RequestId::from_bytes(random_id()),
                 approver_device_id: a.identity.device_id,
@@ -1784,6 +1787,7 @@ async fn a_key_share_from_a_revoked_or_unknown_member_is_not_applied() {
                 recovery_ed25519_public: ByteBuf::from(recovery_ed25519.to_vec()),
                 recovery_x25519_public: ByteBuf::from(recovery_x25519.to_vec()),
                 recovery_mlkem_public: ByteBuf::from(recovery_mlkem.to_vec()),
+                recovery_mldsa_public: ByteBuf::from(recovery_mldsa.to_vec()),
                 created_at_ms: now_ms(),
                 earlier_epoch_keys: seal_earlier_epoch_keys(&keys, &recipient).unwrap(),
             },
@@ -1887,7 +1891,7 @@ async fn rotation_at(
 /// its own device key and sees every rotation's cleartext, including the
 /// recovery public keys, but holds no epoch key and not the phrase.
 struct Intruder {
-    signing_key: SigningKey,
+    signing_key: threestrands_sync_envelope::HybridSigningKey,
     x25519_secret: [u8; 32],
     mlkem_seed: [u8; 64],
     device_id: EnvelopeDeviceId,
@@ -1901,7 +1905,7 @@ impl Intruder {
             &mut x25519_secret,
         );
         Self {
-            signing_key: SigningKey::generate(&mut threestrands_sync_envelope::os_rng()),
+            signing_key: threestrands_sync_envelope::HybridSigningKey::generate(),
             x25519_secret,
             mlkem_seed: generate_mlkem_seed(),
             device_id: EnvelopeDeviceId::from_bytes(random_id()),
@@ -1909,13 +1913,15 @@ impl Intruder {
     }
 
     fn roster_entry(&self) -> RosterEntry {
+        let vk = self.signing_key.verifying_key();
         RosterEntry {
             device_id: self.device_id,
-            ed25519_public: ByteBuf::from(self.signing_key.verifying_key().to_bytes().to_vec()),
+            ed25519_public: ByteBuf::from(vk.ed25519().to_bytes().to_vec()),
             x25519_public: ByteBuf::from(x25519_public_bytes(&self.x25519_secret).to_vec()),
             mlkem_public: ByteBuf::from(
                 mlkem_encapsulation_key_from_seed(&self.mlkem_seed).to_vec(),
             ),
+            mldsa_public: ByteBuf::from(vk.mldsa_bytes().to_vec()),
             status: "active".to_string(),
         }
     }
@@ -1931,7 +1937,12 @@ impl Intruder {
         &self,
         key_epoch: u32,
         mut roster: Vec<RosterEntry>,
-        recovery: ([u8; 32], [u8; 32], [u8; MLKEM_PUBLIC_KEY_LEN]),
+        recovery: (
+            [u8; 32],
+            [u8; 32],
+            [u8; MLKEM_PUBLIC_KEY_LEN],
+            [u8; threestrands_sync_envelope::limits::MLDSA_PUBLIC_KEY_LEN],
+        ),
         created_at_ms: i64,
         proof: RotationProof<'_>,
     ) -> SignedKeyRotation {
@@ -1962,6 +1973,7 @@ impl Intruder {
                 recovery_ed25519_public: ByteBuf::from(recovery.0.to_vec()),
                 recovery_x25519_public: ByteBuf::from(recovery.1.to_vec()),
                 recovery_mlkem_public: ByteBuf::from(recovery.2.to_vec()),
+                recovery_mldsa_public: ByteBuf::from(recovery.3.to_vec()),
                 created_at_ms,
             },
             proof,
@@ -1976,7 +1988,12 @@ impl Intruder {
         &self,
         key_epoch: u32,
         roster: Vec<RosterEntry>,
-        recovery: ([u8; 32], [u8; 32], [u8; MLKEM_PUBLIC_KEY_LEN]),
+        recovery: (
+            [u8; 32],
+            [u8; 32],
+            [u8; MLKEM_PUBLIC_KEY_LEN],
+            [u8; threestrands_sync_envelope::limits::MLDSA_PUBLIC_KEY_LEN],
+        ),
         created_at_ms: i64,
     ) -> SignedKeyRotation {
         self.forge(
@@ -2076,7 +2093,14 @@ async fn founder_at_epoch_two(transports: &[Arc<dyn SyncTransport>]) -> (Member,
     (a, phrase)
 }
 
-fn recovery_keys_of(member: &Member) -> ([u8; 32], [u8; 32], [u8; MLKEM_PUBLIC_KEY_LEN]) {
+fn recovery_keys_of(
+    member: &Member,
+) -> (
+    [u8; 32],
+    [u8; 32],
+    [u8; MLKEM_PUBLIC_KEY_LEN],
+    [u8; threestrands_sync_envelope::limits::MLDSA_PUBLIC_KEY_LEN],
+) {
     member.database.recovery_public_keys().unwrap().unwrap()
 }
 
@@ -2272,7 +2296,7 @@ async fn a_recovery_join_refuses_two_genesis_rotations_anchored_by_the_phrase() 
     let transports = fake_transports("shared");
     let (a, phrase) = founder_at_epoch_two(&transports).await;
     let seed = threestrands_sync_envelope::recovery_seed_from_phrase(&phrase).unwrap();
-    let recovery_signing_key = threestrands_sync_envelope::recovery_ed25519_signing_key(&seed);
+    let recovery_signing_key = threestrands_sync_envelope::recovery_hybrid_signing_key(&seed);
     let intruder = Intruder::new();
     let second = intruder.forge(
         0,
@@ -2312,6 +2336,9 @@ async fn a_recovery_join_ignores_a_rotation_with_substituted_recovery_keys() {
         mlkem_encapsulation_key_from_seed(&threestrands_sync_envelope::recovery_mlkem_seed(
             &intruder_seed,
         )),
+        threestrands_sync_envelope::mldsa_verifying_key_from_seed(
+            &threestrands_sync_envelope::recovery_mldsa_seed(&intruder_seed),
+        ),
     );
     let (_, latest) = rotation_at(&transports[0], 2).await;
     // Linked with the real K_2, as if a member had made it, so only the
@@ -2349,7 +2376,9 @@ async fn a_recovery_join_never_follows_a_missing_or_tampered_link() {
     let tamperings: [(&str, fn(&mut SignedKeyRotation, &Intruder)); 3] = [
         ("missing", |signed, _| signed.epoch_link = None),
         ("broken", |signed, _| {
-            signed.epoch_link.as_mut().unwrap().0[0] ^= 1;
+            let mut raw = *signed.epoch_link.as_ref().unwrap().as_bytes();
+            raw[0] ^= 1;
+            signed.epoch_link = Some(threestrands_sync_envelope::HybridSignature::from_bytes(raw));
         }),
         ("re-signed with the intruder added", |signed, intruder| {
             signed.rotation.roster.push(intruder.roster_entry());
@@ -2473,16 +2502,19 @@ fn candidate(signed: SignedKeyRotation, cid: &str, k_epoch: [u8; 32]) -> Recover
 /// epoch, even when the dead end's content address is greater.
 #[test]
 fn a_recovery_chain_prefers_the_rotation_it_continues_from() {
-    let recovery = SigningKey::generate(&mut threestrands_sync_envelope::os_rng());
-    let initiator = SigningKey::generate(&mut threestrands_sync_envelope::os_rng());
+    let recovery = threestrands_sync_envelope::HybridSigningKey::generate();
+    let initiator = threestrands_sync_envelope::HybridSigningKey::generate();
     let rotation = |key_epoch: u32, created_at_ms: i64| KeyRotation {
         key_epoch,
         initiator_device_id: EnvelopeDeviceId::from_bytes([1u8; 16]),
         roster: vec![],
         sealed_stanzas: vec![],
-        recovery_ed25519_public: ByteBuf::from(recovery.verifying_key().to_bytes().to_vec()),
+        recovery_ed25519_public: ByteBuf::from(
+            recovery.verifying_key().ed25519().to_bytes().to_vec(),
+        ),
         recovery_x25519_public: ByteBuf::from(vec![2u8; 32]),
         recovery_mlkem_public: ByteBuf::from(valid_mlkem_public(2)),
+        recovery_mldsa_public: ByteBuf::from(recovery.verifying_key().mldsa_bytes().to_vec()),
         created_at_ms,
     };
     let (k0, k1_continued, k1_dead_end, k2) = ([10u8; 32], [11u8; 32], [12u8; 32], [13u8; 32]);
@@ -3652,10 +3684,10 @@ async fn earlier_epoch_keys_in_a_grant_are_hybrid_boxes_that_open_only_with_both
 async fn a_v1_format_stanza_is_never_opened_by_a_rotation() {
     let transports = fake_transports("shared");
     let (a, b, _phrase) = founder_with_peer(&transports).await;
-    let (recovery_ed25519, recovery_x25519, recovery_mlkem) =
+    let (recovery_ed25519, recovery_x25519, recovery_mlkem, recovery_mldsa) =
         a.database.recovery_public_keys().unwrap().unwrap();
     let planted = sign_key_rotation(
-        &a.identity.signing_key,
+        &a.identity.hybrid_signing_key(),
         KeyRotation {
             key_epoch: 1,
             initiator_device_id: a.identity.device_id,
@@ -3664,6 +3696,7 @@ async fn a_v1_format_stanza_is_never_opened_by_a_rotation() {
             recovery_ed25519_public: ByteBuf::from(recovery_ed25519.to_vec()),
             recovery_x25519_public: ByteBuf::from(recovery_x25519.to_vec()),
             recovery_mlkem_public: ByteBuf::from(recovery_mlkem.to_vec()),
+            recovery_mldsa_public: ByteBuf::from(recovery_mldsa.to_vec()),
             created_at_ms: now_ms(),
         },
         RotationProof::Successor {
@@ -3718,7 +3751,7 @@ async fn a_v1_format_stanza_is_never_opened_by_a_grant() {
             grant.earlier_epoch_keys[0].sealed_key = ByteBuf::from(v1_format_box());
         }
         let resigned = encode_signed_enrollment_grant(
-            &sign_enrollment_grant(&a.identity.signing_key, grant).unwrap(),
+            &sign_enrollment_grant(&a.identity.hybrid_signing_key(), grant).unwrap(),
         )
         .unwrap();
         b.database
@@ -3835,9 +3868,8 @@ mod join_code_flows {
     };
     use threestrands_sync_envelope::{
         decode_join_code, decode_signed_invitation, encode_join_code, encode_signed_invitation,
-        encode_signed_invitation_redemption, invite_ed25519_signing_key, invite_x25519_secret,
-        sign_invitation, sign_invitation_redemption, Invitation, InvitationRedemption,
-        SignedDeviceHead, SigningKey,
+        encode_signed_invitation_redemption, invite_x25519_secret, sign_invitation,
+        sign_invitation_redemption, Invitation, InvitationRedemption, SignedDeviceHead,
     };
 
     use std::time::Duration;
@@ -4617,8 +4649,11 @@ mod join_code_flows {
         // Someone with write access to the folder publishes an
         // invitation with the same (public) invite keys but their own
         // roster and epoch key.
-        let mallory_key = SigningKey::generate(&mut threestrands_sync_envelope::os_rng());
+        let mallory_key = threestrands_sync_envelope::HybridSigningKey::generate();
+        let mallory_vk = mallory_key.verifying_key();
         let mallory_id = EnvelopeDeviceId::from_bytes([0xee; 16]);
+        let invite_vk =
+            threestrands_sync_envelope::invite_hybrid_signing_key(&secret).verifying_key();
         let invite_x25519_public = X25519PublicKey::from(&invite_x25519_secret(&secret)).to_bytes();
         let invite_mlkem_public = mlkem_encapsulation_key_from_seed(&invite_mlkem_seed(&secret));
         let invite_recipient = threestrands_sync_envelope::KemRecipient::new(
@@ -4629,12 +4664,8 @@ mod join_code_flows {
             &mallory_key,
             Invitation {
                 inviter_device_id: mallory_id,
-                invite_ed25519_public: ByteBuf::from(
-                    invite_ed25519_signing_key(&secret)
-                        .verifying_key()
-                        .to_bytes()
-                        .to_vec(),
-                ),
+                invite_ed25519_public: ByteBuf::from(invite_vk.ed25519().to_bytes().to_vec()),
+                invite_mldsa_public: ByteBuf::from(invite_vk.mldsa_bytes().to_vec()),
                 invite_x25519_public: ByteBuf::from(invite_x25519_public.to_vec()),
                 invite_mlkem_public: ByteBuf::from(invite_mlkem_public.to_vec()),
                 key_epoch: 0,
@@ -4644,14 +4675,16 @@ mod join_code_flows {
                 ),
                 roster: vec![RosterEntry {
                     device_id: mallory_id,
-                    ed25519_public: ByteBuf::from(mallory_key.verifying_key().to_bytes().to_vec()),
+                    ed25519_public: ByteBuf::from(mallory_vk.ed25519().to_bytes().to_vec()),
                     x25519_public: ByteBuf::from(vec![1u8; 32]),
                     mlkem_public: ByteBuf::from(valid_mlkem_public(1)),
+                    mldsa_public: ByteBuf::from(mallory_vk.mldsa_bytes().to_vec()),
                     status: "active".to_string(),
                 }],
                 recovery_ed25519_public: ByteBuf::from(vec![2u8; 32]),
                 recovery_x25519_public: ByteBuf::from(vec![3u8; 32]),
                 recovery_mlkem_public: ByteBuf::from(valid_mlkem_public(3)),
+                recovery_mldsa_public: ByteBuf::from(valid_mldsa_public(3)),
                 created_at_ms: now,
                 expires_at_ms: now + 3_600_000,
                 earlier_epoch_keys: vec![],
@@ -4682,18 +4715,20 @@ mod join_code_flows {
         let now = now_ms();
         let code = decode_join_code(&create(&a, now).await).unwrap();
         let transports = a.transports().await;
-        let intruder = SigningKey::generate(&mut threestrands_sync_envelope::os_rng());
+        let intruder = threestrands_sync_envelope::HybridSigningKey::generate();
+        let intruder_vk = intruder.verifying_key();
 
         // Signed with an invite key that isn't the code's.
         let forged = sign_invitation_redemption(
-            &invite_ed25519_signing_key(&[7u8; 32]),
+            &threestrands_sync_envelope::invite_hybrid_signing_key(&[7u8; 32]),
             &intruder,
             InvitationRedemption {
                 invitation_cid: code.invitation_cid.clone(),
                 device_id: EnvelopeDeviceId::from_bytes([0xab; 16]),
-                ed25519_public: ByteBuf::from(intruder.verifying_key().to_bytes().to_vec()),
+                ed25519_public: ByteBuf::from(intruder_vk.ed25519().to_bytes().to_vec()),
                 x25519_public: ByteBuf::from(vec![4u8; 32]),
                 mlkem_public: ByteBuf::from(valid_mlkem_public(4)),
+                mldsa_public: ByteBuf::from(intruder_vk.mldsa_bytes().to_vec()),
                 device_name: "Intruder".to_string(),
                 created_at_ms: now,
             },
@@ -4707,14 +4742,15 @@ mod join_code_flows {
 
         // Holding the code, but claiming C's device id to replace C's keys.
         let hijack = sign_invitation_redemption(
-            &invite_ed25519_signing_key(&code.invite_secret()),
+            &threestrands_sync_envelope::invite_hybrid_signing_key(&code.invite_secret()),
             &intruder,
             InvitationRedemption {
                 invitation_cid: code.invitation_cid.clone(),
                 device_id: c.identity.device_id,
-                ed25519_public: ByteBuf::from(intruder.verifying_key().to_bytes().to_vec()),
+                ed25519_public: ByteBuf::from(intruder_vk.ed25519().to_bytes().to_vec()),
                 x25519_public: ByteBuf::from(vec![5u8; 32]),
                 mlkem_public: ByteBuf::from(valid_mlkem_public(5)),
+                mldsa_public: ByteBuf::from(intruder_vk.mldsa_bytes().to_vec()),
                 device_name: "Not C".to_string(),
                 created_at_ms: now + 1,
             },
@@ -4736,7 +4772,7 @@ mod join_code_flows {
             .find(|(id, _)| *id == c.identity.device_id)
             .unwrap()
             .1;
-        assert_eq!(c_key, c.identity.verifying_key);
+        assert_eq!(c_key, c.identity.hybrid_verifying_key());
         let codes = a.database.outstanding_join_codes().unwrap();
         assert_eq!(codes[0].status, "open");
         assert_eq!(
@@ -4748,27 +4784,31 @@ mod join_code_flows {
     #[tokio::test]
     async fn an_invitation_alone_is_not_evidence_of_a_group() {
         let transports = fake_transports("empty");
-        let key = SigningKey::generate(&mut threestrands_sync_envelope::os_rng());
+        let key = threestrands_sync_envelope::HybridSigningKey::generate();
+        let vk = key.verifying_key();
         let id = EnvelopeDeviceId::from_bytes([1; 16]);
         let invitation = sign_invitation(
             &key,
             Invitation {
                 inviter_device_id: id,
                 invite_ed25519_public: ByteBuf::from(vec![1u8; 32]),
+                invite_mldsa_public: ByteBuf::from(valid_mldsa_public(1)),
                 invite_x25519_public: ByteBuf::from(vec![2u8; 32]),
                 invite_mlkem_public: ByteBuf::from(valid_mlkem_public(2)),
                 key_epoch: 0,
                 sealed_epoch_key: ByteBuf::from(vec![3u8; 72]),
                 roster: vec![RosterEntry {
                     device_id: id,
-                    ed25519_public: ByteBuf::from(key.verifying_key().to_bytes().to_vec()),
+                    ed25519_public: ByteBuf::from(vk.ed25519().to_bytes().to_vec()),
                     x25519_public: ByteBuf::from(vec![4u8; 32]),
                     mlkem_public: ByteBuf::from(valid_mlkem_public(4)),
+                    mldsa_public: ByteBuf::from(vk.mldsa_bytes().to_vec()),
                     status: "active".to_string(),
                 }],
                 recovery_ed25519_public: ByteBuf::from(vec![5u8; 32]),
                 recovery_x25519_public: ByteBuf::from(vec![6u8; 32]),
                 recovery_mlkem_public: ByteBuf::from(valid_mlkem_public(6)),
+                recovery_mldsa_public: ByteBuf::from(valid_mldsa_public(6)),
                 created_at_ms: 1,
                 expires_at_ms: 2,
                 earlier_epoch_keys: vec![],
@@ -5551,7 +5591,7 @@ mod join_code_flows {
         let mut signed = decode_signed_invitation(&bytes).unwrap();
         signed.invitation.invite_mlkem_public = ByteBuf::from(valid_mlkem_public(9));
         let tampered = encode_signed_invitation(
-            &sign_invitation(&a.identity.signing_key, signed.invitation.clone()).unwrap(),
+            &sign_invitation(&a.identity.hybrid_signing_key(), signed.invitation.clone()).unwrap(),
         )
         .unwrap();
         // A malicious or buggy inviter would publish both the invitation and
@@ -5646,7 +5686,11 @@ mod join_code_flows {
             .expect("stranger recipient is valid"),
         );
         let tampered_bytes = encode_signed_invitation(
-            &sign_invitation(&a.identity.signing_key, tampered.invitation.clone()).unwrap(),
+            &sign_invitation(
+                &a.identity.hybrid_signing_key(),
+                tampered.invitation.clone(),
+            )
+            .unwrap(),
         )
         .unwrap();
         let mut tampered_code = code.clone();
@@ -5691,7 +5735,7 @@ mod join_code_flows {
         let mut signed = decode_signed_invitation(&bytes).unwrap();
         signed.invitation.sealed_epoch_key = ByteBuf::from(v1_format_box());
         let tampered = encode_signed_invitation(
-            &sign_invitation(&a.identity.signing_key, signed.invitation.clone()).unwrap(),
+            &sign_invitation(&a.identity.hybrid_signing_key(), signed.invitation.clone()).unwrap(),
         )
         .unwrap();
         let mut tampered_code = code.clone();
@@ -6591,8 +6635,8 @@ mod unverifiable_control_objects {
     use std::sync::Mutex;
     use threestrands_sync_envelope::{
         encode_signed_enrollment_rejection, encode_signed_invitation_redemption,
-        invite_ed25519_signing_key, sign_enrollment_rejection, sign_invitation_redemption,
-        EnrollmentRejection, InvitationRedemption,
+        sign_enrollment_rejection, sign_invitation_redemption, EnrollmentRejection,
+        InvitationRedemption,
     };
     use threestrands_sync_transport::{
         HeadLocator, ObjectLocator, ScanPage, TransportCapabilities, TransportError,
@@ -6707,21 +6751,23 @@ mod unverifiable_control_objects {
     /// A fresh random sender or invitation each call keeps CIDs distinct.
     fn forged(kind: Kind, victim: &Member, created_at_ms: i64) -> Vec<u8> {
         let stranger = Intruder::new();
-        let (recovery_ed25519, recovery_x25519, recovery_mlkem) =
+        let stranger_vk = stranger.signing_key.verifying_key();
+        let (recovery_ed25519, recovery_x25519, recovery_mlkem, recovery_mldsa) =
             victim.database.recovery_public_keys().unwrap().unwrap();
         match kind {
             Kind::Redemption => encode_signed_invitation_redemption(
                 &sign_invitation_redemption(
-                    &invite_ed25519_signing_key(&random_id().repeat(2).try_into().unwrap()),
+                    &threestrands_sync_envelope::invite_hybrid_signing_key(
+                        &random_id().repeat(2).try_into().unwrap(),
+                    ),
                     &stranger.signing_key,
                     InvitationRedemption {
                         invitation_cid: compute_cid(&random_id()),
                         device_id: stranger.device_id,
-                        ed25519_public: ByteBuf::from(
-                            stranger.signing_key.verifying_key().to_bytes().to_vec(),
-                        ),
+                        ed25519_public: ByteBuf::from(stranger_vk.ed25519().to_bytes().to_vec()),
                         x25519_public: ByteBuf::from(vec![4u8; 32]),
                         mlkem_public: ByteBuf::from(valid_mlkem_public(4)),
+                        mldsa_public: ByteBuf::from(stranger_vk.mldsa_bytes().to_vec()),
                         device_name: "Planted".to_string(),
                         created_at_ms,
                     },
@@ -6732,7 +6778,12 @@ mod unverifiable_control_objects {
             Kind::Rotation => encode_signed_key_rotation(&stranger.forge_successor(
                 1,
                 vec![],
-                (recovery_ed25519, recovery_x25519, recovery_mlkem),
+                (
+                    recovery_ed25519,
+                    recovery_x25519,
+                    recovery_mlkem,
+                    recovery_mldsa,
+                ),
                 created_at_ms,
             ))
             .unwrap(),
@@ -6758,6 +6809,7 @@ mod unverifiable_control_objects {
                         recovery_ed25519_public: ByteBuf::from(recovery_ed25519.to_vec()),
                         recovery_x25519_public: ByteBuf::from(recovery_x25519.to_vec()),
                         recovery_mlkem_public: ByteBuf::from(recovery_mlkem.to_vec()),
+                        recovery_mldsa_public: ByteBuf::from(recovery_mldsa.to_vec()),
                         created_at_ms,
                         earlier_epoch_keys: vec![],
                     },
@@ -6772,8 +6824,9 @@ mod unverifiable_control_objects {
                         request_id: RequestId::from_bytes(random_id()),
                         rejector_device_id: stranger.device_id,
                         rejector_ed25519_public: ByteBuf::from(
-                            stranger.signing_key.verifying_key().to_bytes().to_vec(),
+                            stranger_vk.ed25519().to_bytes().to_vec(),
                         ),
+                        rejector_mldsa_public: ByteBuf::from(stranger_vk.mldsa_bytes().to_vec()),
                         rejected_at_ms: created_at_ms,
                     },
                 )
@@ -7208,9 +7261,10 @@ mod unverifiable_control_objects {
             .database
             .trust_device_keys(
                 device.as_bytes(),
-                &key,
+                key.ed25519(),
                 &x25519_public_bytes(&victim.identity.x25519_secret),
                 &victim.identity.mlkem_public,
+                key.mldsa_bytes(),
             )
             .unwrap();
         assert_eq!(victim.database.trust_state_digest().unwrap(), digest);

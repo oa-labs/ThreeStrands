@@ -17,9 +17,9 @@ use threestrands_sync_envelope::limits::{
 };
 use threestrands_sync_envelope::{
     encode_org_code, generate_mldsa_seed, generate_org_id, mldsa_verifying_key_from_seed,
-    org_mldsa_verify_key_hash, os_rng, seal_org_manifest, seal_org_manifest_v2,
-    HybridSigningKey, OrgChannel, OrgGoogleOAuth, OrgJoinCode, OrgManifest, OrgSource, SigningKey,
-    ORG_CODE_VERSION, ORG_CODE_VERSION_V2, ORG_ID_LEN, ORG_READ_KEY_LEN,
+    org_mldsa_verify_key_hash, os_rng, seal_org_manifest, seal_org_manifest_v2, HybridSigningKey,
+    OrgChannel, OrgGoogleOAuth, OrgJoinCode, OrgManifest, OrgSource, SigningKey, ORG_CODE_VERSION,
+    ORG_CODE_VERSION_V2, ORG_ID_LEN, ORG_READ_KEY_LEN,
 };
 
 use crate::auth::AuthConfig;
@@ -459,66 +459,64 @@ fn prepare_manifest_for_publish(
         .map(|k| hex_encode(&k.verifying_key().to_bytes()))
         .unwrap_or_else(|| channel.verify_key_hex.clone());
 
-    let (envelope_bytes, next_mldsa_seed, next_mldsa_verify_key_hash_hex) =
-        if channel.mldsa_verify_key_hash_hex.is_some() {
-            let current_mldsa_seed = load_admin_mldsa_seed(secrets, org_id)
-                .map_err(AppError::message)?
-                .ok_or_else(|| {
-                    AppError::message(
-                        "Organization ML-DSA signing key is missing on this device.",
-                    )
-                })?;
-            let current_hybrid = HybridSigningKey::from_parts(current_signing_key, current_mldsa_seed);
-            let next_mldsa_seed = rotate_signing_key.then(generate_mldsa_seed);
-            let next_mldsa_hash = next_mldsa_seed
+    let (envelope_bytes, next_mldsa_seed, next_mldsa_verify_key_hash_hex) = if channel
+        .mldsa_verify_key_hash_hex
+        .is_some()
+    {
+        let current_mldsa_seed = load_admin_mldsa_seed(secrets, org_id)
+            .map_err(AppError::message)?
+            .ok_or_else(|| {
+                AppError::message("Organization ML-DSA signing key is missing on this device.")
+            })?;
+        let current_hybrid = HybridSigningKey::from_parts(current_signing_key, current_mldsa_seed);
+        let next_mldsa_seed = rotate_signing_key.then(generate_mldsa_seed);
+        let next_mldsa_hash = next_mldsa_seed
+            .as_ref()
+            .map(|seed| org_mldsa_verify_key_hash(&mldsa_verifying_key_from_seed(seed)));
+        let next_mldsa_hash_hex = next_mldsa_hash
+            .as_ref()
+            .map(|h| hex_encode(h))
+            .or_else(|| channel.mldsa_verify_key_hash_hex.clone());
+        let manifest = OrgManifest {
+            published_at_ms: Utc::now().timestamp_millis(),
+            org_name: channel.org_name.clone(),
+            google_oauth_clients,
+            logo_png: database.organization_logo(org_id)?.map(ByteBuf::from),
+            next_verify_key: next_signing_key
                 .as_ref()
-                .map(|seed| org_mldsa_verify_key_hash(&mldsa_verifying_key_from_seed(seed)));
-            let next_mldsa_hash_hex = next_mldsa_hash
-                .as_ref()
-                .map(hex_encode)
-                .or_else(|| channel.mldsa_verify_key_hash_hex.clone());
-            let manifest = OrgManifest {
-                published_at_ms: Utc::now().timestamp_millis(),
-                org_name: channel.org_name.clone(),
-                google_oauth_clients,
-                logo_png: database.organization_logo(org_id)?.map(ByteBuf::from),
-                next_verify_key: next_signing_key
-                    .as_ref()
-                    .map(|k| ByteBuf::from(k.verifying_key().to_bytes().to_vec())),
-                next_mldsa_verify_key_hash: next_mldsa_hash
-                    .as_ref()
-                    .map(|h| ByteBuf::from(h.to_vec())),
-            };
-            let bytes = seal_org_manifest_v2(
-                &current_hybrid,
-                org_id_bytes,
-                revision,
-                read_key.as_ref(),
-                &manifest,
-            )
-            .map_err(|err| AppError::message(err.to_string()))?;
-            (bytes, next_mldsa_seed, next_mldsa_hash_hex)
-        } else {
-            let manifest = OrgManifest {
-                published_at_ms: Utc::now().timestamp_millis(),
-                org_name: channel.org_name.clone(),
-                google_oauth_clients,
-                logo_png: database.organization_logo(org_id)?.map(ByteBuf::from),
-                next_verify_key: next_signing_key
-                    .as_ref()
-                    .map(|k| ByteBuf::from(k.verifying_key().to_bytes().to_vec())),
-                next_mldsa_verify_key_hash: None,
-            };
-            let bytes = seal_org_manifest(
-                &current_signing_key,
-                org_id_bytes,
-                revision,
-                read_key.as_ref(),
-                &manifest,
-            )
-            .map_err(|err| AppError::message(err.to_string()))?;
-            (bytes, None, None)
+                .map(|k| ByteBuf::from(k.verifying_key().to_bytes().to_vec())),
+            next_mldsa_verify_key_hash: next_mldsa_hash.as_ref().map(|h| ByteBuf::from(h.to_vec())),
         };
+        let bytes = seal_org_manifest_v2(
+            &current_hybrid,
+            org_id_bytes,
+            revision,
+            read_key.as_ref(),
+            &manifest,
+        )
+        .map_err(|err| AppError::message(err.to_string()))?;
+        (bytes, next_mldsa_seed, next_mldsa_hash_hex)
+    } else {
+        let manifest = OrgManifest {
+            published_at_ms: Utc::now().timestamp_millis(),
+            org_name: channel.org_name.clone(),
+            google_oauth_clients,
+            logo_png: database.organization_logo(org_id)?.map(ByteBuf::from),
+            next_verify_key: next_signing_key
+                .as_ref()
+                .map(|k| ByteBuf::from(k.verifying_key().to_bytes().to_vec())),
+            next_mldsa_verify_key_hash: None,
+        };
+        let bytes = seal_org_manifest(
+            &current_signing_key,
+            org_id_bytes,
+            revision,
+            read_key.as_ref(),
+            &manifest,
+        )
+        .map_err(|err| AppError::message(err.to_string()))?;
+        (bytes, None, None)
+    };
 
     Ok((
         channel,
@@ -588,7 +586,10 @@ fn export_managed_org_join_code_with(
                 "organization ML-DSA verify key hash",
             )
             .map_err(AppError::message)?;
-            (ORG_CODE_VERSION_V2, Some(ByteBuf::from(hash_bytes.to_vec())))
+            (
+                ORG_CODE_VERSION_V2,
+                Some(ByteBuf::from(hash_bytes.to_vec())),
+            )
         }
         None => (ORG_CODE_VERSION, None),
     };
@@ -1050,24 +1051,21 @@ mod tests {
             Some(r#"{"bearer":"ro-token"}"#)
         );
 
-        let (
-            _,
-            bytes,
-            rev,
-            client_ids,
-            next_key,
-            next_hex,
-            next_mldsa_seed,
-            next_mldsa_hash_hex,
-        ) = prepare_manifest_for_publish(&database, &auth, &secrets, &created.org_id, None, true)
-            .unwrap();
+        let (_, bytes, rev, client_ids, next_key, next_hex, next_mldsa_seed, next_mldsa_hash_hex) =
+            prepare_manifest_for_publish(&database, &auth, &secrets, &created.org_id, None, true)
+                .unwrap();
         assert_eq!(rev, 1);
         assert!(next_key.is_some());
         assert!(next_mldsa_seed.is_some());
         assert_ne!(next_hex, created.verify_key_hex);
         assert_ne!(
             next_mldsa_hash_hex.as_deref(),
-            created.mldsa_verify_key_hash_hex.as_deref()
+            database
+                .get_managed_org_channel(&created.org_id)
+                .unwrap()
+                .unwrap()
+                .mldsa_verify_key_hash_hex
+                .as_deref()
         );
 
         let org_id_bytes = hex_decode::<ORG_ID_LEN>(&created.org_id, "org id").unwrap();

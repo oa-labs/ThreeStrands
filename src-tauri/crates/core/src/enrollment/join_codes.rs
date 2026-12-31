@@ -33,15 +33,16 @@ use futures::stream::{self, FuturesUnordered, StreamExt};
 
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
-use threestrands_sync_envelope::limits::MLKEM_PUBLIC_KEY_LEN;
+use threestrands_sync_envelope::limits::{MLDSA_PUBLIC_KEY_LEN, MLKEM_PUBLIC_KEY_LEN};
 use threestrands_sync_envelope::{
     compute_cid, decode_join_code, decode_signed_invitation, encode_join_code,
     encode_signed_invitation, encode_signed_invitation_redemption, generate_invite_secret,
-    invite_ed25519_signing_key, invite_mlkem_seed, invite_x25519_secret, is_valid_mlkem_public_key,
+    invite_hybrid_signing_key, invite_mldsa_seed, invite_mlkem_seed, invite_x25519_secret,
+    is_valid_mldsa_public_key, is_valid_mlkem_public_key, mldsa_verifying_key_from_seed,
     mlkem_encapsulation_key_from_seed, sign_invitation, sign_invitation_redemption,
-    try_open_sealed_box, verify_invitation, verify_invitation_redemption, Invitation,
-    InvitationRedemption, JoinCode, JoinConnector, SignedInvitation, SignedInvitationRedemption,
-    VerifyingKey, X25519PublicKey, JOIN_CODE_VERSION,
+    try_open_sealed_box, verify_invitation, verify_invitation_redemption, HybridVerifyingKey,
+    Invitation, InvitationRedemption, JoinCode, JoinConnector, SignedInvitation,
+    SignedInvitationRedemption, VerifyingKey, X25519PublicKey, JOIN_CODE_VERSION,
 };
 use threestrands_sync_transport::{Cid as TransportCid, SyncTransport, TransportError};
 
@@ -398,19 +399,19 @@ where
     };
     encode_join_code(&code)?;
 
-    let (recovery_ed25519, recovery_x25519, recovery_mlkem) = database
+    let (recovery_ed25519, recovery_x25519, recovery_mlkem, recovery_mldsa) = database
         .recovery_public_keys()?
         .ok_or(EnrollmentError::MissingRecoveryKeys)?;
-    let invite_signing_key = invite_ed25519_signing_key(&secret);
+    let invite_signing_key = invite_hybrid_signing_key(&secret);
+    let invite_vk = invite_signing_key.verifying_key();
     let invite_x25519_public = X25519PublicKey::from(&invite_x25519_secret(&secret)).to_bytes();
     let invite_mlkem_public = mlkem_encapsulation_key_from_seed(&invite_mlkem_seed(&secret));
     let invite_recipient =
         threestrands_sync_envelope::KemRecipient::new(invite_x25519_public, invite_mlkem_public);
     let invitation = Invitation {
         inviter_device_id: identity.device_id,
-        invite_ed25519_public: ByteBuf::from(
-            invite_signing_key.verifying_key().to_bytes().to_vec(),
-        ),
+        invite_ed25519_public: ByteBuf::from(invite_vk.ed25519().to_bytes().to_vec()),
+        invite_mldsa_public: ByteBuf::from(invite_vk.mldsa_bytes().to_vec()),
         invite_x25519_public: ByteBuf::from(invite_x25519_public.to_vec()),
         invite_mlkem_public: ByteBuf::from(invite_mlkem_public.to_vec()),
         key_epoch: keys.key_epoch,
@@ -419,11 +420,12 @@ where
         recovery_ed25519_public: ByteBuf::from(recovery_ed25519.to_vec()),
         recovery_x25519_public: ByteBuf::from(recovery_x25519.to_vec()),
         recovery_mlkem_public: ByteBuf::from(recovery_mlkem.to_vec()),
+        recovery_mldsa_public: ByteBuf::from(recovery_mldsa.to_vec()),
         created_at_ms: now_ms,
         expires_at_ms,
         earlier_epoch_keys: seal_earlier_epoch_keys(keys, &invite_recipient)?,
     };
-    let signed = sign_invitation(&identity.signing_key, invitation)?;
+    let signed = sign_invitation(&identity.hybrid_signing_key(), invitation)?;
     let bytes = encode_signed_invitation(&signed)?;
     let cid = compute_cid(&bytes);
     code.invitation_cid = cid.clone();
@@ -469,7 +471,8 @@ where
             &cid,
             &encode_id(identity.device_id.as_bytes()),
             &code.inviter_name,
-            &invite_signing_key.verifying_key().to_bytes(),
+            &invite_vk.ed25519().to_bytes(),
+            invite_vk.mldsa_bytes(),
             now_ms,
             expires_at_ms,
         );
@@ -661,14 +664,15 @@ pub fn verify_fetched_invitation(
     let inviter_key = roster_entry_verifying_key(inviter).map_err(|_| damaged())?;
     verify_invitation(&inviter_key, &signed).map_err(|_| damaged())?;
     let secret = code.invite_secret();
-    let expected_ed25519 = invite_ed25519_signing_key(&secret)
-        .verifying_key()
-        .to_bytes();
+    let expected_vk = invite_hybrid_signing_key(&secret).verifying_key();
+    let expected_ed25519 = expected_vk.ed25519().to_bytes();
+    let expected_mldsa = mldsa_verifying_key_from_seed(&invite_mldsa_seed(&secret));
     let x25519_secret = invite_x25519_secret(&secret);
     let mlkem_seed = invite_mlkem_seed(&secret);
     let expected_x25519 = X25519PublicKey::from(&x25519_secret).to_bytes();
     let expected_mlkem = mlkem_encapsulation_key_from_seed(&mlkem_seed);
     if invitation.invite_ed25519_public.as_slice() != expected_ed25519
+        || invitation.invite_mldsa_public.as_slice() != expected_mldsa
         || invitation.invite_x25519_public.as_slice() != expected_x25519
         || invitation.invite_mlkem_public.as_slice() != expected_mlkem
     {
@@ -743,6 +747,7 @@ pub async fn find_invitation(
 struct ValidatedRosterEntry {
     device_id: [u8; 16],
     verifying_key: VerifyingKey,
+    mldsa_public: [u8; MLDSA_PUBLIC_KEY_LEN],
     x25519_public: [u8; 32],
     mlkem_public: [u8; MLKEM_PUBLIC_KEY_LEN],
     revoked: bool,
@@ -753,6 +758,7 @@ struct ValidatedInvitationKeys {
     recovery_ed25519: [u8; 32],
     recovery_x25519: [u8; 32],
     recovery_mlkem: [u8; MLKEM_PUBLIC_KEY_LEN],
+    recovery_mldsa: [u8; MLDSA_PUBLIC_KEY_LEN],
 }
 
 fn validate_invitation_keys(invitation: &Invitation) -> EnrollmentResult<ValidatedInvitationKeys> {
@@ -762,7 +768,8 @@ fn validate_invitation_keys(invitation: &Invitation) -> EnrollmentResult<Validat
         let recipient = roster_entry_recipient(entry)?;
         roster.push(ValidatedRosterEntry {
             device_id: *entry.device_id.as_bytes(),
-            verifying_key,
+            verifying_key: *verifying_key.ed25519(),
+            mldsa_public: *verifying_key.mldsa_bytes(),
             x25519_public: recipient.x25519_public,
             mlkem_public: recipient.mlkem_public,
             revoked: entry.status == "revoked",
@@ -786,11 +793,20 @@ fn validate_invitation_keys(invitation: &Invitation) -> EnrollmentResult<Validat
     if !is_valid_mlkem_public_key(&recovery_mlkem) {
         return Err(EnrollmentError::MalformedKey("Invalid recovery key"));
     }
+    let recovery_mldsa: [u8; MLDSA_PUBLIC_KEY_LEN] = invitation
+        .recovery_mldsa_public
+        .as_slice()
+        .try_into()
+        .map_err(|_| EnrollmentError::MalformedKey("Invalid recovery key"))?;
+    if !is_valid_mldsa_public_key(&recovery_mldsa) {
+        return Err(EnrollmentError::MalformedKey("Invalid recovery key"));
+    }
     Ok(ValidatedInvitationKeys {
         roster,
         recovery_ed25519,
         recovery_x25519,
         recovery_mlkem,
+        recovery_mldsa,
     })
 }
 
@@ -808,12 +824,13 @@ async fn publish_redemption(
         ed25519_public: ByteBuf::from(identity.verifying_key.to_bytes().to_vec()),
         x25519_public: ByteBuf::from(self_x25519_public.to_vec()),
         mlkem_public: ByteBuf::from(identity.mlkem_public.to_vec()),
+        mldsa_public: ByteBuf::from(identity.mldsa_public.to_vec()),
         device_name: database.self_device_name(identity)?,
         created_at_ms: now_ms,
     };
     let signed = sign_invitation_redemption(
-        &invite_ed25519_signing_key(&code.invite_secret()),
-        &identity.signing_key,
+        &invite_hybrid_signing_key(&code.invite_secret()),
+        &identity.hybrid_signing_key(),
         redemption,
     )?;
     let bytes = encode_signed_invitation_redemption(&signed)?;
@@ -857,6 +874,7 @@ fn persist_redemption_local(
             verifying_key: &entry.verifying_key,
             x25519_public: &entry.x25519_public,
             mlkem_public: &entry.mlkem_public,
+            mldsa_public: &entry.mldsa_public,
             revoked: entry.revoked,
         })
         .collect();
@@ -865,10 +883,12 @@ fn persist_redemption_local(
         self_verifying_key: &identity.verifying_key,
         self_x25519_public: &self_x25519_public,
         self_mlkem_public: &identity.mlkem_public,
+        self_mldsa_public: &identity.mldsa_public,
         roster: &roster,
         recovery_ed25519: &validated.recovery_ed25519,
         recovery_x25519: &validated.recovery_x25519,
         recovery_mlkem: &validated.recovery_mlkem,
+        recovery_mldsa: &validated.recovery_mldsa,
         active_epoch: invitation.key_epoch,
         activated_epochs: &activated_epochs,
         invitation_cid: &code.invitation_cid,
@@ -1142,6 +1162,7 @@ pub(super) fn apply_incoming_invitation(
         cid,
         &encode_id(invitation.inviter_device_id.as_bytes()),
         &invitation.invite_ed25519_public,
+        &invitation.invite_mldsa_public,
         invitation.created_at_ms,
         invitation.expires_at_ms,
     )?;
@@ -1163,7 +1184,7 @@ pub(super) fn apply_incoming_redemption(
         return Ok(JoinObjectOutcome::Done);
     }
     let invitation = database.invitation_for_redemption(&redemption.invitation_cid)?;
-    let Some((direction, Some(invite_public), inviter_device_id)) = invitation else {
+    let Some((direction, Some(invite_ed), Some(invite_ml), inviter_device_id)) = invitation else {
         let still_syncing = invitation.is_none()
             && now_ms
                 < redemption
@@ -1178,10 +1199,13 @@ pub(super) fn apply_incoming_redemption(
     if direction == "incoming" {
         return Ok(JoinObjectOutcome::Done);
     }
-    let Ok(invite_public): Result<[u8; 32], _> = invite_public.try_into() else {
+    let Ok(invite_ed): Result<[u8; 32], _> = invite_ed.try_into() else {
         return Ok(JoinObjectOutcome::Done);
     };
-    let Ok(invite_key) = VerifyingKey::from_bytes(&invite_public) else {
+    let Ok(invite_ml): Result<[u8; MLDSA_PUBLIC_KEY_LEN], _> = invite_ml.try_into() else {
+        return Ok(JoinObjectOutcome::Done);
+    };
+    let Ok(invite_key) = HybridVerifyingKey::from_bytes(&invite_ed, &invite_ml) else {
         return Ok(JoinObjectOutcome::Done);
     };
     if verify_invitation_redemption(&invite_key, &signed).is_err() {
@@ -1201,6 +1225,7 @@ pub(super) fn apply_incoming_redemption(
         ed25519_public: &redemption.ed25519_public,
         x25519_public: &redemption.x25519_public,
         mlkem_public: &redemption.mlkem_public,
+        mldsa_public: &redemption.mldsa_public,
         device_name: &redemption.device_name,
         created_at_ms: redemption.created_at_ms,
         state,
@@ -1250,6 +1275,7 @@ pub async fn process_join_codes(
         ed25519_public,
         x25519_public,
         mlkem_public,
+        mldsa_public,
         device_name,
     ) in pending
     {
@@ -1261,15 +1287,17 @@ pub async fn process_join_codes(
             .zip(<[u8; 32]>::try_from(x25519_public.as_slice()).ok())
             .and_then(|(verifying_key, x25519)| {
                 let mlkem: [u8; MLKEM_PUBLIC_KEY_LEN] = mlkem_public.as_slice().try_into().ok()?;
-                is_valid_mlkem_public_key(&mlkem).then_some((verifying_key, x25519, mlkem))
+                let mldsa: [u8; MLDSA_PUBLIC_KEY_LEN] = mldsa_public.as_slice().try_into().ok()?;
+                (is_valid_mlkem_public_key(&mlkem) && is_valid_mldsa_public_key(&mldsa))
+                    .then_some((verifying_key, x25519, mlkem, mldsa))
             });
         // A redemption may never take over an existing device id: that
         // would replace a trusted device's keys.
         let admit = status == "open" && now_ms <= expires_at_ms && !already_known;
         match (admit, keys_valid) {
-            (true, Some((verifying_key, x25519, mlkem))) => {
+            (true, Some((verifying_key, x25519, mlkem, mldsa))) => {
                 let device_id = decode_id(&device_id_hex).map_err(DatabaseError::Corrupt)?;
-                database.trust_device_keys(&device_id, &verifying_key, &x25519, &mlkem)?;
+                database.trust_device_keys(&device_id, &verifying_key, &x25519, &mlkem, &mldsa)?;
                 if !device_name.trim().is_empty() {
                     database.materialize_device_name(&device_id_hex, Some(device_name.trim()))?;
                 }

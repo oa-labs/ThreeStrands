@@ -13,7 +13,10 @@
 use std::fmt;
 
 use ed25519_dalek::{SigningKey, VerifyingKey};
-use ml_dsa::{MlDsa65, Signature as MlDsaSignature, SigningKey as MlDsaSigningKey, VerifyingKey as MlDsaVerifyingKey};
+use ml_dsa::{
+    MlDsa65, Signature as MlDsaSignature, SigningKey as MlDsaSigningKey,
+    VerifyingKey as MlDsaVerifyingKey,
+};
 use rand::Rng;
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -135,16 +138,18 @@ impl HybridSigningKey {
     pub fn verifying_key(&self) -> HybridVerifyingKey {
         HybridVerifyingKey {
             ed25519: self.ed25519.verifying_key(),
-            mldsa: mldsa_verifying_key_from_seed(&self.mldsa_seed),
+            mldsa: Box::new(mldsa_verifying_key_from_seed(&self.mldsa_seed)),
         }
     }
 }
 
 /// A hybrid Ed25519 + ML-DSA-65 verifying (public) key pair.
+/// The 1,952-byte ML-DSA-65 public key is heap-boxed so passing or storing
+/// `HybridVerifyingKey` keeps stack frames and async futures small.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HybridVerifyingKey {
     ed25519: VerifyingKey,
-    mldsa: [u8; MLDSA_PUBLIC_KEY_LEN],
+    mldsa: Box<[u8; MLDSA_PUBLIC_KEY_LEN]>,
 }
 
 impl HybridVerifyingKey {
@@ -165,7 +170,10 @@ impl HybridVerifyingKey {
         if !is_valid_mldsa_public_key(&mldsa) {
             return Err(EnvelopeError::Malformed);
         }
-        Ok(Self { ed25519, mldsa })
+        Ok(Self {
+            ed25519,
+            mldsa: Box::new(mldsa),
+        })
     }
 
     pub fn ed25519(&self) -> &VerifyingKey {
@@ -202,9 +210,7 @@ impl HybridSignature {
     }
 
     pub fn ed25519_bytes(&self) -> &[u8; 64] {
-        self.0[..64]
-            .try_into()
-            .expect("prefix is exactly 64 bytes")
+        self.0[..64].try_into().expect("prefix is exactly 64 bytes")
     }
 
     pub fn mldsa_bytes(&self) -> &[u8; MLDSA_SIGNATURE_LEN] {

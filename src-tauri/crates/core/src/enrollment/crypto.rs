@@ -3,12 +3,12 @@
 
 use serde_bytes::ByteBuf;
 use threestrands_sync_envelope::limits::{
-    MAX_EARLIER_EPOCH_KEYS, MLKEM_PUBLIC_KEY_LEN, MLKEM_SEED_LEN,
+    MAX_EARLIER_EPOCH_KEYS, MLDSA_PUBLIC_KEY_LEN, MLKEM_PUBLIC_KEY_LEN, MLKEM_SEED_LEN,
 };
 use threestrands_sync_envelope::{
-    decode_signed_key_rotation, is_valid_mlkem_public_key, seal_to_recipient, try_open_sealed_box,
-    verify_key_rotation, KemRecipient, RosterEntry, SealedEpochKey, SignedKeyRotation,
-    VerifyingKey,
+    decode_signed_key_rotation, is_valid_mldsa_public_key, is_valid_mlkem_public_key,
+    seal_to_recipient, try_open_sealed_box, verify_key_rotation, HybridVerifyingKey, KemRecipient,
+    RosterEntry, SealedEpochKey, SignedKeyRotation, VerifyingKey,
 };
 
 use super::{EnrollmentError, EnrollmentResult};
@@ -60,14 +60,40 @@ pub(super) fn adopt_epoch_key(
     }
 }
 
-pub(super) fn roster_entry_verifying_key(entry: &RosterEntry) -> EnrollmentResult<VerifyingKey> {
-    let bytes: [u8; 32] = entry
-        .ed25519_public
+pub fn roster_entry_mldsa(entry: &RosterEntry) -> EnrollmentResult<[u8; MLDSA_PUBLIC_KEY_LEN]> {
+    let bytes: [u8; MLDSA_PUBLIC_KEY_LEN] = entry
+        .mldsa_public
         .as_slice()
         .try_into()
-        .map_err(|_| EnrollmentError::MalformedKey("Invalid roster public key"))?;
-    VerifyingKey::from_bytes(&bytes)
-        .map_err(|_| EnrollmentError::MalformedKey("Invalid roster public key"))
+        .map_err(|_| EnrollmentError::MalformedKey("Invalid roster ML-DSA key"))?;
+    if !is_valid_mldsa_public_key(&bytes) {
+        return Err(EnrollmentError::MalformedKey("Invalid roster ML-DSA key"));
+    }
+    Ok(bytes)
+}
+
+/// The hybrid Ed25519 + ML-DSA-65 verifying key from raw public halves.
+/// Fails closed on an absent or invalid ML-DSA key.
+pub fn hybrid_verifying_key_from_bytes(
+    ed25519_public: &[u8],
+    mldsa_public: &[u8],
+) -> EnrollmentResult<HybridVerifyingKey> {
+    let ed_bytes: [u8; 32] = ed25519_public
+        .try_into()
+        .map_err(|_| EnrollmentError::MalformedKey("Invalid Ed25519 public key"))?;
+    let ed = VerifyingKey::from_bytes(&ed_bytes)
+        .map_err(|_| EnrollmentError::MalformedKey("Invalid Ed25519 public key"))?;
+    let mldsa: [u8; MLDSA_PUBLIC_KEY_LEN] = mldsa_public
+        .try_into()
+        .map_err(|_| EnrollmentError::MalformedKey("Invalid ML-DSA public key"))?;
+    HybridVerifyingKey::from_parts(ed, mldsa)
+        .map_err(|_| EnrollmentError::MalformedKey("Invalid ML-DSA public key"))
+}
+
+pub(super) fn roster_entry_verifying_key(
+    entry: &RosterEntry,
+) -> EnrollmentResult<HybridVerifyingKey> {
+    hybrid_verifying_key_from_bytes(&entry.ed25519_public, &entry.mldsa_public)
 }
 
 pub fn roster_entry_x25519(entry: &RosterEntry) -> EnrollmentResult<[u8; 32]> {

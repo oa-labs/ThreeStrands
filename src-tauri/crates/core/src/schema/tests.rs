@@ -3606,3 +3606,139 @@ fn v170_queues_reprojection_for_legacy_unset_contact_locations_and_sender_names(
         .unwrap();
     assert_eq!(queued, ["a1", "c1"]);
 }
+
+#[test]
+fn a_v170_device_leaves_its_protocol_5_sync_group_and_keeps_v1_org_channels() {
+    let mut connection = migrated();
+    connection
+        .execute_batch(
+            "INSERT OR REPLACE INTO sync_spaces(id, active_epoch, recovery_public_key, lamport, enabled, recovery_x25519_public, recovery_mlkem_public)
+                 VALUES ('default', 3, x'01', 12, 1, x'02', x'07');
+             INSERT INTO sync_epoch_history(key_epoch, activated_at, source_cid) VALUES
+                 (0, '2026-11-01T00:00:00Z', 'cid-0'), (3, '2026-11-03T00:00:00Z', 'cid-3');
+             INSERT INTO sync_devices(device_id, public_key, status, x25519_public, mlkem_public, is_self) VALUES
+                 ('self', x'03', 'active', x'04', x'08', 1), ('peer', x'05', 'active', x'06', x'09', 0);
+             INSERT INTO sync_values VALUES ('snippet', 's1', 'name', 'self', 1, 1, '\"Kept\"');
+             INSERT INTO replicated_sync_enrollment_requests(request_id, direction, fingerprint, created_at, mlkem_public)
+                 VALUES ('req', 'incoming', 'AAAA-BBBB', '2026-11-04T00:00:00Z', x'0a');
+             INSERT INTO snippets(id, name, body, created_at) VALUES ('s1', 'Kept', 'body', '2026-11-01T00:00:00Z');
+             INSERT INTO sync_transports(instance_id, kind, enabled) VALUES ('folder-1', 'folder', 1);
+             INSERT INTO org_subscriptions(org_id, org_name, verify_key_hex, sources_json, created_at)
+                 VALUES ('org-v1', 'Legacy Org', 'aa', '[]', '2026-11-01T00:00:00Z');
+             INSERT INTO managed_org_channels(org_id, org_name, verify_key_hex, sources_json, created_at)
+                 VALUES ('mgr-v1', 'Managed Org', 'bb', '[]', '2026-11-01T00:00:00Z');",
+        )
+        .unwrap();
+    connection.pragma_update(None, "user_version", 170).unwrap();
+    super::migrate(&mut connection).unwrap();
+
+    let count = |connection: &Connection, sql: &str| -> i64 {
+        connection.query_row(sql, [], |row| row.get(0)).unwrap()
+    };
+    for table in [
+        "sync_epoch_history",
+        "sync_devices",
+        "sync_values",
+        "replicated_sync_enrollment_requests",
+    ] {
+        assert_eq!(
+            count(&connection, &format!("SELECT COUNT(*) FROM {table}")),
+            0
+        );
+    }
+    let space: (i64, Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>) = connection
+        .query_row(
+            "SELECT active_epoch, recovery_public_key, recovery_x25519_public, recovery_mlkem_public, recovery_mldsa_public FROM sync_spaces WHERE id='default'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        )
+        .unwrap();
+    assert_eq!(space, (0, None, None, None, None));
+    assert_eq!(
+        count(
+            &connection,
+            "SELECT COUNT(*) FROM sync_notices WHERE kind='protocol_reset'"
+        ),
+        1
+    );
+    assert_eq!(
+        count(
+            &connection,
+            "SELECT highest_epoch FROM sync_pending_keychain_cleanup WHERE id=1"
+        ),
+        3
+    );
+    assert_eq!(count(&connection, "SELECT COUNT(*) FROM snippets"), 1);
+    assert_eq!(
+        count(&connection, "SELECT COUNT(*) FROM sync_transports"),
+        1
+    );
+
+    // Existing v1 org subscriptions and managed channels survive with NULL ML-DSA hashes.
+    let sub_hash: Option<String> = connection
+        .query_row(
+            "SELECT mldsa_verify_key_hash_hex FROM org_subscriptions WHERE org_id='org-v1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let mgr_hash: Option<String> = connection
+        .query_row(
+            "SELECT mldsa_verify_key_hash_hex FROM managed_org_channels WHERE org_id='mgr-v1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(sub_hash, None);
+    assert_eq!(mgr_hash, None);
+}
+
+#[test]
+fn a_v170_device_outside_any_sync_group_clears_stale_requests_without_notice() {
+    let mut connection = migrated();
+    connection
+        .execute_batch(
+            "INSERT INTO sync_devices(device_id, public_key, status, x25519_public, mlkem_public, is_self)
+                 VALUES ('self', x'03', 'active', x'04', x'08', 1);
+             INSERT INTO replicated_sync_enrollment_requests(request_id, direction, fingerprint, created_at, mlkem_public)
+                 VALUES ('mine', 'outgoing', 'AAAA-BBBB', '2026-11-04T00:00:00Z', x'0a');",
+        )
+        .unwrap();
+    connection.pragma_update(None, "user_version", 170).unwrap();
+    super::migrate(&mut connection).unwrap();
+
+    let count = |sql: &str| -> i64 { connection.query_row(sql, [], |row| row.get(0)).unwrap() };
+    assert_eq!(count("SELECT COUNT(*) FROM sync_notices"), 0);
+    assert_eq!(
+        count("SELECT COUNT(*) FROM sync_pending_keychain_cleanup"),
+        0
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM replicated_sync_enrollment_requests"),
+        0
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM sync_devices WHERE is_self=1"),
+        1
+    );
+
+    for (table, column) in [
+        ("sync_devices", "mldsa_public"),
+        ("sync_spaces", "recovery_mldsa_public"),
+        ("replicated_sync_enrollment_requests", "mldsa_public"),
+        ("replicated_sync_invitation_redemptions", "mldsa_public"),
+        ("replicated_sync_invitations", "invite_mldsa_public"),
+        ("org_subscriptions", "mldsa_verify_key_hash_hex"),
+        ("org_subscriptions", "pending_mldsa_verify_key_hash_hex"),
+        ("managed_org_channels", "mldsa_verify_key_hash_hex"),
+    ] {
+        let exists: bool = connection
+            .query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name='{column}')"),
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(exists, "{table}.{column} should exist");
+    }
+}

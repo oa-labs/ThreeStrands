@@ -30,13 +30,16 @@ use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use threestrands_sync_core::{EntityType, ENTITY_EXISTENCE_FIELD};
-use threestrands_sync_envelope::limits::{MLKEM_PUBLIC_KEY_LEN, MLKEM_SEED_LEN};
+use threestrands_sync_envelope::limits::{
+    MLDSA_PUBLIC_KEY_LEN, MLDSA_SEED_LEN, MLKEM_PUBLIC_KEY_LEN, MLKEM_SEED_LEN,
+};
 use threestrands_sync_envelope::os_rng;
 use threestrands_sync_envelope::{
-    compute_cid, generate_mlkem_seed, message_key_epoch, mlkem_encapsulation_key_from_seed,
-    open_snapshot, seal_snapshot, sign_device_head, verify_device_head, DeviceHead,
-    DeviceId as EnvelopeDeviceId, ObjectKind, OpenParams, SealParams, SignedDeviceHead, SigningKey,
-    VerifyingKey,
+    compute_cid, generate_mldsa_seed, generate_mlkem_seed, message_key_epoch,
+    mldsa_verifying_key_from_seed, mlkem_encapsulation_key_from_seed, open_snapshot, seal_snapshot,
+    sign_device_head, verify_device_head, DeviceHead, DeviceId as EnvelopeDeviceId,
+    HybridSigningKey, HybridVerifyingKey, ObjectKind, OpenParams, SealParams, SignedDeviceHead,
+    SigningKey, VerifyingKey,
 };
 use threestrands_sync_transport::{
     Cid as TransportCid, HeadLocator, SyncTransport, TransportError, TransportHealth,
@@ -479,20 +482,21 @@ pub fn hex_decode(hex: &str) -> Result<Vec<u8>, String> {
 const SIGNING_KEY_ENTRY: &str = "device-signing-key";
 const X25519_KEY_ENTRY: &str = "device-x25519-key";
 const MLKEM_KEY_ENTRY: &str = "device-mlkem-seed";
+const MLDSA_KEY_ENTRY: &str = "device-mldsa-seed";
 
 fn epoch_key_entry(key_epoch: u32) -> String {
     format!("epoch-key-{key_epoch}")
 }
 
 /// The minimal single-device key material push/pull need to seal and open
-/// messages for real: an Ed25519 device signing key, the active epoch's
-/// symmetric key, and every earlier epoch's key this device holds, all kept
-/// in the OS keychain. Snapshots are sealed only under the active epoch;
-/// earlier keys exist to open history sealed before a rotation. The X25519
-/// and ML-KEM device keys stay on [`DeviceIdentity`] — only
+/// messages for real: a hybrid Ed25519 + ML-DSA-65 device signing key, the
+/// active epoch's symmetric key, and every earlier epoch's key this device
+/// holds, all kept in the OS keychain. Snapshots are sealed only under the
+/// active epoch; earlier keys exist to open history sealed before a rotation.
+/// The X25519 and ML-KEM device keys stay on [`DeviceIdentity`] — only
 /// enrollment/rotation sealed-box handling needs them, not ordinary push/pull.
 pub struct LocalKeys {
-    pub signing_key: SigningKey,
+    pub signing_key: HybridSigningKey,
     pub k_epoch: [u8; 32],
     pub key_epoch: u32,
     pub earlier_epoch_keys: BTreeMap<u32, [u8; 32]>,
@@ -520,6 +524,8 @@ impl LocalKeys {
 pub struct DeviceIdentity {
     pub signing_key: SigningKey,
     pub verifying_key: VerifyingKey,
+    pub mldsa_seed: [u8; MLDSA_SEED_LEN],
+    pub mldsa_public: [u8; MLDSA_PUBLIC_KEY_LEN],
     pub x25519_secret: [u8; 32],
     pub mlkem_seed: [u8; MLKEM_SEED_LEN],
     pub mlkem_public: [u8; MLKEM_PUBLIC_KEY_LEN],
@@ -527,23 +533,44 @@ pub struct DeviceIdentity {
     pub sync_space_id: Vec<u8>,
 }
 
+impl DeviceIdentity {
+    pub fn hybrid_signing_key(&self) -> HybridSigningKey {
+        HybridSigningKey::from_parts(self.signing_key.clone(), self.mldsa_seed)
+    }
+
+    pub fn hybrid_verifying_key(&self) -> HybridVerifyingKey {
+        HybridVerifyingKey::from_parts(self.verifying_key, self.mldsa_public)
+            .expect("device identity ML-DSA public key is derived from its seed")
+    }
+}
+
 impl Database {
-    /// Loads (provisioning on first use) this device's signing, X25519, and
-    /// ML-KEM keys and trusts them for itself. Touches the OS keychain —
-    /// never call this from a test.
+    /// Loads (provisioning on first use) this device's signing, ML-DSA-65,
+    /// X25519, and ML-KEM-768 keys and trusts them for itself. Touches the OS
+    /// keychain — never call this from a test.
     pub fn local_device_identity(&self) -> Result<DeviceIdentity, String> {
         let device_id = self.local_sync_device_id()?;
         let signing_key = load_or_create_signing_key()?;
+        let mldsa_seed = load_or_create_device_mldsa_seed()?;
         let x25519_secret = load_or_create_device_x25519_secret()?;
         let mlkem_seed = load_or_create_device_mlkem_seed()?;
         let verifying_key = signing_key.verifying_key();
+        let mldsa_public = mldsa_public_bytes(&mldsa_seed);
         let x25519_public = x25519_public_bytes(&x25519_secret);
         let mlkem_public = mlkem_public_bytes(&mlkem_seed);
-        self.trust_device_keys(&device_id, &verifying_key, &x25519_public, &mlkem_public)?;
+        self.trust_device_keys(
+            &device_id,
+            &verifying_key,
+            &x25519_public,
+            &mlkem_public,
+            &mldsa_public,
+        )?;
         self.ensure_self_device_name(&encode_id(&device_id))?;
         Ok(DeviceIdentity {
             verifying_key,
             signing_key,
+            mldsa_seed,
+            mldsa_public,
             x25519_secret,
             mlkem_seed,
             mlkem_public,
@@ -554,7 +581,12 @@ impl Database {
 
     #[cfg(target_os = "android")]
     pub fn require_mobile_sync_keys(&self) -> Result<(), String> {
-        for name in [SIGNING_KEY_ENTRY, X25519_KEY_ENTRY, MLKEM_KEY_ENTRY] {
+        for name in [
+            SIGNING_KEY_ENTRY,
+            MLDSA_KEY_ENTRY,
+            X25519_KEY_ENTRY,
+            MLKEM_KEY_ENTRY,
+        ] {
             if keychain::get(KeychainDomain::ReplicatedSync, name)?.is_none() {
                 return Err("Device key is missing".into());
             }
@@ -583,7 +615,7 @@ impl Database {
             }
         }
         Ok(LocalKeys {
-            signing_key: identity.signing_key,
+            signing_key: identity.hybrid_signing_key(),
             k_epoch,
             key_epoch: active_epoch,
             earlier_epoch_keys,
@@ -660,6 +692,27 @@ fn load_or_create_device_mlkem_seed() -> Result<[u8; MLKEM_SEED_LEN], String> {
     }
 }
 
+pub fn mldsa_public_bytes(seed: &[u8; MLDSA_SEED_LEN]) -> [u8; MLDSA_PUBLIC_KEY_LEN] {
+    mldsa_verifying_key_from_seed(seed)
+}
+
+fn load_or_create_device_mldsa_seed() -> Result<[u8; MLDSA_SEED_LEN], String> {
+    match keychain::get(KeychainDomain::ReplicatedSync, MLDSA_KEY_ENTRY)? {
+        Some(hex) => hex_decode(&hex)?
+            .try_into()
+            .map_err(|_| "Stored device ML-DSA seed is invalid".to_string()),
+        None => {
+            let seed = generate_mldsa_seed();
+            keychain::set(
+                KeychainDomain::ReplicatedSync,
+                MLDSA_KEY_ENTRY,
+                &hex_encode(&seed),
+            )?;
+            Ok(seed)
+        }
+    }
+}
+
 /// Reads a previously stored epoch key from the keychain, or `None` if this
 /// device has never received (or generated, at genesis) that epoch.
 pub fn load_epoch_key(key_epoch: u32) -> Result<Option<[u8; 32]>, String> {
@@ -684,6 +737,7 @@ pub fn forget_sync_space_keys(highest_epoch: u32) -> Result<(), String> {
     let mut first_error = None;
     let entries = (0..=highest_epoch).map(epoch_key_entry).chain([
         SIGNING_KEY_ENTRY.to_string(),
+        MLDSA_KEY_ENTRY.to_string(),
         X25519_KEY_ENTRY.to_string(),
         MLKEM_KEY_ENTRY.to_string(),
     ]);
@@ -1165,7 +1219,7 @@ impl Database {
 async fn pull_device_state(
     database: &Database,
     transport: &dyn SyncTransport,
-    verifying_key: &VerifyingKey,
+    verifying_key: &HybridVerifyingKey,
     keys: &LocalKeys,
     signed_head: &SignedDeviceHead,
     projected: &mut Vec<ProjectedEntity>,
@@ -2243,6 +2297,10 @@ impl ReplicatedSync {
     /// concurrent calls (the periodic loop and a manual "sync now" click)
     /// by `gate`.
     pub async fn sync_once(&self) -> Result<(), String> {
+        Box::pin(self.sync_once_inner()).await
+    }
+
+    async fn sync_once_inner(&self) -> Result<(), String> {
         #[cfg(test)]
         if let Some(hook) = &self.test_sync_once {
             return hook().await;

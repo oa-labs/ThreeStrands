@@ -4,7 +4,7 @@
 
 use chrono::Utc;
 use rusqlite::{params, OptionalExtension};
-use threestrands_sync_envelope::limits::MLKEM_PUBLIC_KEY_LEN;
+use threestrands_sync_envelope::limits::{MLDSA_PUBLIC_KEY_LEN, MLKEM_PUBLIC_KEY_LEN};
 use threestrands_sync_envelope::VerifyingKey;
 
 use super::enrollment::default_device_name;
@@ -13,10 +13,19 @@ use crate::enrollment::{JoinCodeNotice, OutstandingJoinCode, MAX_DEVICE_LABEL_CH
 use crate::replicated_sync::{encode_id, DeviceIdentity, SPACE_ID};
 
 /// A pending redemption of one of this device's codes: redemption cid,
-/// invitation cid, device id, Ed25519, X25519, and ML-KEM public keys,
+/// invitation cid, device id, Ed25519, X25519, ML-KEM, and ML-DSA public keys,
 /// device name.
-pub type PendingRedemption = (String, String, String, Vec<u8>, Vec<u8>, Vec<u8>, String);
-type RedemptionInvitation = (String, Option<Vec<u8>>, String);
+pub type PendingRedemption = (
+    String,
+    String,
+    String,
+    Vec<u8>,
+    Vec<u8>,
+    Vec<u8>,
+    Vec<u8>,
+    String,
+);
+type RedemptionInvitation = (String, Option<Vec<u8>>, Option<Vec<u8>>, String);
 
 pub fn rfc3339_from_ms(ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(ms)
@@ -25,7 +34,7 @@ pub fn rfc3339_from_ms(ms: i64) -> String {
 }
 
 /// One redemption of a join code, as stored. Named fields keep the IDs and
-/// the three public keys from trading places unnoticed.
+/// the four public keys from trading places unnoticed.
 pub struct RedemptionRecord<'a> {
     pub redemption_cid: &'a str,
     pub invitation_cid: &'a str,
@@ -34,6 +43,7 @@ pub struct RedemptionRecord<'a> {
     pub ed25519_public: &'a [u8],
     pub x25519_public: &'a [u8],
     pub mlkem_public: &'a [u8],
+    pub mldsa_public: &'a [u8],
     pub device_name: &'a str,
     pub created_at_ms: i64,
     pub state: &'a str,
@@ -46,6 +56,7 @@ pub struct JoinCodeRosterEntry<'a> {
     pub verifying_key: &'a VerifyingKey,
     pub x25519_public: &'a [u8; 32],
     pub mlkem_public: &'a [u8; MLKEM_PUBLIC_KEY_LEN],
+    pub mldsa_public: &'a [u8; MLDSA_PUBLIC_KEY_LEN],
     pub revoked: bool,
 }
 
@@ -55,10 +66,12 @@ pub struct JoinCodeEnrollmentCommit<'a> {
     pub self_verifying_key: &'a VerifyingKey,
     pub self_x25519_public: &'a [u8; 32],
     pub self_mlkem_public: &'a [u8; MLKEM_PUBLIC_KEY_LEN],
+    pub self_mldsa_public: &'a [u8; MLDSA_PUBLIC_KEY_LEN],
     pub roster: &'a [JoinCodeRosterEntry<'a>],
     pub recovery_ed25519: &'a [u8; 32],
     pub recovery_x25519: &'a [u8; 32],
     pub recovery_mlkem: &'a [u8; MLKEM_PUBLIC_KEY_LEN],
+    pub recovery_mldsa: &'a [u8; MLDSA_PUBLIC_KEY_LEN],
     pub active_epoch: u32,
     pub activated_epochs: &'a [u32],
     pub invitation_cid: &'a str,
@@ -198,33 +211,36 @@ impl Database {
         let mut connection = self.connection()?;
         let tx = connection.transaction()?;
         tx.execute(
-            "INSERT INTO sync_spaces(id, active_epoch, lamport, enabled, recovery_public_key, recovery_x25519_public, recovery_mlkem_public)
-             VALUES (?1, ?2, 0, 1, ?3, ?4, ?5)
+            "INSERT INTO sync_spaces(id, active_epoch, lamport, enabled, recovery_public_key, recovery_x25519_public, recovery_mlkem_public, recovery_mldsa_public)
+             VALUES (?1, ?2, 0, 1, ?3, ?4, ?5, ?6)
              ON CONFLICT(id) DO UPDATE SET
                  enabled=1,
                  active_epoch=excluded.active_epoch,
                  recovery_public_key=excluded.recovery_public_key,
                  recovery_x25519_public=excluded.recovery_x25519_public,
-                 recovery_mlkem_public=excluded.recovery_mlkem_public",
+                 recovery_mlkem_public=excluded.recovery_mlkem_public,
+                 recovery_mldsa_public=excluded.recovery_mldsa_public",
             params![
                 SPACE_ID,
                 commit.active_epoch,
                 commit.recovery_ed25519.as_slice(),
                 commit.recovery_x25519.as_slice(),
                 commit.recovery_mlkem.as_slice(),
+                commit.recovery_mldsa.as_slice(),
             ],
         )?;
         for entry in commit.roster {
             let device_id_hex = encode_id(entry.device_id);
             tx.execute(
-                "INSERT INTO sync_devices(device_id, public_key, x25519_public, mlkem_public, status) VALUES (?1,?2,?3,?4,'active')
-                 ON CONFLICT(device_id) DO UPDATE SET public_key=excluded.public_key, x25519_public=excluded.x25519_public, mlkem_public=excluded.mlkem_public, status='active'
+                "INSERT INTO sync_devices(device_id, public_key, x25519_public, mlkem_public, mldsa_public, status) VALUES (?1,?2,?3,?4,?5,'active')
+                 ON CONFLICT(device_id) DO UPDATE SET public_key=excluded.public_key, x25519_public=excluded.x25519_public, mlkem_public=excluded.mlkem_public, mldsa_public=excluded.mldsa_public, status='active'
                  WHERE sync_devices.status <> 'revoked'",
                 params![
                     device_id_hex,
                     entry.verifying_key.to_bytes().as_slice(),
                     entry.x25519_public.as_slice(),
                     entry.mlkem_public.as_slice(),
+                    entry.mldsa_public.as_slice(),
                 ],
             )?;
             if entry.revoked {
@@ -235,13 +251,14 @@ impl Database {
             }
         }
         tx.execute(
-            "INSERT INTO sync_devices(device_id, public_key, x25519_public, mlkem_public, status) VALUES (?1,?2,?3,?4,'active')
-             ON CONFLICT(device_id) DO UPDATE SET public_key=excluded.public_key, x25519_public=excluded.x25519_public, mlkem_public=excluded.mlkem_public, status='active'",
+            "INSERT INTO sync_devices(device_id, public_key, x25519_public, mlkem_public, mldsa_public, status) VALUES (?1,?2,?3,?4,?5,'active')
+             ON CONFLICT(device_id) DO UPDATE SET public_key=excluded.public_key, x25519_public=excluded.x25519_public, mlkem_public=excluded.mlkem_public, mldsa_public=excluded.mldsa_public, status='active'",
             params![
                 encode_id(commit.self_device_id),
                 commit.self_verifying_key.to_bytes().as_slice(),
                 commit.self_x25519_public.as_slice(),
                 commit.self_mlkem_public.as_slice(),
+                commit.self_mldsa_public.as_slice(),
             ],
         )?;
         let activated_at = Utc::now().to_rfc3339();
@@ -278,12 +295,14 @@ impl Database {
 
     // ---- Invitations ----
 
+    #[allow(clippy::too_many_arguments)]
     pub fn record_outgoing_invitation(
         &self,
         invitation_cid: &str,
         inviter_device_id: &str,
         inviter_name: &str,
         invite_ed25519_public: &[u8],
+        invite_mldsa_public: &[u8],
         created_at_ms: i64,
         expires_at_ms: i64,
     ) -> DbResult<()> {
@@ -291,9 +310,9 @@ impl Database {
         let tx = connection.transaction()?;
         tx.execute(
             "INSERT INTO replicated_sync_invitations(invitation_cid, direction, status, inviter_device_id, inviter_name,
-                 invite_ed25519_public, created_at, expires_at_ms)
-             VALUES (?1,'outgoing','open',?2,?3,?4,?5,?6)",
-            params![invitation_cid, inviter_device_id, inviter_name, invite_ed25519_public, rfc3339_from_ms(created_at_ms), expires_at_ms],
+                 invite_ed25519_public, invite_mldsa_public, created_at, expires_at_ms)
+             VALUES (?1,'outgoing','open',?2,?3,?4,?5,?6,?7)",
+            params![invitation_cid, inviter_device_id, inviter_name, invite_ed25519_public, invite_mldsa_public, rfc3339_from_ms(created_at_ms), expires_at_ms],
         )?;
         tx.execute(
             "INSERT OR IGNORE INTO sync_control_objects_seen(cid, object_kind) VALUES (?1,'invitation')",
@@ -305,24 +324,26 @@ impl Database {
 
     /// Records another member's invitation, so its redemptions can be
     /// verified here.
+    #[allow(clippy::too_many_arguments)]
     pub fn record_observed_invitation(
         &self,
         invitation_cid: &str,
         inviter_device_id: &str,
         invite_ed25519_public: &[u8],
+        invite_mldsa_public: &[u8],
         created_at_ms: i64,
         expires_at_ms: i64,
     ) -> DbResult<()> {
         self.connection()?.execute(
             "INSERT OR IGNORE INTO replicated_sync_invitations(invitation_cid, direction, status, inviter_device_id,
-                 invite_ed25519_public, created_at, expires_at_ms)
-             VALUES (?1,'observed','observed',?2,?3,?4,?5)",
-            params![invitation_cid, inviter_device_id, invite_ed25519_public, rfc3339_from_ms(created_at_ms), expires_at_ms],
+                 invite_ed25519_public, invite_mldsa_public, created_at, expires_at_ms)
+             VALUES (?1,'observed','observed',?2,?3,?4,?5,?6)",
+            params![invitation_cid, inviter_device_id, invite_ed25519_public, invite_mldsa_public, rfc3339_from_ms(created_at_ms), expires_at_ms],
         )?;
         Ok(())
     }
 
-    /// An invitation's direction, invite key, and inviter, if known here.
+    /// An invitation's direction, invite keys, and inviter, if known here.
     pub fn invitation_for_redemption(
         &self,
         invitation_cid: &str,
@@ -330,9 +351,9 @@ impl Database {
         Ok(self
             .connection()?
             .query_row(
-                "SELECT direction, invite_ed25519_public, inviter_device_id FROM replicated_sync_invitations WHERE invitation_cid=?1",
+                "SELECT direction, invite_ed25519_public, invite_mldsa_public, inviter_device_id FROM replicated_sync_invitations WHERE invitation_cid=?1",
                 params![invitation_cid],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()?)
     }
@@ -426,6 +447,7 @@ impl Database {
             ed25519_public,
             x25519_public,
             mlkem_public,
+            mldsa_public,
             device_name,
             created_at_ms,
             state,
@@ -433,8 +455,8 @@ impl Database {
         } = redemption;
         self.connection()?.execute(
             "INSERT OR IGNORE INTO replicated_sync_invitation_redemptions(redemption_cid, invitation_cid, inviter_device_id,
-                 device_id, ed25519_public, x25519_public, mlkem_public, device_name, created_at_ms, state, received_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                 device_id, ed25519_public, x25519_public, mlkem_public, mldsa_public, device_name, created_at_ms, state, received_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
             params![
                 redemption_cid,
                 invitation_cid,
@@ -443,6 +465,7 @@ impl Database {
                 ed25519_public,
                 x25519_public,
                 mlkem_public,
+                mldsa_public,
                 device_name,
                 created_at_ms,
                 state,
@@ -456,7 +479,7 @@ impl Database {
     pub fn pending_redemptions(&self) -> DbResult<Vec<PendingRedemption>> {
         let connection = self.connection()?;
         let mut statement = connection.prepare(
-            "SELECT r.redemption_cid, r.invitation_cid, r.device_id, r.ed25519_public, r.x25519_public, r.mlkem_public, r.device_name
+            "SELECT r.redemption_cid, r.invitation_cid, r.device_id, r.ed25519_public, r.x25519_public, r.mlkem_public, r.mldsa_public, r.device_name
              FROM replicated_sync_invitation_redemptions r
              JOIN replicated_sync_invitations i ON i.invitation_cid = r.invitation_cid
              WHERE r.state='pending' AND i.direction='outgoing'
@@ -470,11 +493,12 @@ impl Database {
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
-                    // Rows from before the protocol-5 columns have no
-                    // ML-KEM key: empty here, so the admission check
+                    // Rows from before the protocol-5/6 columns have no
+                    // ML-KEM/ML-DSA key: empty here, so the admission check
                     // below refuses them (never downgraded).
                     row.get::<_, Option<Vec<u8>>>(5)?.unwrap_or_default(),
-                    row.get(6)?,
+                    row.get::<_, Option<Vec<u8>>>(6)?.unwrap_or_default(),
+                    row.get(7)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;

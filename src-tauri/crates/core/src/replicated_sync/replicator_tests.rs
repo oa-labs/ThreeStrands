@@ -418,7 +418,7 @@ fn test_keys(database: &Database) -> LocalKeys {
         tx.commit().unwrap();
         device_id
     };
-    let signing_key = SigningKey::generate(&mut os_rng());
+    let signing_key = threestrands_sync_envelope::HybridSigningKey::generate();
     database
         .trust_device_public_key(&device_id, &signing_key.verifying_key())
         .unwrap();
@@ -1238,7 +1238,7 @@ async fn a_note_attachment_with_altered_or_forged_parts_is_refused() {
     // A part signed by another key than the sealer's doesn't open.
     let impostor = at_epoch(&keys_b, keys_b.key_epoch, keys_b.k_epoch, &[]);
     let impostor = LocalKeys {
-        signing_key: SigningKey::generate(&mut os_rng()),
+        signing_key: threestrands_sync_envelope::HybridSigningKey::generate(),
         ..impostor
     };
     let forged = seal_note_attachment(&impostor, &file.id, b"hello").unwrap();
@@ -1404,7 +1404,7 @@ async fn a_task_attachment_with_altered_or_forged_parts_is_refused() {
     // A part signed by another key than the sealer's doesn't open.
     let impostor = at_epoch(&keys_b, keys_b.key_epoch, keys_b.k_epoch, &[]);
     let impostor = LocalKeys {
-        signing_key: SigningKey::generate(&mut os_rng()),
+        signing_key: threestrands_sync_envelope::HybridSigningKey::generate(),
         ..impostor
     };
     let forged = seal_attachment(&impostor, &file.id, b"hello").unwrap();
@@ -2420,17 +2420,24 @@ fn roster_drops_a_device_once_it_is_revoked() {
     let database = Database::open_memory();
     let keys = test_keys(&database);
     let peer = random_id();
-    let peer_key = SigningKey::generate(&mut os_rng()).verifying_key();
+    let peer_hybrid = threestrands_sync_envelope::HybridSigningKey::generate().verifying_key();
+    let peer_key = *peer_hybrid.ed25519();
     let peer_mlkem = mlkem_public_bytes(&[9u8; 64]);
     database
-        .trust_device_keys(&peer, &peer_key, &[9u8; 32], &peer_mlkem)
+        .trust_device_keys(
+            &peer,
+            &peer_key,
+            &[9u8; 32],
+            &peer_mlkem,
+            peer_hybrid.mldsa_bytes(),
+        )
         .unwrap();
 
     let roster = database.known_device_roster().unwrap();
     assert_eq!(roster.len(), 2);
     assert!(roster
         .iter()
-        .any(|(device_id, key)| *device_id.as_bytes() == peer && *key == peer_key));
+        .any(|(device_id, key)| *device_id.as_bytes() == peer && *key == peer_hybrid));
 
     database.revoke_device(&peer).unwrap();
     let roster = database.known_device_roster().unwrap();

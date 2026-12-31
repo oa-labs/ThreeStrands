@@ -316,7 +316,7 @@ fn skips_legacy_oversized_snippet_without_blocking_reconciliation_or_sealing() {
         tx.commit().unwrap();
         device_id
     };
-    let signing_key = SigningKey::generate(&mut os_rng());
+    let signing_key = threestrands_sync_envelope::HybridSigningKey::generate();
     let keys = LocalKeys {
         signing_key,
         k_epoch: [7u8; 32],

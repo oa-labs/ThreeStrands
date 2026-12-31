@@ -1,7 +1,7 @@
 use super::fake_server::{FakeS3Server, ACCESS_KEY, SECRET_KEY};
 use super::*;
 use axum::http::StatusCode;
-use threestrands_sync_envelope::{sign_device_head, DeviceHead, SigningKey};
+use threestrands_sync_envelope::{sign_device_head, DeviceHead, HybridSigningKey};
 use threestrands_sync_transport::conformance;
 
 fn open(server: &FakeS3Server, instance_id: &str, prefix: &str) -> S3Transport {
@@ -13,7 +13,11 @@ fn open(server: &FakeS3Server, instance_id: &str, prefix: &str) -> S3Transport {
     .unwrap()
 }
 
-fn signed_head(signing_key: &SigningKey, device: [u8; 16], sequence: u64) -> SignedDeviceHead {
+fn signed_head(
+    signing_key: &HybridSigningKey,
+    device: [u8; 16],
+    sequence: u64,
+) -> SignedDeviceHead {
     let head = DeviceHead {
         sync_space_id: b"space".to_vec(),
         device_id: DeviceId::from_bytes(device),
@@ -252,7 +256,7 @@ async fn throttling_and_outages_are_retryable_not_permanent() {
 async fn heads_round_trip_and_skip_missing_or_malformed_ones() {
     let server = FakeS3Server::spawn().await;
     let transport = open(&server, "s3", "p");
-    let signing_key = SigningKey::generate(&mut os_rng());
+    let signing_key = HybridSigningKey::generate();
 
     let head = signed_head(&signing_key, [1; 16], 4);
     transport.publish_head(&head).await.unwrap();
@@ -360,11 +364,7 @@ async fn deleting_corpus_data_stays_inside_the_prefix() {
             .unwrap();
     }
     transport
-        .publish_head(&signed_head(
-            &SigningKey::generate(&mut os_rng()),
-            [9; 16],
-            1,
-        ))
+        .publish_head(&signed_head(&HybridSigningKey::generate(), [9; 16], 1))
         .await
         .unwrap();
     {
@@ -559,7 +559,7 @@ async fn reads_a_corpus_copied_from_a_sync_folder() {
         folder.put_object(&cid, &bytes).await.unwrap();
         cids.push(cid);
     }
-    let signing_key = SigningKey::generate(&mut os_rng());
+    let signing_key = HybridSigningKey::generate();
     folder
         .publish_head(&signed_head(&signing_key, [7; 16], 3))
         .await
