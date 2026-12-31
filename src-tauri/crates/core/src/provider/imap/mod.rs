@@ -21,6 +21,7 @@
 //!   STARTTLS over a stream we own, certificate pinning via rustls, and
 //!   response codes via `run_command`.
 
+pub mod bodystructure;
 mod connection;
 mod delta;
 mod discovery;

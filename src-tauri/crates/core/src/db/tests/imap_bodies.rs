@@ -239,3 +239,83 @@ fn put_batch_commits_and_updates_entries_within_one_account() {
         })
     );
 }
+
+#[test]
+fn partial_bodies_and_parts_round_trip_union_keys_and_clear_on_invalidation() {
+    let database = Arc::new(Database::open_memory());
+    let primary = cache(&database, ACCOUNT);
+    let other = cache(&database, OTHER_ACCOUNT);
+
+    primary
+        .put_partial(
+            "p1",
+            b"Subject: Hi\r\n\r\n",
+            "{\"root\":{}}",
+            &[("1", b"hello")],
+            500,
+            10,
+        )
+        .unwrap();
+    other
+        .put_partial(
+            "p1",
+            b"Subject: Other\r\n\r\n",
+            "{}",
+            &[("1", b"other")],
+            10,
+            1,
+        )
+        .unwrap();
+
+    assert!(primary.contains("p1").unwrap());
+    assert!(!primary.has_part("p1", "2").unwrap());
+    assert!(primary.has_part("p1", "1").unwrap());
+    assert_eq!(
+        primary.get_part("p1", "1").unwrap().as_deref(),
+        Some(&b"hello"[..])
+    );
+    assert_eq!(
+        primary
+            .cached_message_ids(&["p1".into(), "missing".into()])
+            .unwrap(),
+        std::collections::HashSet::from(["p1".to_string()])
+    );
+    assert!(matches!(
+        primary.get_cached("p1").unwrap(),
+        Some(CachedMessageBody::Partial(partial)) if partial.parts.get("1").map(Vec::as_slice) == Some(&b"hello"[..])
+    ));
+
+    primary.put_part("p1", "2", b"pdf-bytes", 12).unwrap();
+    assert!(primary.has_part("p1", "2").unwrap());
+    assert_eq!(
+        primary.get_part("p1", "2").unwrap().as_deref(),
+        Some(&b"pdf-bytes"[..])
+    );
+    assert!(!other.has_part("p1", "2").unwrap());
+
+    let expected_size =
+        "Subject: Hi\r\n\r\n".len() + "{\"root\":{}}".len() + "hello".len() + "pdf-bytes".len();
+    assert_eq!(primary.total_size().unwrap(), expected_size as i64);
+
+    // Storing a full body supersedes partial_bodies and body_parts for that id.
+    primary.put("p1", b"full-raw", 20).unwrap();
+    assert_eq!(primary.get_partial("p1").unwrap(), None);
+    assert!(!primary.has_part("p1", "1").unwrap());
+    assert!(!primary.has_part("p1", "2").unwrap());
+    assert!(matches!(
+        primary.get_cached("p1").unwrap(),
+        Some(CachedMessageBody::Full(body)) if body.raw == b"full-raw"
+    ));
+
+    // Invalidation clears all three tables for the invalidated account only.
+    primary
+        .put_partial("p2", b"H: 1\r\n\r\n", "{}", &[("1", b"a")], 10, 30)
+        .unwrap();
+    database
+        .with_imap_body_invalidation(ACCOUNT, |_| Ok(true))
+        .unwrap();
+    assert!(!primary.contains("p1").unwrap());
+    assert!(!primary.contains("p2").unwrap());
+    assert_eq!(primary.total_size().unwrap(), 0);
+    assert!(other.contains("p1").unwrap());
+}

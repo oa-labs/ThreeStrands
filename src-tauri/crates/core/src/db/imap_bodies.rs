@@ -8,6 +8,7 @@ use super::{Database, DatabaseError, DbResult};
 use rusqlite::types::ToSqlOutput;
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension, Transaction};
 use std::{
+    collections::HashMap,
     io,
     path::Path,
     sync::{Mutex, MutexGuard},
@@ -77,6 +78,24 @@ impl ImapBodyStore {
                  size INTEGER NOT NULL,
                  fetched_at INTEGER NOT NULL,
                  PRIMARY KEY (account_id, message_id)
+             );
+             CREATE TABLE IF NOT EXISTS partial_bodies (
+                 account_id TEXT NOT NULL,
+                 message_id TEXT NOT NULL,
+                 headers BLOB NOT NULL,
+                 structure_json TEXT NOT NULL,
+                 size INTEGER NOT NULL,
+                 fetched_at INTEGER NOT NULL,
+                 PRIMARY KEY (account_id, message_id)
+             );
+             CREATE TABLE IF NOT EXISTS body_parts (
+                 account_id TEXT NOT NULL,
+                 message_id TEXT NOT NULL,
+                 section TEXT NOT NULL,
+                 data BLOB NOT NULL,
+                 size INTEGER NOT NULL,
+                 fetched_at INTEGER NOT NULL,
+                 PRIMARY KEY (account_id, message_id, section)
              );",
         )?;
         Ok(Self(Mutex::new(connection)))
@@ -98,7 +117,11 @@ impl ImapBodyStore {
         let version: i64 = source.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version == 0 {
             // A new primary must never inherit a previous file's namespace.
-            self.connection()?.execute("DELETE FROM bodies", [])?;
+            self.connection()?.execute_batch(
+                "DELETE FROM bodies;
+                 DELETE FROM partial_bodies;
+                 DELETE FROM body_parts;",
+            )?;
         }
         if !has_legacy {
             return Ok(());
@@ -134,13 +157,24 @@ impl ImapBodyStore {
         raw: &[u8],
         fetched_at: i64,
     ) -> DbResult<()> {
-        self.connection()?.execute(
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        transaction.execute(
             "INSERT INTO bodies (account_id, message_id, raw, size, fetched_at)
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(account_id, message_id) DO UPDATE SET
                  raw = excluded.raw, size = excluded.size, fetched_at = excluded.fetched_at",
             params![account, message_id, raw, raw.len() as i64, fetched_at],
         )?;
+        transaction.execute(
+            "DELETE FROM partial_bodies WHERE account_id = ?1 AND message_id = ?2",
+            params![account, message_id],
+        )?;
+        transaction.execute(
+            "DELETE FROM body_parts WHERE account_id = ?1 AND message_id = ?2",
+            params![account, message_id],
+        )?;
+        transaction.commit()?;
         Ok(())
     }
 
@@ -157,6 +191,12 @@ impl ImapBodyStore {
                  ON CONFLICT(account_id, message_id) DO UPDATE SET
                      raw = excluded.raw, size = excluded.size, fetched_at = excluded.fetched_at",
             )?;
+            let mut drop_partial = transaction.prepare_cached(
+                "DELETE FROM partial_bodies WHERE account_id = ?1 AND message_id = ?2",
+            )?;
+            let mut drop_parts = transaction.prepare_cached(
+                "DELETE FROM body_parts WHERE account_id = ?1 AND message_id = ?2",
+            )?;
             for &(message_id, raw, fetched_at) in entries {
                 insert.execute(params![
                     account,
@@ -165,10 +205,152 @@ impl ImapBodyStore {
                     raw.len() as i64,
                     fetched_at
                 ])?;
+                drop_partial.execute(params![account, message_id])?;
+                drop_parts.execute(params![account, message_id])?;
             }
         }
         transaction.commit()?;
         Ok(())
+    }
+
+    pub(super) fn put_partial(
+        &self,
+        account: &str,
+        message_id: &str,
+        headers: &[u8],
+        structure_json: &str,
+        parts: &[(&str, &[u8])],
+        size: i64,
+        fetched_at: i64,
+    ) -> DbResult<()> {
+        let mut connection = self.connection()?;
+        let transaction = connection.transaction()?;
+        transaction.execute(
+            "INSERT INTO partial_bodies (account_id, message_id, headers, structure_json, size, fetched_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(account_id, message_id) DO UPDATE SET
+                 headers = excluded.headers,
+                 structure_json = excluded.structure_json,
+                 size = excluded.size,
+                 fetched_at = excluded.fetched_at",
+            params![account, message_id, headers, structure_json, size, fetched_at],
+        )?;
+        transaction.execute(
+            "DELETE FROM body_parts WHERE account_id = ?1 AND message_id = ?2",
+            params![account, message_id],
+        )?;
+        {
+            let mut insert_part = transaction.prepare_cached(
+                "INSERT INTO body_parts (account_id, message_id, section, data, size, fetched_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )?;
+            for &(section, data) in parts {
+                insert_part.execute(params![
+                    account,
+                    message_id,
+                    section,
+                    data,
+                    data.len() as i64,
+                    fetched_at
+                ])?;
+            }
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn put_part(
+        &self,
+        account: &str,
+        message_id: &str,
+        section: &str,
+        data: &[u8],
+        fetched_at: i64,
+    ) -> DbResult<()> {
+        self.connection()?.execute(
+            "INSERT INTO body_parts (account_id, message_id, section, data, size, fetched_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(account_id, message_id, section) DO UPDATE SET
+                 data = excluded.data, size = excluded.size, fetched_at = excluded.fetched_at",
+            params![
+                account,
+                message_id,
+                section,
+                data,
+                data.len() as i64,
+                fetched_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn get_part(
+        &self,
+        account: &str,
+        message_id: &str,
+        section: &str,
+    ) -> DbResult<Option<Vec<u8>>> {
+        Ok(self
+            .connection()?
+            .query_row(
+                "SELECT data FROM body_parts WHERE account_id = ?1 AND message_id = ?2 AND section = ?3",
+                params![account, message_id, section],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub(super) fn has_part(
+        &self,
+        account: &str,
+        message_id: &str,
+        section: &str,
+    ) -> DbResult<bool> {
+        Ok(self.connection()?.query_row(
+            "SELECT EXISTS(
+                 SELECT 1 FROM body_parts
+                 WHERE account_id = ?1 AND message_id = ?2 AND section = ?3
+             )",
+            params![account, message_id, section],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub(super) fn get_partial(
+        &self,
+        account: &str,
+        message_id: &str,
+    ) -> DbResult<Option<CachedPartialBody>> {
+        let connection = self.connection()?;
+        let row = connection
+            .query_row(
+                "SELECT headers, structure_json, size, fetched_at
+                 FROM partial_bodies WHERE account_id = ?1 AND message_id = ?2",
+                params![account, message_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()?;
+        let Some((headers, structure_json, size, fetched_at)) = row else {
+            return Ok(None);
+        };
+        let mut statement = connection.prepare_cached(
+            "SELECT section, data FROM body_parts WHERE account_id = ?1 AND message_id = ?2",
+        )?;
+        let rows = statement.query_map(params![account, message_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+        })?;
+        let mut parts = HashMap::new();
+        for entry in rows {
+            let (section, data) = entry?;
+            parts.insert(section, data);
+        }
+        Ok(Some(CachedPartialBody {
+            headers,
+            structure_json,
+            parts,
+            size,
+            fetched_at,
+        }))
     }
 }
 
@@ -187,6 +369,11 @@ impl Database {
         self.with_transaction(|tx| {
             if work(tx)? {
                 cache.execute("DELETE FROM bodies WHERE account_id = ?1", [account])?;
+                cache.execute(
+                    "DELETE FROM partial_bodies WHERE account_id = ?1",
+                    [account],
+                )?;
+                cache.execute("DELETE FROM body_parts WHERE account_id = ?1", [account])?;
             }
             Ok(())
         })
@@ -199,6 +386,23 @@ pub struct CachedBody {
     pub raw: Vec<u8>,
     pub size: i64,
     pub fetched_at: i64,
+}
+
+/// One partially cached message (`BODYSTRUCTURE` + headers + downloaded parts).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CachedPartialBody {
+    pub headers: Vec<u8>,
+    pub structure_json: String,
+    pub parts: HashMap<String, Vec<u8>>,
+    pub size: i64,
+    pub fetched_at: i64,
+}
+
+/// Either a whole raw RFC 5322 message or a partial `BODYSTRUCTURE` entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CachedMessageBody {
+    Full(CachedBody),
+    Partial(CachedPartialBody),
 }
 
 /// Account-scoped, rebuildable body cache. Stable IDs let copies in several
@@ -228,12 +432,75 @@ impl BodyCache {
         self.cache().put_batch(self.store.account_id(), entries)
     }
 
+    /// Store or replace a partial message (`BODYSTRUCTURE` + headers + eager parts).
+    pub fn put_partial(
+        &self,
+        message_id: &str,
+        headers: &[u8],
+        structure_json: &str,
+        parts: &[(&str, &[u8])],
+        size: i64,
+        fetched_at: i64,
+    ) -> DbResult<()> {
+        self.cache().put_partial(
+            self.store.account_id(),
+            message_id,
+            headers,
+            structure_json,
+            parts,
+            size,
+            fetched_at,
+        )
+    }
+
+    /// Cache one transfer-decoded MIME part for a partial message.
+    pub fn put_part(
+        &self,
+        message_id: &str,
+        section: &str,
+        data: &[u8],
+        fetched_at: i64,
+    ) -> DbResult<()> {
+        self.cache().put_part(
+            self.store.account_id(),
+            message_id,
+            section,
+            data,
+            fetched_at,
+        )
+    }
+
+    pub fn get_part(&self, message_id: &str, section: &str) -> DbResult<Option<Vec<u8>>> {
+        self.cache()
+            .get_part(self.store.account_id(), message_id, section)
+    }
+
+    pub fn has_part(&self, message_id: &str, section: &str) -> DbResult<bool> {
+        self.cache()
+            .has_part(self.store.account_id(), message_id, section)
+    }
+
+    pub fn get_partial(&self, message_id: &str) -> DbResult<Option<CachedPartialBody>> {
+        self.cache()
+            .get_partial(self.store.account_id(), message_id)
+    }
+
     pub fn get(&self, message_id: &str) -> DbResult<Option<CachedBody>> {
         Ok(self.cache().connection()?.query_row(
             "SELECT raw, size, fetched_at FROM bodies WHERE account_id = ?1 AND message_id = ?2",
             params![self.store.account_id(), message_id],
             |row| Ok(CachedBody { raw: row.get(0)?, size: row.get(1)?, fetched_at: row.get(2)? }),
         ).optional()?)
+    }
+
+    /// Look up either a full raw body (preferred) or a partial cached entry.
+    pub fn get_cached(&self, message_id: &str) -> DbResult<Option<CachedMessageBody>> {
+        if let Some(full) = self.get(message_id)? {
+            return Ok(Some(CachedMessageBody::Full(full)));
+        }
+        Ok(self
+            .get_partial(message_id)?
+            .map(CachedMessageBody::Partial))
     }
 
     /// Read only keys for one UID chunk. A cached body's bytes are needed
@@ -246,7 +513,10 @@ impl BodyCache {
         let connection = self.cache().connection()?;
         let mut query = connection.prepare_cached(
             "SELECT b.message_id FROM json_each(?2) AS ids
-             CROSS JOIN bodies b ON b.account_id = ?1 AND b.message_id = ids.value",
+             CROSS JOIN bodies b ON b.account_id = ?1 AND b.message_id = ids.value
+             UNION
+             SELECT p.message_id FROM json_each(?2) AS ids
+             CROSS JOIN partial_bodies p ON p.account_id = ?1 AND p.message_id = ids.value",
         )?;
         let rows = query.query_map(params![self.store.account_id(), ids], |row| row.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -256,7 +526,8 @@ impl BodyCache {
     #[cfg(test)]
     pub fn contains(&self, message_id: &str) -> DbResult<bool> {
         Ok(self.cache().connection()?.query_row(
-            "SELECT EXISTS(SELECT 1 FROM bodies WHERE account_id = ?1 AND message_id = ?2)",
+            "SELECT EXISTS(SELECT 1 FROM bodies WHERE account_id = ?1 AND message_id = ?2)
+                 OR EXISTS(SELECT 1 FROM partial_bodies WHERE account_id = ?1 AND message_id = ?2)",
             params![self.store.account_id(), message_id],
             |row| row.get(0),
         )?)
@@ -280,7 +551,9 @@ impl BodyCache {
     #[cfg(test)]
     pub fn total_size(&self) -> DbResult<i64> {
         Ok(self.cache().connection()?.query_row(
-            "SELECT COALESCE(SUM(size), 0) FROM bodies WHERE account_id = ?1",
+            "SELECT COALESCE((SELECT SUM(size) FROM bodies WHERE account_id = ?1), 0)
+                  + COALESCE((SELECT SUM(LENGTH(headers) + LENGTH(structure_json)) FROM partial_bodies WHERE account_id = ?1), 0)
+                  + COALESCE((SELECT SUM(size) FROM body_parts WHERE account_id = ?1), 0)",
             [self.store.account_id()],
             |row| row.get(0),
         )?)
@@ -288,8 +561,17 @@ impl BodyCache {
 
     #[cfg(test)]
     pub fn clear(&self) -> DbResult<()> {
-        self.cache().connection()?.execute(
+        let connection = self.cache().connection()?;
+        connection.execute(
             "DELETE FROM bodies WHERE account_id = ?1",
+            [self.store.account_id()],
+        )?;
+        connection.execute(
+            "DELETE FROM partial_bodies WHERE account_id = ?1",
+            [self.store.account_id()],
+        )?;
+        connection.execute(
+            "DELETE FROM body_parts WHERE account_id = ?1",
             [self.store.account_id()],
         )?;
         Ok(())

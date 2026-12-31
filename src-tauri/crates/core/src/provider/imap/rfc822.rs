@@ -245,7 +245,14 @@ fn reconstruct_headers(raw: &[u8], part: &mail_parser::MessagePart<'_>) -> Vec<M
     if start >= end || end > raw.len() {
         return Vec::new();
     }
-    let block = &raw[start..end];
+    parse_header_block(&raw[start..end])
+}
+
+/// Unfold and parse an RFC 5322 header block into [`MimeHeader`] entries,
+/// decoding only presentation fields (`Subject`, `From`, `To`, `Cc`, `Bcc`,
+/// `Reply-To`, `Sender`). Used by both full-body parsing and partial
+/// `BODYSTRUCTURE` assembly so both paths produce identical header semantics.
+pub(super) fn parse_header_block(block: &[u8]) -> Vec<MimeHeader> {
     let text = String::from_utf8_lossy(block);
     let mut headers: Vec<MimeHeader> = Vec::new();
     for line in text.split('\n') {
