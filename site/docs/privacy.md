@@ -2,7 +2,7 @@
 title: Privacy and Local Storage
 nav: Privacy and Local Storage
 summary: Understand cached mail, remote images, meeting recordings, Mac Contacts, credentials, and what leaves your computer.
-reviewed: 0.220.5
+reviewed: next
 ---
 
 ## Keep Mail on This Device {#keep-mail-on-this-device}
@@ -131,6 +131,16 @@ When you open a message someone else sent, choose when ThreeStrands checks the s
 
 - ThreeStrands keeps the S/MIME certificates of senders whose signed mail was trusted on this computer. They are never exported or synced.
 - On Linux, a signing certificate you import is kept, with its private key, in your operating system's credential store.
+
+## Post-Quantum Security {#post-quantum-security}
+
+ThreeStrands uses hybrid post-quantum cryptography—combining a classical algorithm with a NIST-standardized post-quantum algorithm so protection holds as long as either stays unbroken—wherever it controls both ends or the client handshake:
+
+- **Outbound TLS connections:** prefers hybrid `X25519MLKEM768` key exchange when the server supports it, falling back to `P-384` (and classical suites for legacy servers).
+- **Encrypted sync:** protects sync keys with hybrid `X25519` + `ML-KEM-768` key wrapping and signs synced data, device heads, invitations, and membership changes with hybrid `Ed25519` + `ML-DSA-65` signatures.
+- **Organization update channels:** new live organization update channels sign update files with hybrid `Ed25519` + `ML-DSA-65` signatures. Existing channels and static setup codes continue to work.
+
+> **Note** Email standards such as DKIM and S/MIME, how your mail provider stores messages on its servers, and automatic app update signatures depend on external standards, your provider, or upstream updater tooling.
 
 ## Diagnostics and Reports {#diagnostics-and-reports}
 

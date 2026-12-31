@@ -134,9 +134,10 @@ versions. A code made by a newer version asks for this app to be updated.
 
 Versions 0.29.0 and 0.30.0 each changed the sync format, and so did the update
 that made recovery-phrase joins check every key change against the phrase
-(sync protocol 4) and the one that protects the keys with a post-quantum
-method (sync protocol 5). None of them can read or join a group made before
-it. When
+(sync protocol 4), the one that protects the keys with hybrid post-quantum key
+wrapping (`X25519 + ML-KEM-768`, sync protocol 5), and the one that adds hybrid
+post-quantum signatures (`Ed25519 + ML-DSA-65`, sync protocol 6). None of them
+can read or join a group made before it. When
 it upgrades a device that belonged to such a group, the device leaves it:
 - Local data, connectors and the beta toggle stay.
 - Settings shows a one-time notice explaining the reset.

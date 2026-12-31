@@ -1,0 +1,3 @@
+### Improved
+- Replicated Sync now protects synced data, device heads, invitations, and membership changes with hybrid post-quantum signatures (`Ed25519` + `ML-DSA-65`) alongside hybrid `X25519` + `ML-KEM-768` key wrapping (Protocol 6). Devices upgrading from an earlier sync group leave it automatically while keeping local data and connectors, ready to create or join a new group.
+- New live organization update channels now sign update files with hybrid post-quantum signatures (`Ed25519` + `ML-DSA-65`) using `TSORG2-` join codes. Existing static setup codes and legacy channel subscriptions continue to work.

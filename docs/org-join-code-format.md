@@ -1,6 +1,6 @@
-# ThreeStrands Organization Join Code Format (`TSORG1-`)
+# ThreeStrands Organization Join Code Format (`TSORG1-` / `TSORG2-`)
 
-A `TSORG1-` organization join code distributes an organization's shared Google Cloud Desktop OAuth client (and optionally a live, admin-signed read-only organization channel) so employees can onboard onto ThreeStrands with one paste or QR scan, while keeping their personal replicated sync group (`TSJOIN1-`) completely separate.
+A `TSORG1-` or `TSORG2-` organization join code distributes an organization's shared Google Cloud Desktop OAuth client (and optionally a live, admin-signed read-only organization channel) so employees can onboard onto ThreeStrands with one paste or QR scan, while keeping their personal replicated sync group (`TSJOIN1-`) completely separate.
 
 ## Why a One-Way Organization Format Exists
 
@@ -20,16 +20,17 @@ An organization distribution channel has the opposite trust shape:
 TSORG1- + base64url_nopad( canonical_dag_cbor(OrgJoinCode) || SHA-256(cbor)[0..4] )
 ```
 
-- **Prefix family:** `TSORG` + `<u16>-` (`ORG_CODE_PREFIX = "TSORG1-"`, `ORG_CODE_VERSION = 1`).
+- **Prefix family:** `TSORG` + `<u16>-` (`ORG_CODE_PREFIX = "TSORG1-"`, `ORG_CODE_VERSION = 1` for Tier-1 static codes and legacy v1 channels; `ORG_CODE_PREFIX_V2 = "TSORG2-"`, `ORG_CODE_VERSION_V2 = 2` for hybrid Ed25519 + ML-DSA-65 channels).
 - **Encoding:** Canonical DAG-CBOR (keys sorted deterministically per RFC 8949 / IPLD DAG-CBOR), followed by the first 4 bytes of `SHA-256(cbor)`, encoded with URL-safe base64 without padding (`URL_SAFE_NO_PAD`).
 - **Whitespace tolerance:** All Unicode whitespace and line breaks anywhere in the pasted string are stripped before decoding so email and chat line wrapping never breaks a code.
 - **Deterministic error classification:**
   1. Compact text length exceeds `MAX_ORG_CODE_CHARS` (`32768`) → `TooLong`
-  2. Prefix matches `TSORG<N>-` with `N > 1` → `NewerVersion`
-  3. Prefix does not start with `TSORG1-` → `NotAnOrgCode`
+  2. Prefix matches `TSORG<N>-` with `N > 2` → `NewerVersion`
+  3. Prefix does not start with `TSORG1-` or `TSORG2-` → `NotAnOrgCode`
   4. Invalid base64url, payload `<= 4` bytes, or 4-byte SHA-256 checksum mismatch → `Incomplete`
-  5. Inner `VersionProbe { version: u16 }` has `version > 1` → `NewerVersion`
-  6. Invalid CBOR or failed field validation → `Malformed` / `LimitExceeded`
+  5. Inner `VersionProbe { version: u16 }` has `version > 2` → `NewerVersion`
+  6. Inner `version` does not match prefix version (`1` for `TSORG1-`, `2` for `TSORG2-`) → `Malformed`
+  7. Invalid CBOR or failed field validation → `Malformed` / `LimitExceeded`
 
 ## `OrgJoinCode` CBOR Schema (v1)
 
@@ -57,11 +58,12 @@ Invariant: **at least one** of `google_oauth` or `channel` must be present.
 | `display_name` | `string` | Optional | Optional OAuth client label override; defaults to `org_name` (`1..=80` chars, trimmed, no control chars). |
 | `domains` | `string[]` | Optional (omitted when empty) | Optional Workspace domain hints (`0..=16` entries, each `<= 253` lowercase ASCII hostname chars) for UX pre-selection only. |
 
-### `OrgChannel` (Reserved for Tier 2)
+### `OrgChannel` (Tier 2)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `verify_key` | `bytes(32)` | Yes | Ed25519 verifying public key pinning trust to the org administrator. |
+| `mldsa_verify_key_hash` | `bytes(32)` | Required for `TSORG2-`, forbidden for `TSORG1-` | Domain-separated `SHA-256(b"threestrands/org-channel/mldsa65-key-hash/v2" \|\| mldsa_verify_key)` pinning the admin's ML-DSA-65 verifying key without bloating the QR code. |
 | `read_key` | `bytes(32)` | Optional | Symmetric root key for decrypting E2EE hosted manifests (`None` = signed plaintext manifest; redacted in `Debug`). |
 | `sources` | `OrgSource[]` | Yes | `1..=4` read-only manifest locations (mirrors `JoinConnector` transport neutrality). |
 | `poll_interval_secs` | `u32` | Optional | Non-zero advisory polling interval; clients clamp locally (e.g., 15 minutes to 7 days). |
@@ -112,12 +114,12 @@ All protocol bounds are enforced in `crates/sync-envelope/src/limits.rs`:
 | `google_oauth: Some`, `channel: Some` | Validates `channel`, stages `google_oauth`, and notifies the user that automatic org updates require a newer ThreeStrands build. | Imports `google_oauth` and subscribes to `channel` for background updates. |
 | `google_oauth: None`, `channel: Some` | Decodes cleanly, rejects staging with an explicit update-required message (not "damaged"). | Subscribes to `channel` and fetches initial signed manifest immediately. |
 
-## Companion Tier-2 Wire Format (`OrgManifestEnvelope`)
+## Companion Tier-2 Wire Formats (`OrgManifestEnvelope` / `OrgManifestEnvelopeV2`)
 
-Tier-2 live organization channels pair `OrgChannel` in `TSORG1-` with fetched signed manifests:
+Tier-2 live organization channels pair `OrgChannel` in `TSORG1-` / `TSORG2-` with fetched signed manifests:
 
 ```text
-OrgManifestEnvelope = canonical_dag_cbor({
+OrgManifestEnvelope (v1, legacy TSORG1-) = canonical_dag_cbor({
   version: u16,         // 1
   org_id: bytes(16),    // must equal OrgJoinCode.org_id
   revision: u64,        // strictly monotonic (reject <= last applied)
@@ -125,17 +127,32 @@ OrgManifestEnvelope = canonical_dag_cbor({
   payload: bytes,       // raw manifest CBOR or ciphertext
   signature: bytes(64), // Ed25519 signature under OrgChannel.verify_key
 })
+
+OrgManifestEnvelopeV2 (v2, hybrid TSORG2-) = canonical_dag_cbor({
+  version: u16,             // 2
+  org_id: bytes(16),        // must equal OrgJoinCode.org_id
+  revision: u64,            // strictly monotonic (reject <= last applied)
+  encrypted: bool,          // false = canonical OrgManifest CBOR; true = XNonce(24 B) || AEAD
+  mldsa_verify_key: bytes(1952), // must hash to pinned OrgChannel.mldsa_verify_key_hash
+  payload: bytes,           // raw manifest CBOR or ciphertext
+  signature: bytes(3373),   // HybridSignature: ed25519(64) || mldsa65(3309)
+})
 ```
 
-- **Encrypt-then-Sign:** The Ed25519 signature over `b"threestrands/org-channel/manifest-signature/v1" || org_id || version || revision || encrypted || payload` is verified against the raw bytes **before** decryption or CBOR decoding, so forged manifests are rejected upfront and unknown additive fields in `OrgManifest` verify cleanly on older clients.
+- **Encrypt-then-Sign:** Signatures are verified against the exact raw envelope fields **before** rollback checks, decryption, or CBOR decoding (`MANIFEST_SIGNATURE_DOMAIN = b"threestrands/org-channel/manifest-signature/v1"` for v1; `MANIFEST_SIGNATURE_DOMAIN_V2 = b"threestrands/org-channel/manifest-signature/v2"` covering `mldsa_verify_key` as well for v2). In v2, **both** Ed25519 and ML-DSA-65 must verify and `org_mldsa_verify_key_hash(mldsa_verify_key)` must match the pinned hash.
+- **No downgrade:** A v2 subscription (`mldsa_verify_key_hash_hex IS NOT NULL`) calls `open_org_manifest_v2` exclusively and refuses v1 manifest envelopes as well as re-imports of `TSORG1-` codes that omit `mldsa_verify_key_hash`. New managed channels created on this build generate both Ed25519 and ML-DSA-65 keys (storing `admin:{org_id}:mldsa_seed` in the OS keychain) and export `TSORG2-` codes.
 - **Per-revision AEAD key & AAD (when `encrypted == true`):**
   - Key: `HKDF-SHA256(ikm = read_key, info = b"threestrands/org-channel/aead-key/v1" || org_id || revision.to_be_bytes())` (`XChaCha20Poly1305`)
   - AAD: `b"threestrands/org-channel/aead-aad/v1" || org_id || revision.to_be_bytes()`
-- **Key rotation:** Inside `OrgManifest`, `next_verify_key: Option<bytes(32)>` lets an administrator publish a signed rollover before retiring the current `verify_key`.
+- **Key rotation:** Inside `OrgManifest`, `next_verify_key: Option<bytes(32)>` (v1) or the paired `next_verify_key` + `next_mldsa_verify_key_hash: Option<bytes(32)>` (v2 — both must be present or both absent) lets an administrator publish a signed rollover before retiring the current keys.
 
 ## Frozen Vector Contract
 
-Canonical encodings are pinned in `crates/sync-envelope/tests/org_code_vectors.rs` (`org_code_v1_static.txt`, `org_code_v1_hybrid.txt`, `org_manifest_v1_plain.hex`, and `org_manifest_v1_encrypted.hex`). Existing v1 codes and manifests must continue decoding identically across all future builds; incompatible format changes must bump `ORG_CODE_VERSION` or `ORG_MANIFEST_VERSION` while keeping v1 decoding intact.
+Canonical encodings are pinned in `crates/sync-envelope/tests/org_code_vectors.rs`:
+- v1: `org_code_v1_static.txt`, `org_code_v1_hybrid.txt`, `org_manifest_v1_plain.hex`, and `org_manifest_v1_encrypted.hex`
+- v2: `org_code_v2_hybrid.txt`, `org_manifest_v2_plain.hex`, and `org_manifest_v2_encrypted.hex`
+
+Existing v1 codes and manifests continue decoding identically across future builds; incompatible format changes must bump `ORG_CODE_VERSION` / `ORG_MANIFEST_VERSION` while keeping earlier decoders intact.
 
 ### Organization logo
 

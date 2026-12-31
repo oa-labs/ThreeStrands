@@ -2,7 +2,7 @@
 title: Sync Across Computers
 nav: Sync Across Computers
 summary: Set up encrypted sync, pair another computer or Android phone, and understand what stays local.
-reviewed: 0.215.0
+reviewed: next
 ---
 
 ## Before You Start {#before-you-start}
@@ -19,7 +19,7 @@ Use the same current app version on your computers, then choose storage.
 - **Shared folder:** choose this for the simplest setup if you already use a folder-sync service.
 - **S3-compatible storage** (such as Amazon S3, Backblaze B2, or Akamai Cloud Object Storage): needs a service you can configure and reach.
 
-> **Note** Everything is encrypted on your computer before it reaches your storage. The keys that protect it use a hybrid post-quantum method, so data kept with your storage provider stays protected against future quantum computers.
+> **Note** Everything is encrypted on your computer before it reaches your storage. Keys use hybrid post-quantum key wrapping (`X25519` + `ML-KEM-768`), and synced data and group membership use hybrid post-quantum signatures (`Ed25519` + `ML-DSA-65`), protecting stored data and group trust against future quantum computers.
 
 ## Set Up the First Computer {#set-up-the-first-computer}
 
@@ -58,7 +58,7 @@ If tasks, notes, or contacts do not arrive, check [sync troubleshooting](trouble
 
 ### Update from an older sync format {#update-from-older-sync-format}
 
-When an upgrade changes the sync format, as with the move to post-quantum key protection, each device leaves the earlier group automatically and keeps its local data and connectors.
+When an upgrade changes the sync format, as with the moves to hybrid post-quantum key wrapping and hybrid post-quantum signatures, each device leaves the earlier group automatically and keeps its local data and connectors.
 
 1. Update each device.
 2. Create a new sync group on one computer and save its 24-word recovery phrase.

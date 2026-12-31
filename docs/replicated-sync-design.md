@@ -138,9 +138,40 @@ attacker has to break both X25519 and ML-KEM-768 (FIPS 203).
   sealed to with X25519 alone. A recovery join also checks the recovery ML-KEM
   key against the phrase, and an invitee checks the invite ML-KEM key against
   the code, the same way the X25519 keys are checked.
-- **Not covered:** signatures stay Ed25519. A forged signature needs a quantum
-  computer at the time of the attack, and is not retroactive the way opening
-  a stored box is. They are the next step.
+
+### Protocol 6: hybrid Ed25519 + ML-DSA-65 signatures
+
+Protocol 6 (`PROTOCOL_MARKER = b"threestrands-sync protocol 6\n"`) signs every
+sealed object, device head, enrollment object, key rotation (plus its genesis
+anchor and epoch link), and join-code invitation/redemption with both Ed25519
+and ML-DSA-65 (FIPS 204, NIST Category 3).
+
+- **Hybrid signature:** `HybridSignature` is heap-boxed
+  `ed25519(64) || mldsa65(3309)` = 3,373 bytes. Verification uses strict AND
+  semantics — **both** Ed25519 and ML-DSA-65 must verify, using the fixed
+  FIPS 204 context string `threestrands/mldsa65/v1` for domain separation.
+- **Keys:** each ML-DSA-65 private key is stored or derived exclusively as a
+  32-byte seed and expanded on use. Devices store `device-mldsa-seed` in the
+  OS keychain beside `device-signing-key` and `device-mlkem-seed`; the
+  recovery seed and invite secret derive seeds under HKDF domains
+  (`…/recovery-mldsa65/v1`, `…/invite-mldsa65/v1`). `HybridVerifyingKey`
+  heap-boxes the 1,952-byte ML-DSA-65 public key to keep stack frames and
+  async futures small.
+- **Public keys on the wire:** `RosterEntry`, `EnrollmentRequest`, and
+  `InvitationRedemption` carry mandatory `mldsa_public`;
+  `EnrollmentRejection` carries `rejector_mldsa_public`; `EnrollmentGrant`,
+  `KeyRotation`, and `Invitation` carry `recovery_mldsa_public`, and
+  `Invitation` also carries `invite_mldsa_public`.
+- **Domains:** sealed object signatures move to `/v3/`, device heads to `/v4`,
+  enrollment/join-code signatures and rotation anchors/links to `/v3`
+  (`rejection/v2`), and the enrollment fingerprint includes the ML-DSA-65 key
+  (`…/enrollment-fingerprint/v3`).
+- **No downgrade:** missing or invalid ML-DSA-65 keys are refused on signing,
+  decoding, approval, recovery join, and join-code redemption. Schema
+  migration `v171` adds the ML-DSA-65 columns, leaves existing Protocol 5
+  sync groups cleanly (matching `Database::leave_sync_space`), and queues
+  `sync_pending_keychain_cleanup` so the sync loop forgets old keys
+  including `device-mldsa-seed`.
 
 ## Engine
 

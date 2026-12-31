@@ -275,9 +275,18 @@
             <section id="security" aria-labelledby="security-title">
               <h2 id="security-title">Security</h2>
               <p>
-                Connections use TLS. Email content is displayed in a locked-down sandbox that cannot run scripts or load
-                remote content on its own. Exports and sync use modern authenticated encryption. No system is
-                perfectly secure, so keep your computer and its user account protected.
+                Outbound TLS connections prefer hybrid post-quantum key exchange (<code>X25519MLKEM768</code>) when the
+                server supports it, falling back to <code>P-384</code> and classical suites for legacy servers.
+                Email content is displayed in a locked-down sandbox that cannot run scripts or load remote content on
+                its own. Exports and sync use modern authenticated encryption.
+              </p>
+              <p>
+                Encrypted sync protects epoch keys with hybrid <code>X25519 + ML-KEM-768</code> key wrapping and
+                verifies synced data and group membership with hybrid <code>Ed25519 + ML-DSA-65</code> signatures.
+                New live organization update channels also sign updates with hybrid <code>Ed25519 + ML-DSA-65</code>.
+                Email authentication and encryption standards such as DKIM and S/MIME, mail-provider server storage,
+                and automatic app updates depend on external standards, your provider, or upstream updater tooling.
+                No system is perfectly secure, so keep your computer and its user account protected.
               </p>
             </section>
 
