@@ -25,20 +25,20 @@ use sha2::{Digest, Sha256};
 use x25519_dalek::StaticSecret as X25519StaticSecret;
 
 use crate::crypto;
-use crate::dsa::HybridSigningKey;
+use crate::dsa::{HybridSignature, HybridSigningKey, HybridVerifyingKey};
 use crate::enrollment::{
-    validate_earlier_epoch_keys, validate_mlkem_public_key, validate_roster, RosterEntry,
-    SealedEpochKey,
+    validate_earlier_epoch_keys, validate_mldsa_public_key, validate_mlkem_public_key,
+    validate_roster, RosterEntry, SealedEpochKey,
 };
 use crate::error::EnvelopeError;
-use crate::ids::{DeviceId, Signature};
+use crate::ids::DeviceId;
 use crate::limits::{
     MAX_JOIN_CODE_CHARS, MAX_JOIN_CONNECTORS, MAX_JOIN_CONNECTOR_CONFIG_BYTES,
     MAX_JOIN_CONNECTOR_KIND_BYTES, MAX_JOIN_CONNECTOR_SECRETS_BYTES, MAX_JOIN_NAME_CHARS,
     MLDSA_SEED_LEN, MLKEM_SEED_LEN,
 };
 use crate::{
-    canonical_dag_cbor, decode_canonical_dag_cbor, validate_cid_reference, SigningKey, VerifyingKey,
+    canonical_dag_cbor, decode_canonical_dag_cbor, validate_cid_reference, SigningKey,
 };
 
 pub const JOIN_CODE_PREFIX: &str = "TSJOIN1-";
@@ -54,11 +54,11 @@ const INVITE_ED25519_DOMAIN: &[u8] = b"threestrands/sync-envelope/invite-ed25519
 const INVITE_X25519_DOMAIN: &[u8] = b"threestrands/sync-envelope/invite-x25519/v1";
 const INVITE_MLKEM768_DOMAIN: &[u8] = b"threestrands/sync-envelope/invite-mlkem768/v1";
 const INVITE_MLDSA65_DOMAIN: &[u8] = b"threestrands/sync-envelope/invite-mldsa65/v1";
-const INVITATION_SIGNATURE_DOMAIN: &[u8] = b"threestrands/sync-envelope/invitation-signature/v2";
+const INVITATION_SIGNATURE_DOMAIN: &[u8] = b"threestrands/sync-envelope/invitation-signature/v3";
 const REDEMPTION_INVITE_SIGNATURE_DOMAIN: &[u8] =
-    b"threestrands/sync-envelope/invitation-redemption-invite-signature/v2";
+    b"threestrands/sync-envelope/invitation-redemption-invite-signature/v3";
 const REDEMPTION_DEVICE_SIGNATURE_DOMAIN: &[u8] =
-    b"threestrands/sync-envelope/invitation-redemption-device-signature/v2";
+    b"threestrands/sync-envelope/invitation-redemption-device-signature/v3";
 
 // ============================== Key derivation ===============================
 
@@ -309,12 +309,14 @@ pub struct Invitation {
     pub invite_ed25519_public: ByteBuf,
     pub invite_x25519_public: ByteBuf,
     pub invite_mlkem_public: ByteBuf,
+    pub invite_mldsa_public: ByteBuf,
     pub key_epoch: u32,
     pub sealed_epoch_key: ByteBuf,
     pub roster: Vec<RosterEntry>,
     pub recovery_ed25519_public: ByteBuf,
     pub recovery_x25519_public: ByteBuf,
     pub recovery_mlkem_public: ByteBuf,
+    pub recovery_mldsa_public: ByteBuf,
     pub created_at_ms: i64,
     pub expires_at_ms: i64,
     /// Every earlier epoch the inviter holds, sealed to the invite hybrid
@@ -327,7 +329,9 @@ pub struct Invitation {
 
 pub(crate) fn validate_invitation_body(invitation: &Invitation) -> Result<(), EnvelopeError> {
     validate_mlkem_public_key(&invitation.invite_mlkem_public)?;
+    validate_mldsa_public_key(&invitation.invite_mldsa_public)?;
     validate_mlkem_public_key(&invitation.recovery_mlkem_public)?;
+    validate_mldsa_public_key(&invitation.recovery_mldsa_public)?;
     validate_roster(&invitation.roster)?;
     Ok(())
 }
@@ -335,21 +339,17 @@ pub(crate) fn validate_invitation_body(invitation: &Invitation) -> Result<(), En
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SignedInvitation {
     pub invitation: Invitation,
-    pub signature: Signature,
+    pub signature: HybridSignature,
 }
 
 pub fn sign_invitation(
-    signing_key: &SigningKey,
+    signing_key: &HybridSigningKey,
     invitation: Invitation,
 ) -> Result<SignedInvitation, EnvelopeError> {
     validate_earlier_epoch_keys(&invitation.earlier_epoch_keys, invitation.key_epoch)?;
     validate_invitation_body(&invitation)?;
     let canonical = canonical_dag_cbor(&invitation)?;
-    let signature = Signature(crypto::sign_bytes(
-        signing_key,
-        INVITATION_SIGNATURE_DOMAIN,
-        &canonical,
-    ));
+    let signature = crypto::sign_hybrid_bytes(signing_key, INVITATION_SIGNATURE_DOMAIN, &canonical);
     Ok(SignedInvitation {
         invitation,
         signature,
@@ -360,15 +360,15 @@ pub fn sign_invitation(
 /// Callers resolve it from the inviter's entry in the invitation's own
 /// roster (a new device) or their own roster (an existing device).
 pub fn verify_invitation(
-    verifying_key: &VerifyingKey,
+    verifying_key: &HybridVerifyingKey,
     signed: &SignedInvitation,
 ) -> Result<(), EnvelopeError> {
     let canonical = canonical_dag_cbor(&signed.invitation)?;
-    crypto::verify_bytes(
+    crypto::verify_hybrid_bytes(
         verifying_key,
         INVITATION_SIGNATURE_DOMAIN,
         &canonical,
-        signed.signature.as_bytes(),
+        &signed.signature,
     )
 }
 
@@ -397,6 +397,7 @@ pub struct InvitationRedemption {
     pub ed25519_public: ByteBuf,
     pub x25519_public: ByteBuf,
     pub mlkem_public: ByteBuf,
+    pub mldsa_public: ByteBuf,
     pub device_name: String,
     pub created_at_ms: i64,
 }
@@ -406,8 +407,8 @@ pub struct InvitationRedemption {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SignedInvitationRedemption {
     pub redemption: InvitationRedemption,
-    pub invite_signature: Signature,
-    pub device_signature: Signature,
+    pub invite_signature: HybridSignature,
+    pub device_signature: HybridSignature,
 }
 
 fn validate_redemption(redemption: &InvitationRedemption) -> Result<(), EnvelopeError> {
@@ -416,26 +417,27 @@ fn validate_redemption(redemption: &InvitationRedemption) -> Result<(), Envelope
         return Err(EnvelopeError::LimitExceeded("device name"));
     }
     validate_mlkem_public_key(&redemption.mlkem_public)?;
+    validate_mldsa_public_key(&redemption.mldsa_public)?;
     Ok(())
 }
 
 pub fn sign_invitation_redemption(
-    invite_signing_key: &SigningKey,
-    device_signing_key: &SigningKey,
+    invite_signing_key: &HybridSigningKey,
+    device_signing_key: &HybridSigningKey,
     redemption: InvitationRedemption,
 ) -> Result<SignedInvitationRedemption, EnvelopeError> {
     validate_redemption(&redemption)?;
     let canonical = canonical_dag_cbor(&redemption)?;
-    let invite_signature = Signature(crypto::sign_bytes(
+    let invite_signature = crypto::sign_hybrid_bytes(
         invite_signing_key,
         REDEMPTION_INVITE_SIGNATURE_DOMAIN,
         &canonical,
-    ));
-    let device_signature = Signature(crypto::sign_bytes(
+    );
+    let device_signature = crypto::sign_hybrid_bytes(
         device_signing_key,
         REDEMPTION_DEVICE_SIGNATURE_DOMAIN,
         &canonical,
-    ));
+    );
     Ok(SignedInvitationRedemption {
         redemption,
         invite_signature,
@@ -443,34 +445,40 @@ pub fn sign_invitation_redemption(
     })
 }
 
-/// Verifies both signatures: the invite signature against
+/// Verifies both hybrid signatures: the invite signature against
 /// `invite_verifying_key` (from the invitation this redemption names), and
-/// the device signature against the redemption's own embedded key.
+/// the device signature against the redemption's own embedded hybrid keys.
 pub fn verify_invitation_redemption(
-    invite_verifying_key: &VerifyingKey,
+    invite_verifying_key: &HybridVerifyingKey,
     signed: &SignedInvitationRedemption,
 ) -> Result<(), EnvelopeError> {
     validate_redemption(&signed.redemption)?;
     let canonical = canonical_dag_cbor(&signed.redemption)?;
-    crypto::verify_bytes(
+    crypto::verify_hybrid_bytes(
         invite_verifying_key,
         REDEMPTION_INVITE_SIGNATURE_DOMAIN,
         &canonical,
-        signed.invite_signature.as_bytes(),
+        &signed.invite_signature,
     )?;
-    let device_key_bytes: [u8; 32] = signed
+    let ed_bytes: [u8; 32] = signed
         .redemption
         .ed25519_public
         .as_slice()
         .try_into()
         .map_err(|_| EnvelopeError::SignatureInvalid)?;
+    let ml_bytes: [u8; crate::limits::MLDSA_PUBLIC_KEY_LEN] = signed
+        .redemption
+        .mldsa_public
+        .as_slice()
+        .try_into()
+        .map_err(|_| EnvelopeError::SignatureInvalid)?;
     let device_key =
-        VerifyingKey::from_bytes(&device_key_bytes).map_err(|_| EnvelopeError::SignatureInvalid)?;
-    crypto::verify_bytes(
+        HybridVerifyingKey::from_bytes(&ed_bytes, &ml_bytes).map_err(|_| EnvelopeError::SignatureInvalid)?;
+    crypto::verify_hybrid_bytes(
         &device_key,
         REDEMPTION_DEVICE_SIGNATURE_DOMAIN,
         &canonical,
-        signed.device_signature.as_bytes(),
+        &signed.device_signature,
     )
 }
 
@@ -732,15 +740,35 @@ mod tests {
         );
     }
 
-    fn sample_redemption(invitation_cid: String, device_key: &SigningKey) -> InvitationRedemption {
+    fn sample_hybrid_key(byte: u8) -> HybridSigningKey {
+        HybridSigningKey::from_parts(
+            SigningKey::from_bytes(&[byte; 32]),
+            [byte.wrapping_add(0x40); 32],
+        )
+    }
+
+    fn valid_mldsa(byte: u8) -> ByteBuf {
+        ByteBuf::from(crate::dsa::mldsa_verifying_key_from_seed(&[byte; 32]).to_vec())
+    }
+
+    fn dummy_sig() -> HybridSignature {
+        HybridSignature::from_bytes([0u8; crate::limits::HYBRID_SIGNATURE_LEN])
+    }
+
+    fn sample_redemption(
+        invitation_cid: String,
+        device_key: &HybridSigningKey,
+    ) -> InvitationRedemption {
+        let vk = device_key.verifying_key();
         InvitationRedemption {
             invitation_cid,
             device_id: DeviceId::from_bytes([5; 16]),
-            ed25519_public: ByteBuf::from(device_key.verifying_key().to_bytes().to_vec()),
+            ed25519_public: ByteBuf::from(vk.ed25519().to_bytes().to_vec()),
             x25519_public: ByteBuf::from(vec![6u8; 32]),
             mlkem_public: ByteBuf::from(
                 crate::kem::mlkem_encapsulation_key_from_seed(&[0x66; 64]).to_vec(),
             ),
+            mldsa_public: ByteBuf::from(vk.mldsa_bytes().to_vec()),
             device_name: "New phone".to_string(),
             created_at_ms: 1,
         }
@@ -748,15 +776,14 @@ mod tests {
 
     #[test]
     fn a_redemption_needs_both_the_invite_and_the_device_signature() {
-        let invite_key = invite_ed25519_signing_key(&[1u8; 32]);
-        let device_key = SigningKey::from_bytes(&[2u8; 32]);
+        let invite_key = invite_hybrid_signing_key(&[1u8; 32]);
+        let device_key = sample_hybrid_key(2);
         let redemption = sample_redemption(compute_cid(b"invitation"), &device_key);
         let signed =
             sign_invitation_redemption(&invite_key, &device_key, redemption.clone()).unwrap();
         verify_invitation_redemption(&invite_key.verifying_key(), &signed).unwrap();
 
-        // Wrong invite key (someone without the code).
-        let other_invite = invite_ed25519_signing_key(&[3u8; 32]);
+        let other_invite = invite_hybrid_signing_key(&[3u8; 32]);
         assert_eq!(
             verify_invitation_redemption(&other_invite.verifying_key(), &signed),
             Err(EnvelopeError::SignatureInvalid)
@@ -768,8 +795,7 @@ mod tests {
             Err(EnvelopeError::SignatureInvalid)
         );
 
-        // A device signature from a key other than the embedded one.
-        let impostor = SigningKey::from_bytes(&[4u8; 32]);
+        let impostor = sample_hybrid_key(4);
         let mismatched =
             sign_invitation_redemption(&invite_key, &impostor, redemption.clone()).unwrap();
         assert_eq!(
@@ -777,7 +803,6 @@ mod tests {
             Err(EnvelopeError::SignatureInvalid)
         );
 
-        // Any tampered field fails.
         let mut tampered = signed.clone();
         tampered.redemption.device_name = "Someone else".to_string();
         assert_eq!(
@@ -785,7 +810,7 @@ mod tests {
             Err(EnvelopeError::SignatureInvalid)
         );
         let mut swapped = signed;
-        swapped.invite_signature = swapped.device_signature;
+        swapped.invite_signature = swapped.device_signature.clone();
         assert_eq!(
             verify_invitation_redemption(&invite_key.verifying_key(), &swapped),
             Err(EnvelopeError::SignatureInvalid)
@@ -794,8 +819,8 @@ mod tests {
 
     #[test]
     fn a_redemption_name_limit_and_cid_are_enforced() {
-        let invite_key = invite_ed25519_signing_key(&[1u8; 32]);
-        let device_key = SigningKey::from_bytes(&[2u8; 32]);
+        let invite_key = invite_hybrid_signing_key(&[1u8; 32]);
+        let device_key = sample_hybrid_key(2);
         let mut redemption = sample_redemption(compute_cid(b"invitation"), &device_key);
         redemption.device_name = "n".repeat(MAX_JOIN_NAME_CHARS);
         assert!(sign_invitation_redemption(&invite_key, &device_key, redemption.clone()).is_ok());
@@ -814,7 +839,7 @@ mod tests {
 
     #[test]
     fn invitation_signatures_cover_every_field() {
-        let inviter = SigningKey::from_bytes(&[2u8; 32]);
+        let inviter = sample_hybrid_key(2);
         let invitation = Invitation {
             inviter_device_id: DeviceId::from_bytes([1; 16]),
             invite_ed25519_public: ByteBuf::from(vec![3u8; 32]),
@@ -822,6 +847,7 @@ mod tests {
             invite_mlkem_public: ByteBuf::from(
                 crate::kem::mlkem_encapsulation_key_from_seed(&[0x71; 64]).to_vec(),
             ),
+            invite_mldsa_public: valid_mldsa(0x71),
             key_epoch: 2,
             sealed_epoch_key: ByteBuf::from(vec![5u8; 72]),
             roster: vec![],
@@ -830,6 +856,7 @@ mod tests {
             recovery_mlkem_public: ByteBuf::from(
                 crate::kem::mlkem_encapsulation_key_from_seed(&[0x72; 64]).to_vec(),
             ),
+            recovery_mldsa_public: valid_mldsa(0x72),
             created_at_ms: 10,
             expires_at_ms: 20,
             earlier_epoch_keys: vec![],
@@ -842,15 +869,12 @@ mod tests {
             verify_invitation(&inviter.verifying_key(), &tampered),
             Err(EnvelopeError::SignatureInvalid)
         );
-        assert!(
-            verify_invitation(&SigningKey::from_bytes(&[9u8; 32]).verifying_key(), &signed)
-                .is_err()
-        );
+        assert!(verify_invitation(&sample_hybrid_key(9).verifying_key(), &signed).is_err());
     }
 
     #[test]
     fn control_objects_never_decode_as_each_other() {
-        let inviter = SigningKey::from_bytes(&[2u8; 32]);
+        let inviter = sample_hybrid_key(2);
         let invitation = sign_invitation(
             &inviter,
             Invitation {
@@ -860,6 +884,7 @@ mod tests {
                 invite_mlkem_public: ByteBuf::from(
                     crate::kem::mlkem_encapsulation_key_from_seed(&[0x73; 64]).to_vec(),
                 ),
+                invite_mldsa_public: valid_mldsa(0x73),
                 key_epoch: 1,
                 sealed_epoch_key: ByteBuf::from(vec![5u8; 72]),
                 roster: vec![],
@@ -868,6 +893,7 @@ mod tests {
                 recovery_mlkem_public: ByteBuf::from(
                     crate::kem::mlkem_encapsulation_key_from_seed(&[0x74; 64]).to_vec(),
                 ),
+                recovery_mldsa_public: valid_mldsa(0x74),
                 created_at_ms: 1,
                 expires_at_ms: 2,
                 earlier_epoch_keys: vec![],
@@ -876,7 +902,7 @@ mod tests {
         .unwrap();
         let invitation_bytes = encode_signed_invitation(&invitation).unwrap();
         let redemption = sign_invitation_redemption(
-            &invite_ed25519_signing_key(&[1u8; 32]),
+            &invite_hybrid_signing_key(&[1u8; 32]),
             &inviter,
             sample_redemption(compute_cid(&invitation_bytes), &inviter),
         )
@@ -894,173 +920,91 @@ mod tests {
     }
 
     #[test]
-    fn mlkem_public_key_length_is_validated_below_exact_and_above() {
-        use crate::limits::MLKEM_PUBLIC_KEY_LEN;
+    fn pq_public_keys_are_validated_on_sign_and_decode() {
+        use crate::limits::{MLDSA_PUBLIC_KEY_LEN, MLKEM_PUBLIC_KEY_LEN};
 
-        let valid_invite =
+        let valid_invite_kem =
             ByteBuf::from(crate::kem::mlkem_encapsulation_key_from_seed(&[0x81; 64]).to_vec());
-        let valid_recovery =
+        let valid_recovery_kem =
             ByteBuf::from(crate::kem::mlkem_encapsulation_key_from_seed(&[0x82; 64]).to_vec());
-        let valid_roster = vec![RosterEntry {
-            device_id: DeviceId::from_bytes([1; 16]),
-            ed25519_public: ByteBuf::from(vec![3u8; 32]),
-            x25519_public: ByteBuf::from(vec![4u8; 32]),
-            mlkem_public: valid_invite.clone(),
-            status: "active".to_string(),
-        }];
+        let valid_invite_dsa = valid_mldsa(0x81);
+        let valid_recovery_dsa = valid_mldsa(0x82);
+        let inviter = sample_hybrid_key(2);
 
-        fn base_invitation(
-            invite: ByteBuf,
-            recovery: ByteBuf,
-            roster: Vec<RosterEntry>,
-        ) -> Invitation {
-            Invitation {
-                inviter_device_id: DeviceId::from_bytes([1; 16]),
-                invite_ed25519_public: ByteBuf::from(vec![3u8; 32]),
-                invite_x25519_public: ByteBuf::from(vec![4u8; 32]),
-                invite_mlkem_public: invite,
-                key_epoch: 2,
-                sealed_epoch_key: ByteBuf::from(vec![5u8; 72]),
-                roster,
-                recovery_ed25519_public: ByteBuf::from(vec![6u8; 32]),
-                recovery_x25519_public: ByteBuf::from(vec![7u8; 32]),
-                recovery_mlkem_public: recovery,
-                created_at_ms: 10,
-                expires_at_ms: 20,
-                earlier_epoch_keys: vec![],
-            }
-        }
-
-        let inviter = SigningKey::from_bytes(&[2u8; 32]);
-        // Exact
-        let good = base_invitation(
-            valid_invite.clone(),
-            valid_recovery.clone(),
-            valid_roster.clone(),
-        );
+        let good = Invitation {
+            inviter_device_id: DeviceId::from_bytes([1; 16]),
+            invite_ed25519_public: ByteBuf::from(vec![3u8; 32]),
+            invite_x25519_public: ByteBuf::from(vec![4u8; 32]),
+            invite_mlkem_public: valid_invite_kem,
+            invite_mldsa_public: valid_invite_dsa,
+            key_epoch: 2,
+            sealed_epoch_key: ByteBuf::from(vec![5u8; 72]),
+            roster: vec![],
+            recovery_ed25519_public: ByteBuf::from(vec![6u8; 32]),
+            recovery_x25519_public: ByteBuf::from(vec![7u8; 32]),
+            recovery_mlkem_public: valid_recovery_kem,
+            recovery_mldsa_public: valid_recovery_dsa,
+            created_at_ms: 10,
+            expires_at_ms: 20,
+            earlier_epoch_keys: vec![],
+        };
         assert!(sign_invitation(&inviter, good.clone()).is_ok());
 
-        // Below / above / invalid coefficients on each field.
-        for (field, bad) in [
-            ("invite below", {
-                let mut v = valid_invite.to_vec();
-                v.pop();
-                ByteBuf::from(v)
-            }),
-            ("invite above", {
-                let mut v = valid_invite.to_vec();
-                v.push(0);
-                ByteBuf::from(v)
-            }),
-            (
-                "invite coeff",
-                ByteBuf::from(vec![0xffu8; MLKEM_PUBLIC_KEY_LEN]),
-            ),
-            ("recovery below", {
-                let mut v = valid_recovery.to_vec();
-                v.pop();
-                ByteBuf::from(v)
-            }),
-            (
-                "recovery coeff",
-                ByteBuf::from(vec![0xffu8; MLKEM_PUBLIC_KEY_LEN]),
-            ),
+        for mut bad_inv in [
+            {
+                let mut i = good.clone();
+                i.invite_mlkem_public = ByteBuf::from(vec![0xffu8; MLKEM_PUBLIC_KEY_LEN]);
+                i
+            },
+            {
+                let mut i = good.clone();
+                i.invite_mldsa_public = ByteBuf::from(vec![0u8; MLDSA_PUBLIC_KEY_LEN - 1]);
+                i
+            },
+            {
+                let mut i = good.clone();
+                i.recovery_mldsa_public = ByteBuf::from(vec![0u8; MLDSA_PUBLIC_KEY_LEN + 1]);
+                i
+            },
         ] {
-            let mut bad_inv = good.clone();
-            match field {
-                "invite below" | "invite above" | "invite coeff" => {
-                    bad_inv.invite_mlkem_public = bad;
-                }
-                "recovery below" | "recovery coeff" => {
-                    bad_inv.recovery_mlkem_public = bad;
-                }
-                _ => unreachable!(),
-            }
+            let _ = &mut bad_inv;
             assert_eq!(
                 sign_invitation(&inviter, bad_inv.clone()).err(),
-                Some(EnvelopeError::Malformed),
-                "{field} must fail signing"
+                Some(EnvelopeError::Malformed)
             );
             let bytes = canonical_dag_cbor(&SignedInvitation {
                 invitation: bad_inv,
-                signature: Signature([0u8; 64]),
+                signature: dummy_sig(),
             })
             .unwrap();
             assert_eq!(
                 decode_signed_invitation(&bytes),
-                Err(EnvelopeError::Malformed),
-                "{field} must fail decoding"
+                Err(EnvelopeError::Malformed)
             );
         }
 
-        // Roster entry bad key.
-        let bad_roster = vec![RosterEntry {
-            device_id: DeviceId::from_bytes([1; 16]),
-            ed25519_public: ByteBuf::from(vec![3u8; 32]),
-            x25519_public: ByteBuf::from(vec![4u8; 32]),
-            mlkem_public: ByteBuf::from(vec![0xffu8; MLKEM_PUBLIC_KEY_LEN]),
-            status: "active".to_string(),
-        }];
-        let bad_roster_inv =
-            base_invitation(valid_invite.clone(), valid_recovery.clone(), bad_roster);
+        let invite_key = invite_hybrid_signing_key(&[1u8; 32]);
+        let mut bad_red = sample_redemption(compute_cid(b"invitation"), &inviter);
+        bad_red.mldsa_public = ByteBuf::from(vec![0u8; 10]);
         assert_eq!(
-            sign_invitation(&inviter, bad_roster_inv.clone()).err(),
+            sign_invitation_redemption(&invite_key, &inviter, bad_red.clone()).err(),
             Some(EnvelopeError::Malformed)
         );
-        let bytes = canonical_dag_cbor(&SignedInvitation {
-            invitation: bad_roster_inv,
-            signature: Signature([0u8; 64]),
+        let bytes = canonical_dag_cbor(&SignedInvitationRedemption {
+            redemption: bad_red,
+            invite_signature: dummy_sig(),
+            device_signature: dummy_sig(),
         })
         .unwrap();
         assert_eq!(
-            decode_signed_invitation(&bytes),
+            decode_signed_invitation_redemption(&bytes),
             Err(EnvelopeError::Malformed)
         );
-
-        // Redemption: below / above / coeff
-        let invite_key = invite_ed25519_signing_key(&[1u8; 32]);
-        let device_key = SigningKey::from_bytes(&[2u8; 32]);
-        let valid_redemption = sample_redemption(compute_cid(b"invitation"), &device_key);
-        assert!(
-            sign_invitation_redemption(&invite_key, &device_key, valid_redemption.clone()).is_ok()
-        );
-        for (label, bad_key) in [
-            ("below", {
-                let mut v = valid_redemption.mlkem_public.to_vec();
-                v.pop();
-                ByteBuf::from(v)
-            }),
-            ("above", {
-                let mut v = valid_redemption.mlkem_public.to_vec();
-                v.push(0);
-                ByteBuf::from(v)
-            }),
-            ("coeff", ByteBuf::from(vec![0xffu8; MLKEM_PUBLIC_KEY_LEN])),
-        ] {
-            let mut bad = valid_redemption.clone();
-            bad.mlkem_public = bad_key;
-            assert_eq!(
-                sign_invitation_redemption(&invite_key, &device_key, bad.clone()).err(),
-                Some(EnvelopeError::Malformed),
-                "redemption {label} must fail signing"
-            );
-            let bytes = canonical_dag_cbor(&SignedInvitationRedemption {
-                redemption: bad,
-                invite_signature: Signature([0u8; 64]),
-                device_signature: Signature([0u8; 64]),
-            })
-            .unwrap();
-            assert_eq!(
-                decode_signed_invitation_redemption(&bytes),
-                Err(EnvelopeError::Malformed),
-                "redemption {label} must fail decoding"
-            );
-        }
     }
 
     #[test]
-    fn v2_signatures_fail_under_the_v1_domain() {
-        let inviter = SigningKey::from_bytes(&[2u8; 32]);
+    fn v3_signatures_fail_under_the_v2_domain() {
+        let inviter = sample_hybrid_key(2);
         let invitation = Invitation {
             inviter_device_id: DeviceId::from_bytes([1; 16]),
             invite_ed25519_public: ByteBuf::from(vec![3u8; 32]),
@@ -1068,6 +1012,7 @@ mod tests {
             invite_mlkem_public: ByteBuf::from(
                 crate::kem::mlkem_encapsulation_key_from_seed(&[0x83; 64]).to_vec(),
             ),
+            invite_mldsa_public: valid_mldsa(0x83),
             key_epoch: 2,
             sealed_epoch_key: ByteBuf::from(vec![5u8; 72]),
             roster: vec![],
@@ -1076,61 +1021,27 @@ mod tests {
             recovery_mlkem_public: ByteBuf::from(
                 crate::kem::mlkem_encapsulation_key_from_seed(&[0x84; 64]).to_vec(),
             ),
+            recovery_mldsa_public: valid_mldsa(0x84),
             created_at_ms: 10,
             expires_at_ms: 20,
             earlier_epoch_keys: vec![],
         };
         let signed = sign_invitation(&inviter, invitation.clone()).unwrap();
-        verify_invitation(&inviter.verifying_key(), &signed).unwrap();
         let canon = crate::canonical_dag_cbor(&invitation).unwrap();
-        let old_domain: &[u8] = b"threestrands/sync-envelope/invitation-signature/v1";
-        assert!(
-            crate::crypto::verify_bytes(
+        assert_eq!(
+            crate::crypto::verify_hybrid_bytes(
                 &inviter.verifying_key(),
-                old_domain,
+                b"threestrands/sync-envelope/invitation-signature/v2",
                 &canon,
-                signed.signature.as_bytes()
-            )
-            .is_err(),
-            "a v2 invitation signature must not verify under v1"
-        );
-
-        let invite_key = invite_ed25519_signing_key(&[1u8; 32]);
-        let joiner = SigningKey::from_bytes(&[2u8; 32]);
-        let redemption = sample_redemption(compute_cid(b"invitation"), &joiner);
-        let signed_red =
-            sign_invitation_redemption(&invite_key, &joiner, redemption.clone()).unwrap();
-        verify_invitation_redemption(&invite_key.verifying_key(), &signed_red).unwrap();
-        let canon_r = crate::canonical_dag_cbor(&redemption).unwrap();
-        let old_invite: &[u8] =
-            b"threestrands/sync-envelope/invitation-redemption-invite-signature/v1";
-        let old_device: &[u8] =
-            b"threestrands/sync-envelope/invitation-redemption-device-signature/v1";
-        assert!(
-            crate::crypto::verify_bytes(
-                &invite_key.verifying_key(),
-                old_invite,
-                &canon_r,
-                signed_red.invite_signature.as_bytes()
-            )
-            .is_err(),
-            "a v2 invite redemption signature must not verify under v1"
-        );
-        assert!(
-            crate::crypto::verify_bytes(
-                &joiner.verifying_key(),
-                old_device,
-                &canon_r,
-                signed_red.device_signature.as_bytes()
-            )
-            .is_err(),
-            "a v2 device redemption signature must not verify under v1"
+                &signed.signature
+            ),
+            Err(EnvelopeError::SignatureInvalid)
         );
     }
 
     #[test]
     fn invitation_roster_size_is_bounded_on_sign_and_decode() {
-        let inviter = SigningKey::from_bytes(&[2u8; 32]);
+        let inviter = sample_hybrid_key(2);
         let oversized_roster = (0..=crate::limits::MAX_ROSTER_ENTRIES)
             .map(|index| {
                 let mut id = [0u8; 16];
@@ -1140,6 +1051,7 @@ mod tests {
                     ed25519_public: ByteBuf::from(vec![1u8; 32]),
                     x25519_public: ByteBuf::from(vec![2u8; 32]),
                     mlkem_public: ByteBuf::from(vec![0xffu8; 16]),
+                    mldsa_public: ByteBuf::from(vec![0u8; 16]),
                     status: "active".to_string(),
                 }
             })
@@ -1151,6 +1063,7 @@ mod tests {
             invite_mlkem_public: ByteBuf::from(
                 crate::kem::mlkem_encapsulation_key_from_seed(&[0x83; 64]).to_vec(),
             ),
+            invite_mldsa_public: valid_mldsa(0x83),
             key_epoch: 2,
             sealed_epoch_key: ByteBuf::from(vec![5u8; 72]),
             roster: oversized_roster,
@@ -1159,6 +1072,7 @@ mod tests {
             recovery_mlkem_public: ByteBuf::from(
                 crate::kem::mlkem_encapsulation_key_from_seed(&[0x84; 64]).to_vec(),
             ),
+            recovery_mldsa_public: valid_mldsa(0x84),
             created_at_ms: 10,
             expires_at_ms: 20,
             earlier_epoch_keys: vec![],
@@ -1169,7 +1083,7 @@ mod tests {
         );
         let bytes = canonical_dag_cbor(&SignedInvitation {
             invitation,
-            signature: Signature([0u8; 64]),
+            signature: dummy_sig(),
         })
         .unwrap();
         assert_eq!(

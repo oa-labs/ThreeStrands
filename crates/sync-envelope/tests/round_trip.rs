@@ -1,4 +1,3 @@
-use ed25519_dalek::SigningKey;
 use serde_json::json;
 use threestrands_sync_envelope::limits::{
     MAX_ENTITY_ID_BYTES, MAX_SNAPSHOT_FIELDS, MAX_VALUES_PER_FIELD, MAX_VALUE_BYTES,
@@ -6,9 +5,9 @@ use threestrands_sync_envelope::limits::{
 use threestrands_sync_envelope::os_rng;
 use threestrands_sync_envelope::{
     message_id_for_snapshot, open_object, open_snapshot, seal_object, seal_snapshot,
-    seal_snapshot_with_nonces, validate_snapshot, DeviceId, EntityType, EnvelopeError, ObjectKind,
-    OpenParams, ReplicaSnapshot, SealParams, SequenceEntry, SnapshotField, SnapshotValue,
-    PROTOCOL_VERSION,
+    seal_snapshot_with_nonces, validate_snapshot, DeviceId, EntityType, EnvelopeError,
+    HybridSigningKey, HybridVerifyingKey, ObjectKind, OpenParams, ReplicaSnapshot, SealParams,
+    SequenceEntry, SnapshotField, SnapshotValue, PROTOCOL_VERSION,
 };
 
 #[path = "support/mod.rs"]
@@ -69,15 +68,15 @@ fn sample_snapshot() -> ReplicaSnapshot {
     }
 }
 
-fn keys_and_epoch() -> (SigningKey, [u8; 32], &'static [u8], u32) {
-    let signing_key = SigningKey::generate(&mut os_rng());
+fn keys_and_epoch() -> (HybridSigningKey, [u8; 32], &'static [u8], u32) {
+    let signing_key = HybridSigningKey::generate();
     let k_epoch = [9u8; 32];
     let sync_space_id: &[u8] = b"space-under-test";
     (signing_key, k_epoch, sync_space_id, 3)
 }
 
 fn seal_params<'a>(
-    signing_key: &'a SigningKey,
+    signing_key: &'a HybridSigningKey,
     k_epoch: &'a [u8; 32],
     sync_space_id: &'a [u8],
     key_epoch: u32,
@@ -93,7 +92,7 @@ fn seal_params<'a>(
 }
 
 fn open_params<'a>(
-    verifying_key: &'a ed25519_dalek::VerifyingKey,
+    verifying_key: &'a HybridVerifyingKey,
     k_epoch: &'a [u8; 32],
     sync_space_id: &'a [u8],
     key_epoch: u32,
@@ -440,7 +439,7 @@ fn any_object_seals_and_opens_as_its_own_kind_only() {
         open_snapshot(&sealed.chunks, &params),
         Err(EnvelopeError::UnexpectedObjectKind)
     ));
-    let other = SigningKey::generate(&mut os_rng()).verifying_key();
+    let other = HybridSigningKey::generate().verifying_key();
     assert!(matches!(
         open_object::<SampleBody>(
             &sealed.chunks,

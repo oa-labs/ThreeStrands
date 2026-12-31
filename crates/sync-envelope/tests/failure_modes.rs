@@ -3,15 +3,13 @@
 //! extension, duplicate chunks, inconsistent counts, and cross-message
 //! chunk substitution.
 
-use ed25519_dalek::SigningKey;
 use serde_json::json;
 use threestrands_sync_envelope::header::{EnvelopeHeader, HEADER_LEN, NONCE_LEN, TAG_LEN};
 use threestrands_sync_envelope::limits::{MAX_CHUNKS_PER_MESSAGE, MAX_CHUNK_WIRE_BYTES};
-use threestrands_sync_envelope::os_rng;
 use threestrands_sync_envelope::{
-    open_snapshot, seal_snapshot, CipherSuite, DeviceId, EntityType, EnvelopeError, ObjectKind,
-    OpenParams, ReplicaSnapshot, SealParams, SequenceEntry, SnapshotField, SnapshotValue,
-    PROTOCOL_VERSION,
+    open_snapshot, seal_snapshot, CipherSuite, DeviceId, EntityType, EnvelopeError,
+    HybridSigningKey, ObjectKind, OpenParams, ReplicaSnapshot, SealParams, SequenceEntry,
+    SnapshotField, SnapshotValue, PROTOCOL_VERSION,
 };
 
 #[path = "support/mod.rs"]
@@ -43,7 +41,7 @@ fn snapshot(value: &str) -> ReplicaSnapshot {
 }
 
 struct Fixture {
-    signing_key: SigningKey,
+    signing_key: HybridSigningKey,
     k_epoch: [u8; 32],
     sync_space_id: &'static [u8],
     key_epoch: u32,
@@ -51,7 +49,7 @@ struct Fixture {
 }
 
 fn sealed_fixture() -> Fixture {
-    let signing_key = SigningKey::generate(&mut os_rng());
+    let signing_key = HybridSigningKey::generate();
     let k_epoch = [4u8; 32];
     let sync_space_id: &[u8] = b"fixture-space";
     let key_epoch = 5;
@@ -142,7 +140,7 @@ fn wrong_key_fails_closed() {
 #[test]
 fn wrong_signature_key_fails_closed() {
     let fixture = sealed_fixture();
-    let other_verifying_key = SigningKey::generate(&mut os_rng()).verifying_key();
+    let other_verifying_key = HybridSigningKey::generate().verifying_key();
     let result = open_snapshot(
         &fixture.chunks,
         &OpenParams {
@@ -220,7 +218,7 @@ fn cross_message_chunk_substitution_at_a_shared_index_fails_closed() {
     // narrower case where two chunks disagree only on their authenticated
     // message hash.
     let fixture = sealed_fixture();
-    let signing_key = SigningKey::generate(&mut os_rng());
+    let signing_key = HybridSigningKey::generate();
     let other_sealed = seal_snapshot(
         snapshot("a different message"),
         &SealParams {
@@ -247,7 +245,7 @@ fn cross_message_chunk_substitution_at_a_distinct_index_fails_closed() {
     // message id) and chunk count, but not content: splicing one message's chunk
     // into another's set at a non-colliding index must still be rejected,
     // via the authenticated message hash rather than index collision.
-    let signing_key = SigningKey::generate(&mut os_rng());
+    let signing_key = HybridSigningKey::generate();
     let k_epoch = [4u8; 32];
     let sync_space_id: &[u8] = b"fixture-space";
     let key_epoch = 5;
@@ -292,7 +290,7 @@ fn inconsistent_chunk_counts_fail_closed() {
     // Two distinct seals that happen to share an author and sequence (so they
     // share a message id) but disagree wildly on size, and therefore chunk count.
     // Splicing a chunk from one into the other must never be accepted.
-    let signing_key = SigningKey::generate(&mut os_rng());
+    let signing_key = HybridSigningKey::generate();
     let k_epoch = [4u8; 32];
     let sync_space_id: &[u8] = b"fixture-space";
     let key_epoch = 5;
@@ -331,7 +329,7 @@ fn inconsistent_chunk_counts_fail_closed() {
 
 #[test]
 fn incomplete_chunk_set_never_applies() {
-    let signing_key = SigningKey::generate(&mut os_rng());
+    let signing_key = HybridSigningKey::generate();
     let k_epoch = [4u8; 32];
     let sync_space_id: &[u8] = b"fixture-space";
     let key_epoch = 5;

@@ -146,6 +146,7 @@ pub fn aead_decrypt(
 /// over one kind of sealed object can never verify as another.
 /// `canonical_unsigned_body` is the canonical DAG-CBOR encoding of the
 /// object's body without its signature.
+#[cfg(test)]
 pub fn sign_object(
     signing_key: &SigningKey,
     domain: &[u8],
@@ -156,6 +157,7 @@ pub fn sign_object(
     signing_key.sign(&preimage).to_bytes()
 }
 
+#[cfg(test)]
 pub fn verify_object(
     verifying_key: &VerifyingKey,
     domain: &[u8],

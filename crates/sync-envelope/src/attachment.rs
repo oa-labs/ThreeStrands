@@ -94,13 +94,13 @@ pub fn open_attachment_part(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{open_snapshot, SigningKey};
+    use crate::{open_snapshot, HybridSigningKey, HybridVerifyingKey, SigningKey};
 
     const SPACE: &[u8] = b"space";
     const KEY: [u8; 32] = [7; 32];
 
-    fn signer() -> SigningKey {
-        SigningKey::from_bytes(&[3; 32])
+    fn signer() -> HybridSigningKey {
+        HybridSigningKey::from_parts(SigningKey::from_bytes(&[3; 32]), [13; 32])
     }
 
     fn part(bytes: Vec<u8>) -> AttachmentPart {
@@ -127,7 +127,7 @@ mod tests {
         )
     }
 
-    fn open_params<'a>(key: &'a crate::VerifyingKey) -> OpenParams<'a> {
+    fn open_params<'a>(key: &'a HybridVerifyingKey) -> OpenParams<'a> {
         OpenParams {
             sync_space_id: SPACE,
             k_epoch: &KEY,
@@ -166,7 +166,8 @@ mod tests {
         let sealed = seal(&part(b"hello".to_vec()), ObjectKind::AttachmentPart).unwrap();
         let verifying = signer().verifying_key();
         assert!(open_snapshot(&sealed.chunks, &open_params(&verifying)).is_err());
-        let stranger = SigningKey::from_bytes(&[4; 32]).verifying_key();
+        let stranger = HybridSigningKey::from_parts(SigningKey::from_bytes(&[4; 32]), [14; 32])
+            .verifying_key();
         assert!(open_attachment_part(&sealed.chunks, &open_params(&stranger)).is_err());
         assert!(matches!(
             seal(&part(b"hello".to_vec()), ObjectKind::Snapshot),

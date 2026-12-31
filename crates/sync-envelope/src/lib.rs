@@ -120,7 +120,7 @@ use header::{build_aad, EnvelopeHeader, HEADER_LEN, MESSAGE_ID_LEN, NONCE_LEN, T
 /// [`crate::crypto::seal_to_recipient`]) and the mandatory ML-KEM public
 /// key fields on enrollment objects. A protocol-4 group's rotations carry
 /// neither, so a recovery-phrase join could never trust them.
-pub const PROTOCOL_MARKER: &[u8] = b"threestrands-sync protocol 5\n";
+pub const PROTOCOL_MARKER: &[u8] = b"threestrands-sync protocol 6\n";
 
 /// The CID of [`PROTOCOL_MARKER`].
 pub fn protocol_marker_cid() -> String {
@@ -133,7 +133,7 @@ pub fn protocol_marker_cid() -> String {
 #[derive(Serialize, Deserialize)]
 struct SignedObject<T> {
     body: T,
-    signature: Signature,
+    signature: HybridSignature,
 }
 
 /// The signature domain for one kind of sealed object. Distinct per kind,
@@ -141,12 +141,12 @@ struct SignedObject<T> {
 /// even though both travel in the same envelope format.
 fn object_signature_domain(kind: ObjectKind) -> &'static [u8] {
     match kind {
-        ObjectKind::Operations => b"threestrands/sync-envelope/object-signature/v2/operations",
-        ObjectKind::Snapshot => b"threestrands/sync-envelope/object-signature/v2/snapshot",
-        ObjectKind::Enrollment => b"threestrands/sync-envelope/object-signature/v2/enrollment",
-        ObjectKind::KeyRotation => b"threestrands/sync-envelope/object-signature/v2/key-rotation",
+        ObjectKind::Operations => b"threestrands/sync-envelope/object-signature/v3/operations",
+        ObjectKind::Snapshot => b"threestrands/sync-envelope/object-signature/v3/snapshot",
+        ObjectKind::Enrollment => b"threestrands/sync-envelope/object-signature/v3/enrollment",
+        ObjectKind::KeyRotation => b"threestrands/sync-envelope/object-signature/v3/key-rotation",
         ObjectKind::AttachmentPart => {
-            b"threestrands/sync-envelope/object-signature/v2/attachment-part"
+            b"threestrands/sync-envelope/object-signature/v3/attachment-part"
         }
     }
 }
@@ -159,7 +159,7 @@ pub struct SealParams<'a> {
     pub k_epoch: &'a [u8; 32],
     pub key_epoch: u32,
     pub object_kind: ObjectKind,
-    pub signing_key: &'a SigningKey,
+    pub signing_key: &'a HybridSigningKey,
 }
 
 /// Key material and framing needed to open a previously sealed message.
@@ -167,7 +167,7 @@ pub struct OpenParams<'a> {
     pub sync_space_id: &'a [u8],
     pub k_epoch: &'a [u8; 32],
     pub key_epoch: u32,
-    pub verifying_key: &'a VerifyingKey,
+    pub verifying_key: &'a HybridVerifyingKey,
 }
 
 /// The result of sealing one object: its stable message id and the exact
@@ -200,19 +200,22 @@ pub(crate) fn seal_object_with_nonces<T, F>(
     message_id: [u8; MESSAGE_ID_LEN],
     params: &SealParams,
     mut next_nonce: F,
-) -> Result<(Signature, SealedMessage), EnvelopeError>
+) -> Result<(HybridSignature, SealedMessage), EnvelopeError>
 where
     T: Serialize,
     F: FnMut() -> [u8; NONCE_LEN],
 {
     let unsigned_body = canonical_dag_cbor(body)?;
-    let signature = Signature(crypto::sign_object(
+    let signature = crypto::sign_hybrid_object(
         params.signing_key,
         object_signature_domain(params.object_kind),
         &message_id,
         &unsigned_body,
-    ));
-    let canonical_body = canonical_dag_cbor(&SignedObject { body, signature })?;
+    );
+    let canonical_body = canonical_dag_cbor(&SignedObject {
+        body,
+        signature: signature.clone(),
+    })?;
     let full_plaintext = chunk::build_full_plaintext(&canonical_body)?;
     let chunk_plaintexts = chunk::split_into_chunks(&full_plaintext)?;
     let chunk_count = chunk_plaintexts.len();
@@ -258,7 +261,7 @@ pub fn seal_object<T, F>(
     message_id: [u8; MESSAGE_ID_LEN],
     params: &SealParams,
     next_nonce: F,
-) -> Result<(Signature, SealedMessage), EnvelopeError>
+) -> Result<(HybridSignature, SealedMessage), EnvelopeError>
 where
     T: Serialize,
     F: FnMut() -> [u8; NONCE_LEN],
@@ -291,7 +294,7 @@ pub fn open_object<T>(
     chunks: &[Vec<u8>],
     params: &OpenParams,
     expected_kind: ObjectKind,
-) -> Result<(T, Signature, [u8; MESSAGE_ID_LEN]), EnvelopeError>
+) -> Result<(T, HybridSignature, [u8; MESSAGE_ID_LEN]), EnvelopeError>
 where
     T: Serialize + DeserializeOwned,
 {
@@ -382,12 +385,12 @@ where
 
     let message_id = seen_message_id.expect("set for every non-empty chunk list");
     let unsigned_body = canonical_dag_cbor(&signed.body)?;
-    crypto::verify_object(
+    crypto::verify_hybrid_object(
         params.verifying_key,
         object_signature_domain(expected_kind),
         &message_id,
         &unsigned_body,
-        signed.signature.as_bytes(),
+        &signed.signature,
     )?;
 
     Ok((signed.body, signed.signature, message_id))
@@ -533,7 +536,7 @@ mod canonicality_tests {
 
     #[test]
     fn open_object_rejects_decrypted_payloads_exceeding_max_reassembled_bytes() {
-        let signing_key = SigningKey::generate(&mut os_rng());
+        let signing_key = HybridSigningKey::generate();
         let verifying_key = signing_key.verifying_key();
         let sync_space_id = b"space";
         let k_epoch = [0x42u8; 32];

@@ -6,12 +6,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::crypto;
 use crate::error::EnvelopeError;
-use crate::ids::{DeviceId, Signature};
+use crate::ids::DeviceId;
 use crate::{
-    canonical_dag_cbor, decode_canonical_dag_cbor, validate_cid_reference, SigningKey, VerifyingKey,
+    canonical_dag_cbor, decode_canonical_dag_cbor, validate_cid_reference, HybridSignature,
+    HybridSigningKey, HybridVerifyingKey,
 };
 
-const HEAD_SIGNATURE_DOMAIN: &[u8] = b"threestrands/sync-envelope/device-head-signature/v3";
+const HEAD_SIGNATURE_DOMAIN: &[u8] = b"threestrands/sync-envelope/device-head-signature/v4";
 
 /// The fields of a device head that get signed. `sync_space_id` is opaque
 /// bytes (not necessarily UTF-8) so it can be a random identifier rather
@@ -38,7 +39,7 @@ pub struct DeviceHead {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SignedDeviceHead {
     pub head: DeviceHead,
-    pub signature: Signature,
+    pub signature: HybridSignature,
 }
 
 /// The snapshot link must be a CIDv1, and present exactly when a snapshot
@@ -57,16 +58,12 @@ fn validate_head(head: &DeviceHead) -> Result<(), EnvelopeError> {
 }
 
 pub fn sign_device_head(
-    signing_key: &SigningKey,
+    signing_key: &HybridSigningKey,
     head: DeviceHead,
 ) -> Result<SignedDeviceHead, EnvelopeError> {
     validate_head(&head)?;
     let canonical = canonical_dag_cbor(&head)?;
-    let signature = Signature(crypto::sign_bytes(
-        signing_key,
-        HEAD_SIGNATURE_DOMAIN,
-        &canonical,
-    ));
+    let signature = crypto::sign_hybrid_bytes(signing_key, HEAD_SIGNATURE_DOMAIN, &canonical);
     Ok(SignedDeviceHead { head, signature })
 }
 
@@ -75,16 +72,16 @@ pub fn sign_device_head(
 /// current, non-revoked key — this function only proves internal
 /// consistency (the bytes were signed by whoever holds that key).
 pub fn verify_device_head(
-    verifying_key: &VerifyingKey,
+    verifying_key: &HybridVerifyingKey,
     signed: &SignedDeviceHead,
 ) -> Result<(), EnvelopeError> {
     validate_head(&signed.head)?;
     let canonical = canonical_dag_cbor(&signed.head)?;
-    crypto::verify_bytes(
+    crypto::verify_hybrid_bytes(
         verifying_key,
         HEAD_SIGNATURE_DOMAIN,
         &canonical,
-        signed.signature.as_bytes(),
+        &signed.signature,
     )
 }
 
@@ -107,7 +104,7 @@ pub fn decode_signed_head(bytes: &[u8]) -> Result<SignedDeviceHead, EnvelopeErro
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::os_rng;
+    use crate::limits::HYBRID_SIGNATURE_LEN;
 
     fn sample_head() -> DeviceHead {
         DeviceHead {
@@ -122,16 +119,24 @@ mod tests {
         }
     }
 
+    fn sample_key() -> HybridSigningKey {
+        HybridSigningKey::from_parts(crate::SigningKey::from_bytes(&[7u8; 32]), [8u8; 32])
+    }
+
+    fn other_key() -> HybridSigningKey {
+        HybridSigningKey::from_parts(crate::SigningKey::from_bytes(&[9u8; 32]), [10u8; 32])
+    }
+
     #[test]
     fn round_trips_and_verifies() {
-        let signing_key = SigningKey::generate(&mut os_rng());
+        let signing_key = sample_key();
         let signed = sign_device_head(&signing_key, sample_head()).unwrap();
         verify_device_head(&signing_key.verifying_key(), &signed).unwrap();
     }
 
     #[test]
     fn wire_encoding_round_trips() {
-        let signing_key = SigningKey::generate(&mut os_rng());
+        let signing_key = sample_key();
         let signed = sign_device_head(&signing_key, sample_head()).unwrap();
         let bytes = encode_signed_head(&signed).unwrap();
         let decoded = decode_signed_head(&bytes).unwrap();
@@ -141,7 +146,7 @@ mod tests {
 
     #[test]
     fn rejects_a_tampered_head() {
-        let signing_key = SigningKey::generate(&mut os_rng());
+        let signing_key = sample_key();
         let mut signed = sign_device_head(&signing_key, sample_head()).unwrap();
         signed.head.state_sequence += 1;
         assert_eq!(
@@ -152,7 +157,7 @@ mod tests {
 
     #[test]
     fn the_signature_covers_the_snapshot_and_publication_time() {
-        let signing_key = SigningKey::generate(&mut os_rng());
+        let signing_key = sample_key();
         let signed = sign_device_head(&signing_key, sample_head()).unwrap();
         let verifying_key = signing_key.verifying_key();
 
@@ -179,7 +184,7 @@ mod tests {
 
     #[test]
     fn a_malformed_snapshot_link_is_refused() {
-        let signing_key = SigningKey::generate(&mut os_rng());
+        let signing_key = sample_key();
         let mut bad_link = sample_head();
         bad_link.state_cid = Some("not-a-cid".to_string());
         assert_eq!(
@@ -206,8 +211,8 @@ mod tests {
 
     #[test]
     fn rejects_the_wrong_key() {
-        let signing_key = SigningKey::generate(&mut os_rng());
-        let other = SigningKey::generate(&mut os_rng());
+        let signing_key = sample_key();
+        let other = other_key();
         let signed = sign_device_head(&signing_key, sample_head()).unwrap();
         assert_eq!(
             verify_device_head(&other.verifying_key(), &signed),
@@ -217,7 +222,7 @@ mod tests {
 
     #[test]
     fn state_sequence_is_bounded_to_i64_max() {
-        let signing_key = SigningKey::generate(&mut os_rng());
+        let signing_key = sample_key();
         let mut at_max = sample_head();
         at_max.state_sequence = crate::limits::MAX_LOGICAL_CLOCK;
         let signed = sign_device_head(&signing_key, at_max).unwrap();
@@ -233,7 +238,7 @@ mod tests {
             );
             let bytes = canonical_dag_cbor(&SignedDeviceHead {
                 head: over,
-                signature: Signature([0u8; 64]),
+                signature: HybridSignature::from_bytes([0u8; HYBRID_SIGNATURE_LEN]),
             })
             .unwrap();
             assert_eq!(
