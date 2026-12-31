@@ -2,11 +2,20 @@
 
 **Status:** Stages 0 and 1 complete; Stage 2 complete except account-wide keyword
 rename/removal; Stage 3 initial conversion (**Switch to Gmail via IMAP…**)
-complete; Stage 4 partially complete (single-pass flag/label fetch landed).
-This supplements [the IMAP design](imap-design.md) and summarizes shipped
-extension behavior in [Gmail IMAP extensions](imap-gmail-extensions.md). The
+complete; Stage 4 partially complete (single-pass flag/label fetch and
+`CONDSTORE` incremental flag sync landed). This supplements
+[the IMAP design](imap-design.md) and summarizes shipped extension behavior in
+[Gmail IMAP extensions](imap-gmail-extensions.md). The
 [Gmail connection implementation plan](gmail-connection-plan.md) sequences
-this IMAP work and the later organization-supplied OAuth option.
+this IMAP work and the later organization-supplied OAuth option. See
+[IMAP next](imap-next.md) for the current completeness and modernity
+assessment.
+
+Current priorities, in order: (1) lazy downloads (`BODYSTRUCTURE`/text-first
+fetch with lazy attachment fetches), (2) large mailbox efficiency
+(`QRESYNC`/`VANISHED`, round-trip reductions, and measured scale budgets),
+(3) OAuth / Microsoft 365 support (`XOAUTH2`/`OAUTHBEARER`). See
+[IMAP next](imap-next.md#bottom-line-and-priorities).
 
 Progress: identity fixtures, persistent message/thread identity mappings
 (`X-GM-MSGID`, `X-GM-THRID`), and legacy Gmail thread repair are implemented.
@@ -208,8 +217,13 @@ Measure throughout stages 1–3; this final stage closes observed regressions.
 - [ ] Cover large All Mail, many overlapping labels, several accounts, cold
   import, no-change sync, bulk flag changes, reconnect, sleep/wake, and mailbox
   reset. Inbox work must continue while older mail is acquired in bounded rounds.
-- [ ] Implement incremental flag/deletion extensions such as CONDSTORE/QRESYNC
-  where measured value warrants it. Keep the baseline path correct when absent.
+- [x] Implement `CONDSTORE` (RFC 7162) incremental flag sync: send
+  `ENABLE CONDSTORE` once before the first `EXAMINE`, skip a mailbox whose
+  `UIDVALIDITY`, `EXISTS`, `UIDNEXT` and `HIGHESTMODSEQ` are unchanged, fetch
+  only `CHANGEDSINCE` flags, keep the periodic full sweep, and keep the
+  baseline path correct when absent.
+- [ ] Implement `QRESYNC`/`VANISHED` deletion hints where measured value
+  warrants it. Keep the baseline path correct when absent.
 - [ ] Verify IDLE reconnect/renewal, connection limits, backoff, cancellation, and
   cache bounds. Fetch each body once per stable message unless invalidated.
 
@@ -224,6 +238,7 @@ sync does not fetch bodies, and history import cannot starve Inbox updates.
 | Unresolved conversation evidence | Cached groups with incomplete or contradictory Gmail evidence stay available with their existing links. A repair also waits for outstanding conversation-wide work to settle. [Repair and deferral rules](imap-gmail-extensions.md#legacy-gmail-thread-repair) |
 | Gmail signature import over IMAP | Implemented for Gmail API connections (`gmail_signatures::import_gmail_signature`); optional convenience over IMAP remains unbuilt. Existing ThreeStrands signatures and defaults stay usable during conversion. |
 | IMAP OAuth | Separate authentication project. Useful for broader provider compatibility but not an escape from Google's scope verification. |
+| Optional protocol extensions | `CONDSTORE` is implemented. `QRESYNC`/`VANISHED`, live `OBJECTID` `EMAILID`/`THREADID`, `UTF8=ACCEPT`, `LIST-STATUS`, `ESEARCH`, `ID`, and DNS SRV autodiscovery remain deferred. See [IMAP next](imap-next.md#gaps-and-limits). |
 
 ## Validation and delivery
 

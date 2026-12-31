@@ -1,7 +1,9 @@
 # IMAP/SMTP provider design
 
 For the essential Gmail-fallback work, safe connection conversion, and remaining
-functional gaps, see [IMAP parity and Gmail fallback](imap-parity-plan.md).
+functional gaps, see [IMAP parity and Gmail fallback](imap-parity-plan.md). For
+the current assessment of IMAP completeness, strengths, and remaining gaps, see
+[IMAP next](imap-next.md).
 
 For Gmail's advertised extensions (`X-GM-EXT-1`), All Mail acquisition,
 label-based archive, `X-GM-RAW` search, identity/thread mappings, legacy thread
@@ -10,12 +12,14 @@ repair, and native label/folder hierarchy edits, see
 historical All Mail and read-only folder descriptions in the original 2026-10-08
 design below.
 
-Status: Phases 1–6 and core Phase 7 hardening (IDLE, connection limits, Gmail
-extensions, All Mail, label/folder management, Sent-copy delivery verification,
-and per-device Gmail-to-IMAP conversion) are implemented. Remaining optional
-protocol extensions (`CONDSTORE`/`QRESYNC`/`OBJECTID`), full DNS SRV
-autodiscovery, and scale benchmarks are tracked in [IMAP parity and Gmail
-fallback](imap-parity-plan.md).
+Status: Phases 1–6 and core Phase 7 hardening (IDLE, connection limits,
+`CONDSTORE` incremental flag sync, Gmail extensions, All Mail, label/folder
+management, Sent-copy delivery verification, and per-device Gmail-to-IMAP
+conversion) are implemented. Remaining optional protocol extensions
+(`QRESYNC`/`VANISHED`, live `OBJECTID` `EMAILID`/`THREADID`, `UTF8=ACCEPT`,
+`LIST-STATUS`, `ESEARCH`, `ID`), full DNS SRV autodiscovery, account-wide
+keyword rename/removal, and scale benchmarks are tracked in [IMAP parity and
+Gmail fallback](imap-parity-plan.md) and [IMAP next](imap-next.md).
 
 This is the design note `PLAN.MD` asks for before IMAP/SMTP work starts
 ("after its folder and threading behavior is designed"). IMAP now
@@ -24,6 +28,63 @@ the primary user's mail is not on Microsoft 365. It is on Proton Mail, reached
 through Proton Mail Bridge, which runs a local IMAP/SMTP server on the user's
 machine. See [The primary account](#the-primary-account) for what that server
 advertises and how it changes the design.
+
+## Strengths
+
+An IMAP/SMTP account in ThreeStrands gets the same local-first workflow as a
+Gmail account, directly from the user's own mail server: no project-operated
+backend, no OAuth requirement, and no plaintext fallback.
+[IMAP next](imap-next.md) records the code evidence for each item and the
+remaining gaps.
+
+- **Standards-driven, not brand-driven.** Every behavior comes from the server's
+  advertised `CAPABILITY` list, `PERMANENTFLAGS`, and `LIST` attributes
+  (`session.rs`, `mailboxes.rs`, `write.rs`). A plain IMAP4rev1 server works
+  end to end, optional extensions are used when offered, and Gmail's
+  `X-GM-EXT-1` extensions (`X-GM-MSGID`, `X-GM-THRID`, `X-GM-LABELS`,
+  `X-GM-RAW`) are negotiated only when advertised.
+- **Strict, modern transport security.** Implicit TLS or STARTTLS only, with
+  no plaintext fallback (a missing STARTTLS is a hard error before `LOGIN`).
+  TLS uses rustls with the ring provider and hybrid post-quantum
+  `X25519MLKEM768` key exchange (`tls_provider.rs`), verifies against the
+  platform trust store, or pins the exact SHA-256 leaf certificate the user
+  reviewed, and warns on certificate change instead of re-pinning silently
+  (`tls.rs`, `connection.rs`). SMTP shares the same TLS configuration and
+  pinning (`smtp.rs`). Passwords live in the OS keychain (`credentials.rs`).
+- **Polite, bounded, resumable sync.** At most two connections per account
+  (one `IDLE`, one command), `IDLE` renewed every 25 minutes with exponential
+  reconnect backoff from 15 seconds to five minutes, INBOX-first scheduling,
+  bounded windows (INBOX up to 5,000 messages, Sent 5,000, other folders
+  2,000), and `CONDSTORE` incremental flag sync (`ENABLE CONDSTORE`,
+  `HIGHESTMODSEQ` gating, `CHANGEDSINCE`) with a periodic full sweep. Each
+  sync round commits atomically through a
+  durable per-mailbox journal, and bodies are fetched once per stable message
+  ID with `BODY.PEEK[]` only and cached across `UIDVALIDITY` resets.
+- **Safe writes and honest delivery.** Reading never sets `\Seen`. Writes check
+  `PERMANENTFLAGS` and verify the result; `MOVE` and `UIDPLUS` (`COPYUID`,
+  `APPENDUID`, targeted `UID EXPUNGE`) are used when advertised, and the
+  fallback never issues a destructive `EXPUNGE`. `COPY` is preceded by a
+  durable copy intent; sends are classified as Accepted, NotDelivered, or
+  Unknown, an uncertain SMTP outcome is never resent automatically, and the
+  Sent copy is verified when the server keeps one.
+- **A complete mail workflow, not just reading.** Archive, trash, spam, read,
+  star and move; user labels as IMAP keywords, label folders, or native Gmail
+  labels (including creation, hierarchy edits, and cross-device editing
+  authority); server drafts; identities, default From and Reply-To; snoozes;
+  scheduled send; server search with `X-GM-RAW` or standard `SEARCH` and local
+  fallback for unsupported terms; settings transfer and replicated sync; and
+  per-device **Switch to Gmail via IMAP…** conversion.
+- **The same trust boundary as Gmail.** IMAP mail passes through the same MIME
+  normalization, sanitizer, and remote-image proxy as Gmail mail.
+  Autodiscovery is HTTPS-only and SSRF-filtered, and mailbox names, IDs,
+  flags, message sizes, and counts are all bounded (`policy.rs`).
+- **Tested at every layer.** Over 800 test functions under
+  `src-tauri/crates/core/src/provider/imap/`, including a scripted-server
+  capability matrix (plain IMAP4rev1, plus `CONDSTORE`, plus `QRESYNC`, plus
+  `MOVE`/`UIDPLUS`, no special-use attributes, no custom keywords), a
+  capability-masked Dovecot integration harness (`docker/dovecot-test/`,
+  `scripts/dovecot-test-server.sh`), and security-negative tests for TLS,
+  certificate pinning, password leakage, and autodiscovery.
 
 ## Decisions already made
 
@@ -110,9 +171,9 @@ Anything that fails decides between the raw-command route and moving to
 ## Server capabilities
 
 Every extension below is optional. Extensions marked *(deferred)* are not yet
-wired in `src-tauri/src/provider/imap/` and currently always use the fallback
-column. Each row says what the provider does when supported and what it falls
-back to when absent.
+wired in `src-tauri/crates/core/src/provider/imap/` and currently always use the
+fallback column. Each row says what the provider does when supported and what
+it falls back to when absent.
 
 | Extension | When present | When absent |
 | --- | --- | --- |
@@ -125,7 +186,8 @@ back to when absent.
 | `OBJECTID` (RFC 8474) *(deferred on live wire)* | Resolver reserves the `objectid-emailid` namespace; live `EMAILID`/`THREADID` wire acquisition is deferred. | IDs are derived locally (or via `X-GM-MSGID`/`X-GM-THRID` when `X-GM-EXT-1` is advertised). |
 | `ESEARCH` (RFC 4731) *(deferred)* | Planned: compact search result sets. | Plain `SEARCH` results. |
 | `LIST-STATUS` (RFC 5819) *(deferred)* | Planned: one round trip for every mailbox's counters. | One `STATUS` command per mailbox. |
-| `ENABLE`, `UTF8=ACCEPT`, `ID` *(deferred)* | Planned: turn on when offered / send `ID`. | Mailbox names are decoded from modified UTF-7. |
+| `ENABLE` (RFC 5161) | Sends `ENABLE CONDSTORE` once, before the first `EXAMINE`, when `CONDSTORE` is advertised, so servers that only report `HIGHESTMODSEQ` to CONDSTORE-aware clients do so. A refusal only costs the fast path. | Mailboxes are examined without `ENABLE`; `CONDSTORE` gating falls back to a reported `HIGHESTMODSEQ` if the server supplies one. |
+| `UTF8=ACCEPT` (RFC 6855), `ID` (RFC 2971) *(deferred)* | Planned: turn on when offered / send `ID`. | Mailbox names are decoded from modified UTF-7. |
 
 The **minimum requirement** is IMAP4rev1 over implicit TLS (usually port 993)
 or STARTTLS (usually port 143, but any port the user configures, such as
@@ -635,13 +697,16 @@ How this differs from Gmail's delivery:
   thread.
 - **Message-ID domain** (decided 2026-10-08): IMAP sends generate
   `<uuid@sender-domain>`, where the domain comes from the From address
-  actually used, so it follows the identity choice. Today every send uses
-  `@threestrands.local` (`correspondence/mime.rs`). That domain is reserved and owned
-  by no one, receiving spam filters can see it, and it reveals which client
-  sent the message. Gmail sends can switch to the same rule later, since it's
-  harmless there too. `find_sent_copy` compares the exact Message-ID value, so
-  it needs no change. Content-IDs for inline attachments are internal to one
-  message and keep `@threestrands.local`.
+  actually used, so it follows the identity choice
+  (`provider/imap/sending_identity.rs::message_id_domain_for_address`, reached
+  through `provider/imap/provider/mail_send.rs::message_id_domain`). Gmail
+  sends pass no domain and keep `@threestrands.local`
+  (`correspondence/mime.rs`). That domain is reserved and owned by no one,
+  receiving spam filters can see it, and it reveals which client sent the
+  message. Gmail sends can switch to the same rule later, since it's harmless
+  there too. `find_sent_copy` compares the exact Message-ID value, so it needs
+  no change. Content-IDs for inline attachments are internal to one message and
+  keep `@threestrands.local`.
 
 ### Identities
 
@@ -761,8 +826,8 @@ keep working.
   set up with a "test and save" command, not the interactive browser
   sign-in.
 - **`MailProviderKind`** gets an `Imap` variant.
-- **`LabelModel`** (`src-tauri/src/provider.rs`) has 5 variants (`Gmail`,
-  `ImapNativeLabels`, `ImapKeywordLabels`, `ImapLabelFolders`, `ImapFoldersOnly`);
+- **`LabelModel`** (`src-tauri/crates/core/src/provider.rs`) has 5 variants (`GmailLabels`,
+  `ImapNativeLabels`, `ImapKeywords`, `ImapLabelFolders`, `ImapNoUserLabels`);
   the frontend reads `models::Account.label_model` populated by
   `db/accounts.rs::enrich_label_model`. (`ProviderCapabilities.provided_threads`
   and `label_model` exist on the trait struct for capability parity.)

@@ -30,7 +30,7 @@ ownership checks; all reads and writes are account-scoped.
   lowercase hexadecimal without floating-point conversion, matching Gmail API
   spelling.
 - `objectid-emailid` tokens remain case-sensitive and separate. Tokens are
-  bounded by `MAX_EXTERNAL_ID_BYTES` (1024) in `src-tauri/src/provider/imap/policy.rs`
+  bounded by `MAX_EXTERNAL_ID_BYTES` (1024) in `src-tauri/crates/core/src/provider/imap/policy.rs`
   and reject whitespace and control characters. (`async-imap` still does not
   expose live RFC 8474 `EMAILID`, so live `EMAILID` acquisition remains deferred.)
 - `header-hash` entries are weaker evidence and never establish an authoritative
@@ -38,7 +38,7 @@ ownership checks; all reads and writes are account-scoped.
 
 ### Resolution (`ImapStateStore::resolve_message_identity`)
 
-Used transactionally (`src-tauri/src/db/imap/identity.rs`) by body acquisition,
+Used transactionally (`src-tauri/crates/core/src/db/imap/identity.rs`) by body acquisition,
 index-only ingestion, and server search:
 
 1. Look up the exact mailbox/UIDVALIDITY/UID location and all supplied server IDs.
@@ -65,7 +65,7 @@ conflict evidence before returning an error.
 
 ### Protocol integration & `X-GM-THRID`
 
-When `X-GM-EXT-1` is advertised, sessions (`src-tauri/src/provider/imap/session.rs`)
+When `X-GM-EXT-1` is advertised, sessions (`src-tauri/crates/core/src/provider/imap/session.rs`)
 request `X-GM-MSGID` and `X-GM-LABELS` in identity and flag/label FETCH lists
 (never from a plain IMAP server).
 
@@ -80,7 +80,7 @@ and look up snoozed conversations (`provider/imap/provider/snoozes.rs`).
 
 ## Legacy Gmail thread repair
 
-Migration 115 adds `imap_gmail_message_threads` (`src-tauri/src/db/imap/thread_repair.rs`).
+Migration 115 adds `imap_gmail_message_threads` (`src-tauri/crates/core/src/db/imap/thread_repair.rs`).
 For older Gmail IMAP caches originally grouped by RFC headers, normal sync
 rechecks retained UID locations in small batches after the mailbox walk
 (`advance_gmail_thread_repair` in `provider/imap/provider/refresh.rs`). It
@@ -158,7 +158,7 @@ message/conversation identity.
 Servers advertising `X-GM-EXT-1` expose user labels in **Manage Labels**
 (`LabelModel::ImapNativeLabels`) with create, apply, remove, rename, and delete
 actions (`src/labels.ts`, `src/LabelManager.tsx`,
-`src-tauri/src/provider/imap/provider/{native_labels.rs,mutate.rs}`),
+`src-tauri/crates/core/src/provider/imap/provider/{native_labels.rs,mutate.rs}`),
 independently of configured keyword/folder storage modes.
 
 - **Label & catalog model:** Existing native user folders become `user` labels
@@ -188,9 +188,9 @@ independently of configured keyword/folder storage modes.
 ### Editing label hierarchies
 
 Migration 114 adds `imap_label_bindings` and `imap_label_edits`
-(`src-tauri/src/db/imap/label_edits.rs`, `label_replica.rs`), and settings
+(`src-tauri/crates/core/src/db/imap/label_edits.rs`, `label_replica.rs`), and settings
 transfer v5 carries `TransferAccount::imap_label_bindings` and
-`TransferSplitInbox::label_bindings` (`src-tauri/src/transfer.rs`).
+`TransferSplitInbox::label_bindings` (`src-tauri/crates/core/src/transfer.rs`).
 
 - **Renaming a Gmail label or parent:** Sends one IMAP `RENAME`, records every
   visible selectable descendant, confirms every destination via `LIST`, and

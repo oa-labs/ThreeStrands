@@ -35,8 +35,9 @@ Most of Phase 1 has shipped across ThreeStrands' IMAP/SMTP provider and
   default From, Reply-To, and per-address signatures.
 - **Remaining in Phase 1:** tracked in the [IMAP parity plan](imap-parity-plan.md)
   (Stage 3 resumable, draft/outbox/receipt/localStorage-preserving conversion;
-  Stage 4 scale benchmarks and `CONDSTORE`/`QRESYNC` reconciliation), plus
-  developer live-account release checks with a real Gmail app-password account.
+  Stage 4 scale benchmarks and `QRESYNC` deletion hints; account-wide keyword
+  rename/removal), plus developer live-account release checks with a real Gmail
+  app-password account. `CONDSTORE` incremental flag sync is implemented.
 
 ## Phase 2 Organization supplied OAuth clients
 
@@ -80,7 +81,7 @@ client follows its own verification requirements.
   uncertain, reconnect the account while preserving local data. Resolve an
   explicit organization binding at startup, authorization, refresh, and
   removal. If its configuration is missing, request repair for that connection
-  before sending an OAuth request. [Current configuration](../src-tauri/src/auth.rs),
+  before sending an OAuth request. [Current configuration](../src-tauri/crates/core/src/auth.rs),
   [Developer credentials](../DEVELOPERS.md#gmail-oauth-credentials).
 - Store the imported client secret and user tokens in the OS keychain. Scope
   token entries and caches by Google identity, client ID, and service. Store
