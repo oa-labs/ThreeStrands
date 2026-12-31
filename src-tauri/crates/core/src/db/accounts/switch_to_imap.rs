@@ -218,6 +218,7 @@ impl Database {
                 "INSERT INTO imap_server_capabilities(account_id,native_labels,native_labels_seen) VALUES(?1,1,1)",
                 [email],
             )?;
+            crate::db::snoozes::reconcile_account_aliases(tx, email)?;
             account.label_model = crate::provider::LabelModel::ImapNativeLabels;
             Ok(account)
         })

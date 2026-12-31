@@ -361,6 +361,8 @@ const ABOVE_BASELINE_OBJECTS: &[&str] = &[
     "table:mcp_proposals",
     "index:mcp_proposals_by_state",
     "index:mcp_proposals_by_account",
+    "table:snooze_aliases",
+    "index:snooze_aliases_logical",
 ];
 
 #[test]

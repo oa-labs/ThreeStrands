@@ -1714,7 +1714,7 @@ async fn sync_active_with(
     let refreshed = !refresh.is_empty();
     if refreshed {
         let schedules = sync_database(database, account_id, |db, account| {
-            db.list_snooze_records(Some(account))
+            db.list_all_snooze_records(Some(account))
         })
         .await?;
         for id in &refresh {

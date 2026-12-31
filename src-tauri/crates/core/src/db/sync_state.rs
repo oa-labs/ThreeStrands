@@ -734,7 +734,11 @@ fn snooze_state_rank(value: &Value) -> Option<u8> {
     }
 }
 
-fn conversation_snooze_winner(
+/// Surviving `sync_values` for one snooze entity are concurrent writes (a
+/// causal successor replaces the field). A terminal state always wins over a
+/// concurrent active/returned schedule regardless of `until`, so an explicit
+/// archive and a due snooze wake cannot both take effect on different devices.
+pub(super) fn conversation_snooze_winner(
     connection: &rusqlite::Connection,
     entity_id: &str,
 ) -> DbResult<Option<Value>> {
@@ -746,41 +750,21 @@ fn conversation_snooze_winner(
     let rows = statement
         .query_map([entity_id], |row| row.get::<_, Option<String>>(0))?
         .collect::<Result<Vec<_>, _>>()?;
-    if rows.is_empty() {
-        return Ok(None);
-    }
-    let parsed: Vec<Option<Value>> = rows
-        .into_iter()
-        .map(|raw| {
-            raw.map(|json| serde_json::from_str(&json))
-                .transpose()
-                .map_err(serialization_error)
-        })
-        .collect::<DbResult<_>>()?;
-    let first = &parsed[0];
-    let first_until = first.as_ref().and_then(snooze_schedule_until);
-    if let Some(target_until) = first_until {
-        let same_schedule = parsed.iter().all(|value| {
-            value.as_ref().is_some_and(|v| {
-                snooze_schedule_until(v) == Some(target_until) && snooze_state_rank(v).is_some()
-            })
-        });
-        if same_schedule {
-            let mut best = first.as_ref();
-            let mut best_rank = best.and_then(snooze_state_rank).unwrap_or(0);
-            for candidate in parsed.iter().skip(1) {
-                if let Some(val) = candidate.as_ref() {
-                    let rank = snooze_state_rank(val).unwrap_or(0);
-                    if rank > best_rank {
-                        best_rank = rank;
-                        best = Some(val);
-                    }
-                }
-            }
-            return Ok(best.cloned());
+    let mut best: Option<(u8, Value)> = None;
+    for raw in rows {
+        let Some(value) = raw
+            .map(|json| serde_json::from_str(&json))
+            .transpose()
+            .map_err(serialization_error)?
+        else {
+            continue;
+        };
+        let rank = snooze_state_rank(&value).unwrap_or(0);
+        if best.as_ref().is_none_or(|(best_rank, _)| rank > *best_rank) {
+            best = Some((rank, value));
         }
     }
-    Ok(first.clone())
+    Ok(best.map(|(_, value)| value))
 }
 
 /// Both `None` (from older/partial writes or CBOR-decoded null on the wire)
@@ -807,13 +791,13 @@ fn same_frontier_value(
     }
     if entity_type == EntityType::ConversationSnooze.as_str() && field == "schedule" {
         if let (Some(l), Some(r)) = (left.as_ref(), right.as_ref()) {
-            if let (Some(until_l), Some(until_r), Some(_), Some(_)) = (
-                snooze_schedule_until(l),
-                snooze_schedule_until(r),
-                snooze_state_rank(l),
-                snooze_state_rank(r),
-            ) {
-                if until_l == until_r {
+            if let (Some(rank_l), Some(rank_r)) = (snooze_state_rank(l), snooze_state_rank(r)) {
+                // Terminal states resolve concurrent schedules deterministically
+                // (see `conversation_snooze_winner`), so they are not conflicts.
+                if rank_l != rank_r {
+                    return true;
+                }
+                if snooze_schedule_until(l) == snooze_schedule_until(r) {
                     return true;
                 }
             }
