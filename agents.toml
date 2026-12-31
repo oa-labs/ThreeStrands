@@ -12,4 +12,5 @@ validate_fast = ["pnpm lint", "pnpm exec tsc --noEmit", "pnpm exec tsc --noEmit 
 land_command = "tart-vm mac land"
 changelog_check = "node --test scripts/changelog.test.mjs"
 beads = true
-workers = ["muse", "opencode"]
+workers = ["muse"]
+reviewers = ["opencode"]
