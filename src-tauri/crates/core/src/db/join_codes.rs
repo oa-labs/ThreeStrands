@@ -289,6 +289,19 @@ impl Database {
                 commit.redemption_cid,
             ],
         )?;
+        let inviter_name: String = commit
+            .inviter_name
+            .trim()
+            .chars()
+            .take(MAX_DEVICE_LABEL_CHARS)
+            .collect();
+        if !inviter_name.is_empty() {
+            tx.execute(
+                "INSERT OR IGNORE INTO sync_device_labels(device_id,label)
+                 SELECT ?1,?2 WHERE EXISTS (SELECT 1 FROM sync_devices WHERE device_id=?1)",
+                params![commit.inviter_device_id, inviter_name],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }

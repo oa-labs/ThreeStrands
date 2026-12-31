@@ -4521,6 +4521,107 @@ mod join_code_flows {
     }
 
     #[tokio::test]
+    async fn joining_with_a_code_seeds_the_inviter_label_until_sync_replaces_it() {
+        let folder = crate::test_util::TempDir::named("join-code-inviter-label");
+        let (a, _c) = group(&folder).await;
+        a.database
+            .set_device_label(&a.device_id_hex(), "Joels-MacBook-Air.local")
+            .unwrap();
+        let now = now_ms();
+        let code = create(&a, now).await;
+
+        let b = Device::new();
+        join(&b, &code, &folder, now + 1_000).await.unwrap();
+        assert_eq!(
+            b.awaiting_admission().as_deref(),
+            Some("Joels-MacBook-Air.local")
+        );
+        let roster = b.database.device_roster().unwrap();
+        let inviter = roster
+            .iter()
+            .find(|entry| entry.device_id == a.device_id_hex())
+            .unwrap();
+        assert_eq!(inviter.label.as_deref(), Some("Joels-MacBook-Air.local"));
+        assert_eq!(inviter.last_change_at, None);
+
+        let field = format!("deviceName:{}", a.device_id_hex());
+        let replicated_rows: i64 = b
+            .database
+            .test_connection()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM sync_values WHERE entity_type='preferences' AND entity_id='portable' AND field=?1",
+                params![field],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(replicated_rows, 0);
+
+        a.database
+            .record_replicated_write(
+                EntityType::Preferences,
+                "portable",
+                &fields(&["id"]),
+                &serde_json::json!({ "id": "portable" }),
+            )
+            .unwrap();
+        a.database
+            .set_device_label(&a.device_id_hex(), "Work MacBook Air")
+            .unwrap();
+        push_local_state(&a.database, &a.keys(), &a.transports().await)
+            .await
+            .unwrap();
+        pull_from_transports(&b.database, &b.keys(), &b.transports().await)
+            .await
+            .unwrap();
+        let updated = b.database.device_roster().unwrap();
+        assert_eq!(
+            updated
+                .iter()
+                .find(|entry| entry.device_id == a.device_id_hex())
+                .unwrap()
+                .label
+                .as_deref(),
+            Some("Work MacBook Air")
+        );
+
+        b.database
+            .materialize_device_name(&a.device_id_hex(), None)
+            .unwrap();
+        let cleared = b.database.device_roster().unwrap();
+        assert_eq!(
+            cleared
+                .iter()
+                .find(|entry| entry.device_id == a.device_id_hex())
+                .unwrap()
+                .label,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn joining_with_a_blank_inviter_name_does_not_seed_an_empty_label() {
+        let folder = crate::test_util::TempDir::named("join-code-blank-inviter");
+        let (a, _c) = group(&folder).await;
+        let now = now_ms();
+        let mut parsed = decode_join_code(&create(&a, now).await).unwrap();
+        parsed.inviter_name = "   ".to_string();
+        let code = encode_join_code(&parsed).unwrap();
+
+        let b = Device::new();
+        join(&b, &code, &folder, now + 1_000).await.unwrap();
+        let roster = b.database.device_roster().unwrap();
+        assert_eq!(
+            roster
+                .iter()
+                .find(|entry| entry.device_id == a.device_id_hex())
+                .unwrap()
+                .label,
+            None
+        );
+    }
+
+    #[tokio::test]
     async fn a_device_joining_by_code_after_a_rotation_reads_history_from_every_epoch() {
         let folder = crate::test_util::TempDir::named("join-code");
         let (a, _c) = group(&folder).await;
