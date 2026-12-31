@@ -481,17 +481,34 @@ In label-folder mode:
   following the pattern of `emailRenderingPolicy.ts`, with tests just below, at
   and just above each limit.
 - **Bodies:** message bodies never change in IMAP. Only flags and locations
-  do. So `BODY.PEEK[]` is fetched once per message ID and cached. A flag change
-  never re-downloads a thread. (Planned read-path optimization: fetch
-  `BODYSTRUCTURE` and text parts first above a size threshold with lazy
-  attachment fetches — not implemented yet.)
+  do. So bodies are fetched once per stable message ID and cached; a flag
+  change never re-downloads a thread.
 
-  The Slice 4 full-body path currently accepts raw messages up to 64 MiB.
-  It rejects an advertised `RFC822.SIZE` above that limit before requesting
-  the body, and uses a bounded `BODY.PEEK[]` partial request for the limit
-  plus one byte to detect missing or understated sizes. Oversize responses
-  are rejected whole, never cached as truncated messages. The
-  `BODYSTRUCTURE`/text-first fallback is still future read-path work.
+  Each account chooses a **Download Attachments** mode
+  (`AttachmentDownloadMode`, defaulting to `Automatic`):
+  - **`Automatic`:** messages up to 2 MiB (`LAZY_ATTACHMENT_THRESHOLD_BYTES`)
+    use whole-message `BODY.PEEK[]` (single round trip, fully offline). Above
+    2 MiB — or when a message exceeds `MAX_RAW_MESSAGE_BYTES` (64 MiB) or
+    returns `BodyRead::TooLarge` — the provider fetches `BODYSTRUCTURE`,
+    bounded `BODY.PEEK[HEADER]`, displayable text/HTML parts, and small inline
+    `cid:` images first, storing them in the sidecar `.imap-cache`
+    (`partial_bodies` and `body_parts`). Remaining attachments download on
+    demand via bounded `BODY.PEEK[<section>]` and are cached once fetched.
+  - **`All`:** fetches whole messages up to 64 MiB via `BODY.PEEK[]`, falling
+    back to `BODYSTRUCTURE` text-first above 64 MiB instead of dropping the
+    message.
+  - **`OnDemand`:** always attempts `BODYSTRUCTURE` text-first, downloading
+    attachments only when opened.
+
+  S/MIME containers (`multipart/signed`, `multipart/encrypted`,
+  `application/pkcs7-mime`, `application/x-pkcs7-mime`) and messages with
+  missing or unusable `BODYSTRUCTURE` unconditionally fall back to bounded
+  `BODY.PEEK[]` (up to 64 MiB). Oversize raw responses are never cached
+  truncated. Every partial message is assembled into `RawMessage` and flows
+  through the same `crates/mail-mime` normalization, sanitizer, and
+  remote-image proxy pipeline. Automatic Mail Trust verification skips
+  fetching full raw bytes for partial IMAP messages (explicit checks still
+  run).
   Cached attachment downloads preserve transfer-decoded bytes, including
   text files in their original charset and attached emails. Only display
   bodies and encoded display headers are converted to Unicode.

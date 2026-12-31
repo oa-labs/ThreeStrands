@@ -105,7 +105,7 @@ each claim. The strengths are also summarized in
 | `OBJECTID` (RFC 8474) live `EMAILID`/`THREADID` | Namespace reserved; wire acquisition deferred | `identity.rs` reserves the `objectid-emailid` namespace; `fetch.rs` has only the pure parser; `provider/tests/identity_contract.rs` asserts `body.inputs.email_id == None` even when `OBJECTID` is advertised. Ordinary IMAP uses header-derived message IDs and local reference threading. |
 | `UTF8=ACCEPT` (RFC 6855), `LIST-STATUS` (RFC 5819), `ESEARCH` (RFC 4731), `ID` (RFC 2971) | Deferred | `docs/imap-design.md` "Server capabilities" table; no implementation under `provider/imap/`. Consequences: mailbox names use modified UTF-7 (`write.rs::encode_modified_utf7`/`decode_modified_utf7`), counters need one `STATUS` per mailbox, and search results are plain `SEARCH` lists. |
 | DNS SRV autodiscovery (RFC 6186/8314) and guarded hostname guesses | Deferred | `discovery.rs` tries `autoconfig.<domain>`, `/.well-known/autoconfig/mail/config-v1.1.xml`, and the Mozilla ISP database only; sources 4 and 5 are marked deferred in the module docs. Manual setup remains a first-class path. |
-| `BODYSTRUCTURE` / text-first fetch with lazy attachment downloads | Not implemented | `fetch.rs` requests `BODY.PEEK[]` whole (`MAX_RAW_FETCH_BYTES = MAX_RAW_MESSAGE_BYTES + 1`); messages advertised over 64 MiB are rejected rather than partially fetched. `docs/imap-design.md` calls this future read-path work. |
+| `BODYSTRUCTURE` / text-first fetch with lazy attachment downloads | Implemented | `bodystructure.rs`, `fetch.rs`, `provider/body_fetch.rs`, and `db/imap_bodies.rs` (`partial_bodies`/`body_parts`). Per-account `AttachmentDownloadMode` (`Automatic` [default: 2 MiB threshold], `All`, `OnDemand`), with unconditional `BODY.PEEK[]` fallback for S/MIME and missing/unusable `BODYSTRUCTURE`. |
 | Account-wide keyword rename and removal | Not implemented | Unchecked item in `docs/imap-parity-plan.md` Stage 2; `provider/keyword_labels.rs` handles per-selection apply/remove only (documented in `docs/imap-gmail-extensions.md#keyword-edits`). |
 | Resumable Gmail-to-IMAP conversion preserving drafts, queued/scheduled sends, delivery receipts, pending mutations, and local reader state | Not implemented | Unchecked items in `docs/imap-parity-plan.md` Stage 3; shipped conversion clears drafts, Outbox items, and pending writes on that device. |
 | Scale and efficiency budgets | Not established | Unchecked items in `docs/imap-parity-plan.md` Stage 4 ("Establish numeric budgets before optimizing; do not claim API parity without measurements"). No recorded command counts, fetched bytes, or duplicate-acquisition metrics. |
@@ -140,36 +140,33 @@ sync, safe writes and honest delivery classification, full workflow parity
 
 Priorities for the next IMAP work, in order:
 
-1. **Lazy downloads** — `BODYSTRUCTURE`/text-first fetching with on-demand
-   attachment downloads.
-2. **Large mailbox efficiency** — `QRESYNC`/`VANISHED` deletion hints,
+1. **Large mailbox efficiency** — `QRESYNC`/`VANISHED` deletion hints,
    round-trip reductions, and measured scale budgets.
-3. **OAuth / Microsoft 365 support** — `XOAUTH2`/`OAUTHBEARER` authentication.
+2. **OAuth / Microsoft 365 support** — `XOAUTH2`/`OAUTHBEARER` authentication.
 
 Each is described below with what exists today, what is missing, and where the
 work lands.
 
-### 1. Lazy downloads
+### 1. Lazy downloads *(implemented)*
 
-- **Today:** every body fetch is a whole-message `BODY.PEEK[]` request,
-  `(UID BODY.PEEK[]<0.67108865>)` (`fetch.rs::BODY_ITEMS`,
-  `MAX_RAW_FETCH_BYTES = MAX_RAW_MESSAGE_BYTES + 1 =
-  64 * 1024 * 1024 + 1`). An advertised `RFC822.SIZE` above 64 MiB is rejected
-  before the body is requested, and an understated or missing size is caught by
-  the bounded partial request; oversize responses are rejected whole, never
-  cached truncated. Fetched bodies are cached once per stable message ID and
-  survive `UIDVALIDITY` resets. The parser already enforces `MAX_MIME_DEPTH =
-  32` and `MAX_MIME_PART_COUNT = 4096` (`policy.rs`).
-- **Missing:** `BODYSTRUCTURE` parsing, per-part fetches, and a partial-body
-  cache state. `docs/imap-design.md` ("Bodies") calls this the planned
-  read-path optimization: fetch `BODYSTRUCTURE` and text parts first above a
-  size threshold, with lazy attachment fetches. It is not implemented.
-- **Next:** request `BODYSTRUCTURE` for messages above a size threshold, choose
-  the displayable text parts, fetch only those with `BODY.PEEK[<part>]`, record
-  which parts are cached, and fetch attachments on demand when opened. Keep the
-  whole-message `BODY.PEEK[]` path as the fallback for servers without usable
-  `BODYSTRUCTURE` and for small messages. Every part must still pass through
-  the same `crates/mail-mime` normalization, sanitizer, and remote-image proxy.
+- **Implemented:** per-account `AttachmentDownloadMode` (`Automatic` default,
+  `All`, `OnDemand`) in **Settings → Mail Accounts → Advanced settings**.
+  - `Automatic`: messages up to 2 MiB (`LAZY_ATTACHMENT_THRESHOLD_BYTES`) are
+    fetched whole with `BODY.PEEK[]`; larger messages (and messages over
+    64 MiB or returning `BodyRead::TooLarge`) fetch `BODYSTRUCTURE`, bounded
+    headers, display text/HTML, and small inline `cid:` images first, with
+    remaining attachments fetched on demand via `BODY.PEEK[<section>]` and
+    cached in the sidecar `.imap-cache` (`partial_bodies` / `body_parts`).
+  - `All`: whole messages up to 64 MiB (`MAX_RAW_MESSAGE_BYTES`), falling back
+    to `BODYSTRUCTURE` text-first above that limit.
+  - `OnDemand`: always fetches `BODYSTRUCTURE` + text first, downloading
+    attachments when opened.
+  - Unconditional `BODY.PEEK[]` fallback for S/MIME (`multipart/signed`,
+    `multipart/encrypted`, `application/pkcs7-mime`, `application/x-pkcs7-mime`)
+    and missing or unusable `BODYSTRUCTURE`. Every part passes through the same
+    `crates/mail-mime` normalization, sanitizer, and remote-image proxy.
+  - Automatic Mail Trust checks skip triggering a full-message download on
+    partial IMAP messages (explicit checks still fetch and verify).
 
 ### 2. Large mailbox efficiency
 

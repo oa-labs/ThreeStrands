@@ -127,7 +127,9 @@ Optional v5 fields include `aiFastModel` (0.53), `emailMinimumFontSize`
 (0.73), contact groups (0.79), account `nickname` (0.102.0), `emailZoom`
 (0.163, defaulting to `100`), `emailTextColors` (0.165, defaulting to
 `contrast`), writing profiles (0.171.0), availability profiles and meeting type
-profiles, IMAP settings/label bindings, `showStarredInbox`, reading/snooze
+profiles, IMAP settings/label bindings (including optional
+`attachmentDownloadMode`, defaulting to `automatic` and omitted when default
+so exports stay compatible with earlier builds), `showStarredInbox`, reading/snooze
 toggles (`markReadOnArchive`, `markReadOnOpen`, `markReadOnTrash`,
 `markReadOnSnooze`, `snoozeReturnsUnread`, `afterTriage`), and AI toggles
 (`proactiveBriefs`, `threadChat`, `meetingAssistance`), calendar
