@@ -4,6 +4,42 @@ What's new in ThreeStrands, written for the people who use it. Each release's no
 
 ## Unreleased
 
+## 0.221.1 — 2026-12-30
+
+### Fixed
+- If a database error interrupts a Replicated Sync disconnect, the app keeps the connector’s local configuration and sync records so you can retry.
+- If cleanup of older AI records fails, retrying the write no longer double-counts usage or adds duplicate activity entries.
+- Replicated sync no longer lets you add the same shared folder or S3 bucket twice, reuses matching connectors when rejoining with a join code, and automatically removes existing duplicate entries without deleting any sync files. Rejoining also leaves your existing connector credentials untouched if the keychain can't be read and restores reused connectors when a join can't finish.
+- Failed local preference saves are now logged, kept in the queue, and retried instead of being silently dropped.
+- Quitting ThreeStrands now waits for pending preference saves and warns if they still cannot be saved, letting you keep the app open or quit anyway.
+- IMAP account tests, mailbox mapping, and mail actions no longer hang indefinitely when the server stops responding during sign-out, and sessions now sign out cleanly when an earlier step fails.
+- Setting **Provider** to **None** in **Settings → AI Features → Settings & Models** now stops **Inbox Assistants**, including scheduled runs and **Run Now**, from sending mail to the previous AI provider. If AI settings cannot be saved for background assistants, the app now shows an error and retries automatically instead of failing silently.
+- Creating or editing a snippet now rejects names or bodies that exceed the sync size limit instead of letting an oversized snippet stall cross-device sync for the whole device.
+- IMAP can ask you to reconnect when recovering a snoozed conversation encounters expired credentials.
+- Gmail reports invalid requests immediately and still retries temporary connection failures.
+- The Command Palette and menu bar now disable workspace actions—such as starring, trashing, or linking a read-only, conflicted, or trashed note—whenever they cannot run, and dispatch commands only to the active view.
+- Senders with a comma in their display name now keep their sender domain and trigger Reply-To mismatch warnings in **Sender checks**.
+- Choosing **Snoozed** in the folder switcher now opens Snoozed instead of Trash.
+- Pressing <kbd>Escape</kbd> in the **Settings → Appearance** font picker now closes only the font picker instead of closing Settings as well.
+- Saving a staged Google OAuth setup or organization join code now keeps the staged import available for retry if a database, keychain, or update-check error occurs, rolls back any partial database or keychain writes, and reports an error instead of returning success when a live organization channel cannot be verified.
+- Gmail messages using legacy character encodings display and search with the correct characters. Unused MIME parts no longer prevent a message body from loading.
+- Stopping team updates or deleting a team setup in **Settings → Organizations** now removes its keychain secrets before deleting the channel, and reports an error so you can retry if a secret cannot be removed.
+- Deleting a profile in **Settings → App Profiles** now stops with an error when its saved credentials cannot be read or removed from the keychain, instead of deleting the profile and leaving secrets behind.
+- Unsubscribe and one-click unsubscribe no longer disappear when a newsletter's unsubscribe header lists an insecure `http://` address or a malformed entry before its valid options.
+- Attachments are no longer misclassified as inline images when `cid:` appears only in message text or HTML comments, and normalizing large multi-part HTML messages avoids repeated body scans.
+- Aligned the contact name and avatar in the Mail side panel vertically with the reader toolbar icons and subject line while keeping stacked action buttons centered in the header band.
+- Aligned **Sender checks** confirmation controls with the text edge, moved the button above its scope note with clearer spacing, and stopped showing one-off confirmation controls on ordinary unchecked emails without warnings or prior sender patterns.
+- Turning off the calendar in **Settings → Connected Assistants** now hides meeting tools from connected assistants instead of listing tools that always refuse.
+- Connected assistants now pass an unrecognized send state through instead of reporting it as failed.
+- Notes linked to meetings, contacts, and conversations now update as soon as an edit is saved. Idle device sync checks no longer reload Notes, note backlinks, or note tasks.
+- Keep mail operations responsive while drafts, attachments, or IMAP refreshes wait for local storage.
+- Meeting recaps now report an error if meeting details, attendees, or your account information can't be read on this device, instead of silently summarizing with missing attendees or guessing whose action item it is.
+- A locked or unavailable keychain no longer claims "No API key saved" or switches AI features to their setup prompts as if no key were configured; Settings → AI shows the key check error with a Retry action instead.
+- Model price changes in Settings → AI now stay in step with daily budget checks: if saving a price fails, the app shows an error and restores the last saved price instead of silently reverting on the next launch.
+- Settings → Connected Assistants no longer falls back to default permissions such as all accounts visible when saved settings cannot be loaded or a response is invalid, and shows the error without changing account exposure.
+- Navigating to another folder, sidebar view, or conversation while an untouched draft is open now discards the empty draft instead of leaving it in **Drafts**, and syncs edited drafts to the server just like closing with the close button or <kbd>Escape</kbd>.
+- Mobile note previews now hide YAML frontmatter and preserve single line breaks to match desktop.
+
 ## 0.221.0 — 2026-12-29
 
 ### New
