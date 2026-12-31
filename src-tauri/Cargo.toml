@@ -155,6 +155,8 @@ opt-level = 2
 opt-level = 2
 [profile.test.package.poly1305]
 opt-level = 2
+[profile.test.package.ml-dsa]
+opt-level = 2
 [profile.test.package.ml-kem]
 opt-level = 2
 [profile.test.package.sha2]

@@ -12,18 +12,20 @@ use rand::Rng;
 use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519StaticSecret};
 
+use crate::dsa::{mldsa_sign_deterministic, mldsa_verify, HybridSignature, HybridSigningKey, HybridVerifyingKey};
 use crate::error::EnvelopeError;
 use crate::header::NONCE_LEN;
 use crate::kem::{
     mlkem_decapsulate, mlkem_encapsulate, mlkem_encapsulation_key_from_seed, KemRecipient,
 };
 use crate::limits::{
-    MLKEM_CIPHERTEXT_LEN, MLKEM_PUBLIC_KEY_LEN, MLKEM_SEED_LEN, MLKEM_SHARED_SECRET_LEN,
-    SEALED_BOX_V2_VERSION,
+    MLDSA_SEED_LEN, MLKEM_CIPHERTEXT_LEN, MLKEM_PUBLIC_KEY_LEN, MLKEM_SEED_LEN,
+    MLKEM_SHARED_SECRET_LEN, SEALED_BOX_V2_VERSION,
 };
 
 const EPOCH_KEY_HKDF_DOMAIN: &[u8] = b"threestrands/sync-envelope/epoch-key/v1";
 const EPOCH_LINK_KEY_HKDF_DOMAIN: &[u8] = b"threestrands/sync-envelope/epoch-link-key/v1";
+const EPOCH_LINK_MLDSA_HKDF_DOMAIN: &[u8] = b"threestrands/sync-envelope/epoch-link-mldsa65/v1";
 /// HKDF info prefix and AEAD associated data for the hybrid sealed box.
 /// Both are the same fixed domain string; the HKDF info continues with the
 /// ephemeral key, the recipient's X25519 key, the ML-KEM ciphertext, and a
@@ -67,6 +69,23 @@ pub(crate) fn derive_epoch_link_signing_key(k_epoch: &[u8; 32], key_epoch: u32) 
     hkdf.expand(&info, &mut out)
         .expect("32-byte output is within HKDF-SHA256's expand limit");
     SigningKey::from_bytes(&out)
+}
+
+/// Derives the hybrid Ed25519 + ML-DSA-65 key that proves possession of the
+/// raw `K_epoch` of `key_epoch` for Protocol 6 rotation links.
+pub(crate) fn derive_epoch_link_hybrid_signing_key(
+    k_epoch: &[u8; 32],
+    key_epoch: u32,
+) -> HybridSigningKey {
+    let ed25519 = derive_epoch_link_signing_key(k_epoch, key_epoch);
+    let hkdf = Hkdf::<Sha256>::new(None, k_epoch);
+    let mut info = Vec::with_capacity(EPOCH_LINK_MLDSA_HKDF_DOMAIN.len() + 4);
+    info.extend_from_slice(EPOCH_LINK_MLDSA_HKDF_DOMAIN);
+    info.extend_from_slice(&key_epoch.to_be_bytes());
+    let mut mldsa_seed = [0u8; MLDSA_SEED_LEN];
+    hkdf.expand(&info, &mut mldsa_seed)
+        .expect("32-byte output is within HKDF-SHA256's expand limit");
+    HybridSigningKey::from_parts(ed25519, mldsa_seed)
 }
 
 /// The operating system's CSPRNG, for key material, nonces, and salts.
@@ -175,6 +194,77 @@ pub fn verify_bytes(
     verifying_key
         .verify(&preimage, &signature)
         .map_err(|_| EnvelopeError::SignatureInvalid)
+}
+
+/// Signs `domain || message_id || canonical_unsigned_body` with both Ed25519
+/// and ML-DSA-65.
+pub fn sign_hybrid_object(
+    signing_key: &HybridSigningKey,
+    domain: &[u8],
+    message_id: &[u8; 8],
+    canonical_unsigned_body: &[u8],
+) -> HybridSignature {
+    let preimage = signing_preimage(domain, message_id, canonical_unsigned_body);
+    let ed = signing_key.ed25519().sign(&preimage).to_bytes();
+    let ml = mldsa_sign_deterministic(signing_key.mldsa_seed(), &preimage);
+    HybridSignature::from_parts(ed, ml)
+}
+
+/// Verifies both the Ed25519 and ML-DSA-65 halves of a hybrid object
+/// signature. Fails closed if either half is invalid.
+pub fn verify_hybrid_object(
+    verifying_key: &HybridVerifyingKey,
+    domain: &[u8],
+    message_id: &[u8; 8],
+    canonical_unsigned_body: &[u8],
+    signature: &HybridSignature,
+) -> Result<(), EnvelopeError> {
+    let preimage = signing_preimage(domain, message_id, canonical_unsigned_body);
+    let ed = EdSignature::from_bytes(signature.ed25519_bytes());
+    verifying_key
+        .ed25519()
+        .verify(&preimage, &ed)
+        .map_err(|_| EnvelopeError::SignatureInvalid)?;
+    if !mldsa_verify(verifying_key.mldsa_bytes(), &preimage, signature.mldsa_bytes()) {
+        return Err(EnvelopeError::SignatureInvalid);
+    }
+    Ok(())
+}
+
+/// Signs `domain || canonical_body` with both Ed25519 and ML-DSA-65.
+pub fn sign_hybrid_bytes(
+    signing_key: &HybridSigningKey,
+    domain: &[u8],
+    canonical_body: &[u8],
+) -> HybridSignature {
+    let mut preimage = Vec::with_capacity(domain.len() + canonical_body.len());
+    preimage.extend_from_slice(domain);
+    preimage.extend_from_slice(canonical_body);
+    let ed = signing_key.ed25519().sign(&preimage).to_bytes();
+    let ml = mldsa_sign_deterministic(signing_key.mldsa_seed(), &preimage);
+    HybridSignature::from_parts(ed, ml)
+}
+
+/// Verifies both the Ed25519 and ML-DSA-65 halves of a hybrid signature over
+/// `domain || canonical_body`. Fails closed if either half is invalid.
+pub fn verify_hybrid_bytes(
+    verifying_key: &HybridVerifyingKey,
+    domain: &[u8],
+    canonical_body: &[u8],
+    signature: &HybridSignature,
+) -> Result<(), EnvelopeError> {
+    let mut preimage = Vec::with_capacity(domain.len() + canonical_body.len());
+    preimage.extend_from_slice(domain);
+    preimage.extend_from_slice(canonical_body);
+    let ed = EdSignature::from_bytes(signature.ed25519_bytes());
+    verifying_key
+        .ed25519()
+        .verify(&preimage, &ed)
+        .map_err(|_| EnvelopeError::SignatureInvalid)?;
+    if !mldsa_verify(verifying_key.mldsa_bytes(), &preimage, signature.mldsa_bytes()) {
+        return Err(EnvelopeError::SignatureInvalid);
+    }
+    Ok(())
 }
 
 /// Seals `plaintext` to `recipient` using an anonymous, hybrid (X25519 +

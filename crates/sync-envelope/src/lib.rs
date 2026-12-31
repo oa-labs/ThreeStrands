@@ -19,6 +19,7 @@ mod chunk;
 mod cid;
 mod crypto;
 mod device_head;
+mod dsa;
 mod enrollment;
 mod error;
 pub mod header;
@@ -41,10 +42,17 @@ pub use attachment::{
     message_id_for_attachment_part, open_attachment_part, seal_attachment_part, AttachmentPart,
 };
 pub use cid::compute_cid;
-pub use crypto::{os_rng, seal_to_recipient, try_open_sealed_box};
+pub use crypto::{
+    os_rng, seal_to_recipient, sign_hybrid_bytes, sign_hybrid_object, try_open_sealed_box,
+    verify_hybrid_bytes, verify_hybrid_object,
+};
 pub use device_head::{
     decode_signed_head, encode_signed_head, sign_device_head, verify_device_head, DeviceHead,
     SignedDeviceHead,
+};
+pub use dsa::{
+    generate_mldsa_seed, is_valid_mldsa_public_key, mldsa_verifying_key_from_seed,
+    HybridSignature, HybridSigningKey, HybridVerifyingKey,
 };
 pub use ed25519_dalek::{SigningKey, VerifyingKey};
 pub use enrollment::{
@@ -64,7 +72,8 @@ pub use ids::{DeviceId, RequestId, Signature};
 pub use join_code::{
     decode_join_code, decode_signed_invitation, decode_signed_invitation_redemption,
     encode_join_code, encode_signed_invitation, encode_signed_invitation_redemption,
-    generate_invite_secret, invite_ed25519_signing_key, invite_mlkem_seed, invite_x25519_secret,
+    generate_invite_secret, invite_ed25519_signing_key, invite_hybrid_signing_key,
+    invite_mldsa_seed, invite_mlkem_seed, invite_x25519_secret,
     sign_invitation, sign_invitation_redemption, verify_invitation, verify_invitation_redemption,
     Invitation, InvitationRedemption, JoinCode, JoinCodeError, JoinConnector, SignedInvitation,
     SignedInvitationRedemption, INVITE_SECRET_LEN, JOIN_CODE_PREFIX, JOIN_CODE_VERSION,
@@ -85,7 +94,8 @@ pub use org_manifest::{
 };
 pub use recovery::{
     check_recovery_phrase, generate_recovery_seed, recovery_ed25519_signing_key,
-    recovery_mlkem_seed, recovery_phrase_from_seed, recovery_seed_from_phrase,
+    recovery_hybrid_signing_key, recovery_mldsa_seed, recovery_mlkem_seed,
+    recovery_phrase_from_seed, recovery_seed_from_phrase,
     recovery_x25519_secret, RecoveryPhraseCheck, RECOVERY_PHRASE_WORDS, RECOVERY_SEED_LEN,
 };
 #[cfg(any(test, feature = "test-support"))]

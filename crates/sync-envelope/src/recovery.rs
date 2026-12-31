@@ -6,7 +6,8 @@
 //! "the seed exists in the recovery phrase... normal device operation does
 //! not require or persist it."
 
-use crate::limits::MLKEM_SEED_LEN;
+use crate::dsa::HybridSigningKey;
+use crate::limits::{MLDSA_SEED_LEN, MLKEM_SEED_LEN};
 use crate::os_rng;
 use bip39::Mnemonic;
 use ed25519_dalek::SigningKey;
@@ -20,6 +21,7 @@ pub const RECOVERY_SEED_LEN: usize = 32;
 const RECOVERY_X25519_DOMAIN: &[u8] = b"threestrands/sync-envelope/recovery-x25519/v1";
 const RECOVERY_ED25519_DOMAIN: &[u8] = b"threestrands/sync-envelope/recovery-ed25519/v1";
 const RECOVERY_MLKEM768_DOMAIN: &[u8] = b"threestrands/sync-envelope/recovery-mlkem768/v1";
+const RECOVERY_MLDSA65_DOMAIN: &[u8] = b"threestrands/sync-envelope/recovery-mldsa65/v1";
 
 /// A fresh, random 32-byte recovery seed — 256 bits of entropy, encoded as a
 /// 24-word BIP-39 mnemonic.
@@ -127,6 +129,18 @@ pub fn recovery_mlkem_seed(seed: &[u8; RECOVERY_SEED_LEN]) -> [u8; MLKEM_SEED_LE
     hkdf_derive_len(seed, RECOVERY_MLKEM768_DOMAIN, MLKEM_SEED_LEN)
         .try_into()
         .expect("hkdf_derive_len sized its output to MLKEM_SEED_LEN")
+}
+
+/// The recovery ML-DSA-65 seed: the 32-byte FIPS 204 seed derived from the
+/// recovery seed under its own domain.
+pub fn recovery_mldsa_seed(seed: &[u8; RECOVERY_SEED_LEN]) -> [u8; MLDSA_SEED_LEN] {
+    hkdf_derive(seed, RECOVERY_MLDSA65_DOMAIN)
+}
+
+/// The recovery hybrid Ed25519 + ML-DSA-65 signing key derived from the
+/// recovery seed.
+pub fn recovery_hybrid_signing_key(seed: &[u8; RECOVERY_SEED_LEN]) -> HybridSigningKey {
+    HybridSigningKey::from_parts(recovery_ed25519_signing_key(seed), recovery_mldsa_seed(seed))
 }
 
 #[cfg(test)]

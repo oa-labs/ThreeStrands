@@ -25,6 +25,7 @@ use sha2::{Digest, Sha256};
 use x25519_dalek::StaticSecret as X25519StaticSecret;
 
 use crate::crypto;
+use crate::dsa::HybridSigningKey;
 use crate::enrollment::{
     validate_earlier_epoch_keys, validate_mlkem_public_key, validate_roster, RosterEntry,
     SealedEpochKey,
@@ -34,7 +35,7 @@ use crate::ids::{DeviceId, Signature};
 use crate::limits::{
     MAX_JOIN_CODE_CHARS, MAX_JOIN_CONNECTORS, MAX_JOIN_CONNECTOR_CONFIG_BYTES,
     MAX_JOIN_CONNECTOR_KIND_BYTES, MAX_JOIN_CONNECTOR_SECRETS_BYTES, MAX_JOIN_NAME_CHARS,
-    MLKEM_SEED_LEN,
+    MLDSA_SEED_LEN, MLKEM_SEED_LEN,
 };
 use crate::{
     canonical_dag_cbor, decode_canonical_dag_cbor, validate_cid_reference, SigningKey, VerifyingKey,
@@ -52,6 +53,7 @@ const CHECKSUM_LEN: usize = 4;
 const INVITE_ED25519_DOMAIN: &[u8] = b"threestrands/sync-envelope/invite-ed25519/v1";
 const INVITE_X25519_DOMAIN: &[u8] = b"threestrands/sync-envelope/invite-x25519/v1";
 const INVITE_MLKEM768_DOMAIN: &[u8] = b"threestrands/sync-envelope/invite-mlkem768/v1";
+const INVITE_MLDSA65_DOMAIN: &[u8] = b"threestrands/sync-envelope/invite-mldsa65/v1";
 const INVITATION_SIGNATURE_DOMAIN: &[u8] = b"threestrands/sync-envelope/invitation-signature/v2";
 const REDEMPTION_INVITE_SIGNATURE_DOMAIN: &[u8] =
     b"threestrands/sync-envelope/invitation-redemption-invite-signature/v2";
@@ -101,6 +103,18 @@ pub fn invite_mlkem_seed(secret: &[u8; INVITE_SECRET_LEN]) -> [u8; MLKEM_SEED_LE
     hkdf_derive_len(secret, INVITE_MLKEM768_DOMAIN, MLKEM_SEED_LEN)
         .try_into()
         .expect("hkdf_derive_len sized its output to MLKEM_SEED_LEN")
+}
+
+/// The invite ML-DSA-65 seed: the 32-byte FIPS 204 seed derived from the
+/// invite secret under its own domain.
+pub fn invite_mldsa_seed(secret: &[u8; INVITE_SECRET_LEN]) -> [u8; MLDSA_SEED_LEN] {
+    hkdf_derive(secret, INVITE_MLDSA65_DOMAIN)
+}
+
+/// The invite hybrid Ed25519 + ML-DSA-65 signing key derived from the invite
+/// secret.
+pub fn invite_hybrid_signing_key(secret: &[u8; INVITE_SECRET_LEN]) -> HybridSigningKey {
+    HybridSigningKey::from_parts(invite_ed25519_signing_key(secret), invite_mldsa_seed(secret))
 }
 
 // ================================= Join code =================================

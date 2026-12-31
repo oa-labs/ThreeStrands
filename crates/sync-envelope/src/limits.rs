@@ -166,3 +166,21 @@ pub const MLKEM_SHARED_SECRET_LEN: usize = 32;
 /// Leading format byte of a hybrid sealed box (wire version 2).
 /// A box whose first byte is not this is refused.
 pub const SEALED_BOX_V2_VERSION: u8 = 0x02;
+
+/// ML-DSA-65 seed length in bytes (FIPS 204): the only persisted form of an
+/// ML-DSA private key in this crate. The expanded signing key is always
+/// re-derived from the seed on use and never stored.
+pub const MLDSA_SEED_LEN: usize = 32;
+
+/// ML-DSA-65 verifying (public) key length in bytes.
+pub const MLDSA_PUBLIC_KEY_LEN: usize = 1_952;
+
+/// ML-DSA-65 signature length in bytes.
+pub const MLDSA_SIGNATURE_LEN: usize = 3_309;
+
+/// Combined hybrid signature length in bytes: `ed25519(64) || mldsa65(3309)`.
+pub const HYBRID_SIGNATURE_LEN: usize = 64 + MLDSA_SIGNATURE_LEN;
+
+/// SHA-256 hash length of an organization channel's ML-DSA-65 verifying key,
+/// pinned in `TSORG2-` codes and `OrgManifest::next_mldsa_verify_key_hash`.
+pub const ORG_MLDSA_VERIFY_KEY_HASH_LEN: usize = 32;
