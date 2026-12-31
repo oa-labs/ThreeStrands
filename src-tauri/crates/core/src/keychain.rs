@@ -161,11 +161,20 @@ mod platform {
     // instead of the zbus store (RUSTSEC-2026-0724). All stores search by the
     // same `service` and `username` attributes in the `default` collection
     // with label `keyring:{user}@{service}`, so stored credentials still load.
+    // Unit tests use keyring-core's in-memory mock store instead: they must
+    // not touch the OS keychain, which headless CI lacks (no Secret Service
+    // on Linux) and a dev machine's would leak state between tests.
     static STORE: LazyLock<Result<(), Error>> = LazyLock::new(|| {
+        #[cfg(test)]
+        let store: std::sync::Arc<keyring_core::CredentialStore> =
+            keyring_core::mock::Store::new()?;
+        #[cfg(not(test))]
         #[cfg(target_os = "macos")]
         let store = apple_native_keyring_store::keychain::Store::new()?;
+        #[cfg(not(test))]
         #[cfg(target_os = "windows")]
         let store = windows_native_keyring_store::Store::new()?;
+        #[cfg(not(test))]
         #[cfg(target_os = "linux")]
         let store = dbus_secret_service_keyring_store::Store::new()?;
         keyring_core::set_default_store(store);
@@ -463,6 +472,25 @@ mod tests {
                 || message.contains("Credential Manager"),
             "expected actionable store error, got: {message}"
         );
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn test_store_round_trips_without_os_keychain() {
+        // Unit tests run against keyring-core's in-memory mock store, so this
+        // passes on headless CI with no Secret Service or other OS keychain.
+        let account = "keychain-test-round-trip";
+        delete(KeychainDomain::Mail, account).unwrap();
+        assert_eq!(get(KeychainDomain::Mail, account).unwrap(), None);
+        set(KeychainDomain::Mail, account, "s3cret").unwrap();
+        assert_eq!(
+            get(KeychainDomain::Mail, account).unwrap(),
+            Some("s3cret".to_string())
+        );
+        delete(KeychainDomain::Mail, account).unwrap();
+        assert_eq!(get(KeychainDomain::Mail, account).unwrap(), None);
+        // Deleting a missing entry succeeds.
+        delete(KeychainDomain::Mail, account).unwrap();
     }
 
     #[test]
