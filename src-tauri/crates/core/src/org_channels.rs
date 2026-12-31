@@ -10,10 +10,12 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use threestrands_sync_envelope::limits::{
-    MAX_ORG_LOGO_PNG_BYTES, MAX_ORG_MANIFEST_ENVELOPE_BYTES, MAX_ORG_NAME_CHARS,
+    MAX_ORG_LOGO_PNG_BYTES, MAX_ORG_MANIFEST_ENVELOPE_BYTES, MAX_ORG_NAME_CHARS, MLDSA_SEED_LEN,
+    ORG_MLDSA_VERIFY_KEY_HASH_LEN,
 };
 use threestrands_sync_envelope::{
-    open_org_manifest, SigningKey, VerifyingKey, ORG_ID_LEN, ORG_READ_KEY_LEN, ORG_VERIFY_KEY_LEN,
+    open_org_manifest, open_org_manifest_v2, SigningKey, VerifyingKey, ORG_ID_LEN,
+    ORG_READ_KEY_LEN, ORG_VERIFY_KEY_LEN,
 };
 use tokio::io::AsyncReadExt;
 
@@ -139,6 +141,10 @@ pub fn admin_signing_key_slot(org_id: &str) -> String {
     format!("admin:{org_id}:signing_key")
 }
 
+pub fn admin_mldsa_seed_slot(org_id: &str) -> String {
+    format!("admin:{org_id}:mldsa_seed")
+}
+
 pub fn admin_read_key_slot(org_id: &str) -> String {
     format!("admin:{org_id}:read_key")
 }
@@ -194,6 +200,24 @@ pub fn load_admin_signing_key(
         .ok_or_else(|| "Organization signing key is missing on this device.".to_string())?;
     let seed = hex_decode::<32>(&hex, "organization signing key")?;
     Ok(SigningKey::from_bytes(&seed))
+}
+
+pub fn save_admin_mldsa_seed(
+    secrets: &dyn OrgSecretStore,
+    org_id: &str,
+    mldsa_seed: &[u8; MLDSA_SEED_LEN],
+) -> Result<(), String> {
+    secrets.set(&admin_mldsa_seed_slot(org_id), &hex_encode(mldsa_seed))
+}
+
+pub fn load_admin_mldsa_seed(
+    secrets: &dyn OrgSecretStore,
+    org_id: &str,
+) -> Result<Option<[u8; MLDSA_SEED_LEN]>, String> {
+    let Some(hex) = secrets.get(&admin_mldsa_seed_slot(org_id))? else {
+        return Ok(None);
+    };
+    hex_decode::<MLDSA_SEED_LEN>(&hex, "organization ML-DSA seed").map(Some)
 }
 
 pub fn load_admin_read_key(
@@ -431,14 +455,18 @@ pub enum VerifiedOrgManifest {
     Applied {
         opened: threestrands_sync_envelope::OpenedOrgManifest,
         used_verify_key_hex: String,
+        used_mldsa_verify_key_hash_hex: Option<String>,
     },
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn verify_and_open_org_manifest(
     bytes: &[u8],
     org_id_hex: &str,
     verify_key_hex: &str,
+    mldsa_verify_key_hash_hex: Option<&str>,
     pending_verify_key_hex: Option<&str>,
+    pending_mldsa_verify_key_hash_hex: Option<&str>,
     read_key: Option<&[u8; ORG_READ_KEY_LEN]>,
     last_revision: u64,
 ) -> Result<VerifiedOrgManifest, String> {
@@ -458,28 +486,98 @@ pub fn verify_and_open_org_manifest(
         None => None,
     };
 
-    let (opened, used_verify_key_hex) =
-        match open_org_manifest(bytes, &org_id_bytes, &verify_key, read_key, last_revision) {
-            Ok(opened) => (opened, verify_key_hex.to_string()),
-            Err(threestrands_sync_envelope::OrgManifestError::StaleRevision) => {
-                return Ok(VerifiedOrgManifest::UpToDate);
-            }
-            Err(threestrands_sync_envelope::OrgManifestError::SignatureInvalid)
-                if pending_verify_key.is_some() =>
-            {
-                let pending_vk = pending_verify_key.as_ref().expect("checked above");
-                match open_org_manifest(bytes, &org_id_bytes, pending_vk, read_key, last_revision) {
-                    Ok(opened) => (
-                        opened,
-                        pending_verify_key_hex.expect("checked above").to_string(),
-                    ),
-                    Err(threestrands_sync_envelope::OrgManifestError::StaleRevision) => {
-                        return Ok(VerifiedOrgManifest::UpToDate);
-                    }
-                    Err(err) => return Err(err.to_string()),
+    let (opened, used_verify_key_hex, used_mldsa_verify_key_hash_hex) =
+        if let Some(mldsa_hash_hex) = mldsa_verify_key_hash_hex {
+            let mldsa_hash = hex_decode::<ORG_MLDSA_VERIFY_KEY_HASH_LEN>(
+                mldsa_hash_hex,
+                "organization ML-DSA verify key hash",
+            )?;
+            let pending_pair = match (
+                pending_verify_key.as_ref(),
+                pending_verify_key_hex,
+                pending_mldsa_verify_key_hash_hex,
+            ) {
+                (Some(vk), Some(vk_hex), Some(hash_hex)) => {
+                    let pending_hash = hex_decode::<ORG_MLDSA_VERIFY_KEY_HASH_LEN>(
+                        hash_hex,
+                        "pending organization ML-DSA verify key hash",
+                    )?;
+                    Some((vk, vk_hex, pending_hash, hash_hex))
                 }
+                _ => None,
+            };
+            match open_org_manifest_v2(
+                bytes,
+                &org_id_bytes,
+                &verify_key,
+                &mldsa_hash,
+                read_key,
+                last_revision,
+            ) {
+                Ok(opened) => (
+                    opened,
+                    verify_key_hex.to_string(),
+                    Some(mldsa_hash_hex.to_string()),
+                ),
+                Err(threestrands_sync_envelope::OrgManifestError::StaleRevision) => {
+                    return Ok(VerifiedOrgManifest::UpToDate);
+                }
+                Err(threestrands_sync_envelope::OrgManifestError::SignatureInvalid)
+                    if pending_pair.is_some() =>
+                {
+                    let (pending_vk, pending_vk_hex, pending_hash, pending_hash_hex) =
+                        pending_pair.expect("checked above");
+                    match open_org_manifest_v2(
+                        bytes,
+                        &org_id_bytes,
+                        pending_vk,
+                        &pending_hash,
+                        read_key,
+                        last_revision,
+                    ) {
+                        Ok(opened) => (
+                            opened,
+                            pending_vk_hex.to_string(),
+                            Some(pending_hash_hex.to_string()),
+                        ),
+                        Err(threestrands_sync_envelope::OrgManifestError::StaleRevision) => {
+                            return Ok(VerifiedOrgManifest::UpToDate);
+                        }
+                        Err(err) => return Err(err.to_string()),
+                    }
+                }
+                Err(err) => return Err(err.to_string()),
             }
-            Err(err) => return Err(err.to_string()),
+        } else {
+            match open_org_manifest(bytes, &org_id_bytes, &verify_key, read_key, last_revision) {
+                Ok(opened) => (opened, verify_key_hex.to_string(), None),
+                Err(threestrands_sync_envelope::OrgManifestError::StaleRevision) => {
+                    return Ok(VerifiedOrgManifest::UpToDate);
+                }
+                Err(threestrands_sync_envelope::OrgManifestError::SignatureInvalid)
+                    if pending_verify_key.is_some() =>
+                {
+                    let pending_vk = pending_verify_key.as_ref().expect("checked above");
+                    match open_org_manifest(
+                        bytes,
+                        &org_id_bytes,
+                        pending_vk,
+                        read_key,
+                        last_revision,
+                    ) {
+                        Ok(opened) => (
+                            opened,
+                            pending_verify_key_hex.expect("checked above").to_string(),
+                            None,
+                        ),
+                        Err(threestrands_sync_envelope::OrgManifestError::StaleRevision) => {
+                            return Ok(VerifiedOrgManifest::UpToDate);
+                        }
+                        Err(err) => return Err(err.to_string()),
+                    }
+                }
+                Err(err) => return Err(err.to_string()),
+            }
         };
 
     if let Some(logo) = opened.manifest.logo_png.as_deref().map(|b| b.as_slice()) {
@@ -489,6 +587,7 @@ pub fn verify_and_open_org_manifest(
     Ok(VerifiedOrgManifest::Applied {
         opened,
         used_verify_key_hex,
+        used_mldsa_verify_key_hash_hex,
     })
 }
 
@@ -583,40 +682,45 @@ pub async fn poll_and_apply_subscription(
             }
         };
 
-    let (opened, used_verify_key_hex) = match verify_and_open_org_manifest(
-        &bytes,
-        &sub.org_id,
-        &sub.verify_key_hex,
-        sub.pending_verify_key_hex.as_deref(),
-        read_key.as_ref(),
-        sub.last_revision,
-    ) {
-        Ok(VerifiedOrgManifest::UpToDate) => {
-            let database_for_ok = database.clone();
-            let org_id_for_ok = sub.org_id.clone();
-            crate::run_database_task(move || -> Result<_, String> {
-                database_for_ok
-                    .record_org_subscription_poll_ok(&org_id_for_ok)
-                    .map_err(|err| err.to_string())
-            })
-            .await?;
-            return Ok(OrgPollOutcome::UpToDate);
-        }
-        Ok(VerifiedOrgManifest::Applied {
-            opened,
-            used_verify_key_hex,
-        }) => (opened, used_verify_key_hex),
-        Err(msg) => {
-            let database_for_error = database.clone();
-            let org_id_for_error = sub.org_id.clone();
-            let msg_for_error = msg.clone();
-            let _ = crate::run_database_task(move || {
-                database_for_error.record_org_subscription_error(&org_id_for_error, &msg_for_error)
-            })
-            .await;
-            return Err(msg);
-        }
-    };
+    let (opened, used_verify_key_hex, used_mldsa_verify_key_hash_hex) =
+        match verify_and_open_org_manifest(
+            &bytes,
+            &sub.org_id,
+            &sub.verify_key_hex,
+            sub.mldsa_verify_key_hash_hex.as_deref(),
+            sub.pending_verify_key_hex.as_deref(),
+            sub.pending_mldsa_verify_key_hash_hex.as_deref(),
+            read_key.as_ref(),
+            sub.last_revision,
+        ) {
+            Ok(VerifiedOrgManifest::UpToDate) => {
+                let database_for_ok = database.clone();
+                let org_id_for_ok = sub.org_id.clone();
+                crate::run_database_task(move || -> Result<_, String> {
+                    database_for_ok
+                        .record_org_subscription_poll_ok(&org_id_for_ok)
+                        .map_err(|err| err.to_string())
+                })
+                .await?;
+                return Ok(OrgPollOutcome::UpToDate);
+            }
+            Ok(VerifiedOrgManifest::Applied {
+                opened,
+                used_verify_key_hex,
+                used_mldsa_verify_key_hash_hex,
+            }) => (opened, used_verify_key_hex, used_mldsa_verify_key_hash_hex),
+            Err(msg) => {
+                let database_for_error = database.clone();
+                let org_id_for_error = sub.org_id.clone();
+                let msg_for_error = msg.clone();
+                let _ = crate::run_database_task(move || {
+                    database_for_error
+                        .record_org_subscription_error(&org_id_for_error, &msg_for_error)
+                })
+                .await;
+                return Err(msg);
+            }
+        };
 
     let logo_png = opened.manifest.logo_png.clone();
 
@@ -696,6 +800,11 @@ pub async fn poll_and_apply_subscription(
         .next_verify_key
         .as_ref()
         .map(|next_key| hex_encode(next_key));
+    let pending_mldsa_verify_key_hash_hex = opened
+        .manifest
+        .next_mldsa_verify_key_hash
+        .as_ref()
+        .map(|next_hash| hex_encode(next_hash));
     let manifest_org_name = {
         let trimmed = opened.manifest.org_name.trim();
         if trimmed.is_empty() || trimmed.chars().count() > MAX_ORG_NAME_CHARS {
@@ -715,7 +824,9 @@ pub async fn poll_and_apply_subscription(
                     &org_id_for_applied,
                     &manifest_org_name,
                     &used_verify_key_hex,
+                    used_mldsa_verify_key_hash_hex.as_deref(),
                     pending_verify_key_hex.as_deref(),
+                    pending_mldsa_verify_key_hash_hex.as_deref(),
                     revision,
                     logo_png.as_ref().map(|bytes| bytes.as_slice()),
                 )
@@ -891,6 +1002,7 @@ mod tests {
                 &org_id,
                 "Acme",
                 &hex_encode(&key_1.verifying_key().to_bytes()),
+                None,
                 true,
                 &[OrgSourceMeta {
                     kind: "https".to_string(),
@@ -923,6 +1035,7 @@ mod tests {
                 },
             ],
             next_verify_key: Some(ByteBuf::from(key_2.verifying_key().to_bytes().to_vec())),
+            next_mldsa_verify_key_hash: None,
             logo_png: Some(logo.clone().into()),
         };
         *manifest_bytes.lock().unwrap() =
@@ -977,6 +1090,7 @@ mod tests {
                 domains: vec![],
             }],
             next_verify_key: None,
+            next_mldsa_verify_key_hash: None,
             logo_png: None,
         };
         *manifest_bytes.lock().unwrap() =
@@ -1056,6 +1170,7 @@ mod tests {
                 &org_id,
                 "Folder Org",
                 &hex_encode(&signing_key.verifying_key().to_bytes()),
+                None,
                 true,
                 &[OrgSourceMeta {
                     kind: "folder".to_string(),
@@ -1077,6 +1192,7 @@ mod tests {
                 domains: vec![],
             }],
             next_verify_key: None,
+            next_mldsa_verify_key_hash: None,
             logo_png: None,
         };
         let envelope =
@@ -1095,5 +1211,116 @@ mod tests {
                 imported_client_ids: vec!["folder-c1.apps.googleusercontent.com".to_string()],
             }
         );
+    }
+
+    #[tokio::test]
+    async fn folder_source_poll_verifies_v2_hybrid_rotates_and_refuses_v1_downgrade() {
+        use threestrands_sync_envelope::{
+            org_mldsa_verify_key_hash, seal_org_manifest_v2, HybridSigningKey,
+        };
+
+        let temp = crate::test_util::TempDir::named("org-folder-v2");
+        let temp_dir = temp.path().to_path_buf();
+        let database = std::sync::Arc::new(Database::open_memory());
+        let auth_config = AuthConfig::with_clients_for_test(None, None, vec![]);
+        let secrets = MemorySecretStore::default();
+
+        let org_id_bytes = [0x75; ORG_ID_LEN];
+        let org_id = hex_encode(&org_id_bytes);
+        let key_1 = HybridSigningKey::from_parts(SigningKey::from_bytes(&[0x44; 32]), [0x81; 32]);
+        let key_2 = HybridSigningKey::from_parts(SigningKey::from_bytes(&[0x45; 32]), [0x82; 32]);
+        let hash_1 = hex_encode(&org_mldsa_verify_key_hash(
+            key_1.verifying_key().mldsa_bytes(),
+        ));
+        let hash_2 = hex_encode(&org_mldsa_verify_key_hash(
+            key_2.verifying_key().mldsa_bytes(),
+        ));
+        let read_key = [0x66; ORG_READ_KEY_LEN];
+
+        save_sub_read_key(&secrets, &org_id, Some(&read_key)).unwrap();
+        database
+            .upsert_org_subscription(
+                &org_id,
+                "Hybrid Org",
+                &hex_encode(&key_1.verifying_key().ed25519().to_bytes()),
+                Some(&hash_1),
+                true,
+                &[OrgSourceMeta {
+                    kind: "folder".to_string(),
+                    config_json: serde_json::json!({ "path": &temp_dir }).to_string(),
+                    has_secrets: false,
+                }],
+                1800,
+            )
+            .unwrap();
+
+        let m1 = OrgManifest {
+            published_at_ms: 1_800_000_000_000,
+            org_name: "Hybrid Org".to_string(),
+            google_oauth_clients: vec![OrgGoogleOAuth {
+                client_id: "hybrid-c1.apps.googleusercontent.com".to_string(),
+                client_secret: "GOCSPX-h1".to_string(),
+                project_id: None,
+                display_name: None,
+                domains: vec![],
+            }],
+            next_verify_key: Some(ByteBuf::from(
+                key_2.verifying_key().ed25519().to_bytes().to_vec(),
+            )),
+            next_mldsa_verify_key_hash: Some(ByteBuf::from(
+                org_mldsa_verify_key_hash(key_2.verifying_key().mldsa_bytes()).to_vec(),
+            )),
+            logo_png: None,
+        };
+        let env1 = seal_org_manifest_v2(&key_1, org_id_bytes, 1, Some(&read_key), &m1).unwrap();
+        std::fs::write(temp_dir.join(DEFAULT_MANIFEST_FILENAME), env1).unwrap();
+        let out1 =
+            poll_and_apply_subscription(&database, &auth_config, &secrets, &org_id, false, true)
+                .await
+                .unwrap();
+        assert_eq!(
+            out1,
+            OrgPollOutcome::Applied {
+                revision: 1,
+                key_rotated: true,
+                imported_client_ids: vec!["hybrid-c1.apps.googleusercontent.com".to_string()],
+            }
+        );
+
+        // Downgrade attempt using a v1 manifest signed by the same Ed25519 key is refused.
+        let v1_downgrade = OrgManifest {
+            published_at_ms: 1_800_000_100_000,
+            org_name: "Hybrid Org".to_string(),
+            google_oauth_clients: vec![],
+            next_verify_key: None,
+            next_mldsa_verify_key_hash: None,
+            logo_png: None,
+        };
+        let bad_v1 =
+            seal_org_manifest(key_1.ed25519(), org_id_bytes, 2, Some(&read_key), &v1_downgrade)
+                .unwrap();
+        std::fs::write(temp_dir.join(DEFAULT_MANIFEST_FILENAME), bad_v1).unwrap();
+        assert!(
+            poll_and_apply_subscription(&database, &auth_config, &secrets, &org_id, false, true)
+                .await
+                .is_err()
+        );
+
+        // Rotation to key_2 succeeds and updates both stored key fields.
+        let env2 =
+            seal_org_manifest_v2(&key_2, org_id_bytes, 2, Some(&read_key), &v1_downgrade).unwrap();
+        std::fs::write(temp_dir.join(DEFAULT_MANIFEST_FILENAME), env2).unwrap();
+        poll_and_apply_subscription(&database, &auth_config, &secrets, &org_id, false, true)
+            .await
+            .unwrap();
+        let sub = database.get_org_subscription(&org_id).unwrap().unwrap();
+        assert_eq!(sub.last_revision, 2);
+        assert_eq!(
+            sub.verify_key_hex,
+            hex_encode(&key_2.verifying_key().ed25519().to_bytes())
+        );
+        assert_eq!(sub.mldsa_verify_key_hash_hex.as_deref(), Some(hash_2.as_str()));
+        assert_eq!(sub.pending_verify_key_hex, None);
+        assert_eq!(sub.pending_mldsa_verify_key_hash_hex, None);
     }
 }

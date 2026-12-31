@@ -13,7 +13,13 @@ export function QrCodeSvg({
   value: string;
   label: string;
 }) {
-  const { size, data } = encode(value, { ecc: "M", border: 2 });
+  let encoded: ReturnType<typeof encode>;
+  try {
+    encoded = encode(value, { ecc: "M", border: 2 });
+  } catch {
+    return null;
+  }
+  const { size, data } = encoded;
   const commands: string[] = [];
   for (let row = 0; row < data.length; row += 1) {
     const line = data[row]!;

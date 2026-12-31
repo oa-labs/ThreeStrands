@@ -19,20 +19,37 @@ use sha2::{Digest, Sha256};
 use crate::limits::{
     MAX_ORG_CODE_CHARS, MAX_ORG_CREDENTIAL_FIELD_CHARS, MAX_ORG_DOMAINS, MAX_ORG_DOMAIN_CHARS,
     MAX_ORG_NAME_CHARS, MAX_ORG_PROJECT_ID_CHARS, MAX_ORG_SOURCES, MAX_ORG_SOURCE_CONFIG_BYTES,
-    MAX_ORG_SOURCE_KIND_BYTES, MAX_ORG_SOURCE_SECRETS_BYTES,
+    MAX_ORG_SOURCE_KIND_BYTES, MAX_ORG_SOURCE_SECRETS_BYTES, MLDSA_PUBLIC_KEY_LEN,
+    ORG_MLDSA_VERIFY_KEY_HASH_LEN,
 };
 use crate::{canonical_dag_cbor, decode_canonical_dag_cbor};
 
 pub const ORG_CODE_PREFIX: &str = "TSORG1-";
 pub const ORG_CODE_VERSION: u16 = 1;
+pub const ORG_CODE_PREFIX_V2: &str = "TSORG2-";
+pub const ORG_CODE_VERSION_V2: u16 = 2;
 pub const ORG_ID_LEN: usize = 16;
 pub const ORG_VERIFY_KEY_LEN: usize = 32;
 pub const ORG_READ_KEY_LEN: usize = 32;
 
+const ORG_MLDSA_VERIFY_KEY_HASH_DOMAIN: &[u8] = b"threestrands/org-channel/mldsa65-key-hash/v2";
+
 /// Every org join code prefix starts with this, followed by the version digit
-/// and a hyphen — so `TSORG2-…` is recognized as "newer", not "garbage".
+/// and a hyphen — so `TSORG3-…` is recognized as "newer", not "garbage".
 const ORG_CODE_FAMILY: &str = "TSORG";
 const CHECKSUM_LEN: usize = 4;
+
+/// Computes the domain-separated SHA-256 hash of an organization channel's
+/// ML-DSA-65 verifying key, pinned in `TSORG2-` codes and
+/// `OrgManifest::next_mldsa_verify_key_hash`.
+pub fn org_mldsa_verify_key_hash(
+    mldsa_public: &[u8; MLDSA_PUBLIC_KEY_LEN],
+) -> [u8; ORG_MLDSA_VERIFY_KEY_HASH_LEN] {
+    let mut hasher = Sha256::new();
+    hasher.update(ORG_MLDSA_VERIFY_KEY_HASH_DOMAIN);
+    hasher.update(mldsa_public);
+    hasher.finalize().into()
+}
 
 /// Generates a random 16-byte stable organization identifier.
 pub fn generate_org_id() -> [u8; ORG_ID_LEN] {
@@ -95,6 +112,8 @@ impl std::fmt::Debug for OrgSource {
 pub struct OrgChannel {
     pub verify_key: ByteBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mldsa_verify_key_hash: Option<ByteBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_key: Option<ByteBuf>,
     pub sources: Vec<OrgSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -105,6 +124,7 @@ impl std::fmt::Debug for OrgChannel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OrgChannel")
             .field("verify_key", &self.verify_key)
+            .field("mldsa_verify_key_hash", &self.mldsa_verify_key_hash)
             .field("read_key", &self.read_key.as_ref().map(|_| "<redacted>"))
             .field("sources", &self.sources)
             .field("poll_interval_secs", &self.poll_interval_secs)
@@ -120,6 +140,13 @@ impl OrgChannel {
             .as_slice()
             .try_into()
             .expect("validated at encode/decode")
+    }
+
+    /// Returns the pinned ML-DSA-65 verifying-key hash for `TSORG2-` channels.
+    pub fn mldsa_verify_key_hash(&self) -> Option<[u8; ORG_MLDSA_VERIFY_KEY_HASH_LEN]> {
+        self.mldsa_verify_key_hash
+            .as_ref()
+            .and_then(|bytes| bytes.as_slice().try_into().ok())
     }
 
     /// Returns the optional AEAD read key as a fixed array; validated to
@@ -288,8 +315,29 @@ fn validate_channel(channel: &OrgChannel) -> Result<(), OrgCodeError> {
 }
 
 fn validate_org_code(code: &OrgJoinCode) -> Result<(), OrgCodeError> {
-    if code.version != ORG_CODE_VERSION {
-        return Err(OrgCodeError::Malformed);
+    match code.version {
+        ORG_CODE_VERSION => {
+            if code
+                .channel
+                .as_ref()
+                .is_some_and(|ch| ch.mldsa_verify_key_hash.is_some())
+            {
+                return Err(OrgCodeError::Malformed);
+            }
+        }
+        ORG_CODE_VERSION_V2 => {
+            let Some(channel) = code.channel.as_ref() else {
+                return Err(OrgCodeError::Malformed);
+            };
+            if channel
+                .mldsa_verify_key_hash
+                .as_ref()
+                .is_none_or(|hash| hash.len() != ORG_MLDSA_VERIFY_KEY_HASH_LEN)
+            {
+                return Err(OrgCodeError::Malformed);
+            }
+        }
+        _ => return Err(OrgCodeError::Malformed),
     }
     if code.org_id.len() != ORG_ID_LEN {
         return Err(OrgCodeError::Malformed);
@@ -309,11 +357,16 @@ fn validate_org_code(code: &OrgJoinCode) -> Result<(), OrgCodeError> {
 
 pub fn encode_org_code(code: &OrgJoinCode) -> Result<String, OrgCodeError> {
     validate_org_code(code)?;
+    let prefix = match code.version {
+        ORG_CODE_VERSION => ORG_CODE_PREFIX,
+        ORG_CODE_VERSION_V2 => ORG_CODE_PREFIX_V2,
+        _ => return Err(OrgCodeError::Malformed),
+    };
     let mut payload = canonical_dag_cbor(code).map_err(|_| OrgCodeError::Malformed)?;
     let checksum = Sha256::digest(&payload);
     payload.extend_from_slice(&checksum[..CHECKSUM_LEN]);
     let text = format!(
-        "{ORG_CODE_PREFIX}{}",
+        "{prefix}{}",
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload)
     );
     if text.len() > MAX_ORG_CODE_CHARS {
@@ -329,23 +382,24 @@ pub fn decode_org_code(text: &str) -> Result<OrgJoinCode, OrgCodeError> {
     if compact.len() > MAX_ORG_CODE_CHARS {
         return Err(OrgCodeError::TooLong);
     }
-    let body = match compact.strip_prefix(ORG_CODE_PREFIX) {
-        Some(body) => body,
-        None => {
-            let newer = compact
-                .strip_prefix(ORG_CODE_FAMILY)
-                .and_then(|rest| rest.split_once('-'))
-                .is_some_and(|(version, _)| {
-                    version
-                        .parse::<u16>()
-                        .is_ok_and(|version| version > ORG_CODE_VERSION)
-                });
-            return Err(if newer {
-                OrgCodeError::NewerVersion
-            } else {
-                OrgCodeError::NotAnOrgCode
+    let (prefix_version, body) = if let Some(body) = compact.strip_prefix(ORG_CODE_PREFIX) {
+        (ORG_CODE_VERSION, body)
+    } else if let Some(body) = compact.strip_prefix(ORG_CODE_PREFIX_V2) {
+        (ORG_CODE_VERSION_V2, body)
+    } else {
+        let newer = compact
+            .strip_prefix(ORG_CODE_FAMILY)
+            .and_then(|rest| rest.split_once('-'))
+            .is_some_and(|(version, _)| {
+                version
+                    .parse::<u16>()
+                    .is_ok_and(|version| version > ORG_CODE_VERSION_V2)
             });
-        }
+        return Err(if newer {
+            OrgCodeError::NewerVersion
+        } else {
+            OrgCodeError::NotAnOrgCode
+        });
     };
     let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(body)
@@ -359,8 +413,11 @@ pub fn decode_org_code(text: &str) -> Result<OrgJoinCode, OrgCodeError> {
     }
     let probe: VersionProbe =
         decode_canonical_dag_cbor(cbor).map_err(|_| OrgCodeError::Malformed)?;
-    if probe.version > ORG_CODE_VERSION {
+    if probe.version > ORG_CODE_VERSION_V2 {
         return Err(OrgCodeError::NewerVersion);
+    }
+    if probe.version != prefix_version {
+        return Err(OrgCodeError::Malformed);
     }
     let code: OrgJoinCode = decode_canonical_dag_cbor(cbor).map_err(|_| OrgCodeError::Malformed)?;
     validate_org_code(&code)?;
@@ -404,6 +461,7 @@ mod tests {
             }),
             channel: Some(OrgChannel {
                 verify_key: ByteBuf::from(vec![0x11; ORG_VERIFY_KEY_LEN]),
+                mldsa_verify_key_hash: None,
                 read_key: Some(ByteBuf::from(vec![0x22; ORG_READ_KEY_LEN])),
                 sources: vec![
                     OrgSource {
@@ -528,24 +586,35 @@ mod tests {
             Err(OrgCodeError::NotAnOrgCode)
         );
         assert_eq!(
-            decode_org_code("TSORG2-abcdef"),
+            decode_org_code("TSORG3-abcdef"),
             Err(OrgCodeError::NewerVersion)
         );
 
-        // Inner version 2 behind TSORG1- prefix also triggers NewerVersion.
+        // Inner version 3 behind TSORG1- prefix also triggers NewerVersion.
         #[derive(Serialize)]
-        struct V2 {
+        struct V3 {
             version: u16,
         }
-        let cbor = canonical_dag_cbor(&V2 { version: 2 }).unwrap();
+        let cbor = canonical_dag_cbor(&V3 { version: 3 }).unwrap();
         let checksum = Sha256::digest(&cbor);
         let mut payload = cbor;
         payload.extend_from_slice(&checksum[..CHECKSUM_LEN]);
-        let v2_code = format!(
+        let v3_code = format!(
             "{ORG_CODE_PREFIX}{}",
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload)
         );
-        assert_eq!(decode_org_code(&v2_code), Err(OrgCodeError::NewerVersion));
+        assert_eq!(decode_org_code(&v3_code), Err(OrgCodeError::NewerVersion));
+
+        // Prefix/inner version mismatch is refused as Malformed.
+        let v1_bytes = canonical_dag_cbor(&static_sample()).unwrap();
+        let v1_checksum = Sha256::digest(&v1_bytes);
+        let mut v1_payload = v1_bytes;
+        v1_payload.extend_from_slice(&v1_checksum[..CHECKSUM_LEN]);
+        let smuggled_v1 = format!(
+            "{ORG_CODE_PREFIX_V2}{}",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v1_payload)
+        );
+        assert_eq!(decode_org_code(&smuggled_v1), Err(OrgCodeError::Malformed));
 
         let encoded = encode_org_code(&static_sample()).unwrap();
         assert_eq!(
@@ -641,6 +710,49 @@ mod tests {
 
         let too_long_text = format!("{ORG_CODE_PREFIX}{}", "A".repeat(MAX_ORG_CODE_CHARS));
         assert_eq!(decode_org_code(&too_long_text), Err(OrgCodeError::TooLong));
+    }
+
+    #[test]
+    fn round_trips_v2_hybrid_code_and_rejects_mismatched_hash_presence() {
+        let mut v2 = hybrid_sample();
+        v2.version = ORG_CODE_VERSION_V2;
+        v2.channel.as_mut().unwrap().mldsa_verify_key_hash =
+            Some(ByteBuf::from(vec![0xab; ORG_MLDSA_VERIFY_KEY_HASH_LEN]));
+        let encoded = encode_org_code(&v2).unwrap();
+        assert!(encoded.starts_with(ORG_CODE_PREFIX_V2));
+        let decoded = decode_org_code(&encoded).unwrap();
+        assert_eq!(decoded, v2);
+        assert_eq!(
+            decoded.channel.as_ref().unwrap().mldsa_verify_key_hash(),
+            Some([0xab; ORG_MLDSA_VERIFY_KEY_HASH_LEN])
+        );
+
+        // v2 without channel or without mldsa_verify_key_hash is malformed.
+        let mut v2_no_ch = static_sample();
+        v2_no_ch.version = ORG_CODE_VERSION_V2;
+        assert_eq!(encode_org_code(&v2_no_ch), Err(OrgCodeError::Malformed));
+
+        let mut v2_no_hash = v2.clone();
+        v2_no_hash.channel.as_mut().unwrap().mldsa_verify_key_hash = None;
+        assert_eq!(encode_org_code(&v2_no_hash), Err(OrgCodeError::Malformed));
+
+        let mut v2_short_hash = v2.clone();
+        v2_short_hash
+            .channel
+            .as_mut()
+            .unwrap()
+            .mldsa_verify_key_hash =
+            Some(ByteBuf::from(vec![0xab; ORG_MLDSA_VERIFY_KEY_HASH_LEN - 1]));
+        assert_eq!(
+            encode_org_code(&v2_short_hash),
+            Err(OrgCodeError::Malformed)
+        );
+
+        // v1 must not carry mldsa_verify_key_hash.
+        let mut v1_with_hash = hybrid_sample();
+        v1_with_hash.channel.as_mut().unwrap().mldsa_verify_key_hash =
+            Some(ByteBuf::from(vec![0xab; ORG_MLDSA_VERIFY_KEY_HASH_LEN]));
+        assert_eq!(encode_org_code(&v1_with_hash), Err(OrgCodeError::Malformed));
     }
 
     #[test]

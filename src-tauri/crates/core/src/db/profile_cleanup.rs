@@ -174,6 +174,10 @@ pub fn collect_from_connection(
             );
             push(
                 KeychainDomain::OrgChannel,
+                format!("admin:{org_id}:mldsa_seed"),
+            );
+            push(
+                KeychainDomain::OrgChannel,
                 format!("admin:{org_id}:read_key"),
             );
             for index in 0..8 {

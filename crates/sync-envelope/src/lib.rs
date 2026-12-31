@@ -51,8 +51,8 @@ pub use device_head::{
     SignedDeviceHead,
 };
 pub use dsa::{
-    generate_mldsa_seed, is_valid_mldsa_public_key, mldsa_verifying_key_from_seed,
-    HybridSignature, HybridSigningKey, HybridVerifyingKey,
+    generate_mldsa_seed, is_valid_mldsa_public_key, mldsa_verifying_key_from_seed, HybridSignature,
+    HybridSigningKey, HybridVerifyingKey,
 };
 pub use ed25519_dalek::{SigningKey, VerifyingKey};
 pub use enrollment::{
@@ -73,30 +73,31 @@ pub use join_code::{
     decode_join_code, decode_signed_invitation, decode_signed_invitation_redemption,
     encode_join_code, encode_signed_invitation, encode_signed_invitation_redemption,
     generate_invite_secret, invite_ed25519_signing_key, invite_hybrid_signing_key,
-    invite_mldsa_seed, invite_mlkem_seed, invite_x25519_secret,
-    sign_invitation, sign_invitation_redemption, verify_invitation, verify_invitation_redemption,
-    Invitation, InvitationRedemption, JoinCode, JoinCodeError, JoinConnector, SignedInvitation,
+    invite_mldsa_seed, invite_mlkem_seed, invite_x25519_secret, sign_invitation,
+    sign_invitation_redemption, verify_invitation, verify_invitation_redemption, Invitation,
+    InvitationRedemption, JoinCode, JoinCodeError, JoinConnector, SignedInvitation,
     SignedInvitationRedemption, INVITE_SECRET_LEN, JOIN_CODE_PREFIX, JOIN_CODE_VERSION,
 };
 pub use kem::{
     generate_mlkem_seed, is_valid_mlkem_public_key, mlkem_encapsulation_key_from_seed, KemRecipient,
 };
 pub use org_code::{
-    decode_org_code, encode_org_code, generate_org_id, OrgChannel, OrgCodeError, OrgGoogleOAuth,
-    OrgJoinCode, OrgSource, ORG_CODE_PREFIX, ORG_CODE_VERSION, ORG_ID_LEN, ORG_READ_KEY_LEN,
-    ORG_VERIFY_KEY_LEN,
+    decode_org_code, encode_org_code, generate_org_id, org_mldsa_verify_key_hash, OrgChannel,
+    OrgCodeError, OrgGoogleOAuth, OrgJoinCode, OrgSource, ORG_CODE_PREFIX, ORG_CODE_PREFIX_V2,
+    ORG_CODE_VERSION, ORG_CODE_VERSION_V2, ORG_ID_LEN, ORG_READ_KEY_LEN, ORG_VERIFY_KEY_LEN,
+};
+pub use org_manifest::{
+    derive_manifest_aead_key, manifest_aead_aad, open_org_manifest, open_org_manifest_v2,
+    seal_org_manifest, seal_org_manifest_v2, OpenedOrgManifest, OrgManifest, OrgManifestEnvelope,
+    OrgManifestEnvelopeV2, OrgManifestError, ORG_MANIFEST_VERSION, ORG_MANIFEST_VERSION_V2,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub use org_manifest::seal_org_manifest_with_nonce;
-pub use org_manifest::{
-    derive_manifest_aead_key, manifest_aead_aad, open_org_manifest, seal_org_manifest,
-    OpenedOrgManifest, OrgManifest, OrgManifestEnvelope, OrgManifestError, ORG_MANIFEST_VERSION,
-};
+pub use org_manifest::{seal_org_manifest_v2_with_nonce, seal_org_manifest_with_nonce};
 pub use recovery::{
     check_recovery_phrase, generate_recovery_seed, recovery_ed25519_signing_key,
     recovery_hybrid_signing_key, recovery_mldsa_seed, recovery_mlkem_seed,
-    recovery_phrase_from_seed, recovery_seed_from_phrase,
-    recovery_x25519_secret, RecoveryPhraseCheck, RECOVERY_PHRASE_WORDS, RECOVERY_SEED_LEN,
+    recovery_phrase_from_seed, recovery_seed_from_phrase, recovery_x25519_secret,
+    RecoveryPhraseCheck, RECOVERY_PHRASE_WORDS, RECOVERY_SEED_LEN,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use snapshot::seal_snapshot_with_nonces;

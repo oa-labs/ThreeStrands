@@ -12,22 +12,26 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
 use tauri::{Manager, State};
-use threestrands_sync_envelope::limits::{MAX_ORG_LOGO_PNG_BYTES, MAX_ORG_NAME_CHARS};
+use threestrands_sync_envelope::limits::{
+    MAX_ORG_LOGO_PNG_BYTES, MAX_ORG_NAME_CHARS, MLDSA_SEED_LEN, ORG_MLDSA_VERIFY_KEY_HASH_LEN,
+};
 use threestrands_sync_envelope::{
-    encode_org_code, generate_org_id, os_rng, seal_org_manifest, OrgChannel, OrgGoogleOAuth,
-    OrgJoinCode, OrgManifest, OrgSource, SigningKey, ORG_CODE_VERSION, ORG_ID_LEN,
-    ORG_READ_KEY_LEN,
+    encode_org_code, generate_mldsa_seed, generate_org_id, mldsa_verifying_key_from_seed,
+    org_mldsa_verify_key_hash, os_rng, seal_org_manifest, seal_org_manifest_v2,
+    HybridSigningKey, OrgChannel, OrgGoogleOAuth, OrgJoinCode, OrgManifest, OrgSource, SigningKey,
+    ORG_CODE_VERSION, ORG_CODE_VERSION_V2, ORG_ID_LEN, ORG_READ_KEY_LEN,
 };
 
 use crate::auth::AuthConfig;
 use crate::db::org_channels::{ManagedOrgChannelRecord, OrgSourceMeta, OrgSubscriptionRecord};
 use crate::db::Database;
 use crate::org_channels::{
-    admin_read_key_slot, admin_signing_key_slot, admin_source_secret_slot, clamp_poll_interval,
-    clean_organization_name, hex_decode, hex_encode, load_admin_read_key, load_admin_signing_key,
-    poll_and_apply_subscription, save_admin_keys, sub_read_key_slot, sub_source_secret_slot,
-    summarize_sources, validate_org_logo, FolderSourceConfig, KeychainOrgSecretStore,
-    OrgSecretStore, S3SourceConfig, DEFAULT_MANIFEST_FILENAME,
+    admin_mldsa_seed_slot, admin_read_key_slot, admin_signing_key_slot, admin_source_secret_slot,
+    clamp_poll_interval, clean_organization_name, hex_decode, hex_encode, load_admin_mldsa_seed,
+    load_admin_read_key, load_admin_signing_key, poll_and_apply_subscription, save_admin_keys,
+    save_admin_mldsa_seed, sub_read_key_slot, sub_source_secret_slot, summarize_sources,
+    validate_org_logo, FolderSourceConfig, KeychainOrgSecretStore, OrgSecretStore, S3SourceConfig,
+    DEFAULT_MANIFEST_FILENAME,
 };
 use crate::s3_transport::{S3Config, S3Credentials, S3Transport};
 use crate::{run_database_task, AppError, AppResult, AppState};
@@ -341,7 +345,11 @@ fn create_managed_org_channel_with(
     let (source_meta, source_secret) = build_managed_source(&request)?;
 
     let signing_key = SigningKey::generate(&mut os_rng());
+    let mldsa_seed = generate_mldsa_seed();
     let verify_key_hex = hex_encode(&signing_key.verifying_key().to_bytes());
+    let mldsa_verify_key_hash_hex = hex_encode(&org_mldsa_verify_key_hash(
+        &mldsa_verifying_key_from_seed(&mldsa_seed),
+    ));
     let read_key = if request.encrypted {
         let mut key = [0u8; ORG_READ_KEY_LEN];
         os_rng().fill_bytes(&mut key);
@@ -352,6 +360,7 @@ fn create_managed_org_channel_with(
 
     let credential_started = Instant::now();
     let saved_credentials = save_admin_keys(secrets, &org_id_hex, &signing_key, read_key.as_ref())
+        .and_then(|()| save_admin_mldsa_seed(secrets, &org_id_hex, &mldsa_seed))
         .and_then(|()| {
             if let Some(sec) = source_secret {
                 secrets.set(&admin_source_secret_slot(&org_id_hex, 0), &sec)?;
@@ -366,6 +375,7 @@ fn create_managed_org_channel_with(
     );
     if let Err(err) = saved_credentials {
         let _ = secrets.delete(&admin_signing_key_slot(&org_id_hex));
+        let _ = secrets.delete(&admin_mldsa_seed_slot(&org_id_hex));
         let _ = secrets.delete(&admin_read_key_slot(&org_id_hex));
         let _ = secrets.delete(&admin_source_secret_slot(&org_id_hex, 0));
         return Err(AppError::message(err));
@@ -377,6 +387,7 @@ fn create_managed_org_channel_with(
         &org_id_hex,
         &org_name,
         &verify_key_hex,
+        Some(&mldsa_verify_key_hash_hex),
         read_key.is_some(),
         &[source_meta],
         poll_interval_secs,
@@ -393,6 +404,7 @@ fn create_managed_org_channel_with(
         Ok(record) => record,
         Err(err) => {
             let _ = secrets.delete(&admin_signing_key_slot(&org_id_hex));
+            let _ = secrets.delete(&admin_mldsa_seed_slot(&org_id_hex));
             let _ = secrets.delete(&admin_read_key_slot(&org_id_hex));
             let _ = secrets.delete(&admin_source_secret_slot(&org_id_hex, 0));
             return Err(err.into());
@@ -401,6 +413,17 @@ fn create_managed_org_channel_with(
     Ok(managed_summary(record))
 }
 
+type PreparedManifest = (
+    ManagedOrgChannelRecord,
+    Vec<u8>,
+    u64,
+    Vec<String>,
+    Option<SigningKey>,
+    String,
+    Option<[u8; MLDSA_SEED_LEN]>,
+    Option<String>,
+);
+
 fn prepare_manifest_for_publish(
     database: &Database,
     auth_config: &AuthConfig,
@@ -408,14 +431,7 @@ fn prepare_manifest_for_publish(
     org_id: &str,
     client_ids: Option<Vec<String>>,
     rotate_signing_key: bool,
-) -> AppResult<(
-    ManagedOrgChannelRecord,
-    Vec<u8>,
-    u64,
-    Vec<String>,
-    Option<SigningKey>,
-    String,
-)> {
+) -> AppResult<PreparedManifest> {
     let channel = database
         .get_managed_org_channel(org_id)?
         .ok_or_else(|| AppError::message("Managed organization channel not found."))?;
@@ -434,32 +450,75 @@ fn prepare_manifest_for_publish(
         None
     };
 
+    let revision = channel.published_revision + 1;
+    let org_id_bytes =
+        hex_decode::<ORG_ID_LEN>(org_id, "organization ID").map_err(AppError::message)?;
     let next_signing_key = rotate_signing_key.then(|| SigningKey::generate(&mut os_rng()));
     let next_verify_key_hex = next_signing_key
         .as_ref()
         .map(|k| hex_encode(&k.verifying_key().to_bytes()))
         .unwrap_or_else(|| channel.verify_key_hex.clone());
-    let revision = channel.published_revision + 1;
-    let org_id_bytes =
-        hex_decode::<ORG_ID_LEN>(org_id, "organization ID").map_err(AppError::message)?;
 
-    let manifest = OrgManifest {
-        published_at_ms: Utc::now().timestamp_millis(),
-        org_name: channel.org_name.clone(),
-        google_oauth_clients,
-        logo_png: database.organization_logo(org_id)?.map(ByteBuf::from),
-        next_verify_key: next_signing_key
-            .as_ref()
-            .map(|k| ByteBuf::from(k.verifying_key().to_bytes().to_vec())),
-    };
-    let envelope_bytes = seal_org_manifest(
-        &current_signing_key,
-        org_id_bytes,
-        revision,
-        read_key.as_ref(),
-        &manifest,
-    )
-    .map_err(|err| AppError::message(err.to_string()))?;
+    let (envelope_bytes, next_mldsa_seed, next_mldsa_verify_key_hash_hex) =
+        if channel.mldsa_verify_key_hash_hex.is_some() {
+            let current_mldsa_seed = load_admin_mldsa_seed(secrets, org_id)
+                .map_err(AppError::message)?
+                .ok_or_else(|| {
+                    AppError::message(
+                        "Organization ML-DSA signing key is missing on this device.",
+                    )
+                })?;
+            let current_hybrid = HybridSigningKey::from_parts(current_signing_key, current_mldsa_seed);
+            let next_mldsa_seed = rotate_signing_key.then(generate_mldsa_seed);
+            let next_mldsa_hash = next_mldsa_seed
+                .as_ref()
+                .map(|seed| org_mldsa_verify_key_hash(&mldsa_verifying_key_from_seed(seed)));
+            let next_mldsa_hash_hex = next_mldsa_hash
+                .as_ref()
+                .map(hex_encode)
+                .or_else(|| channel.mldsa_verify_key_hash_hex.clone());
+            let manifest = OrgManifest {
+                published_at_ms: Utc::now().timestamp_millis(),
+                org_name: channel.org_name.clone(),
+                google_oauth_clients,
+                logo_png: database.organization_logo(org_id)?.map(ByteBuf::from),
+                next_verify_key: next_signing_key
+                    .as_ref()
+                    .map(|k| ByteBuf::from(k.verifying_key().to_bytes().to_vec())),
+                next_mldsa_verify_key_hash: next_mldsa_hash
+                    .as_ref()
+                    .map(|h| ByteBuf::from(h.to_vec())),
+            };
+            let bytes = seal_org_manifest_v2(
+                &current_hybrid,
+                org_id_bytes,
+                revision,
+                read_key.as_ref(),
+                &manifest,
+            )
+            .map_err(|err| AppError::message(err.to_string()))?;
+            (bytes, next_mldsa_seed, next_mldsa_hash_hex)
+        } else {
+            let manifest = OrgManifest {
+                published_at_ms: Utc::now().timestamp_millis(),
+                org_name: channel.org_name.clone(),
+                google_oauth_clients,
+                logo_png: database.organization_logo(org_id)?.map(ByteBuf::from),
+                next_verify_key: next_signing_key
+                    .as_ref()
+                    .map(|k| ByteBuf::from(k.verifying_key().to_bytes().to_vec())),
+                next_mldsa_verify_key_hash: None,
+            };
+            let bytes = seal_org_manifest(
+                &current_signing_key,
+                org_id_bytes,
+                revision,
+                read_key.as_ref(),
+                &manifest,
+            )
+            .map_err(|err| AppError::message(err.to_string()))?;
+            (bytes, None, None)
+        };
 
     Ok((
         channel,
@@ -468,6 +527,8 @@ fn prepare_manifest_for_publish(
         effective_client_ids,
         next_signing_key,
         next_verify_key_hex,
+        next_mldsa_seed,
+        next_mldsa_verify_key_hash_hex,
     ))
 }
 
@@ -520,13 +581,26 @@ fn export_managed_org_join_code_with(
         None
     };
 
+    let (version, mldsa_verify_key_hash) = match channel.mldsa_verify_key_hash_hex.as_deref() {
+        Some(hash_hex) => {
+            let hash_bytes = hex_decode::<ORG_MLDSA_VERIFY_KEY_HASH_LEN>(
+                hash_hex,
+                "organization ML-DSA verify key hash",
+            )
+            .map_err(AppError::message)?;
+            (ORG_CODE_VERSION_V2, Some(ByteBuf::from(hash_bytes.to_vec())))
+        }
+        None => (ORG_CODE_VERSION, None),
+    };
+
     let org_code = OrgJoinCode {
-        version: ORG_CODE_VERSION,
+        version,
         org_id: ByteBuf::from(org_id_bytes.to_vec()),
         org_name: channel.org_name,
         google_oauth,
         channel: Some(OrgChannel {
             verify_key: ByteBuf::from(verify_key_bytes.to_vec()),
+            mldsa_verify_key_hash,
             read_key,
             sources: wire_sources,
             poll_interval_secs: Some(channel.poll_interval_secs),
@@ -652,6 +726,8 @@ pub(crate) async fn publish_managed_org_channel(
         effective_client_ids,
         next_signing_key,
         next_verify_hex,
+        next_mldsa_seed,
+        next_mldsa_hash_hex,
     ) = {
         let database = state.database.clone();
         let auth_config = state.auth_config.clone();
@@ -706,8 +782,8 @@ pub(crate) async fn publish_managed_org_channel(
         let org_id_for_record = org_id.clone();
         let org_name_for_record = channel.org_name.clone();
         run_database_task(move || -> AppResult<_> {
+            let secrets = KeychainOrgSecretStore;
             if let Some(new_key) = next_signing_key.as_ref() {
-                let secrets = KeychainOrgSecretStore;
                 secrets
                     .set(
                         &admin_signing_key_slot(&org_id_for_record),
@@ -715,10 +791,15 @@ pub(crate) async fn publish_managed_org_channel(
                     )
                     .map_err(AppError::message)?;
             }
+            if let Some(new_seed) = next_mldsa_seed.as_ref() {
+                save_admin_mldsa_seed(&secrets, &org_id_for_record, new_seed)
+                    .map_err(AppError::message)?;
+            }
             Ok(database.record_managed_org_publish(
                 &org_id_for_record,
                 &org_name_for_record,
                 &next_verify_hex,
+                next_mldsa_hash_hex.as_deref(),
                 revision,
                 &effective_client_ids,
             )?)
@@ -776,6 +857,9 @@ fn delete_managed_org_channel_with(
         .delete(&admin_signing_key_slot(org_id))
         .map_err(AppError::message)?;
     secrets
+        .delete(&admin_mldsa_seed_slot(org_id))
+        .map_err(AppError::message)?;
+    secrets
         .delete(&admin_read_key_slot(org_id))
         .map_err(AppError::message)?;
     if let Some(channel) = &existing {
@@ -808,7 +892,7 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
-    use threestrands_sync_envelope::{decode_org_code, open_org_manifest, VerifyingKey};
+    use threestrands_sync_envelope::{decode_org_code, open_org_manifest_v2, VerifyingKey};
 
     use super::*;
     use crate::auth::OAuthApp;
@@ -954,28 +1038,50 @@ mod tests {
         let join_code_str =
             export_managed_org_join_code_with(&database, &auth, &secrets, &created.org_id, true)
                 .unwrap();
+        assert!(join_code_str.starts_with(threestrands_sync_envelope::ORG_CODE_PREFIX_V2));
         let decoded = decode_org_code(&join_code_str).unwrap();
         assert_eq!(decoded.org_name, "Acme Corp");
         assert!(decoded.google_oauth.is_some());
         let ch = decoded.channel.unwrap();
         assert!(ch.read_key.is_some());
+        let mldsa_hash = ch.mldsa_verify_key_hash().unwrap();
         assert_eq!(
             ch.sources[0].secrets_json.as_deref(),
             Some(r#"{"bearer":"ro-token"}"#)
         );
 
-        let (_, bytes, rev, client_ids, next_key, next_hex) =
-            prepare_manifest_for_publish(&database, &auth, &secrets, &created.org_id, None, true)
-                .unwrap();
+        let (
+            _,
+            bytes,
+            rev,
+            client_ids,
+            next_key,
+            next_hex,
+            next_mldsa_seed,
+            next_mldsa_hash_hex,
+        ) = prepare_manifest_for_publish(&database, &auth, &secrets, &created.org_id, None, true)
+            .unwrap();
         assert_eq!(rev, 1);
         assert!(next_key.is_some());
+        assert!(next_mldsa_seed.is_some());
         assert_ne!(next_hex, created.verify_key_hex);
+        assert_ne!(
+            next_mldsa_hash_hex.as_deref(),
+            created.mldsa_verify_key_hash_hex.as_deref()
+        );
 
         let org_id_bytes = hex_decode::<ORG_ID_LEN>(&created.org_id, "org id").unwrap();
         let verify_key = VerifyingKey::from_bytes(&ch.verify_key()).unwrap();
         let read_key = ch.read_key().unwrap();
-        let opened =
-            open_org_manifest(&bytes, &org_id_bytes, &verify_key, Some(&read_key), 0).unwrap();
+        let opened = open_org_manifest_v2(
+            &bytes,
+            &org_id_bytes,
+            &verify_key,
+            &mldsa_hash,
+            Some(&read_key),
+            0,
+        )
+        .unwrap();
         assert_eq!(opened.revision, 1);
         assert_eq!(opened.manifest.logo_png, Some(ByteBuf::from(logo)));
         assert_eq!(
@@ -1007,7 +1113,7 @@ mod tests {
             },
         ];
         database
-            .upsert_org_subscription(&org_id, "Team", "verify", true, &sources, 900)
+            .upsert_org_subscription(&org_id, "Team", "verify", None, true, &sources, 900)
             .unwrap();
         let secrets = MemSecrets::default();
         secrets.set(&sub_read_key_slot(&org_id), "read").unwrap();
@@ -1064,6 +1170,7 @@ mod tests {
                 &org_id,
                 "Managed",
                 "verify",
+                Some("hash"),
                 true,
                 &sources,
                 900,
@@ -1074,6 +1181,9 @@ mod tests {
         let secrets = MemSecrets::default();
         secrets
             .set(&admin_signing_key_slot(&org_id), "sign")
+            .unwrap();
+        secrets
+            .set(&admin_mldsa_seed_slot(&org_id), "mldsa")
             .unwrap();
         secrets.set(&admin_read_key_slot(&org_id), "read").unwrap();
         for idx in 0..sources.len() {
@@ -1088,7 +1198,7 @@ mod tests {
         };
         assert!(delete_managed_org_channel_with(&database, &signing_fail, &org_id).is_err());
         assert!(database.get_managed_org_channel(&org_id).unwrap().is_some());
-        assert_eq!(secrets.0.lock().unwrap().len(), 4);
+        assert_eq!(secrets.0.lock().unwrap().len(), 5);
 
         let source_fail = FailDeleteSecrets {
             inner: &secrets,
@@ -1098,6 +1208,10 @@ mod tests {
         assert!(database.get_managed_org_channel(&org_id).unwrap().is_some());
         assert!(secrets
             .get(&admin_signing_key_slot(&org_id))
+            .unwrap()
+            .is_none());
+        assert!(secrets
+            .get(&admin_mldsa_seed_slot(&org_id))
             .unwrap()
             .is_none());
         assert!(secrets

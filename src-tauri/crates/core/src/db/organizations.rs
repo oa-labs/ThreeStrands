@@ -230,11 +230,20 @@ mod tests {
     fn a_subscriber_cannot_edit_its_shared_logo_and_an_older_update_cannot_restore_it() {
         let database = Database::open_memory();
         database
-            .upsert_org_subscription("joined", "River Design", "key", false, &[], 3600)
+            .upsert_org_subscription("joined", "River Design", "key", None, false, &[], 3600)
             .unwrap();
         let logo = [1, 2, 3];
         database
-            .record_org_subscription_applied("joined", "River Design", "key", None, 1, Some(&logo))
+            .record_org_subscription_applied(
+                "joined",
+                "River Design",
+                "key",
+                None,
+                None,
+                None,
+                1,
+                Some(&logo),
+            )
             .unwrap();
         assert!(database.set_organization_logo("joined", None).is_err());
         assert_eq!(
@@ -245,10 +254,28 @@ mod tests {
         );
 
         database
-            .record_org_subscription_applied("joined", "River Design", "key", None, 3, None)
+            .record_org_subscription_applied(
+                "joined",
+                "River Design",
+                "key",
+                None,
+                None,
+                None,
+                3,
+                None,
+            )
             .unwrap();
         database
-            .record_org_subscription_applied("joined", "River Design", "key", None, 2, Some(&logo))
+            .record_org_subscription_applied(
+                "joined",
+                "River Design",
+                "key",
+                None,
+                None,
+                None,
+                2,
+                Some(&logo),
+            )
             .unwrap();
         assert!(database.list_organizations().unwrap()[0].logo_png.is_none());
     }

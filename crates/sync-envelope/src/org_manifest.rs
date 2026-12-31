@@ -19,21 +19,26 @@ use serde_bytes::ByteBuf;
 use sha2::Sha256;
 
 use crate::crypto;
+use crate::dsa::{
+    is_valid_mldsa_public_key, HybridSignature, HybridSigningKey, HybridVerifyingKey,
+};
 use crate::header::NONCE_LEN;
 use crate::ids::Signature;
 use crate::limits::{
     MAX_ORG_LOGO_PNG_BYTES, MAX_ORG_MANIFEST_ENVELOPE_BYTES, MAX_ORG_MANIFEST_OAUTH_CLIENTS,
-    MAX_ORG_NAME_CHARS,
+    MAX_ORG_NAME_CHARS, MLDSA_PUBLIC_KEY_LEN, ORG_MLDSA_VERIFY_KEY_HASH_LEN,
 };
 use crate::org_code::{
-    validate_google_oauth, validate_trimmed_text, OrgGoogleOAuth, ORG_ID_LEN, ORG_READ_KEY_LEN,
-    ORG_VERIFY_KEY_LEN,
+    org_mldsa_verify_key_hash, validate_google_oauth, validate_trimmed_text, OrgGoogleOAuth,
+    ORG_ID_LEN, ORG_READ_KEY_LEN, ORG_VERIFY_KEY_LEN,
 };
 use crate::{canonical_dag_cbor, decode_canonical_dag_cbor, SigningKey, VerifyingKey};
 
 pub const ORG_MANIFEST_VERSION: u16 = 1;
+pub const ORG_MANIFEST_VERSION_V2: u16 = 2;
 
 const MANIFEST_SIGNATURE_DOMAIN: &[u8] = b"threestrands/org-channel/manifest-signature/v1";
+const MANIFEST_SIGNATURE_DOMAIN_V2: &[u8] = b"threestrands/org-channel/manifest-signature/v2";
 const MANIFEST_AEAD_KEY_DOMAIN: &[u8] = b"threestrands/org-channel/aead-key/v1";
 const MANIFEST_AEAD_AAD_DOMAIN: &[u8] = b"threestrands/org-channel/aead-aad/v1";
 
@@ -46,6 +51,8 @@ pub struct OrgManifest {
     pub google_oauth_clients: Vec<OrgGoogleOAuth>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_verify_key: Option<ByteBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_mldsa_verify_key_hash: Option<ByteBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logo_png: Option<ByteBuf>,
 }
@@ -61,7 +68,21 @@ pub struct OrgManifestEnvelope {
     pub signature: Signature,
 }
 
-/// Verified, decrypted, and validated organization manifest returned by [`open_org_manifest`].
+/// Hybrid Ed25519 + ML-DSA-65 signed envelope (v2) published at a Tier-2
+/// organization channel's read-only source.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrgManifestEnvelopeV2 {
+    pub version: u16,
+    pub org_id: ByteBuf,
+    pub revision: u64,
+    pub encrypted: bool,
+    pub mldsa_verify_key: ByteBuf,
+    pub payload: ByteBuf,
+    pub signature: HybridSignature,
+}
+
+/// Verified, decrypted, and validated organization manifest returned by
+/// [`open_org_manifest`] or [`open_org_manifest_v2`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenedOrgManifest {
     pub revision: u64,
@@ -75,6 +96,16 @@ struct OrgManifestSignedBody<'a> {
     org_id: &'a ByteBuf,
     revision: u64,
     encrypted: bool,
+    payload: &'a ByteBuf,
+}
+
+#[derive(Serialize)]
+struct OrgManifestSignedBodyV2<'a> {
+    version: u16,
+    org_id: &'a ByteBuf,
+    revision: u64,
+    encrypted: bool,
+    mldsa_verify_key: &'a ByteBuf,
     payload: &'a ByteBuf,
 }
 
@@ -177,6 +208,21 @@ fn validate_manifest(manifest: &OrgManifest) -> Result<(), OrgManifestError> {
             .try_into()
             .map_err(|_| OrgManifestError::Malformed)?;
         VerifyingKey::from_bytes(&bytes).map_err(|_| OrgManifestError::Malformed)?;
+    }
+    if manifest
+        .next_mldsa_verify_key_hash
+        .as_ref()
+        .is_some_and(|hash| hash.len() != ORG_MLDSA_VERIFY_KEY_HASH_LEN)
+    {
+        return Err(OrgManifestError::Malformed);
+    }
+    Ok(())
+}
+
+fn validate_manifest_v2(manifest: &OrgManifest) -> Result<(), OrgManifestError> {
+    validate_manifest(manifest)?;
+    if manifest.next_verify_key.is_some() != manifest.next_mldsa_verify_key_hash.is_some() {
+        return Err(OrgManifestError::Malformed);
     }
     Ok(())
 }
@@ -358,6 +404,203 @@ pub fn open_org_manifest(
     })
 }
 
+/// Validates, optionally encrypts, signs with both Ed25519 and ML-DSA-65, and
+/// encodes an [`OrgManifest`] into an [`OrgManifestEnvelopeV2`] using a fresh
+/// OS CSPRNG nonce.
+pub fn seal_org_manifest_v2(
+    signing_key: &HybridSigningKey,
+    org_id: [u8; ORG_ID_LEN],
+    revision: u64,
+    read_key: Option<&[u8; ORG_READ_KEY_LEN]>,
+    manifest: &OrgManifest,
+) -> Result<Vec<u8>, OrgManifestError> {
+    seal_org_manifest_v2_inner(
+        signing_key,
+        org_id,
+        revision,
+        read_key,
+        manifest,
+        crypto::random_nonce(),
+    )
+}
+
+/// Deterministic [`seal_org_manifest_v2`] variant accepting an explicit
+/// 24-byte XChaCha20 nonce (used by frozen golden-vector tests).
+#[cfg(any(test, feature = "test-support"))]
+pub fn seal_org_manifest_v2_with_nonce(
+    signing_key: &HybridSigningKey,
+    org_id: [u8; ORG_ID_LEN],
+    revision: u64,
+    read_key: Option<&[u8; ORG_READ_KEY_LEN]>,
+    manifest: &OrgManifest,
+    nonce: [u8; NONCE_LEN],
+) -> Result<Vec<u8>, OrgManifestError> {
+    seal_org_manifest_v2_inner(signing_key, org_id, revision, read_key, manifest, nonce)
+}
+
+fn seal_org_manifest_v2_inner(
+    signing_key: &HybridSigningKey,
+    org_id: [u8; ORG_ID_LEN],
+    revision: u64,
+    read_key: Option<&[u8; ORG_READ_KEY_LEN]>,
+    manifest: &OrgManifest,
+    nonce: [u8; NONCE_LEN],
+) -> Result<Vec<u8>, OrgManifestError> {
+    if revision == 0 {
+        return Err(OrgManifestError::Malformed);
+    }
+    validate_manifest_v2(manifest)?;
+
+    let plaintext = canonical_dag_cbor(manifest).map_err(|_| OrgManifestError::Malformed)?;
+    let (encrypted, payload_bytes) = match read_key {
+        Some(key) => {
+            let aead_key = derive_manifest_aead_key(key, &org_id, revision);
+            let aad = manifest_aead_aad(&org_id, revision);
+            let ciphertext = crypto::aead_encrypt(&aead_key, &nonce, &aad, &plaintext);
+            let mut framed = Vec::with_capacity(NONCE_LEN + ciphertext.len());
+            framed.extend_from_slice(&nonce);
+            framed.extend_from_slice(&ciphertext);
+            (true, framed)
+        }
+        None => (false, plaintext),
+    };
+
+    let org_id_buf = ByteBuf::from(org_id.to_vec());
+    let mldsa_verify_key = ByteBuf::from(signing_key.verifying_key().mldsa_bytes().to_vec());
+    let payload_buf = ByteBuf::from(payload_bytes);
+    let signed_body = OrgManifestSignedBodyV2 {
+        version: ORG_MANIFEST_VERSION_V2,
+        org_id: &org_id_buf,
+        revision,
+        encrypted,
+        mldsa_verify_key: &mldsa_verify_key,
+        payload: &payload_buf,
+    };
+    let canonical_signed =
+        canonical_dag_cbor(&signed_body).map_err(|_| OrgManifestError::Malformed)?;
+    let signature =
+        crypto::sign_hybrid_bytes(signing_key, MANIFEST_SIGNATURE_DOMAIN_V2, &canonical_signed);
+
+    let envelope = OrgManifestEnvelopeV2 {
+        version: ORG_MANIFEST_VERSION_V2,
+        org_id: org_id_buf,
+        revision,
+        encrypted,
+        mldsa_verify_key,
+        payload: payload_buf,
+        signature,
+    };
+    let bytes = canonical_dag_cbor(&envelope).map_err(|_| OrgManifestError::Malformed)?;
+    if bytes.len() > MAX_ORG_MANIFEST_ENVELOPE_BYTES {
+        return Err(OrgManifestError::TooLarge);
+    }
+    Ok(bytes)
+}
+
+/// Verifies a hybrid Ed25519 + ML-DSA-65 signed v2 organization manifest
+/// envelope, refusing v1 downgrade envelopes. Both signature halves and the
+/// pinned ML-DSA verifying-key hash are verified before rollback checks or
+/// AEAD decryption.
+pub fn open_org_manifest_v2(
+    bytes: &[u8],
+    expected_org_id: &[u8; ORG_ID_LEN],
+    verify_key: &VerifyingKey,
+    expected_mldsa_verify_key_hash: &[u8; ORG_MLDSA_VERIFY_KEY_HASH_LEN],
+    read_key: Option<&[u8; ORG_READ_KEY_LEN]>,
+    last_applied_revision: u64,
+) -> Result<OpenedOrgManifest, OrgManifestError> {
+    if bytes.len() > MAX_ORG_MANIFEST_ENVELOPE_BYTES {
+        return Err(OrgManifestError::TooLarge);
+    }
+    let probe: VersionProbe =
+        decode_canonical_dag_cbor(bytes).map_err(|_| OrgManifestError::Malformed)?;
+    if probe.version > ORG_MANIFEST_VERSION_V2 {
+        return Err(OrgManifestError::NewerVersion);
+    }
+    if probe.version != ORG_MANIFEST_VERSION_V2 {
+        return Err(OrgManifestError::Malformed);
+    }
+
+    let envelope: OrgManifestEnvelopeV2 =
+        decode_canonical_dag_cbor(bytes).map_err(|_| OrgManifestError::Malformed)?;
+    if envelope.version != ORG_MANIFEST_VERSION_V2 || envelope.revision == 0 {
+        return Err(OrgManifestError::Malformed);
+    }
+    if envelope.org_id.len() != ORG_ID_LEN {
+        return Err(OrgManifestError::Malformed);
+    }
+    if envelope.org_id.as_slice() != expected_org_id {
+        return Err(OrgManifestError::OrgIdMismatch);
+    }
+
+    let mldsa_key: [u8; MLDSA_PUBLIC_KEY_LEN] = envelope
+        .mldsa_verify_key
+        .as_slice()
+        .try_into()
+        .map_err(|_| OrgManifestError::Malformed)?;
+    if !is_valid_mldsa_public_key(&mldsa_key) {
+        return Err(OrgManifestError::Malformed);
+    }
+    if org_mldsa_verify_key_hash(&mldsa_key) != *expected_mldsa_verify_key_hash {
+        return Err(OrgManifestError::SignatureInvalid);
+    }
+    let hybrid_vk = HybridVerifyingKey::from_parts(*verify_key, mldsa_key)
+        .map_err(|_| OrgManifestError::Malformed)?;
+
+    // Verify BOTH signature halves over the exact raw envelope fields BEFORE
+    // rollback checks or decryption.
+    let signed_body = OrgManifestSignedBodyV2 {
+        version: envelope.version,
+        org_id: &envelope.org_id,
+        revision: envelope.revision,
+        encrypted: envelope.encrypted,
+        mldsa_verify_key: &envelope.mldsa_verify_key,
+        payload: &envelope.payload,
+    };
+    let canonical_signed =
+        canonical_dag_cbor(&signed_body).map_err(|_| OrgManifestError::Malformed)?;
+    crypto::verify_hybrid_bytes(
+        &hybrid_vk,
+        MANIFEST_SIGNATURE_DOMAIN_V2,
+        &canonical_signed,
+        &envelope.signature,
+    )
+    .map_err(|_| OrgManifestError::SignatureInvalid)?;
+
+    if envelope.revision == last_applied_revision {
+        return Err(OrgManifestError::StaleRevision);
+    }
+    if envelope.revision < last_applied_revision {
+        return Err(OrgManifestError::RollbackDetected);
+    }
+
+    let plaintext = if envelope.encrypted {
+        let key = read_key.ok_or(OrgManifestError::ReadKeyRequired)?;
+        if envelope.payload.len() <= NONCE_LEN {
+            return Err(OrgManifestError::Malformed);
+        }
+        let nonce: [u8; NONCE_LEN] = envelope.payload[..NONCE_LEN]
+            .try_into()
+            .map_err(|_| OrgManifestError::Malformed)?;
+        let aead_key = derive_manifest_aead_key(key, expected_org_id, envelope.revision);
+        let aad = manifest_aead_aad(expected_org_id, envelope.revision);
+        crypto::aead_decrypt(&aead_key, &nonce, &aad, &envelope.payload[NONCE_LEN..])
+            .map_err(|_| OrgManifestError::DecryptionFailed)?
+    } else {
+        envelope.payload.to_vec()
+    };
+
+    let manifest: OrgManifest =
+        decode_canonical_dag_cbor(&plaintext).map_err(|_| OrgManifestError::Malformed)?;
+    validate_manifest_v2(&manifest)?;
+
+    Ok(OpenedOrgManifest {
+        revision: envelope.revision,
+        encrypted: envelope.encrypted,
+        manifest,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -378,6 +621,7 @@ mod tests {
             org_name: "Acme Corp".to_string(),
             google_oauth_clients: vec![sample_oauth("1")],
             next_verify_key: next_verify_key.map(|k| ByteBuf::from(k.to_bytes().to_vec())),
+            next_mldsa_verify_key_hash: None,
             logo_png: None,
         }
     }
@@ -421,6 +665,7 @@ mod tests {
             org_name: "Acme Corp".to_string(),
             google_oauth_clients: vec![sample_oauth("2")],
             next_verify_key: None,
+            next_mldsa_verify_key_hash: None,
             logo_png: None,
         };
         let bytes_2 = seal_org_manifest(&key_2, org_id, 2, Some(&read_key), &manifest_2).unwrap();
@@ -563,12 +808,23 @@ mod tests {
 
         // Newer version check.
         #[derive(Serialize)]
-        struct V2 {
+        struct V3 {
             version: u16,
         }
-        let v2_bytes = canonical_dag_cbor(&V2 { version: 2 }).unwrap();
+        let v3_bytes = canonical_dag_cbor(&V3 { version: 3 }).unwrap();
         assert_eq!(
-            open_org_manifest(&v2_bytes, &org_id, &key.verifying_key(), None, 0),
+            open_org_manifest(&v3_bytes, &org_id, &key.verifying_key(), None, 0),
+            Err(OrgManifestError::NewerVersion)
+        );
+        assert_eq!(
+            open_org_manifest_v2(
+                &v3_bytes,
+                &org_id,
+                &key.verifying_key(),
+                &[0u8; ORG_MLDSA_VERIFY_KEY_HASH_LEN],
+                None,
+                0
+            ),
             Err(OrgManifestError::NewerVersion)
         );
 
@@ -584,6 +840,126 @@ mod tests {
         dup.google_oauth_clients.push(sample_oauth("1"));
         assert_eq!(
             seal_org_manifest(&key, org_id, 6, None, &dup),
+            Err(OrgManifestError::Malformed)
+        );
+    }
+
+    #[test]
+    fn v2_hybrid_manifest_round_trips_rotates_and_refuses_downgrade_or_half_tamper() {
+        let org_id = [0x91; ORG_ID_LEN];
+        let key_1 = HybridSigningKey::from_parts(SigningKey::from_bytes(&[0x11; 32]), [0x41; 32]);
+        let key_2 = HybridSigningKey::from_parts(SigningKey::from_bytes(&[0x22; 32]), [0x42; 32]);
+        let hash_1 = org_mldsa_verify_key_hash(key_1.verifying_key().mldsa_bytes());
+        let hash_2 = org_mldsa_verify_key_hash(key_2.verifying_key().mldsa_bytes());
+        let read_key = [0x33; ORG_READ_KEY_LEN];
+
+        // Paired rotation works.
+        let manifest_1 = OrgManifest {
+            published_at_ms: 1_800_000_000_000,
+            org_name: "Hybrid Corp".to_string(),
+            google_oauth_clients: vec![sample_oauth("h1")],
+            next_verify_key: Some(ByteBuf::from(
+                key_2.verifying_key().ed25519().to_bytes().to_vec(),
+            )),
+            next_mldsa_verify_key_hash: Some(ByteBuf::from(hash_2.to_vec())),
+            logo_png: None,
+        };
+        let bytes_1 =
+            seal_org_manifest_v2(&key_1, org_id, 1, Some(&read_key), &manifest_1).unwrap();
+        let opened_1 = open_org_manifest_v2(
+            &bytes_1,
+            &org_id,
+            key_1.verifying_key().ed25519(),
+            &hash_1,
+            Some(&read_key),
+            0,
+        )
+        .unwrap();
+        assert_eq!(opened_1.revision, 1);
+        assert!(opened_1.encrypted);
+        assert_eq!(opened_1.manifest, manifest_1);
+
+        // Wrong ML-DSA hash fails SignatureInvalid.
+        assert_eq!(
+            open_org_manifest_v2(
+                &bytes_1,
+                &org_id,
+                key_1.verifying_key().ed25519(),
+                &hash_2,
+                Some(&read_key),
+                0,
+            ),
+            Err(OrgManifestError::SignatureInvalid)
+        );
+
+        // Flipping Ed25519 half fails SignatureInvalid.
+        let mut ed_tampered: OrgManifestEnvelopeV2 = decode_canonical_dag_cbor(&bytes_1).unwrap();
+        let mut sig = *ed_tampered.signature.as_bytes();
+        sig[0] ^= 1;
+        ed_tampered.signature = HybridSignature::from_bytes(sig);
+        let ed_tampered_bytes = canonical_dag_cbor(&ed_tampered).unwrap();
+        assert_eq!(
+            open_org_manifest_v2(
+                &ed_tampered_bytes,
+                &org_id,
+                key_1.verifying_key().ed25519(),
+                &hash_1,
+                Some(&read_key),
+                0,
+            ),
+            Err(OrgManifestError::SignatureInvalid)
+        );
+
+        // Flipping ML-DSA half fails SignatureInvalid.
+        let mut ml_tampered: OrgManifestEnvelopeV2 = decode_canonical_dag_cbor(&bytes_1).unwrap();
+        let mut sig = *ml_tampered.signature.as_bytes();
+        sig[64] ^= 1;
+        ml_tampered.signature = HybridSignature::from_bytes(sig);
+        let ml_tampered_bytes = canonical_dag_cbor(&ml_tampered).unwrap();
+        assert_eq!(
+            open_org_manifest_v2(
+                &ml_tampered_bytes,
+                &org_id,
+                key_1.verifying_key().ed25519(),
+                &hash_1,
+                Some(&read_key),
+                0,
+            ),
+            Err(OrgManifestError::SignatureInvalid)
+        );
+
+        // v1 envelope is refused by open_org_manifest_v2 (no downgrade).
+        let v1_bytes = seal_org_manifest(
+            key_1.ed25519(),
+            org_id,
+            2,
+            Some(&read_key),
+            &sample_manifest(None),
+        )
+        .unwrap();
+        assert_eq!(
+            open_org_manifest_v2(
+                &v1_bytes,
+                &org_id,
+                key_1.verifying_key().ed25519(),
+                &hash_1,
+                Some(&read_key),
+                0,
+            ),
+            Err(OrgManifestError::Malformed)
+        );
+
+        // Unpaired rotation keys are refused on v2 seal.
+        let mut only_ed = manifest_1.clone();
+        only_ed.next_mldsa_verify_key_hash = None;
+        assert_eq!(
+            seal_org_manifest_v2(&key_1, org_id, 3, None, &only_ed),
+            Err(OrgManifestError::Malformed)
+        );
+        let mut only_ml = manifest_1;
+        only_ml.next_verify_key = None;
+        assert_eq!(
+            seal_org_manifest_v2(&key_1, org_id, 3, None, &only_ml),
             Err(OrgManifestError::Malformed)
         );
     }

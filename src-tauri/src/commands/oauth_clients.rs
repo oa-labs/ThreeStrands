@@ -419,6 +419,7 @@ async fn save_taken_import_with(
             if let Some(channel) = code.channel.clone() {
                 let org_id_hex = hex_encode(code.org_id.as_slice());
                 let verify_key_hex = hex_encode(channel.verify_key.as_slice());
+                let mldsa_verify_key_hash_hex = channel.mldsa_verify_key_hash().map(|h| hex_encode(&h));
                 let read_key: Option<[u8; ORG_READ_KEY_LEN]> = channel.read_key();
 
                 // Phase 1: Check existing subscription and signing key off the async worker.
@@ -426,12 +427,18 @@ async fn save_taken_import_with(
                     let db = database.clone();
                     let org_id = org_id_hex.clone();
                     let verify_hex = verify_key_hex.clone();
+                    let mldsa_hash_hex = mldsa_verify_key_hash_hex.clone();
                     run_database_task(move || -> AppResult<_> {
                         let previous = db.get_org_subscription(&org_id)?;
                         if previous.as_ref().is_some_and(|sub| {
-                            verify_hex != sub.verify_key_hex
-                                && sub.pending_verify_key_hex.as_deref()
-                                    != Some(verify_hex.as_str())
+                            let matches_current = verify_hex == sub.verify_key_hex
+                                && mldsa_hash_hex.as_deref()
+                                    == sub.mldsa_verify_key_hash_hex.as_deref();
+                            let matches_pending =
+                                sub.pending_verify_key_hex.as_deref() == Some(verify_hex.as_str())
+                                    && sub.pending_mldsa_verify_key_hash_hex.as_deref()
+                                        == mldsa_hash_hex.as_deref();
+                            !matches_current && !matches_pending
                         }) {
                             return Err(AppError::message(
                                 "This join code has a different signing key from your saved organization.",
@@ -441,13 +448,20 @@ async fn save_taken_import_with(
                     })
                     .await?
                 };
-                let effective_pending_verify_key_hex = previous.as_ref().and_then(|sub| {
-                    if verify_key_hex == sub.verify_key_hex {
-                        sub.pending_verify_key_hex.clone()
-                    } else {
-                        None
-                    }
-                });
+                let (effective_pending_verify_key_hex, effective_pending_mldsa_hash_hex) =
+                    match previous.as_ref() {
+                        Some(sub)
+                            if verify_key_hex == sub.verify_key_hex
+                                && mldsa_verify_key_hash_hex.as_deref()
+                                    == sub.mldsa_verify_key_hash_hex.as_deref() =>
+                        {
+                            (
+                                sub.pending_verify_key_hex.clone(),
+                                sub.pending_mldsa_verify_key_hash_hex.clone(),
+                            )
+                        }
+                        _ => (None, None),
+                    };
                 let last_revision = previous.as_ref().map_or(0, |sub| sub.last_revision);
 
                 // Phase 2: Fetch and verify manifest before mutating DB or keychain.
@@ -473,7 +487,9 @@ async fn save_taken_import_with(
                     &bytes,
                     &org_id_hex,
                     &verify_key_hex,
+                    mldsa_verify_key_hash_hex.as_deref(),
                     effective_pending_verify_key_hex.as_deref(),
+                    effective_pending_mldsa_hash_hex.as_deref(),
                     read_key.as_ref(),
                     last_revision,
                 )
@@ -514,6 +530,7 @@ async fn save_taken_import_with(
                         VerifiedOrgManifest::Applied {
                             opened,
                             used_verify_key_hex,
+                            used_mldsa_verify_key_hash_hex,
                         } => {
                             let manifest_org_name = {
                                 let trimmed = opened.manifest.org_name.trim();
@@ -542,18 +559,28 @@ async fn save_taken_import_with(
                             }
                             let pending_verify_key_hex =
                                 opened.manifest.next_verify_key.as_ref().map(hex_encode);
+                            let pending_mldsa_verify_key_hash_hex = opened
+                                .manifest
+                                .next_mldsa_verify_key_hash
+                                .as_ref()
+                                .map(hex_encode);
                             let logo_png = opened.manifest.logo_png.as_deref().map(Vec::as_slice);
                             database.commit_org_subscription_import(
                                 &org_id_hex,
                                 &trimmed_name,
                                 &verify_key_hex,
+                                mldsa_verify_key_hash_hex.as_deref(),
                                 read_key.is_some(),
                                 &sources_meta,
                                 poll_interval_secs,
                                 OrgSubscriptionImportOutcome::Applied {
                                     manifest_org_name: &manifest_org_name,
                                     used_verify_key_hex: &used_verify_key_hex,
+                                    used_mldsa_verify_key_hash_hex: used_mldsa_verify_key_hash_hex
+                                        .as_deref(),
                                     pending_verify_key_hex: pending_verify_key_hex.as_deref(),
+                                    pending_mldsa_verify_key_hash_hex:
+                                        pending_mldsa_verify_key_hash_hex.as_deref(),
                                     revision: opened.revision,
                                     logo_png,
                                     manifest_clients: &manifest_clients,
@@ -575,6 +602,7 @@ async fn save_taken_import_with(
                                 &org_id_hex,
                                 &trimmed_name,
                                 &verify_key_hex,
+                                mldsa_verify_key_hash_hex.as_deref(),
                                 read_key.is_some(),
                                 &sources_meta,
                                 poll_interval_secs,
@@ -963,6 +991,7 @@ mod tests {
                 domains: vec![],
             }],
             next_verify_key: None,
+            next_mldsa_verify_key_hash: None,
             logo_png: None,
         };
         let bytes = seal_org_manifest(&signer, org_id_bytes, 1, None, &manifest).unwrap();
@@ -975,6 +1004,7 @@ mod tests {
             google_oauth: None,
             channel: Some(OrgChannel {
                 verify_key: ByteBuf::from(signer.verifying_key().to_bytes().to_vec()),
+                mldsa_verify_key_hash: None,
                 read_key: None,
                 sources: vec![OrgSource {
                     kind: "folder".to_string(),
@@ -1117,6 +1147,7 @@ mod tests {
             }),
             channel: Some(OrgChannel {
                 verify_key: ByteBuf::from(signer.verifying_key().to_bytes().to_vec()),
+                mldsa_verify_key_hash: None,
                 read_key: read_key.map(|key| ByteBuf::from(key.to_vec())),
                 sources,
                 poll_interval_secs: None,
@@ -1145,6 +1176,7 @@ mod tests {
                 domains: vec![],
             }],
             next_verify_key: None,
+            next_mldsa_verify_key_hash: None,
             logo_png: None,
         };
         let bytes = seal_org_manifest(signer, org_id_bytes, revision, read_key, &manifest).unwrap();
@@ -1472,6 +1504,7 @@ mod tests {
                 &org_id_hex,
                 "Existing Org",
                 &hex_encode(signer.verifying_key().to_bytes().as_slice()),
+                None,
                 true,
                 &[OrgSourceMeta {
                     kind: "folder".to_string(),
