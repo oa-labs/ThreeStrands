@@ -155,6 +155,11 @@ impl Database {
             gmail_identity_refresh_failures: Mutex::new(HashMap::new()),
             deferred_control_objects: Mutex::new(Default::default()),
         };
+        // Reconcile Gmail canonical/legacy snooze aliases on open so existing
+        // schedules from either connection mode are recognised locally.
+        database
+            .reconcile_all_snooze_aliases()
+            .map_err(|error| OpenError::Other(error.to_string()))?;
         // The v44 contact-interactions reindex was an upgrade-only fixup for
         // databases below v44. The historical migration chain is retired and
         // migrate() refuses any database below the v74 baseline, so the only
@@ -195,6 +200,7 @@ impl Database {
         seed_if_empty(&connection).unwrap();
         let database = Self::from_memory_connection(connection);
         database.rebuild_contact_interactions().unwrap();
+        database.reconcile_all_snooze_aliases().unwrap();
         database
     }
 
