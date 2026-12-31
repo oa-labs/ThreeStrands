@@ -871,6 +871,39 @@ pub(crate) async fn reset_imap_sent_copy_detection(
     .await
 }
 
+/// Read an IMAP account's attachment download policy (`Automatic`, `All`, or
+/// `OnDemand`). Refuses a non-IMAP or unknown account. Offline-safe.
+#[tauri::command]
+pub(crate) async fn get_imap_attachment_download_mode(
+    account: String,
+    state: State<'_, AppState>,
+) -> AppResult<imap::AttachmentDownloadMode> {
+    let database = state.database.clone();
+    run_database_task(move || -> AppResult<imap::AttachmentDownloadMode> {
+        let settings = imap_settings_or_reject(&database, &account)?;
+        Ok(settings.attachment_download_mode)
+    })
+    .await
+}
+
+/// Update only an IMAP account's attachment download policy. Refuses a
+/// non-IMAP or unknown account.
+#[tauri::command]
+pub(crate) async fn set_imap_attachment_download_mode(
+    account: String,
+    mode: imap::AttachmentDownloadMode,
+    state: State<'_, AppState>,
+) -> AppResult<()> {
+    let database = state.database.clone();
+    run_database_task(move || -> AppResult<()> {
+        let mut settings = imap_settings_or_reject(&database, &account)?;
+        settings.attachment_download_mode = mode;
+        database.save_imap_account_settings(&account, &settings)?;
+        Ok(())
+    })
+    .await
+}
+
 /// An IMAP account's non-secret connection settings for the Settings
 /// "Server settings" panel. No password or fingerprint value is returned;
 /// only whether each endpoint has a pinned certificate.
@@ -2049,6 +2082,7 @@ mod imap_setup_tests {
             .unwrap();
         before.archive_mailbox = Some("Archive".into());
         before.server_saves_sent = true;
+        before.attachment_download_mode = super::imap::AttachmentDownloadMode::OnDemand;
         before.identities.push(super::imap::Identity {
             address: "alias@example.com".into(),
             display_name: Some("Alias".into()),
@@ -2080,11 +2114,47 @@ mod imap_setup_tests {
         assert_eq!(merged.label_storage, before.label_storage);
         assert_eq!(merged.label_container, before.label_container);
         assert!(merged.server_saves_sent);
+        assert_eq!(
+            merged.attachment_download_mode,
+            super::imap::AttachmentDownloadMode::OnDemand
+        );
         assert_eq!(merged.pinned_fingerprints.len(), 1);
         assert_eq!(
             merged.pinned_fingerprints["incoming.example.com:993"],
             incoming.to_hex()
         );
+    }
+
+    #[test]
+    fn imap_attachment_download_mode_round_trips_and_rejects_non_imap_accounts() {
+        let database = Database::open_memory();
+        assert!(super::imap_settings_or_reject(&database, "missing@example.com").is_err());
+
+        let request = imap_setup_request();
+        let incoming = super::imap::Sha256Fingerprint::from_bytes([0x44; 32]);
+        super::save_tested_imap_settings(&database, &request, Some(incoming), None).unwrap();
+        let mut settings = super::imap_settings_or_reject(&database, &request.email).unwrap();
+        assert_eq!(
+            settings.attachment_download_mode,
+            super::imap::AttachmentDownloadMode::Automatic
+        );
+
+        for mode in [
+            super::imap::AttachmentDownloadMode::All,
+            super::imap::AttachmentDownloadMode::OnDemand,
+            super::imap::AttachmentDownloadMode::Automatic,
+        ] {
+            settings.attachment_download_mode = mode;
+            database
+                .save_imap_account_settings(&request.email, &settings)
+                .unwrap();
+            assert_eq!(
+                super::imap_settings_or_reject(&database, &request.email)
+                    .unwrap()
+                    .attachment_download_mode,
+                mode
+            );
+        }
     }
 
     #[test]

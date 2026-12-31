@@ -212,6 +212,8 @@ pub(crate) fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + S
         commands::accounts::set_imap_identities,
         commands::accounts::set_imap_server_saves_sent,
         commands::accounts::reset_imap_sent_copy_detection,
+        commands::accounts::get_imap_attachment_download_mode,
+        commands::accounts::set_imap_attachment_download_mode,
         commands::accounts::get_imap_connection_settings,
         commands::accounts::update_imap_connection,
         commands::accounts::remove_account,

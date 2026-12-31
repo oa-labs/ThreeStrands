@@ -2,6 +2,7 @@ import type {
   Account,
   CalendarAccount,
   GoogleOAuthClientSummary,
+  ImapAttachmentDownloadMode,
   ImapCertificateChanges,
   ImapConnectionSettings,
   ImapMailboxMapping,
@@ -41,7 +42,8 @@ export function createDemoAccounts(sources: Sources): Pick<MailClient,
   | "previewGmailImapSwitch" | "switchGmailToImap" | "discoverImapMailboxes"
   | "commitImapMailboxMapping" | "finishImapAccountSetup" | "refreshGmailAliases"
   | "getImapSendingOptions" | "setImapIdentities" | "setImapServerSavesSent"
-  | "resetImapSentCopyDetection" | "getImapConnectionSettings" | "checkImapCertificateChanges"
+  | "resetImapSentCopyDetection" | "getImapAttachmentDownloadMode" | "setImapAttachmentDownloadMode"
+  | "getImapConnectionSettings" | "checkImapCertificateChanges"
   | "updateImapConnection" | "reconnectAccount" | "setAccountDisplayName" | "setAccountNickname"
   | "setAccountColor" | "reorderAccounts"> {
   const status: SyncStatus = {
@@ -58,6 +60,7 @@ export function createDemoAccounts(sources: Sources): Pick<MailClient,
   let organizations: OrganizationSummary[] = [];
   let orgSubscriptions: OrgSubscriptionSummary[] = [];
   let managedOrgChannels: ManagedOrgChannelSummary[] = [];
+  const attachmentModes = new Map<string, ImapAttachmentDownloadMode>();
 
   return {
     async sync() {
@@ -431,6 +434,12 @@ export function createDemoAccounts(sources: Sources): Pick<MailClient,
     },
     async setImapServerSavesSent(): Promise<void> {},
     async resetImapSentCopyDetection(): Promise<void> {},
+    async getImapAttachmentDownloadMode(account): Promise<ImapAttachmentDownloadMode> {
+      return attachmentModes.get(account) ?? "automatic";
+    },
+    async setImapAttachmentDownloadMode(account, mode): Promise<void> {
+      attachmentModes.set(account, mode);
+    },
     async getImapConnectionSettings(account): Promise<ImapConnectionSettings> {
       // Browser preview has no real server; show a local Bridge-style setup.
       return {

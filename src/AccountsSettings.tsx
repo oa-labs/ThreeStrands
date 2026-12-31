@@ -18,6 +18,7 @@ import { ImapAccountSetup } from "./ImapAccountSetup";
 import { GmailSendingSettings } from "./GmailSendingSettings";
 import { MoreActionsMenu, type MoreAction } from "./MoreActionsMenu";
 import { SwitchGmailToImap } from "./SwitchGmailToImap";
+import { ImapAttachmentSettings } from "./ImapAttachmentSettings";
 import { ImapSendingAddressesDialog, ImapSendingSettings } from "./ImapSendingSettings";
 import { ImapServerSettings } from "./ImapServerSettings";
 import { ImapLabelEditorSettings } from "./ImapLabelEditorSettings";
@@ -470,10 +471,11 @@ export function AccountsSettings({
                     <ChevronDown size={ICON_SIZE.sm} aria-hidden="true" />
                     <span>
                       <strong>Advanced settings</strong>
-                      <small id={`${advancedId}-hint`}>Sent folder and server settings</small>
+                      <small id={`${advancedId}-hint`}>Attachments, sent folder, and server settings</small>
                     </span>
                   </button>
                   <div id={advancedId} className="account-advanced-body" hidden={!advancedOpen}>
+                    <ImapAttachmentSettings account={account.email} />
                     <ImapSendingSettings account={account.email} />
                     <ImapServerSettings
                       account={account.email}

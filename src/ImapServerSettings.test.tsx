@@ -153,6 +153,7 @@ describe("ImapServerSettings", () => {
 
 describe("IMAP account card", () => {
   beforeEach(() => {
+    vi.spyOn(mailClient, "getImapAttachmentDownloadMode").mockResolvedValue("automatic");
     vi.spyOn(mailClient, "getImapSendingOptions").mockResolvedValue({
       identities: [{ address: account.email }], serverSavesSentOverride: false, sentCopyDetected: true,
     });
@@ -170,13 +171,15 @@ describe("IMAP account card", () => {
   it("keeps Sent and server controls in a collapsed disclosure and preserves edits when closed", async () => {
     renderCard(account);
     const advanced = screen.getByRole("button", { name: "Advanced settings" });
-    expect(advanced).toHaveAccessibleDescription("Sent folder and server settings");
+    expect(advanced).toHaveAccessibleDescription("Attachments, sent folder, and server settings");
     expect(advanced).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("group", { name: "Download Attachments" })).not.toBeInTheDocument();
     expect(screen.queryByRole("group", { name: "Save sent messages" })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Server" })).not.toBeInTheDocument();
 
     await act(async () => { fireEvent.click(advanced); });
     expect(advanced).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("group", { name: "Download Attachments" })).toBeVisible();
     expect(screen.getByRole("group", { name: "Save sent messages" })).toBeVisible();
     const form = await openEditor();
     const outgoing = within(form).getByRole("group", { name: "Outgoing Mail (SMTP)" });

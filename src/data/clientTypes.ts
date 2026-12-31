@@ -125,6 +125,7 @@ import type {
   GmailImapSplitLabelChoice,
   ImapMailboxMapping,
   ImapMailboxMappingCommit,
+  ImapAttachmentDownloadMode,
   ImapSendingOptions,
   ImapConnectionSettings,
   ImapConnectionUpdate,
@@ -483,6 +484,10 @@ export interface MailClient extends CorrespondenceClient {
   setImapServerSavesSent(account: string, enabled: boolean): Promise<void>;
   /** Clear this device's Sent-copy detection so the next send re-detects. */
   resetImapSentCopyDetection(account: string): Promise<void>;
+  /** An IMAP account's attachment download mode (automatic, all, or on_demand). */
+  getImapAttachmentDownloadMode(account: string): Promise<ImapAttachmentDownloadMode>;
+  /** Update an IMAP account's attachment download mode. */
+  setImapAttachmentDownloadMode(account: string, mode: ImapAttachmentDownloadMode): Promise<void>;
   /** An IMAP account's non-secret server settings. Refuses a non-IMAP account. */
   getImapConnectionSettings(account: string): Promise<ImapConnectionSettings>;
   /** Probe an IMAP account's pinned servers (no login) and return any certificate that changed since it was trusted. */

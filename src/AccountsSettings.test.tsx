@@ -302,6 +302,7 @@ describe("mail account settings", () => {
   });
 
   it("offers Signature Defaults and Sending Addresses for IMAP without the Gmail actions", async () => {
+    vi.spyOn(mailClient, "getImapAttachmentDownloadMode").mockResolvedValue("automatic");
     const sendingOptions = vi.spyOn(mailClient, "getImapSendingOptions").mockResolvedValue({
       identities: [{ address: account.email }],
       serverSavesSentOverride: false,
