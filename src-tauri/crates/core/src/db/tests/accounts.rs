@@ -860,6 +860,7 @@ fn every_table_keyed_by_account_is_purged_on_removal_or_deliberately_kept() {
         "signing_preferences",
         "smime_certificates",
         "split_inboxes",
+        "snooze_aliases",
         "sync_recovery",
         "sync_recovery_threads",
         "sync_state",

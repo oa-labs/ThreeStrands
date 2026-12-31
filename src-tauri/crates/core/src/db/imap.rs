@@ -824,6 +824,12 @@ impl ImapStateStore {
             crate::provider::imap::gmail_thread_id(&self.account_id, &external)
         };
         thread_repair::bind_thread(transaction, &self.account_id, &external, &thread_id)?;
+        super::snoozes::register_gmail_thread_alias(
+            transaction,
+            &self.account_id,
+            &external,
+            &thread_id,
+        )?;
         Ok(Some(thread_id))
     }
 

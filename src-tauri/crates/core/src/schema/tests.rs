@@ -361,6 +361,8 @@ const ABOVE_BASELINE_OBJECTS: &[&str] = &[
     "table:mcp_proposals",
     "index:mcp_proposals_by_state",
     "index:mcp_proposals_by_account",
+    "table:snooze_aliases",
+    "index:snooze_aliases_logical",
 ];
 
 #[test]
@@ -3608,7 +3610,7 @@ fn v170_queues_reprojection_for_legacy_unset_contact_locations_and_sender_names(
 }
 
 #[test]
-fn a_v170_device_leaves_its_protocol_5_sync_group_and_keeps_v1_org_channels() {
+fn a_v171_device_leaves_its_protocol_5_sync_group_and_keeps_v1_org_channels() {
     let mut connection = migrated();
     connection
         .execute_batch(
@@ -3629,7 +3631,7 @@ fn a_v170_device_leaves_its_protocol_5_sync_group_and_keeps_v1_org_channels() {
                  VALUES ('mgr-v1', 'Managed Org', 'bb', '[]', '2026-11-01T00:00:00Z');",
         )
         .unwrap();
-    connection.pragma_update(None, "user_version", 170).unwrap();
+    connection.pragma_update(None, "user_version", 171).unwrap();
     super::migrate(&mut connection).unwrap();
 
     let count = |connection: &Connection, sql: &str| -> i64 {
@@ -3694,7 +3696,7 @@ fn a_v170_device_leaves_its_protocol_5_sync_group_and_keeps_v1_org_channels() {
 }
 
 #[test]
-fn a_v170_device_outside_any_sync_group_clears_stale_requests_without_notice() {
+fn a_v171_device_outside_any_sync_group_clears_stale_requests_without_notice() {
     let mut connection = migrated();
     connection
         .execute_batch(
@@ -3704,7 +3706,7 @@ fn a_v170_device_outside_any_sync_group_clears_stale_requests_without_notice() {
                  VALUES ('mine', 'outgoing', 'AAAA-BBBB', '2026-11-04T00:00:00Z', x'0a');",
         )
         .unwrap();
-    connection.pragma_update(None, "user_version", 170).unwrap();
+    connection.pragma_update(None, "user_version", 171).unwrap();
     super::migrate(&mut connection).unwrap();
 
     let count = |sql: &str| -> i64 { connection.query_row(sql, [], |row| row.get(0)).unwrap() };

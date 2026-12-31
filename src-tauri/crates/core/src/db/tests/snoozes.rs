@@ -805,3 +805,463 @@ fn a_due_schedule_not_verified_in_this_sync_round_stays_pending() {
     assert_eq!(state(&db), "active");
     assert!(archived(&db));
 }
+
+// --- Gmail canonical hex ID <-> legacy `imap:gmail-thread:<sha256>` aliases ---
+
+const GMAIL_ACCOUNT: &str = "joelwreed@gmail.com";
+const NATIVE: &str = "1a2a924df9cb005e";
+const PAST: &str = "2020-01-01T09:00:00Z";
+
+fn legacy_provider() -> String {
+    crate::provider::imap::gmail_thread_id(GMAIL_ACCOUNT, NATIVE)
+}
+fn canonical_id() -> String {
+    format!("{GMAIL_ACCOUNT}:{NATIVE}")
+}
+fn legacy_id() -> String {
+    format!("{GMAIL_ACCOUNT}:{}", legacy_provider())
+}
+
+fn gmail_message(
+    id: &str,
+    thread: &str,
+    labels: &[&str],
+    from: &str,
+) -> crate::mime::NormalizedMessage {
+    let mut item = message(id, thread, "2026-01-01T09:00:00Z", "hello");
+    item.from = from.into();
+    item.labels = labels.iter().map(|label| label.to_string()).collect();
+    item
+}
+
+/// Converted MacBook: canonical Gmail hex thread ID.
+fn converted_device() -> Database {
+    let db = database();
+    db.adopt_account(GMAIL_ACCOUNT).unwrap();
+    db.with_connection(|conn| {
+        conn.execute(
+            "UPDATE accounts SET provider='imap', gmail_imap_converted=1 WHERE email=?1",
+            [GMAIL_ACCOUNT],
+        )?;
+        conn.execute(
+            "INSERT INTO imap_gmail_threads(account_id,gmail_thread_id,thread_id) VALUES(?1,?2,?2)",
+            params![GMAIL_ACCOUNT, NATIVE],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    db.upsert_thread(
+        GMAIL_ACCOUNT,
+        &[gmail_message(
+            "a593b5",
+            NATIVE,
+            &[],
+            "chadwicks@example.com",
+        )],
+    )
+    .unwrap();
+    db
+}
+
+/// Plain Gmail-over-IMAP peer: legacy hashed thread ID.
+fn unconverted_peer() -> Database {
+    let db = database();
+    db.adopt_account(GMAIL_ACCOUNT).unwrap();
+    db.with_connection(|conn| {
+        conn.execute(
+            "UPDATE accounts SET provider='imap', gmail_imap_converted=0 WHERE email=?1",
+            [GMAIL_ACCOUNT],
+        )?;
+        conn.execute(
+            "INSERT INTO imap_gmail_threads(account_id,gmail_thread_id,thread_id) VALUES(?1,?2,?3)",
+            params![GMAIL_ACCOUNT, NATIVE, legacy_provider()],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    db.upsert_thread(
+        GMAIL_ACCOUNT,
+        &[gmail_message(
+            "imap:joelwreed@gmail.com:4251ad",
+            &legacy_provider(),
+            &[],
+            "chadwicks@example.com",
+        )],
+    )
+    .unwrap();
+    db
+}
+
+fn legacy_snooze(until: &str, state: &str) -> ConversationSnooze {
+    ConversationSnooze {
+        id: legacy_id(),
+        account_id: GMAIL_ACCOUNT.into(),
+        provider_thread_id: legacy_provider(),
+        until: until.into(),
+        state: state.into(),
+        message_ids: vec![
+            "imap:joelwreed@gmail.com:4251ad".into(),
+            "imap:joelwreed@gmail.com:5f6eae".into(),
+        ],
+        references: vec![],
+    }
+}
+
+fn archived_gmail(db: &Database, id: &str) -> bool {
+    db.get_thread(id).unwrap().thread.archived
+}
+
+fn replicate(from: &Database, to: &Database) {
+    let touched = to
+        .merge_replica_state(&from.load_replica_state().unwrap())
+        .unwrap();
+    to.materialize_touched_entities(&touched).unwrap();
+}
+
+fn scheduled_state(db: &Database, entity_id: &str) -> Option<String> {
+    db.with_connection(|conn| {
+        Ok(
+            crate::db::sync_state::conversation_snooze_winner(conn, entity_id)?.and_then(|value| {
+                value
+                    .get("state")
+                    .and_then(|state| state.as_str())
+                    .map(str::to_string)
+            }),
+        )
+    })
+    .unwrap()
+}
+
+#[test]
+fn archiving_a_canonical_gmail_thread_cancels_a_legacy_hashed_snooze_and_replicates_it() {
+    let db = converted_device();
+    db.set_beta_features_enabled(true).unwrap();
+    db.upsert_synced_snooze(&legacy_snooze(FUTURE, "active"))
+        .unwrap();
+    assert_eq!(
+        db.list_snooze_records(Some(GMAIL_ACCOUNT)).unwrap().len(),
+        1
+    );
+    assert_eq!(
+        db.snooze_refresh_ids(GMAIL_ACCOUNT, Utc::now()).unwrap(),
+        vec![NATIVE]
+    );
+    assert_eq!(
+        db.list_snoozed_page(Some(GMAIL_ACCOUNT), 0, 20)
+            .unwrap()
+            .threads
+            .len(),
+        1
+    );
+
+    let changes = db
+        .apply_user_mutations(
+            &[ThreadMutation::Archive {
+                thread_id: canonical_id(),
+                value: true,
+            }],
+            None,
+        )
+        .unwrap();
+    assert!(changes.snooze_cancelled);
+    assert_eq!(
+        db.list_snooze_records(Some(GMAIL_ACCOUNT)).unwrap()[0].state,
+        "cancelled"
+    );
+    assert_eq!(
+        scheduled_state(&db, &legacy_id()).as_deref(),
+        Some("cancelled")
+    );
+    assert_eq!(
+        scheduled_state(&db, &canonical_id()).as_deref(),
+        Some("cancelled")
+    );
+    assert!(!db.has_due_snoozes(GMAIL_ACCOUNT, due()).unwrap());
+    assert!(!db.wake_due_snoozes(GMAIL_ACCOUNT, due()).unwrap());
+    assert!(archived_gmail(&db, &canonical_id()));
+    let mutations = db.claim_mutations(GMAIL_ACCOUNT, 10).unwrap();
+    assert_eq!(mutations.len(), 1);
+    assert!(matches!(
+        mutations[0].mutation,
+        ThreadMutation::Archive { value: true, .. }
+    ));
+}
+
+#[test]
+fn a_legacy_hashed_snooze_cannot_unarchive_after_the_converted_device_archives() {
+    let converted = converted_device();
+    let peer = unconverted_peer();
+    converted.set_beta_features_enabled(true).unwrap();
+    peer.set_beta_features_enabled(true).unwrap();
+
+    // Device A creates an active schedule under the canonical ID and sets it
+    // past due so it would wake immediately if cancellation did not replicate.
+    let item = converted
+        .snooze_threads(&[canonical_id()], FUTURE)
+        .unwrap()
+        .remove(0);
+    let mut due_item = item.clone();
+    due_item.until = PAST.into();
+    converted
+        .with_transaction(|tx| {
+            store(tx, &due_item, true)?;
+            publish_alias_schedule(tx, &legacy_id(), "active", PAST)
+        })
+        .unwrap();
+    replicate(&converted, &peer);
+    assert_eq!(
+        peer.list_snooze_records(Some(GMAIL_ACCOUNT)).unwrap().len(),
+        2
+    );
+
+    // Device B archives before any due wake runs.
+    converted
+        .apply_user_mutations(
+            &[ThreadMutation::Archive {
+                thread_id: canonical_id(),
+                value: true,
+            }],
+            None,
+        )
+        .unwrap();
+    replicate(&converted, &peer);
+
+    assert_eq!(
+        scheduled_state(&peer, &legacy_id()).as_deref(),
+        Some("cancelled")
+    );
+    assert_eq!(
+        scheduled_state(&peer, &canonical_id()).as_deref(),
+        Some("cancelled")
+    );
+    assert!(!peer.has_due_snoozes(GMAIL_ACCOUNT, Utc::now()).unwrap());
+    let verified = peer.snooze_refresh_ids(GMAIL_ACCOUNT, Utc::now()).unwrap();
+    assert!(!peer
+        .wake_verified_snoozes(GMAIL_ACCOUNT, Utc::now(), &verified)
+        .unwrap());
+    assert!(archived_gmail(&peer, &legacy_id()));
+    assert!(peer.claim_mutations(GMAIL_ACCOUNT, 10).unwrap().is_empty());
+}
+
+#[test]
+fn a_snooze_created_on_a_converted_device_returns_and_cancels_on_a_hashed_peer() {
+    let converted = converted_device();
+    let peer = unconverted_peer();
+    converted.set_beta_features_enabled(true).unwrap();
+    peer.set_beta_features_enabled(true).unwrap();
+
+    let item = converted
+        .snooze_threads(&[canonical_id()], FUTURE)
+        .unwrap()
+        .remove(0);
+    // The local row on the converted device is canonical; the hashed peer
+    // learns the same snooze under its own thread ID.
+    assert_eq!(
+        converted.list_snooze_records(Some(GMAIL_ACCOUNT)).unwrap(),
+        vec![item.clone()]
+    );
+    assert_eq!(
+        scheduled_state(&converted, &legacy_id()).as_deref(),
+        Some("active")
+    );
+    replicate(&converted, &peer);
+
+    assert_eq!(
+        peer.snooze_refresh_ids(GMAIL_ACCOUNT, Utc::now()).unwrap(),
+        vec![legacy_provider()]
+    );
+    assert_eq!(
+        peer.list_snoozed_page(Some(GMAIL_ACCOUNT), 0, 20)
+            .unwrap()
+            .threads
+            .len(),
+        1
+    );
+    assert!(peer
+        .wake_verified_snoozes(GMAIL_ACCOUNT, due(), &[legacy_provider()])
+        .unwrap());
+    assert!(!archived_gmail(&peer, &legacy_id()));
+    let mutations = peer.claim_mutations(GMAIL_ACCOUNT, 10).unwrap();
+    assert_eq!(mutations.len(), 1);
+    assert_eq!(mutations[0].provider_thread_id, legacy_provider());
+    assert!(matches!(
+        mutations[0].mutation,
+        ThreadMutation::Archive { value: false, .. }
+    ));
+    replicate(&peer, &converted);
+    assert_eq!(
+        scheduled_state(&converted, &canonical_id()).as_deref(),
+        Some("returned")
+    );
+    assert_eq!(
+        scheduled_state(&converted, &legacy_id()).as_deref(),
+        Some("returned")
+    );
+}
+
+#[test]
+fn concurrent_alias_states_converge_and_never_both_wake() {
+    let device_a = converted_device();
+    let device_b = converted_device();
+    device_a.set_beta_features_enabled(true).unwrap();
+    device_b.set_beta_features_enabled(true).unwrap();
+
+    let item = device_a
+        .snooze_threads(&[canonical_id()], FUTURE)
+        .unwrap()
+        .remove(0);
+    replicate(&device_a, &device_b);
+    // Discard the initial snooze archive mutations so the assertions below
+    // only observe mutations caused by waking a snooze.
+    for db in [&device_a, &device_b] {
+        db.with_connection(|conn| {
+            conn.execute("UPDATE mutations SET state='done'", [])?;
+            Ok(())
+        })
+        .unwrap();
+    }
+    let mut cancelled = item.clone();
+    cancelled.state = "cancelled".into();
+    device_a
+        .with_transaction(|tx| store(tx, &cancelled, true))
+        .unwrap();
+    let returned = legacy_snooze(FUTURE, "returned");
+    device_b
+        .with_transaction(|tx| store(tx, &returned, true))
+        .unwrap();
+
+    replicate(&device_a, &device_b);
+    replicate(&device_b, &device_a);
+
+    for db in [&device_a, &device_b] {
+        assert_eq!(
+            scheduled_state(db, &canonical_id()).as_deref(),
+            Some("cancelled")
+        );
+        assert_eq!(
+            scheduled_state(db, &legacy_id()).as_deref(),
+            Some("cancelled")
+        );
+        assert!(!db.has_due_snoozes(GMAIL_ACCOUNT, due()).unwrap());
+        let verified = vec![NATIVE.to_string(), legacy_provider()];
+        assert!(!db
+            .wake_verified_snoozes(GMAIL_ACCOUNT, due(), &verified)
+            .unwrap());
+        assert!(archived_gmail(db, &canonical_id()));
+        assert!(db.claim_mutations(GMAIL_ACCOUNT, 10).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn archiving_before_pulling_a_peers_active_snooze_keeps_the_conversation_archived() {
+    let device_a = unconverted_peer();
+    let device_b = converted_device();
+    device_a.set_beta_features_enabled(true).unwrap();
+    device_b.set_beta_features_enabled(true).unwrap();
+
+    // Device A snoozes under its legacy hashed ID but has not replicated yet.
+    let active = legacy_snooze(PAST, "active");
+    device_a
+        .with_transaction(|tx| store(tx, &active, true))
+        .unwrap();
+    // Device B archives before pulling device A's active schedule.
+    device_b
+        .apply_user_mutations(
+            &[ThreadMutation::Archive {
+                thread_id: canonical_id(),
+                value: true,
+            }],
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        scheduled_state(&device_b, &legacy_id()).as_deref(),
+        Some("cancelled")
+    );
+
+    replicate(&device_b, &device_a);
+    assert_eq!(
+        scheduled_state(&device_a, &legacy_id()).as_deref(),
+        Some("cancelled")
+    );
+    assert_eq!(
+        scheduled_state(&device_a, &canonical_id()).as_deref(),
+        Some("cancelled")
+    );
+    let verified = device_a
+        .snooze_refresh_ids(GMAIL_ACCOUNT, Utc::now())
+        .unwrap();
+    assert!(!device_a
+        .wake_verified_snoozes(GMAIL_ACCOUNT, Utc::now(), &verified)
+        .unwrap());
+    assert!(archived_gmail(&device_a, &legacy_id()));
+    assert!(device_a
+        .claim_mutations(GMAIL_ACCOUNT, 10)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn reopening_migrates_a_legacy_hashed_snooze_onto_a_converted_account() {
+    let path = crate::db::test_support::TempDbPath::new();
+    {
+        let db = Database::open(&path.path).unwrap();
+        db.adopt_account(GMAIL_ACCOUNT).unwrap();
+        db.with_connection(|conn| {
+            conn.execute(
+                "UPDATE accounts SET provider='imap', gmail_imap_converted=1 WHERE email=?1",
+                [GMAIL_ACCOUNT],
+            )?;
+            conn.execute(
+                "INSERT INTO imap_gmail_threads(account_id,gmail_thread_id,thread_id) VALUES(?1,?2,?2)",
+                params![GMAIL_ACCOUNT, NATIVE],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        db.upsert_thread(
+            GMAIL_ACCOUNT,
+            &[gmail_message(
+                "a593b5",
+                NATIVE,
+                &["INBOX", "UNREAD"],
+                "chadwicks@example.com",
+            )],
+        )
+        .unwrap();
+        db.with_transaction(|tx| store(tx, &legacy_snooze(FUTURE, "active"), false))
+            .unwrap();
+    }
+    let reopened = Database::open(&path.path).unwrap();
+    assert!(reopened
+        .list_all_snooze_records(Some(GMAIL_ACCOUNT))
+        .unwrap()
+        .iter()
+        .any(|record| record.id == canonical_id()));
+    assert_eq!(
+        reopened.snooze_refresh_ids(GMAIL_ACCOUNT, due()).unwrap(),
+        vec![NATIVE]
+    );
+    assert_eq!(
+        reopened
+            .list_snoozed_page(Some(GMAIL_ACCOUNT), 0, 20)
+            .unwrap()
+            .threads
+            .len(),
+        1
+    );
+    reopened
+        .apply_user_mutations(
+            &[ThreadMutation::Archive {
+                thread_id: canonical_id(),
+                value: true,
+            }],
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        reopened.list_snooze_records(Some(GMAIL_ACCOUNT)).unwrap()[0].state,
+        "cancelled"
+    );
+    assert!(!reopened.wake_due_snoozes(GMAIL_ACCOUNT, due()).unwrap());
+}

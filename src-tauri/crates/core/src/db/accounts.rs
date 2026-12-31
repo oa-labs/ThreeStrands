@@ -379,6 +379,7 @@ impl Database {
                 "DELETE FROM conversation_snoozes WHERE account_id = ?1",
                 [email],
             )?;
+            transaction.execute("DELETE FROM snooze_aliases WHERE account_id = ?1", [email])?;
             transaction.execute(
                 "DELETE FROM offered_time_holds WHERE account_id = ?1",
                 [email],

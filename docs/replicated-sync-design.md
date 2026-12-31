@@ -168,7 +168,7 @@ and ML-DSA-65 (FIPS 204, NIST Category 3).
   (`…/enrollment-fingerprint/v3`).
 - **No downgrade:** missing or invalid ML-DSA-65 keys are refused on signing,
   decoding, approval, recovery join, and join-code redemption. Schema
-  migration `v171` adds the ML-DSA-65 columns, leaves existing Protocol 5
+  migration `v172` adds the ML-DSA-65 columns, leaves existing Protocol 5
   sync groups cleanly (matching `Database::leave_sync_space`), and queues
   `sync_pending_keychain_cleanup` so the sync loop forgets old keys
   including `device-mldsa-seed`.
