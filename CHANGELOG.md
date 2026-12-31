@@ -4,6 +4,16 @@ What's new in ThreeStrands, written for the people who use it. Each release's no
 
 ## Unreleased
 
+## 0.221.2 — 2026-12-31
+
+### Improved
+- Replicated Sync now protects synced data, device heads, invitations, and membership changes with hybrid post-quantum signatures (`Ed25519` + `ML-DSA-65`) alongside hybrid `X25519` + `ML-KEM-768` key wrapping (Protocol 6). Devices upgrading from an earlier sync group leave it automatically while keeping local data and connectors, ready to create or join a new group.
+- New live organization update channels now sign update files with hybrid post-quantum signatures (`Ed25519` + `ML-DSA-65`) using `TSORG2-` join codes. Existing static setup codes and legacy channel subscriptions continue to work.
+- Outbound network connections now prefer hybrid post-quantum TLS key exchange (`X25519MLKEM768`) with P-384 classical fallback.
+
+### Fixed
+- A snoozed conversation no longer reappears after archiving when devices in the sync group use different Gmail thread-ID formats. Archiving now cancels the snooze across both ID formats, and snooze returns stay consistent between converted Gmail-over-IMAP accounts and plain Gmail-over-IMAP peers.
+
 ## 0.221.1 — 2026-12-30
 
 ### Fixed

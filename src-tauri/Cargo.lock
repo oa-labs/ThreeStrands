@@ -6083,7 +6083,7 @@ dependencies = [
 
 [[package]]
 name = "threestrands"
-version = "0.221.1"
+version = "0.221.2"
 dependencies = [
  "base64 0.22.1",
  "block2",
