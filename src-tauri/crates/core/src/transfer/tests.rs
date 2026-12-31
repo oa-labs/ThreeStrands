@@ -1810,6 +1810,8 @@ fn current_fixture_payload() -> TransferPayload {
                             .to_string(),
                     )]),
                     server_saves_sent: true,
+                    attachment_download_mode:
+                        crate::provider::imap::AttachmentDownloadMode::Automatic,
                 }),
             },
         ],
@@ -4183,4 +4185,68 @@ fn webview_preferences_fixture_matches_the_native_transfer_preferences() {
         sent, native,
         "a native transfer preference is missing from the webview export (or vice versa)"
     );
+}
+
+#[test]
+fn imap_attachment_download_mode_transfer_compatibility_and_round_trip() {
+    use crate::provider::imap::AttachmentDownloadMode;
+
+    let mut payload = current_fixture_payload();
+    let imap_account = payload
+        .accounts
+        .iter_mut()
+        .find(|account| account.email == "me@proton.me")
+        .unwrap();
+    imap_account.imap.as_mut().unwrap().attachment_download_mode =
+        AttachmentDownloadMode::Automatic;
+
+    // Automatic mode is omitted from serialized exports for compatibility with earlier builds.
+    let mut exported = serde_json::to_value(&payload).unwrap();
+    let imap_json = exported["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|account| account["email"] == "me@proton.me")
+        .unwrap()["imap"]
+        .as_object()
+        .unwrap();
+    assert!(
+        !imap_json.contains_key("attachmentDownloadMode"),
+        "default Automatic mode must be omitted from transfer export"
+    );
+
+    // Preceding v5 export without attachmentDownloadMode imports as Automatic.
+    let decoded: TransferPayload = serde_json::from_value(exported.clone()).unwrap();
+    let decoded_mode = decoded
+        .accounts
+        .iter()
+        .find(|account| account.email == "me@proton.me")
+        .unwrap()
+        .imap
+        .as_ref()
+        .unwrap()
+        .attachment_download_mode;
+    assert_eq!(decoded_mode, AttachmentDownloadMode::Automatic);
+
+    // All and OnDemand serialize explicitly and round-trip through export/import.
+    for (mode, wire) in [
+        (AttachmentDownloadMode::All, "all"),
+        (AttachmentDownloadMode::OnDemand, "on_demand"),
+    ] {
+        let idx = exported["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|account| account["email"] == "me@proton.me")
+            .unwrap();
+        exported["accounts"][idx]["imap"]["attachmentDownloadMode"] = serde_json::json!(wire);
+        let parsed: TransferPayload = serde_json::from_value(exported.clone()).unwrap();
+        parsed.validate().unwrap();
+        let parsed_mode = parsed.accounts[idx]
+            .imap
+            .as_ref()
+            .unwrap()
+            .attachment_download_mode;
+        assert_eq!(parsed_mode, mode);
+    }
 }

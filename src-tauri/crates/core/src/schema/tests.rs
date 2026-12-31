@@ -3744,3 +3744,38 @@ fn a_v171_device_outside_any_sync_group_clears_stale_requests_without_notice() {
         assert!(exists, "{table}.{column} should exist");
     }
 }
+
+#[test]
+fn v173_adds_attachment_download_mode_defaulting_to_automatic_idempotently() {
+    let mut connection = migrated();
+    connection
+        .execute(
+            "INSERT INTO imap_account_settings(
+                 account_id, imap_host, imap_port, imap_security, imap_username,
+                 smtp_host, smtp_port, smtp_security, smtp_username, label_storage)
+             VALUES ('me@example.com', 'imap.example.com', 993, 'implicit_tls', 'me@example.com',
+                     'smtp.example.com', 465, 'implicit_tls', 'me@example.com', 'keywords')",
+            [],
+        )
+        .unwrap();
+    let mode: String = connection
+        .query_row(
+            "SELECT attachment_download_mode FROM imap_account_settings WHERE account_id='me@example.com'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(mode, "automatic");
+
+    // Simulate re-running v173 on an already-upgraded schema (idempotence).
+    connection.pragma_update(None, "user_version", 172).unwrap();
+    super::migrate(&mut connection).unwrap();
+    let mode_after: String = connection
+        .query_row(
+            "SELECT attachment_download_mode FROM imap_account_settings WHERE account_id='me@example.com'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(mode_after, "automatic");
+}

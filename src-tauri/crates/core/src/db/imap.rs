@@ -15,7 +15,9 @@ pub use super::imap_bodies::BodyCache;
 use rusqlite::OptionalExtension;
 
 use super::{Database, DatabaseError, DbResult};
-use crate::provider::imap::{plan, policy, ImapAccountSettings, LabelStorage, SecurityMode};
+use crate::provider::imap::{
+    plan, policy, AttachmentDownloadMode, ImapAccountSettings, LabelStorage, SecurityMode,
+};
 
 /// One IMAP mailbox's catalog row: its LIST wire name, hierarchy delimiter,
 /// special-use attribute, and the UID counters a resync compares against.
@@ -2488,8 +2490,9 @@ pub fn write_settings_row(
              account_id, imap_host, imap_port, imap_security, imap_username,
              smtp_host, smtp_port, smtp_security, smtp_username,
              mailbox_overrides_json, archive_mailbox, label_storage, label_container,
-             identities_json, pinned_fingerprints_json, server_saves_sent)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)
+             identities_json, pinned_fingerprints_json, server_saves_sent,
+             attachment_download_mode)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
          ON CONFLICT(account_id) DO UPDATE SET
              imap_host = excluded.imap_host,
              imap_port = excluded.imap_port,
@@ -2505,7 +2508,8 @@ pub fn write_settings_row(
              label_container = excluded.label_container,
              identities_json = excluded.identities_json,
              pinned_fingerprints_json = excluded.pinned_fingerprints_json,
-             server_saves_sent = excluded.server_saves_sent",
+             server_saves_sent = excluded.server_saves_sent,
+             attachment_download_mode = excluded.attachment_download_mode",
         rusqlite::params![
             account_id,
             settings.imap_host,
@@ -2523,6 +2527,7 @@ pub fn write_settings_row(
             identities,
             pins,
             settings.server_saves_sent as i64,
+            settings.attachment_download_mode.as_str(),
         ],
     )?;
     Ok(())
@@ -2538,7 +2543,8 @@ pub fn read_settings_row(
             "SELECT imap_host, imap_port, imap_security, imap_username,
                     smtp_host, smtp_port, smtp_security, smtp_username,
                     mailbox_overrides_json, archive_mailbox, label_storage, label_container,
-                    identities_json, pinned_fingerprints_json, server_saves_sent
+                    identities_json, pinned_fingerprints_json, server_saves_sent,
+                    attachment_download_mode
              FROM imap_account_settings WHERE account_id = ?1",
             [account_id],
             |row| {
@@ -2558,6 +2564,7 @@ pub fn read_settings_row(
                     identities_json: row.get(12)?,
                     pinned_fingerprints_json: row.get(13)?,
                     server_saves_sent: row.get::<_, i64>(14)? != 0,
+                    attachment_download_mode: row.get(15)?,
                 })
             },
         )
@@ -2589,6 +2596,7 @@ struct RawSettingsRow {
     identities_json: String,
     pinned_fingerprints_json: String,
     server_saves_sent: bool,
+    attachment_download_mode: String,
 }
 
 impl RawSettingsRow {
@@ -2599,6 +2607,13 @@ impl RawSettingsRow {
             .ok_or_else(|| format!("unknown SMTP security mode: {}", self.smtp_security))?;
         let label_storage = LabelStorage::parse(&self.label_storage)
             .ok_or_else(|| format!("unknown label storage: {}", self.label_storage))?;
+        let attachment_download_mode =
+            AttachmentDownloadMode::parse(&self.attachment_download_mode).ok_or_else(|| {
+                format!(
+                    "unknown attachment download mode: {}",
+                    self.attachment_download_mode
+                )
+            })?;
         let imap_port = u16::try_from(self.imap_port)
             .map_err(|_| format!("IMAP port out of range: {}", self.imap_port))?;
         let smtp_port = u16::try_from(self.smtp_port)
@@ -2624,6 +2639,7 @@ impl RawSettingsRow {
             identities,
             pinned_fingerprints,
             server_saves_sent: self.server_saves_sent,
+            attachment_download_mode,
         })
     }
 }

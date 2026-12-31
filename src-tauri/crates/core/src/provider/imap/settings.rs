@@ -116,6 +116,47 @@ pub struct Identity {
     pub is_default: bool,
 }
 
+/// How this account downloads message attachments (`Automatic` matches the
+/// pragmatic hybrid default; `All` and `OnDemand` mirror Apple Mail's choices).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachmentDownloadMode {
+    /// Fetch whole messages up to `LAZY_ATTACHMENT_THRESHOLD_BYTES`; fetch
+    /// `BODYSTRUCTURE` + text first above that, with attachments on demand.
+    #[default]
+    Automatic,
+    /// Fetch whole messages up to `MAX_RAW_MESSAGE_BYTES` (falling back to
+    /// `BODYSTRUCTURE` text-first above that limit).
+    All,
+    /// Always prefer `BODYSTRUCTURE` + text first, fetching attachments only
+    /// when opened (falling back to `BODY.PEEK[]` for S/MIME or unusable
+    /// `BODYSTRUCTURE`).
+    OnDemand,
+}
+
+impl AttachmentDownloadMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Automatic => "automatic",
+            Self::All => "all",
+            Self::OnDemand => "on_demand",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "automatic" => Some(Self::Automatic),
+            "all" => Some(Self::All),
+            "on_demand" => Some(Self::OnDemand),
+            _ => None,
+        }
+    }
+}
+
+fn is_default_attachment_download_mode(mode: &AttachmentDownloadMode) -> bool {
+    *mode == AttachmentDownloadMode::Automatic
+}
+
 /// All non-secret settings for one IMAP account. Serialized as-is into the
 /// transfer export (see `crate::transfer`), so adding a field here is a
 /// transfer-format change that must stay backward compatible.
@@ -153,6 +194,10 @@ pub struct ImapAccountSettings {
     /// `APPEND`). Detected on first send in Slice 4; stored here now.
     #[serde(default)]
     pub server_saves_sent: bool,
+    /// Per-account attachment download policy. Omitted from serialized exports
+    /// when `Automatic` so earlier builds still accept the bundle.
+    #[serde(default, skip_serializing_if = "is_default_attachment_download_mode")]
+    pub attachment_download_mode: AttachmentDownloadMode,
 }
 
 /// The `host:port` key used in the pinned-fingerprint map.
@@ -207,6 +252,7 @@ mod tests {
             }],
             pinned_fingerprints: BTreeMap::new(),
             server_saves_sent: true,
+            attachment_download_mode: AttachmentDownloadMode::Automatic,
         }
     }
 
@@ -290,6 +336,74 @@ mod tests {
             LabelStorage::None,
         ] {
             assert_eq!(LabelStorage::parse(storage.as_str()), Some(storage));
+        }
+    }
+
+    #[test]
+    fn attachment_download_mode_round_trips_and_omits_default_on_serialize() {
+        for (mode, wire) in [
+            (AttachmentDownloadMode::Automatic, "automatic"),
+            (AttachmentDownloadMode::All, "all"),
+            (AttachmentDownloadMode::OnDemand, "on_demand"),
+        ] {
+            assert_eq!(mode.as_str(), wire);
+            assert_eq!(AttachmentDownloadMode::parse(wire), Some(mode));
+            assert_eq!(serde_json::to_string(&mode).unwrap(), format!("\"{wire}\""));
+            assert_eq!(
+                serde_json::from_str::<AttachmentDownloadMode>(&format!("\"{wire}\"")).unwrap(),
+                mode
+            );
+        }
+        assert_eq!(AttachmentDownloadMode::parse("invalid"), None);
+        assert_eq!(
+            AttachmentDownloadMode::default(),
+            AttachmentDownloadMode::Automatic
+        );
+
+        let settings = sample();
+        let json = serde_json::to_value(&settings).unwrap();
+        assert!(
+            json.get("attachmentDownloadMode").is_none(),
+            "default Automatic mode must be omitted for transfer compatibility"
+        );
+        let decoded: ImapAccountSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            decoded.attachment_download_mode,
+            AttachmentDownloadMode::Automatic
+        );
+
+        let database = crate::db::Database::open_memory();
+        for mode in [
+            AttachmentDownloadMode::Automatic,
+            AttachmentDownloadMode::All,
+            AttachmentDownloadMode::OnDemand,
+        ] {
+            let updated = ImapAccountSettings {
+                attachment_download_mode: mode,
+                ..sample()
+            };
+            if mode != AttachmentDownloadMode::Automatic {
+                let encoded = serde_json::to_value(&updated).unwrap();
+                assert_eq!(
+                    encoded
+                        .get("attachmentDownloadMode")
+                        .and_then(|v| v.as_str()),
+                    Some(mode.as_str())
+                );
+                let round_tripped: ImapAccountSettings = serde_json::from_value(encoded).unwrap();
+                assert_eq!(round_tripped.attachment_download_mode, mode);
+            }
+            database
+                .save_imap_account_settings("me@proton.me", &updated)
+                .unwrap();
+            assert_eq!(
+                database
+                    .imap_account_settings("me@proton.me")
+                    .unwrap()
+                    .unwrap()
+                    .attachment_download_mode,
+                mode
+            );
         }
     }
 }

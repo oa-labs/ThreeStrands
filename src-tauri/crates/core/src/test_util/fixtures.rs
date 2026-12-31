@@ -33,5 +33,6 @@ pub fn imap_settings() -> ImapAccountSettings {
         identities: Vec::new(),
         pinned_fingerprints: Default::default(),
         server_saves_sent: false,
+        attachment_download_mode: Default::default(),
     }
 }

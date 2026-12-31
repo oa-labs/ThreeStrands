@@ -59,7 +59,9 @@ pub use tls::{parse_sha256_fingerprint, Sha256Fingerprint};
 // non-secret settings, and the test-and-save / cert-probe orchestration.
 pub use discovery::{discover, DiscoveryResult};
 pub use settings::host_port_key;
-pub use settings::{Identity, ImapAccountSettings, LabelStorage, SecurityMode};
+pub use settings::{
+    AttachmentDownloadMode, Identity, ImapAccountSettings, LabelStorage, SecurityMode,
+};
 pub use setup::{connect_with_settings, plain_language, probe_imap_certificate, test_imap};
 pub use smtp::validate_envelope_address;
 pub use smtp::{probe_smtp_certificate, test_smtp};

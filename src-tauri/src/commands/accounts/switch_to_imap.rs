@@ -228,6 +228,7 @@ async fn test_connection(
         }],
         pinned_fingerprints: Default::default(),
         server_saves_sent: false,
+        attachment_download_mode: imap::AttachmentDownloadMode::default(),
     };
     tokio::time::timeout(Duration::from_secs(45), async {
         let session = imap::connect_with_settings(&settings, password).await.map_err(connection_error)?;

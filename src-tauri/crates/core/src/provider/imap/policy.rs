@@ -2616,3 +2616,223 @@ pub const SELF_ECHO_WINDOW: std::time::Duration = std::time::Duration::from_secs
 /// back. Dropped altogether when a sweep of INBOX began after the echo arrived,
 /// because that sweep already saw the new state; otherwise forwarded then.
 pub const SELF_ECHO_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(20);
+
+// ---------------------------------------------------------------------------
+// Lazy attachment downloads (BODYSTRUCTURE + per-part fetch)
+// ---------------------------------------------------------------------------
+
+/// Above this advertised `RFC822.SIZE`, `AttachmentDownloadMode::Automatic`
+/// fetches `BODYSTRUCTURE` and text/inline parts first instead of the whole
+/// message. Below or at 2 MiB, one `BODY.PEEK[]` round trip keeps small mail,
+/// receipts, and ordinary inline images fully offline.
+pub const LAZY_ATTACHMENT_THRESHOLD_BYTES: usize = 2 * 1024 * 1024;
+
+/// Maximum header-section size accepted on a lazy `BODY.PEEK[HEADER]` fetch.
+pub const MAX_HEADER_SECTION_BYTES: usize = crate::mime::MAX_MESSAGE_HEADER_BYTES;
+
+/// Sentinel fetch length (+1 byte) to detect truncated header sections.
+pub const MAX_HEADER_SECTION_FETCH_BYTES: usize = MAX_HEADER_SECTION_BYTES + 1;
+
+/// Maximum raw transfer-encoded wire size accepted for a single eager display
+/// text/HTML part (12 MiB comfortably covers base64/quoted-printable overhead
+/// around `crate::mime::MAX_DECODED_BODY_BYTES` = 8 MiB).
+pub const MAX_LAZY_TEXT_PART_WIRE_BYTES: usize = 12 * 1024 * 1024;
+
+/// Sentinel fetch length (+1 byte) to detect oversize text parts.
+pub const MAX_LAZY_TEXT_PART_FETCH_BYTES: usize = MAX_LAZY_TEXT_PART_WIRE_BYTES + 1;
+
+/// Maximum wire size for one inline `cid:` image fetched eagerly alongside
+/// display text. Larger inline images stay lazy until opened.
+pub const MAX_LAZY_INLINE_IMAGE_BYTES: usize = 512 * 1024;
+
+/// Sentinel fetch length (+1 byte) to detect oversize inline images.
+pub const MAX_LAZY_INLINE_IMAGE_FETCH_BYTES: usize = MAX_LAZY_INLINE_IMAGE_BYTES + 1;
+
+/// Cumulative wire-size budget for all inline `cid:` images fetched eagerly
+/// for one message.
+pub const MAX_LAZY_INLINE_TOTAL_BYTES: usize = 2 * 1024 * 1024;
+
+/// Most parts fetched eagerly in one text-first `BODY.PEEK[...]` pass.
+pub const MAX_EAGER_PART_FETCHES: usize = 16;
+
+/// Maximum raw transfer-encoded wire size accepted when lazily downloading a
+/// single attachment (25 MiB covers base64 overhead around the 18 MiB local
+/// `MAX_ATTACHMENT_BYTES` limit).
+pub const MAX_LAZY_ATTACHMENT_WIRE_BYTES: usize = 25 * 1024 * 1024;
+
+/// Sentinel fetch length (+1 byte) to detect oversize attachment parts.
+pub const MAX_LAZY_ATTACHMENT_FETCH_BYTES: usize = MAX_LAZY_ATTACHMENT_WIRE_BYTES + 1;
+
+/// Whether the IMAP read path should try `BODYSTRUCTURE` text-first fetching
+/// for a message with the given advertised `RFC822.SIZE` under `mode`.
+pub fn should_use_bodystructure(
+    mode: super::settings::AttachmentDownloadMode,
+    advertised_size: usize,
+) -> bool {
+    match mode {
+        super::settings::AttachmentDownloadMode::OnDemand => true,
+        super::settings::AttachmentDownloadMode::Automatic => {
+            advertised_size > LAZY_ATTACHMENT_THRESHOLD_BYTES
+        }
+        super::settings::AttachmentDownloadMode::All => advertised_size > MAX_RAW_MESSAGE_BYTES,
+    }
+}
+
+/// Reject a header section larger than [`MAX_HEADER_SECTION_BYTES`].
+pub fn check_header_section_bytes(len: usize) -> Result<usize, ProviderError> {
+    if len > MAX_HEADER_SECTION_BYTES {
+        return Err(ProviderError::PermanentClientRejection(format!(
+            "header section is {len} bytes, over the {MAX_HEADER_SECTION_BYTES}-byte limit"
+        )));
+    }
+    Ok(len)
+}
+
+/// Reject an eager text/HTML part larger than [`MAX_LAZY_TEXT_PART_WIRE_BYTES`].
+pub fn check_lazy_text_part_wire_bytes(len: usize) -> Result<usize, ProviderError> {
+    if len > MAX_LAZY_TEXT_PART_WIRE_BYTES {
+        return Err(ProviderError::PermanentClientRejection(format!(
+            "text part is {len} bytes on the wire, over the {MAX_LAZY_TEXT_PART_WIRE_BYTES}-byte limit"
+        )));
+    }
+    Ok(len)
+}
+
+/// Reject a lazily fetched attachment part larger than
+/// [`MAX_LAZY_ATTACHMENT_WIRE_BYTES`].
+pub fn check_lazy_attachment_wire_bytes(len: usize) -> Result<usize, ProviderError> {
+    if len > MAX_LAZY_ATTACHMENT_WIRE_BYTES {
+        return Err(ProviderError::PermanentClientRejection(format!(
+            "attachment part is {len} bytes on the wire, over the {MAX_LAZY_ATTACHMENT_WIRE_BYTES}-byte limit"
+        )));
+    }
+    Ok(len)
+}
+
+#[cfg(test)]
+mod lazy_download_policy_tests {
+    use super::*;
+    use crate::provider::imap::settings::AttachmentDownloadMode;
+
+    #[test]
+    fn lazy_download_constants_and_sentinels_align() {
+        assert_eq!(LAZY_ATTACHMENT_THRESHOLD_BYTES, 2 * 1024 * 1024);
+        assert_eq!(
+            MAX_HEADER_SECTION_BYTES,
+            crate::mime::MAX_MESSAGE_HEADER_BYTES
+        );
+        assert_eq!(MAX_HEADER_SECTION_FETCH_BYTES, MAX_HEADER_SECTION_BYTES + 1);
+        assert_eq!(MAX_LAZY_TEXT_PART_WIRE_BYTES, 12 * 1024 * 1024);
+        assert_eq!(
+            MAX_LAZY_TEXT_PART_FETCH_BYTES,
+            MAX_LAZY_TEXT_PART_WIRE_BYTES + 1
+        );
+        assert_eq!(MAX_LAZY_INLINE_IMAGE_BYTES, 512 * 1024);
+        assert_eq!(
+            MAX_LAZY_INLINE_IMAGE_FETCH_BYTES,
+            MAX_LAZY_INLINE_IMAGE_BYTES + 1
+        );
+        assert_eq!(MAX_LAZY_INLINE_TOTAL_BYTES, 2 * 1024 * 1024);
+        assert_eq!(MAX_EAGER_PART_FETCHES, 16);
+        assert_eq!(MAX_LAZY_ATTACHMENT_WIRE_BYTES, 25 * 1024 * 1024);
+        assert_eq!(
+            MAX_LAZY_ATTACHMENT_FETCH_BYTES,
+            MAX_LAZY_ATTACHMENT_WIRE_BYTES + 1
+        );
+    }
+
+    #[test]
+    fn should_use_bodystructure_respects_mode_and_exact_boundaries() {
+        // Automatic: below & at 2 MiB => false; 1 byte above => true.
+        assert!(!should_use_bodystructure(
+            AttachmentDownloadMode::Automatic,
+            0
+        ));
+        assert!(!should_use_bodystructure(
+            AttachmentDownloadMode::Automatic,
+            LAZY_ATTACHMENT_THRESHOLD_BYTES - 1
+        ));
+        assert!(!should_use_bodystructure(
+            AttachmentDownloadMode::Automatic,
+            LAZY_ATTACHMENT_THRESHOLD_BYTES
+        ));
+        assert!(should_use_bodystructure(
+            AttachmentDownloadMode::Automatic,
+            LAZY_ATTACHMENT_THRESHOLD_BYTES + 1
+        ));
+
+        // All: below & at 64 MiB => false; 1 byte above => true (fallback).
+        assert!(!should_use_bodystructure(
+            AttachmentDownloadMode::All,
+            LAZY_ATTACHMENT_THRESHOLD_BYTES + 1
+        ));
+        assert!(!should_use_bodystructure(
+            AttachmentDownloadMode::All,
+            MAX_RAW_MESSAGE_BYTES - 1
+        ));
+        assert!(!should_use_bodystructure(
+            AttachmentDownloadMode::All,
+            MAX_RAW_MESSAGE_BYTES
+        ));
+        assert!(should_use_bodystructure(
+            AttachmentDownloadMode::All,
+            MAX_RAW_MESSAGE_BYTES + 1
+        ));
+
+        // OnDemand: always true even at size 0.
+        assert!(should_use_bodystructure(
+            AttachmentDownloadMode::OnDemand,
+            0
+        ));
+        assert!(should_use_bodystructure(
+            AttachmentDownloadMode::OnDemand,
+            100
+        ));
+        assert!(should_use_bodystructure(
+            AttachmentDownloadMode::OnDemand,
+            MAX_RAW_MESSAGE_BYTES + 1
+        ));
+    }
+
+    #[test]
+    fn lazy_wire_size_checks_enforce_below_at_above_boundaries() {
+        assert_eq!(
+            check_header_section_bytes(MAX_HEADER_SECTION_BYTES - 1).unwrap(),
+            MAX_HEADER_SECTION_BYTES - 1
+        );
+        assert_eq!(
+            check_header_section_bytes(MAX_HEADER_SECTION_BYTES).unwrap(),
+            MAX_HEADER_SECTION_BYTES
+        );
+        assert!(matches!(
+            check_header_section_bytes(MAX_HEADER_SECTION_BYTES + 1),
+            Err(ProviderError::PermanentClientRejection(_))
+        ));
+
+        assert_eq!(
+            check_lazy_text_part_wire_bytes(MAX_LAZY_TEXT_PART_WIRE_BYTES - 1).unwrap(),
+            MAX_LAZY_TEXT_PART_WIRE_BYTES - 1
+        );
+        assert_eq!(
+            check_lazy_text_part_wire_bytes(MAX_LAZY_TEXT_PART_WIRE_BYTES).unwrap(),
+            MAX_LAZY_TEXT_PART_WIRE_BYTES
+        );
+        assert!(matches!(
+            check_lazy_text_part_wire_bytes(MAX_LAZY_TEXT_PART_WIRE_BYTES + 1),
+            Err(ProviderError::PermanentClientRejection(_))
+        ));
+
+        assert_eq!(
+            check_lazy_attachment_wire_bytes(MAX_LAZY_ATTACHMENT_WIRE_BYTES - 1).unwrap(),
+            MAX_LAZY_ATTACHMENT_WIRE_BYTES - 1
+        );
+        assert_eq!(
+            check_lazy_attachment_wire_bytes(MAX_LAZY_ATTACHMENT_WIRE_BYTES).unwrap(),
+            MAX_LAZY_ATTACHMENT_WIRE_BYTES
+        );
+        assert!(matches!(
+            check_lazy_attachment_wire_bytes(MAX_LAZY_ATTACHMENT_WIRE_BYTES + 1),
+            Err(ProviderError::PermanentClientRejection(_))
+        ));
+    }
+}
