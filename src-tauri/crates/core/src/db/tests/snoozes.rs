@@ -278,7 +278,7 @@ fn pending_archive_return_archive_preserves_last_requested_provider_action() {
     db.return_snoozed_threads(&[id()]).unwrap();
     snooze(&db);
     let mutations = db.claim_mutations(ACCOUNT, 10).unwrap();
-    assert_eq!(mutations.len(), 3);
+    assert_eq!(mutations.len(), 1);
     assert!(matches!(
         mutations.last().unwrap().mutation,
         ThreadMutation::Archive { value: true, .. }
@@ -1264,4 +1264,88 @@ fn reopening_migrates_a_legacy_hashed_snooze_onto_a_converted_account() {
         "cancelled"
     );
     assert!(!reopened.wake_due_snoozes(GMAIL_ACCOUNT, due()).unwrap());
+}
+
+#[test]
+fn synced_cancelled_snooze_clears_pending_unarchive_across_gmail_aliases() {
+    let device_a = unconverted_peer();
+    let device_b = converted_device();
+    device_a.set_beta_features_enabled(true).unwrap();
+    device_b.set_beta_features_enabled(true).unwrap();
+
+    // Device B starts with an active legacy snooze mirrored on its canonical ID,
+    // plus a pending Archive(false) queued when the snooze previously woke.
+    let active = legacy_snooze(PAST, "active");
+    device_a
+        .with_transaction(|tx| store(tx, &active, true))
+        .unwrap();
+    replicate(&device_a, &device_b);
+    // Queue Archive(false) via apply_mutation directly (simulating a snooze
+    // wake rather than an explicit user unarchive that cancels locally).
+    device_b
+        .with_transaction(|tx| {
+            Database::apply_mutation(
+                tx,
+                &ThreadMutation::Archive {
+                    thread_id: canonical_id(),
+                    value: false,
+                },
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        device_b.claim_mutations(GMAIL_ACCOUNT, 10).unwrap().len(),
+        1
+    );
+    // Reset back to pending to simulate an undelivered unarchive mutation.
+    device_b
+        .with_connection(|conn| {
+            conn.execute(
+                "UPDATE mutations SET state='pending', attempts=0 WHERE account_id=?1",
+                [GMAIL_ACCOUNT],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    // Device A cancels the snooze and replicates the cancellation.
+    device_a
+        .apply_user_mutations(
+            &[ThreadMutation::Archive {
+                thread_id: legacy_id(),
+                value: true,
+            }],
+            None,
+        )
+        .unwrap();
+    replicate(&device_a, &device_b);
+
+    // The pending Archive(false) mutation on device B must be cleared.
+    assert!(device_b
+        .claim_mutations(GMAIL_ACCOUNT, 10)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn reconciling_an_already_cancelled_snooze_keeps_a_new_manual_unarchive() {
+    let db = converted_device();
+    db.with_transaction(|tx| store(tx, &legacy_snooze(PAST, "cancelled"), false))
+        .unwrap();
+    db.reconcile_all_snooze_aliases().unwrap();
+
+    // Simulate an offline user moving the thread back to Inbox later.
+    db.mutate_thread(&ThreadMutation::Archive {
+        thread_id: canonical_id(),
+        value: false,
+    })
+    .unwrap();
+    db.reconcile_all_snooze_aliases().unwrap();
+
+    let claimed = db.claim_mutations(GMAIL_ACCOUNT, 10).unwrap();
+    assert_eq!(claimed.len(), 1);
+    assert!(matches!(
+        claimed[0].mutation,
+        ThreadMutation::Archive { value: false, .. }
+    ));
 }

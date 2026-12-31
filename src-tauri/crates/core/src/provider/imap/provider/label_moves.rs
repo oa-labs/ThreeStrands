@@ -15,6 +15,38 @@ fn has(labels: &[String], label: &str) -> bool {
     labels.iter().any(|value| value.eq_ignore_ascii_case(label))
 }
 
+fn implied_mailbox_label(plan: &SyncPlan, mailbox: &str) -> Option<&'static str> {
+    if plan.entry_for(mailbox).is_some_and(|entry| entry.is_inbox)
+        || mailbox.eq_ignore_ascii_case("INBOX")
+    {
+        return Some("\\Inbox");
+    }
+    match plan.entry_for(mailbox).and_then(|entry| entry.role) {
+        Some(MailboxRole::Trash) => Some("\\Trash"),
+        Some(MailboxRole::Junk) => Some("\\Spam"),
+        Some(MailboxRole::Sent) => Some("\\Sent"),
+        _ => None,
+    }
+}
+
+fn with_implied_mailbox_label(labels: &[String], implied: Option<&str>) -> Vec<String> {
+    let mut out = labels.to_vec();
+    if let Some(label) = implied.filter(|label| !has(&out, label)) {
+        out.push(label.to_string());
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn system_labels_for_log(labels: &[String]) -> Vec<&str> {
+    labels
+        .iter()
+        .map(String::as_str)
+        .filter(|label| label.starts_with('\\'))
+        .collect()
+}
+
 fn membership(row: &IdentityRow) -> ProviderResult<&Vec<String>> {
     row.labels.as_ref().ok_or_else(|| {
         ProviderError::TransientTransport("Server omitted message label membership".into())
@@ -156,12 +188,26 @@ impl ImapProvider {
                 }
             }
             let (source, validity, before) = found.ok_or_else(|| {
+                log::warn!(
+                    target: crate::imap_diagnostics::LOG_TARGET,
+                    "label_move account={} op={op:?} message_id={id} outcome=source_missing destination={destination}",
+                    self.account_id
+                );
                 ProviderError::TransientTransport(
                     "Message is not currently available for this action".into(),
                 )
             })?;
-            let original = membership(&before)?;
-            if let Some(add) = add.filter(|add| !has(original, add)) {
+            let original = with_implied_mailbox_label(
+                membership(&before)?,
+                implied_mailbox_label(plan, &source),
+            );
+            if let Some(add) = add.filter(|add| !has(&original, add)) {
+                log::info!(
+                    target: crate::imap_diagnostics::LOG_TARGET,
+                    "label_move_store account={} op={op:?} message_id={id} action=add mailbox={source} uid={} label={add}",
+                    self.account_id,
+                    before.uid
+                );
                 let writer = as_write_session(session)?;
                 select_for_write(writer, &self.store, &source, validity as u32).await?;
                 writer
@@ -174,18 +220,32 @@ impl ImapProvider {
                 .label_location(session, &destination, server_id, id)
                 .await?
                 .ok_or_else(|| {
+                    log::warn!(
+                        target: crate::imap_diagnostics::LOG_TARGET,
+                        "label_move account={} op={op:?} message_id={id} outcome=missing_in_dest destination={destination} add={add:?}",
+                        self.account_id
+                    );
                     ProviderError::TransientTransport(
                         "Destination membership has not appeared; the action will be retried"
                             .into(),
                     )
                 })?;
-            let current = membership(&target)?;
+            let current = with_implied_mailbox_label(
+                membership(&target)?,
+                implied_mailbox_label(plan, &destination),
+            );
             let removing: Vec<String> = remove
                 .iter()
-                .filter(|label| has(current, label))
+                .filter(|label| has(&current, label))
                 .map(|label| label.to_string())
                 .collect();
             if !removing.is_empty() {
+                log::info!(
+                    target: crate::imap_diagnostics::LOG_TARGET,
+                    "label_move_store account={} op={op:?} message_id={id} action=remove mailbox={destination} uid={} labels={removing:?}",
+                    self.account_id,
+                    target.uid
+                );
                 let writer = as_write_session(session)?;
                 select_for_write(writer, &self.store, &destination, dest_validity as u32).await?;
                 writer
@@ -196,26 +256,50 @@ impl ImapProvider {
                 .label_location(session, &destination, server_id, id)
                 .await?
                 .ok_or_else(|| {
+                    log::warn!(
+                        target: crate::imap_diagnostics::LOG_TARGET,
+                        "label_move account={} op={op:?} message_id={id} outcome=vanished_during_verify destination={destination}",
+                        self.account_id
+                    );
                     ProviderError::TransientTransport(
                         "Message vanished during label verification".into(),
                     )
                 })?;
             if verified_validity != dest_validity {
+                log::warn!(
+                    target: crate::imap_diagnostics::LOG_TARGET,
+                    "label_move account={} op={op:?} message_id={id} outcome=uidvalidity_changed destination={destination} before={dest_validity} after={verified_validity}",
+                    self.account_id
+                );
                 return Err(ProviderError::TransientTransport(
                     "Destination UIDVALIDITY changed during label verification".into(),
                 ));
             }
-            let labels = membership(&verified)?;
-            if add.is_some_and(|label| !has(labels, label))
-                || remove.iter().any(|label| has(labels, label))
-                || original
-                    .iter()
-                    .filter(|label| {
-                        !["\\inbox", "\\trash", "\\spam"]
-                            .contains(&label.to_ascii_lowercase().as_str())
-                    })
-                    .any(|label| !labels.contains(label))
-            {
+            // Locating the UID in `destination` proves membership there even
+            // when Gmail omits the examined mailbox's own label from
+            // X-GM-LABELS (matching `refresh.rs`).
+            let labels = with_implied_mailbox_label(
+                membership(&verified)?,
+                implied_mailbox_label(plan, &destination),
+            );
+            let missing_added = add.is_some_and(|label| !has(&labels, label));
+            let still_removed = remove.iter().any(|label| has(&labels, label));
+            let lost_preserved = original
+                .iter()
+                .filter(|label| {
+                    !["\\inbox", "\\trash", "\\spam"].contains(&label.to_ascii_lowercase().as_str())
+                })
+                .any(|label| !has(&labels, label));
+            if missing_added || still_removed || lost_preserved {
+                log::warn!(
+                    target: crate::imap_diagnostics::LOG_TARGET,
+                    "label_move account={} op={op:?} message_id={id} outcome=verify_failed destination={destination} missing_added={missing_added} still_removed={still_removed} lost_preserved={lost_preserved} original_system={:?} verified_system={:?} original_count={} verified_count={}",
+                    self.account_id,
+                    system_labels_for_log(&original),
+                    system_labels_for_log(&labels),
+                    original.len(),
+                    labels.len()
+                );
                 return Err(ProviderError::TransientTransport(
                     "The server did not preserve the requested message labels".into(),
                 ));
@@ -236,15 +320,15 @@ impl ImapProvider {
             for old in old_locations {
                 let absent = plan.entry_for(&old.mailbox).is_some_and(|entry| {
                     if entry.is_inbox {
-                        !has(labels, "\\Inbox")
+                        !has(&labels, "\\Inbox")
                     } else {
                         match entry.role {
                             Some(MailboxRole::All) => {
-                                has(labels, "\\Trash") || has(labels, "\\Spam")
+                                has(&labels, "\\Trash") || has(&labels, "\\Spam")
                             }
-                            Some(MailboxRole::Trash) => !has(labels, "\\Trash"),
-                            Some(MailboxRole::Junk) => !has(labels, "\\Spam"),
-                            Some(MailboxRole::Sent) => !has(labels, "\\Sent"),
+                            Some(MailboxRole::Trash) => !has(&labels, "\\Trash"),
+                            Some(MailboxRole::Junk) => !has(&labels, "\\Spam"),
+                            Some(MailboxRole::Sent) => !has(&labels, "\\Sent"),
                             _ => false,
                         }
                     }

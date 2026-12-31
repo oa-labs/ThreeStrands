@@ -599,3 +599,129 @@ fn label_mutations_for_system_labels_update_their_flag_column() {
         );
     }
 }
+
+#[test]
+fn archive_supersedes_pending_opposite_archive_and_trash_or_spam_supersedes_unarchive() {
+    // Archive(true) supersedes pending Archive(false).
+    {
+        let database = database();
+        database
+            .mutate_thread(&ThreadMutation::Archive {
+                thread_id: "welcome".into(),
+                value: false,
+            })
+            .unwrap();
+        database
+            .mutate_thread(&ThreadMutation::Archive {
+                thread_id: "welcome".into(),
+                value: true,
+            })
+            .unwrap();
+        let claimed = database.claim_mutations("default", 10).unwrap();
+        assert_eq!(claimed.len(), 1);
+        assert!(matches!(
+            claimed[0].mutation,
+            ThreadMutation::Archive { value: true, .. }
+        ));
+    }
+
+    // Archive(false) supersedes pending Archive(true).
+    {
+        let database = database();
+        database
+            .mutate_thread(&ThreadMutation::Archive {
+                thread_id: "welcome".into(),
+                value: true,
+            })
+            .unwrap();
+        database
+            .mutate_thread(&ThreadMutation::Archive {
+                thread_id: "welcome".into(),
+                value: false,
+            })
+            .unwrap();
+        let claimed = database.claim_mutations("default", 10).unwrap();
+        assert_eq!(claimed.len(), 1);
+        assert!(matches!(
+            claimed[0].mutation,
+            ThreadMutation::Archive { value: false, .. }
+        ));
+    }
+
+    // Trash(true) and Spam(true) supersede pending Archive(false).
+    for superseding in [
+        ThreadMutation::Trash {
+            thread_id: "welcome".into(),
+            value: true,
+        },
+        ThreadMutation::Spam {
+            thread_id: "welcome".into(),
+            value: true,
+        },
+    ] {
+        let database = database();
+        database
+            .mutate_thread(&ThreadMutation::Archive {
+                thread_id: "welcome".into(),
+                value: false,
+            })
+            .unwrap();
+        database.mutate_thread(&superseding).unwrap();
+        let claimed = database.claim_mutations("default", 10).unwrap();
+        assert_eq!(claimed.len(), 1, "{superseding:?}");
+        assert_eq!(
+            serde_json::to_value(&claimed[0].mutation).unwrap(),
+            serde_json::to_value(&superseding).unwrap(),
+            "{superseding:?}"
+        );
+    }
+
+    // Duplicate identical mutations still dedup cleanly.
+    {
+        let database = database();
+        let mutation = ThreadMutation::Archive {
+            thread_id: "welcome".into(),
+            value: true,
+        };
+        database.mutate_thread(&mutation).unwrap();
+        database.mutate_thread(&mutation).unwrap();
+        assert_eq!(database.claim_mutations("default", 10).unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn release_unattempted_mutations_restores_pending_without_tainting_metadata() {
+    let database = database();
+    database
+        .mutate_thread(&ThreadMutation::Star {
+            thread_id: "welcome".into(),
+            value: true,
+        })
+        .unwrap();
+    let claimed = database.claim_mutations("default", 10).unwrap();
+    assert_eq!(claimed.len(), 1);
+    let id = claimed[0].id.clone();
+
+    database
+        .release_unattempted_mutations(std::slice::from_ref(&id))
+        .unwrap();
+
+    let (state, attempts, last_error, next_attempt_at): (
+        String,
+        i64,
+        Option<String>,
+        Option<String>,
+    ) = database
+        .connection()
+        .unwrap()
+        .query_row(
+            "SELECT state, attempts, last_error, next_attempt_at FROM mutations WHERE id = ?1",
+            [&id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(state, "pending");
+    assert_eq!(attempts, 0);
+    assert_eq!(last_error, None);
+    assert_eq!(next_attempt_at, None);
+}

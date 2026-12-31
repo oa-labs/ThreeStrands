@@ -346,6 +346,8 @@ struct ContractProvider {
     invalid_operation_mutation: bool,
     /// Return `OperationRefused` (an uncoded IMAP `NO`) from every mutation.
     refused_mutation: bool,
+    /// Return `TransientTransport` from every mutation (or only when `thread_id` matches).
+    transient_mutation_thread: Option<String>,
     thread_messages: Option<Vec<RawMessage>>,
     /// `Some` makes the provider track label changes; `None` leaves the
     /// trait default (untracked, like Gmail).
@@ -369,6 +371,7 @@ impl ContractProvider {
             reauth_mutation: false,
             invalid_operation_mutation: false,
             refused_mutation: false,
+            transient_mutation_thread: None,
             thread_messages: None,
             tracked_labels: None,
             raw_messages: StdMutex::new(std::collections::HashMap::new()),
@@ -524,7 +527,7 @@ inert_mail_fetch!(SentBackfillProvider);
 impl MailMutate for ContractProvider {
     async fn modify_thread(
         &self,
-        _id: &str,
+        id: &str,
         _add: &[String],
         _remove: &[String],
     ) -> ProviderResult<()> {
@@ -540,6 +543,10 @@ impl MailMutate for ContractProvider {
         } else if self.refused_mutation {
             Err(ProviderError::OperationRefused(
                 "System Error (Failure)".into(),
+            ))
+        } else if self.transient_mutation_thread.as_deref() == Some(id) {
+            Err(ProviderError::TransientTransport(
+                "The server did not preserve the requested message labels".into(),
             ))
         } else if self.reauth_mutation {
             Err(ProviderError::ReauthenticationRequired(
@@ -2403,6 +2410,120 @@ async fn a_refused_mutation_is_retried_up_to_the_cap_then_fails() {
     assert_eq!(
         provider.modifies.load(Ordering::SeqCst) as u32,
         MAX_REFUSED_MUTATION_ATTEMPTS
+    );
+}
+
+#[tokio::test]
+async fn transient_mutation_retries_up_to_cap_without_tainting_tail() {
+    let database = Arc::new(Database::open_memory());
+    let mut second = ContractProvider::message();
+    second.id = "message-2".into();
+    second.thread_id = "second-thread".into();
+    database
+        .upsert_thread("default", &[crate::mime::normalize(&second).unwrap()])
+        .unwrap();
+    database
+        .mutate_thread(&ThreadMutation::Archive {
+            thread_id: "welcome".into(),
+            value: false,
+        })
+        .unwrap();
+    database
+        .mutate_thread(&ThreadMutation::Archive {
+            thread_id: "default:second-thread".into(),
+            value: true,
+        })
+        .unwrap();
+    let provider = ContractProvider {
+        transient_mutation_thread: Some("demo-welcome".into()),
+        ..ContractProvider::normal()
+    };
+
+    let mut expected_modifies = 0;
+    for attempt in 1..MAX_TRANSIENT_MUTATION_ATTEMPTS {
+        expected_modifies += 1;
+        assert!(matches!(
+            deliver_mutations(&database, "default", &provider).await,
+            Err(ProviderError::TransientTransport(_))
+        ));
+        assert_eq!(provider.modifies.load(Ordering::SeqCst), expected_modifies);
+
+        // The unattempted tail row must not inherit the failing mutation's
+        // attempt count, error, or backoff.
+        let (state, attempts, last_error, next_attempt_at): (
+            String,
+            i64,
+            Option<String>,
+            Option<String>,
+        ) = database
+            .with_connection(|conn| {
+                Ok(conn.query_row(
+                    "SELECT state, attempts, last_error, next_attempt_at
+                     FROM mutations WHERE thread_id = 'default:second-thread'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(state, "pending");
+        assert_eq!(attempts, 0);
+        assert_eq!(last_error, None);
+        assert_eq!(next_attempt_at, None);
+
+        // On the next delivery pass while the failing row is backed off, the
+        // tail row is delivered immediately if still pending.
+        if attempt == 1 {
+            expected_modifies += 1;
+            deliver_mutations(&database, "default", &provider)
+                .await
+                .unwrap();
+            assert_eq!(provider.modifies.load(Ordering::SeqCst), expected_modifies);
+            let done_state: String = database
+                .with_connection(|conn| {
+                    Ok(conn.query_row(
+                        "SELECT state FROM mutations WHERE thread_id = 'default:second-thread'",
+                        [],
+                        |row| row.get(0),
+                    )?)
+                })
+                .unwrap();
+            assert_eq!(done_state, "done");
+            // Re-seed the tail row back to pending so every subsequent loop
+            // iteration also asserts tail release.
+            database
+                .with_connection(|conn| {
+                    conn.execute(
+                        "UPDATE mutations SET state = 'pending', attempts = 0, last_error = NULL, next_attempt_at = NULL
+                         WHERE thread_id = 'default:second-thread'",
+                        [],
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+        } else {
+            // Drain the unattempted tail once we know it stayed untainted.
+            let status = database.sync_status("default").unwrap();
+            assert_eq!(status.pending_mutations, 2);
+        }
+        clear_mutation_backoff(&database);
+    }
+
+    // Attempt at the cap transitions the failing mutation to permanent failure
+    // and leaves the tail mutation untainted so it finishes next.
+    assert!(matches!(
+        deliver_mutations(&database, "default", &provider).await,
+        Err(ProviderError::TransientTransport(_))
+    ));
+    let status = database.sync_status("default").unwrap();
+    assert_eq!(status.failed_mutations.len(), 1);
+    assert_eq!(status.pending_mutations, 1);
+
+    deliver_mutations(&database, "default", &provider)
+        .await
+        .unwrap();
+    assert_eq!(
+        database.sync_status("default").unwrap().pending_mutations,
+        0
     );
 }
 

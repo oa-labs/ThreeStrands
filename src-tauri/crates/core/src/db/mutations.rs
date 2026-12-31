@@ -251,6 +251,28 @@ impl Database {
             |row| row.get(0),
         )?;
         if !duplicate {
+            let superseded = match mutation {
+                ThreadMutation::Archive { .. } => transaction.execute(
+                    "DELETE FROM mutations
+                     WHERE thread_id = ?1 AND kind = 'archive' AND state = 'pending'",
+                    [mutation.thread_id()],
+                )?,
+                ThreadMutation::Trash { value: true, .. }
+                | ThreadMutation::Spam { value: true, .. } => transaction.execute(
+                    "DELETE FROM mutations
+                     WHERE thread_id = ?1 AND kind = 'archive' AND state = 'pending'
+                       AND json_extract(payload_json, '$.value') = 0",
+                    [mutation.thread_id()],
+                )?,
+                _ => 0,
+            };
+            if superseded > 0 {
+                log::info!(
+                    target: crate::imap_diagnostics::LOG_TARGET,
+                    "mutation_superseded account={account_id} thread_id={} kind={kind} deleted={superseded}",
+                    mutation.thread_id()
+                );
+            }
             transaction
                 .execute(
                     "INSERT INTO mutations(
@@ -420,6 +442,25 @@ impl Database {
                     id
                 ],
             )?;
+            Ok(())
+        })
+    }
+
+    /// Returns claimed-but-unattempted mutations to `pending` without altering
+    /// their retry backoff or attributing another thread's failure to them.
+    pub fn release_unattempted_mutations(&self, ids: &[String]) -> DbResult<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        self.with_transaction(|transaction| {
+            for id in ids {
+                transaction.execute(
+                    "UPDATE mutations
+                     SET state = 'pending', attempts = MAX(0, attempts - 1)
+                     WHERE id = ?1 AND state = 'running'",
+                    [id],
+                )?;
+            }
             Ok(())
         })
     }

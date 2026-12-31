@@ -590,6 +590,7 @@ fn reconcile_group(
         }
         return Ok(());
     };
+    let mut transitioned_to_cancelled = false;
     if publish {
         let ids = alias_ids_for(tx, account, logical)?;
         for stored in all_records(tx, Some(account))? {
@@ -609,10 +610,16 @@ fn reconcile_group(
                         [&updated.id],
                     )?;
                 }
+                if effective.state == "cancelled" {
+                    transitioned_to_cancelled = true;
+                }
             }
         }
     }
     let local_thread = local_thread_for(tx, account, logical)?;
+    if transitioned_to_cancelled {
+        cancel_pending_unarchive_for_group(tx, account, logical, &local_thread)?;
+    }
     // If this device's local thread already owns a replicated snooze row, no
     // derived mirror is needed.
     let has_real_row = get(tx, &local_thread)?.is_some_and(|stored| !stored.local_alias);
@@ -733,7 +740,41 @@ fn returns_unread(connection: &rusqlite::Connection) -> DbResult<bool> {
         .is_some_and(|value| value == "true"))
 }
 
-fn return_to_inbox(tx: &Transaction<'_>, thread_id: &str) -> DbResult<()> {
+fn cancel_pending_unarchive_mutations(
+    tx: &Transaction<'_>,
+    account: &str,
+    thread_id: &str,
+) -> DbResult<usize> {
+    let deleted = tx.execute(
+        "DELETE FROM mutations
+         WHERE account_id = ?1 AND thread_id = ?2 AND kind = 'archive' AND state = 'pending'
+           AND json_extract(payload_json, '$.value') = 0",
+        params![account, thread_id],
+    )?;
+    if deleted > 0 {
+        log::info!(
+            target: crate::imap_diagnostics::LOG_TARGET,
+            "snooze_cancel_pending_unarchive account={account} thread_id={thread_id} deleted={deleted}"
+        );
+    }
+    Ok(deleted)
+}
+
+fn cancel_pending_unarchive_for_group(
+    tx: &Transaction<'_>,
+    account: &str,
+    logical: &str,
+    local_thread: &str,
+) -> DbResult<()> {
+    let mut targets = alias_ids_for(tx, account, logical)?;
+    targets.insert(local_thread.to_string());
+    for target in targets {
+        cancel_pending_unarchive_mutations(tx, account, &target)?;
+    }
+    Ok(())
+}
+
+fn return_to_inbox(tx: &Transaction<'_>, thread_id: &str, reason: &'static str) -> DbResult<()> {
     let eligible: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM threads WHERE id=?1 AND trashed=0
         AND NOT EXISTS(SELECT 1 FROM json_each(labels_json) WHERE value='SPAM'))",
@@ -741,6 +782,10 @@ fn return_to_inbox(tx: &Transaction<'_>, thread_id: &str) -> DbResult<()> {
         |row| row.get(0),
     )?;
     if eligible {
+        log::info!(
+            target: crate::imap_diagnostics::LOG_TARGET,
+            "snooze_return_to_inbox thread_id={thread_id} reason={reason}"
+        );
         Database::apply_mutation(
             tx,
             &ThreadMutation::Archive {
@@ -839,7 +884,7 @@ impl Database {
                 let logical = ensure_alias(tx, &item.account_id, id)?;
                 let local_thread = local_thread_for(tx, &item.account_id, &logical)?;
                 set_group_state(tx, &item.account_id, &logical, "returned", true)?;
-                return_to_inbox(tx, &local_thread)?;
+                return_to_inbox(tx, &local_thread, "manual_return")?;
             }
             Ok(())
         })
@@ -1004,7 +1049,20 @@ impl Database {
             };
             publish_alias_schedule(tx, alias, "cancelled", &until)?;
         }
+        let is_unarchive = matches!(mutation, ThreadMutation::Archive { value: false, .. })
+            || matches!(mutation, ThreadMutation::Label { label_id, value: true, .. } if label_id == "INBOX");
+        if !is_unarchive {
+            let local_thread = local_thread_for(tx, account, &logical)?;
+            cancel_pending_unarchive_for_group(tx, account, &logical, &local_thread)?;
+        }
         reconcile_group(tx, account, &logical, false)?;
+        if transitioned {
+            log::info!(
+                target: crate::imap_diagnostics::LOG_TARGET,
+                "snooze_cancelled account={account} thread_id={} logical_id={logical}",
+                mutation.thread_id()
+            );
+        }
         Ok(transitioned)
     }
 
@@ -1061,7 +1119,7 @@ impl Database {
         });
         if new_reply {
             set_group_state(tx, account, &logical, "returned", true)?;
-            return_to_inbox(tx, id)?;
+            return_to_inbox(tx, id, "new_reply")?;
             return Ok(());
         }
         if pending
@@ -1140,7 +1198,7 @@ impl Database {
                 let state = if exists { "returned" } else { "cancelled" };
                 set_group_state(tx, account, &logical, state, true)?;
                 if exists {
-                    return_to_inbox(tx, &local_thread)?;
+                    return_to_inbox(tx, &local_thread, "wake_due")?;
                 }
                 changed = true;
             }
@@ -1231,7 +1289,27 @@ impl Database {
         self.with_transaction(|tx| {
             let unchanged = get(tx, &item.id)?
                 .is_some_and(|stored| !stored.local_alias && &stored.item == item);
+            let logical_before = ensure_alias(tx, &item.account_id, &item.id)?;
+            let ids_before = alias_ids_for(tx, &item.account_id, &logical_before)?;
+            let prior_local_non_cancelled = all_records(tx, Some(&item.account_id))?
+                .into_iter()
+                .any(|stored| {
+                    stored.item.account_id == item.account_id
+                        && ids_before.contains(&stored.item.id)
+                        && stored.item.state != "cancelled"
+                });
+            let prior_effective_cancelled = effective_record(tx, &item.account_id, &logical_before)?
+                .is_some_and(|record| record.state == "cancelled");
+            let transitioning_to_cancelled = item.state == "cancelled"
+                && (prior_local_non_cancelled || !prior_effective_cancelled);
             if !unchanged {
+                log::info!(
+                    target: crate::imap_diagnostics::LOG_TARGET,
+                    "snooze_synced_upsert account={} id={} logical_id={logical_before} state={} transitioning_to_cancelled={transitioning_to_cancelled}",
+                    item.account_id,
+                    item.id,
+                    item.state
+                );
                 store(tx, item, false)?;
             }
             let logical = ensure_alias(tx, &item.account_id, &item.id)?;
@@ -1242,6 +1320,10 @@ impl Database {
                 )?;
             }
             reconcile_group(tx, &item.account_id, &logical, true)?;
+            if transitioning_to_cancelled {
+                let local_thread = local_thread_for(tx, &item.account_id, &logical)?;
+                cancel_pending_unarchive_for_group(tx, &item.account_id, &logical, &local_thread)?;
+            }
             Ok(())
         })
     }

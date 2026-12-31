@@ -684,3 +684,97 @@ async fn first_native_session_cannot_enter_physical_label_folder_operations() {
         }
     }
 }
+
+#[tokio::test]
+async fn unarchive_trash_and_spam_succeed_when_gmail_omits_selected_mailbox_label() {
+    let (state, provider, store) = fixture(&structures()[0]);
+    {
+        let mut guard = state.lock().unwrap();
+        guard.omit_selected_mailbox_label = true;
+        guard.folder("Sent", 7);
+        let reply_raw = "From: Me <me@example.com>\r\nTo: other@example.test\r\nDate: Tue, 06 Oct 2026 11:00:00 +0000\r\nSubject: Re: native\r\nMessage-ID: <native-reply@example.test>\r\nIn-Reply-To: <native-root@example.test>\r\nReferences: <native-root@example.test>\r\n\r\nreply body\r\n";
+        let uid = guard.folder("Sent", 7).add(&["\\Seen"], reply_raw);
+        let reply = guard
+            .folder("Sent", 7)
+            .messages
+            .iter_mut()
+            .find(|m| m.uid == uid)
+            .unwrap();
+        reply.gmail_message_id = Some(456);
+        reply.labels = Some(vec!["\\Sent".into()]);
+        update_membership(&mut guard, "Sent", &[uid], &[], true);
+    }
+    sync(&provider, &store).await;
+    let thread = store.thread_ids_in_mailbox("INBOX").unwrap()[0].clone();
+    let msg_ids = store.messages_in_thread(&thread).unwrap();
+    assert_eq!(msg_ids.len(), 2);
+
+    // Archive -> Unarchive -> idempotent Unarchive while already in INBOX -> Spam -> NotSpam -> Trash -> Untrash.
+    for (add, remove, expected_label, absent_label) in [
+        (vec![], vec!["INBOX"], None, "\\Inbox"),
+        (vec!["INBOX"], vec![], Some("\\Inbox"), "\\Trash"),
+        (vec!["INBOX"], vec![], Some("\\Inbox"), "\\Trash"),
+        (vec!["SPAM"], vec!["INBOX"], Some("\\Spam"), "\\Inbox"),
+        (vec!["INBOX"], vec!["SPAM"], Some("\\Inbox"), "\\Spam"),
+        (vec!["TRASH"], vec!["INBOX"], Some("\\Trash"), "\\Inbox"),
+        (vec!["INBOX"], vec!["TRASH"], Some("\\Inbox"), "\\Trash"),
+    ] {
+        provider
+            .modify_thread(
+                &thread,
+                &add.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+                &remove.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            )
+            .await
+            .unwrap();
+        for msg_id in &msg_ids {
+            let labels = store.message_labels(msg_id).unwrap().unwrap();
+            if let Some(expected) = expected_label {
+                assert!(
+                    labels.iter().any(|l| l.eq_ignore_ascii_case(expected)),
+                    "expected {expected} in {labels:?} for add={add:?} remove={remove:?}"
+                );
+            }
+            assert!(
+                !labels.iter().any(|l| l.eq_ignore_ascii_case(absent_label)),
+                "did not expect {absent_label} in {labels:?} for add={add:?} remove={remove:?}"
+            );
+        }
+    }
+
+    // User labels on the original message survive every move.
+    let root_id = store
+        .locations_in_mailbox("Projects/Shared")
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap()
+        .message_id;
+    let root_labels = store.message_labels(&root_id).unwrap().unwrap();
+    assert!(root_labels.contains(&"Projects/Shared".into()));
+    assert!(root_labels.contains(&"Labels/Keep".into()));
+}
+
+#[tokio::test]
+async fn ignored_unarchive_still_fails_when_destination_copy_never_appears() {
+    let (state, provider, store) = fixture(&structures()[0]);
+    state.lock().unwrap().omit_selected_mailbox_label = true;
+    sync(&provider, &store).await;
+    let thread = store.thread_ids_in_mailbox("INBOX").unwrap()[0].clone();
+    provider
+        .modify_thread(&thread, &[], &["INBOX".into()])
+        .await
+        .unwrap();
+    sync(&provider, &store).await;
+
+    state.lock().unwrap().silently_ignore_flag = Some("\\Inbox".into());
+    let err = provider
+        .modify_thread(&thread, &["INBOX".into()], &[])
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, ProviderError::TransientTransport(_)),
+        "{err:?}"
+    );
+    assert!(store.locations_in_mailbox("INBOX").unwrap().is_empty());
+}

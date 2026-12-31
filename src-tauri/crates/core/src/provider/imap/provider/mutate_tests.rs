@@ -119,6 +119,9 @@ struct MutServer {
     drop_copy_response_once: bool,
     omit_copyuid: bool,
     ignore_expunge: bool,
+    /// When true, `X-GM-LABELS` responses omit the currently selected
+    /// mailbox's own system label (matching real Gmail IMAP quirks).
+    omit_selected_mailbox_label: bool,
 }
 
 impl MutServer {
@@ -149,6 +152,7 @@ impl MutServer {
             drop_copy_response_once: false,
             omit_copyuid: false,
             ignore_expunge: false,
+            omit_selected_mailbox_label: false,
         }
     }
     fn folder(&mut self, name: &str, uidvalidity: u32) -> &mut MutFolder {
@@ -383,6 +387,9 @@ fn build_response(
                     is_identity,
                     upper.contains("X-GM-LABELS"),
                     upper.contains("X-GM-MSGID"),
+                    state
+                        .omit_selected_mailbox_label
+                        .then_some(selected.as_str()),
                 ));
             }
         }
@@ -705,6 +712,7 @@ fn fetch_line(
     is_identity: bool,
     wants_labels: bool,
     wants_id: bool,
+    omit_label_for_mailbox: Option<&str>,
 ) -> String {
     let flags = message.flags.join(" ");
     let mut attrs = String::new();
@@ -712,10 +720,18 @@ fn fetch_line(
         attrs.push_str(&format!(" X-GM-MSGID {id}"));
     }
     if let Some(labels) = message.labels.as_ref().filter(|_| wants_labels) {
+        let omitted = omit_label_for_mailbox.and_then(|mailbox| match mailbox {
+            "INBOX" => Some("\\Inbox"),
+            "Trash" => Some("\\Trash"),
+            "Junk" => Some("\\Spam"),
+            "Sent" => Some("\\Sent"),
+            _ => None,
+        });
         attrs.push_str(&format!(
             " X-GM-LABELS ({})",
             labels
                 .iter()
+                .filter(|label| !omitted.is_some_and(|skip| label.eq_ignore_ascii_case(skip)))
                 .map(|label| if label.starts_with('\\') {
                     label.clone()
                 } else {

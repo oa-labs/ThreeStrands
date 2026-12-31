@@ -2504,11 +2504,13 @@ async fn deliver_mutations(
                     .into_iter()
                     .flatten()
                     .collect::<Vec<_>>();
+                    log_mutation_start(account_id, &mutations[index..batch_end]);
                     provider.modify_messages(&message_ids, &add, &remove).await
                 }
                 ThreadMutation::Star { .. }
                 | ThreadMutation::Label { .. }
                 | ThreadMutation::Read { value: false, .. } => {
+                    log_mutation_start(account_id, &mutations[index..batch_end]);
                     match mutation.target_message_id.as_ref() {
                         Some(message_id) => {
                             provider
@@ -2523,6 +2525,7 @@ async fn deliver_mutations(
                 ThreadMutation::Archive { .. }
                 | ThreadMutation::Trash { .. }
                 | ThreadMutation::Read { value: true, .. } => {
+                    log_mutation_start(account_id, &mutations[index..batch_end]);
                     provider
                         .modify_thread(&mutation.provider_thread_id, &add, &remove)
                         .await
@@ -2530,6 +2533,18 @@ async fn deliver_mutations(
             };
             match result {
                 Ok(()) => {
+                    for item in &mutations[index..batch_end] {
+                        let (kind, detail) = mutation_log_summary(&item.mutation);
+                        if matches!(kind, "archive" | "trash" | "spam") || item.attempts > 1 {
+                            log::info!(
+                                target: imap_diagnostics::LOG_TARGET,
+                                "mutation_done account={account_id} mutation_id={} thread_id={} kind={kind} {detail} attempts={}",
+                                item.id,
+                                item.mutation.thread_id(),
+                                item.attempts
+                            );
+                        }
+                    }
                     let ids: Vec<String> = mutations[index..batch_end]
                         .iter()
                         .map(|item| item.id.clone())
@@ -2551,13 +2566,16 @@ async fn deliver_mutations(
                     // A mailbox refresh can resolve this work. Keep delivering
                     // other mutations and let this account reach its mail poll.
                     let next_attempt_at = mutation_next_attempt_at(mutation.attempts);
+                    let error_text = ProviderError::LabelBindingPending.to_string();
+                    log_mutation_rejection(
+                        account_id,
+                        mutation,
+                        &error_text,
+                        Some(&next_attempt_at),
+                    );
                     reject_mutations(
                         database,
-                        vec![(
-                            mutation.id.clone(),
-                            ProviderError::LabelBindingPending.to_string(),
-                            Some(next_attempt_at),
-                        )],
+                        vec![(mutation.id.clone(), error_text, Some(next_attempt_at))],
                     )
                     .await?;
                 }
@@ -2567,40 +2585,66 @@ async fn deliver_mutations(
                     // the attempt cap, then reject permanently with the
                     // server's text. `attempts` already counts this claim.
                     let error = ProviderError::OperationRefused(detail);
+                    let error_text = error.to_string();
                     let rejections = mutations[index..batch_end]
                         .iter()
                         .map(|item| {
                             let next_attempt_at = (item.attempts < MAX_REFUSED_MUTATION_ATTEMPTS)
                                 .then(|| mutation_next_attempt_at(item.attempts));
-                            (item.id.clone(), error.to_string(), next_attempt_at)
+                            log_mutation_rejection(
+                                account_id,
+                                item,
+                                &error_text,
+                                next_attempt_at.as_deref(),
+                            );
+                            (item.id.clone(), error_text.clone(), next_attempt_at)
                         })
                         .collect();
                     reject_mutations(database, rejections).await?;
                 }
                 Err(error) if error.retry_mutation() => {
-                    // Every mutation still claimed in this batch — not just
-                    // the group that hit the temporary failure — must go back
-                    // to `pending` with a durable retry time. Anything left `running` here would
-                    // otherwise sit unclaimed and undelivered until the next
-                    // app restart, since only startup recovery clears stuck
-                    // `running` rows.
-                    let rejections = mutations[index..]
+                    // Reject the attempted group (bounding transient retries so
+                    // one stuck verification error cannot loop forever) and
+                    // release unattempted tail rows without tainting their
+                    // attempts, error, or backoff schedule.
+                    let error_text = error.to_string();
+                    let is_transient = matches!(error, ProviderError::TransientTransport(_));
+                    let rejections = mutations[index..batch_end]
                         .iter()
                         .map(|item| {
-                            (
-                                item.id.clone(),
-                                error.to_string(),
-                                Some(mutation_next_attempt_at(item.attempts)),
-                            )
+                            let next_attempt_at = (!is_transient
+                                || item.attempts < MAX_TRANSIENT_MUTATION_ATTEMPTS)
+                                .then(|| mutation_next_attempt_at(item.attempts));
+                            log_mutation_rejection(
+                                account_id,
+                                item,
+                                &error_text,
+                                next_attempt_at.as_deref(),
+                            );
+                            (item.id.clone(), error_text.clone(), next_attempt_at)
                         })
                         .collect();
                     reject_mutations(database, rejections).await?;
+                    let tail_ids: Vec<String> = mutations[batch_end..]
+                        .iter()
+                        .map(|item| item.id.clone())
+                        .collect();
+                    if !tail_ids.is_empty() {
+                        database_task(database, move |db| {
+                            db.release_unattempted_mutations(&tail_ids)
+                        })
+                        .await?;
+                    }
                     return Err(error);
                 }
                 Err(error) => {
+                    let error_text = error.to_string();
                     let rejections = mutations[index..batch_end]
                         .iter()
-                        .map(|item| (item.id.clone(), error.to_string(), None))
+                        .map(|item| {
+                            log_mutation_rejection(account_id, item, &error_text, None);
+                            (item.id.clone(), error_text.clone(), None)
+                        })
                         .collect();
                     reject_mutations(database, rejections).await?;
                 }
@@ -2608,6 +2652,49 @@ async fn deliver_mutations(
             index = batch_end;
         }
     }
+}
+
+fn mutation_log_summary(mutation: &ThreadMutation) -> (&'static str, String) {
+    match mutation {
+        ThreadMutation::Archive { value, .. } => ("archive", format!("value={value}")),
+        ThreadMutation::Trash { value, .. } => ("trash", format!("value={value}")),
+        ThreadMutation::Spam { value, .. } => ("spam", format!("value={value}")),
+        ThreadMutation::Read { value, .. } => ("read", format!("value={value}")),
+        ThreadMutation::Star { value, .. } => ("star", format!("value={value}")),
+        ThreadMutation::Label { value, .. } => ("label", format!("value={value}")),
+    }
+}
+
+fn log_mutation_start(account_id: &str, group: &[PendingMutation]) {
+    for item in group {
+        let (kind, detail) = mutation_log_summary(&item.mutation);
+        if matches!(kind, "archive" | "trash" | "spam") || item.attempts > 1 {
+            log::info!(
+                target: imap_diagnostics::LOG_TARGET,
+                "mutation_deliver account={account_id} mutation_id={} thread_id={} kind={kind} {detail} attempts={}",
+                item.id,
+                item.mutation.thread_id(),
+                item.attempts
+            );
+        }
+    }
+}
+
+fn log_mutation_rejection(
+    account_id: &str,
+    item: &PendingMutation,
+    error: &str,
+    next_attempt_at: Option<&str>,
+) {
+    let (kind, detail) = mutation_log_summary(&item.mutation);
+    log::warn!(
+        target: imap_diagnostics::LOG_TARGET,
+        "mutation_rejected account={account_id} mutation_id={} thread_id={} kind={kind} {detail} attempts={} next_attempt_at={} error={error}",
+        item.id,
+        item.mutation.thread_id(),
+        item.attempts,
+        next_attempt_at.unwrap_or("failed")
+    );
 }
 
 /// Records each mutation's rejection: `(id, error, next attempt)`, where no
@@ -2634,6 +2721,10 @@ const MISSING_IMAP_PASSWORD_REASON: &str =
 /// with no response code) is tried before it is listed as failed. A refused
 /// change must not be retried forever.
 const MAX_REFUSED_MUTATION_ATTEMPTS: u32 = 5;
+
+/// How many times a mutation hitting a transient transport/verification error
+/// is tried before it is marked failed instead of retrying hourly forever.
+const MAX_TRANSIENT_MUTATION_ATTEMPTS: u32 = 24;
 
 fn mutation_next_attempt_at(attempts: u32) -> String {
     retry_at(attempts)
