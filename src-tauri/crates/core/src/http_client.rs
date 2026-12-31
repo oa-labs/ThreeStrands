@@ -2,7 +2,8 @@
 //! `rustls-no-provider`, so TLS needs a process-wide rustls crypto provider
 //! before any client is built; installing it here (rather than at app
 //! startup) also covers clients built in tests and before the updater's own
-//! lazy install. ring matches the provider tauri-plugin-updater installs.
+//! lazy install. The ThreeStrands provider layers pure-Rust `X25519MLKEM768`
+//! (from `ml-kem`) on top of `ring` with P-384 classical fallback.
 //!
 //! reqwest's gzip/brotli/deflate features exist for the image proxy, which
 //! must advertise browser-like `Accept-Encoding` support. Feature flags are
@@ -18,9 +19,9 @@ static INSTALL_PROVIDER: Once = Once::new();
 /// automatic response decompression off unless a caller opts back in.
 pub fn builder() -> reqwest::ClientBuilder {
     INSTALL_PROVIDER.call_once(|| {
-        // Another component (such as the updater) may have installed ring
-        // first; either way a provider is in place.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        // Another component (such as app startup) may have installed the
+        // provider first; either way a provider is in place.
+        crate::tls_provider::install_default();
     });
     reqwest::Client::builder()
         .gzip(false)
@@ -45,7 +46,12 @@ mod tests {
     fn builds_a_tls_capable_client_after_installing_a_provider() {
         let client = super::builder().https_only(true).build();
         assert!(client.is_ok(), "{client:?}");
-        assert!(rustls::crypto::CryptoProvider::get_default().is_some());
+        let default = rustls::crypto::CryptoProvider::get_default()
+            .expect("default rustls provider should be installed");
+        assert_eq!(
+            default.kx_groups[0].name(),
+            rustls::NamedGroup::X25519MLKEM768
+        );
     }
 
     #[tokio::test]

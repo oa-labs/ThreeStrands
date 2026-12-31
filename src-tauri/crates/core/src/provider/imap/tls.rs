@@ -15,7 +15,7 @@
 use std::sync::Arc;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::{ring as ring_provider, verify_tls12_signature, verify_tls13_signature};
+use rustls::crypto::{verify_tls12_signature, verify_tls13_signature};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, Error as TlsError, SignatureScheme};
 use rustls_platform_verifier::Verifier as PlatformVerifier;
@@ -176,14 +176,14 @@ impl PinnedCertVerifier {
     }
 
     /// The OS trust store, through `rustls-platform-verifier` (already a
-    /// dependency) over the same ring provider the rest of the app installs
-    /// (`http_client`/updater). Using the platform store rather than a bundled
-    /// root set keeps the unpinned path honest about what the host trusts and
-    /// adds no new root-bundle dependency.
+    /// dependency) over the same hybrid PQ provider the rest of the app
+    /// installs (`http_client`/startup). Using the platform store rather than
+    /// a bundled root set keeps the unpinned path honest about what the host
+    /// trusts and adds no new root-bundle dependency.
     fn platform_verifier() -> Arc<PlatformVerifier> {
-        let _ = ring_provider::default_provider().install_default();
+        crate::tls_provider::install_default();
         Arc::new(
-            PlatformVerifier::new(Arc::new(ring_provider::default_provider()))
+            PlatformVerifier::new(crate::tls_provider::shared_provider())
                 .expect("platform certificate verifier initialises"),
         )
     }
@@ -238,7 +238,7 @@ impl ServerCertVerifier for PinnedCertVerifier {
             message,
             cert,
             dss,
-            &ring_provider::default_provider().signature_verification_algorithms,
+            &crate::tls_provider::shared_provider().signature_verification_algorithms,
         )
     }
 
@@ -252,12 +252,12 @@ impl ServerCertVerifier for PinnedCertVerifier {
             message,
             cert,
             dss,
-            &ring_provider::default_provider().signature_verification_algorithms,
+            &crate::tls_provider::shared_provider().signature_verification_algorithms,
         )
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        ring_provider::default_provider()
+        crate::tls_provider::shared_provider()
             .signature_verification_algorithms
             .supported_schemes()
     }
@@ -329,11 +329,11 @@ pub struct CollectingCertVerifier {
 
 impl CollectingCertVerifier {
     pub fn new() -> Arc<Self> {
-        let _ = ring_provider::default_provider().install_default();
+        crate::tls_provider::install_default();
         Arc::new(Self {
             collected: std::sync::Mutex::new(None),
             webpki: Arc::new(
-                PlatformVerifier::new(Arc::new(ring_provider::default_provider()))
+                PlatformVerifier::new(crate::tls_provider::shared_provider())
                     .expect("platform certificate verifier initialises"),
             ),
         })
@@ -387,7 +387,7 @@ impl ServerCertVerifier for CollectingCertVerifier {
             message,
             cert,
             dss,
-            &ring_provider::default_provider().signature_verification_algorithms,
+            &crate::tls_provider::shared_provider().signature_verification_algorithms,
         )
     }
 
@@ -401,12 +401,12 @@ impl ServerCertVerifier for CollectingCertVerifier {
             message,
             cert,
             dss,
-            &ring_provider::default_provider().signature_verification_algorithms,
+            &crate::tls_provider::shared_provider().signature_verification_algorithms,
         )
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        ring_provider::default_provider()
+        crate::tls_provider::shared_provider()
             .signature_verification_algorithms
             .supported_schemes()
     }
@@ -476,7 +476,7 @@ mod tests {
             webpki: Arc::new(
                 PlatformVerifier::new_with_extra_roots(
                     [root.der().clone()],
-                    Arc::new(ring_provider::default_provider()),
+                    crate::tls_provider::shared_provider(),
                 )
                 .unwrap(),
             ),

@@ -93,11 +93,14 @@ pub fn pinned_tls_connector(pinned: Option<Sha256Fingerprint>) -> tokio_rustls::
 fn build_connector(
     verifier: Arc<dyn rustls::client::danger::ServerCertVerifier>,
 ) -> tokio_rustls::TlsConnector {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let tls_config = rustls::ClientConfig::builder()
-        .dangerous()
-        .with_custom_certificate_verifier(verifier)
-        .with_no_client_auth();
+    crate::tls_provider::install_default();
+    let tls_config =
+        rustls::ClientConfig::builder_with_provider(crate::tls_provider::shared_provider())
+            .with_safe_default_protocol_versions()
+            .expect("default TLS protocol versions are supported")
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_no_client_auth();
     tokio_rustls::TlsConnector::from(std::sync::Arc::new(tls_config))
 }
 

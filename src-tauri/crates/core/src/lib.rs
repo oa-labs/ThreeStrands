@@ -76,6 +76,7 @@ pub mod sync_sim;
 pub mod system_contacts;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_util;
+pub mod tls_provider;
 pub mod transfer;
 pub mod transport_limits;
 pub mod transport_validation;

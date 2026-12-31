@@ -368,7 +368,7 @@ mod tests {
             io::{AsyncReadExt, AsyncWriteExt},
             net::TcpListener,
         };
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        crate::tls_provider::install_default();
         for destination in [
             "https://127.0.0.1",
             "https://[::1]",

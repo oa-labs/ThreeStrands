@@ -97,7 +97,7 @@ pub fn self_signed(host: &str) -> SelfSigned {
 #[cfg(test)]
 pub fn self_signed_with_org(host: &str, org: Option<&str>) -> SelfSigned {
     use rustls::pki_types::PrivatePkcs8KeyDer;
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default();
     let mut params = rcgen::CertificateParams::new(vec![host.to_string()]).unwrap();
     if let Some(org) = org {
         params
@@ -109,13 +109,16 @@ pub fn self_signed_with_org(host: &str, org: Option<&str>) -> SelfSigned {
         cert: params.self_signed(&signing_key).unwrap(),
         signing_key,
     };
-    let config = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![cert.cert.der().clone()],
-            PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()).into(),
-        )
-        .unwrap();
+    let config =
+        rustls::ServerConfig::builder_with_provider(crate::tls_provider::shared_provider())
+            .with_safe_default_protocol_versions()
+            .expect("default TLS protocol versions are supported")
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.cert.der().clone()],
+                PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()).into(),
+            )
+            .unwrap();
     SelfSigned {
         acceptor: tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config)),
         fingerprint: crate::provider::imap::tls::Sha256Fingerprint::of_certificate(cert.cert.der()),

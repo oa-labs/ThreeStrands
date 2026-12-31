@@ -521,6 +521,7 @@ pub fn run_token_cli_if_requested() {
 /// after the MCP helper and before Tauri; the daemon opens no window.
 /// A no-op without the desktop build, which has no command line.
 pub fn run_daemon_if_requested() {
+    threestrands_core::tls_provider::install_default();
     #[cfg(desktop)]
     daemon_cli::run_daemon_if_requested();
 }
@@ -549,6 +550,7 @@ pub fn run_cli_if_requested() {
 
 #[cfg(desktop)]
 pub fn run() {
+    threestrands_core::tls_provider::install_default();
     let args: Vec<String> = std::env::args_os()
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();

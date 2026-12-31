@@ -83,6 +83,7 @@ pub fn initialize_tls<'caller>(
     _plugin: JObject<'caller>,
     context: JObject<'caller>,
 ) {
+    threestrands_core::tls_provider::install_default();
     env.with_env(|env| rustls_platform_verifier::android::init_with_env(env, context))
         .resolve::<ThrowRuntimeExAndDefault>();
 }
@@ -687,6 +688,7 @@ async fn mobile_take_widget_action() -> AppResult<Option<serde_json::Value>> {
 
 #[tauri::mobile_entry_point]
 pub fn run() {
+    threestrands_core::tls_provider::install_default();
     let context = tauri::generate_context!();
     let dev_origin = context
         .config()

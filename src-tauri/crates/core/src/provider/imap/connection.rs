@@ -83,14 +83,17 @@ pub struct ConnectionConfig {
 pub type ConnectedSession = AsyncImapSession<TlsStream<TcpStream>>;
 
 /// Build a rustls `ClientConfig` whose verifier is the pinning verifier for
-/// this config. The ring provider is installed process-wide (idempotent).
+/// this config. The ThreeStrands hybrid PQ provider is installed process-wide
+/// (idempotent).
 fn tls_client_config(config: &ConnectionConfig) -> ClientConfig {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default();
     let verifier = match config.pinned_fingerprint {
         Some(fp) => PinnedCertVerifier::pinned(fp),
         None => PinnedCertVerifier::webpki_only(),
     };
-    ClientConfig::builder()
+    ClientConfig::builder_with_provider(crate::tls_provider::shared_provider())
+        .with_safe_default_protocol_versions()
+        .expect("default TLS protocol versions are supported")
         .dangerous() // "dangerous" only names the custom-verifier API; the
         // verifier itself NEVER accepts an unverified cert — it pins or defers
         // to the platform store. No `dangerous_accept_invalid_certs`.
@@ -148,9 +151,11 @@ pub async fn probe_certificate(
 ) -> Result<CertificateProbe, ProviderError> {
     use super::tls::{CertificateInfo, CollectingCertVerifier};
 
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    crate::tls_provider::install_default();
     let verifier = CollectingCertVerifier::new();
-    let tls_config = ClientConfig::builder()
+    let tls_config = ClientConfig::builder_with_provider(crate::tls_provider::shared_provider())
+        .with_safe_default_protocol_versions()
+        .expect("default TLS protocol versions are supported")
         .dangerous()
         .with_custom_certificate_verifier(verifier.clone())
         .with_no_client_auth();

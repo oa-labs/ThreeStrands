@@ -31,6 +31,7 @@ mail-builder = "1.0"
 mail-parser = "0.11"
 mail-send = { version = "=0.6.2", default-features = false }
 md-5 = "0.11"
+ml-kem = "0.3.4"
 oauth2 = { version = "5", default-features = false }
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
 p384 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "std"] }

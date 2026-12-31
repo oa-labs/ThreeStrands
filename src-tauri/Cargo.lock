@@ -6165,6 +6165,7 @@ dependencies = [
  "mail-parser",
  "mail-send",
  "md-5 0.11.0",
+ "ml-kem",
  "oauth2",
  "objc2",
  "objc2-app-kit",
