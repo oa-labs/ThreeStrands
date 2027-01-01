@@ -230,15 +230,32 @@ fn uncoded_no_detail(err: &async_imap::error::Error) -> Option<String> {
     None
 }
 
-/// [`map_imap_error`] for the LOGIN step. RFC 3501 section 6.2.3 defines a
+/// [`map_imap_error`] for the LOGIN step and the SASL `AUTHENTICATE` step.
+/// RFC 3501 section 6.2.3 defines a
 /// tagged `NO` to LOGIN as "user name or password rejected", so one with no
 /// response code, or with `AUTHORIZATIONFAILED` or `EXPIRED`, is an
 /// authentication failure (as is `AUTHENTICATIONFAILED`, which the table
 /// already maps). `UNAVAILABLE`, `INUSE` and `LIMIT` are retryable server errors, and a `BAD`, a
 /// dropped connection, or any other coded `NO` keeps its mapping. Used only
-/// for LOGIN: on any other command an uncoded `NO` is no statement about the
-/// credentials.
+/// for LOGIN/`AUTHENTICATE`: on any other command an uncoded `NO` is no
+/// statement about the credentials. A SASL challenge that cannot even be
+/// parsed also maps here, to a fixed reauthentication message (see the
+/// implementation) — never with server text interpolated.
 pub fn map_login_error(err: &async_imap::error::Error) -> ProviderError {
+    // A SASL `AUTHENTICATE` exchange can fail before any tagged response —
+    // most often an undecodable error challenge. That is an authentication
+    // failure. The parse detail carries raw server challenge text, so it is
+    // deliberately NOT echoed into the mapped error: a fixed message keeps
+    // challenge bytes (and anything a hostile server put in them) out of
+    // errors and logs, and no credential material can ride along.
+    if matches!(
+        err,
+        async_imap::error::Error::Parse(async_imap::error::ParseError::Authentication(..))
+    ) {
+        return ProviderError::ReauthenticationRequired(
+            "the IMAP server rejected authentication".into(),
+        );
+    }
     if let async_imap::error::Error::No(text) = err {
         if let ImapFailure::Bad(detail) = classify_async_imap_status_text(text) {
             let code = detail
@@ -686,5 +703,34 @@ mod tests {
             !read_only.retry_mutation(),
             "read-only is a permanent write failure"
         );
+    }
+
+    #[test]
+    fn malformed_sasl_challenge_maps_to_reauth_without_echoing_server_text() {
+        // SASL AUTHENTICATE with an undecodable challenge: async-imap surfaces
+        // Parse(Authentication(challenge_text, ..)). The login mapping must
+        // classify it as a credential rejection with a FIXED message — the
+        // server-supplied challenge text is never interpolated.
+        let err = async_imap::error::Error::Parse(async_imap::error::ParseError::Authentication(
+            "SECRETCHALLENGETEXT".to_string(),
+            None,
+        ));
+        let mapped = map_login_error(&err);
+        assert!(
+            matches!(mapped, ProviderError::ReauthenticationRequired(_)),
+            "malformed SASL challenge is a credential rejection, got {mapped:?}"
+        );
+        let shown = format!("{mapped} | {mapped:?}");
+        assert!(
+            !shown.contains("SECRETCHALLENGETEXT"),
+            "challenge text must not be echoed: {shown}"
+        );
+
+        // The generic parse path (not a login) keeps its existing mapping:
+        // map_imap_error does not turn parse failures into reauth.
+        assert!(matches!(
+            map_imap_error(&err),
+            ProviderError::InvalidOperation(_)
+        ));
     }
 }

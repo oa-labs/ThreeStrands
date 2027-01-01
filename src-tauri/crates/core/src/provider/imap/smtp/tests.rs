@@ -1137,3 +1137,558 @@ async fn setup_accepts_plain_only_smtp_without_submitting_mail() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// OAuth (OAUTHBEARER / XOAUTH2) prepare phase: scripted TLS SMTP servers
+// local to this module (the shared `FakeSmtp` is password-era). Every test
+// asserts BOTH the outcome and the exact AUTH lines that reached the server.
+// ---------------------------------------------------------------------------
+
+mod oauth {
+    use super::*;
+    use crate::provider::imap::connection::{
+        build_oauthbearer_payload, build_xoauth2_payload, ImapSaslMechanism,
+    };
+    use base64::engine::general_purpose::STANDARD;
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    const USER: &str = "user@example.com";
+    const TOKEN: &str = "oauth-token-value";
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum AuthReply {
+        Accept235,
+        ChallengeThen535,
+        GarbageChallengeThen535,
+    }
+
+    struct OauthScript {
+        security: SecurityMode,
+        /// Complete post-TLS EHLO response block.
+        ehlo_response: &'static str,
+        reply: AuthReply,
+        /// STARTTLS mode only: do not advertise STARTTLS.
+        no_starttls: bool,
+    }
+
+    type Lines = Arc<Mutex<Vec<String>>>;
+
+    fn seen(lines: &Lines) -> Vec<String> {
+        lines.lock().unwrap().clone()
+    }
+
+    fn trim(line: &str) -> String {
+        line.trim_end_matches(['\r', '\n']).to_string()
+    }
+
+    async fn finish(task: tokio::task::JoinHandle<()>) {
+        let _ = tokio::time::timeout(Duration::from_secs(3), task).await;
+    }
+
+    fn oauth_auth() -> SmtpAuth {
+        SmtpAuth::OAuth {
+            username: USER.into(),
+            access_token: TOKEN.into(),
+        }
+    }
+
+    fn ep(port: u16, security: SecurityMode, pin: Sha256Fingerprint) -> SmtpEndpoint {
+        SmtpEndpoint {
+            host: "127.0.0.1".into(),
+            port,
+            security,
+            pinned: Some(pin),
+        }
+    }
+
+    async fn read_recorded<S: tokio::io::AsyncBufRead + Unpin>(
+        s: &mut S,
+        lines: &Lines,
+    ) -> Option<String> {
+        let mut line = String::new();
+        match s.read_line(&mut line).await {
+            Ok(0) | Err(_) => None,
+            Ok(_) => {
+                let trimmed = trim(&line);
+                lines.lock().unwrap().push(trimmed.clone());
+                Some(trimmed)
+            }
+        }
+    }
+
+    async fn server(
+        script: OauthScript,
+    ) -> (u16, Sha256Fingerprint, Lines, tokio::task::JoinHandle<()>) {
+        let (acceptor, pin) = crate::test_util::self_signed_acceptor("127.0.0.1");
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let lines: Lines = Arc::new(Mutex::new(Vec::new()));
+        let recorded = lines.clone();
+        let task = tokio::spawn(async move {
+            let Ok((tcp, _)) = listener.accept().await else {
+                return;
+            };
+            let mut tcp = tcp;
+            if matches!(script.security, SecurityMode::StartTls) {
+                if tcp.write_all(b"220 fake ready\r\n").await.is_err() {
+                    return;
+                }
+                let mut plain = tokio::io::BufReader::new(&mut tcp);
+                if read_recorded(&mut plain, &recorded).await.is_none() {
+                    return;
+                }
+                drop(plain);
+                if script.no_starttls {
+                    let _ = tcp.write_all(b"250-fake\r\n250 AUTH PLAIN\r\n").await;
+                    let mut buf = [0u8; 64];
+                    let _ = tcp.read(&mut buf).await;
+                    return;
+                }
+                if tcp
+                    .write_all(b"250-fake\r\n250 STARTTLS\r\n")
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                let mut plain = tokio::io::BufReader::new(&mut tcp);
+                if read_recorded(&mut plain, &recorded).await.is_none() {
+                    return;
+                }
+                drop(plain);
+                if tcp.write_all(b"220 go ahead\r\n").await.is_err() {
+                    return;
+                }
+            }
+            let Ok(tls) = acceptor.accept(tcp).await else {
+                return;
+            };
+            let mut s = tokio::io::BufReader::new(tls);
+            if matches!(script.security, SecurityMode::ImplicitTls)
+                && s.write_all(b"220 fake ready\r\n").await.is_err()
+            {
+                return;
+            }
+            // Post-TLS EHLO, then the AUTH line.
+            if read_recorded(&mut s, &recorded).await.is_none() {
+                return;
+            }
+            if s.write_all(script.ehlo_response.as_bytes()).await.is_err() {
+                return;
+            }
+            if read_recorded(&mut s, &recorded).await.is_none() {
+                return;
+            }
+            match script.reply {
+                AuthReply::Accept235 => {
+                    if s.write_all(b"235 2.7.0 authenticated\r\n").await.is_err() {
+                        return;
+                    }
+                    loop {
+                        match read_recorded(&mut s, &recorded).await {
+                            None => return,
+                            Some(line) if line.eq_ignore_ascii_case("QUIT") => {
+                                let _ = s.write_all(b"221 2.0.0 bye\r\n").await;
+                                return;
+                            }
+                            Some(_) => {}
+                        }
+                    }
+                }
+                AuthReply::ChallengeThen535 | AuthReply::GarbageChallengeThen535 => {
+                    let challenge = if script.reply == AuthReply::ChallengeThen535 {
+                        b"334 \r\n".as_slice()
+                    } else {
+                        b"334 !!!garbage!!!\r\n".as_slice()
+                    };
+                    if s.write_all(challenge).await.is_err() {
+                        return;
+                    }
+                    // The termination line ("" for XOAUTH2, "AQ==" for
+                    // OAUTHBEARER), then the final rejection.
+                    if read_recorded(&mut s, &recorded).await.is_none() {
+                        return;
+                    }
+                    let _ = s.write_all(b"535 5.7.8 bad credentials\r\n").await;
+                    loop {
+                        if read_recorded(&mut s, &recorded).await.is_none() {
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+        (port, pin, lines, task)
+    }
+
+    async fn connect_oauth_timed(ep: &SmtpEndpoint) -> Result<SmtpSession, SmtpFailure> {
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            SmtpSession::connect_with_auth_timeouts(ep, &oauth_auth(), fast_timeouts()),
+        )
+        .await
+        .expect("SMTP OAuth connect must not hang")
+    }
+
+    fn auth_line_and_next(seen: &[String]) -> (String, String, Option<String>) {
+        let at = seen
+            .iter()
+            .position(|l| l.to_ascii_uppercase().starts_with("AUTH "))
+            .expect("server must see an AUTH line");
+        let line = seen[at].clone();
+        let mut parts = line.split_whitespace();
+        let _ = parts.next();
+        let mechanism = parts.next().expect("mechanism").to_string();
+        let payload = parts.next().expect("base64 payload").to_string();
+        (mechanism, payload, seen.get(at + 1).cloned())
+    }
+
+    fn assert_no_leak(failure: &SmtpFailure, payload: &[u8]) {
+        let shown = format!("{} | {:?} | {:?}", failure.error, failure.error, failure);
+        assert!(!shown.contains(TOKEN), "token leaked: {shown}");
+        assert!(
+            !shown.contains(&STANDARD.encode(payload)),
+            "base64 payload leaked: {shown}"
+        );
+    }
+
+    #[test]
+    fn mechanism_selection_from_ehlo_bits_prefers_oauthbearer() {
+        assert_eq!(
+            select_smtp_oauth_mechanism(smtp_proto::AUTH_OAUTHBEARER | smtp_proto::AUTH_XOAUTH2),
+            Some(ImapSaslMechanism::OAuthBearer)
+        );
+        assert_eq!(
+            select_smtp_oauth_mechanism(smtp_proto::AUTH_XOAUTH2),
+            Some(ImapSaslMechanism::XOAuth2)
+        );
+        assert_eq!(
+            select_smtp_oauth_mechanism(smtp_proto::AUTH_PLAIN | smtp_proto::AUTH_LOGIN),
+            None
+        );
+        assert_eq!(select_smtp_oauth_mechanism(0), None);
+    }
+
+    #[test]
+    fn smtp_auth_debug_redacts_both_secrets() {
+        let oauth = oauth_auth();
+        let shown = format!("{oauth:?}");
+        assert!(shown.contains(USER), "{shown}");
+        assert!(!shown.contains(TOKEN), "token leaked in Debug: {shown}");
+        assert!(shown.contains("<redacted>"), "{shown}");
+
+        let password = SmtpAuth::Password {
+            username: USER.into(),
+            password: "hunter2-secret".into(),
+        };
+        let shown = format!("{password:?}");
+        assert!(
+            !shown.contains("hunter2"),
+            "password leaked in Debug: {shown}"
+        );
+    }
+
+    #[tokio::test]
+    async fn xoauth2_succeeds_over_starttls() {
+        let (port, pin, lines, srv) = server(OauthScript {
+            security: SecurityMode::StartTls,
+            ehlo_response: "250-fake\r\n250-AUTH XOAUTH2\r\n250 8BITMIME\r\n",
+            reply: AuthReply::Accept235,
+            no_starttls: false,
+        })
+        .await;
+        let session = connect_oauth_timed(&ep(port, SecurityMode::StartTls, pin))
+            .await
+            .expect("XOAUTH2 prepare succeeds");
+        drop(session);
+        finish(srv).await;
+
+        let seen = seen(&lines);
+        let (mechanism, payload_b64, _) = auth_line_and_next(&seen);
+        assert_eq!(mechanism, "XOAUTH2", "{seen:?}");
+        assert_eq!(
+            STANDARD.decode(&payload_b64).unwrap(),
+            build_xoauth2_payload(USER, TOKEN).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn oauthbearer_preferred_and_succeeds_over_implicit_tls() {
+        let (port, pin, lines, srv) = server(OauthScript {
+            security: SecurityMode::ImplicitTls,
+            ehlo_response: "250-fake\r\n250-AUTH XOAUTH2 OAUTHBEARER\r\n250 8BITMIME\r\n",
+            reply: AuthReply::Accept235,
+            no_starttls: false,
+        })
+        .await;
+        let session = connect_oauth_timed(&ep(port, SecurityMode::ImplicitTls, pin))
+            .await
+            .expect("OAUTHBEARER prepare succeeds");
+        drop(session);
+        finish(srv).await;
+
+        let seen = seen(&lines);
+        let (mechanism, payload_b64, _) = auth_line_and_next(&seen);
+        assert_eq!(
+            mechanism, "OAUTHBEARER",
+            "standard mechanism preferred: {seen:?}"
+        );
+        assert_eq!(
+            STANDARD.decode(&payload_b64).unwrap(),
+            build_oauthbearer_payload(USER, "127.0.0.1", port, TOKEN).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn xoauth2_334_terminates_empty_then_535_is_reauth_without_leaking() {
+        let (port, pin, lines, srv) = server(OauthScript {
+            security: SecurityMode::StartTls,
+            ehlo_response: "250-fake\r\n250-AUTH XOAUTH2\r\n250 8BITMIME\r\n",
+            reply: AuthReply::ChallengeThen535,
+            no_starttls: false,
+        })
+        .await;
+        let failure = connect_oauth_timed(&ep(port, SecurityMode::StartTls, pin))
+            .await
+            .err()
+            .expect("334 then 535 must fail prepare");
+        finish(srv).await;
+
+        assert_eq!(failure.phase, Phase::Prepare);
+        assert!(
+            matches!(failure.error, ProviderError::ReauthenticationRequired(_)),
+            "535 after termination is a credential rejection, got {:?}",
+            failure.error
+        );
+        assert!(
+            failure.reply.is_none(),
+            "OAuth failures carry no server reply"
+        );
+        assert_no_leak(&failure, &build_xoauth2_payload(USER, TOKEN).unwrap());
+
+        let seen = seen(&lines);
+        let (_, _, termination) = auth_line_and_next(&seen);
+        assert_eq!(
+            termination.as_deref(),
+            Some(""),
+            "XOAUTH2 termination is an empty line: {seen:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn oauthbearer_334_terminates_aq_then_535_is_reauth() {
+        let (port, pin, lines, srv) = server(OauthScript {
+            security: SecurityMode::ImplicitTls,
+            ehlo_response: "250-fake\r\n250-AUTH OAUTHBEARER\r\n250 8BITMIME\r\n",
+            reply: AuthReply::ChallengeThen535,
+            no_starttls: false,
+        })
+        .await;
+        let failure = connect_oauth_timed(&ep(port, SecurityMode::ImplicitTls, pin))
+            .await
+            .err()
+            .expect("334 then 535 must fail prepare");
+        finish(srv).await;
+
+        assert!(
+            matches!(failure.error, ProviderError::ReauthenticationRequired(_)),
+            "got {:?}",
+            failure.error
+        );
+        assert_no_leak(
+            &failure,
+            &build_oauthbearer_payload(USER, "127.0.0.1", port, TOKEN).unwrap(),
+        );
+        let seen = seen(&lines);
+        let (_, _, termination) = auth_line_and_next(&seen);
+        assert_eq!(
+            termination.as_deref(),
+            Some("AQ=="),
+            "OAUTHBEARER termination is base64 of \\x01: {seen:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn malformed_334_challenge_still_terminates_and_reauths() {
+        let (port, pin, lines, srv) = server(OauthScript {
+            security: SecurityMode::StartTls,
+            ehlo_response: "250-fake\r\n250-AUTH OAUTHBEARER\r\n250 8BITMIME\r\n",
+            reply: AuthReply::GarbageChallengeThen535,
+            no_starttls: false,
+        })
+        .await;
+        let failure = connect_oauth_timed(&ep(port, SecurityMode::StartTls, pin))
+            .await
+            .err()
+            .expect("malformed challenge then 535 must fail prepare");
+        finish(srv).await;
+
+        assert!(
+            matches!(failure.error, ProviderError::ReauthenticationRequired(_)),
+            "got {:?}",
+            failure.error
+        );
+        let shown = format!("{:?}", failure.error);
+        assert!(!shown.contains("garbage"), "challenge text echoed: {shown}");
+        assert_no_leak(
+            &failure,
+            &build_oauthbearer_payload(USER, "127.0.0.1", port, TOKEN).unwrap(),
+        );
+        let seen = seen(&lines);
+        let (_, _, termination) = auth_line_and_next(&seen);
+        assert_eq!(termination.as_deref(), Some("AQ=="), "{seen:?}");
+    }
+
+    #[tokio::test]
+    async fn unsupported_smtp_mechanism_is_refused_before_auth() {
+        let (port, pin, lines, srv) = server(OauthScript {
+            security: SecurityMode::StartTls,
+            ehlo_response: "250-fake\r\n250-AUTH PLAIN LOGIN\r\n250 8BITMIME\r\n",
+            reply: AuthReply::Accept235,
+            no_starttls: false,
+        })
+        .await;
+        let failure = connect_oauth_timed(&ep(port, SecurityMode::StartTls, pin))
+            .await
+            .err()
+            .expect("no advertised OAuth mechanism must refuse");
+        finish(srv).await;
+
+        assert_eq!(failure.phase, Phase::Prepare);
+        assert!(
+            matches!(failure.error, ProviderError::InvalidOperation(_)),
+            "unsupported OAuth mechanism is an invalid-operation refusal \
+             (matching IMAP), not a credential rejection, got {:?}",
+            failure.error
+        );
+        assert!(
+            !matches!(failure.error, ProviderError::ReauthenticationRequired(_)),
+            "no mechanism advertised must not demand reauthentication: {:?}",
+            failure.error
+        );
+        let seen = seen(&lines);
+        assert!(
+            !seen
+                .iter()
+                .any(|l| l.to_ascii_uppercase().starts_with("AUTH ")),
+            "no AUTH may be sent: {seen:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_starttls_is_refused_before_oauth() {
+        let (port, pin, lines, srv) = server(OauthScript {
+            security: SecurityMode::StartTls,
+            ehlo_response: "250-fake\r\n250-AUTH XOAUTH2\r\n250 8BITMIME\r\n",
+            reply: AuthReply::Accept235,
+            no_starttls: true,
+        })
+        .await;
+        let failure = connect_oauth_timed(&ep(port, SecurityMode::StartTls, pin))
+            .await
+            .err()
+            .expect("missing STARTTLS must refuse");
+        finish(srv).await;
+
+        assert_eq!(failure.phase, Phase::Prepare);
+        assert!(
+            matches!(failure.error, ProviderError::TransientTransport(_)),
+            "MissingStartTls keeps its transport mapping, got {:?}",
+            failure.error
+        );
+        let seen = seen(&lines);
+        assert!(
+            seen.iter()
+                .any(|l| l.to_ascii_uppercase().starts_with("EHLO")),
+            "plaintext EHLO (allowed) happened: {seen:?}"
+        );
+        assert!(
+            !seen
+                .iter()
+                .any(|l| l.to_ascii_uppercase().starts_with("AUTH ")),
+            "no credential in the clear: {seen:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_smtp_with_auth_succeeds_and_quits_without_sending() {
+        let (port, pin, lines, srv) = server(OauthScript {
+            security: SecurityMode::StartTls,
+            ehlo_response: "250-fake\r\n250-AUTH XOAUTH2\r\n250 8BITMIME\r\n",
+            reply: AuthReply::Accept235,
+            no_starttls: false,
+        })
+        .await;
+        test_smtp_with_auth(
+            "127.0.0.1",
+            port,
+            SecurityMode::StartTls,
+            Some(pin),
+            &oauth_auth(),
+        )
+        .await
+        .expect("OAuth dry-run succeeds");
+        finish(srv).await;
+
+        let seen = seen(&lines);
+        assert!(
+            seen.iter().any(|l| l.eq_ignore_ascii_case("QUIT")),
+            "{seen:?}"
+        );
+        for command in ["MAIL FROM", "RCPT TO", "DATA"] {
+            assert!(
+                !seen
+                    .iter()
+                    .any(|l| l.to_ascii_uppercase().starts_with(command)),
+                "dry-run must not submit mail: {seen:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn oauth_invalid_input_is_refused_before_any_connection() {
+        // A listener nobody should ever connect to: invalid OAuth input is
+        // refused pre-IO, so no connection attempt may arrive and zero bytes
+        // can have been written anywhere.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let bad_token = "tok\u{1}en";
+        let bad_auth = SmtpAuth::OAuth {
+            username: USER.into(),
+            access_token: bad_token.into(),
+        };
+        let endpoint = SmtpEndpoint {
+            host: "127.0.0.1".into(),
+            port,
+            security: SecurityMode::StartTls,
+            pinned: None,
+        };
+        let failure = tokio::time::timeout(
+            Duration::from_secs(5),
+            SmtpSession::connect_with_auth_timeouts(&endpoint, &bad_auth, fast_timeouts()),
+        )
+        .await
+        .expect("invalid OAuth input must be refused promptly")
+        .err()
+        .expect("a control character in the access token must refuse");
+
+        assert_eq!(failure.phase, Phase::Prepare);
+        assert!(
+            matches!(failure.error, ProviderError::InvalidOperation(_)),
+            "pre-IO validation is an invalid operation, got {:?}",
+            failure.error
+        );
+        let shown = format!("{} | {:?}", failure.error, failure.error);
+        assert!(
+            !shown.contains(bad_token),
+            "rejection must never echo the token: {shown}"
+        );
+
+        let accepted = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
+        assert!(
+            accepted.is_err(),
+            "invalid OAuth input must be refused before any connection attempt"
+        );
+    }
+}

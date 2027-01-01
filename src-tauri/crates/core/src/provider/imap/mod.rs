@@ -50,7 +50,9 @@ mod write;
 // Connection layer and certificate pinning, used by account setup.
 #[cfg(test)]
 pub use connection::ConnectionRole;
-pub use connection::{CertificateProbe, ConnectionConfig, ImapConnectionManager};
+pub use connection::{
+    CertificateProbe, ConnectionConfig, ImapConnectionManager, ImapSaslMechanism, ImapWireAuth,
+};
 pub use session::{with_session, ImapSession};
 #[cfg(any(test, feature = "test-support"))]
 pub use tls::CertificateInfo;
@@ -64,9 +66,11 @@ pub use settings::{
     AttachmentDownloadMode, Identity, ImapAccountSettings, ImapAuthMethod, LabelStorage,
     SecurityMode,
 };
-pub use setup::{connect_with_settings, plain_language, probe_imap_certificate, test_imap};
+pub use setup::{
+    connect_with_settings, plain_language, probe_imap_certificate, test_imap, test_imap_with_auth,
+};
 pub use smtp::validate_envelope_address;
-pub use smtp::{probe_smtp_certificate, test_smtp};
+pub use smtp::{probe_smtp_certificate, test_smtp, test_smtp_with_auth, SmtpAuth};
 // Mailbox-discovery surface: the mapping types the frontend renders and the
 // discovery/create orchestration.
 pub use mailboxes::{create_mailbox_tolerant, discover_and_persist, MailboxMapping, MailboxRole};

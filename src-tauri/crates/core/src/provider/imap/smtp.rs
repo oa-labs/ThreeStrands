@@ -46,6 +46,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use smtp_proto::Response;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -237,7 +238,32 @@ pub async fn test_smtp(
     username: &str,
     password: &str,
 ) -> Result<(), ProviderError> {
-    let probe = smtp_dry_run(host, port, security, pinned, username, password);
+    test_smtp_with_auth(
+        host,
+        port,
+        security,
+        pinned,
+        &SmtpAuth::Password {
+            username: username.to_string(),
+            password: password.to_string(),
+        },
+    )
+    .await
+}
+
+/// [`test_smtp`] with either credential kind. For OAuth the exchange runs
+/// over verified TLS with the advertised `OAUTHBEARER`/`XOAUTH2` mechanism
+/// (see [`SmtpSession::connect_with_auth`]); a rejection maps to
+/// [`ProviderError::ReauthenticationRequired`] with no token material in the
+/// error.
+pub async fn test_smtp_with_auth(
+    host: &str,
+    port: u16,
+    security: SecurityMode,
+    pinned: Option<Sha256Fingerprint>,
+    auth: &SmtpAuth,
+) -> Result<(), ProviderError> {
+    let probe = smtp_dry_run_with_auth(host, port, security, pinned, auth);
     match tokio::time::timeout(SMTP_PROBE_TIMEOUT, probe).await {
         Ok(result) => result,
         Err(_) => Err(ProviderError::TransientTransport(
@@ -246,13 +272,12 @@ pub async fn test_smtp(
     }
 }
 
-async fn smtp_dry_run(
+async fn smtp_dry_run_with_auth(
     host: &str,
     port: u16,
     security: SecurityMode,
     pinned: Option<Sha256Fingerprint>,
-    username: &str,
-    password: &str,
+    auth: &SmtpAuth,
 ) -> Result<(), ProviderError> {
     let endpoint = SmtpEndpoint {
         host: host.into(),
@@ -260,11 +285,7 @@ async fn smtp_dry_run(
         security,
         pinned,
     };
-    let credentials = SmtpCredentials {
-        username: username.into(),
-        password: password.into(),
-    };
-    let mut session = SmtpSession::connect(&endpoint, &credentials)
+    let mut session = SmtpSession::connect_with_auth(&endpoint, auth)
         .await
         .map_err(|failure| failure.error)?;
     session.best_effort_quit().await;
@@ -573,6 +594,72 @@ impl std::fmt::Debug for SmtpCredentials {
     }
 }
 
+/// SMTP authentication for one submission: a username/password pair (the
+/// existing built-in `mail-send` negotiation) or an OAuth2 access token
+/// (driven manually over `client.cmd()`, because `mail-send`'s built-in
+/// `Credentials::new_oauth_from_token` omits the RFC 7628 GS2 header and its
+/// `auth()` loop re-challenges instead of terminating error challenges).
+///
+/// [`SmtpCredentials`] is unchanged, so every existing password caller keeps
+/// working; [`SmtpSession::connect`] delegates here via
+/// [`SmtpAuth::from_credentials`]. The secret is redacted from `Debug`.
+#[derive(Clone, PartialEq, Eq)]
+pub enum SmtpAuth {
+    Password {
+        username: String,
+        password: String,
+    },
+    OAuth {
+        username: String,
+        access_token: String,
+    },
+}
+
+impl SmtpAuth {
+    pub fn from_credentials(creds: &SmtpCredentials) -> Self {
+        Self::Password {
+            username: creds.username.clone(),
+            password: creds.password.clone(),
+        }
+    }
+
+    pub fn username(&self) -> &str {
+        match self {
+            Self::Password { username, .. } | Self::OAuth { username, .. } => username,
+        }
+    }
+}
+
+impl std::fmt::Debug for SmtpAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Password { username, .. } => f
+                .debug_struct("Password")
+                .field("username", username)
+                .field("password", &"<redacted>")
+                .finish(),
+            Self::OAuth { username, .. } => f
+                .debug_struct("OAuth")
+                .field("username", username)
+                .field("access_token", &"<redacted>")
+                .finish(),
+        }
+    }
+}
+
+/// Pick the OAuth mechanism to use from an EHLO response's advertised AUTH
+/// mechanisms (the `smtp-proto` bitflags): `OAUTHBEARER` (RFC 7628) is
+/// preferred when both are offered; `None` when the server offers neither.
+pub fn select_smtp_oauth_mechanism(auth_mechanisms: u64) -> Option<connection::ImapSaslMechanism> {
+    if auth_mechanisms & smtp_proto::AUTH_OAUTHBEARER != 0 {
+        Some(connection::ImapSaslMechanism::OAuthBearer)
+    } else if auth_mechanisms & smtp_proto::AUTH_XOAUTH2 != 0 {
+        Some(connection::ImapSaslMechanism::XOAuth2)
+    } else {
+        None
+    }
+}
+
 /// A server reply, preserved for the UI: the numeric code and the sanitised,
 /// length-capped text. Keeping both lets a later run show "553 ... names the
 /// identity" verbatim.
@@ -710,6 +797,45 @@ impl SmtpSession {
         creds: &SmtpCredentials,
         timeouts: SmtpTimeouts,
     ) -> Result<SmtpSession, SmtpFailure> {
+        Self::connect_with_auth_timeouts(endpoint, &SmtpAuth::from_credentials(creds), timeouts)
+            .await
+    }
+
+    /// [`connect`](Self::connect) with either credential kind. Password auth
+    /// keeps the original built-in negotiation; OAuth connects verified TLS +
+    /// EHLO with NO built-in credentials and runs the 2-step SASL exchange
+    /// manually (see [`connect_oauth`](Self::connect_oauth)).
+    pub async fn connect_with_auth(
+        endpoint: &SmtpEndpoint,
+        auth: &SmtpAuth,
+    ) -> Result<SmtpSession, SmtpFailure> {
+        Self::connect_with_auth_timeouts(endpoint, auth, SmtpTimeouts::default()).await
+    }
+
+    /// [`connect_with_auth`](Self::connect_with_auth) with explicit timeouts
+    /// (tests).
+    pub async fn connect_with_auth_timeouts(
+        endpoint: &SmtpEndpoint,
+        auth: &SmtpAuth,
+        timeouts: SmtpTimeouts,
+    ) -> Result<SmtpSession, SmtpFailure> {
+        match auth {
+            SmtpAuth::Password { username, password } => {
+                Self::connect_password(endpoint, username, password, timeouts).await
+            }
+            SmtpAuth::OAuth {
+                username,
+                access_token,
+            } => Self::connect_oauth(endpoint, username, access_token, timeouts).await,
+        }
+    }
+
+    async fn connect_password(
+        endpoint: &SmtpEndpoint,
+        username: &str,
+        password: &str,
+        timeouts: SmtpTimeouts,
+    ) -> Result<SmtpSession, SmtpFailure> {
         let connector = pinned_tls_connector(endpoint.pinned);
         let mut builder = mail_send::SmtpClientBuilder::new(endpoint.host.clone(), endpoint.port)
             .map_err(|e| SmtpFailure {
@@ -721,8 +847,8 @@ impl SmtpSession {
             .helo_host(ehlo_name())
             .timeout(timeouts.connect)
             .credentials(mail_send::Credentials::new(
-                creds.username.clone(),
-                creds.password.clone(),
+                username.to_string(),
+                password.to_string(),
             ));
         builder.tls_connector = connector;
 
@@ -734,14 +860,7 @@ impl SmtpSession {
                 // under the (longer) COMMAND ceiling, or a slow-but-healthy
                 // server would be reported as a failure at the connect limit.
                 client.timeout = timeouts.command;
-                let proton_bridge = super::signing_route::local(&endpoint.host)
-                    && client
-                        .stream
-                        .get_ref()
-                        .1
-                        .peer_certificates()
-                        .and_then(|chain| chain.first())
-                        .is_some_and(super::signing_route::observe);
+                let proton_bridge = observe_proton_bridge(&client, &endpoint.host);
                 Ok(SmtpSession {
                     client,
                     timeouts,
@@ -753,6 +872,133 @@ impl SmtpSession {
                 error: map_connect_error(&e),
                 reply: connect_reply(&e),
             }),
+        }
+    }
+
+    /// OAuth prepare phase: verified TLS + EHLO via `mail-send` WITHOUT
+    /// built-in credentials (`say_ehlo(false)`, so the builder stops after
+    /// the TLS upgrade), pick the advertised `OAUTHBEARER`/`XOAUTH2` from the
+    /// [`EhloResponse`](smtp_proto::EhloResponse), then run the 2-step AUTH
+    /// exchange over `client.cmd()`:
+    ///
+    /// 1. `AUTH <mech> <base64(payload)>` — `235` authenticates.
+    /// 2. `334` is an error challenge: terminate it EXACTLY once (empty line
+    ///    `\r\n` for XOAUTH2, `AQ==\r\n` — base64 of `\x01` — for OAUTHBEARER)
+    ///    and read the final verdict. Any final non-235 (the usual `535`), or
+    ///    any other reply to the AUTH command (including after a malformed
+    ///    challenge), maps to [`ProviderError::ReauthenticationRequired`]
+    ///    with a FIXED message — no server text, token or payload is ever
+    ///    interpolated, and `reply` stays `None`.
+    ///
+    /// When the server advertises NEITHER mechanism there is no credential
+    /// rejection to re-authenticate against, so that refusal is
+    /// [`ProviderError::InvalidOperation`] (matching the IMAP path), never
+    /// `ReauthenticationRequired`; the latter is reserved for actual
+    /// 535/credential rejections and malformed challenges.
+    ///
+    /// (mail-send's built-in `auth()` loops up to 3 times on `334` instead of
+    /// terminating, which is why this exchange is driven by hand.)
+    async fn connect_oauth(
+        endpoint: &SmtpEndpoint,
+        username: &str,
+        access_token: &str,
+        timeouts: SmtpTimeouts,
+    ) -> Result<SmtpSession, SmtpFailure> {
+        let prepare = |error: ProviderError| SmtpFailure {
+            phase: Phase::Prepare,
+            error,
+            reply: None,
+        };
+        // Refuse un-wireable inputs before any network I/O; the payload
+        // builder re-checks once the mechanism is known.
+        connection::validate_oauth_inputs(username, &endpoint.host, access_token)
+            .map_err(prepare)?;
+
+        let connector = pinned_tls_connector(endpoint.pinned);
+        let mut builder = mail_send::SmtpClientBuilder::new(endpoint.host.clone(), endpoint.port)
+            .map_err(|e| {
+                prepare(ProviderError::InvalidOperation(format!(
+                    "invalid SMTP host: {e}"
+                )))
+            })?
+            .implicit_tls(matches!(endpoint.security, SecurityMode::ImplicitTls))
+            .helo_host(ehlo_name())
+            .timeout(timeouts.connect)
+            .say_ehlo(false);
+        builder.tls_connector = connector;
+
+        let mut client = builder.connect().await.map_err(|e| SmtpFailure {
+            phase: Phase::Prepare,
+            error: map_connect_error(&e),
+            reply: connect_reply(&e),
+        })?;
+        // As in the password path: the CONNECT ceiling governed the
+        // handshake; envelope/AUTH commands run under the COMMAND ceiling.
+        client.timeout = timeouts.command;
+        let finish = |client: mail_send::SmtpClient<TlsStream<TcpStream>>| SmtpSession {
+            proton_bridge: observe_proton_bridge(&client, &endpoint.host),
+            client,
+            timeouts,
+        };
+
+        // EHLO over TLS to learn the advertised AUTH mechanisms.
+        let ehlo = client
+            .capabilities(ehlo_name(), false)
+            .await
+            .map_err(|e| SmtpFailure {
+                phase: Phase::Prepare,
+                error: map_connect_error(&e),
+                reply: connect_reply(&e),
+            })?;
+        let Some(mechanism) = select_smtp_oauth_mechanism(ehlo.auth_mechanisms) else {
+            return Err(prepare(ProviderError::InvalidOperation(
+                "the SMTP server does not advertise AUTH OAUTHBEARER or \
+                 AUTH XOAUTH2; refusing OAuth login"
+                    .into(),
+            )));
+        };
+        let payload = connection::build_sasl_payload(
+            mechanism,
+            username,
+            &endpoint.host,
+            endpoint.port,
+            access_token,
+        )
+        .map_err(prepare)?;
+        let encoded = BASE64_STANDARD.encode(&payload);
+        let rejected = || {
+            prepare(ProviderError::ReauthenticationRequired(
+                "the SMTP server rejected the OAuth credentials".into(),
+            ))
+        };
+
+        let first = client
+            .cmd(format!("AUTH {} {}\r\n", mechanism.as_str(), encoded).as_bytes())
+            .await
+            .map_err(|e| SmtpFailure {
+                phase: Phase::Prepare,
+                error: map_connect_error(&e),
+                reply: connect_reply(&e),
+            })?;
+        match first.code {
+            235 => Ok(finish(client)),
+            334 => {
+                let termination: &[u8] = match mechanism {
+                    connection::ImapSaslMechanism::XOAuth2 => b"\r\n",
+                    connection::ImapSaslMechanism::OAuthBearer => b"AQ==\r\n",
+                };
+                let final_reply = client.cmd(termination).await.map_err(|e| SmtpFailure {
+                    phase: Phase::Prepare,
+                    error: map_connect_error(&e),
+                    reply: connect_reply(&e),
+                })?;
+                if final_reply.code == 235 {
+                    Ok(finish(client))
+                } else {
+                    Err(rejected())
+                }
+            }
+            _ => Err(rejected()),
         }
     }
 
@@ -972,6 +1218,20 @@ fn classify_rcpt_rejection(rcpt: &str, reply: &SmtpReply) -> ProviderError {
             reply.summary()
         ))
     }
+}
+
+/// Whether this TLS connection came through a local Proton Bridge (whose
+/// certificate the signing-route observer records). Shared by the password
+/// and OAuth prepare paths so both detect it identically.
+fn observe_proton_bridge(client: &mail_send::SmtpClient<TlsStream<TcpStream>>, host: &str) -> bool {
+    super::signing_route::local(host)
+        && client
+            .stream
+            .get_ref()
+            .1
+            .peer_certificates()
+            .and_then(|chain| chain.first())
+            .is_some_and(super::signing_route::observe)
 }
 
 /// Map a mail-send connect error to a [`ProviderError`] class. AUTH failure is
