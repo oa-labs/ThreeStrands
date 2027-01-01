@@ -11,6 +11,7 @@ use crate::provider::{
 use crate::{imap_diagnostics, mail_work, mime::RawMessage};
 
 use crate::db::imap::MailboxLocation;
+use crate::provider::imap::connection::BackfillUidSnapshot;
 use crate::provider::imap::delta::MailboxDelta;
 use crate::provider::imap::fetch::{
     cache_bodies_with_overflow, fetch_identity_index, fetch_partial_or_fallback,
@@ -89,6 +90,11 @@ struct MailboxSweepFacts {
 struct MailboxSweepDecision {
     skip: bool,
     counters_unchanged: bool,
+    /// Whether the periodic full-sweep cadence is due this round. A due
+    /// sweep compares every local UID live, so it defeats the pure-arrival
+    /// fast path (but not the CONDSTORE unchanged-counters shortcut's own
+    /// gating, which rides `changed_since`).
+    sweep_due: bool,
     /// CONDSTORE watermark for an incremental flag fetch.
     changed_since: Option<i64>,
     new_last_sweep_at: i64,
@@ -186,9 +192,68 @@ fn decide_mailbox_sweep(facts: &MailboxSweepFacts) -> MailboxSweepDecision {
     MailboxSweepDecision {
         skip: nothing_owed && unchanged,
         counters_unchanged,
+        sweep_due,
         changed_since,
         new_last_sweep_at,
     }
+}
+
+/// Whether this round's counter move can only be pure contiguous arrivals,
+/// so the server's UIDs are the local ones plus a `UID <stored_uidnext>:*`
+/// probe — no window search and no retained-UID liveness searches. Returns
+/// the stored `(exists, uidnext)` the probe is anchored on when eligible.
+///
+/// Every condition must hold:
+/// * no UIDVALIDITY reset, no incomplete chunked backfill, no expired pins
+///   (each already forces its own fuller round);
+/// * the counters actually moved (`!counters_unchanged`);
+/// * no periodic sweep due (the sweep is the safety net that re-checks
+///   every local UID live, so a due sweep always takes the full path);
+/// * the stored counters exist with `stored_uidnext > 0`, both server
+///   counters advanced, and they advanced by the SAME amount
+///   (`server_exists - stored_exists == server_uidnext - stored_uidnext`):
+///   a mixed arrival+expunge moves UIDNEXT more than EXISTS and is rejected
+///   here without spending the probe round-trip;
+/// * local coverage: the local view knows the stored mailbox — some local
+///   UID exists unless the stored mailbox was empty, every local UID is
+///   below `stored_uidnext` (nothing past the stored watermark was somehow
+///   already acquired), and an evicting mailbox holds at least
+///   `min(stored_exists, window)` locals (its full window), so chaining the
+///   locals with the arrivals reproduces the server's UID set exactly: the
+///   unacquired remainder is precisely the `beyond_window` tail.
+fn pure_arrival_eligible<V>(
+    uidvalidity_changed: bool,
+    backfill_incomplete: bool,
+    has_expired_pins: bool,
+    counters_unchanged: bool,
+    sweep_due: bool,
+    stored: Option<(i64, i64, i64)>,
+    server_exists: i64,
+    server_uidnext: i64,
+    by_uid: &HashMap<u32, V>,
+    limits: &SyncLimits,
+) -> Option<(i64, i64)> {
+    if uidvalidity_changed
+        || backfill_incomplete
+        || has_expired_pins
+        || counters_unchanged
+        || sweep_due
+    {
+        return None;
+    }
+    let (stored_exists, stored_uidnext, _) = stored?;
+    let stored_uidnext_u32 = u32::try_from(stored_uidnext).ok()?;
+    if stored_uidnext == 0
+        || server_uidnext <= stored_uidnext
+        || server_exists <= stored_exists
+        || server_exists - stored_exists != server_uidnext - stored_uidnext
+    {
+        return None;
+    }
+    let coverage = (stored_exists == 0 || !by_uid.is_empty())
+        && by_uid.keys().max().copied().unwrap_or(0) < stored_uidnext_u32
+        && (!limits.evicts || by_uid.len() >= (stored_exists as usize).min(limits.mailbox_window));
+    coverage.then_some((stored_exists, stored_uidnext))
 }
 
 /// Drain a chunked mailbox's still-unacquired UIDs (ascending) to the
@@ -1302,6 +1367,7 @@ impl ImapProvider {
         }
         let MailboxSweepDecision {
             counters_unchanged,
+            sweep_due,
             changed_since,
             new_last_sweep_at,
             ..
@@ -1399,9 +1465,48 @@ impl ImapProvider {
 
         // 3. The server's UIDs. With CONDSTORE and unchanged EXISTS/UIDNEXT
         // no message arrived or was expunged since the last round, so the
-        // local UIDs are the server's. Otherwise search only the newest window
-        // by sequence number, plus a liveness check for retained locations
-        // below it — never `UID SEARCH ALL` over the whole mailbox.
+        // local UIDs are the server's. A chunked backfill whose counters are
+        // unchanged reuses the UID list cached by its first round. A pure
+        // contiguous-arrival move (see `pure_arrival_eligible`) probes only
+        // `UID <stored_uidnext>:*` and chains the arrivals onto the local
+        // UIDs. Otherwise search only the newest window by sequence number,
+        // plus a liveness check for retained locations below it — never
+        // `UID SEARCH ALL` over the whole mailbox.
+        let mut retained: Vec<u32> = effective_pins.iter().copied().collect();
+        if !limits.evicts && !uidvalidity_changed {
+            retained.extend(by_uid.keys().copied());
+        }
+        // Chunked-backfill cache: only an incomplete backfill with unchanged
+        // counters can reuse the list an earlier round discovered; any
+        // arrival mid-backfill moves the counters and misses here.
+        let backfill_cached = if is_chunked
+            && backfill_incomplete
+            && !uidvalidity_changed
+            && !has_expired_pins
+            && counters_unchanged
+        {
+            self.backfill_uid_cache.get_if_matching(
+                mailbox,
+                server_uidvalidity,
+                server_exists,
+                server_uidnext,
+                limits.mailbox_window,
+            )
+        } else {
+            None
+        };
+        let pure_arrival = pure_arrival_eligible(
+            uidvalidity_changed,
+            backfill_incomplete,
+            has_expired_pins,
+            counters_unchanged,
+            sweep_due,
+            stored,
+            server_exists,
+            server_uidnext,
+            &by_uid,
+            &limits,
+        );
         let (server_uids, beyond_window) = if changed_since.is_some()
             && counters_unchanged
             && !backfill_incomplete
@@ -1410,11 +1515,34 @@ impl ImapProvider {
             let uids: Vec<u32> = by_uid.keys().copied().collect();
             let beyond = (server_exists as usize).saturating_sub(uids.len());
             (uids, beyond)
-        } else {
-            let mut retained: Vec<u32> = effective_pins.iter().copied().collect();
-            if !limits.evicts && !uidvalidity_changed {
-                retained.extend(by_uid.keys().copied());
+        } else if let Some(cached) = backfill_cached {
+            cached
+        } else if let Some((stored_exists, stored_uidnext)) = pure_arrival {
+            // RFC 3501 `n:*` trap: when no UID >= n exists the server
+            // answers with the highest UID BELOW n, so filter the probe
+            // reply to genuine arrivals before counting them.
+            let mut arrivals: Vec<u32> = session
+                .uid_search(&format!("UID {}:*", stored_uidnext))
+                .await?
+                .into_iter()
+                .filter(|uid| *uid >= stored_uidnext as u32)
+                .collect();
+            arrivals.sort_unstable();
+            arrivals.dedup();
+            if stored_exists + arrivals.len() as i64 == server_exists {
+                let mut uids: Vec<u32> = by_uid.keys().copied().chain(arrivals).collect();
+                uids.sort_unstable();
+                uids.dedup();
+                let beyond = (server_exists as usize).saturating_sub(limits.mailbox_window);
+                (uids, beyond)
+            } else {
+                // The probe disagrees with the counters (e.g. the trap
+                // reply): fall back to the full live discovery so no
+                // expunge or arrival is missed.
+                self.live_server_uids(session, status.exists, limits.mailbox_window, &retained)
+                    .await?
             }
+        } else {
             self.live_server_uids(session, status.exists, limits.mailbox_window, &retained)
                 .await?
         };
@@ -1498,13 +1626,16 @@ impl ImapProvider {
         // fell beyond the window unseen. We record it in the SAME round, so the
         // cadence gate above reads an accurate pending flag next poll.
         let mut sent_backfill_write: Option<Option<i64>> = None;
+        // Set by the chunked block below; read after the commit to decide
+        // whether this round's UID list stays cached for the next chunk.
+        let mut remaining_after_chunk = 0usize;
         if is_chunked {
             let budget = self
                 .sent_round_budget
                 .unwrap_or(policy::SENT_ROUND_MESSAGES);
             // After this chunk, is anything still unacquired in-window? If
             // this round takes every remaining new UID, complete (NULL).
-            let remaining_after_chunk = drain_chunked_acquisition(&mut delta.new_uids, budget);
+            remaining_after_chunk = drain_chunked_acquisition(&mut delta.new_uids, budget);
             if remaining_after_chunk == 0 {
                 // Nothing left to acquire in-window: backfill complete (NULL).
                 sent_backfill_write = Some(None);
@@ -1595,7 +1726,7 @@ impl ImapProvider {
         // later by the engine to normalize the committed messages.
         let (mut outcome, message_tokens) = self.thread_new_messages(threading_inputs).await?;
         let store = self.store.clone();
-        mail_work::run(move || {
+        let generation = mail_work::run(move || {
             outcome.assignments.extend(gmail_threads);
 
             // Resolve each message's thread id after this round's assignments, so
@@ -1666,7 +1797,28 @@ impl ImapProvider {
             store.prune_journal().map_err(db_err)?;
             Ok(generation)
         })
-        .await
+        .await?;
+
+        // The commit landed, so the backfill cache may follow it: while a
+        // chunked backfill still has rounds owed, cache this round's UID
+        // list under its counters for the next chunk; otherwise drop any
+        // entry (backfill complete, or a mailbox that is not chunked).
+        if is_chunked && remaining_after_chunk > 0 {
+            self.backfill_uid_cache.store(
+                mailbox.to_owned(),
+                BackfillUidSnapshot {
+                    uidvalidity: server_uidvalidity,
+                    exists: server_exists,
+                    uidnext: server_uidnext,
+                    window: limits.mailbox_window,
+                    server_uids: server_uids.clone(),
+                    beyond_window,
+                },
+            );
+        } else {
+            self.backfill_uid_cache.remove(mailbox);
+        }
+        Ok(generation)
     }
 
     /// Ingest a list of UIDs in one mailbox: for each UID run the SAME identity

@@ -768,6 +768,7 @@ fn provider_with_database(
         search_deadline_override: None,
         thread_state_loads: Default::default(),
         drafts_list_cache: Default::default(),
+        backfill_uid_cache: Default::default(),
     };
     (provider, store)
 }
@@ -3456,8 +3457,9 @@ async fn a_failure_mid_sent_chunk_loses_nothing_and_acquires_nothing_twice() {
 /// (d) Cadence gating does NOT skip Sent while the backfill is pending even
 /// when EXISTS/UIDNEXT are unchanged; once complete, the normal cadence
 /// skip resumes. (The engine drives several polls per `sync_with`, so this
-/// compares SEARCH activity while pending vs. after completion rather than
-/// per-call counts.)
+/// compares acquired progress while pending rather than per-call counts.
+/// Later chunks reuse the cached UID list, so a pending round may run zero
+/// UID SEARCHes — it must still ACQUIRE.)
 #[tokio::test]
 async fn cadence_does_not_skip_sent_while_backfill_pending_then_resumes() {
     let mut mb = FakeMailbox::new(100);
@@ -3478,10 +3480,12 @@ async fn cadence_does_not_skip_sent_while_backfill_pending_then_resumes() {
         "backfill still pending after baseline"
     );
 
-    // While pending, each sync_with keeps SEARCHing Sent (not skipped),
+    // While pending, each sync_with keeps ACQUIRING Sent (not skipped),
     // because EXISTS/UIDNEXT unchanged does not mean the window is fully
-    // acquired. Drive to completion, confirming SEARCH count rises.
-    let mut prev_searches = mailbox.lock().unwrap().counts("Sent").0;
+    // acquired. Drive to completion, confirming the acquired set grows.
+    // (UID SEARCH counts no longer rise: chunks after the first reuse the
+    // BackfillUidCache instead of searching again.)
+    let mut prev_len = sent_uids(&store).len();
     for _ in 0..10 {
         if sent_marker(&store).is_none() {
             break;
@@ -3489,12 +3493,12 @@ async fn cadence_does_not_skip_sent_while_backfill_pending_then_resumes() {
         crate::sync::sync_with(db, "me@example.com", &provider)
             .await
             .unwrap();
-        let searches = mailbox.lock().unwrap().counts("Sent").0;
+        let acquired = sent_uids(&store).len();
         assert!(
-            searches > prev_searches,
+            acquired > prev_len,
             "a pending Sent backfill is NOT skipped by cadence"
         );
-        prev_searches = searches;
+        prev_len = acquired;
     }
     assert_eq!(sent_uids(&store), vec![1, 2, 3, 4], "all acquired");
     assert!(sent_marker(&store).is_none(), "complete now");

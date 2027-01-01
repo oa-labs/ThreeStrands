@@ -373,3 +373,310 @@ async fn all_mail_label_changes_under_condstore_are_seen_on_the_next_poll() {
     );
     assert_eq!(all_mail_labels(&store), vec!["Projects".to_string()]);
 }
+
+// =====================================================================
+// Pure-arrival fast path and the chunked-backfill UID cache.
+// =====================================================================
+
+/// The window for Sent in these tests (no `folder_window_override`).
+fn sent_window() -> usize {
+    SyncLimits::for_class(policy::SyncWindowClass::Sent).mailbox_window
+}
+
+#[tokio::test]
+async fn pure_arrival_without_condstore_probes_only_the_stored_uidnext() {
+    let mut mailbox = FakeMailbox::new(100);
+    for index in 0..5 {
+        mailbox.add(&[], &message(&format!("<p{index}@arrival>"), "Hello", ""));
+    }
+    let server = Arc::new(Mutex::new(mailbox));
+    let (mut provider, store) = provider_with(server.clone());
+    provider.limits = SyncLimits {
+        mailbox_window: 3,
+        ..SyncLimits::inbox()
+    };
+    provider.refresh_all().await.unwrap();
+    assert_eq!(uids_of(&store, "INBOX"), vec![3, 4, 5]);
+    let searches = server.lock().unwrap().search_log.clone();
+    take_log(&searches, "INBOX");
+
+    server
+        .lock()
+        .unwrap()
+        .add(&[], &message("<p5@arrival>", "Hello", ""));
+    provider.refresh_all().await.unwrap();
+
+    // EXISTS (6) > window (3), yet the only search is the arrival probe
+    // anchored at the stored UIDNEXT (6): no sequence-window search and no
+    // retained-UID liveness search.
+    assert_eq!(
+        take_log(&searches, "INBOX"),
+        vec!["UID SEARCH UID 6:*".to_string()]
+    );
+    // The oldest window location aged out; the remainder is exactly the
+    // window, so 3 messages lie beyond it.
+    assert_eq!(uids_of(&store, "INBOX"), vec![4, 5, 6]);
+}
+
+#[tokio::test]
+async fn pure_arrival_with_condstore_probes_only_the_stored_uidnext() {
+    let server = Arc::new(Mutex::new(condstore_mailbox(5)));
+    let (mut provider, store) = provider_with(server.clone());
+    provider.limits = SyncLimits {
+        mailbox_window: 3,
+        ..SyncLimits::inbox()
+    };
+    provider.refresh_all().await.unwrap();
+    assert_eq!(uids_of(&store, "INBOX"), vec![3, 4, 5]);
+    let searches = server.lock().unwrap().search_log.clone();
+    take_log(&searches, "INBOX");
+
+    server
+        .lock()
+        .unwrap()
+        .add(&[], &message("<new@condstore-arrival>", "New", ""));
+    provider.refresh_all().await.unwrap();
+
+    assert_eq!(
+        take_log(&searches, "INBOX"),
+        vec!["UID SEARCH UID 6:*".to_string()]
+    );
+    assert_eq!(uids_of(&store, "INBOX"), vec![4, 5, 6]);
+    assert_eq!(store.mailbox_modseq("INBOX").unwrap(), Some((100, 16)));
+}
+
+#[tokio::test]
+async fn pure_arrival_on_sent_retains_below_window_without_a_liveness_search() {
+    let mut mailbox = FakeMailbox::new(100);
+    for index in 0..5 {
+        mailbox.add_to(
+            "Sent",
+            200,
+            &[],
+            &message(&format!("<r{index}@sent>"), "Sent", ""),
+        );
+    }
+    let server = Arc::new(Mutex::new(mailbox));
+    let (mut provider, store) = provider_with(server.clone());
+    provider.folder_window_override = Some(3);
+    provider.sent_round_budget = Some(10);
+    provider.refresh_all().await.unwrap();
+    assert_eq!(uids_of(&store, "Sent"), vec![3, 4, 5]);
+    let searches = server.lock().unwrap().search_log.clone();
+    take_log(&searches, "Sent");
+
+    server
+        .lock()
+        .unwrap()
+        .add_to("Sent", 200, &[], &message("<r5@sent>", "Sent", ""));
+    provider.refresh_all().await.unwrap();
+
+    assert_eq!(
+        take_log(&searches, "Sent"),
+        vec!["UID SEARCH UID 6:*".to_string()],
+        "no retained-UID liveness search for the below-window UID 3"
+    );
+    // Sent is non-evicting: UID 3 stays even though the window moved past it.
+    assert_eq!(uids_of(&store, "Sent"), vec![3, 4, 5, 6]);
+}
+
+#[tokio::test]
+async fn mixed_arrival_and_expunge_skips_the_probe_and_falls_back_live() {
+    let mut mailbox = FakeMailbox::new(100);
+    for index in 0..3 {
+        mailbox.add(&[], &message(&format!("<m{index}@mixed>"), "Hello", ""));
+    }
+    let server = Arc::new(Mutex::new(mailbox));
+    let (provider, store) = provider_with(server.clone());
+    provider.refresh_all().await.unwrap();
+    assert_eq!(uids_of(&store, "INBOX"), vec![1, 2, 3]);
+    let searches = server.lock().unwrap().search_log.clone();
+    take_log(&searches, "INBOX");
+
+    // One expunge + two arrivals: EXISTS moves by 1, UIDNEXT by 2, so the
+    // round is not a pure arrival and must not spend the probe.
+    {
+        let mut server = server.lock().unwrap();
+        server.inbox().expunge(2);
+        server.add(&[], &message("<m3@mixed>", "Hello", ""));
+        server.add(&[], &message("<m4@mixed>", "Hello", ""));
+    }
+    provider.refresh_all().await.unwrap();
+
+    assert_eq!(
+        take_log(&searches, "INBOX"),
+        vec!["UID SEARCH 1:*".to_string()]
+    );
+    // The expunge was not missed: UID 2 is gone, both arrivals acquired.
+    assert_eq!(uids_of(&store, "INBOX"), vec![1, 3, 4, 5]);
+}
+
+#[tokio::test]
+async fn a_due_sweep_forces_live_discovery_over_the_pure_arrival_probe() {
+    let server = Arc::new(Mutex::new(condstore_mailbox(5)));
+    let (mut provider, store) = provider_with(server.clone());
+    provider.limits = SyncLimits {
+        mailbox_window: 3,
+        ..SyncLimits::inbox()
+    };
+    provider.refresh_all().await.unwrap();
+    assert_eq!(uids_of(&store, "INBOX"), vec![3, 4, 5]);
+    let searches = server.lock().unwrap().search_log.clone();
+    take_log(&searches, "INBOX");
+
+    server
+        .lock()
+        .unwrap()
+        .add(&[], &message("<sweep@condstore>", "New", ""));
+    provider.now = || NOW + policy::FOLDER_SWEEP_INTERVAL_SECS;
+    provider.refresh_all().await.unwrap();
+
+    // sweep_due defeats the probe: the full live window search runs instead
+    // (and still acquires the arrival).
+    assert_eq!(
+        take_log(&searches, "INBOX"),
+        vec!["UID SEARCH 4:*".to_string()]
+    );
+    assert_eq!(uids_of(&store, "INBOX"), vec![4, 5, 6]);
+}
+
+#[tokio::test]
+async fn an_rfc3501_trap_reply_is_filtered_and_falls_back_live() {
+    let mut mailbox = FakeMailbox::new(100);
+    for index in 0..3 {
+        mailbox.add(&[], &message(&format!("<t{index}@trap>"), "Hello", ""));
+    }
+    let server = Arc::new(Mutex::new(mailbox));
+    let (provider, store) = provider_with(server.clone());
+    provider.refresh_all().await.unwrap();
+    assert_eq!(uids_of(&store, "INBOX"), vec![1, 2, 3]);
+    let searches = server.lock().unwrap().search_log.clone();
+    take_log(&searches, "INBOX");
+
+    // A misbehaving server whose counters claim one pure arrival
+    // (EXISTS 4, UIDNEXT 5, stored 3/4) while no UID >= 4 exists: its
+    // `UID 4:*` answer is the RFC 3501 trap value, the highest UID below
+    // 4 (UID 3, via the duplicate message and uidnext bump below). The
+    // filter drops it, the count mismatches, and the round falls back live.
+    {
+        let mut server = server.lock().unwrap();
+        let duplicate = server.inbox().messages[0].clone();
+        server.inbox().messages.push(duplicate);
+        server.inbox().uidnext = 5;
+    }
+    provider.refresh_all().await.unwrap();
+
+    assert_eq!(
+        take_log(&searches, "INBOX"),
+        vec![
+            "UID SEARCH UID 4:*".to_string(),
+            "UID SEARCH 1:*".to_string()
+        ]
+    );
+    assert_eq!(uids_of(&store, "INBOX"), vec![1, 2, 3]);
+}
+
+fn sent_backfill_fixture() -> (Arc<Mutex<FakeMailbox>>, ImapProvider, ImapStateStore) {
+    let mut mailbox = FakeMailbox::new(100);
+    for index in 1..=3 {
+        mailbox.add_to(
+            "Sent",
+            200,
+            &[],
+            &message(&format!("<b{index}@sent>"), "Sent", ""),
+        );
+    }
+    let server = Arc::new(Mutex::new(mailbox));
+    let (mut provider, store) = provider_with(server.clone());
+    provider.sent_round_budget = Some(1); // one UID per chunk
+    (server, provider, store)
+}
+
+#[tokio::test]
+async fn chunked_sent_backfill_searches_only_on_the_first_chunk() {
+    let (server, provider, store) = sent_backfill_fixture();
+    let searches = server.lock().unwrap().search_log.clone();
+    let window = sent_window();
+
+    // Chunk 1 discovers the UID list live and caches it under the counters.
+    provider.refresh_all().await.unwrap();
+    assert_eq!(uids_of(&store, "Sent"), vec![3]);
+    assert_eq!(
+        take_log(&searches, "Sent"),
+        vec!["UID SEARCH 1:*".to_string()]
+    );
+    assert!(
+        provider
+            .backfill_uid_cache
+            .get_if_matching("Sent", 200, 3, 4, window)
+            .is_some(),
+        "chunk 1 caches its UID list"
+    );
+
+    // Chunk 2 reuses the cache: zero UID SEARCH calls.
+    provider.refresh_all().await.unwrap();
+    assert_eq!(uids_of(&store, "Sent"), vec![2, 3]);
+    assert!(
+        take_log(&searches, "Sent").is_empty(),
+        "chunk 2 runs no UID SEARCH"
+    );
+
+    // Chunk 3 completes the backfill and clears the cache.
+    provider.refresh_all().await.unwrap();
+    assert_eq!(uids_of(&store, "Sent"), vec![1, 2, 3]);
+    assert!(
+        take_log(&searches, "Sent").is_empty(),
+        "chunk 3 runs no UID SEARCH"
+    );
+    assert!(
+        provider
+            .backfill_uid_cache
+            .get_if_matching("Sent", 200, 3, 4, window)
+            .is_none(),
+        "the cache entry is removed once the backfill completes"
+    );
+}
+
+#[tokio::test]
+async fn a_new_arrival_mid_backfill_invalidates_the_cached_uid_list() {
+    let (server, provider, store) = sent_backfill_fixture();
+    let searches = server.lock().unwrap().search_log.clone();
+    let window = sent_window();
+
+    provider.refresh_all().await.unwrap();
+    assert_eq!(uids_of(&store, "Sent"), vec![3]);
+    take_log(&searches, "Sent");
+    assert!(provider
+        .backfill_uid_cache
+        .get_if_matching("Sent", 200, 3, 4, window)
+        .is_some());
+
+    // A new arrival moves EXISTS/UIDNEXT, so the cached list no longer
+    // matches and the next chunk re-discovers it live.
+    server
+        .lock()
+        .unwrap()
+        .add_to("Sent", 200, &[], &message("<b4@sent>", "Sent", ""));
+    provider.refresh_all().await.unwrap();
+
+    assert_eq!(
+        take_log(&searches, "Sent"),
+        vec!["UID SEARCH 1:*".to_string()],
+        "the invalidated round searches live again"
+    );
+    assert_eq!(uids_of(&store, "Sent"), vec![3, 4]);
+    assert!(
+        provider
+            .backfill_uid_cache
+            .get_if_matching("Sent", 200, 3, 4, window)
+            .is_none(),
+        "the stale snapshot no longer matches"
+    );
+    assert!(
+        provider
+            .backfill_uid_cache
+            .get_if_matching("Sent", 200, 4, 5, window)
+            .is_some(),
+        "the new round caches under the new counters"
+    );
+}

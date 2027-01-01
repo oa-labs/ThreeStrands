@@ -470,6 +470,10 @@ pub struct ImapProvider {
     /// Shared across short-lived provider instances for this account so periodic
     /// draft listing skips `UID SEARCH` + header fetches when Drafts is unchanged.
     drafts_list_cache: std::sync::Arc<super::connection::DraftsListCache>,
+    /// Shared across short-lived provider instances for this account so a
+    /// chunked backfill's later rounds skip `UID SEARCH` while its counters
+    /// stay unchanged.
+    backfill_uid_cache: std::sync::Arc<super::connection::BackfillUidCache>,
 }
 
 /// Everything needed to build an [`ImapProvider`] for one account, assembled by
@@ -657,6 +661,7 @@ impl ImapProvider {
     pub fn new(config: ImapProviderConfig) -> Self {
         let manager = config.manager;
         let drafts_list_cache = manager.drafts_list_cache();
+        let backfill_uid_cache = manager.backfill_uid_cache();
         let source = std::sync::Arc::new(ManagerSessionSource {
             manager: manager.clone(),
             username: config.username.clone(),
@@ -681,6 +686,7 @@ impl ImapProvider {
             search_deadline_override: None,
             thread_state_loads: Default::default(),
             drafts_list_cache,
+            backfill_uid_cache,
         }
     }
 

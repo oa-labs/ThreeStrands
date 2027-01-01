@@ -871,6 +871,7 @@ fn provider_with_database(
         search_deadline_override: None,
         thread_state_loads: Default::default(),
         drafts_list_cache: Default::default(),
+        backfill_uid_cache: Default::default(),
     };
     (provider, store)
 }

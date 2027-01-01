@@ -34,6 +34,7 @@
 //! This module stops at "an authenticated session exists"; it does not sync,
 //! fetch, or discover mailboxes.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 
 use async_imap::Client;
@@ -288,6 +289,10 @@ pub struct ImapConnectionManager {
     activity: Arc<CommandActivity>,
     /// Cached Drafts mailbox listing keyed by mailbox status counters.
     drafts_list_cache: Arc<DraftsListCache>,
+    /// Cached server UID lists for in-progress chunked backfills, keyed by
+    /// mailbox name, so later backfill rounds skip `UID SEARCH` while the
+    /// mailbox counters stay unchanged.
+    backfill_uid_cache: Arc<BackfillUidCache>,
     dialer: Arc<dyn Dialer>,
 }
 
@@ -449,6 +454,60 @@ impl DraftsListCache {
     }
 }
 
+/// One chunked-backfill round's server UID list, keyed by the mailbox
+/// counters it was discovered under.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct BackfillUidSnapshot {
+    pub uidvalidity: i64,
+    pub exists: i64,
+    pub uidnext: i64,
+    pub window: usize,
+    pub server_uids: Vec<u32>,
+    pub beyond_window: usize,
+}
+
+/// Cached server UID lists for chunked mailboxes (Sent / All Mail) whose
+/// backfill is still incomplete, shared across short-lived `ImapProvider`
+/// instances so backfill rounds 2..n skip `UID SEARCH` while UIDVALIDITY,
+/// EXISTS, UIDNEXT and the window all match the round that discovered the
+/// list. Any counter move (a new arrival mid-backfill makes EXISTS/UIDNEXT
+/// differ) misses the cache and the round re-discovers the list live.
+#[derive(Default)]
+pub struct BackfillUidCache {
+    snapshots: StdMutex<HashMap<String, BackfillUidSnapshot>>,
+}
+
+impl BackfillUidCache {
+    pub(super) fn get_if_matching(
+        &self,
+        mailbox: &str,
+        uidvalidity: i64,
+        exists: i64,
+        uidnext: i64,
+        window: usize,
+    ) -> Option<(Vec<u32>, usize)> {
+        let guard = lock(&self.snapshots);
+        let cached = guard.get(mailbox)?;
+        (cached.uidvalidity == uidvalidity
+            && cached.exists == exists
+            && cached.uidnext == uidnext
+            && cached.window == window)
+            .then(|| (cached.server_uids.clone(), cached.beyond_window))
+    }
+
+    pub(super) fn store(&self, mailbox: String, snapshot: BackfillUidSnapshot) {
+        lock(&self.snapshots).insert(mailbox, snapshot);
+    }
+
+    pub(super) fn remove(&self, mailbox: &str) {
+        lock(&self.snapshots).remove(mailbox);
+    }
+
+    pub fn clear(&self) {
+        lock(&self.snapshots).clear();
+    }
+}
+
 /// How a finished command session returns to the manager's warm slot.
 pub struct PoolReturn {
     slot: Arc<StdMutex<ParkedSlot>>,
@@ -562,6 +621,7 @@ impl ImapConnectionManager {
             parked: Arc::default(),
             activity: Arc::default(),
             drafts_list_cache: Arc::default(),
+            backfill_uid_cache: Arc::default(),
             dialer: Arc::new(TlsDialer),
         }
     }
@@ -581,6 +641,12 @@ impl ImapConnectionManager {
     /// The cached Drafts mailbox listing, shared across short-lived providers.
     pub(super) fn drafts_list_cache(&self) -> Arc<DraftsListCache> {
         self.drafts_list_cache.clone()
+    }
+
+    /// The cached chunked-backfill UID lists, shared across short-lived
+    /// providers.
+    pub(super) fn backfill_uid_cache(&self) -> Arc<BackfillUidCache> {
+        self.backfill_uid_cache.clone()
     }
 
     /// Drop the parked command session, if any, returning its permit. Called
@@ -607,6 +673,7 @@ impl ImapConnectionManager {
         if matches!(error, ProviderError::ReauthenticationRequired(_)) {
             self.close_parked();
             self.drafts_list_cache.clear();
+            self.backfill_uid_cache.clear();
             if let Some(hook) = &self.on_auth_rejected {
                 hook();
             }
@@ -620,6 +687,7 @@ impl ImapConnectionManager {
             || config.tls_mode != self.config.tls_mode
         {
             self.drafts_list_cache.clear();
+            self.backfill_uid_cache.clear();
         }
         Self {
             config,
