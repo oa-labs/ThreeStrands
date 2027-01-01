@@ -13,6 +13,7 @@ pub(crate) mod desktop;
 pub(crate) mod mail;
 pub(crate) mod mcp;
 pub(crate) mod meetings;
+pub(crate) mod microsoft_oauth;
 pub(crate) mod notes;
 pub(crate) mod oauth_clients;
 pub(crate) mod org_channels;

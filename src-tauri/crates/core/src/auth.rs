@@ -868,6 +868,13 @@ impl AuthConfig {
         self.bundled_calendar.is_some()
     }
 
+    /// Whether the built-in default Microsoft Entra client is configured
+    /// (compile-time or `THREESTRANDS_MICROSOFT_CLIENT_ID` env), as opposed
+    /// to only org-imported clients.
+    pub fn has_bundled_microsoft(&self) -> bool {
+        self.bundled_microsoft.is_some()
+    }
+
     /// Returns `true` when `client_id` matches the built-in Calendar OAuth client
     /// or the runtime environment override (as opposed to an imported organization client).
     pub fn is_default_calendar_client_id(&self, client_id: &str) -> bool {
@@ -1560,7 +1567,7 @@ impl OAuthCredential {
 
     /// A Microsoft credential whose tokens live only in memory, refreshing
     /// against `token_url`, so tests never reach the OS keychain or Entra.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn in_memory_microsoft_for_test(token_url: &str, tokens: Tokens) -> Self {
         let mut endpoints = OAuthProvider::Microsoft
             .mail_endpoints_for_tenant(Some(DEFAULT_MICROSOFT_TENANT))
