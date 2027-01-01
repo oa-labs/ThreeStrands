@@ -647,6 +647,29 @@ async fn a_server_error_on_the_second_mailbox_returns_partial_with_the_first() {
     }
 }
 
+#[tokio::test]
+async fn searching_with_hits_examines_each_mailbox_exactly_once() {
+    let mailbox = Arc::new(Mutex::new(multi_mailbox()));
+    let (provider, _store, _opens) = counting_provider(mailbox.clone());
+    let examines = mailbox.lock().unwrap().examine_log.clone();
+    examines.lock().unwrap().clear();
+
+    let result = provider
+        .search_detailed("from:someone", None)
+        .await
+        .unwrap();
+    assert!(!result.thread_ids.is_empty(), "hits were acquired");
+
+    let log = examines.lock().unwrap().clone();
+    for name in ["INBOX", "Archive", "Sent"] {
+        assert_eq!(
+            log.iter().filter(|(mailbox, _)| mailbox == name).count(),
+            1,
+            "{name}: {log:?}"
+        );
+    }
+}
+
 // --- UIDVALIDITY changing between EXAMINE and acquire ------------------
 //
 // The driver passes the EXAMINE's UIDVALIDITY straight into acquire_uids
