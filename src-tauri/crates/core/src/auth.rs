@@ -1712,9 +1712,14 @@ impl OAuthCredential {
             return Ok(());
         }
         let old_account = self.entry_key_for(key.as_str());
+        let new_account = self.entry_key_for(email);
         if let Ok(Some(secret)) = keychain::get(self.domain, &old_account) {
-            keychain::set(self.domain, &self.entry_key_for(email), &secret)?;
-            let _ = keychain::delete(self.domain, &old_account);
+            keychain::set(self.domain, &new_account, &secret)?;
+            // Windows Credential Manager target names are case-insensitive, so
+            // deleting an ASCII case-variant would remove the entry just saved.
+            if cfg!(not(target_os = "windows")) || !old_account.eq_ignore_ascii_case(&new_account) {
+                let _ = keychain::delete(self.domain, &old_account);
+            }
         }
         *key = email.to_string();
         // The cached tokens/availability were read under the old key; drop
