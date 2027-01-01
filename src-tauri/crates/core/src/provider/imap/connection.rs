@@ -1337,24 +1337,11 @@ impl ImapConnectionManager {
     /// one. Takes the command role first (as every command does), and a reused
     /// session brings its own permit, so no second permit is ever requested
     /// (the IDLE connection may be holding the other one).
-    #[cfg(test)]
-    pub(super) async fn checkout_command(
-        &self,
-        username: &str,
-        password: &str,
-    ) -> Result<CommandCheckout, ProviderError> {
-        self.checkout_command_with_auth(&ImapWireAuth::Password {
-            username: username.to_string(),
-            password: password.to_string(),
-        })
-        .await
-    }
-
-    /// [`checkout_command`](Self::checkout_command) with either credential
-    /// kind. A parked OAuth session is reused for the same endpoint +
-    /// username + OAuth kind regardless of token rotation (the token itself
-    /// is never stored in the session key); a parked password session still
-    /// requires the identical password digest.
+    ///
+    /// A parked OAuth session is reused for the same endpoint + username +
+    /// OAuth kind regardless of token rotation (the token itself is never
+    /// stored in the session key); a parked password session still requires
+    /// the identical password digest.
     pub(super) async fn checkout_command_with_auth(
         &self,
         auth: &ImapWireAuth,

@@ -2282,6 +2282,7 @@ impl ImapProvider {
     /// (the body cache is rebuildable and keyed by stable id), exactly as the
     /// live sync does — only the durable location/thread/pin/hot/journal writes
     /// are deferred to the atomic commit.
+    #[cfg(test)]
     pub(super) async fn acquire_uids(
         &self,
         session: &mut dyn ImapSession,

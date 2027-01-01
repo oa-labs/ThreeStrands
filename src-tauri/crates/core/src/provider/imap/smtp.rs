@@ -579,12 +579,14 @@ pub struct SmtpEndpoint {
 
 /// SMTP credentials. The password is redacted from `Debug` so it cannot land
 /// in a log line by accident.
+#[cfg(test)]
 #[derive(Clone)]
 pub struct SmtpCredentials {
     pub username: String,
     pub password: String,
 }
 
+#[cfg(test)]
 impl std::fmt::Debug for SmtpCredentials {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SmtpCredentials")
@@ -600,9 +602,7 @@ impl std::fmt::Debug for SmtpCredentials {
 /// `Credentials::new_oauth_from_token` omits the RFC 7628 GS2 header and its
 /// `auth()` loop re-challenges instead of terminating error challenges).
 ///
-/// [`SmtpCredentials`] is unchanged, so every existing password caller keeps
-/// working; [`SmtpSession::connect`] delegates here via
-/// [`SmtpAuth::from_credentials`]. The secret is redacted from `Debug`.
+/// The secret is redacted from `Debug`.
 #[derive(Clone, PartialEq, Eq)]
 pub enum SmtpAuth {
     Password {
@@ -616,6 +616,7 @@ pub enum SmtpAuth {
 }
 
 impl SmtpAuth {
+    #[cfg(test)]
     pub fn from_credentials(creds: &SmtpCredentials) -> Self {
         Self::Password {
             username: creds.username.clone(),
@@ -767,7 +768,7 @@ impl Default for SmtpTimeouts {
 }
 
 /// A connected, TLS-secured, authenticated SMTP session with NOTHING sent yet.
-/// Built by [`SmtpSession::connect`]; consumed by [`SmtpSession::send`].
+/// Built by [`SmtpSession::connect_with_auth`]; consumed by [`SmtpSession::send`].
 pub struct SmtpSession {
     pub(super) proton_bridge: bool,
     client: mail_send::SmtpClient<TlsStream<TcpStream>>,
@@ -784,6 +785,7 @@ impl SmtpSession {
     /// BEFORE any AUTH bytes reach the wire. With `SecurityMode::StartTls`
     /// against a server that does not advertise STARTTLS, mail-send returns
     /// `MissingStartTls` and never falls back to a plaintext AUTH.
+    #[cfg(test)]
     pub async fn connect(
         endpoint: &SmtpEndpoint,
         creds: &SmtpCredentials,
@@ -792,6 +794,7 @@ impl SmtpSession {
     }
 
     /// [`connect`](Self::connect) with explicit timeouts (tests).
+    #[cfg(test)]
     pub async fn connect_with_timeouts(
         endpoint: &SmtpEndpoint,
         creds: &SmtpCredentials,
@@ -801,10 +804,11 @@ impl SmtpSession {
             .await
     }
 
-    /// [`connect`](Self::connect) with either credential kind. Password auth
-    /// keeps the original built-in negotiation; OAuth connects verified TLS +
-    /// EHLO with NO built-in credentials and runs the 2-step SASL exchange
-    /// manually (see [`connect_oauth`](Self::connect_oauth)).
+    /// Connect, establish TLS (implicit or STARTTLS), EHLO, and authenticate
+    /// with either credential kind. Password auth keeps the original built-in
+    /// negotiation; OAuth connects verified TLS + EHLO with NO built-in
+    /// credentials and runs the 2-step SASL exchange manually (see
+    /// [`connect_oauth`](Self::connect_oauth)).
     pub async fn connect_with_auth(
         endpoint: &SmtpEndpoint,
         auth: &SmtpAuth,

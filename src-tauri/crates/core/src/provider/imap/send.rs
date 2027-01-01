@@ -35,9 +35,7 @@ use mail_parser::{Address, MessageParser};
 use crate::provider::imap::identity::{derive_message_id, IdentityInputs};
 use crate::provider::imap::sending_identity::normalize_identity_address;
 use crate::provider::imap::settings::ImapAccountSettings;
-use crate::provider::imap::smtp::{
-    Phase, SmtpCredentials, SmtpEndpoint, SmtpFailure, SmtpOutcome, SmtpSession,
-};
+use crate::provider::imap::smtp::{Phase, SmtpEndpoint, SmtpFailure, SmtpOutcome, SmtpSession};
 use crate::provider::{DeliveryReceipt, ProviderError, SendingIdentity};
 
 // ===========================================================================
@@ -278,16 +276,6 @@ pub fn smtp_username(settings: &ImapAccountSettings) -> &str {
         settings.imap_username.trim()
     } else {
         smtp
-    }
-}
-
-/// Build SMTP credentials for an account. The username follows the user's
-/// decision ([`smtp_username`]); the password is the resolved SMTP password.
-/// The password is never formatted anywhere (SmtpCredentials redacts Debug).
-pub fn smtp_credentials(settings: &ImapAccountSettings, password: &str) -> SmtpCredentials {
-    SmtpCredentials {
-        username: smtp_username(settings).to_string(),
-        password: password.to_string(),
     }
 }
 
