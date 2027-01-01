@@ -21,7 +21,9 @@ use crate::provider::imap::labels::merge_label_sets;
 use crate::provider::imap::plan::{self, CatalogMailbox, SyncPlan};
 use crate::provider::imap::policy::{self, SyncLimits};
 use crate::provider::imap::rfc822;
-use crate::provider::imap::session::{with_session, ImapSession, MailboxEntry};
+use crate::provider::imap::session::{
+    with_session, ImapSession, MailboxEntry, MailboxStatusCounters,
+};
 use crate::provider::imap::threading::{self, ThreadState, ThreadingInput};
 use crate::provider::imap::{
     BodyCache, ImapAccountSettings, ImapLocation, ImapStateStore, SyncRoundWrite,
@@ -119,6 +121,19 @@ fn skipped_round(mailbox: &str, facts: &MailboxSweepFacts) -> SyncRoundWrite {
             .server_modseq
             .map(|modseq| (facts.server_uidvalidity, modseq)),
         ..Default::default()
+    }
+}
+
+/// The LIST-STATUS index key for a mailbox name: INBOX is case-insensitive
+/// (RFC 3501 §5.1), every other name is exact — mirroring how the session
+/// matches `* STATUS` responses to `* LIST` entries. A folder therefore
+/// matches its snapshot counters only under its exact wire name (INBOX
+/// excepted, and INBOX never reaches the folder gating below).
+fn mailbox_status_key(name: &str) -> String {
+    if name.eq_ignore_ascii_case(INBOX) {
+        INBOX.to_string()
+    } else {
+        name.to_string()
     }
 }
 
@@ -598,10 +613,14 @@ impl ImapProvider {
         // is noticed and the plan picks it up. Catalog-only — never clobbers
         // counters/write-capabilities. A failure here is logged and IGNORED:
         // it must never abort a poll (INBOX mail keeps flowing).
-        self.refresh_catalog_if_due(session).await;
+        // The catalog refresh's LIST-STATUS snapshot (when it ran and carried
+        // counters) rides along so the folder pass gates from it instead of
+        // paying a second LIST round-trip.
+        let prefetched_list = self.refresh_catalog_if_due(session).await;
 
         self.refresh_inbox_with(session).await?;
-        self.refresh_folders_with(session, false).await
+        self.refresh_folders_with(session, false, prefetched_list.as_deref())
+            .await
     }
 
     async fn refresh_inbox(&self) -> ProviderResult<u64> {
@@ -612,12 +631,155 @@ impl ImapProvider {
         result
     }
 
+    /// The LIST-STATUS skip decision for the allowed real folders: from one
+    /// LIST snapshot, gather each folder's sweep facts in a single blocking
+    /// job (the same reads, in the same short-circuit order, as
+    /// `refresh_mailbox_with`) and let [`decide_mailbox_sweep`] pick. A
+    /// folder the snapshot proves unchanged yields its [`skipped_round`];
+    /// every other folder — no counters, UIDVALIDITY missing or zero, a
+    /// changed counter/modseq, a UIDVALIDITY reset, an incomplete chunked
+    /// backfill, expired pins, or a due periodic sweep — yields nothing and
+    /// stays in the caller's EXAMINE schedule. The currently selected
+    /// mailbox never carries counters (the session strips them), so it too
+    /// falls back to EXAMINE. A failed LIST-STATUS likewise falls back to
+    /// the EXAMINE schedule (an authentication refusal propagates).
+    async fn list_status_skipped_rounds(
+        &self,
+        session: &mut dyn ImapSession,
+        real_allowed: &[&plan::PlanEntry],
+        prefetched_list: Option<&[MailboxEntry]>,
+        now: i64,
+        epoch: i64,
+    ) -> ProviderResult<Vec<SyncRoundWrite>> {
+        // Reuse the catalog refresh's snapshot only when it actually carried
+        // counters; a plain LIST snapshot proves nothing.
+        let prefetched_usable = prefetched_list
+            .is_some_and(|prefetched| prefetched.iter().any(|entry| entry.status.is_some()));
+        let fetched: Option<Vec<MailboxEntry>> = if prefetched_usable {
+            None
+        } else {
+            match session.list_mailboxes_with_status().await {
+                Ok(fresh) => Some(fresh),
+                Err(error) if error.requires_reauthentication() => return Err(error),
+                Err(error) => {
+                    log::warn!(
+                        "imap sync: LIST-STATUS failed, examining folders as before: {error}"
+                    );
+                    return Ok(Vec::new());
+                }
+            }
+        };
+        let entries: &[MailboxEntry] = match prefetched_list {
+            Some(prefetched) if prefetched_usable => prefetched,
+            _ => fetched.as_deref().unwrap_or(&[]),
+        };
+        let mut counters_by_name: HashMap<String, MailboxStatusCounters> = HashMap::new();
+        for entry in entries {
+            if let Some(counters) = entry.status {
+                counters_by_name.insert(mailbox_status_key(&entry.name), counters);
+            }
+        }
+        // Only folders whose snapshot carries a usable UIDVALIDITY can be
+        // gated; the rest keep their EXAMINE round.
+        let mut gated: Vec<(&plan::PlanEntry, MailboxStatusCounters, i64)> = Vec::new();
+        for entry in real_allowed {
+            if let Some(&counters) = counters_by_name.get(&mailbox_status_key(&entry.mailbox)) {
+                if let Some(uidvalidity) =
+                    counters.uid_validity.filter(|uidvalidity| *uidvalidity > 0)
+                {
+                    gated.push((entry, counters, uidvalidity as i64));
+                }
+            }
+        }
+        if gated.is_empty() {
+            return Ok(Vec::new());
+        }
+        let store = self.store.clone();
+        let queries: Vec<(String, i64, bool)> = gated
+            .iter()
+            .map(|(entry, _, server_uidvalidity)| {
+                let is_chunked = matches!(
+                    entry.role,
+                    Some(
+                        crate::provider::imap::MailboxRole::Sent
+                            | crate::provider::imap::MailboxRole::All
+                    )
+                );
+                (entry.mailbox.clone(), *server_uidvalidity, is_chunked)
+            })
+            .collect();
+        let facts_rows = mail_work::run(move || {
+            let mut rows = Vec::with_capacity(queries.len());
+            for (mailbox, server_uidvalidity, is_chunked) in &queries {
+                let local_uidvalidity = store.location_uidvalidity(mailbox).map_err(db_err)?;
+                let reset = matches!(
+                    local_uidvalidity,
+                    Some(stored) if stored != *server_uidvalidity
+                );
+                let stored = store.mailbox_sync_state(mailbox).map_err(db_err)?;
+                let backfill_incomplete = *is_chunked
+                    && policy::sent_backfill_incomplete(
+                        store.sent_backfill_low_uid(mailbox).map_err(db_err)?,
+                    );
+                let has_expired_pins = !reset
+                    && !store
+                        .expired_pins(mailbox, *server_uidvalidity, policy::search_pin_cutoff(now))
+                        .map_err(db_err)?
+                        .is_empty();
+                let stored_modseq = store.mailbox_modseq(mailbox).map_err(db_err)?;
+                rows.push((
+                    local_uidvalidity,
+                    stored,
+                    backfill_incomplete,
+                    has_expired_pins,
+                    stored_modseq,
+                ));
+            }
+            Ok(rows)
+        })
+        .await?;
+        let mut skips = Vec::new();
+        for ((entry, counters, server_uidvalidity), row) in gated.into_iter().zip(facts_rows) {
+            let (local_uidvalidity, stored, backfill_incomplete, has_expired_pins, stored_modseq) =
+                row;
+            let server_modseq = counters
+                .highest_modseq
+                .filter(|_| session.supports_condstore())
+                .and_then(|modseq| i64::try_from(modseq).ok())
+                .filter(|modseq| *modseq > 0);
+            let facts = MailboxSweepFacts {
+                now,
+                epoch,
+                is_inbox: false,
+                force_sweep_requested: entry.role == Some(crate::provider::imap::MailboxRole::All)
+                    && session.supports_label_extensions(),
+                stored,
+                server_exists: counters.exists as i64,
+                server_uidnext: counters.uid_next.unwrap_or(0) as i64,
+                server_uidvalidity,
+                uidvalidity_changed: matches!(
+                    local_uidvalidity,
+                    Some(stored) if stored != server_uidvalidity
+                ),
+                backfill_incomplete,
+                has_expired_pins,
+                server_modseq,
+                stored_modseq,
+            };
+            if decide_mailbox_sweep(&facts).skip {
+                skips.push(skipped_round(&entry.mailbox, &facts));
+            }
+        }
+        Ok(skips)
+    }
+
     /// The foreground pass already committed Inbox. Each folder has its own
     /// transaction and durable attempt order, even if this batch is interrupted.
-    async fn refresh_folders_with(
+    pub(super) async fn refresh_folders_with(
         &self,
         session: &mut dyn ImapSession,
         background: bool,
+        prefetched_list: Option<&[MailboxEntry]>,
     ) -> ProviderResult<Refreshed> {
         let mut generation = self.current_generation().await?;
         let plan = self.sync_plan().await?;
@@ -674,28 +836,75 @@ impl ImapProvider {
             .cloned()
             .collect();
 
+        let entry_by_name: std::collections::BTreeMap<&str, &plan::PlanEntry> = synced_non_inbox
+            .iter()
+            .map(|e| (e.mailbox.as_str(), e))
+            .collect();
+
+        // LIST-STATUS gating (RFC 5819): when the server advertises it and
+        // at least two real folders are allowed, one LIST round-trip proves
+        // most folders unchanged, and their skip rounds batch into a single
+        // no-generation-bump transaction below instead of one EXAMINE each.
+        // Every folder the snapshot cannot prove unchanged — and every
+        // synthetic test candidate, which has no plan entry — stays in the
+        // EXAMINE schedule. Servers without LIST-STATUS (or a failed LIST)
+        // keep the exact pre-existing schedule.
+        let mut batch_skips: Vec<SyncRoundWrite> = Vec::new();
+        if session.supports_list_status() {
+            let real_allowed: Vec<&plan::PlanEntry> = allowed_candidates
+                .iter()
+                .filter_map(|candidate| entry_by_name.get(candidate.mailbox.as_str()).copied())
+                .collect();
+            if real_allowed.len() >= 2 {
+                let now = (self.now)();
+                batch_skips = self
+                    .list_status_skipped_rounds(
+                        session,
+                        &real_allowed,
+                        prefetched_list,
+                        now,
+                        current_epoch,
+                    )
+                    .await?;
+            }
+        }
+        let skipped_names: std::collections::BTreeSet<String> = batch_skips
+            .iter()
+            .filter_map(|round| round.mailbox_state.as_ref().map(|state| state.0.clone()))
+            .collect();
+        if !batch_skips.is_empty() {
+            let store = self.store.clone();
+            mail_work::run(move || store.record_skipped_mailboxes(&batch_skips).map_err(db_err))
+                .await?;
+        }
+        let candidates_needing_examine: Vec<policy::ScheduleCandidate> = allowed_candidates
+            .iter()
+            .filter(|candidate| {
+                !(entry_by_name.contains_key(candidate.mailbox.as_str())
+                    && skipped_names.contains(&candidate.mailbox))
+            })
+            .cloned()
+            .collect();
+
         // The per-poll visit order (system roles first, then LRV folders up to
         // the budget). A COVERAGE EPOCH is coverage ACROSS polls, not a single
         // poll that visited every mailbox: run B syncs more user/label folders
         // than one poll's budget can visit, so no single poll covers them all.
         // Each mailbox visited this poll stamped `visited_in_epoch` with the
-        // current epoch (inside refresh_mailbox_with). After the poll, the
-        // epoch advances iff INBOX plus every allowed real plan entry has
-        // been successfully visited in the current epoch. Capped-out entries
-        // cannot hold coverage open because they are never scheduled.
-        // Synthetic test candidates are NOT server-backed and are excluded.
+        // current epoch (inside refresh_mailbox_with; a LIST-STATUS skip
+        // stamps it in the batch above). After the poll, the epoch advances
+        // iff INBOX plus every allowed real plan entry has been successfully
+        // visited in the current epoch. Capped-out entries cannot hold
+        // coverage open because they are never scheduled. Synthetic test
+        // candidates are NOT server-backed and are excluded.
         let budget = self
             .folder_rounds_per_poll_override
             .unwrap_or(policy::FOLDER_ROUNDS_PER_POLL);
         let visit_order = if background {
-            policy::schedule_background_visits(&allowed_candidates, current_epoch, budget)
+            policy::schedule_background_visits(&candidates_needing_examine, current_epoch, budget)
         } else {
-            policy::schedule_visits(&allowed_candidates, current_epoch, budget)
+            policy::schedule_visits(&candidates_needing_examine, current_epoch, budget)
         };
-        let entry_by_name: std::collections::BTreeMap<&str, &plan::PlanEntry> = synced_non_inbox
-            .iter()
-            .map(|e| (e.mailbox.as_str(), e))
-            .collect();
         let scheduled_real: Vec<&plan::PlanEntry> = visit_order
             .iter()
             .filter_map(|name| entry_by_name.get(name.as_str()).copied())
@@ -1090,7 +1299,13 @@ impl ImapProvider {
     /// nothing. Any failure — the `LIST` itself, a single upsert, or the
     /// retirement — is logged and swallowed, because this must NEVER abort a
     /// poll: if it did, a transient `LIST` error would stop INBOX mail flowing.
-    pub(super) async fn refresh_catalog_if_due(&self, session: &mut dyn ImapSession) {
+    /// Returns the LIST entries when a refresh ran, so the caller can reuse
+    /// their LIST-STATUS counters for folder gating; `None` when no refresh
+    /// ran or the LIST failed (the folder pass then decides for itself).
+    pub(super) async fn refresh_catalog_if_due(
+        &self,
+        session: &mut dyn ImapSession,
+    ) -> Option<Vec<MailboxEntry>> {
         let now = (self.now)();
         let store = self.store.clone();
         let due = mail_work::run(move || {
@@ -1100,36 +1315,42 @@ impl ImapProvider {
         .await;
         match due {
             Ok(true) => {}
-            Ok(false) => return,
+            Ok(false) => return None,
             Err(error) => {
                 log::warn!("imap sync: catalog refresh skipped (state read failed): {error}");
-                return;
+                return None;
             }
         }
-        let entries = match session.list_mailboxes().await {
+        // LIST-STATUS when the server advertises it (the session trait falls
+        // back to a plain LIST otherwise, and to a plain LIST again after a
+        // refusal), so the snapshot carries counters the folder pass can
+        // gate from without a second LIST round-trip.
+        let entries = match session.list_mailboxes_with_status().await {
             Ok(entries) => entries,
             Err(error) => {
                 log::warn!("imap sync: catalog refresh LIST failed, ignored this poll: {error}");
-                return;
+                return None;
             }
         };
         if let Err(error) = self.recover_mailbox_label_edit(session, &entries).await {
             log::warn!("imap sync: checking a pending label edit: {error}");
-            return;
+            return None;
         }
         if let Err(error) = self.verify_mailbox_label_bindings(session, &entries).await {
             log::warn!("imap sync: verifying renamed labels: {error}");
-            return;
+            return None;
         }
         let store = self.store.clone();
+        let to_persist = entries.clone();
         let saved = mail_work::run(move || {
-            Self::persist_live_catalog(&store, &entries, now);
+            Self::persist_live_catalog(&store, &to_persist, now);
             Ok(())
         })
         .await;
         if let Err(error) = saved {
             log::warn!("imap sync: catalog refresh write interrupted: {error}");
         }
+        Some(entries)
     }
 
     fn persist_live_catalog(store: &ImapStateStore, entries: &[MailboxEntry], now: i64) {
@@ -2724,8 +2945,11 @@ impl MailSync for ImapProvider {
         let mut session = self.open_session().await?;
         // Folder visits precede the catalog refresh so a slow LIST or label
         // verification cannot prevent all known folders from making progress.
-        self.refresh_folders_with(session.as_mut(), true).await?;
-        self.refresh_catalog_if_due(session.as_mut()).await;
+        // No prefetched snapshot here: folder visits deliberately precede
+        // the catalog refresh, so the folder pass runs its own LIST-STATUS.
+        self.refresh_folders_with(session.as_mut(), true, None)
+            .await?;
+        let _prefetched_list = self.refresh_catalog_if_due(session.as_mut()).await;
         drop(session);
         // Catalog retirement may have advanced the generation after the folder batch.
         self.changes_since(before, None).await

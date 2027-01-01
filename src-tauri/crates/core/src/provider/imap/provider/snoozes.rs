@@ -46,7 +46,7 @@ impl ImapProvider {
             let session = &mut **session;
             let mut plan = self.build_sync_plan()?;
             if plan.entries.is_empty() {
-                self.refresh_catalog_if_due(session).await;
+                let _prefetched_list = self.refresh_catalog_if_due(session).await;
                 plan = self.build_sync_plan()?;
             }
             let native_id = if session.supports_label_extensions() {
