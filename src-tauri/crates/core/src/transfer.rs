@@ -605,7 +605,11 @@ pub struct TransferAccount {
     // the same optional-defaulted idiom as `provider` above. The PASSWORD is
     // never here: it lives only in the keychain as
     // `StoredCredential::ImapPassword`, so an IMAP account imported on another
-    // device is marked `needs_reauth` until the password is re-entered. See
+    // device is marked `needs_reauth` until the password is re-entered. A
+    // Microsoft OAuth account's `authMethod` DOES ride along (it is
+    // non-secret), but its tokens and the device-local Entra client
+    // registration / per-account client binding never do, so it likewise
+    // imports as `needs_reauth`. See
     // `docs/imap-design.md` ("Settings transfer and replicated sync").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imap: Option<crate::provider::imap::ImapAccountSettings>,

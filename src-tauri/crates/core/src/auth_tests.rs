@@ -1435,3 +1435,147 @@ async fn callback_accepts_connections_on_either_loopback() {
     assert!(accepted.1.is_ipv6());
     connect.abort();
 }
+
+// --- OAuth-backed IMAP credential (s2s.3) ---
+
+fn oauth_backed_imap_account() -> AccountAuth {
+    AccountAuth::Imap(ImapCredential::for_oauth(
+        OAuthCredential::in_memory_microsoft_for_test(
+            "http://127.0.0.1:1/token",
+            Tokens {
+                access_token: "access-secret".into(),
+                refresh_token: Some("refresh-secret".into()),
+                expires_at: 4_000_000_000,
+            },
+        ),
+    ))
+}
+
+#[test]
+fn oauth_backed_imap_account_auth_delegates_to_its_credential() {
+    let account = oauth_backed_imap_account();
+    // credential() surfaces the Microsoft credential, keyed to the account.
+    let credential = account.credential().expect("OAuth-backed IMAP has one");
+    assert_eq!(credential.key(), "test@example.com");
+    assert_eq!(account.key(), "test@example.com");
+    assert!(account.available());
+    // accept_identity: the matching identity is a no-op success, a
+    // different signed-in identity is refused (never silently adopted).
+    assert!(account.accept_identity("test@example.com").is_ok());
+    assert!(account.accept_identity("other@example.com").is_err());
+    assert_eq!(account.key(), "test@example.com");
+    // A password-backed IMAP account has no OAuth credential and its
+    // accept_identity stays the setup-time no-op it always was.
+    let password = AccountAuth::Imap(ImapCredential::for_account("me@example.com"));
+    assert!(password.credential().is_none());
+    assert!(password.accept_identity("anyone@example.com").is_ok());
+}
+
+#[tokio::test]
+async fn oauth_backed_imap_disconnect_delegates_and_reports_unavailable() {
+    let account = oauth_backed_imap_account();
+    assert!(account.available());
+    account.disconnect().unwrap();
+    assert!(!account.available());
+    assert!(!account
+        .credential()
+        .expect("still OAuth-backed")
+        .available());
+}
+
+#[test]
+fn imap_account_for_backs_password_and_microsoft_oauth() {
+    let config = AuthConfig::microsoft_for_test();
+    let password = config
+        .imap_account_for("me@example.com", ImapAuthMethod::Password, None)
+        .unwrap();
+    assert!(password.credential().is_none());
+    assert_eq!(password.key(), "me@example.com");
+
+    let oauth = config
+        .imap_account_for("me@example.com", ImapAuthMethod::MicrosoftOAuth, None)
+        .unwrap();
+    assert!(oauth.credential().is_some());
+    assert_eq!(oauth.key(), "me@example.com");
+
+    let pending = config
+        .pending_microsoft_imap_account_with_client(None)
+        .unwrap();
+    assert_eq!(pending.key(), "pending");
+    assert!(pending.credential().is_some());
+}
+
+/// A database holding `account` with IMAP settings whose auth method is
+/// `auth_method` (every other field the shared fixture's).
+fn database_with_auth_method(
+    account: &str,
+    auth_method: ImapAuthMethod,
+) -> Arc<crate::db::Database> {
+    let database = Arc::new(crate::db::Database::open_memory());
+    database
+        .adopt_mail_account(account, MailProviderKind::Imap)
+        .unwrap();
+    database
+        .save_imap_account_settings(
+            account,
+            &crate::provider::imap::ImapAccountSettings {
+                auth_method,
+                ..crate::test_util::fixtures::imap_settings()
+            },
+        )
+        .unwrap();
+    database
+}
+
+#[test]
+fn build_imap_provider_rejects_auth_method_mismatches() {
+    use crate::provider::ProviderError;
+
+    // Settings say MicrosoftOAuth, the credential is a password handle.
+    let account = "oauth-settings@example.com";
+    let database = database_with_auth_method(account, ImapAuthMethod::MicrosoftOAuth);
+    let credential = ImapCredential::for_account(account);
+    match build_imap_provider(&database, &credential) {
+        Err(ProviderError::InvalidOperation(message)) => {
+            assert!(message.contains("Microsoft OAuth"), "{message}");
+        }
+        other => panic!("expected InvalidOperation, got {:?}", other.map(|_| "Ok")),
+    }
+
+    // Settings say Password, the credential is OAuth-backed (its key is
+    // the in-memory credential's test@example.com).
+    let database = database_with_auth_method("test@example.com", ImapAuthMethod::Password);
+    let oauth = OAuthCredential::in_memory_microsoft_for_test(
+        "http://127.0.0.1:1/token",
+        Tokens {
+            access_token: "access-secret".into(),
+            refresh_token: Some("refresh-secret".into()),
+            expires_at: 4_000_000_000,
+        },
+    );
+    let credential = ImapCredential::for_oauth(oauth);
+    match build_imap_provider(&database, &credential) {
+        Err(ProviderError::InvalidOperation(message)) => {
+            assert!(message.contains("password"), "{message}");
+        }
+        other => panic!("expected InvalidOperation, got {:?}", other.map(|_| "Ok")),
+    }
+}
+
+#[test]
+fn build_imap_provider_builds_for_oauth_backed_microsoft_account() {
+    // Settings say MicrosoftOAuth and the credential is OAuth-backed: the
+    // provider builds with NO password load (the token endpoint is a
+    // closed port, so any load/refresh attempt would fail construction).
+    let database = database_with_auth_method("test@example.com", ImapAuthMethod::MicrosoftOAuth);
+    let oauth = OAuthCredential::in_memory_microsoft_for_test(
+        "http://127.0.0.1:1/token",
+        Tokens {
+            access_token: "access-secret".into(),
+            refresh_token: Some("refresh-secret".into()),
+            expires_at: 4_000_000_000,
+        },
+    );
+    let credential = ImapCredential::for_oauth(oauth);
+    assert!(build_imap_provider(&database, &credential).is_ok());
+}

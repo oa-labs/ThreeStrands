@@ -846,7 +846,12 @@ fn provider_with_database(
         store: store.clone(),
         cache,
         account_id: "me@example.com".into(),
-        smtp_password: "test-password".into(),
+        auth: ImapAuthSource::Password {
+            imap_username: "me@example.com".into(),
+            imap_password: "test-password".into(),
+            smtp_username: "me@example.com".into(),
+            smtp_password: "test-password".into(),
+        },
         label_model: LabelModel::ImapLabelFolders,
         settings: test_settings(),
         source: Arc::new(FakeSource { mailbox }),
@@ -5649,6 +5654,7 @@ mod search_pins;
 mod search_exec;
 
 mod idle;
+mod oauth_refresh;
 mod warm_pool;
 
 mod all_mail;

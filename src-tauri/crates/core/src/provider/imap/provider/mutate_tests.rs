@@ -864,7 +864,12 @@ fn provider_with_database(
         store: store.clone(),
         cache,
         account_id: "me@example.com".into(),
-        smtp_password: "test-password".into(),
+        auth: ImapAuthSource::Password {
+            imap_username: "me@example.com".into(),
+            imap_password: "test-password".into(),
+            smtp_username: "me@example.com".into(),
+            smtp_password: "test-password".into(),
+        },
         label_model: LabelModel::ImapLabelFolders,
         settings: test_settings(),
         source: Arc::new(MutSource { server }),
@@ -4472,8 +4477,12 @@ async fn delivering_several_queued_mutations_logs_in_once() {
             },
         )
         .with_dialer(dialer.clone()),
-        username: "user".into(),
-        password: "password".into(),
+        auth: ImapAuthSource::Password {
+            imap_username: "user".into(),
+            imap_password: "password".into(),
+            smtp_username: "user".into(),
+            smtp_password: "password".into(),
+        },
     });
 
     crate::sync::sync_inbox_with(&database, "me@example.com", &provider)

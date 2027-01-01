@@ -632,7 +632,9 @@ mod provider_level_tests {
         host_port_key, Identity, ImapAccountSettings, SecurityMode,
     };
     use crate::provider::imap::tls::Sha256Fingerprint;
-    use crate::provider::imap::{BodyCache, ImapProvider, ImapProviderConfig, ImapStateStore};
+    use crate::provider::imap::{
+        BodyCache, ImapAuthSource, ImapProvider, ImapProviderConfig, ImapStateStore,
+    };
     use crate::provider::{Delivery, LabelModel, MailSend, ProviderResult};
     use std::sync::Arc;
     use std::time::Duration;
@@ -643,6 +645,23 @@ mod provider_level_tests {
     /// provider pins.
     async fn start(script: Script) -> FakeSmtp {
         crate::test_util::smtp_server::start(script, false).await
+    }
+
+    /// The password [`ImapAuthSource`] for `imap_username`/`imap_password`,
+    /// with the SMTP username resolved from `settings` and the SMTP password
+    /// falling back to the IMAP password.
+    fn password_source(
+        settings: &ImapAccountSettings,
+        imap_username: &str,
+        imap_password: &str,
+        smtp_password: Option<String>,
+    ) -> ImapAuthSource {
+        ImapAuthSource::Password {
+            imap_username: imap_username.into(),
+            imap_password: imap_password.into(),
+            smtp_username: smtp_username(settings).to_string(),
+            smtp_password: smtp_password.unwrap_or_else(|| imap_password.into()),
+        }
     }
 
     /// Build an ImapProvider whose SMTP settings point at `srv` (pinned), with
@@ -687,11 +706,10 @@ mod provider_level_tests {
             tls_mode: TlsMode::StartTls,
             pinned_fingerprint: Some(srv.pin),
         });
+        let auth = password_source(&settings, login, "imap-password", smtp_password);
         ImapProvider::new(ImapProviderConfig {
             account_id: account.into(),
-            username: login.into(),
-            password: "imap-password".into(),
-            smtp_password,
+            auth,
             manager,
             store,
             cache,
@@ -950,11 +968,10 @@ mod provider_level_tests {
             tls_mode: TlsMode::StartTls,
             pinned_fingerprint: None,
         });
+        let auth = password_source(&settings, "me@proton.me", "imap-password", None);
         let dead = ImapProvider::new(ImapProviderConfig {
             account_id: "me@proton.me".into(),
-            username: "me@proton.me".into(),
-            password: "imap-password".into(),
-            smtp_password: None,
+            auth,
             manager,
             store,
             cache,
@@ -999,11 +1016,10 @@ mod provider_level_tests {
             tls_mode: TlsMode::StartTls,
             pinned_fingerprint: Some(wrong),
         });
+        let auth = password_source(&settings, "me@proton.me", "imap-password", None);
         let provider = ImapProvider::new(ImapProviderConfig {
             account_id: "me@proton.me".into(),
-            username: "me@proton.me".into(),
-            password: "imap-password".into(),
-            smtp_password: None,
+            auth,
             manager,
             store,
             cache,
@@ -1100,11 +1116,10 @@ mod provider_level_tests {
             tls_mode: TlsMode::StartTls,
             pinned_fingerprint: Some(fp),
         });
+        let auth = password_source(&settings, account, "testpassword", None);
         let provider = ImapProvider::new(ImapProviderConfig {
             account_id: account.into(),
-            username: account.into(),
-            password: "testpassword".into(),
-            smtp_password: None,
+            auth,
             manager,
             store,
             cache,

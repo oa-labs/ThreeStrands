@@ -139,8 +139,12 @@ impl Pool {
     fn source_for(&self, manager: &ImapConnectionManager, password: &str) -> ManagerSessionSource {
         ManagerSessionSource {
             manager: manager.clone(),
-            username: "user".into(),
-            password: password.into(),
+            auth: ImapAuthSource::Password {
+                imap_username: "user".into(),
+                imap_password: password.into(),
+                smtp_username: "user".into(),
+                smtp_password: password.into(),
+            },
         }
     }
 

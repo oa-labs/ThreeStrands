@@ -741,6 +741,85 @@ fn an_imported_imap_account_enters_the_registry_but_stays_needs_reauth() {
     );
 }
 
+#[cfg(desktop)]
+#[test]
+fn microsoft_oauth_imap_account_round_trips_without_secrets_or_device_local_clients() {
+    const CLIENT_ID_SENTINEL: &str = "device-only-entra-client-id-sentinel";
+    const DISPLAY_SENTINEL: &str = "Device Only Org Sentinel";
+    let email = "outlook.user@example.com";
+
+    // The source device: a Microsoft OAuth IMAP account whose Entra client
+    // registration and per-account client binding are device-local.
+    let source = Database::open_memory();
+    source
+        .adopt_mail_account(email, crate::models::MailProviderKind::Imap)
+        .unwrap();
+    source
+        .save_imap_account_settings(
+            email,
+            &crate::provider::imap::ImapAccountSettings {
+                imap_username: email.into(),
+                auth_method: crate::provider::imap::ImapAuthMethod::MicrosoftOAuth,
+                ..crate::test_util::fixtures::imap_settings()
+            },
+        )
+        .unwrap();
+    source
+        .upsert_microsoft_oauth_client(
+            CLIENT_ID_SENTINEL,
+            "contoso.onmicrosoft.com",
+            DISPLAY_SENTINEL,
+        )
+        .unwrap();
+    source
+        .set_account_oauth_client(email, Some(CLIENT_ID_SENTINEL))
+        .unwrap();
+
+    let payload = build_export_payload(&source, payload().preferences).unwrap();
+    let exported_account = payload
+        .accounts
+        .iter()
+        .find(|account| account.email == email)
+        .expect("the IMAP account is exported");
+    assert_eq!(
+        exported_account.imap.as_ref().unwrap().auth_method,
+        crate::provider::imap::ImapAuthMethod::MicrosoftOAuth
+    );
+    let exported = serde_json::to_string(&payload).unwrap();
+    assert!(exported.contains("\"authMethod\":\"microsoft_oauth\""));
+    // Zero device-local or secret material: no client registration, no
+    // per-account client binding, and no token of either name.
+    assert!(!exported.contains(CLIENT_ID_SENTINEL), "{exported}");
+    assert!(!exported.contains(DISPLAY_SENTINEL), "{exported}");
+    assert!(!exported.contains("oauthClientId"), "{exported}");
+    assert!(!exported.contains("microsoftOAuthClients"), "{exported}");
+    assert!(!exported.contains("access_token"), "{exported}");
+    assert!(!exported.contains("refresh_token"), "{exported}");
+    assert!(!exported.contains("accessToken"), "{exported}");
+
+    // The encrypted bundle imports on a fresh device with the auth method
+    // intact, needs_reauth set, and no device-local client state.
+    let encoded = encrypt(&payload, "correct horse").unwrap();
+    let path = crate::db::test_support::TempDbPath::new();
+    {
+        let database = Database::open(&path.path).unwrap();
+        apply_import(&database, decrypt(&encoded, "correct horse").unwrap()).unwrap();
+    }
+    let database = Database::open(&path.path).unwrap();
+    let settings = database
+        .imap_account_settings(email)
+        .unwrap()
+        .expect("IMAP settings imported");
+    assert_eq!(
+        settings.auth_method,
+        crate::provider::imap::ImapAuthMethod::MicrosoftOAuth
+    );
+    let account = database.get_account(email).unwrap().unwrap();
+    assert_eq!(account.status, "needs_reauth");
+    assert_eq!(database.account_oauth_client_id(email).unwrap(), None);
+    assert!(database.list_microsoft_oauth_clients().unwrap().is_empty());
+}
+
 #[test]
 fn legacy_split_inbox_without_account_is_assigned_to_first_account() {
     let mut serialized = serde_json::to_value(payload()).unwrap();

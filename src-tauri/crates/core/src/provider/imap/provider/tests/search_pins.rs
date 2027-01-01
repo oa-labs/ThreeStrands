@@ -771,16 +771,21 @@ mod live {
             .unwrap();
         let store = ImapStateStore::new(database.clone(), USER);
         let cache = BodyCache::new(store.clone());
+        let settings = super::super::test_settings();
+        let auth = ImapAuthSource::Password {
+            imap_username: USER.into(),
+            imap_password: PASSWORD.into(),
+            smtp_username: crate::provider::imap::smtp_username(&settings).to_string(),
+            smtp_password: PASSWORD.into(),
+        };
         let provider = ImapProvider::new(ImapProviderConfig {
             account_id: USER.into(),
-            username: USER.into(),
-            password: PASSWORD.into(),
-            smtp_password: None,
+            auth,
             manager: ImapConnectionManager::new(config),
             store: store.clone(),
             cache,
             label_model: LabelModel::ImapLabelFolders,
-            settings: super::super::test_settings(),
+            settings,
         });
         (provider, store)
     }
