@@ -213,6 +213,203 @@ pub async fn fetch_eager_parts(
     Ok(out)
 }
 
+/// Fetch `BODYSTRUCTURE` and bounded headers for many UIDs in one round trip.
+///
+/// Matches strictly by `fetch.uid`; invalid, oversize, or missing UIDs are
+/// omitted so callers fall back to whole-message `BODY.PEEK[]`. If a
+/// multi-UID response omits `UID`, ownership is never guessed: missing UIDs
+/// fall back to the single-UID fetch.
+pub async fn fetch_bodystructure_and_header_batch(
+    session: &mut dyn ImapSession,
+    uids: &[u32],
+) -> Result<HashMap<u32, (BodyPartTree, Vec<u8>)>, ProviderError> {
+    if uids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    if uids.len() == 1 {
+        let uid = uids[0];
+        return Ok(match fetch_bodystructure_and_header(session, uid).await? {
+            Some(pair) => HashMap::from([(uid, pair)]),
+            None => HashMap::new(),
+        });
+    }
+    let wanted: HashSet<u32> = uids.iter().copied().collect();
+    let fetches = session
+        .uid_fetch(&policy::uid_ranges(uids), &BODYSTRUCTURE_HEADER_ITEMS)
+        .await?;
+    let mut out: HashMap<u32, (BodyPartTree, Vec<u8>)> = HashMap::new();
+    let mut omitted_uid = false;
+    for fetch in &fetches {
+        match fetch.uid {
+            Some(uid) if wanted.contains(&uid) => {
+                if out.contains_key(&uid) {
+                    continue;
+                }
+                let Some(headers) = fetch.header() else {
+                    continue;
+                };
+                if policy::check_header_section_bytes(headers.len()).is_err() {
+                    log::warn!(
+                        "imap lazy fetch: UID {uid} header section exceeded limit; falling back"
+                    );
+                    continue;
+                }
+                let Some(bs) = fetch.bodystructure() else {
+                    continue;
+                };
+                match bodystructure::from_imap_bodystructure(bs) {
+                    Ok(tree) => {
+                        out.insert(uid, (tree, headers.to_vec()));
+                    }
+                    Err(error) => {
+                        log::warn!(
+                            "imap lazy fetch: UID {uid} unusable BODYSTRUCTURE ({error}); falling back"
+                        );
+                    }
+                }
+            }
+            Some(_) => {}
+            None => {
+                omitted_uid = true;
+            }
+        }
+    }
+    if omitted_uid {
+        for &uid in uids {
+            if !out.contains_key(&uid) {
+                if let Some(pair) = fetch_bodystructure_and_header(session, uid).await? {
+                    out.insert(uid, pair);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn decode_eager_parts_from_fetch(
+    fetch: &async_imap::types::Fetch,
+    uid: u32,
+    requests: &[EagerPartRequest],
+) -> HashMap<String, Vec<u8>> {
+    let mut out = HashMap::with_capacity(requests.len());
+    for req in requests {
+        let Ok(components) = bodystructure::parse_section_components(&req.section) else {
+            continue;
+        };
+        let path = SectionPath::Part(components, None);
+        let Some(raw) = fetch.section(&path).or_else(|| {
+            (requests.len() == 1)
+                .then(|| fetch.section(&SectionPath::Full(MessageSection::Text)))
+                .flatten()
+        }) else {
+            continue;
+        };
+        if raw.len() > req.wire_limit {
+            log::warn!(
+                "imap lazy fetch: skipping eager part {} on UID {uid} ({} bytes > {} limit)",
+                req.section,
+                raw.len(),
+                req.wire_limit
+            );
+            continue;
+        }
+        match bodystructure::decode_part_bytes(raw, &req.encoding) {
+            Ok(decoded) => {
+                out.insert(req.section.clone(), decoded);
+            }
+            Err(error) => {
+                log::warn!(
+                    "imap lazy fetch: failed to decode part {} on UID {uid}: {error}",
+                    req.section
+                );
+            }
+        }
+    }
+    out
+}
+
+/// Fetch eager parts for many UIDs, grouping by `(section, wire_limit)`
+/// signature so each group needs one `UID FETCH` per planned batch. Decoding
+/// always uses each UID's own requests (encodings may differ within a group).
+/// UIDs with no requests cost no round trip.
+pub async fn fetch_eager_parts_batch(
+    session: &mut dyn ImapSession,
+    requests: &[(u32, &[EagerPartRequest])],
+) -> Result<HashMap<u32, HashMap<String, Vec<u8>>>, ProviderError> {
+    let mut groups: Vec<(Vec<(String, usize)>, Vec<(u32, &[EagerPartRequest])>)> = Vec::new();
+    for &(uid, reqs) in requests {
+        if reqs.is_empty() {
+            continue;
+        }
+        let signature: Vec<(String, usize)> = reqs
+            .iter()
+            .map(|req| (req.section.clone(), req.wire_limit))
+            .collect();
+        match groups.iter_mut().find(|(sig, _)| *sig == signature) {
+            Some((_, members)) => members.push((uid, reqs)),
+            None => groups.push((signature, vec![(uid, reqs)])),
+        }
+    }
+
+    let mut out: HashMap<u32, HashMap<String, Vec<u8>>> = HashMap::new();
+    for (_, members) in &groups {
+        let sizes: Vec<usize> = members
+            .iter()
+            .map(|(_, reqs)| {
+                reqs.iter()
+                    .fold(0usize, |acc, req| acc.saturating_add(req.octets))
+            })
+            .collect();
+        let batches = policy::plan_body_batches(
+            &sizes,
+            policy::BODY_BATCH_MAX_BYTES,
+            policy::BODY_BATCH_MAX_MESSAGES,
+        );
+        for batch in batches {
+            let batch_members: Vec<(u32, &[EagerPartRequest])> =
+                batch.iter().map(|&idx| members[idx]).collect();
+            if batch_members.len() == 1 {
+                let (uid, reqs) = batch_members[0];
+                out.insert(uid, fetch_eager_parts(session, uid, reqs).await?);
+                continue;
+            }
+            let batch_uids: Vec<u32> = batch_members.iter().map(|(uid, _)| *uid).collect();
+            let wanted: HashSet<u32> = batch_uids.iter().copied().collect();
+            let by_uid: HashMap<u32, &[EagerPartRequest]> = batch_members.iter().copied().collect();
+            let items = eager_part_fetch_items(batch_members[0].1);
+            let fetches = session
+                .uid_fetch(&policy::uid_ranges(&batch_uids), &items)
+                .await?;
+            let mut omitted_uid = false;
+            for fetch in &fetches {
+                match fetch.uid {
+                    Some(uid) if wanted.contains(&uid) => {
+                        if out.contains_key(&uid) {
+                            continue;
+                        }
+                        if let Some(reqs) = by_uid.get(&uid) {
+                            let decoded = decode_eager_parts_from_fetch(fetch, uid, reqs);
+                            out.insert(uid, decoded);
+                        }
+                    }
+                    Some(_) => {}
+                    None => {
+                        omitted_uid = true;
+                    }
+                }
+            }
+            if omitted_uid {
+                for (uid, reqs) in &batch_members {
+                    if !out.contains_key(uid) {
+                        out.insert(*uid, fetch_eager_parts(session, *uid, reqs).await?);
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Lazily fetch and transfer-decode one attachment section with bounded wire
 /// and decoded size checks.
 pub async fn fetch_attachment_part(
@@ -337,6 +534,228 @@ pub(super) async fn fetch_partial_or_fallback(
         BodyRead::TooLarge(size) => Ok(PartialFetchOutcome::TooLarge(size)),
         BodyRead::Missing => Ok(PartialFetchOutcome::Missing),
     }
+}
+
+/// Batched [`fetch_partial_or_fallback`] for a chunk of new messages.
+///
+/// Each item is `(uid, message_id, advertised_size, read_threading)`. Items
+/// are processed in `BODY_BATCH_MAX_MESSAGES` chunks: one batched
+/// `BODYSTRUCTURE`+header fetch, one batched eager-part fetch per signature
+/// group for the non-S/MIME candidates (written to the cache in a single
+/// `mail_work::run`), and batched whole-message `BODY.PEEK[]` for the
+/// S/MIME / missing-BODYSTRUCTURE fallback. Advertised-oversize fallbacks are
+/// skipped without re-entering lazy fetching. Returns the cached message IDs
+/// (in item order) and threading headers where `read_threading` was set.
+pub(super) async fn fetch_partial_batch_or_fallback(
+    session: &mut dyn ImapSession,
+    cache: &BodyCache,
+    items: &[(u32, String, usize, bool)],
+    fetched_at: i64,
+) -> Result<
+    (
+        Vec<String>,
+        HashMap<String, super::rfc822::ThreadingHeaders>,
+    ),
+    ProviderError,
+> {
+    let mut stored: HashSet<String> = HashSet::new();
+    let mut threading_headers: HashMap<String, super::rfc822::ThreadingHeaders> = HashMap::new();
+
+    struct PartialCandidate {
+        uid: u32,
+        message_id: String,
+        read_threading: bool,
+        tree: BodyPartTree,
+        headers: Vec<u8>,
+    }
+
+    for chunk in items.chunks(policy::BODY_BATCH_MAX_MESSAGES) {
+        let uids: Vec<u32> = chunk.iter().map(|(uid, _, _, _)| *uid).collect();
+        let bs_map = fetch_bodystructure_and_header_batch(session, &uids).await?;
+
+        let mut partials: Vec<PartialCandidate> = Vec::new();
+        let mut fallback: Vec<&(u32, String, usize, bool)> = Vec::new();
+        for item in chunk {
+            match bs_map.get(&item.0) {
+                Some((tree, headers)) if !bodystructure::is_smime(tree) => {
+                    partials.push(PartialCandidate {
+                        uid: item.0,
+                        message_id: item.1.clone(),
+                        read_threading: item.3,
+                        tree: tree.clone(),
+                        headers: headers.clone(),
+                    });
+                }
+                _ => fallback.push(item),
+            }
+        }
+
+        if !partials.is_empty() {
+            let eager_owned: Vec<Vec<EagerPartRequest>> = partials
+                .iter()
+                .map(|candidate| bodystructure::select_eager_parts(&candidate.tree))
+                .collect();
+            let requests: Vec<(u32, &[EagerPartRequest])> = partials
+                .iter()
+                .zip(&eager_owned)
+                .map(|(candidate, eager)| (candidate.uid, eager.as_slice()))
+                .collect();
+            let parts_by_uid = fetch_eager_parts_batch(session, &requests).await?;
+
+            struct PartialEntry {
+                message_id: String,
+                headers: Vec<u8>,
+                structure_json: String,
+                parts: HashMap<String, Vec<u8>>,
+                size: i64,
+            }
+            let mut entries: Vec<PartialEntry> = Vec::with_capacity(partials.len());
+            for candidate in &partials {
+                let structure_json = serde_json::to_string(&candidate.tree).map_err(|error| {
+                    ProviderError::Other(format!("failed to serialize BODYSTRUCTURE: {error}"))
+                })?;
+                let parts = parts_by_uid
+                    .get(&candidate.uid)
+                    .cloned()
+                    .unwrap_or_default();
+                let size = candidate
+                    .headers
+                    .len()
+                    .saturating_add(structure_json.len())
+                    .saturating_add(parts.values().map(Vec::len).sum::<usize>())
+                    as i64;
+                if candidate.read_threading {
+                    threading_headers.insert(
+                        candidate.message_id.clone(),
+                        parse_threading_headers(&candidate.headers),
+                    );
+                }
+                stored.insert(candidate.message_id.clone());
+                entries.push(PartialEntry {
+                    message_id: candidate.message_id.clone(),
+                    headers: candidate.headers.clone(),
+                    structure_json,
+                    parts,
+                    size,
+                });
+            }
+            let cache_clone = cache.clone();
+            crate::mail_work::run(move || {
+                for entry in &entries {
+                    let refs: Vec<(&str, &[u8])> = entry
+                        .parts
+                        .iter()
+                        .map(|(k, v)| (k.as_str(), v.as_slice()))
+                        .collect();
+                    cache_clone
+                        .put_partial(
+                            &entry.message_id,
+                            &entry.headers,
+                            &entry.structure_json,
+                            &refs,
+                            entry.size,
+                            fetched_at,
+                        )
+                        .map_err(db_to_provider)?;
+                }
+                Ok::<(), ProviderError>(())
+            })
+            .await?;
+        }
+
+        let mut fetchable: Vec<&(u32, String, usize, bool)> = Vec::new();
+        for item in fallback {
+            let (_, message_id, advertised_size, _) = item;
+            if *advertised_size > 0 && policy::check_raw_message_bytes(*advertised_size).is_err() {
+                log::warn!(
+                    "imap sync: skipping body for {message_id} ({advertised_size} bytes over cache limit)"
+                );
+                continue;
+            }
+            fetchable.push(item);
+        }
+        if !fetchable.is_empty() {
+            let sizes: Vec<usize> = fetchable.iter().map(|item| item.2).collect();
+            let batches = policy::plan_body_batches(
+                &sizes,
+                policy::BODY_BATCH_MAX_BYTES,
+                policy::BODY_BATCH_MAX_MESSAGES,
+            );
+            for batch in batches {
+                let batch_items: Vec<&(u32, String, usize, bool)> =
+                    batch.iter().map(|&idx| fetchable[idx]).collect();
+                let batch_uids: Vec<u32> = batch_items.iter().map(|item| item.0).collect();
+                let mut reads = {
+                    let mut fetcher = SessionBodyFetcher {
+                        session: &mut *session,
+                    };
+                    fetcher.read_batch_for_sync(&batch_uids).await?
+                };
+                let mut to_store: Vec<(String, Vec<u8>, bool)> = Vec::new();
+                let mut missing_message_id: Option<String> = None;
+                for item in batch_items {
+                    match reads.remove(&item.0).unwrap_or(BodyRead::Missing) {
+                        BodyRead::TooLarge(size) => {
+                            log::warn!(
+                                "imap sync: skipping body for {} ({size} bytes over cache limit)",
+                                item.1
+                            );
+                        }
+                        BodyRead::Bytes(raw) => {
+                            if policy::check_raw_message_bytes(raw.len()).is_err() {
+                                log::warn!(
+                                    "imap sync: skipping body for {} ({} bytes over cache limit)",
+                                    item.1,
+                                    raw.len()
+                                );
+                                continue;
+                            }
+                            to_store.push((item.1.clone(), raw, item.3));
+                        }
+                        BodyRead::Missing => {
+                            missing_message_id.get_or_insert_with(|| item.1.clone());
+                        }
+                    }
+                }
+                if !to_store.is_empty() {
+                    for (message_id, raw, read_threading) in &to_store {
+                        if *read_threading {
+                            threading_headers.insert(
+                                message_id.clone(),
+                                threading_headers_from_header_section(raw),
+                            );
+                        }
+                        stored.insert(message_id.clone());
+                    }
+                    let cache_clone = cache.clone();
+                    crate::mail_work::run(move || {
+                        let entries: Vec<(&str, &[u8], i64)> = to_store
+                            .iter()
+                            .map(|(message_id, raw, _)| {
+                                (message_id.as_str(), raw.as_slice(), fetched_at)
+                            })
+                            .collect();
+                        cache_clone.put_batch(&entries).map_err(db_to_provider)
+                    })
+                    .await?;
+                }
+                if let Some(message_id) = missing_message_id {
+                    return Err(ProviderError::TransientTransport(format!(
+                        "no body returned for {message_id}; treating as a dropped fetch"
+                    )));
+                }
+            }
+        }
+    }
+
+    let mut cached: Vec<String> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    for item in items {
+        if stored.contains(&item.1) && seen.insert(item.1.as_str()) {
+            cached.push(item.1.clone());
+        }
+    }
+    Ok((cached, threading_headers))
 }
 
 /// One message's identity/flags row from the cheap pass.
@@ -1053,6 +1472,7 @@ mod tests {
             section: "1.2".into(),
             wire_limit: policy::MAX_LAZY_TEXT_PART_WIRE_BYTES,
             encoding: PartEncoding::QuotedPrintable,
+            octets: 42,
         }]);
         let attachment = attachment_part_fetch_items("2");
         for items in [
