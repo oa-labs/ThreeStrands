@@ -1337,6 +1337,7 @@ impl ImapConnectionManager {
     /// one. Takes the command role first (as every command does), and a reused
     /// session brings its own permit, so no second permit is ever requested
     /// (the IDLE connection may be holding the other one).
+    #[cfg(test)]
     pub(super) async fn checkout_command(
         &self,
         username: &str,
