@@ -434,7 +434,7 @@ describe("accounts on other devices", () => {
     vi.spyOn(mailClient, "getImapConnectionSettings").mockResolvedValue({
       imapHost: "127.0.0.1", imapPort: 1143, imapSecurity: "start_tls", imapUsername: "personal@example.com",
       smtpHost: "127.0.0.1", smtpPort: 1025, smtpSecurity: "start_tls", smtpUsername: "personal@example.com",
-      imapCertificatePinned: true, smtpCertificatePinned: true,
+      imapCertificatePinned: true, smtpCertificatePinned: true, authMethod: "password",
     });
     renderAccounts(vi.fn(), { availableAccounts: [personal] });
     expect(screen.queryByRole("region", { name: "On Your Other Devices" })).not.toBeInTheDocument();
@@ -1103,5 +1103,199 @@ describe("team updates", () => {
     });
     expect(saveStaged).toHaveBeenCalledWith("Channel Only Org");
     expect(screen.getByText(/^Team updates are on\./, { selector: '[role="status"]' })).toBeVisible();
+  });
+});
+
+describe("Microsoft 365 mail accounts", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  const microsoftAccount: Account = {
+    email: "me@outlook.com",
+    displayName: null,
+    color: "#00A4EF",
+    status: "needs_reauth",
+    provider: "imap",
+    labelModel: "imapKeywords",
+    sortOrder: 0,
+    connectedAt: "2026-10-08T12:00:00Z",
+    lastSyncedAt: null,
+    onThisDevice: true,
+    oauthClientId: "org-client-id",
+    oauthClientName: "Contoso Entra",
+    oauthClientMissing: false,
+    imapAuthMethod: "microsoft_oauth",
+  };
+
+  const orgClient = {
+    clientId: "org-client-id",
+    tenantId: "common",
+    displayName: "Contoso Entra",
+    createdAt: "2026-10-08T12:00:00Z",
+    orgId: null,
+    mailAccounts: ["me@outlook.com"],
+  };
+
+  function mockMicrosoftClients(clients: typeof orgClient[], bundled: boolean) {
+    vi.spyOn(mailClient, "listMicrosoftOAuthClients").mockResolvedValue(clients);
+    vi.spyOn(mailClient, "googleAuthStatus").mockResolvedValue({
+      configured: false,
+      connected: false,
+      microsoftOAuthConfigured: bundled || clients.length > 0,
+      bundledMicrosoft: bundled,
+    });
+  }
+
+  async function flushClients() {
+    // Fake timers freeze findBy/waitFor polling; flush microtasks instead.
+    for (let tick = 0; tick < 5; tick += 1) await act(async () => {});
+  }
+
+  it("offers Outlook.com / Microsoft 365 in the account-type picker and opens its setup", async () => {
+    mockMicrosoftClients([], false);
+    renderAccounts(vi.fn(), { accounts: [] });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Add Account" }));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Outlook.com / Microsoft 365" }));
+    });
+    expect(screen.getByRole("heading", { name: "Add an Outlook.com / Microsoft 365 Account" })).toBeInTheDocument();
+    await flushClients();
+    expect(screen.getByText(/No Microsoft sign-in is configured/)).toBeInTheDocument();
+  });
+
+  it("routes Microsoft OAuth Reconnect through onReconnect with the Entra client, not the password editor", async () => {
+    vi.spyOn(mailClient, "getImapConnectionSettings").mockResolvedValue({
+      imapHost: "outlook.office365.com", imapPort: 993, imapSecurity: "implicit_tls", imapUsername: "me@outlook.com",
+      smtpHost: "smtp.office365.com", smtpPort: 587, smtpSecurity: "start_tls", smtpUsername: "me@outlook.com",
+      imapCertificatePinned: false, smtpCertificatePinned: false, authMethod: "microsoft_oauth",
+    });
+    vi.spyOn(mailClient, "getImapAttachmentDownloadMode").mockResolvedValue("automatic");
+    vi.spyOn(mailClient, "getImapSendingOptions").mockResolvedValue({
+      identities: [{ address: "me@outlook.com" }], serverSavesSentOverride: false, sentCopyDetected: true,
+    });
+    const onReconnect = vi.fn().mockResolvedValue(undefined);
+    renderAccounts(vi.fn(), { accounts: [microsoftAccount], onReconnect });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+    });
+    expect(onReconnect).toHaveBeenCalledWith("me@outlook.com", "org-client-id");
+    await flushClients();
+    expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Advanced settings" })).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("changes the Entra client from More actions and reconnects with the chosen client", async () => {
+    mockMicrosoftClients([orgClient], false);
+    const onReconnect = vi.fn().mockResolvedValue(undefined);
+    renderAccounts(vi.fn(), {
+      accounts: [{ ...microsoftAccount, status: "connected" }],
+      onReconnect,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "More actions for me@outlook.com" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Change Microsoft Entra client…" }));
+    await flushClients();
+    expect(screen.getByRole("radio", { name: /Contoso Entra/ })).toBeChecked();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Reconnect with This Client" }));
+    });
+    expect(onReconnect).toHaveBeenCalledWith("me@outlook.com", "org-client-id");
+  });
+
+  it("does not offer Entra client changes for a password IMAP account", async () => {
+    renderAccounts(vi.fn(), {
+      accounts: [{ ...microsoftAccount, status: "connected", imapAuthMethod: "password", oauthClientId: null, oauthClientName: null }],
+    });
+    fireEvent.click(screen.getByRole("button", { name: "More actions for me@outlook.com" }));
+    expect(screen.queryByRole("menuitem", { name: "Change Microsoft Entra client…" })).not.toBeInTheDocument();
+  });
+
+  it("warns about a missing Entra client and routes Reconnect to the client picker", async () => {
+    mockMicrosoftClients([orgClient], false);
+    const onReconnect = vi.fn().mockResolvedValue(undefined);
+    const missing: Account = {
+      ...microsoftAccount,
+      oauthClientId: "gone-client-id",
+      oauthClientName: null,
+      oauthClientMissing: true,
+    };
+    renderAccounts(vi.fn(), { accounts: [missing], onReconnect });
+    expect(screen.getByText(/Microsoft setup missing/)).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+    });
+    expect(onReconnect).not.toHaveBeenCalled();
+    await flushClients();
+    expect(screen.getByRole("radio", { name: /Contoso Entra/ })).toBeChecked();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Reconnect with This Client" }));
+    });
+    expect(onReconnect).toHaveBeenCalledWith("me@outlook.com", "org-client-id");
+  });
+
+  it("opens Microsoft setup with the account address for other-device Microsoft accounts", async () => {
+    mockMicrosoftClients([], true);
+    const connectedAccount: Account = { ...microsoftAccount, status: "connected", oauthClientId: null, oauthClientName: null };
+    const connect = vi.spyOn(mailClient, "connectMicrosoftImapAccount").mockResolvedValue(connectedAccount);
+    vi.spyOn(mailClient, "discoverImapMailboxes").mockResolvedValue({
+      proposals: [{ role: "archive", mailbox: "Archive", source: "special_use" }],
+      selectable: [{ name: "Archive", delimiter: "/", specialUse: "\\Archive" }],
+      labelContainers: [],
+    });
+    renderAccounts(vi.fn(), {
+      accounts: [],
+      availableAccounts: [{ ...microsoftAccount, onThisDevice: false }],
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Set up me@outlook\.com/ }));
+    });
+    expect(screen.getByRole("heading", { name: "Set Up Outlook.com / Microsoft 365 Account" })).toBeInTheDocument();
+    await flushClients();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Connect with Microsoft" }));
+    });
+    expect(connect).toHaveBeenCalledWith(expect.objectContaining({ expectedEmail: "me@outlook.com" }));
+    await flushClients();
+    expect(screen.getByRole("heading", { name: "Map Your Mailboxes" })).toBeInTheDocument();
+  });
+
+  it("preselects the saved org client for other-device Set Up Here when bundledMicrosoft is true", async () => {
+    mockMicrosoftClients([orgClient], true);
+    renderAccounts(vi.fn(), {
+      accounts: [],
+      availableAccounts: [{ ...microsoftAccount, onThisDevice: false, oauthClientId: orgClient.clientId }],
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Set up me@outlook\.com/ }));
+    });
+    await flushClients();
+    expect(screen.getByRole("radio", { name: /Contoso Entra/ })).toBeChecked();
+    expect(screen.getByRole("radio", { name: /Built-in Microsoft Sign-In/ })).not.toBeChecked();
+  });
+
+  it("allows reconnecting a missing-client Microsoft account with the built-in client when bundledMicrosoft is true", async () => {
+    mockMicrosoftClients([orgClient], true);
+    const onReconnect = vi.fn().mockResolvedValue(undefined);
+    const missing: Account = {
+      ...microsoftAccount,
+      oauthClientId: "gone-client-id",
+      oauthClientName: null,
+      oauthClientMissing: true,
+    };
+    renderAccounts(vi.fn(), { accounts: [missing], onReconnect });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+    });
+    await flushClients();
+    expect(screen.getByRole("radio", { name: /Built-in Microsoft Sign-In/ })).toBeChecked();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Reconnect with This Client" }));
+    });
+    expect(onReconnect).toHaveBeenCalledWith("me@outlook.com", "");
   });
 });

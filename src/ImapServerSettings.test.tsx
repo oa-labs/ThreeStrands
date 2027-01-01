@@ -8,7 +8,7 @@ import type { Account, ImapConnectionSettings } from "./domain";
 const settings: ImapConnectionSettings = {
   imapHost: "127.0.0.1", imapPort: 1143, imapSecurity: "start_tls", imapUsername: "me@proton.me",
   smtpHost: "127.0.0.1", smtpPort: 1025, smtpSecurity: "start_tls", smtpUsername: "me@proton.me",
-  imapCertificatePinned: true, smtpCertificatePinned: true,
+  imapCertificatePinned: true, smtpCertificatePinned: true, authMethod: "password",
 };
 
 const account: Account = {
@@ -148,6 +148,40 @@ describe("ImapServerSettings", () => {
     render(<ImapServerSettings account="me@proton.me" needsReconnect />);
     expect(await screen.findByText(/couldn't sign in to this account/)).toBeInTheDocument();
     expect(screen.getByLabelText("Password")).toBeInTheDocument();
+  });
+
+  const microsoftSettings: ImapConnectionSettings = {
+    ...settings,
+    imapHost: "outlook.office365.com", imapPort: 993, imapSecurity: "implicit_tls",
+    smtpHost: "smtp.office365.com", smtpPort: 587, smtpSecurity: "start_tls",
+    imapCertificatePinned: false, smtpCertificatePinned: false,
+    authMethod: "microsoft_oauth",
+  };
+
+  it("shows Microsoft OAuth2 in the summary for a Microsoft OAuth account", async () => {
+    vi.spyOn(mailClient, "getImapConnectionSettings").mockResolvedValue(microsoftSettings);
+    render(<ImapServerSettings account="me@outlook.com" needsReconnect={false} />);
+    const summary = await screen.findByText("Incoming (IMAP)");
+    const list = summary.closest("dl")!;
+    expect(list).toHaveTextContent("outlook.office365.com:993");
+    expect(list).toHaveTextContent("Microsoft OAuth2");
+    expect(screen.queryByText("Microsoft OAuth2")).not.toBeNull();
+  });
+
+  it("hides the password field and saves without a password for Microsoft OAuth", async () => {
+    vi.spyOn(mailClient, "getImapConnectionSettings").mockResolvedValue(microsoftSettings);
+    const update = vi.spyOn(mailClient, "updateImapConnection").mockResolvedValue(account);
+    render(<ImapServerSettings account="me@outlook.com" needsReconnect />);
+    expect(await screen.findByText(/with Microsoft OAuth2/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
+    const form = screen.getByRole("button", { name: "Test and Save" }).closest("form")!;
+    await act(async () => { fireEvent.submit(form); });
+    await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({
+      email: "me@outlook.com",
+      password: null,
+      imapHost: "outlook.office365.com",
+      smtpHost: "smtp.office365.com",
+    })));
   });
 });
 

@@ -20,6 +20,15 @@ export type GoogleOAuthClientSummary = {
   calendarAccounts: string[];
 };
 
+export type MicrosoftOAuthClientSummary = {
+  clientId: string;
+  tenantId: string;
+  displayName: string;
+  createdAt: string;
+  orgId: string | null;
+  mailAccounts: string[];
+};
+
 export type ParsedGoogleOAuthFile = {
   clientId: string;
   suggestedName: string;
@@ -96,6 +105,10 @@ export type AuthStatus = {
   calendarConfigured?: boolean;
   bundledCalendar?: boolean;
   envOverride?: boolean;
+  /** A Microsoft Entra client (bundled or saved) can sign in to Outlook.com / Microsoft 365 IMAP. */
+  microsoftOAuthConfigured?: boolean;
+  /** The built-in default Microsoft Entra client is present in this build. */
+  bundledMicrosoft?: boolean;
 };
 
 /** A mail backend an account can authenticate and sync through. */
@@ -117,6 +130,9 @@ export type LabelModel = "gmailLabels" | "imapKeywords" | "imapLabelFolders" | "
 
 /** How a mail connection reaches TLS. Mirrors the Rust `SecurityMode`. */
 export type ImapSecurityMode = "implicit_tls" | "start_tls";
+
+/** How an IMAP account authenticates. Mirrors the Rust `ImapAuthMethod`. */
+export type ImapAuthMethod = "password" | "microsoft_oauth";
 
 /** How an IMAP account stores user labels. */
 export type ImapLabelStorage = "keywords" | "folders" | "none";
@@ -228,6 +244,7 @@ export type ImapConnectionSettings = {
   /** Whether a self-signed certificate is pinned for the current endpoint. */
   imapCertificatePinned: boolean;
   smtpCertificatePinned: boolean;
+  authMethod: ImapAuthMethod;
 };
 
 /** Edited server settings for an existing IMAP account. */
@@ -295,6 +312,20 @@ export type ImapSetupRequest = {
   labelContainer: string | null;
 };
 
+/** The payload the Microsoft IMAP setup sends to sign in and test both servers. Omitted servers default to Outlook.com / Microsoft 365. */
+export type MicrosoftImapConnectRequest = {
+  oauthClientId?: string;
+  expectedEmail?: string;
+  imapHost?: string;
+  imapPort?: number;
+  imapSecurity?: ImapSecurityMode;
+  smtpHost?: string;
+  smtpPort?: number;
+  smtpSecurity?: ImapSecurityMode;
+  imapPinnedFingerprint?: string | null;
+  smtpPinnedFingerprint?: string | null;
+};
+
 export type Account = {
   email: string;
   displayName: string | null;
@@ -318,6 +349,8 @@ export type Account = {
   oauthClientId?: string | null;
   oauthClientName?: string | null;
   oauthClientMissing?: boolean;
+  /** How an IMAP account authenticates, populated on read; absent for Gmail. */
+  imapAuthMethod?: ImapAuthMethod | null;
 };
 
 export type InboxCount = { total: number; unread: number };

@@ -2,6 +2,7 @@ import type {
   Account,
   CalendarAccount,
   GoogleOAuthClientSummary,
+  MicrosoftOAuthClientSummary,
   ImapAttachmentDownloadMode,
   ImapCertificateChanges,
   ImapConnectionSettings,
@@ -23,6 +24,8 @@ type Sources = {
   calendarAccounts(): CalendarAccount[];
   googleOAuthClients(): GoogleOAuthClientSummary[];
   setGoogleOAuthClients(clients: GoogleOAuthClientSummary[]): void;
+  microsoftOAuthClients(): MicrosoftOAuthClientSummary[];
+  setMicrosoftOAuthClients(clients: MicrosoftOAuthClientSummary[]): void;
   listIdentities(account: string): Promise<SendingIdentity[]>;
 };
 
@@ -32,7 +35,9 @@ export function createDemoAccounts(sources: Sources): Pick<MailClient,
   | "retryFailedMutations" | "dismissSyncProblems" | "recoveryStatus" | "googleAuthStatus"
   | "listGoogleOAuthClients" | "pickGoogleOAuthClientFile" | "stageGoogleOAuthOrgCode"
   | "saveStagedGoogleOAuthClient" | "cancelStagedGoogleOAuthClient" | "renameGoogleOAuthClient"
-  | "deleteGoogleOAuthClient" | "exportGoogleOAuthOrgCode" | "listOrganizations" | "addOrganization"
+  | "deleteGoogleOAuthClient" | "exportGoogleOAuthOrgCode" | "listMicrosoftOAuthClients"
+  | "saveMicrosoftOAuthClient" | "renameMicrosoftOAuthClient" | "deleteMicrosoftOAuthClient"
+  | "connectMicrosoftImapAccount" | "listOrganizations" | "addOrganization"
   | "removeOrganization" | "pickOrganizationLogo" | "chooseOrganizationLogo" | "removeOrganizationLogo"
   | "setMailAccountOrganization" | "listOrgSubscriptions" | "pollOrgSubscriptionNow"
   | "unsubscribeOrgChannel" | "listManagedOrgChannels" | "createManagedOrgChannel"
@@ -95,6 +100,8 @@ export function createDemoAccounts(sources: Sources): Pick<MailClient,
         calendarConfigured: sources.googleOAuthClients().length > 0,
         bundledCalendar: false,
         envOverride: false,
+        microsoftOAuthConfigured: sources.microsoftOAuthClients().length > 0,
+        bundledMicrosoft: false,
       };
     },
     async listGoogleOAuthClients() {
@@ -171,6 +178,66 @@ export function createDemoAccounts(sources: Sources): Pick<MailClient,
     },
     async deleteGoogleOAuthClient(clientId) {
       sources.setGoogleOAuthClients(sources.googleOAuthClients().filter((item) => item.clientId !== clientId));
+    },
+    async listMicrosoftOAuthClients() {
+      return sources.microsoftOAuthClients().map((client) => ({
+        ...client,
+        mailAccounts: sources.accounts()
+          .filter((account) => account.provider === "imap" && account.oauthClientId === client.clientId)
+          .map((account) => account.email),
+      }));
+    },
+    async saveMicrosoftOAuthClient(clientId, tenantId, displayName) {
+      if (!clientId.trim()) throw new Error("Enter a Microsoft Entra client ID.");
+      if (!displayName.trim()) throw new Error("Enter a name for this Microsoft Entra client.");
+      const client: MicrosoftOAuthClientSummary = {
+        clientId: clientId.trim(),
+        tenantId: tenantId.trim() || "common",
+        displayName: displayName.trim(),
+        createdAt: new Date().toISOString(),
+        orgId: null,
+        mailAccounts: [],
+      };
+      sources.setMicrosoftOAuthClients([...sources.microsoftOAuthClients().filter((item) => item.clientId !== client.clientId), client]);
+      return structuredClone(client);
+    },
+    async renameMicrosoftOAuthClient(clientId, displayName) {
+      const trimmed = displayName.trim();
+      if (!trimmed) throw new Error("Microsoft Entra client display name cannot be empty");
+      const target = sources.microsoftOAuthClients().find((item) => item.clientId === clientId);
+      if (!target) throw new Error("Microsoft Entra client not found");
+      target.displayName = trimmed;
+      return structuredClone(target);
+    },
+    async deleteMicrosoftOAuthClient(clientId) {
+      const inUse = sources.accounts().filter((account) => account.oauthClientId === clientId).map((account) => account.email);
+      if (inUse.length > 0) throw new Error(`This Microsoft Entra client is still used by ${inUse.join(", ")}.`);
+      sources.setMicrosoftOAuthClients(sources.microsoftOAuthClients().filter((item) => item.clientId !== clientId));
+    },
+    async connectMicrosoftImapAccount(request) {
+      const palette = ["#00A4EF", "#6D4AFF", "#00ACC1", "#FF7043"];
+      const email = request.expectedEmail?.trim() || `demo-microsoft-${sources.accounts().length + 1}@example.com`;
+      const client = request.oauthClientId
+        ? sources.microsoftOAuthClients().find((item) => item.clientId === request.oauthClientId)
+        : undefined;
+      const account: Account = {
+        email,
+        displayName: null,
+        color: palette[sources.accounts().length % palette.length]!,
+        status: "connected",
+        provider: "imap",
+        labelModel: "imapKeywords",
+        sortOrder: sources.accounts().length,
+        connectedAt: new Date().toISOString(),
+        lastSyncedAt: null,
+        onThisDevice: true,
+        oauthClientId: request.oauthClientId ?? null,
+        oauthClientName: client?.displayName ?? null,
+        oauthClientMissing: false,
+        imapAuthMethod: "microsoft_oauth",
+      };
+      sources.setAccounts([...sources.accounts().filter((item) => item.email !== email), account]);
+      return structuredClone(account);
     },
     async exportGoogleOAuthOrgCode(clientId, orgName) {
       const target = sources.googleOAuthClients().find((item) => item.clientId === clientId);
@@ -369,6 +436,7 @@ export function createDemoAccounts(sources: Sources): Pick<MailClient,
         connectedAt: new Date().toISOString(),
         lastSyncedAt: null,
         onThisDevice: true,
+        imapAuthMethod: "password",
       };
       sources.setAccounts([...sources.accounts(), account]);
       return structuredClone(account);
@@ -446,6 +514,7 @@ export function createDemoAccounts(sources: Sources): Pick<MailClient,
         imapHost: "127.0.0.1", imapPort: 1143, imapSecurity: "start_tls", imapUsername: account,
         smtpHost: "127.0.0.1", smtpPort: 1025, smtpSecurity: "start_tls", smtpUsername: account,
         imapCertificatePinned: true, smtpCertificatePinned: true,
+        authMethod: sources.accounts().find((candidate) => candidate.email === account)?.imapAuthMethod ?? "password",
       };
     },
     async checkImapCertificateChanges(): Promise<ImapCertificateChanges> {
@@ -463,9 +532,13 @@ export function createDemoAccounts(sources: Sources): Pick<MailClient,
       if (!account) throw new Error("Account not found");
       account.status = "connected";
       if (oauthClientId !== undefined) {
-        account.oauthClientId = oauthClientId;
-        account.oauthClientName =
-          sources.googleOAuthClients().find((item) => item.clientId === oauthClientId)?.displayName ?? null;
+        const nextClientId = oauthClientId.trim() || null;
+        account.oauthClientId = nextClientId;
+        account.oauthClientName = nextClientId
+          ? sources.googleOAuthClients().find((item) => item.clientId === nextClientId)?.displayName
+            ?? sources.microsoftOAuthClients().find((item) => item.clientId === nextClientId)?.displayName
+            ?? null
+          : null;
         account.oauthClientMissing = false;
       }
       return structuredClone(account);

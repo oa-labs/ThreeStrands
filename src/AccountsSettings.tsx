@@ -15,6 +15,12 @@ import { moveItem, useSettingsOperation } from "./settingsOperations";
 import { errorMessage, logBackgroundFailure } from "./errors";
 import { ICON_SIZE } from "./iconSizes";
 import { ImapAccountSetup } from "./ImapAccountSetup";
+import { MicrosoftEntraClientPicker, MicrosoftImapSetup } from "./MicrosoftImapSetup";
+
+/** A Microsoft OAuth IMAP account reconnects through Microsoft sign-in, never the password editor. */
+function isMicrosoftOAuthImap(account: Account): boolean {
+  return account.provider === "imap" && account.imapAuthMethod === "microsoft_oauth";
+}
 import { GmailSendingSettings } from "./GmailSendingSettings";
 import { MoreActionsMenu, type MoreAction } from "./MoreActionsMenu";
 import { SwitchGmailToImap } from "./SwitchGmailToImap";
@@ -71,7 +77,7 @@ export function AccountsSettings({
 }) {
   const { pending: busyEmail, error, setError, runFor } = useSettingsOperation();
   const [accountSetup, setAccountSetup] = useState<
-    "provider" | "gmail-oauth" | "imap" | "gmail-app-password" | null
+    "provider" | "gmail-oauth" | "microsoft-imap" | "imap" | "gmail-app-password" | null
   >(null);
   const accountSetupId = useId();
   const addButton = useRef<HTMLButtonElement>(null);
@@ -89,6 +95,8 @@ export function AccountsSettings({
   // browser sign-in); the header button bumps this to open and focus it.
   const [imapReconnect, setImapReconnect] = useState<{ email: string; request: number } | null>(null);
   const [settingUpImap, setSettingUpImap] = useState<string | null>(null);
+  const [settingUpMicrosoft, setSettingUpMicrosoft] = useState<string | null>(null);
+  const [changingMicrosoftClientEmail, setChangingMicrosoftClientEmail] = useState<string | null>(null);
 
   useEffect(() => {
     if (restoreAddFocus.current && busyEmail === null) {
@@ -140,6 +148,10 @@ export function AccountsSettings({
             <button type="button" className="btn" disabled={busyEmail !== null}
               onClick={() => setAccountSetup("gmail-app-password")}>
               Personal Gmail
+            </button>
+            <button type="button" className="btn" disabled={busyEmail !== null}
+              onClick={() => setAccountSetup("microsoft-imap")}>
+              Outlook.com / Microsoft 365
             </button>
             <button type="button" className="btn" disabled={busyEmail !== null}
               onClick={() => setAccountSetup("imap")}>
@@ -203,6 +215,17 @@ export function AccountsSettings({
             </div>
           </div>
         )}
+        {accountSetup === "microsoft-imap" && <div>
+          <MicrosoftImapSetup onCancel={() => {
+            setAccountSetup(null);
+            addButton.current?.focus();
+          }} onConnected={async () => {
+            await onImapConnected?.();
+            setImapSaved(true);
+            setAccountSetup(null);
+            addButton.current?.focus();
+          }} />
+        </div>}
         {(accountSetup === "imap" || accountSetup === "gmail-app-password") && <div>
           <ImapAccountSetup gmailAppPassword={accountSetup === "gmail-app-password"} onCancel={() => {
             setAccountSetup(null);
@@ -220,18 +243,19 @@ export function AccountsSettings({
         <div className="accounts-empty">
           <span className="accounts-empty-icon"><Mail size={ICON_SIZE.lg} /></span>
           <strong>No accounts connected</strong>
-          <p>Add a Work Gmail, Personal Gmail, or IMAP account to start syncing mail.</p>
+          <p>Add a Work Gmail, Personal Gmail, Outlook.com / Microsoft 365, or IMAP account to start syncing mail.</p>
         </div>
       ) : (
         <ul className="accounts-list">
           {accounts.map((account, index) => {
             const name = account.nickname?.trim() || account.displayName || account.email;
+            const microsoftOAuth = isMicrosoftOAuthImap(account);
             const clientLabel = account.oauthClientMissing
-              ? "Google setup missing"
+              ? (microsoftOAuth ? "Microsoft setup missing" : "Google setup missing")
               : account.oauthClientName && `Uses ${account.oauthClientName}`;
             const secondaryLine = [
               name !== account.email ? account.email : null,
-              account.provider === "gmail" ? clientLabel : null,
+              account.provider === "gmail" || microsoftOAuth ? clientLabel : null,
               account.lastSyncedAt ? `Last synced ${formatTimeOnly(account.lastSyncedAt)}` : "Not synced yet",
             ].filter(Boolean).join(" · ");
             const actions: MoreAction[] = [];
@@ -243,6 +267,16 @@ export function AccountsSettings({
             }
             if (account.provider === "imap") {
               actions.push({ label: "Sending Addresses…", onSelect: () => setSendingAddressesEmail(account.email) });
+            }
+            if (microsoftOAuth) {
+              actions.push({
+                label: "Change Microsoft Entra client…",
+                disabled: busyEmail !== null,
+                onSelect: () => {
+                  setConfirmEmail(null);
+                  setChangingMicrosoftClientEmail((current) => current === account.email ? null : account.email);
+                },
+              });
             }
             if (account.provider === "gmail") {
               actions.push(
@@ -302,7 +336,22 @@ export function AccountsSettings({
                   </div>
                   <span className="account-card-email" title={secondaryLine}>{secondaryLine}</span>
                 </div>
-                {account.status === "needs_reauth" && account.provider === "imap" ? (
+                {account.status === "needs_reauth" && microsoftOAuth ? (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary account-reconnect"
+                    disabled={busyEmail !== null}
+                    onClick={() => {
+                      if (account.oauthClientMissing) {
+                        setChangingMicrosoftClientEmail(account.email);
+                      } else {
+                        void runFor(`reconnect:${account.email}`, () => onReconnect(account.email, account.oauthClientId ?? undefined));
+                      }
+                    }}
+                  >
+                    {busyEmail === `reconnect:${account.email}` ? "Waiting for Microsoft…" : "Reconnect"}
+                  </button>
+                ) : account.status === "needs_reauth" && account.provider === "imap" ? (
                   <button
                     type="button"
                     className="btn btn-sm btn-primary account-reconnect"
@@ -435,6 +484,20 @@ export function AccountsSettings({
                   }}
                 />
               ) : null}
+              {changingMicrosoftClientEmail === account.email ? (
+                <MicrosoftEntraClientPicker
+                  initialClientId={account.oauthClientId}
+                  submitLabel={busyEmail === `reconnect:${account.email}` ? "Waiting for Microsoft…" : "Reconnect with This Client"}
+                  busy={busyEmail !== null}
+                  onCancel={() => setChangingMicrosoftClientEmail(null)}
+                  onSubmit={async (oauthClientId) => {
+                    await runFor(`reconnect:${account.email}`, async () => {
+                      await onReconnect(account.email, oauthClientId);
+                      setChangingMicrosoftClientEmail(null);
+                    });
+                  }}
+                />
+              ) : null}
               {confirmEmail === account.email ? (
                 <AccountDisconnectConfirm
                   kind="mail"
@@ -516,10 +579,12 @@ export function AccountsSettings({
                       type="button"
                       className="btn btn-sm account-set-up-here"
                       disabled={busyEmail !== null}
-                      aria-expanded={account.provider === "imap" ? settingUpImap === account.email : undefined}
+                      aria-expanded={account.provider === "imap" ? (isMicrosoftOAuthImap(account) ? settingUpMicrosoft === account.email : settingUpImap === account.email) : undefined}
                       aria-label={`Set up ${account.email}${inSyncGroup ? " on this device" : ""}`}
                       onClick={() => {
-                        if (account.provider === "imap") {
+                        if (isMicrosoftOAuthImap(account)) {
+                          setSettingUpMicrosoft((current) => current === account.email ? null : account.email);
+                        } else if (account.provider === "imap") {
                           setSettingUpImap((current) => current === account.email ? null : account.email);
                         } else if (oauthClients && (oauthClients.clients.length > 0 || !authStatus?.envOverride)) {
                           setChangingClientEmail((current) => current === account.email ? null : account.email);
@@ -540,6 +605,17 @@ export function AccountsSettings({
                       {account.provider === "imap" ? "IMAP" : "Gmail"}
                     </span>
                   </div>
+                  {settingUpMicrosoft === account.email ? (
+                    <MicrosoftImapSetup
+                      initialEmail={account.email}
+                      initialClientId={account.oauthClientId}
+                      onCancel={() => setSettingUpMicrosoft(null)}
+                      onConnected={async () => {
+                        setSettingUpMicrosoft(null);
+                        await onImapConnected?.();
+                      }}
+                    />
+                  ) : null}
                   {settingUpImap === account.email ? (
                     <ImapSetUpHere
                       email={account.email}

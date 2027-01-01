@@ -17,7 +17,7 @@ import { demoCorrespondence } from "./demoCorrespondence";
 import type { MailClient } from "./clientTypes";
 import { DEMO_ACCOUNT_ID, defaultDemoDataset, type DemoDataset } from "./demoDataset";
 import { buildShowcaseDataset, SHOWCASE_WORK_ACCOUNT } from "./showcaseDataset";
-import type { GoogleOAuthClientSummary, SigningPreference, TaskAttachment, ThreadDetail } from "../domain";
+import type { GoogleOAuthClientSummary, MicrosoftOAuthClientSummary, SigningPreference, TaskAttachment, ThreadDetail } from "../domain";
 
 /** One simulated signable certificate for the browser preview. */
 function demoSigningCandidate(address: string) {
@@ -53,6 +53,7 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
   let accounts = seed.accounts;
   let calendarAccounts = seed.calendarAccounts;
   let googleOAuthClients: GoogleOAuthClientSummary[] = [];
+  let microsoftOAuthClients: MicrosoftOAuthClientSummary[] = [];
   let calendarOptions = seed.calendarOptions;
   let labels = seed.labels;
   let splitInboxes = seed.splitInboxes;
@@ -134,6 +135,8 @@ export function createDemoClient(dataset: DemoDataset): MailClient {
       calendarAccounts: () => calendarAccounts,
       googleOAuthClients: () => googleOAuthClients,
       setGoogleOAuthClients: (next) => { googleOAuthClients = next; },
+      microsoftOAuthClients: () => microsoftOAuthClients,
+      setMicrosoftOAuthClients: (next) => { microsoftOAuthClients = next; },
       listIdentities: (account) => client.listIdentities(account),
     }),
     ...createDemoCalendar({

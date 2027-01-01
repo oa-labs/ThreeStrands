@@ -143,6 +143,7 @@ export function ImapServerSettings({
             <ServerSummary endpoint={current.imap} />
             <dt>Outgoing (SMTP)</dt>
             <ServerSummary endpoint={current.smtp} />
+            {settings.authMethod === "microsoft_oauth" ? (<><dt>Sign-In</dt><dd>Microsoft OAuth2</dd></>) : null}
           </dl>
           {saved ? <p className="settings-hint" role="status">Server settings saved. Syncing mail…</p> : null}
           <div className="imap-server-actions">
@@ -253,6 +254,7 @@ function ServerEditor({
   });
   const disabled = busy || probing !== null;
   const shownError = probeError ?? error;
+  const isMicrosoftOAuth = settings.authMethod === "microsoft_oauth";
 
   return (
     <form
@@ -282,11 +284,19 @@ function ServerEditor({
           fingerprint below with the one your server reports, and trust it only if you expected the change.
         </p>
       ) : needsReconnect ? (
-        <p className="imap-server-reconnect-notice">
-          ThreeStrands couldn&apos;t sign in to this account. Enter your current password, check the server
-          details, then test the connection.
-        </p>
+        isMicrosoftOAuth ? (
+          <p className="imap-server-reconnect-notice">
+            ThreeStrands couldn&apos;t sign in to this account with Microsoft OAuth2. Check the server
+            details, then test the connection.
+          </p>
+        ) : (
+          <p className="imap-server-reconnect-notice">
+            ThreeStrands couldn&apos;t sign in to this account. Enter your current password, check the server
+            details, then test the connection.
+          </p>
+        )
       ) : null}
+      {!isMicrosoftOAuth && (
       <fieldset className="imap-server-settings" disabled={disabled}>
         <label className="settings-field settings-field-row">
           <span>Password</span>
@@ -303,6 +313,7 @@ function ServerEditor({
           Leave blank to keep your current password.
         </p>
       </fieldset>
+      )}
       {(["imap", "smtp"] as const).map((kind) => (
         <EndpointFields
           key={kind}

@@ -98,10 +98,7 @@ fn delete_microsoft_oauth_client_with(
     Ok(())
 }
 
-#[expect(
-    dead_code,
-    reason = "add #[tauri::command] and register in commands/desktop.rs alongside frontend callers in threestrands-s2s.5"
-)]
+#[tauri::command]
 pub(crate) async fn list_microsoft_oauth_clients(
     state: State<'_, AppState>,
 ) -> AppResult<Vec<MicrosoftOAuthClientSummary>> {
@@ -109,10 +106,7 @@ pub(crate) async fn list_microsoft_oauth_clients(
     run_database_task(move || list_microsoft_oauth_clients_with(&database)).await
 }
 
-#[expect(
-    dead_code,
-    reason = "add #[tauri::command] and register in commands/desktop.rs alongside frontend callers in threestrands-s2s.5"
-)]
+#[tauri::command]
 pub(crate) async fn save_microsoft_oauth_client(
     client_id: String,
     tenant_id: String,
@@ -133,10 +127,7 @@ pub(crate) async fn save_microsoft_oauth_client(
     .await
 }
 
-#[expect(
-    dead_code,
-    reason = "add #[tauri::command] and register in commands/desktop.rs alongside frontend callers in threestrands-s2s.5"
-)]
+#[tauri::command]
 pub(crate) async fn rename_microsoft_oauth_client(
     client_id: String,
     display_name: String,
@@ -149,10 +140,7 @@ pub(crate) async fn rename_microsoft_oauth_client(
     .await
 }
 
-#[expect(
-    dead_code,
-    reason = "add #[tauri::command] and register in commands/desktop.rs alongside frontend callers in threestrands-s2s.5"
-)]
+#[tauri::command]
 pub(crate) async fn delete_microsoft_oauth_client(
     client_id: String,
     state: State<'_, AppState>,
@@ -400,10 +388,7 @@ pub(super) async fn connect_microsoft_imap_account_with_credential(
 /// is persisted ready for `discover_imap_mailboxes` ->
 /// `commit_imap_mailbox_mapping` -> `finish_imap_account_setup`; polling
 /// does not start yet.
-#[expect(
-    dead_code,
-    reason = "add #[tauri::command] and register in commands/desktop.rs alongside frontend callers in threestrands-s2s.5"
-)]
+#[tauri::command]
 pub(crate) async fn connect_microsoft_imap_account(
     request: MicrosoftImapConnectRequest,
     state: State<'_, AppState>,
