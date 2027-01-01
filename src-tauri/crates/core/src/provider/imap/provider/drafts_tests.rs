@@ -311,7 +311,12 @@ fn provider_with_cache(
         cache: BodyCache::new(store.clone()),
         store,
         account_id: "me@example.com".into(),
-        smtp_password: "test-password".into(),
+        auth: ImapAuthSource::Password {
+            imap_username: "me@example.com".into(),
+            imap_password: "test-password".into(),
+            smtp_username: "me@example.com".into(),
+            smtp_password: "test-password".into(),
+        },
         label_model: crate::provider::LabelModel::ImapLabelFolders,
         settings: ImapAccountSettings {
             imap_username: "me@example.com".into(),

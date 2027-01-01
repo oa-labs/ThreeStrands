@@ -58,27 +58,57 @@ impl MailSend for ImapProvider {
     }
 
     async fn prepare_delivery(&self) -> ProviderResult<Box<dyn Delivery>> {
-        // Build the endpoint + credentials from the account's non-secret
-        // settings and its SMTP password (falling back to IMAP when no
-        // separate password was saved). An empty host / zero port is InvalidOperation
-        // BEFORE any network. The password is never formatted — it goes only
-        // into SmtpCredentials (which redacts Debug).
+        // Build the endpoint from the account's non-secret settings. An
+        // empty host / zero port is InvalidOperation BEFORE any network (and
+        // before any token fetch).
         let endpoint = crate::provider::imap::send::smtp_endpoint_from_settings(&self.settings)?;
-        let creds =
-            crate::provider::imap::send::smtp_credentials(&self.settings, &self.smtp_password);
 
-        // Connect + authenticate. Any failure here is a DEFINITE non-delivery
-        // (nothing sent); map it to the existing ProviderError class the
-        // run-1 client already chose (ReauthenticationRequired stays that
-        // class, TLS/connect/timeout stays TransientTransport, etc.).
-        let session = crate::provider::imap::smtp::SmtpSession::connect(&endpoint, &creds)
-            .await
-            .map_err(crate::provider::imap::send::prepare_failure_to_error)
-            .inspect_err(|error| {
-                if let Some(manager) = &self.manager {
-                    manager.note_error(error);
+        // Resolve the SMTP authentication fresh (a password from the loaded
+        // source, or the OAuth credential's current access token), then
+        // connect + authenticate. Any failure here is a DEFINITE
+        // non-delivery (nothing sent); prepare_failure_to_error keeps the
+        // class the SMTP client already chose (ReauthenticationRequired
+        // stays that class, TLS/connect/timeout stays TransientTransport).
+        let auth = self.auth.smtp_auth().await?;
+        let session =
+            match crate::provider::imap::smtp::SmtpSession::connect_with_auth(&endpoint, &auth)
+                .await
+            {
+                Ok(session) => session,
+                Err(failure) => {
+                    let error = crate::provider::imap::send::prepare_failure_to_error(failure);
+                    // The server rejected this OAuth token: expire it, fetch a
+                    // fresh one, and retry the connect AT MOST ONCE. The
+                    // manager's auth-rejected hook runs only on the FINAL
+                    // error, after any retry fails, so recovering from an
+                    // expired token never evicts a healthy parked IMAP session.
+                    let retried = match (&error, super::smtp_oauth_token(&auth)) {
+                        (ProviderError::ReauthenticationRequired(_), Some(rejected)) => {
+                            self.auth.expire_rejected_token(rejected);
+                            match self.auth.smtp_auth().await {
+                                Ok(fresh) => {
+                                    crate::provider::imap::smtp::SmtpSession::connect_with_auth(
+                                        &endpoint, &fresh,
+                                    )
+                                    .await
+                                    .map_err(crate::provider::imap::send::prepare_failure_to_error)
+                                }
+                                Err(refresh_error) => Err(refresh_error),
+                            }
+                        }
+                        _ => Err(error),
+                    };
+                    match retried {
+                        Ok(session) => session,
+                        Err(final_error) => {
+                            if let Some(manager) = &self.manager {
+                                manager.note_error(&final_error);
+                            }
+                            return Err(final_error);
+                        }
+                    }
                 }
-            })?;
+            };
 
         // The permit owns the live session plus what send_once needs to derive
         // the envelope and the receipt: the account address (for the provider

@@ -18,7 +18,10 @@ Current exports contain:
   into builds before 0.182.0);
 - account email addresses, provider identifiers, sender names, nicknames,
   colors, order, and non-secret IMAP settings (`imap`, `imap_label_bindings`,
-  `gmail_imap_converted`);
+  `gmail_imap_converted`), including each IMAP account's `authMethod`
+  (`password`, omitted when it is the default, or `microsoft_oauth` for an
+  Outlook.com / Microsoft 365 account that signs in through Microsoft
+  Entra);
 - local Split Inbox definitions (including `label_bindings`) and reusable
   snippets;
 - signatures and signature defaults (`signatures`, optional for earlier exports);
@@ -74,8 +77,13 @@ the sender-name or email fallback.
 
 Exports never contain:
 
-- Google OAuth access or refresh tokens, IMAP/SMTP passwords, AI API keys, or
-  other OS-keychain values;
+- Google or Microsoft OAuth access or refresh tokens, IMAP/SMTP passwords,
+  AI API keys, or other OS-keychain values;
+- device-local Microsoft Entra client registrations (`microsoft_oauth_clients`)
+  and the per-account OAuth client binding (`oauth_client_id`): an imported
+  Microsoft OAuth IMAP account keeps its `authMethod` and arrives with
+  `needs_reauth`, and reconnecting on the new device picks (or imports) the
+  Entra client there;
 - cached messages, attachments, search indexes, or correspondence history;
 - unsaved mail-derived contact suggestions, co-recipient ranking evidence, or the
   device's “never suggest” list;

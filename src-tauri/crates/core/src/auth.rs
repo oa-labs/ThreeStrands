@@ -26,6 +26,7 @@ use crate::{
     error_text::display,
     keychain::{self, KeychainDomain},
     models::MailProviderKind,
+    provider::imap::ImapAuthMethod,
 };
 
 const GOOGLE_AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -1105,6 +1106,34 @@ impl AuthConfig {
         self.mail_account_with_client(provider, PENDING_KEY, client_id)
     }
 
+    /// The credential for an IMAP account stored under `key`, backed by a
+    /// keychain password or by the Microsoft OAuth credential for
+    /// `client_id`, per `auth_method`.
+    pub fn imap_account_for(
+        &self,
+        key: &str,
+        auth_method: ImapAuthMethod,
+        client_id: Option<&str>,
+    ) -> Result<AccountAuth, String> {
+        Ok(match auth_method {
+            ImapAuthMethod::Password => AccountAuth::Imap(ImapCredential::for_account(key)),
+            ImapAuthMethod::MicrosoftOAuth => AccountAuth::Imap(ImapCredential::for_oauth(
+                self.microsoft_mail_account_with_client(key, client_id)?,
+            )),
+        })
+    }
+
+    /// A fresh Microsoft OAuth credential for an in-progress "add IMAP
+    /// account" flow, before the account address is known.
+    pub fn pending_microsoft_imap_account_with_client(
+        &self,
+        client_id: Option<&str>,
+    ) -> Result<AccountAuth, String> {
+        Ok(AccountAuth::Imap(ImapCredential::for_oauth(
+            self.pending_microsoft_mail_account_with_client(client_id)?,
+        )))
+    }
+
     #[cfg(test)]
     pub fn pending_mail_account(&self, provider: MailProviderKind) -> Result<AccountAuth, String> {
         self.pending_mail_account_with_client(provider, None)
@@ -2057,20 +2086,22 @@ impl AccountAuth {
     }
 
     /// The OAuth credential behind this account, when it has one — e.g. for
-    /// the interactive sign-in flow. `None` for a non-OAuth account such as
-    /// IMAP, which authenticates with a stored password and never runs the
+    /// the interactive sign-in flow. `None` for a password IMAP account,
+    /// which authenticates with a stored password and never runs the
     /// browser flow. Gmail always returns `Some`, exactly the credential it
-    /// returned before this became optional.
+    /// returned before this became optional; an OAuth-backed IMAP account
+    /// returns its Microsoft credential the same way.
     pub fn credential(&self) -> Option<&OAuthCredential> {
         match self {
             Self::Gmail(credential) => Some(credential),
-            Self::Imap(_) => None,
+            Self::Imap(credential) => credential.oauth_credential(),
         }
     }
 
     /// The OAuth credential this account must have to run the interactive
     /// browser sign-in, or a clear error for an account that authenticates
-    /// another way. Gmail always succeeds; IMAP uses "test and save" instead.
+    /// another way. Gmail and OAuth-backed IMAP always succeed; a password
+    /// IMAP account uses "test and save" instead.
     pub fn require_oauth_credential(&self) -> Result<&OAuthCredential, String> {
         self.credential().ok_or_else(|| {
             format!(
@@ -2115,9 +2146,12 @@ impl AccountAuth {
     pub fn accept_identity(&self, email: &str) -> Result<(), String> {
         match self {
             Self::Gmail(credential) => credential.accept_identity(email),
-            // An IMAP account's address is entered by the user at setup, not
-            // learned from an OAuth profile, so there is nothing to rekey.
-            Self::Imap(_) => Ok(()),
+            // A password IMAP account's address is entered by the user at
+            // setup, not learned from an OAuth profile, so there is nothing
+            // to rekey; an OAuth-backed IMAP account delegates to its
+            // Microsoft credential, which rekeys and rejects a different
+            // signed-in identity.
+            Self::Imap(credential) => credential.accept_identity(email),
         }
     }
 
@@ -2154,19 +2188,25 @@ impl AccountAuth {
 }
 
 /// Assemble a live [`ImapProvider`](crate::provider::imap::ImapProvider) for
-/// `account_id` from its saved non-secret settings and keychain password.
+/// `account_id` from its saved non-secret settings and credential.
 ///
 /// This is the "go live" plumbing (`SLICE5A_BRIEF.md` work item 5): the auth
 /// seam has no database handle of its own, so the handle is threaded through
 /// [`AccountAuth::provider`] from each caller (all of which already hold one).
-/// The password is read from the keychain here and handed to the provider at
-/// construction; it never flows through `AccountAuth` or any logged value.
+/// For a password account the password is read from the keychain here and
+/// handed to the provider at construction; it never flows through
+/// `AccountAuth` or any logged value. For a Microsoft OAuth account the
+/// credential's live OAuth handle is handed over instead, and no password
+/// is ever loaded. A mismatch between the saved `auth_method` and the
+/// credential's backing is an [`ProviderError::InvalidOperation`], never a
+/// silent fallback to the other mechanism.
 fn build_imap_provider(
     database: &std::sync::Arc<crate::db::Database>,
     credential: &ImapCredential,
 ) -> Result<crate::provider::imap::ImapProvider, crate::provider::ProviderError> {
     use crate::provider::imap::{
-        self, host_port_key, BodyCache, ImapProvider, ImapProviderConfig, ImapStateStore,
+        self, host_port_key, BodyCache, ImapAuthSource, ImapProvider, ImapProviderConfig,
+        ImapStateStore,
     };
     use crate::provider::ProviderError;
 
@@ -2176,19 +2216,52 @@ fn build_imap_provider(
         .imap_account_settings(account_id)
         .map_err(|error| ProviderError::Other(error.to_string()))?
         .ok_or_else(|| ProviderError::Other(format!("{account_id} has no saved IMAP settings")))?;
-    // The password lives only in the OS keychain, never in settings or logs.
-    // A keychain READ failure here is NOT an authentication failure: the
-    // polling loop already skips an account whose credential is unavailable
-    // (`auth.available()`), and only an explicit server authentication failure
-    // may pause an account with `ReauthenticationRequired`. Mapping a transient
-    // keychain miss (locked keyring, a momentary backend hiccup) to
-    // `TransientTransport` keeps a healthy account from being wrongly flagged
-    // `needs_reauth` — it is retried on the next poll instead.
-    let password = credential.load().map_err(|error| {
-        ProviderError::TransientTransport(format!(
-            "{account_id} IMAP password is unavailable: {error}"
-        ))
-    })?;
+    let smtp_username = imap::smtp_username(&settings).to_string();
+    let auth = match settings.auth_method {
+        ImapAuthMethod::Password => {
+            if credential.oauth_credential().is_some() {
+                return Err(ProviderError::InvalidOperation(format!(
+                    "{account_id} is configured for password authentication but is \
+                     backed by a Microsoft OAuth credential"
+                )));
+            }
+            // The password lives only in the OS keychain, never in settings
+            // or logs. A keychain READ failure here is NOT an authentication
+            // failure: the polling loop already skips an account whose
+            // credential is unavailable (`auth.available()`), and only an
+            // explicit server authentication failure may pause an account
+            // with `ReauthenticationRequired`. Mapping a transient keychain
+            // miss (locked keyring, a momentary backend hiccup) to
+            // `TransientTransport` keeps a healthy account from being
+            // wrongly flagged `needs_reauth` — it is retried on the next
+            // poll instead.
+            let password = credential.load().map_err(|error| {
+                ProviderError::TransientTransport(format!(
+                    "{account_id} IMAP password is unavailable: {error}"
+                ))
+            })?;
+            let imap_password = password.imap;
+            ImapAuthSource::Password {
+                imap_username: settings.imap_username.clone(),
+                smtp_password: password.smtp.unwrap_or_else(|| imap_password.clone()),
+                imap_password,
+                smtp_username,
+            }
+        }
+        ImapAuthMethod::MicrosoftOAuth => {
+            let oauth = credential.oauth_credential().ok_or_else(|| {
+                ProviderError::InvalidOperation(format!(
+                    "{account_id} is configured for Microsoft OAuth authentication \
+                     but is backed by a password credential"
+                ))
+            })?;
+            ImapAuthSource::OAuth {
+                imap_username: settings.imap_username.clone(),
+                smtp_username,
+                credential: oauth.clone(),
+            }
+        }
+    };
 
     let pinned = settings
         .pinned_fingerprints
@@ -2206,9 +2279,7 @@ fn build_imap_provider(
     let label_model = imap::label_model_for(settings.label_storage);
     Ok(ImapProvider::new(ImapProviderConfig {
         account_id: account_id.to_string(),
-        username: settings.imap_username.clone(),
-        password: password.imap,
-        smtp_password: password.smtp,
+        auth,
         manager,
         store,
         cache,
@@ -2217,15 +2288,18 @@ fn build_imap_provider(
     }))
 }
 
-/// A password-authenticated IMAP/SMTP account's credential handle, persisted
-/// in the OS keychain as a [`StoredCredential::ImapPassword`] under the
-/// account's address — the same keychain, the same tagged envelope, and the
-/// same encryption-at-rest as every OAuth credential.
-///
-/// Slice 2 carries only what representability needs: which keychain entry the
-/// account's password lives in, so the account can report whether it is
-/// connected and be disconnected. Reading the password to actually drive an
-/// IMAP session is the IMAP provider's job in a later phase.
+/// An IMAP/SMTP account's credential handle, backed EITHER by a password
+/// persisted in the OS keychain as a
+/// [`StoredCredential::ImapPassword`] under the account's address — the
+/// same keychain, the same tagged envelope, and the same
+/// encryption-at-rest as every OAuth credential — OR by a Microsoft
+/// [`OAuthCredential`], whose tokens live under the same key in their own
+/// tagged variant. Both backings share this handle's one
+/// [`ImapConnectionManager`](crate::provider::imap::ImapConnectionManager)
+/// slot per account, so switching an account's auth method never strands
+/// its warm connection accounting. The two backings never unwrap as one
+/// another: a password read on an OAuth-backed handle (and vice versa)
+/// fails the [`build_imap_provider`] mismatch check instead.
 #[derive(Clone)]
 pub struct ImapCredential {
     domain: KeychainDomain,
@@ -2235,6 +2309,10 @@ pub struct ImapCredential {
     // Shared across clones, like `OAuthCredential`'s token and availability
     // caches, so the keychain is read once rather than on every poll.
     cache: Arc<Mutex<ImapCredentialCache>>,
+    /// The Microsoft OAuth credential backing this account, when it
+    /// authenticates with OAuth instead of a stored password. `None` for a
+    /// password account (the [`Self::for_account`] default).
+    oauth: Option<OAuthCredential>,
     #[cfg(any(test, feature = "test-support"))]
     fake_keychain: Option<Arc<tests_support::FakeImapKeychain>>,
 }
@@ -2288,9 +2366,31 @@ impl ImapCredential {
             key: Arc::new(Mutex::new(key.to_string())),
             manager: Arc::new(Mutex::new(None)),
             cache: Arc::default(),
+            oauth: None,
             #[cfg(any(test, feature = "test-support"))]
             fake_keychain: None,
         }
+    }
+
+    /// A handle to the IMAP account backed by `oauth` (its Microsoft Entra
+    /// credential) instead of a stored password. Shares the same
+    /// connection-manager slot mechanism as [`Self::for_account`].
+    pub fn for_oauth(oauth: OAuthCredential) -> Self {
+        Self {
+            domain: KeychainDomain::Mail,
+            key: Arc::new(Mutex::new(oauth.key())),
+            manager: Arc::new(Mutex::new(None)),
+            cache: Arc::default(),
+            oauth: Some(oauth),
+            #[cfg(any(test, feature = "test-support"))]
+            fake_keychain: None,
+        }
+    }
+
+    /// The Microsoft OAuth credential backing this account, when it is
+    /// OAuth-backed. `None` for a password account.
+    pub fn oauth_credential(&self) -> Option<&OAuthCredential> {
+        self.oauth.as_ref()
     }
 
     /// A credential backed by an in-memory keychain entry, for tests outside
@@ -2318,21 +2418,41 @@ impl ImapCredential {
             .with_config(config)
     }
 
-    /// The address this account is stored under.
+    /// The address this account is stored under. Delegates to the OAuth
+    /// credential when OAuth-backed, so a rekey to the signed-in address is
+    /// reflected here immediately.
     pub fn key(&self) -> String {
+        if let Some(oauth) = &self.oauth {
+            return oauth.key();
+        }
         self.key.lock().unwrap().clone()
     }
 
     /// Whether a password is stored for this account. Mirrors
     /// [`OAuthCredential::available`]: an entry that reads back is connected.
     /// Served from the cache once known; a cold call reads the keychain
-    /// synchronously, so async code calls [`Self::prime`] first.
+    /// synchronously, so async code calls [`Self::prime`] first. Delegates
+    /// to the OAuth credential when OAuth-backed.
     pub fn available(&self) -> bool {
+        if let Some(oauth) = &self.oauth {
+            return oauth.available();
+        }
         if let Some(value) = self.cache.lock().unwrap().available {
             return value;
         }
         let _ = self.fill_from_keychain();
         self.cache.lock().unwrap().available.unwrap_or(false)
+    }
+
+    /// Confirms this handle represents `email`. Delegates to the OAuth
+    /// credential when OAuth-backed (rekeying from a placeholder and
+    /// rejecting a different signed-in identity); a password account's
+    /// address is entered by the user at setup, so there is nothing to do.
+    pub fn accept_identity(&self, email: &str) -> Result<(), String> {
+        match &self.oauth {
+            Some(oauth) => oauth.accept_identity(email),
+            None => Ok(()),
+        }
     }
 
     /// Stores (or replaces) this account's password credential, encrypted at
@@ -2359,7 +2479,15 @@ impl ImapCredential {
         self.fill_from_keychain()
     }
 
+    /// Removes this account's stored credential. Delegates to the OAuth
+    /// credential when OAuth-backed (deleting its keychain entry the same
+    /// way); the password cache is forgotten either way.
     pub fn disconnect(&self) -> Result<(), String> {
+        if let Some(oauth) = &self.oauth {
+            let result = oauth.disconnect();
+            self.cache.lock().unwrap().clear();
+            return result;
+        }
         let result = self.keychain_delete();
         let mut cache = self.cache.lock().unwrap();
         cache.clear();
@@ -2386,7 +2514,12 @@ impl ImapCredential {
 
     /// Fills the cache from the keychain on a blocking thread, so the read
     /// never runs on an async worker. Returns at once when already warm.
+    /// An OAuth-backed handle needs no prime, exactly like a Gmail
+    /// credential: its availability is read on demand.
     pub async fn prime(&self) {
+        if self.oauth.is_some() {
+            return;
+        }
         if self.cache.lock().unwrap().available.is_some() {
             return;
         }

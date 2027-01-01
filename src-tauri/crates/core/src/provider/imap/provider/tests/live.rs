@@ -1,7 +1,7 @@
 use super::super::super::connection::{ConnectionConfig, ImapConnectionManager, TlsMode};
 use super::super::super::session::ImapSession;
 use super::super::super::tls::parse_sha256_fingerprint;
-use super::super::{BodyCache, ImapProvider, ImapProviderConfig, ImapStateStore};
+use super::super::{BodyCache, ImapAuthSource, ImapProvider, ImapProviderConfig, ImapStateStore};
 use crate::db::Database;
 use crate::provider::MailMutate;
 use crate::provider::{LabelModel, MailSync};
@@ -31,16 +31,21 @@ fn live_provider(config: ConnectionConfig) -> ImapProvider {
     let database = Arc::new(Database::open_memory());
     let store = ImapStateStore::new(database.clone(), USER);
     let cache = BodyCache::new(store.clone());
+    let settings = super::test_settings();
+    let auth = ImapAuthSource::Password {
+        imap_username: USER.into(),
+        imap_password: PASSWORD.into(),
+        smtp_username: crate::provider::imap::smtp_username(&settings).to_string(),
+        smtp_password: PASSWORD.into(),
+    };
     ImapProvider::new(ImapProviderConfig {
         account_id: USER.into(),
-        username: USER.into(),
-        password: PASSWORD.into(),
-        smtp_password: None,
+        auth,
         manager: ImapConnectionManager::new(config),
         store,
         cache,
         label_model: LabelModel::ImapLabelFolders,
-        settings: super::test_settings(),
+        settings,
     })
 }
 

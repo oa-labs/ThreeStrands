@@ -49,7 +49,7 @@ use crate::provider::{
     LabelModel, MailProvider, ProviderCapabilities, ProviderError, ProviderResult,
 };
 
-use super::connection::{ConnectionRole, ImapConnectionManager};
+use super::connection::{ConnectionRole, ImapConnectionManager, ImapWireAuth};
 use super::fetch::BodyCache;
 use super::policy::SyncLimits;
 use super::search;
@@ -91,21 +91,200 @@ pub(super) trait ImapSessionSource: Send + Sync {
     }
 }
 
+/// How one IMAP account authenticates, resolved fresh on every connection.
+///
+/// For a password account the secrets were loaded from the keychain once at
+/// provider construction. For a Microsoft OAuth account the
+/// [`OAuthCredential`](crate::auth::OAuthCredential) is held instead and the
+/// current access token is fetched per connection, so an expired token
+/// refreshes transparently and a server-rejected token can be expired and
+/// retried exactly once (see [`ManagerSessionSource::checkout`]).
+///
+/// Passwords and tokens never appear in `Debug`.
+#[derive(Clone)]
+pub enum ImapAuthSource {
+    Password {
+        imap_username: String,
+        imap_password: String,
+        smtp_username: String,
+        smtp_password: String,
+    },
+    OAuth {
+        imap_username: String,
+        smtp_username: String,
+        credential: crate::auth::OAuthCredential,
+    },
+}
+
+impl ImapAuthSource {
+    /// Whether this source backs onto an OAuth credential.
+    pub fn is_oauth(&self) -> bool {
+        matches!(self, Self::OAuth { .. })
+    }
+
+    /// The wire authentication for one IMAP login. For OAuth this fetches
+    /// the credential's current access token (refreshing it first when it
+    /// has expired); a permanent grant failure maps to
+    /// [`ProviderError::ReauthenticationRequired`] and a transient outage
+    /// to [`ProviderError::TransientTransport`], never the reverse.
+    pub async fn imap_wire_auth(&self) -> ProviderResult<ImapWireAuth> {
+        match self {
+            Self::Password {
+                imap_username,
+                imap_password,
+                ..
+            } => Ok(ImapWireAuth::Password {
+                username: imap_username.clone(),
+                password: imap_password.clone(),
+            }),
+            Self::OAuth {
+                imap_username,
+                credential,
+                ..
+            } => {
+                let access_token = credential
+                    .access_token()
+                    .await
+                    .map_err(map_access_token_error)?;
+                Ok(ImapWireAuth::OAuth {
+                    username: imap_username.clone(),
+                    access_token,
+                })
+            }
+        }
+    }
+
+    /// The wire authentication for one SMTP submission, resolved the same
+    /// way as [`Self::imap_wire_auth`].
+    pub async fn smtp_auth(&self) -> ProviderResult<super::smtp::SmtpAuth> {
+        match self {
+            Self::Password {
+                smtp_username,
+                smtp_password,
+                ..
+            } => Ok(super::smtp::SmtpAuth::Password {
+                username: smtp_username.clone(),
+                password: smtp_password.clone(),
+            }),
+            Self::OAuth {
+                smtp_username,
+                credential,
+                ..
+            } => {
+                let access_token = credential
+                    .access_token()
+                    .await
+                    .map_err(map_access_token_error)?;
+                Ok(super::smtp::SmtpAuth::OAuth {
+                    username: smtp_username.clone(),
+                    access_token,
+                })
+            }
+        }
+    }
+
+    /// Marks `rejected_token` expired on the OAuth credential so the next
+    /// fetch refreshes it. Returns `true` when this source is OAuth-backed
+    /// (a forced-refresh retry may help) and `false` for a password account
+    /// (there is nothing to refresh).
+    pub fn expire_rejected_token(&self, rejected_token: &str) -> bool {
+        match self {
+            Self::Password { .. } => false,
+            Self::OAuth { credential, .. } => {
+                credential.expire_access_token(rejected_token);
+                true
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for ImapAuthSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Password {
+                imap_username,
+                smtp_username,
+                ..
+            } => f
+                .debug_struct("Password")
+                .field("imap_username", imap_username)
+                .field("imap_password", &"<redacted>")
+                .field("smtp_username", smtp_username)
+                .field("smtp_password", &"<redacted>")
+                .finish(),
+            Self::OAuth {
+                imap_username,
+                smtp_username,
+                ..
+            } => f
+                .debug_struct("OAuth")
+                .field("imap_username", imap_username)
+                .field("smtp_username", smtp_username)
+                .field("credential", &"<redacted>")
+                .finish(),
+        }
+    }
+}
+
+/// Map a token-fetch failure onto the provider error classes: a dead grant
+/// pauses the account for reauthentication, while a transient Entra outage
+/// must never do so.
+fn map_access_token_error(error: crate::auth::AccessTokenError) -> ProviderError {
+    match error {
+        crate::auth::AccessTokenError::ReauthenticationRequired(message) => {
+            ProviderError::ReauthenticationRequired(message)
+        }
+        crate::auth::AccessTokenError::Transient(message) => {
+            ProviderError::TransientTransport(message)
+        }
+    }
+}
+
+/// The rejected access token inside one resolved IMAP wire authentication,
+/// when it is OAuth. `None` for a password login, which has nothing to
+/// expire and retry with.
+fn oauth_access_token(auth: &ImapWireAuth) -> Option<&str> {
+    match auth {
+        ImapWireAuth::OAuth { access_token, .. } => Some(access_token),
+        ImapWireAuth::Password { .. } => None,
+    }
+}
+
+/// The rejected access token inside one resolved SMTP authentication, when
+/// it is OAuth (see [`oauth_access_token`]).
+fn smtp_oauth_token(auth: &super::smtp::SmtpAuth) -> Option<&str> {
+    match auth {
+        super::smtp::SmtpAuth::OAuth { access_token, .. } => Some(access_token),
+        super::smtp::SmtpAuth::Password { .. } => None,
+    }
+}
+
 /// The production session source: check out the account's warm command
 /// session (or dial a fresh one) through the connection manager, retrying ONCE
 /// on a dropped connection.
 struct ManagerSessionSource {
     manager: ImapConnectionManager,
-    username: String,
-    password: String,
+    auth: ImapAuthSource,
 }
 
 impl ManagerSessionSource {
     async fn checkout(&self) -> ProviderResult<Box<dyn ImapSession>> {
-        let mut checkout = self
-            .manager
-            .checkout_command(&self.username, &self.password)
-            .await?;
+        let auth = self.auth.imap_wire_auth().await?;
+        let mut checkout = match self.manager.checkout_command_with_auth(&auth).await {
+            Ok(checkout) => checkout,
+            // The server rejected this OAuth token: expire it, fetch a
+            // fresh one, and retry the checkout AT MOST ONCE. A second
+            // rejection (or a dead grant on the refresh) is final.
+            Err(error @ ProviderError::ReauthenticationRequired(_)) => {
+                let Some(rejected) = oauth_access_token(&auth) else {
+                    return Err(error);
+                };
+                self.auth.expire_rejected_token(rejected);
+                let fresh = self.auth.imap_wire_auth().await?;
+                self.manager.checkout_command_with_auth(&fresh).await?
+            }
+            Err(error) => return Err(error),
+        };
         // A reused session already cached its capability flags.
         if !checkout.reused {
             checkout.session.capabilities().await?;
@@ -126,10 +305,26 @@ impl ManagerSessionSource {
 #[async_trait]
 impl ImapSessionSource for ManagerSessionSource {
     async fn open_idle(&self) -> ProviderResult<Option<Box<dyn ImapSession>>> {
-        let (session, lease) = self
+        let auth = self.auth.imap_wire_auth().await?;
+        let (session, lease) = match self
             .manager
-            .connect_leased(ConnectionRole::Idle, &self.username, &self.password)
-            .await?;
+            .connect_leased_with_auth(ConnectionRole::Idle, &auth)
+            .await
+        {
+            Ok(pair) => pair,
+            // Same single forced-refresh retry as the command checkout.
+            Err(error @ ProviderError::ReauthenticationRequired(_)) => {
+                let Some(rejected) = oauth_access_token(&auth) else {
+                    return Err(error);
+                };
+                self.auth.expire_rejected_token(rejected);
+                let fresh = self.auth.imap_wire_auth().await?;
+                self.manager
+                    .connect_leased_with_auth(ConnectionRole::Idle, &fresh)
+                    .await?
+            }
+            Err(error) => return Err(error),
+        };
         Ok(Some(Box::new(LeasedSession {
             inner: Some(LeasedInner {
                 session: Box::new(session),
@@ -143,6 +338,10 @@ impl ImapSessionSource for ManagerSessionSource {
     }
 
     async fn open(&self) -> ProviderResult<Box<dyn ImapSession>> {
+        // One transient retry on a dropped connection. A
+        // ReauthenticationRequired is never retried here: checkout() already
+        // performed its single OAuth forced-refresh retry, and a second
+        // rejection is final.
         match self.checkout().await {
             Err(error) if error.retry_mutation() || is_transient(&error) => self.checkout().await,
             other => other,
@@ -435,12 +634,13 @@ pub struct ImapProvider {
     /// address rather than the login. See `docs/imap-design.md` ("Identities")
     /// and the brief's fact 6.
     account_id: String,
-    /// The IMAP password, reused as the SMTP password per the user's decision
-    /// (`docs/imap-design.md`, "Sending": SMTP uses the IMAP login). Never
-    /// formatted anywhere — it goes only into `SmtpCredentials`, which redacts
-    /// it from `Debug`. `ImapProvider` has no derived `Debug`, so this field
-    /// cannot leak through one.
-    smtp_password: String,
+    /// How this account authenticates, resolved fresh on every connection:
+    /// static keychain passwords for a password account, or the live
+    /// Microsoft OAuth credential whose access token is fetched (and
+    /// refreshed) per IMAP login and SMTP submission. Its `Debug` redacts
+    /// every secret, and `ImapProvider` has no derived `Debug`, so no
+    /// credential can leak through this field.
+    auth: ImapAuthSource,
     label_model: LabelModel,
     /// The account's non-secret IMAP settings — the plan needs its mailbox
     /// overrides, archive mailbox, label container and label storage to resolve
@@ -499,13 +699,13 @@ pub struct ImapProvider {
 }
 
 /// Everything needed to build an [`ImapProvider`] for one account, assembled by
-/// the auth seam from stored settings + the keychain password.
+/// the auth seam from stored settings + the account's credential.
 pub struct ImapProviderConfig {
     pub account_id: String,
-    pub username: String,
-    pub password: String,
-    /// A separate SMTP password, when configured; otherwise reuse IMAP's.
-    pub smtp_password: Option<String>,
+    /// How the account authenticates (passwords loaded from the keychain, or
+    /// the live Microsoft OAuth credential). The SMTP username/password are
+    /// already resolved inside it.
+    pub auth: ImapAuthSource,
     pub manager: ImapConnectionManager,
     pub store: ImapStateStore,
     pub cache: BodyCache,
@@ -686,14 +886,13 @@ impl ImapProvider {
         let backfill_uid_cache = manager.backfill_uid_cache();
         let source = std::sync::Arc::new(ManagerSessionSource {
             manager: manager.clone(),
-            username: config.username.clone(),
-            password: config.password.clone(),
+            auth: config.auth.clone(),
         });
         Self {
             store: config.store,
             cache: config.cache,
             account_id: config.account_id,
-            smtp_password: config.smtp_password.unwrap_or(config.password),
+            auth: config.auth,
             label_model: config.label_model,
             settings: config.settings,
             source,
