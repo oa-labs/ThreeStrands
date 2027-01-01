@@ -35,6 +35,7 @@
 //! fetch, or discover mailboxes.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 
 use async_imap::Client;
@@ -50,7 +51,7 @@ use tokio_rustls::TlsConnector;
 
 use crate::provider::ProviderError;
 
-use super::error::{map_imap_error, map_login_error};
+use super::error::{classify_status_text, map_imap_error, map_login_error};
 use super::policy::{COMMAND_SESSION_IDLE_TIMEOUT, IDLE_COMMAND_TIMEOUT};
 use super::session::{AsyncImapSession, PooledSession};
 use super::tls::{PinnedCertVerifier, Sha256Fingerprint};
@@ -75,6 +76,240 @@ pub struct ConnectionConfig {
     /// the platform trust store (a real-CA server). Slice 2 supplies this from
     /// stored account settings; Slice 1 takes it as a parameter.
     pub pinned_fingerprint: Option<Sha256Fingerprint>,
+}
+
+/// The OAuth2 SASL mechanism used for IMAP (and, via `smtp.rs`, SMTP)
+/// authentication. Only the two mechanisms Microsoft 365 / Outlook.com
+/// advertise are supported; the standard RFC 7628 `OAUTHBEARER` is preferred
+/// when a server offers both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ImapSaslMechanism {
+    /// RFC 7628 `OAUTHBEARER` with the GS2 header
+    /// `n,a=<user>,\x01host=<host>\x01port=<port>\x01auth=Bearer <token>`.
+    OAuthBearer,
+    /// XOAUTH2: `user=<user>\x01auth=Bearer <token>\x01\x01`.
+    XOAuth2,
+}
+
+impl ImapSaslMechanism {
+    /// The SASL mechanism name as it appears in `AUTHENTICATE <name>` (IMAP)
+    /// and `AUTH <name>` (SMTP).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OAuthBearer => "OAUTHBEARER",
+            Self::XOAuth2 => "XOAUTH2",
+        }
+    }
+
+    /// Pick the mechanism to use from the AUTH mechanism names a server
+    /// advertised (compared case-insensitively). `OAUTHBEARER` wins when both
+    /// are offered; `None` when the server offers neither.
+    pub fn select<'a>(advertised: impl IntoIterator<Item = &'a str>) -> Option<Self> {
+        let mut bearer = false;
+        let mut xoauth2 = false;
+        for name in advertised {
+            if name.eq_ignore_ascii_case("OAUTHBEARER") {
+                bearer = true;
+            } else if name.eq_ignore_ascii_case("XOAUTH2") {
+                xoauth2 = true;
+            }
+        }
+        if bearer {
+            Some(Self::OAuthBearer)
+        } else if xoauth2 {
+            Some(Self::XOAuth2)
+        } else {
+            None
+        }
+    }
+}
+
+/// How to authenticate one IMAP login: a password (`LOGIN`) or an OAuth2
+/// access token (SASL `OAUTHBEARER` / `XOAUTH2`, chosen from the server's
+/// pre-login `CAPABILITY` advertisement — see [`connect_with_auth`]).
+///
+/// The secret (password or access token) is redacted from `Debug`, so a
+/// value of this type can never land a credential in a log line by accident.
+#[derive(Clone, PartialEq, Eq)]
+pub enum ImapWireAuth {
+    Password {
+        username: String,
+        password: String,
+    },
+    OAuth {
+        username: String,
+        access_token: String,
+    },
+}
+
+impl ImapWireAuth {
+    pub fn password(username: impl Into<String>, password: impl Into<String>) -> Self {
+        Self::Password {
+            username: username.into(),
+            password: password.into(),
+        }
+    }
+
+    pub fn oauth(username: impl Into<String>, access_token: impl Into<String>) -> Self {
+        Self::OAuth {
+            username: username.into(),
+            access_token: access_token.into(),
+        }
+    }
+
+    pub fn username(&self) -> &str {
+        match self {
+            Self::Password { username, .. } | Self::OAuth { username, .. } => username,
+        }
+    }
+
+    pub fn is_oauth(&self) -> bool {
+        matches!(self, Self::OAuth { .. })
+    }
+}
+
+impl fmt::Debug for ImapWireAuth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Password { username, .. } => f
+                .debug_struct("Password")
+                .field("username", username)
+                .field("password", &"<redacted>")
+                .finish(),
+            Self::OAuth { username, .. } => f
+                .debug_struct("OAuth")
+                .field("username", username)
+                .field("access_token", &"<redacted>")
+                .finish(),
+        }
+    }
+}
+
+/// Refuse a SASL field that cannot safely go on the wire. The error names the
+/// FIELD only — never the value — so a rejected token cannot leak into an
+/// error message or a log.
+fn reject_sasl_control(value: &str, field: &'static str) -> Result<(), ProviderError> {
+    if value.is_empty() {
+        return Err(ProviderError::InvalidOperation(format!(
+            "OAuth {field} must not be empty"
+        )));
+    }
+    if value.bytes().any(|b| matches!(b, b'\r' | b'\n' | 0 | 1)) {
+        return Err(ProviderError::InvalidOperation(format!(
+            "OAuth {field} contains a forbidden control character"
+        )));
+    }
+    Ok(())
+}
+
+/// Validate the inputs of an OAuth SASL payload before any network I/O:
+/// username, host and access token must be non-empty and free of CR, LF, NUL
+/// and `\x01` (the SASL field separator — an embedded one would let a value
+/// forge extra payload fields).
+pub fn validate_oauth_inputs(
+    username: &str,
+    host: &str,
+    access_token: &str,
+) -> Result<(), ProviderError> {
+    reject_sasl_control(username, "username")?;
+    reject_sasl_control(host, "host")?;
+    reject_sasl_control(access_token, "access token")
+}
+
+/// Escape an OAUTHBEARER authorization identity per RFC 5801: `,` becomes
+/// `=2C` and `=` becomes `=3D`. Single pass, so the `=` of an escape sequence
+/// is never re-escaped.
+pub fn escape_oauthbearer_username(username: &str) -> String {
+    let mut escaped = String::with_capacity(username.len());
+    for ch in username.chars() {
+        match ch {
+            ',' => escaped.push_str("=2C"),
+            '=' => escaped.push_str("=3D"),
+            other => escaped.push(other),
+        }
+    }
+    escaped
+}
+
+/// Build the XOAUTH2 SASL payload: `user=<user>\x01auth=Bearer <token>\x01\x01`.
+pub fn build_xoauth2_payload(username: &str, access_token: &str) -> Result<Vec<u8>, ProviderError> {
+    reject_sasl_control(username, "username")?;
+    reject_sasl_control(access_token, "access token")?;
+    Ok(format!("user={username}\u{1}auth=Bearer {access_token}\u{1}\u{1}").into_bytes())
+}
+
+/// Build the RFC 7628 OAUTHBEARER SASL payload:
+/// `n,a=<escaped_user>,\x01host=<host>\x01port=<port>\x01auth=Bearer <token>\x01\x01`
+/// with RFC 5801 escaping of the username.
+pub fn build_oauthbearer_payload(
+    username: &str,
+    host: &str,
+    port: u16,
+    access_token: &str,
+) -> Result<Vec<u8>, ProviderError> {
+    reject_sasl_control(username, "username")?;
+    reject_sasl_control(host, "host")?;
+    reject_sasl_control(access_token, "access token")?;
+    let escaped = escape_oauthbearer_username(username);
+    Ok(format!(
+        "n,a={escaped},\u{1}host={host}\u{1}port={port}\u{1}auth=Bearer {access_token}\u{1}\u{1}"
+    )
+    .into_bytes())
+}
+
+/// Build the SASL payload for `mechanism`. Pure and unit-tested; the IMAP
+/// authenticator and the SMTP client share it so the two protocols can never
+/// drift apart on payload construction.
+pub fn build_sasl_payload(
+    mechanism: ImapSaslMechanism,
+    username: &str,
+    host: &str,
+    port: u16,
+    access_token: &str,
+) -> Result<Vec<u8>, ProviderError> {
+    match mechanism {
+        ImapSaslMechanism::XOAuth2 => build_xoauth2_payload(username, access_token),
+        ImapSaslMechanism::OAuthBearer => {
+            build_oauthbearer_payload(username, host, port, access_token)
+        }
+    }
+}
+
+/// The bytes that terminate a SASL error challenge: an empty response for
+/// XOAUTH2, a single `\x01` for OAUTHBEARER. Sending it makes the server
+/// abandon the exchange and answer with its tagged failure (IMAP `NO
+/// [AUTHENTICATIONFAILED]`, SMTP `535`) instead of looping challenges.
+fn sasl_error_termination(mechanism: ImapSaslMechanism) -> &'static [u8] {
+    match mechanism {
+        ImapSaslMechanism::OAuthBearer => b"\x01",
+        ImapSaslMechanism::XOAuth2 => b"",
+    }
+}
+
+/// `async-imap` authenticator for XOAUTH2 / OAUTHBEARER with CAPPED
+/// continuation steps: step 0 emits the SASL payload, step 1 emits the
+/// error-termination bytes, and every later step emits the termination again.
+/// The payload (and therefore the token) is emitted exactly once — a server
+/// that keeps sending challenges can never coax a second copy out of this
+/// authenticator.
+struct OAuthAuthenticator {
+    mechanism: ImapSaslMechanism,
+    payload: Vec<u8>,
+    step: u8,
+}
+
+impl async_imap::Authenticator for OAuthAuthenticator {
+    type Response = Vec<u8>;
+
+    fn process(&mut self, _challenge: &[u8]) -> Vec<u8> {
+        if self.step == 0 {
+            self.step = 1;
+            self.payload.clone()
+        } else {
+            self.step = 2;
+            sasl_error_termination(self.mechanism).to_vec()
+        }
+    }
 }
 
 /// The concrete authenticated session type this module produces: an
@@ -207,15 +442,12 @@ pub async fn probe_certificate(
     })
 }
 
-/// Open a TLS-secured, verified IMAP session and LOGIN. Never sends
-/// credentials before TLS: implicit TLS wraps the socket before any IMAP
-/// command, STARTTLS upgrades the stream before LOGIN, and there is no
-/// plaintext-login branch at all.
-pub async fn connect(
-    config: &ConnectionConfig,
-    username: &str,
-    password: &str,
-) -> Result<ConnectedSession, ProviderError> {
+/// Open the TCP socket and reach a verified TLS stream. Never sends
+/// credentials: implicit TLS wraps the socket before any IMAP command,
+/// STARTTLS upgrades the same stream after the plaintext greeting, and a
+/// STARTTLS configuration whose server does not offer STARTTLS is a hard
+/// error here, before any authentication is possible.
+async fn open_tls_stream(config: &ConnectionConfig) -> Result<TlsStream<TcpStream>, ProviderError> {
     let tcp = TcpStream::connect((config.host.as_str(), config.port))
         .await
         .map_err(|io| map_imap_error(&async_imap::error::Error::Io(io)))?;
@@ -227,8 +459,8 @@ pub async fn connect(
         }
         TlsMode::StartTls => {
             // Plaintext greeting, STARTTLS, then upgrade the SAME stream. We
-            // issue NO other command — crucially never LOGIN — before the
-            // upgrade.
+            // issue NO other command — crucially never LOGIN or AUTHENTICATE
+            // — before the upgrade.
             let mut client = Client::new(tcp);
             client
                 .read_response()
@@ -244,13 +476,178 @@ pub async fn connect(
         }
     };
 
-    // Only now, over a verified TLS stream, do we authenticate.
-    let client = Client::new(tls);
-    let session = client
-        .login(username, password)
+    Ok(tls)
+}
+
+/// Open a TLS-secured, verified IMAP session and LOGIN. Never sends
+/// credentials before TLS: implicit TLS wraps the socket before any IMAP
+/// command, STARTTLS upgrades the stream before LOGIN, and there is no
+/// plaintext-login branch at all. A password-login wrapper over
+/// [`connect_with_auth`]; the observable behaviour is unchanged.
+pub async fn connect(
+    config: &ConnectionConfig,
+    username: &str,
+    password: &str,
+) -> Result<ConnectedSession, ProviderError> {
+    connect_with_auth(
+        config,
+        &ImapWireAuth::Password {
+            username: username.to_string(),
+            password: password.to_string(),
+        },
+    )
+    .await
+}
+
+/// Open a TLS-secured, verified IMAP session and authenticate with `auth`.
+///
+/// * Password: the original `LOGIN` step, unchanged.
+/// * OAuth: the SASL payload inputs are validated before any network I/O;
+///   over the verified TLS stream the pre-login `CAPABILITY` advertisement is
+///   read and the advertised `AUTH=OAUTHBEARER` (preferred) or `AUTH=XOAUTH2`
+///   mechanism is selected — failing clearly, with no credential sent, when
+///   the server advertises neither — then `AUTHENTICATE` runs through
+///   [`OAuthAuthenticator`] (payload once, capped error termination).
+///   Authentication failures map through
+///   [`map_login_error`](super::error::map_login_error), which never echoes
+///   the token.
+pub async fn connect_with_auth(
+    config: &ConnectionConfig,
+    auth: &ImapWireAuth,
+) -> Result<ConnectedSession, ProviderError> {
+    match auth {
+        ImapWireAuth::Password { username, password } => {
+            let client = Client::new(open_tls_stream(config).await?);
+            let session = client
+                .login(username.as_str(), password.as_str())
+                .await
+                .map_err(|(e, _client)| map_login_error(&e))?;
+            Ok(AsyncImapSession::new(session))
+        }
+        ImapWireAuth::OAuth {
+            username,
+            access_token,
+        } => {
+            // Refuse un-wireable inputs before touching the network.
+            validate_oauth_inputs(username, &config.host, access_token)?;
+            let mut tls = open_tls_stream(config).await?;
+            let advertised = fetch_prelogin_capabilities(&mut tls).await?;
+            let Some(mechanism) = ImapSaslMechanism::select(advertised.iter().map(String::as_str))
+            else {
+                return Err(ProviderError::InvalidOperation(
+                    "the IMAP server does not advertise AUTH=OAUTHBEARER or \
+                     AUTH=XOAUTH2; refusing OAuth login"
+                        .into(),
+                ));
+            };
+            let payload =
+                build_sasl_payload(mechanism, username, &config.host, config.port, access_token)?;
+            let authenticator = OAuthAuthenticator {
+                mechanism,
+                payload,
+                step: 0,
+            };
+            let client = Client::new(tls);
+            let session = client
+                .authenticate(mechanism.as_str(), authenticator)
+                .await
+                .map_err(|(e, _client)| map_login_error(&e))?;
+            Ok(AsyncImapSession::new(session))
+        }
+    }
+}
+
+/// Read one CRLF-terminated IMAP line, byte at a time so nothing past the
+/// line ending is ever buffered away from the `async-imap` client that takes
+/// over the stream afterwards. Overlong lines are a transport failure, never
+/// a panic.
+async fn read_imap_line<S>(stream: &mut S) -> Result<String, ProviderError>
+where
+    S: tokio::io::AsyncRead + Unpin,
+{
+    use tokio::io::AsyncReadExt;
+    let mut line: Vec<u8> = Vec::new();
+    let mut byte = [0u8; 1];
+    loop {
+        let n = stream
+            .read(&mut byte)
+            .await
+            .map_err(|e| ProviderError::TransientTransport(format!("IMAP read failed: {e}")))?;
+        if n == 0 {
+            return Err(ProviderError::TransientTransport(
+                "the IMAP connection closed early".into(),
+            ));
+        }
+        line.push(byte[0]);
+        if byte[0] == b'\n' {
+            break;
+        }
+        if line.len() > 8192 {
+            return Err(ProviderError::TransientTransport(
+                "the IMAP server sent an overlong reply".into(),
+            ));
+        }
+    }
+    let text = String::from_utf8_lossy(&line);
+    Ok(text.trim_end_matches(['\r', '\n']).to_string())
+}
+
+/// Collect the `AUTH=` mechanism names from one capability-bearing line
+/// (an untagged `* CAPABILITY ...`, a greeting `[CAPABILITY ...]` code, or a
+/// tagged completion): whitespace tokens, brackets trimmed, `AUTH=` matched
+/// case-insensitively.
+fn collect_auth_mechanisms(line: &str, advertised: &mut Vec<String>) {
+    for token in line.split_whitespace() {
+        let token = token.trim_matches(|c| c == '[' || c == ']');
+        if token.len() > 5 && token[..5].eq_ignore_ascii_case("AUTH=") {
+            advertised.push(token[5..].to_string());
+        }
+    }
+}
+
+/// Read the pre-login `CAPABILITY` advertisement over the (already TLS)
+/// stream and return the advertised `AUTH=` mechanism names. `async-imap`
+/// exposes `CAPABILITY` only on an authenticated `Session` (and its
+/// unauthenticated `Client` has no public tagged-command primitive), so this
+/// one exchange is driven directly over the raw TLS stream BEFORE the stream
+/// is handed to `Client::authenticate`: send `CAPABILITY` under a fixed tag,
+/// collect AUTH mechanisms from every capability-bearing line (including a
+/// greeting `[CAPABILITY ...]` code), and stop at the tagged completion. A
+/// tagged failure maps through the RFC 5530 table.
+async fn fetch_prelogin_capabilities<S>(stream: &mut S) -> Result<Vec<String>, ProviderError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::AsyncWriteExt;
+    stream
+        .write_all(b"A0001 CAPABILITY\r\n")
         .await
-        .map_err(|(e, _client)| map_login_error(&e))?;
-    Ok(AsyncImapSession::new(session))
+        .map_err(|e| ProviderError::TransientTransport(format!("IMAP write failed: {e}")))?;
+    stream
+        .flush()
+        .await
+        .map_err(|e| ProviderError::TransientTransport(format!("IMAP flush failed: {e}")))?;
+
+    let mut advertised: Vec<String> = Vec::new();
+    loop {
+        let line = read_imap_line(stream).await?;
+        if line.to_ascii_lowercase().contains("capability") {
+            collect_auth_mechanisms(&line, &mut advertised);
+        }
+        if let Some(rest) = line.strip_prefix("A0001 ") {
+            let status = rest.split_whitespace().next().unwrap_or_default();
+            if status.eq_ignore_ascii_case("OK") {
+                break;
+            }
+            return Err(classify_status_text(&line).into_provider_error());
+        }
+        if line.starts_with('+') {
+            return Err(ProviderError::InvalidOperation(
+                "unexpected continuation during pre-login CAPABILITY".into(),
+            ));
+        }
+    }
+    Ok(advertised)
 }
 
 /// Per-account connection policy: at most two live connections (one idle, one
@@ -306,6 +703,26 @@ pub(super) trait Dialer: Send + Sync {
         username: &str,
         password: &str,
     ) -> Result<Box<dyn PooledSession>, ProviderError>;
+
+    /// Open a session with either credential kind. The default keeps every
+    /// existing password-only dialer working unchanged (passwords delegate to
+    /// [`dial`](Self::dial)) and refuses OAuth loudly rather than silently
+    /// downgrading it to a password `LOGIN`; the production dialer overrides
+    /// this with the real SASL path.
+    async fn dial_with_auth(
+        &self,
+        config: &ConnectionConfig,
+        auth: &ImapWireAuth,
+    ) -> Result<Box<dyn PooledSession>, ProviderError> {
+        match auth {
+            ImapWireAuth::Password { username, password } => {
+                self.dial(config, username, password).await
+            }
+            ImapWireAuth::OAuth { .. } => Err(ProviderError::InvalidOperation(
+                "this connection dialer does not support OAuth authentication".into(),
+            )),
+        }
+    }
 }
 
 struct TlsDialer;
@@ -320,11 +737,22 @@ impl Dialer for TlsDialer {
     ) -> Result<Box<dyn PooledSession>, ProviderError> {
         Ok(Box::new(connect(config, username, password).await?))
     }
+
+    async fn dial_with_auth(
+        &self,
+        config: &ConnectionConfig,
+        auth: &ImapWireAuth,
+    ) -> Result<Box<dyn PooledSession>, ProviderError> {
+        Ok(Box::new(connect_with_auth(config, auth).await?))
+    }
 }
 
 /// What a session was opened with. A parked session is reused only for an
 /// identical key, so changed settings or a changed password never inherit the
-/// old login. The password is kept only as a SHA-256 digest.
+/// old login. The password is kept only as a SHA-256 digest; an OAuth access
+/// token is NEVER stored here — an OAuth key is just the auth kind, so token
+/// rotation reuses the already-authenticated session instead of forcing a
+/// re-dial (and no token material ever rests in the pool).
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct SessionKey {
     host: String,
@@ -332,22 +760,61 @@ pub(super) struct SessionKey {
     tls_mode: TlsMode,
     pinned_fingerprint: Option<Sha256Fingerprint>,
     username: String,
-    password_digest: [u8; 32],
+    auth: SessionAuthKey,
+}
+
+/// The credential half of a [`SessionKey`], with no raw secret material: a
+/// password appears only as its SHA-256 digest, an OAuth login as the bare
+/// kind tag.
+#[derive(Clone, PartialEq, Eq)]
+enum SessionAuthKey {
+    PasswordDigest([u8; 32]),
+    OAuth,
 }
 
 impl SessionKey {
-    fn new(config: &ConnectionConfig, username: &str, password: &str) -> Self {
-        let digest = Sha256::digest(password.as_bytes());
-        let mut password_digest = [0u8; 32];
-        password_digest.copy_from_slice(digest.as_slice());
+    fn for_auth(config: &ConnectionConfig, auth: &ImapWireAuth) -> Self {
+        let auth_key = match auth {
+            ImapWireAuth::Password { password, .. } => {
+                let digest = Sha256::digest(password.as_bytes());
+                let mut password_digest = [0u8; 32];
+                password_digest.copy_from_slice(digest.as_slice());
+                SessionAuthKey::PasswordDigest(password_digest)
+            }
+            ImapWireAuth::OAuth { .. } => SessionAuthKey::OAuth,
+        };
         Self {
             host: config.host.clone(),
             port: config.port,
             tls_mode: config.tls_mode,
             pinned_fingerprint: config.pinned_fingerprint,
-            username: username.to_string(),
-            password_digest,
+            username: auth.username().to_string(),
+            auth: auth_key,
         }
+    }
+}
+
+impl fmt::Debug for SessionAuthKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            // The digest is a password hash; like every secret here it is
+            // never printed.
+            Self::PasswordDigest(_) => f.write_str("PasswordDigest(<redacted>)"),
+            Self::OAuth => f.write_str("OAuth"),
+        }
+    }
+}
+
+impl fmt::Debug for SessionKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SessionKey")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("tls_mode", &self.tls_mode)
+            .field("pinned_fingerprint", &self.pinned_fingerprint)
+            .field("username", &self.username)
+            .field("auth", &self.auth)
+            .finish()
     }
 }
 
@@ -734,8 +1201,26 @@ impl ImapConnectionManager {
         username: &str,
         password: &str,
     ) -> Result<(ConnectedSession, ConnectionLease), ProviderError> {
+        self.connect_leased_with_auth(
+            role,
+            &ImapWireAuth::Password {
+                username: username.to_string(),
+                password: password.to_string(),
+            },
+        )
+        .await
+    }
+
+    /// [`connect_leased`](Self::connect_leased) with either credential kind.
+    /// For OAuth the token is used for the SASL exchange only; it is not
+    /// retained by the manager (see [`SessionKey`]).
+    pub async fn connect_leased_with_auth(
+        &self,
+        role: ConnectionRole,
+        auth: &ImapWireAuth,
+    ) -> Result<(ConnectedSession, ConnectionLease), ProviderError> {
         let lease = self.reserve(role).await;
-        let session = connect(&self.config, username, password)
+        let session = connect_with_auth(&self.config, auth)
             .await
             .inspect_err(|error| self.note_error(error))?;
         Ok((session, lease))
@@ -751,8 +1236,24 @@ impl ImapConnectionManager {
         username: &str,
         password: &str,
     ) -> Result<CommandCheckout, ProviderError> {
+        self.checkout_command_with_auth(&ImapWireAuth::Password {
+            username: username.to_string(),
+            password: password.to_string(),
+        })
+        .await
+    }
+
+    /// [`checkout_command`](Self::checkout_command) with either credential
+    /// kind. A parked OAuth session is reused for the same endpoint +
+    /// username + OAuth kind regardless of token rotation (the token itself
+    /// is never stored in the session key); a parked password session still
+    /// requires the identical password digest.
+    pub(super) async fn checkout_command_with_auth(
+        &self,
+        auth: &ImapWireAuth,
+    ) -> Result<CommandCheckout, ProviderError> {
         let role_guard = self.command_lock.clone().lock_owned().await;
-        let key = SessionKey::new(&self.config, username, password);
+        let key = SessionKey::for_auth(&self.config, auth);
         let pool = || PoolReturn {
             slot: self.parked.clone(),
             key: key.clone(),
@@ -792,7 +1293,7 @@ impl ImapConnectionManager {
             .expect("connection semaphore is never closed");
         let session = self
             .dialer
-            .dial(&self.config, username, password)
+            .dial_with_auth(&self.config, auth)
             .await
             .inspect_err(|error| self.note_error(error))?;
         Ok(CommandCheckout {
@@ -1079,5 +1580,668 @@ mod tests {
             "a changed certificate is never retried blindly"
         );
         assert!(!server.await.unwrap(), "no LOGIN bytes reached the server");
+    }
+
+    // -----------------------------------------------------------------------
+    // OAuth SASL: pure payload builders, authenticator stepping, mechanism
+    // selection, Debug redaction, and the pool key (no raw tokens).
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn xoauth2_payload_is_exact() {
+        let payload = build_xoauth2_payload("user@example.com", "tok123").unwrap();
+        assert_eq!(
+            payload,
+            b"user=user@example.com\x01auth=Bearer tok123\x01\x01".to_vec()
+        );
+    }
+
+    #[test]
+    fn oauthbearer_payload_is_exact_with_host_and_port() {
+        let payload =
+            build_oauthbearer_payload("user@example.com", "outlook.office365.com", 993, "tok")
+                .unwrap();
+        assert_eq!(
+            payload,
+            b"n,a=user@example.com,\x01host=outlook.office365.com\x01port=993\x01auth=Bearer tok\x01\x01"
+                .to_vec()
+        );
+    }
+
+    #[test]
+    fn oauthbearer_escapes_comma_and_equals_per_rfc5801() {
+        // ',' -> =2C and '=' -> =3D in the authorization identity.
+        assert_eq!(
+            escape_oauthbearer_username("a,b=c@x.example"),
+            "a=2Cb=3Dc@x.example"
+        );
+        // Single pass: the '=' of an escape is never re-escaped, and a literal
+        // "=2C" in the input becomes "=3D2C" (its '=' escaped, "2C" untouched).
+        assert_eq!(escape_oauthbearer_username("=,"), "=3D=2C");
+        assert_eq!(escape_oauthbearer_username("a=2C,b"), "a=3D2C=2Cb");
+        let payload =
+            build_oauthbearer_payload("a,b=c@x.example", "h.example", 143, "tok").unwrap();
+        assert!(
+            payload.starts_with(b"n,a=a=2Cb=3Dc@x.example,\x01"),
+            "escaped identity first: {:?}",
+            String::from_utf8_lossy(&payload)
+        );
+    }
+
+    #[test]
+    fn payload_builders_reject_control_characters_without_leaking_the_token() {
+        const TOKEN: &str = "SECRETTOKEN";
+        for bad in ["\r", "\n", "\0", "\x01"] {
+            // In the username, the token, and (OAUTHBEARER) the host.
+            let bad_user = format!("us{bad}er@example.com");
+            let bad_token = format!("{bad}{TOKEN}");
+            let bad_host = format!("ho{bad}st.example");
+            for err in [
+                build_xoauth2_payload(&bad_user, TOKEN).unwrap_err(),
+                build_xoauth2_payload("user@example.com", &bad_token).unwrap_err(),
+                build_oauthbearer_payload(&bad_user, "h.example", 993, TOKEN).unwrap_err(),
+                build_oauthbearer_payload("user@example.com", &bad_host, 993, TOKEN).unwrap_err(),
+                build_oauthbearer_payload("user@example.com", "h.example", 993, &bad_token)
+                    .unwrap_err(),
+                build_sasl_payload(
+                    ImapSaslMechanism::XOAuth2,
+                    "user@example.com",
+                    "h.example",
+                    993,
+                    &bad_token,
+                )
+                .unwrap_err(),
+            ] {
+                assert!(
+                    matches!(err, ProviderError::InvalidOperation(_)),
+                    "control char {bad:?} must be an invalid operation, got {err:?}"
+                );
+                assert!(
+                    !err.to_string().contains(TOKEN),
+                    "rejection must never echo the token: {err}"
+                );
+                assert!(
+                    !format!("{err:?}").contains(TOKEN),
+                    "rejection Debug must never echo the token: {err:?}"
+                );
+            }
+        }
+        // Empty fields are refused too (and echo nothing).
+        for err in [
+            build_xoauth2_payload("", TOKEN).unwrap_err(),
+            build_xoauth2_payload("user@example.com", "").unwrap_err(),
+            build_oauthbearer_payload("user@example.com", "", 993, TOKEN).unwrap_err(),
+            validate_oauth_inputs("user@example.com", "h.example", "").unwrap_err(),
+        ] {
+            assert!(matches!(err, ProviderError::InvalidOperation(_)), "{err:?}");
+            assert!(!err.to_string().contains(TOKEN), "{err}");
+        }
+    }
+
+    #[test]
+    fn wire_auth_debug_redacts_both_secrets() {
+        let password = ImapWireAuth::password("user@example.com", "hunter2-secret");
+        let shown = format!("{password:?}");
+        assert!(shown.contains("user@example.com"), "{shown}");
+        assert!(
+            !shown.contains("hunter2"),
+            "password leaked in Debug: {shown}"
+        );
+        assert!(shown.contains("<redacted>"), "{shown}");
+
+        let oauth = ImapWireAuth::oauth("user@example.com", "ya29-token-value");
+        let shown = format!("{oauth:?}");
+        assert!(shown.contains("user@example.com"), "{shown}");
+        assert!(!shown.contains("ya29"), "token leaked in Debug: {shown}");
+        assert!(shown.contains("<redacted>"), "{shown}");
+    }
+
+    #[test]
+    fn authenticator_emits_the_payload_once_then_only_termination() {
+        use async_imap::Authenticator as _;
+        for (mechanism, termination) in [
+            (ImapSaslMechanism::XOAuth2, Vec::<u8>::new()),
+            (ImapSaslMechanism::OAuthBearer, b"\x01".to_vec()),
+        ] {
+            let payload =
+                build_sasl_payload(mechanism, "user@example.com", "h.example", 993, "tok").unwrap();
+            let mut auth = OAuthAuthenticator {
+                mechanism,
+                payload: payload.clone(),
+                step: 0,
+            };
+            // Step 0: the payload, exactly once.
+            assert_eq!(auth.process(b""), payload, "{mechanism:?} step 0");
+            // Every later step: termination only — a challenge-looping server
+            // can never coax a second copy of the token out.
+            for _ in 0..3 {
+                let response = auth.process(b"some challenge");
+                assert_eq!(response, termination, "{mechanism:?} capped step");
+                assert!(
+                    !response.windows(3).any(|w| w == b"tok"),
+                    "{mechanism:?} must never re-emit the token"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn mechanism_selection_prefers_oauthbearer_and_ignores_the_rest() {
+        assert_eq!(
+            ImapSaslMechanism::select(["XOAUTH2", "OAUTHBEARER"]),
+            Some(ImapSaslMechanism::OAuthBearer)
+        );
+        assert_eq!(
+            ImapSaslMechanism::select(["OAUTHBEARER", "XOAUTH2"]),
+            Some(ImapSaslMechanism::OAuthBearer)
+        );
+        assert_eq!(
+            ImapSaslMechanism::select(["xoauth2"]),
+            Some(ImapSaslMechanism::XOAuth2)
+        );
+        assert_eq!(
+            ImapSaslMechanism::select(["plain", "Login"]),
+            None,
+            "no OAuth mechanism advertised"
+        );
+        assert_eq!(ImapSaslMechanism::select([] as [&str; 0]), None);
+        // Mechanism names for the wire.
+        assert_eq!(ImapSaslMechanism::OAuthBearer.as_str(), "OAUTHBEARER");
+        assert_eq!(ImapSaslMechanism::XOAuth2.as_str(), "XOAUTH2");
+    }
+
+    #[test]
+    fn oauth_session_keys_never_store_the_token() {
+        let cfg = config();
+        let oauth_a = SessionKey::for_auth(&cfg, &ImapWireAuth::oauth("user@example.com", "tok-A"));
+        let oauth_b = SessionKey::for_auth(&cfg, &ImapWireAuth::oauth("user@example.com", "tok-B"));
+        // Rotation reuses the parked session: the key is endpoint + username +
+        // auth kind, and carries no token material to compare.
+        assert_eq!(oauth_a, oauth_b, "OAuth keys must not depend on the token");
+        assert_eq!(oauth_a.auth, SessionAuthKey::OAuth);
+
+        let password =
+            SessionKey::for_auth(&cfg, &ImapWireAuth::password("user@example.com", "hunter2"));
+        assert_ne!(
+            oauth_a, password,
+            "OAuth and password logins never share a session"
+        );
+        // Password keys still distinguish passwords by digest.
+        let password2 =
+            SessionKey::for_auth(&cfg, &ImapWireAuth::password("user@example.com", "hunter3"));
+        assert_ne!(password, password2);
+        assert_eq!(
+            password,
+            SessionKey::for_auth(&cfg, &ImapWireAuth::password("user@example.com", "hunter2"))
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // OAuth SASL over the wire: scripted in-process implicit-TLS IMAP server.
+    // Every test asserts BOTH the client outcome and the exact lines that
+    // reached the server, so a vacuous pass is impossible.
+    // -----------------------------------------------------------------------
+
+    const OAUTH_USER: &str = "user@example.com";
+    const OAUTH_TOKEN: &str = "oauth-token-value";
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum ImapAuthOutcome {
+        Accept,
+        RejectNo,
+        ErrorChallenge,
+        GarbageChallenge,
+    }
+
+    fn b64_decode(line: &str) -> Vec<u8> {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        STANDARD
+            .decode(line)
+            .expect("client must send valid base64")
+    }
+
+    fn b64_encode(bytes: &[u8]) -> String {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        STANDARD.encode(bytes)
+    }
+
+    type RecordedLines = Arc<std::sync::Mutex<Vec<String>>>;
+
+    fn recorded(lines: &RecordedLines) -> Vec<String> {
+        lines.lock().unwrap().clone()
+    }
+
+    async fn finish_server(task: tokio::task::JoinHandle<()>) {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), task).await;
+    }
+
+    /// Implicit-TLS server: greeting, `CAPABILITY` advertising `caps`, then
+    /// `AUTHENTICATE` answered per `outcome`. Records every received line.
+    async fn scripted_imap_server(
+        caps: &str,
+        outcome: ImapAuthOutcome,
+    ) -> (
+        u16,
+        Sha256Fingerprint,
+        RecordedLines,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let (acceptor, fingerprint) = crate::test_util::self_signed_acceptor("127.0.0.1");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let lines: RecordedLines = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = lines.clone();
+        let caps = caps.to_string();
+        let task = tokio::spawn(async move {
+            let Ok((tcp, _)) = listener.accept().await else {
+                return;
+            };
+            let Ok(tls) = acceptor.accept(tcp).await else {
+                return;
+            };
+            let mut s = tokio::io::BufReader::new(tls);
+            if s.write_all(b"* OK fake ready\r\n").await.is_err() {
+                return;
+            }
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match s.read_line(&mut line).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => {}
+                }
+                let trimmed = line.trim_end_matches(['\r', '\n']).to_string();
+                recorded.lock().unwrap().push(trimmed.clone());
+                let tag = trimmed
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("A0001")
+                    .to_string();
+                let upper = trimmed.to_ascii_uppercase();
+                if upper.contains("CAPABILITY") {
+                    let _ = s
+                        .write_all(
+                            format!(
+                                "* CAPABILITY IMAP4rev1 {caps}\r\n{tag} OK CAPABILITY completed\r\n"
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                } else if upper.contains("AUTHENTICATE") {
+                    if s.write_all(b"+ \r\n").await.is_err() {
+                        return;
+                    }
+                    line.clear();
+                    if s.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    recorded
+                        .lock()
+                        .unwrap()
+                        .push(line.trim_end_matches(['\r', '\n']).to_string());
+                    match outcome {
+                        ImapAuthOutcome::Accept => {
+                            let _ = s
+                                .write_all(format!("{tag} OK authenticated\r\n").as_bytes())
+                                .await;
+                        }
+                        ImapAuthOutcome::RejectNo => {
+                            let _ = s
+                                .write_all(
+                                    format!(
+                                        "{tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n"
+                                    )
+                                    .as_bytes(),
+                                )
+                                .await;
+                        }
+                        ImapAuthOutcome::ErrorChallenge => {
+                            if s.write_all(b"+ \r\n").await.is_err() {
+                                return;
+                            }
+                            line.clear();
+                            if s.read_line(&mut line).await.unwrap_or(0) == 0 {
+                                return;
+                            }
+                            recorded
+                                .lock()
+                                .unwrap()
+                                .push(line.trim_end_matches(['\r', '\n']).to_string());
+                            let _ = s
+                                .write_all(
+                                    format!(
+                                        "{tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n"
+                                    )
+                                    .as_bytes(),
+                                )
+                                .await;
+                        }
+                        ImapAuthOutcome::GarbageChallenge => {
+                            let _ = s.write_all(b"+ !!!not-base64!!!\r\n").await;
+                        }
+                    }
+                }
+            }
+        });
+        (port, fingerprint, lines, task)
+    }
+
+    fn oauth_config(port: u16, pin: Sha256Fingerprint) -> ConnectionConfig {
+        ConnectionConfig {
+            host: "127.0.0.1".into(),
+            port,
+            tls_mode: TlsMode::Implicit,
+            pinned_fingerprint: Some(pin),
+        }
+    }
+
+    async fn connect_oauth_timed(
+        cfg: &ConnectionConfig,
+        auth: &ImapWireAuth,
+    ) -> Result<ConnectedSession, ProviderError> {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            connect_with_auth(cfg, auth),
+        )
+        .await
+        .expect("OAuth login must not hang")
+    }
+
+    fn assert_no_token_leak(err: &ProviderError, payload: &[u8]) {
+        let shown = format!("{err} | {err:?}");
+        assert!(
+            !shown.contains(OAUTH_TOKEN),
+            "token leaked into error: {shown}"
+        );
+        assert!(
+            !shown.contains(&b64_encode(payload)),
+            "base64 payload leaked into error: {shown}"
+        );
+    }
+
+    /// The base64 SASL payload line the server received after AUTHENTICATE,
+    /// and the line after it (the error termination), when present.
+    fn payload_and_next(seen: &[String]) -> (String, Option<String>) {
+        let at = seen
+            .iter()
+            .position(|l| l.contains("AUTHENTICATE"))
+            .expect("server must see AUTHENTICATE");
+        let payload = seen.get(at + 1).expect("payload line").clone();
+        (payload, seen.get(at + 2).cloned())
+    }
+
+    #[tokio::test]
+    async fn xoauth2_authenticates_over_implicit_tls() {
+        let (port, pin, lines, server) =
+            scripted_imap_server("AUTH=XOAUTH2", ImapAuthOutcome::Accept).await;
+        let cfg = oauth_config(port, pin);
+        let auth = ImapWireAuth::oauth(OAUTH_USER, OAUTH_TOKEN);
+        let session = connect_oauth_timed(&cfg, &auth)
+            .await
+            .expect("XOAUTH2 login succeeds");
+        drop(session);
+        finish_server(server).await;
+
+        let seen = recorded(&lines);
+        assert!(
+            seen.iter().any(|l| l.contains("AUTHENTICATE XOAUTH2")),
+            "{seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|l| l.contains(" LOGIN")),
+            "OAuth must not fall back to password LOGIN: {seen:?}"
+        );
+        let (payload_line, _) = payload_and_next(&seen);
+        assert_eq!(
+            b64_decode(&payload_line),
+            build_xoauth2_payload(OAUTH_USER, OAUTH_TOKEN).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn oauthbearer_is_preferred_when_both_mechanisms_are_advertised() {
+        let (port, pin, lines, server) =
+            scripted_imap_server("AUTH=XOAUTH2 AUTH=OAUTHBEARER", ImapAuthOutcome::Accept).await;
+        let cfg = oauth_config(port, pin);
+        let auth = ImapWireAuth::oauth(OAUTH_USER, OAUTH_TOKEN);
+        let session = connect_oauth_timed(&cfg, &auth)
+            .await
+            .expect("OAUTHBEARER login succeeds");
+        drop(session);
+        finish_server(server).await;
+
+        let seen = recorded(&lines);
+        assert!(
+            seen.iter().any(|l| l.contains("AUTHENTICATE OAUTHBEARER")),
+            "standard mechanism preferred: {seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|l| l.contains("AUTHENTICATE XOAUTH2")),
+            "XOAUTH2 must not be attempted when OAUTHBEARER is offered: {seen:?}"
+        );
+        let (payload_line, _) = payload_and_next(&seen);
+        assert_eq!(
+            b64_decode(&payload_line),
+            build_oauthbearer_payload(OAUTH_USER, "127.0.0.1", port, OAUTH_TOKEN).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn xoauth2_error_challenge_terminates_empty_and_reauths_without_leaking() {
+        let (port, pin, lines, server) =
+            scripted_imap_server("AUTH=XOAUTH2", ImapAuthOutcome::ErrorChallenge).await;
+        let cfg = oauth_config(port, pin);
+        let auth = ImapWireAuth::oauth(OAUTH_USER, OAUTH_TOKEN);
+        let err = match connect_oauth_timed(&cfg, &auth).await {
+            Ok(_) => panic!("an error challenge must fail the login"),
+            Err(e) => e,
+        };
+        finish_server(server).await;
+
+        assert!(
+            matches!(err, ProviderError::ReauthenticationRequired(_)),
+            "tagged NO after termination is a credential rejection, got {err:?}"
+        );
+        let payload = build_xoauth2_payload(OAUTH_USER, OAUTH_TOKEN).unwrap();
+        assert_no_token_leak(&err, &payload);
+        let seen = recorded(&lines);
+        let (payload_line, termination) = payload_and_next(&seen);
+        assert_eq!(b64_decode(&payload_line), payload);
+        assert_eq!(
+            termination.as_deref(),
+            Some(""),
+            "XOAUTH2 error termination is an empty line: {seen:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn oauthbearer_error_challenge_terminates_with_single_x01() {
+        let (port, pin, lines, server) =
+            scripted_imap_server("AUTH=OAUTHBEARER", ImapAuthOutcome::ErrorChallenge).await;
+        let cfg = oauth_config(port, pin);
+        let auth = ImapWireAuth::oauth(OAUTH_USER, OAUTH_TOKEN);
+        let err = match connect_oauth_timed(&cfg, &auth).await {
+            Ok(_) => panic!("an error challenge must fail the login"),
+            Err(e) => e,
+        };
+        finish_server(server).await;
+
+        assert!(
+            matches!(err, ProviderError::ReauthenticationRequired(_)),
+            "got {err:?}"
+        );
+        let payload =
+            build_oauthbearer_payload(OAUTH_USER, "127.0.0.1", port, OAUTH_TOKEN).unwrap();
+        assert_no_token_leak(&err, &payload);
+        let seen = recorded(&lines);
+        let (payload_line, termination) = payload_and_next(&seen);
+        assert_eq!(b64_decode(&payload_line), payload);
+        assert_eq!(
+            termination.as_deref(),
+            Some("AQ=="),
+            "OAUTHBEARER error termination is base64 of \\x01: {seen:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn plain_auth_rejection_maps_to_reauth_without_leaking() {
+        let (port, pin, lines, server) =
+            scripted_imap_server("AUTH=XOAUTH2", ImapAuthOutcome::RejectNo).await;
+        let cfg = oauth_config(port, pin);
+        let auth = ImapWireAuth::oauth(OAUTH_USER, OAUTH_TOKEN);
+        let err = match connect_oauth_timed(&cfg, &auth).await {
+            Ok(_) => panic!("a rejected token must fail the login"),
+            Err(e) => e,
+        };
+        finish_server(server).await;
+
+        assert!(
+            matches!(err, ProviderError::ReauthenticationRequired(_)),
+            "AUTHENTICATIONFAILED is a credential rejection, got {err:?}"
+        );
+        assert_no_token_leak(
+            &err,
+            &build_xoauth2_payload(OAUTH_USER, OAUTH_TOKEN).unwrap(),
+        );
+        assert!(recorded(&lines).iter().any(|l| l.contains("AUTHENTICATE")));
+    }
+
+    #[tokio::test]
+    async fn garbage_challenge_reauths_without_echoing_server_text() {
+        let (port, pin, lines, server) =
+            scripted_imap_server("AUTH=XOAUTH2", ImapAuthOutcome::GarbageChallenge).await;
+        let cfg = oauth_config(port, pin);
+        let auth = ImapWireAuth::oauth(OAUTH_USER, OAUTH_TOKEN);
+        let err = match connect_oauth_timed(&cfg, &auth).await {
+            Ok(_) => panic!("a malformed challenge must fail the login"),
+            Err(e) => e,
+        };
+        finish_server(server).await;
+
+        assert!(
+            matches!(err, ProviderError::ReauthenticationRequired(_)),
+            "malformed SASL challenge is a credential rejection, got {err:?}"
+        );
+        let shown = format!("{err} | {err:?}");
+        assert!(
+            !shown.contains("not-base64"),
+            "server challenge text must not be echoed: {shown}"
+        );
+        assert_no_token_leak(
+            &err,
+            &build_xoauth2_payload(OAUTH_USER, OAUTH_TOKEN).unwrap(),
+        );
+        assert!(recorded(&lines).iter().any(|l| l.contains("AUTHENTICATE")));
+    }
+
+    #[tokio::test]
+    async fn unsupported_mechanism_is_refused_before_any_authenticate() {
+        let (port, pin, lines, server) =
+            scripted_imap_server("AUTH=PLAIN", ImapAuthOutcome::Accept).await;
+        let cfg = oauth_config(port, pin);
+        let auth = ImapWireAuth::oauth(OAUTH_USER, OAUTH_TOKEN);
+        let err = match connect_oauth_timed(&cfg, &auth).await {
+            Ok(_) => panic!("no advertised OAuth mechanism must refuse the login"),
+            Err(e) => e,
+        };
+        finish_server(server).await;
+
+        match &err {
+            ProviderError::InvalidOperation(message) => {
+                assert!(message.contains("OAUTHBEARER"), "{message}");
+                assert!(message.contains("XOAUTH2"), "{message}");
+            }
+            other => panic!("unsupported mechanism is a clear invalid operation, got {other:?}"),
+        }
+        let seen = recorded(&lines);
+        assert!(
+            seen.iter().any(|l| l.contains("CAPABILITY")),
+            "capability was checked: {seen:?}"
+        );
+        assert!(
+            !seen
+                .iter()
+                .any(|l| l.contains("AUTHENTICATE") || l.contains(" LOGIN")),
+            "no credential command may be sent: {seen:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_starttls_is_refused_before_any_credential() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        // Plaintext server that does NOT offer STARTTLS.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let lines: RecordedLines = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let rec = lines.clone();
+        let server = tokio::spawn(async move {
+            let Ok((tcp, _)) = listener.accept().await else {
+                return;
+            };
+            let mut s = tokio::io::BufReader::new(tcp);
+            if s.write_all(b"* OK ready\r\n").await.is_err() {
+                return;
+            }
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match s.read_line(&mut line).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => {}
+                }
+                let trimmed = line.trim_end_matches(['\r', '\n']).to_string();
+                rec.lock().unwrap().push(trimmed.clone());
+                if trimmed.to_ascii_uppercase().contains("STARTTLS") {
+                    let tag = trimmed
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or("A0001")
+                        .to_string();
+                    let _ = s
+                        .write_all(format!("{tag} NO [BAD] STARTTLS not available\r\n").as_bytes())
+                        .await;
+                }
+            }
+        });
+
+        let cfg = ConnectionConfig {
+            host: "127.0.0.1".into(),
+            port,
+            tls_mode: TlsMode::StartTls,
+            pinned_fingerprint: None,
+        };
+        let auth = ImapWireAuth::oauth(OAUTH_USER, OAUTH_TOKEN);
+        let err = match connect_oauth_timed(&cfg, &auth).await {
+            Ok(_) => panic!("missing STARTTLS must refuse before any credential"),
+            Err(e) => e,
+        };
+        finish_server(server).await;
+
+        assert!(
+            !err.to_string().contains(OAUTH_TOKEN),
+            "error must not leak the token: {err}"
+        );
+        let seen = recorded(&lines);
+        assert!(
+            seen.iter().any(|l| l.contains("STARTTLS")),
+            "STARTTLS was attempted in the clear (allowed): {seen:?}"
+        );
+        assert!(
+            !seen
+                .iter()
+                .any(|l| l.contains("AUTHENTICATE") || l.contains(" LOGIN")),
+            "no credential may cross the plaintext stream: {seen:?}"
+        );
+        for payload in [
+            build_xoauth2_payload(OAUTH_USER, OAUTH_TOKEN).unwrap(),
+            build_oauthbearer_payload(OAUTH_USER, "127.0.0.1", port, OAUTH_TOKEN).unwrap(),
+        ] {
+            let encoded = b64_encode(&payload);
+            assert!(
+                !seen.iter().any(|l| l.contains(&encoded)),
+                "SASL payload must never reach the wire: {seen:?}"
+            );
+        }
     }
 }

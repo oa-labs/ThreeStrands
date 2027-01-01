@@ -123,6 +123,35 @@ pub async fn test_imap(
     .await
 }
 
+/// [`test_imap`] with either credential kind. For OAuth the login runs the
+/// SASL exchange chosen from the server's pre-login `CAPABILITY`
+/// advertisement over verified TLS (see
+/// [`connect_with_auth`](crate::provider::imap::connection::connect_with_auth));
+/// the post-login probes are identical.
+pub async fn test_imap_with_auth(
+    host: &str,
+    port: u16,
+    security: SecurityMode,
+    pinned: Option<Sha256Fingerprint>,
+    auth: &crate::provider::imap::connection::ImapWireAuth,
+) -> Result<(Vec<String>, usize, bool), ProviderError> {
+    let config = ConnectionConfig {
+        host: host.to_string(),
+        port,
+        tls_mode: security.tls_mode(),
+        pinned_fingerprint: pinned,
+    };
+    let session = connection::connect_with_auth(&config, auth).await?;
+    with_session(session, |mut session| async move {
+        let session = &mut *session;
+        let capabilities = session.capabilities().await?;
+        let inbox = session.select("INBOX").await?;
+        let mailboxes = session.list_mailboxes().await?;
+        Ok((capabilities, mailboxes.len(), inbox.permanent_keywords))
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
