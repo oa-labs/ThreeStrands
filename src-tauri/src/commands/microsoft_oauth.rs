@@ -230,22 +230,23 @@ impl ResolvedMicrosoftServers {
     }
 }
 
-/// Refuse when `email` is already catalogued under a non-IMAP provider, so
-/// a Microsoft IMAP setup can never replace an existing Gmail account
+/// Resolve `email` to its catalogued IMAP casing when present, and refuse
+/// when `email` is already catalogued under a non-IMAP provider so a
+/// Microsoft IMAP setup can never replace an existing Gmail account
 /// (matching `test_and_save_imap_account`).
-async fn refuse_non_imap_replacement(database: &Arc<Database>, email: &str) -> AppResult<()> {
+async fn resolve_imap_target_email(database: &Arc<Database>, email: &str) -> AppResult<String> {
     let database = database.clone();
     let email = email.to_string();
-    run_database_task(move || -> AppResult<()> {
+    run_database_task(move || -> AppResult<String> {
         let resolved = database.catalogued_account_email(&email)?;
-        let effective = resolved.as_deref().unwrap_or(&email);
+        let effective = resolved.unwrap_or_else(|| email.clone());
         if database
-            .get_account(effective)?
+            .get_account(&effective)?
             .is_some_and(|account| account.provider != MailProviderKind::Imap.as_str())
         {
             return Err("This address is already set up with a different mail connection.".into());
         }
-        Ok(())
+        Ok(effective)
     })
     .await
 }
@@ -283,9 +284,10 @@ pub(super) async fn connect_microsoft_imap_account_with_credential(
             )));
         }
     }
-    if let Err(error) = refuse_non_imap_replacement(database, verified_email).await {
-        return Err(discard_and_fail(credential, error));
-    }
+    let effective_email = match resolve_imap_target_email(database, verified_email).await {
+        Ok(email) => email,
+        Err(error) => return Err(discard_and_fail(credential, error)),
+    };
     let token = credential.access_token().await.map_err(|error| {
         let message = match error {
             auth::AccessTokenError::ReauthenticationRequired(message) => format!(
@@ -356,7 +358,7 @@ pub(super) async fn connect_microsoft_imap_account_with_credential(
         },
         label_container: None,
         identities: vec![imap::Identity {
-            address: verified_email.to_string(),
+            address: effective_email.clone(),
             display_name: None,
             ..Default::default()
         }],
@@ -365,8 +367,13 @@ pub(super) async fn connect_microsoft_imap_account_with_credential(
         attachment_download_mode: imap::AttachmentDownloadMode::default(),
         auth_method: imap::ImapAuthMethod::MicrosoftOAuth,
     };
+    if effective_email != verified_email {
+        if let Err(error) = credential.rekey_case_variant(&effective_email) {
+            return Err(discard_and_fail(credential, AppError::message(error)));
+        }
+    }
     let database_for_persist = database.clone();
-    let email_for_persist = verified_email.to_string();
+    let email_for_persist = effective_email;
     let client_for_persist = oauth_client_id.map(str::to_string);
     run_database_task(move || -> AppResult<Account> {
         let account = database_for_persist.adopt_tested_imap_account_with_client(
@@ -407,18 +414,14 @@ pub(crate) async fn connect_microsoft_imap_account(
     // Refuse replacing an existing non-IMAP account before any tokens are
     // saved, when the expected address is known up front.
     if let Some(expected) = &expected_email {
-        refuse_non_imap_replacement(&state.database, expected).await?;
+        resolve_imap_target_email(&state.database, expected).await?;
     }
-    let pending = match &expected_email {
-        Some(email) => state.auth_config.imap_account_for(
-            email,
-            imap::ImapAuthMethod::MicrosoftOAuth,
-            client_id.as_deref(),
-        )?,
-        None => state
-            .auth_config
-            .pending_microsoft_imap_account_with_client(client_id.as_deref())?,
-    };
+    // Always authorize through the pending placeholder so a mixed-case
+    // `expected_email` passes `accept_identity` and is validated
+    // case-insensitively after authorization.
+    let pending = state
+        .auth_config
+        .pending_microsoft_imap_account_with_client(client_id.as_deref())?;
     let credential = pending.require_oauth_credential()?.clone();
     let email = authorize_interactively(&state, &credential).await?;
 
@@ -1133,5 +1136,64 @@ mod tests {
         imap_task.abort();
         smtp_task.abort();
         token_task.abort();
+    }
+
+    #[tokio::test]
+    async fn connect_persists_explicit_oauth_client_binding_atomically() {
+        let (imap_port, pin, _, imap_task) = spawn_imap_server(true).await;
+        let (smtp_port, _, _, smtp_task) = spawn_smtp_server(true).await;
+        let database = Arc::new(Database::open_memory());
+        let credential = in_memory_credential("http://127.0.0.1/token", false);
+        let servers = resolved_servers(imap_port, smtp_port, pin);
+
+        let account = connect_microsoft_imap_account_with_credential(
+            &database,
+            &credential,
+            USER,
+            Some(USER),
+            Some(ORG_CLIENT),
+            &servers,
+        )
+        .await
+        .expect("connect with explicit org client succeeds");
+        assert_eq!(account.oauth_client_id.as_deref(), Some(ORG_CLIENT));
+        assert_eq!(
+            database.account_oauth_client_id(USER).unwrap().as_deref(),
+            Some(ORG_CLIENT)
+        );
+        imap_task.abort();
+        smtp_task.abort();
+    }
+
+    #[tokio::test]
+    async fn reconnecting_mixed_case_existing_imap_account_reuses_catalogued_row() {
+        let (imap_port, pin, _, imap_task) = spawn_imap_server(true).await;
+        let (smtp_port, _, _, smtp_task) = spawn_smtp_server(true).await;
+        let database = Arc::new(Database::open_memory());
+        database
+            .adopt_mail_account("User@Outlook.com", MailProviderKind::Imap)
+            .unwrap();
+        let credential = in_memory_credential("http://127.0.0.1/token", false);
+        let servers = resolved_servers(imap_port, smtp_port, pin);
+
+        let account = connect_microsoft_imap_account_with_credential(
+            &database,
+            &credential,
+            "user@outlook.com",
+            Some("User@Outlook.com"),
+            None,
+            &servers,
+        )
+        .await
+        .expect("mixed-case reconnect succeeds");
+        assert_eq!(account.email, "User@Outlook.com");
+        assert_eq!(database.list_accounts().unwrap().len(), 1);
+        let settings = database
+            .imap_account_settings("User@Outlook.com")
+            .unwrap()
+            .unwrap();
+        assert_eq!(settings.identities[0].address, "User@Outlook.com");
+        imap_task.abort();
+        smtp_task.abort();
     }
 }

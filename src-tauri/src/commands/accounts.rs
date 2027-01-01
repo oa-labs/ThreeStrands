@@ -584,7 +584,7 @@ fn save_tested_imap_settings(
         auth_method: imap::ImapAuthMethod::Password,
     };
 
-    Ok(database.adopt_tested_imap_account(&request.email, &settings)?)
+    Ok(database.adopt_tested_imap_account_with_client(&request.email, &settings, None)?)
 }
 
 /// Discover a set-up IMAP account's mailboxes and propose a special-use
@@ -1833,6 +1833,19 @@ async fn reconnect_account_internal(
                 run_database_task(move || database.ensure_compose_identity(&email_for_identity))
                     .await
             {
+                let database = state.database.clone();
+                let email_for_restore = email.clone();
+                let previous_client = current_client_id.clone();
+                log_failure(
+                    "restoring previous OAuth client after failed reconnect",
+                    run_database_task(move || {
+                        Ok::<_, AppError>(database.set_account_oauth_client(
+                            &email_for_restore,
+                            previous_client.as_deref(),
+                        )?)
+                    })
+                    .await,
+                );
                 cleanup_failed_replacement();
                 return Err(error);
             }
@@ -2819,6 +2832,13 @@ mod imap_setup_tests {
                 Some("missing-client"),
             )
             .unwrap();
+        assert_eq!(
+            database
+                .account_oauth_client_id("org@example.com")
+                .unwrap()
+                .as_deref(),
+            Some("missing-client")
+        );
         let error = match super::open_saved_imap_session(
             &database,
             &AuthConfig::default(),
@@ -2830,6 +2850,37 @@ mod imap_setup_tests {
             Ok(_) => panic!("missing Entra client must fail before opening a session"),
             Err(error) => error.to_string(),
         };
-        assert!(!error.is_empty(), "returns a clear error message");
+        assert!(
+            error.contains("Microsoft") || error.contains("client") || error.contains("Entra"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn switching_microsoft_oauth_imap_to_password_clears_oauth_client_binding() {
+        let database = Database::open_memory();
+        let request = imap_setup_request();
+        let ms = microsoft_settings(&request.email);
+        database
+            .adopt_tested_imap_account_with_client(&request.email, &ms, Some("org-client"))
+            .unwrap();
+        assert_eq!(
+            database
+                .account_oauth_client_id(&request.email)
+                .unwrap()
+                .as_deref(),
+            Some("org-client")
+        );
+
+        super::save_tested_imap_settings(&database, &request, None, None).unwrap();
+        assert_eq!(
+            database.account_oauth_client_id(&request.email).unwrap(),
+            None
+        );
+        let saved = database
+            .imap_account_settings(&request.email)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.auth_method, super::imap::ImapAuthMethod::Password);
     }
 }

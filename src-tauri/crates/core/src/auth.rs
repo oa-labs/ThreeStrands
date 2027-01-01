@@ -1223,12 +1223,25 @@ impl OAuthCredential {
     /// Errors if it already represents a different real address.
     pub fn accept_identity(&self, email: &str) -> Result<(), String> {
         let current = self.key();
-        if current != LEGACY_KEY && current != PENDING_KEY && current != email {
-            return Err(format!(
-                "Signed in as {email}, but this reconnects {current}. Choose {current} in the browser and try again."
-            ));
+        if current != LEGACY_KEY && current != PENDING_KEY {
+            if !current.eq_ignore_ascii_case(email) {
+                return Err(format!(
+                    "Signed in as {email}, but this reconnects {current}. Choose {current} in the browser and try again."
+                ));
+            }
+            return Ok(());
         }
         self.rekey_to(email)
+    }
+
+    /// Rekeys a credential whose current key differs from `email` only in
+    /// ASCII case, keeping the catalogued casing in the keychain.
+    pub fn rekey_case_variant(&self, email: &str) -> Result<(), String> {
+        let current = self.key();
+        if current != email && current.eq_ignore_ascii_case(email) {
+            self.rekey_to(email)?;
+        }
+        Ok(())
     }
 
     /// Runs the browser flow and returns the tokens plus, for Microsoft,
