@@ -45,6 +45,7 @@ mod labels;
 mod lock_diagnostics;
 mod mail_sync;
 mod maintenance;
+pub mod microsoft_oauth_clients;
 // Consumed by the MCP host, Settings, and tools as their beads land
 // (settings/client CRUD for .5, approval decisions for .6).
 #[cfg(desktop)]

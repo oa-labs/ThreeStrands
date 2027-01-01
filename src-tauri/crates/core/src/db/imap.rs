@@ -2523,8 +2523,8 @@ pub fn write_settings_row(
              smtp_host, smtp_port, smtp_security, smtp_username,
              mailbox_overrides_json, archive_mailbox, label_storage, label_container,
              identities_json, pinned_fingerprints_json, server_saves_sent,
-             attachment_download_mode)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)
+             attachment_download_mode, auth_method)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
          ON CONFLICT(account_id) DO UPDATE SET
              imap_host = excluded.imap_host,
              imap_port = excluded.imap_port,
@@ -2541,7 +2541,8 @@ pub fn write_settings_row(
              identities_json = excluded.identities_json,
              pinned_fingerprints_json = excluded.pinned_fingerprints_json,
              server_saves_sent = excluded.server_saves_sent,
-             attachment_download_mode = excluded.attachment_download_mode",
+             attachment_download_mode = excluded.attachment_download_mode,
+             auth_method = excluded.auth_method",
         rusqlite::params![
             account_id,
             settings.imap_host,
@@ -2560,6 +2561,7 @@ pub fn write_settings_row(
             pins,
             settings.server_saves_sent as i64,
             settings.attachment_download_mode.as_str(),
+            settings.auth_method.as_str(),
         ],
     )?;
     Ok(())
@@ -2576,7 +2578,7 @@ pub fn read_settings_row(
                     smtp_host, smtp_port, smtp_security, smtp_username,
                     mailbox_overrides_json, archive_mailbox, label_storage, label_container,
                     identities_json, pinned_fingerprints_json, server_saves_sent,
-                    attachment_download_mode
+                    attachment_download_mode, auth_method
              FROM imap_account_settings WHERE account_id = ?1",
             [account_id],
             |row| {
@@ -2597,6 +2599,7 @@ pub fn read_settings_row(
                     pinned_fingerprints_json: row.get(13)?,
                     server_saves_sent: row.get::<_, i64>(14)? != 0,
                     attachment_download_mode: row.get(15)?,
+                    auth_method: row.get(16)?,
                 })
             },
         )
@@ -2629,6 +2632,7 @@ struct RawSettingsRow {
     pinned_fingerprints_json: String,
     server_saves_sent: bool,
     attachment_download_mode: String,
+    auth_method: String,
 }
 
 impl RawSettingsRow {
@@ -2646,6 +2650,8 @@ impl RawSettingsRow {
                     self.attachment_download_mode
                 )
             })?;
+        let auth_method = crate::provider::imap::ImapAuthMethod::parse(&self.auth_method)
+            .ok_or_else(|| format!("unknown IMAP auth method: {}", self.auth_method))?;
         let imap_port = u16::try_from(self.imap_port)
             .map_err(|_| format!("IMAP port out of range: {}", self.imap_port))?;
         let smtp_port = u16::try_from(self.smtp_port)
@@ -2672,6 +2678,7 @@ impl RawSettingsRow {
             pinned_fingerprints,
             server_saves_sent: self.server_saves_sent,
             attachment_download_mode,
+            auth_method,
         })
     }
 }

@@ -36,6 +36,11 @@ pub struct ImapPassword {
 pub enum StoredCredential {
     #[serde(rename = "google_oauth")]
     GoogleOAuth(Tokens),
+    /// A Microsoft Entra OAuth token for an Outlook.com / Microsoft 365 IMAP
+    /// account. Kept strictly apart from [`Self::GoogleOAuth`]: a token
+    /// minted by one identity service is never presented to another.
+    #[serde(rename = "microsoft_oauth")]
+    MicrosoftOAuth(Tokens),
     /// An IMAP account's password(s). Added in Phase 1 slice 2 ahead of the
     /// IMAP provider (phase 2) that reads it; stored exactly like
     /// [`Self::GoogleOAuth`] so the keychain envelope needs no change to hold
@@ -151,6 +156,56 @@ mod tests {
     fn a_bare_pre_envelope_payload_is_still_read_as_google_oauth_not_imap() {
         // The bare-Tokens fallback must stay pinned to GoogleOAuth: a legacy
         // entry predates IMAP entirely, so it can never be an IMAP password.
+        let legacy = serde_json::to_string(&tokens()).unwrap();
+        assert!(matches!(
+            StoredCredential::decode(&legacy).unwrap(),
+            StoredCredential::GoogleOAuth(_)
+        ));
+    }
+
+    #[test]
+    fn a_microsoft_oauth_credential_round_trips_tagged() {
+        let encoded = StoredCredential::MicrosoftOAuth(tokens()).encode().unwrap();
+        assert!(
+            encoded.contains("\"kind\":\"microsoft_oauth\""),
+            "expected a tagged envelope, got: {encoded}"
+        );
+        let StoredCredential::MicrosoftOAuth(decoded) = StoredCredential::decode(&encoded).unwrap()
+        else {
+            panic!("expected a MicrosoftOAuth credential");
+        };
+        assert_eq!(decoded.access_token, "at");
+    }
+
+    #[test]
+    fn tagged_kinds_never_decode_as_one_another() {
+        // Google, Microsoft, and IMAP password credentials share one
+        // keychain envelope; each must decode only as its own kind so a
+        // reader can never present one provider's secret to another.
+        for (stored, label) in [
+            (StoredCredential::GoogleOAuth(tokens()), "google_oauth"),
+            (
+                StoredCredential::MicrosoftOAuth(tokens()),
+                "microsoft_oauth",
+            ),
+            (
+                StoredCredential::ImapPassword(ImapPassword {
+                    imap: "pw".into(),
+                    smtp: None,
+                }),
+                "imap_password",
+            ),
+        ] {
+            let decoded = StoredCredential::decode(&stored.encode().unwrap()).unwrap();
+            let decoded_label = match decoded {
+                StoredCredential::GoogleOAuth(_) => "google_oauth",
+                StoredCredential::MicrosoftOAuth(_) => "microsoft_oauth",
+                StoredCredential::ImapPassword(_) => "imap_password",
+                StoredCredential::GoogleOAuthClientSecret { .. } => "client_secret",
+            };
+            assert_eq!(decoded_label, label);
+        }
+        // The bare pre-envelope fallback stays pinned to Google OAuth.
         let legacy = serde_json::to_string(&tokens()).unwrap();
         assert!(matches!(
             StoredCredential::decode(&legacy).unwrap(),

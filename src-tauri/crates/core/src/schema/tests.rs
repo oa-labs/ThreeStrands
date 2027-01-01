@@ -363,6 +363,7 @@ const ABOVE_BASELINE_OBJECTS: &[&str] = &[
     "index:mcp_proposals_by_account",
     "table:snooze_aliases",
     "index:snooze_aliases_logical",
+    "table:microsoft_oauth_clients",
 ];
 
 #[test]
@@ -3778,4 +3779,62 @@ fn v173_adds_attachment_download_mode_defaulting_to_automatic_idempotently() {
         )
         .unwrap();
     assert_eq!(mode_after, "automatic");
+}
+
+#[test]
+fn v174_adds_auth_method_and_microsoft_clients_idempotently() {
+    let mut connection = migrated();
+    connection
+        .execute(
+            "INSERT INTO imap_account_settings(
+                 account_id, imap_host, imap_port, imap_security, imap_username,
+                 smtp_host, smtp_port, smtp_security, smtp_username, label_storage)
+             VALUES ('me@example.com', 'imap.example.com', 993, 'implicit_tls', 'me@example.com',
+                     'smtp.example.com', 465, 'implicit_tls', 'me@example.com', 'keywords')",
+            [],
+        )
+        .unwrap();
+    let method: String = connection
+        .query_row(
+            "SELECT auth_method FROM imap_account_settings WHERE account_id='me@example.com'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(method, "password");
+
+    // The catalog table exists with the expected columns.
+    let columns: Vec<String> = {
+        let mut statement = connection
+            .prepare("SELECT name FROM pragma_table_info('microsoft_oauth_clients') ORDER BY cid")
+            .unwrap();
+        statement
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    assert_eq!(
+        columns,
+        [
+            "client_id",
+            "tenant_id",
+            "display_name",
+            "created_at",
+            "org_id"
+        ]
+    );
+
+    // Simulate re-running v174 on an already-upgraded schema (idempotence):
+    // neither the column nor the table step may fail or reset existing data.
+    connection.pragma_update(None, "user_version", 173).unwrap();
+    super::migrate(&mut connection).unwrap();
+    let method_after: String = connection
+        .query_row(
+            "SELECT auth_method FROM imap_account_settings WHERE account_id='me@example.com'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(method_after, "password");
 }

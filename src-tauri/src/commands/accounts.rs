@@ -470,6 +470,7 @@ fn save_tested_imap_settings(
         pinned_fingerprints,
         server_saves_sent: false,
         attachment_download_mode: imap::AttachmentDownloadMode::default(),
+        auth_method: imap::ImapAuthMethod::Password,
     };
 
     Ok(database.adopt_tested_imap_account(&request.email, &settings)?)

@@ -25,6 +25,7 @@ mod v170;
 mod v171;
 mod v172;
 mod v173;
+mod v174;
 
 /// The version `INITIAL_SCHEMA` builds: the fully-migrated v74 baseline. A
 /// database older than this is refused (see [`migrate`]); a fresh one starts
@@ -139,6 +140,7 @@ const MIGRATIONS: &[Migration] = &[
     (171, v171::to_v171),
     (172, v172::to_v172),
     (173, v173::to_v173),
+    (174, v174::to_v174),
 ];
 
 // Steps number consecutively from the baseline, so a gap or a repeat fails to

@@ -1812,6 +1812,7 @@ fn current_fixture_payload() -> TransferPayload {
                     server_saves_sent: true,
                     attachment_download_mode:
                         crate::provider::imap::AttachmentDownloadMode::Automatic,
+                    auth_method: crate::provider::imap::ImapAuthMethod::Password,
                 }),
             },
         ],

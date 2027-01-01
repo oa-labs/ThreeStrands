@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use oauth2::{
     basic::{BasicClient, BasicErrorResponse},
     AuthType, AuthUrl, AuthorizationCode, ClientId, ClientSecret, CsrfToken, EndpointNotSet,
@@ -35,6 +36,28 @@ const GOOGLE_USERINFO_URL: &str = "https://openidconnect.googleapis.com/v1/useri
 // gmail.modify also authorizes label management; no separate labels scope is needed.
 const GMAIL_SCOPES: &str = "openid email https://www.googleapis.com/auth/gmail.modify";
 const GOOGLE_CALENDAR_SCOPES: &str = "openid email https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/calendar.events";
+/// Outlook.com / Microsoft 365 resource scopes (never mixed with Microsoft
+/// Graph scopes, which are a different resource).
+const MICROSOFT_SCOPES: &str = "openid email profile offline_access https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send";
+const DEFAULT_MICROSOFT_TENANT: &str = "common";
+/// Token-endpoint error codes that mean the grant itself is dead and only
+/// interactive re-authentication (or an OAuth client fix) recovers it.
+/// Anything else (network, 5xx, throttling) is transient.
+const PERMANENT_TOKEN_ERRORS: &[&str] = &[
+    "invalid_grant",
+    "invalid_client",
+    "unauthorized_client",
+    "interaction_required",
+    "consent_required",
+    "login_required",
+];
+/// Bounds on untrusted token-endpoint data, so a hostile or broken endpoint
+/// cannot make the app buffer unbounded input.
+const MAX_TOKEN_RESPONSE_BYTES: usize = 64 * 1024;
+const MAX_ID_TOKEN_BYTES: usize = 16 * 1024;
+/// How far past `exp` an id_token is still accepted, absorbing client clock
+/// skew against Entra's.
+const ID_TOKEN_CLOCK_SKEW_SECS: u64 = 300;
 const OAUTH_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const OAUTH_REQUEST_TIMEOUT: Duration = Duration::from_secs(45);
 
@@ -89,7 +112,9 @@ pub struct OAuthEndpoints {
     pub token_url: String,
     /// RFC 7009 token revocation endpoint, called when a connection is
     /// removed so its refresh token stops working at the service too.
-    pub revoke_url: String,
+    /// `None` where the service offers no revocation endpoint (Microsoft
+    /// Entra): revoking is then a no-op and only the local copy is deleted.
+    pub revoke_url: Option<String>,
     pub scopes: String,
     pub profile_url: String,
 }
@@ -102,6 +127,7 @@ pub struct OAuthEndpoints {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OAuthProvider {
     Google,
+    Microsoft,
 }
 
 impl OAuthProvider {
@@ -109,6 +135,7 @@ impl OAuthProvider {
     fn label(self) -> &'static str {
         match self {
             Self::Google => "Google",
+            Self::Microsoft => "Microsoft",
         }
     }
 
@@ -120,6 +147,10 @@ impl OAuthProvider {
                 "Google OAuth is not configured. Import a Google Workspace Desktop OAuth JSON file, or use Gmail with an app password."
                     .into()
             }
+            Self::Microsoft => {
+                "Microsoft OAuth is not configured. Set THREESTRANDS_MICROSOFT_CLIENT_ID or import an Entra OAuth client."
+                    .into()
+            }
         }
     }
 
@@ -128,10 +159,31 @@ impl OAuthProvider {
             Self::Google => OAuthEndpoints {
                 auth_url: GOOGLE_AUTH_URL.to_string(),
                 token_url: GOOGLE_TOKEN_URL.to_string(),
-                revoke_url: GOOGLE_REVOKE_URL.to_string(),
+                revoke_url: Some(GOOGLE_REVOKE_URL.to_string()),
                 scopes: GMAIL_SCOPES.to_string(),
                 profile_url: GMAIL_PROFILE_URL.to_string(),
             },
+            // Only reachable through tenant-aware construction; `"common"`
+            // is the standing default tenant.
+            Self::Microsoft => {
+                microsoft_mail_endpoints(DEFAULT_MICROSOFT_TENANT).expect("static tenant")
+            }
+        }
+    }
+
+    /// Mail endpoints for this service, building the tenant-scoped Entra
+    /// URLs for Microsoft from a validated tenant (`None` means the
+    /// standing default). A tenant that fails validation is refused so a
+    /// crafted tenant can never redirect endpoints off
+    /// `login.microsoftonline.com`.
+    fn mail_endpoints_for_tenant(self, tenant_id: Option<&str>) -> Result<OAuthEndpoints, String> {
+        match self {
+            Self::Google => Ok(self.mail_endpoints()),
+            Self::Microsoft => {
+                let tenant =
+                    validate_microsoft_tenant_id(tenant_id.unwrap_or(DEFAULT_MICROSOFT_TENANT))?;
+                microsoft_mail_endpoints(&tenant)
+            }
         }
     }
 
@@ -140,25 +192,34 @@ impl OAuthProvider {
             Self::Google => OAuthEndpoints {
                 auth_url: GOOGLE_AUTH_URL.to_string(),
                 token_url: GOOGLE_TOKEN_URL.to_string(),
-                revoke_url: GOOGLE_REVOKE_URL.to_string(),
+                revoke_url: Some(GOOGLE_REVOKE_URL.to_string()),
                 scopes: GOOGLE_CALENDAR_SCOPES.to_string(),
                 profile_url: GOOGLE_USERINFO_URL.to_string(),
             },
+            // Microsoft has no calendar flow here; its mail endpoints are
+            // returned so building a credential never panics. Callers do
+            // not construct Microsoft calendar credentials.
+            Self::Microsoft => self.mail_endpoints(),
         }
     }
 
     /// Authorization-URL parameters beyond the standard PKCE request.
     /// Google only issues a refresh token for `access_type=offline`, and
     /// only re-issues one on reconnect when `prompt=consent` forces it.
+    /// Entra issues the refresh token for the `offline_access` scope and
+    /// uses `prompt=select_account` so a reconnect can pick a different
+    /// account than the browser's remembered one.
     fn extra_auth_params(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Self::Google => &[("access_type", "offline"), ("prompt", "consent")],
+            Self::Microsoft => &[("prompt", "select_account")],
         }
     }
 
     fn wrap(self, tokens: Tokens) -> StoredCredential {
         match self {
             Self::Google => StoredCredential::GoogleOAuth(tokens),
+            Self::Microsoft => StoredCredential::MicrosoftOAuth(tokens),
         }
     }
 
@@ -169,16 +230,71 @@ impl OAuthProvider {
     fn unwrap(self, credential: StoredCredential) -> Result<Tokens, String> {
         match (self, credential) {
             (Self::Google, StoredCredential::GoogleOAuth(tokens)) => Ok(tokens),
-            (Self::Google, StoredCredential::ImapPassword(_)) => Err(format!(
+            (Self::Microsoft, StoredCredential::MicrosoftOAuth(tokens)) => Ok(tokens),
+            (Self::Google, StoredCredential::MicrosoftOAuth(_)) => Err(format!(
+                "{} expected an OAuth token but found a Microsoft OAuth token credential",
+                self.label()
+            )),
+            (Self::Microsoft, StoredCredential::GoogleOAuth(_)) => Err(format!(
+                "{} expected an OAuth token but found a Google OAuth token credential",
+                self.label()
+            )),
+            (_, StoredCredential::ImapPassword(_)) => Err(format!(
                 "{} expected an OAuth token but found an IMAP password credential",
                 self.label()
             )),
-            (Self::Google, StoredCredential::GoogleOAuthClientSecret { .. }) => Err(format!(
+            (_, StoredCredential::GoogleOAuthClientSecret { .. }) => Err(format!(
                 "{} expected an OAuth token but found an OAuth client secret",
                 self.label()
             )),
         }
     }
+}
+
+/// Entra v2.0 endpoints for one tenant. The tenant is validated before it
+/// reaches a URL, so the result always stays on
+/// `https://login.microsoftonline.com/{tenant}/oauth2/v2.0/...`. There is
+/// no revocation endpoint and no profile endpoint: the account's address
+/// comes from the id_token in the token response instead.
+fn microsoft_mail_endpoints(tenant_id: &str) -> Result<OAuthEndpoints, String> {
+    let tenant = validate_microsoft_tenant_id(tenant_id)?;
+    Ok(OAuthEndpoints {
+        auth_url: format!("https://login.microsoftonline.com/{tenant}/oauth2/v2.0/authorize"),
+        token_url: format!("https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"),
+        revoke_url: None,
+        scopes: MICROSOFT_SCOPES.to_string(),
+        profile_url: String::new(),
+    })
+}
+
+/// Validates (and trims) an Entra tenant ID: a well-known name (`common`,
+/// `consumers`, `organizations`), a tenant GUID, or a tenant domain.
+/// The allowlist — ASCII alphanumerics, `.`, `-`, bounded length, no
+/// leading/trailing `.`/`-`, no `..` — rejects path separators, query and
+/// fragment delimiters, percent-encodings, whitespace, and controls, so a
+/// tenant can never inject path, query, fragment, or host segments into
+/// the endpoint URLs built from it.
+pub fn validate_microsoft_tenant_id(tenant_id: &str) -> Result<String, String> {
+    let tenant = tenant_id.trim();
+    if tenant.is_empty() || tenant.chars().count() > 253 {
+        return Err("Invalid Microsoft tenant ID: must be 1-253 characters".to_string());
+    }
+    if !tenant
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+    {
+        return Err(
+            "Invalid Microsoft tenant ID: only letters, digits, dots, and hyphens are allowed"
+                .to_string(),
+        );
+    }
+    if tenant.starts_with(['.', '-']) || tenant.ends_with(['.', '-']) || tenant.contains("..") {
+        return Err(
+            "Invalid Microsoft tenant ID: must not start or end with a dot or hyphen, or contain consecutive dots"
+                .to_string(),
+        );
+    }
+    Ok(tenant.to_string())
 }
 
 fn env_pair(
@@ -277,6 +393,9 @@ pub struct OAuthApp {
     client_id: String,
     /// `None` for a public client that authenticates with PKCE alone.
     client_secret: Option<String>,
+    /// Entra tenant for a Microsoft app (`None` for Google). Validated at
+    /// construction, so endpoints derived from it cannot be injected.
+    tenant_id: Option<String>,
 }
 
 impl OAuthApp {
@@ -289,7 +408,68 @@ impl OAuthApp {
             client: build_http_client(OAUTH_CONNECT_TIMEOUT, OAUTH_REQUEST_TIMEOUT)?,
             client_id,
             client_secret: Some(client_secret),
+            tenant_id: None,
         })
+    }
+
+    /// A Microsoft Entra public client (PKCE, no secret) for one tenant.
+    pub fn microsoft_with_credentials(client_id: String, tenant_id: &str) -> Result<Self, String> {
+        let tenant_id = validate_microsoft_tenant_id(tenant_id)?;
+        Ok(Self {
+            provider: OAuthProvider::Microsoft,
+            client: build_http_client(OAUTH_CONNECT_TIMEOUT, OAUTH_REQUEST_TIMEOUT)?,
+            client_id,
+            client_secret: None,
+            tenant_id: Some(tenant_id),
+        })
+    }
+
+    /// The bundled default Microsoft app: a compile-time
+    /// `THREESTRANDS_MICROSOFT_CLIENT_ID`, overridden at runtime by the
+    /// environment, with tenant from `THREESTRANDS_MICROSOFT_TENANT_ID`
+    /// (default `"common"`). An invalid tenant leaves Microsoft
+    /// unconfigured rather than building injectable endpoints.
+    fn bundled_microsoft_from_environment() -> Option<Self> {
+        let client_id = std::env::var("THREESTRANDS_MICROSOFT_CLIENT_ID")
+            .ok()
+            .or_else(|| option_env!("THREESTRANDS_MICROSOFT_CLIENT_ID").map(str::to_string))
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())?;
+        let tenant_id = std::env::var("THREESTRANDS_MICROSOFT_TENANT_ID")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| DEFAULT_MICROSOFT_TENANT.to_string());
+        match Self::microsoft_with_credentials(client_id, &tenant_id) {
+            Ok(app) => Some(app),
+            Err(error) => {
+                log::warn!(
+                    target: "threestrands",
+                    "Microsoft OAuth is not configured: {error}"
+                );
+                None
+            }
+        }
+    }
+
+    /// A Microsoft app for tests, against the real Entra endpoints for the
+    /// `"common"` tenant; tests override endpoint URLs per credential.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn microsoft_for_test(client_id: &str) -> Self {
+        Self {
+            provider: OAuthProvider::Microsoft,
+            client: build_http_client(OAUTH_CONNECT_TIMEOUT, OAUTH_REQUEST_TIMEOUT).unwrap(),
+            client_id: client_id.to_string(),
+            client_secret: None,
+            tenant_id: Some(DEFAULT_MICROSOFT_TENANT.to_string()),
+        }
+    }
+
+    /// This app's mail endpoints. The tenant was validated when the app was
+    /// constructed, so this cannot fail for a constructed app.
+    fn mail_endpoints(&self) -> Result<OAuthEndpoints, String> {
+        self.provider
+            .mail_endpoints_for_tenant(self.tenant_id.as_deref())
     }
 
     /// Optional Calendar-only public OAuth client (Option B: Sensitive scopes
@@ -333,7 +513,8 @@ impl OAuthApp {
         self.keyed_for(
             key,
             KeychainDomain::Mail,
-            self.provider.mail_endpoints(),
+            // The tenant was validated when this app was constructed.
+            self.mail_endpoints().expect("validated tenant"),
             scoped_client_id.map(str::to_owned),
         )
     }
@@ -384,6 +565,7 @@ impl OAuthApp {
             provider: self.provider,
             client: self.client.clone(),
             oauth_client,
+            client_id: self.client_id.clone(),
             domain,
             endpoints,
             scoped_client_id,
@@ -431,15 +613,19 @@ async fn revoke_unless_sibling_in_use(
     removing.revoke().await
 }
 
-/// Dynamic catalog of Google OAuth apps available on this device:
+/// Dynamic catalog of OAuth apps available on this device:
 /// - `bundled_calendar`: optional Calendar-only public OAuth client (Option B)
 /// - `env_override`: optional runtime-only `THREESTRANDS_GOOGLE_CLIENT_ID`/`SECRET`
 /// - `imported`: device-local Google Workspace Desktop OAuth clients
+/// - `bundled_microsoft`: optional built-in Microsoft Entra public client
+/// - `microsoft_imported`: device-local org-supplied Entra public clients
 #[derive(Clone, Default)]
 pub struct AuthConfig {
     bundled_calendar: Option<OAuthApp>,
     env_override: Option<OAuthApp>,
     imported: Arc<RwLock<HashMap<String, OAuthApp>>>,
+    bundled_microsoft: Option<OAuthApp>,
+    microsoft_imported: Arc<RwLock<HashMap<String, OAuthApp>>>,
 }
 
 impl AuthConfig {
@@ -448,6 +634,8 @@ impl AuthConfig {
             bundled_calendar: OAuthApp::bundled_calendar_from_environment(),
             env_override: OAuthApp::runtime_env_override(),
             imported: Arc::new(RwLock::new(HashMap::new())),
+            bundled_microsoft: OAuthApp::bundled_microsoft_from_environment(),
+            microsoft_imported: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -499,6 +687,34 @@ impl AuthConfig {
                 );
             }
         }
+        match database.list_microsoft_oauth_clients() {
+            Ok(records) => {
+                let mut map = config.microsoft_imported.write().unwrap();
+                for record in records {
+                    match OAuthApp::microsoft_with_credentials(
+                        record.client_id.clone(),
+                        &record.tenant_id,
+                    ) {
+                        Ok(app) => {
+                            map.insert(record.client_id, app);
+                        }
+                        Err(error) => {
+                            log::warn!(
+                                target: "threestrands",
+                                "could not initialize Microsoft OAuth client {}: {error}",
+                                record.client_id
+                            );
+                        }
+                    }
+                }
+            }
+            Err(error) => {
+                log::warn!(
+                    target: "threestrands",
+                    "could not load Microsoft OAuth client catalog: {error}"
+                );
+            }
+        }
         config
     }
 
@@ -511,11 +727,14 @@ impl AuthConfig {
             client: build_http_client(OAUTH_CONNECT_TIMEOUT, OAUTH_REQUEST_TIMEOUT).unwrap(),
             client_id: "test-client-id".into(),
             client_secret: Some("test-client-secret".into()),
+            tenant_id: None,
         };
         Self {
             bundled_calendar: Some(app.clone()),
             env_override: Some(app),
             imported: Arc::new(RwLock::new(HashMap::new())),
+            bundled_microsoft: None,
+            microsoft_imported: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -533,6 +752,39 @@ impl AuthConfig {
             bundled_calendar,
             env_override,
             imported: Arc::new(RwLock::new(map)),
+            bundled_microsoft: None,
+            microsoft_imported: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    /// A config with a bundled Microsoft app whose credentials only ever
+    /// reach test stand-ins.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn microsoft_for_test() -> Self {
+        Self {
+            bundled_calendar: None,
+            env_override: None,
+            imported: Arc::new(RwLock::new(HashMap::new())),
+            bundled_microsoft: Some(OAuthApp::microsoft_for_test("test-microsoft-client-id")),
+            microsoft_imported: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_microsoft_clients_for_test(
+        bundled_microsoft: Option<OAuthApp>,
+        microsoft_imported_apps: Vec<OAuthApp>,
+    ) -> Self {
+        let map = microsoft_imported_apps
+            .into_iter()
+            .map(|app| (app.client_id.clone(), app))
+            .collect();
+        Self {
+            bundled_calendar: None,
+            env_override: None,
+            imported: Arc::new(RwLock::new(HashMap::new())),
+            bundled_microsoft,
+            microsoft_imported: Arc::new(RwLock::new(map)),
         }
     }
 
@@ -566,6 +818,29 @@ impl AuthConfig {
     pub fn remove_imported_client(&self, client_id: &str) -> Result<(), String> {
         delete_oauth_client_secret(client_id)?;
         self.imported.write().unwrap().remove(client_id);
+        Ok(())
+    }
+
+    /// Registers an org-supplied Entra public client in the in-memory
+    /// catalog. Persisting its `microsoft_oauth_clients` row is the
+    /// caller's job (the database validates client and tenant IDs);
+    /// registration validates the tenant again before any endpoint is
+    /// built from it. Public clients have no secret to store.
+    pub fn register_microsoft_client(
+        &self,
+        client_id: String,
+        tenant_id: &str,
+    ) -> Result<(), String> {
+        let app = OAuthApp::microsoft_with_credentials(client_id.clone(), tenant_id)?;
+        self.microsoft_imported
+            .write()
+            .unwrap()
+            .insert(client_id, app);
+        Ok(())
+    }
+
+    pub fn remove_microsoft_client(&self, client_id: &str) -> Result<(), String> {
+        self.microsoft_imported.write().unwrap().remove(client_id);
         Ok(())
     }
 
@@ -614,6 +889,64 @@ impl AuthConfig {
 
     pub fn has_calendar_oauth(&self) -> bool {
         self.bundled_calendar.is_some() || self.has_gmail_oauth()
+    }
+
+    pub fn has_microsoft_oauth(&self) -> bool {
+        self.bundled_microsoft.is_some() || !self.microsoft_imported.read().unwrap().is_empty()
+    }
+
+    /// Resolves the Microsoft OAuth app for an IMAP account: an imported
+    /// org client by ID, else the bundled default when it matches (or when
+    /// no client is bound). Never falls back to a Google app.
+    pub fn microsoft_app_for(&self, client_id: Option<&str>) -> Result<OAuthApp, String> {
+        match client_id {
+            Some(id) => {
+                if let Some(app) = self.microsoft_imported.read().unwrap().get(id).cloned() {
+                    return Ok(app);
+                }
+                if let Some(app) = self
+                    .bundled_microsoft
+                    .as_ref()
+                    .filter(|app| app.client_id == id)
+                {
+                    return Ok(app.clone());
+                }
+                Err(format!(
+                    "Microsoft OAuth client `{id}` is not configured on this device. Re-import the Entra OAuth client or switch OAuth clients in Settings → Mail Accounts."
+                ))
+            }
+            None => self.bundled_microsoft.clone().ok_or_else(|| {
+                "Microsoft OAuth is not configured. Set THREESTRANDS_MICROSOFT_CLIENT_ID or import an Entra OAuth client."
+                    .to_string()
+            }),
+        }
+    }
+
+    pub fn microsoft_mail_account_with_client(
+        &self,
+        email: &str,
+        client_id: Option<&str>,
+    ) -> Result<OAuthCredential, String> {
+        let app = self.microsoft_app_for(client_id)?;
+        Ok(app.keyed_for(
+            email,
+            KeychainDomain::Mail,
+            app.mail_endpoints()?,
+            client_id.map(str::to_owned),
+        ))
+    }
+
+    pub fn pending_microsoft_mail_account_with_client(
+        &self,
+        client_id: Option<&str>,
+    ) -> Result<OAuthCredential, String> {
+        let app = self.microsoft_app_for(client_id)?;
+        Ok(app.keyed_for(
+            PENDING_KEY,
+            KeychainDomain::Mail,
+            app.mail_endpoints()?,
+            client_id.map(str::to_owned),
+        ))
     }
 
     /// Resolves the Google OAuth app for Gmail. Never falls back to the
@@ -785,6 +1118,9 @@ pub struct OAuthCredential {
     provider: OAuthProvider,
     client: Client,
     oauth_client: OAuthClient,
+    /// The OAuth app this credential was minted with; Microsoft id_tokens
+    /// are checked against it (`aud`) and manual token requests send it.
+    client_id: String,
     domain: KeychainDomain,
     endpoints: OAuthEndpoints,
     scoped_client_id: Option<String>,
@@ -825,14 +1161,22 @@ impl OAuthCredential {
     /// it, an abandoned flow would sit waiting on the loopback listener for
     /// the full timeout, silently blocking any retry that shares its slot.
     pub async fn authorize(&self, cancel: &CancellationToken) -> Result<String, String> {
-        let tokens = self.run_pkce_flow(cancel).await?;
-        let email = fetch_email(
-            &self.client,
-            self.provider,
-            &self.endpoints.profile_url,
-            &tokens.access_token,
-        )
-        .await?;
+        let (tokens, learned_email) = self.run_pkce_flow(cancel).await?;
+        // Microsoft Entra has no profile endpoint here: the address comes
+        // from the validated id_token in the token response. Google's
+        // comes from its profile endpoint.
+        let email = match learned_email {
+            Some(email) => email,
+            None => {
+                fetch_email(
+                    &self.client,
+                    self.provider,
+                    &self.endpoints.profile_url,
+                    &tokens.access_token,
+                )
+                .await?
+            }
+        };
         self.accept_identity(&email)?;
         self.save(&tokens)?;
         Ok(email)
@@ -851,12 +1195,28 @@ impl OAuthCredential {
         self.rekey_to(email)
     }
 
-    async fn run_pkce_flow(&self, cancel: &CancellationToken) -> Result<Tokens, String> {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(display)?;
-        let redirect_uri = format!(
-            "http://127.0.0.1:{}/oauth/callback",
-            listener.local_addr().map_err(display)?.port()
-        );
+    /// Runs the browser flow and returns the tokens plus, for Microsoft,
+    /// the address learned from the id_token (Google learns it from its
+    /// profile endpoint in [`Self::authorize`] instead).
+    async fn run_pkce_flow(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<(Tokens, Option<String>), String> {
+        let ipv4 = TcpListener::bind(("127.0.0.1", 0)).await.map_err(display)?;
+        let port = ipv4.local_addr().map_err(display)?.port();
+        let mut listeners = vec![ipv4];
+        let redirect_uri = match self.provider {
+            OAuthProvider::Google => format!("http://127.0.0.1:{port}/oauth/callback"),
+            OAuthProvider::Microsoft => {
+                // Entra redirects to `localhost`, which may resolve to
+                // IPv6 first; listen on both loopbacks at the same port
+                // (the IPv6 bind is best-effort) and accept from either.
+                if let Ok(ipv6) = TcpListener::bind(("::1", port)).await {
+                    listeners.push(ipv6);
+                }
+                format!("http://localhost:{port}/oauth/callback")
+            }
+        };
         let redirect_uri = RedirectUrl::new(redirect_uri).map_err(display)?;
         let (authorization_url, state, pkce_verifier) = authorization_request(
             &self.oauth_client,
@@ -866,9 +1226,12 @@ impl OAuthCredential {
         );
         open::that(authorization_url.as_str()).map_err(display)?;
 
-        let (mut stream, target) = self.accept_callback(&listener, cancel).await?;
+        let (mut stream, target) = self.accept_callback(&listeners, cancel).await?;
         let result = match callback_code(&target, &state, self.provider) {
-            Ok(code) => self.exchange_code(&code, pkce_verifier, redirect_uri).await,
+            Ok(code) => {
+                self.exchange_code_for_authorize(&code, pkce_verifier, redirect_uri)
+                    .await
+            }
             Err(error) => Err(error),
         };
         let (status, body) = if result.is_ok() {
@@ -901,7 +1264,7 @@ impl OAuthCredential {
     /// one still gets a chance within the overall deadline.
     async fn accept_callback(
         &self,
-        listener: &TcpListener,
+        listeners: &[TcpListener],
         cancel: &CancellationToken,
     ) -> Result<(tokio::net::TcpStream, String), String> {
         let deadline = Instant::now() + Duration::from_secs(180);
@@ -910,12 +1273,7 @@ impl OAuthCredential {
             if remaining.is_zero() {
                 return Err("OAuth callback timed out".to_string());
             }
-            let (mut stream, _) = tokio::select! {
-                _ = cancel.cancelled() => return Err(CANCELED.to_string()),
-                result = timeout(remaining, listener.accept()) => {
-                    result.map_err(|_| "OAuth callback timed out".to_string())?.map_err(display)?
-                }
-            };
+            let (mut stream, _) = accept_one(listeners, cancel, remaining).await?;
             let mut request = vec![0_u8; 16 * 1024];
             let read = tokio::select! {
                 _ = cancel.cancelled() => return Err(CANCELED.to_string()),
@@ -961,6 +1319,151 @@ impl OAuthCredential {
         tokens_from_response(&token, self.provider)
     }
 
+    /// Code exchange for the interactive flow: Google through the oauth2
+    /// crate, Microsoft through a raw bounded exchange that also validates
+    /// the id_token and learns the account address from it.
+    async fn exchange_code_for_authorize(
+        &self,
+        code: &str,
+        verifier: PkceCodeVerifier,
+        redirect_uri: RedirectUrl,
+    ) -> Result<(Tokens, Option<String>), String> {
+        match self.provider {
+            OAuthProvider::Google => {
+                let tokens = self.exchange_code(code, verifier, redirect_uri).await?;
+                Ok((tokens, None))
+            }
+            OAuthProvider::Microsoft => {
+                let (tokens, email) = self
+                    .exchange_code_microsoft(code, &verifier, &redirect_uri)
+                    .await?;
+                Ok((tokens, Some(email)))
+            }
+        }
+    }
+
+    /// Microsoft code exchange against the raw token endpoint. Done by
+    /// hand (not through the oauth2 client) because the account address is
+    /// read from the `id_token`, which the oauth2 client's typed response
+    /// discards as an unknown extra field.
+    async fn exchange_code_microsoft(
+        &self,
+        code: &str,
+        verifier: &PkceCodeVerifier,
+        redirect_uri: &RedirectUrl,
+    ) -> Result<(Tokens, String), String> {
+        let params = [
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("redirect_uri", redirect_uri.as_str()),
+            ("client_id", self.client_id.as_str()),
+            ("code_verifier", verifier.secret().as_str()),
+            ("scope", self.endpoints.scopes.as_str()),
+        ];
+        let value = self
+            .post_microsoft_token_form(&params)
+            .await
+            .map_err(|error| error.to_string())?;
+        let (tokens, id_token) = microsoft_tokens_from_value(&value)?;
+        let id_token = id_token
+            .ok_or_else(|| "Microsoft OAuth token response omitted id_token".to_string())?;
+        let email = microsoft_email_from_id_token(&id_token, &self.client_id, unix_seconds())?;
+        Ok((tokens, email))
+    }
+
+    /// Microsoft refresh against the raw token endpoint, with Entra error
+    /// mapping: permanent grant errors require re-authentication, network
+    /// and 5xx/throttling failures stay transient. A refresh id_token, when
+    /// the endpoint sends one, must still pass audience/expiry validation.
+    async fn refresh_microsoft(&self, refresh_token: &str) -> Result<Tokens, AccessTokenError> {
+        let params = [
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token),
+            ("client_id", self.client_id.as_str()),
+            ("scope", self.endpoints.scopes.as_str()),
+        ];
+        let value = self.post_microsoft_token_form(&params).await?;
+        let (tokens, id_token) =
+            microsoft_tokens_from_value(&value).map_err(AccessTokenError::Transient)?;
+        if let Some(id_token) = id_token {
+            validate_microsoft_id_token(&id_token, &self.client_id, unix_seconds()).map_err(
+                |_| {
+                    AccessTokenError::Transient(
+                        "Microsoft OAuth refresh returned an invalid id_token".to_string(),
+                    )
+                },
+            )?;
+        }
+        Ok(tokens)
+    }
+
+    /// POSTs a form to the Microsoft token endpoint and parses the JSON
+    /// response, bounding how much of it is buffered. Error bodies surface
+    /// only their OAuth `error` code, never token material.
+    async fn post_microsoft_token_form(
+        &self,
+        params: &[(&str, &str)],
+    ) -> Result<serde_json::Value, AccessTokenError> {
+        // Build the owned body in a block so the (non-Send) serializer is
+        // dropped before the request is awaited, never held across it.
+        let body = {
+            let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+            for (name, value) in params {
+                serializer.append_pair(name, value);
+            }
+            serializer.finish()
+        };
+        let mut response = self
+            .client
+            .post(&self.endpoints.token_url)
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded",
+            )
+            .body(body)
+            .send()
+            .await
+            .map_err(|error| {
+                AccessTokenError::Transient(format!(
+                    "Microsoft OAuth token request failed: {}",
+                    display(error)
+                ))
+            })?;
+        let status = response.status();
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|error| {
+            AccessTokenError::Transient(format!(
+                "Microsoft OAuth token response could not be read: {}",
+                display(error)
+            ))
+        })? {
+            if bytes.len() + chunk.len() > MAX_TOKEN_RESPONSE_BYTES {
+                return Err(AccessTokenError::Transient(
+                    "Microsoft OAuth token response was too large".to_string(),
+                ));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| {
+            AccessTokenError::Transient(
+                "Microsoft OAuth token endpoint returned a malformed response".to_string(),
+            )
+        })?;
+        if !status.is_success() {
+            let code = value
+                .get("error")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            let message = format!("Microsoft OAuth returned error: {code}");
+            return Err(if PERMANENT_TOKEN_ERRORS.contains(&code) {
+                AccessTokenError::ReauthenticationRequired(message)
+            } else {
+                AccessTokenError::Transient(message)
+            });
+        }
+        Ok(value)
+    }
+
     pub async fn access_token(&self) -> Result<String, AccessTokenError> {
         let mut tokens = self
             .load()
@@ -974,14 +1477,19 @@ impl OAuthCredential {
                 self.provider.label()
             ))
         })?;
-        let refreshed = self
-            .oauth_client
-            .exchange_refresh_token(&RefreshToken::new(refresh_token.to_string()))
-            .request_async(&OAuthHttp(self.client.clone()))
-            .await
-            .map_err(|error| map_refresh_error(error, self.provider))?;
-        let refreshed =
-            tokens_from_response(&refreshed, self.provider).map_err(AccessTokenError::Transient)?;
+        let refreshed = match self.provider {
+            OAuthProvider::Google => {
+                let refreshed = self
+                    .oauth_client
+                    .exchange_refresh_token(&RefreshToken::new(refresh_token.to_string()))
+                    .request_async(&OAuthHttp(self.client.clone()))
+                    .await
+                    .map_err(|error| map_refresh_error(error, self.provider))?;
+                tokens_from_response(&refreshed, self.provider)
+                    .map_err(AccessTokenError::Transient)?
+            }
+            OAuthProvider::Microsoft => self.refresh_microsoft(refresh_token).await?,
+        };
         tokens.access_token = refreshed.access_token;
         if refreshed.refresh_token.is_some() {
             tokens.refresh_token = refreshed.refresh_token;
@@ -1013,8 +1521,28 @@ impl OAuthCredential {
             client: build_http_client(OAUTH_CONNECT_TIMEOUT, OAUTH_REQUEST_TIMEOUT).unwrap(),
             client_id: "test-client-id".into(),
             client_secret: Some("test-client-secret".into()),
+            tenant_id: None,
         }
         .keyed_for("test@example.com", KeychainDomain::Mail, endpoints, None);
+        *auth.token_cache.lock().unwrap() = Some(tokens);
+        *auth.available_cache.lock().unwrap() = Some(true);
+        auth
+    }
+
+    /// A Microsoft credential whose tokens live only in memory, refreshing
+    /// against `token_url`, so tests never reach the OS keychain or Entra.
+    #[cfg(test)]
+    pub fn in_memory_microsoft_for_test(token_url: &str, tokens: Tokens) -> Self {
+        let mut endpoints = OAuthProvider::Microsoft
+            .mail_endpoints_for_tenant(Some(DEFAULT_MICROSOFT_TENANT))
+            .unwrap();
+        endpoints.token_url = token_url.to_string();
+        let auth = OAuthApp::microsoft_for_test("test-microsoft-client-id").keyed_for(
+            "test@example.com",
+            KeychainDomain::Mail,
+            endpoints,
+            None,
+        );
         *auth.token_cache.lock().unwrap() = Some(tokens);
         *auth.available_cache.lock().unwrap() = Some(true);
         auth
@@ -1029,6 +1557,11 @@ impl OAuthCredential {
     /// can stop with the grant still live and the account still retryable,
     /// rather than discarding a refresh token that keeps working.
     pub async fn revoke(&self) -> Result<(), String> {
+        // Entra offers no revocation endpoint; the local copy is removed by
+        // `disconnect` and nothing remote needs (or can) be called.
+        let Some(revoke_url) = self.endpoints.revoke_url.as_deref() else {
+            return Ok(());
+        };
         let Some(tokens) = self.load_if_present()? else {
             return Ok(());
         };
@@ -1038,7 +1571,7 @@ impl OAuthCredential {
             .finish();
         let response = self
             .client
-            .post(&self.endpoints.revoke_url)
+            .post(revoke_url)
             .header(
                 reqwest::header::CONTENT_TYPE,
                 "application/x-www-form-urlencoded",
@@ -1147,6 +1680,149 @@ impl OAuthCredential {
     }
 }
 
+/// Accepts the next connection on any of `listeners` (one for Google, up to
+/// two loopbacks for Microsoft), honoring cancellation and the deadline.
+async fn accept_one(
+    listeners: &[TcpListener],
+    cancel: &CancellationToken,
+    remaining: Duration,
+) -> Result<(tokio::net::TcpStream, std::net::SocketAddr), String> {
+    let first = listeners
+        .first()
+        .ok_or_else(|| "OAuth callback listener is missing".to_string())?;
+    let accepted = async {
+        match listeners.get(1) {
+            None => {
+                tokio::select! {
+                    _ = cancel.cancelled() => Err(CANCELED.to_string()),
+                    result = first.accept() => result.map_err(display),
+                }
+            }
+            Some(second) => {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => Err(CANCELED.to_string()),
+                    result = first.accept() => result.map_err(display),
+                    result = second.accept() => result.map_err(display),
+                }
+            }
+        }
+    };
+    match timeout(remaining, accepted).await {
+        Ok(result) => result,
+        Err(_) => Err("OAuth callback timed out".to_string()),
+    }
+}
+
+/// Parses the token fields of a Microsoft token-endpoint response. The
+/// `id_token` rides along separately because only the code exchange needs
+/// it (for the account address); refresh validates it when present.
+fn microsoft_tokens_from_value(
+    value: &serde_json::Value,
+) -> Result<(Tokens, Option<String>), String> {
+    let access_token = value
+        .get("access_token")
+        .and_then(serde_json::Value::as_str)
+        .filter(|token| !token.is_empty())
+        .ok_or_else(|| "Microsoft OAuth token response omitted access_token".to_string())?
+        .to_string();
+    let expires_in = value
+        .get("expires_in")
+        .and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f as u64)))
+        .ok_or_else(|| "Microsoft OAuth token response omitted expires_in".to_string())?;
+    let refresh_token = value
+        .get("refresh_token")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    let id_token = value
+        .get("id_token")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    Ok((
+        Tokens {
+            access_token,
+            refresh_token,
+            expires_at: unix_seconds().saturating_add(expires_in.saturating_sub(60)),
+        },
+        id_token,
+    ))
+}
+
+/// Validates a Microsoft id_token's shape, audience, and expiry and returns
+/// its claims. Size-bounded and panic-free on untrusted input (the token
+/// endpoint is remote data). The signature is not verified: trust is
+/// anchored in receiving the token over TLS directly from Entra's token
+/// endpoint, and the `aud`/`exp` checks bind it to this client and moment.
+fn validate_microsoft_id_token(
+    id_token: &str,
+    client_id: &str,
+    now: u64,
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    if id_token.len() > MAX_ID_TOKEN_BYTES {
+        return Err("Microsoft id_token exceeds the size limit".to_string());
+    }
+    let mut parts = id_token.split('.');
+    let header = parts.next().unwrap_or_default();
+    let payload = parts.next();
+    let signature = parts.next();
+    let (payload, signature) = match (payload, signature) {
+        (Some(payload), Some(signature)) => (payload, signature),
+        _ => return Err("Microsoft id_token is malformed".to_string()),
+    };
+    if parts.next().is_some() || header.is_empty() || payload.is_empty() || signature.is_empty() {
+        return Err("Microsoft id_token is malformed".to_string());
+    }
+    let decoded = URL_SAFE_NO_PAD
+        .decode(payload)
+        .map_err(|_| "Microsoft id_token payload is not valid base64url".to_string())?;
+    let text = std::str::from_utf8(&decoded)
+        .map_err(|_| "Microsoft id_token payload is not valid UTF-8".to_string())?;
+    let value: serde_json::Value = serde_json::from_str(text)
+        .map_err(|_| "Microsoft id_token payload is not valid JSON".to_string())?;
+    let claims = value
+        .as_object()
+        .ok_or_else(|| "Microsoft id_token payload is not a JSON object".to_string())?
+        .clone();
+    let audience_matches = match claims.get("aud") {
+        Some(serde_json::Value::String(aud)) => aud == client_id,
+        Some(serde_json::Value::Array(auds)) => {
+            auds.iter().any(|aud| aud.as_str() == Some(client_id))
+        }
+        _ => false,
+    };
+    if !audience_matches {
+        return Err("Microsoft id_token audience does not match this OAuth client".to_string());
+    }
+    let exp = claims
+        .get("exp")
+        .and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f as u64)))
+        .ok_or_else(|| "Microsoft id_token omitted a valid exp".to_string())?;
+    if now > exp.saturating_add(ID_TOKEN_CLOCK_SKEW_SECS) {
+        return Err("Microsoft id_token is expired".to_string());
+    }
+    Ok(claims)
+}
+
+/// Extracts the account address from a validated Microsoft id_token:
+/// `preferred_username`, then `email`, then `upn`, normalized the same way
+/// IMAP identities are (trimmed, ASCII-lowercased).
+fn microsoft_email_from_id_token(
+    id_token: &str,
+    client_id: &str,
+    now: u64,
+) -> Result<String, String> {
+    let claims = validate_microsoft_id_token(id_token, client_id, now)?;
+    for key in ["preferred_username", "email", "upn"] {
+        if let Some(raw) = claims.get(key).and_then(serde_json::Value::as_str) {
+            let normalized = raw.trim().to_ascii_lowercase();
+            if !normalized.is_empty() {
+                return Ok(normalized);
+            }
+        }
+    }
+    Err("Microsoft id_token did not contain an email address".to_string())
+}
+
 async fn fetch_email(
     client: &Client,
     provider: OAuthProvider,
@@ -1188,10 +1864,7 @@ where
     E: std::error::Error + 'static,
 {
     if let oauth2::RequestTokenError::ServerResponse(response) = &error {
-        if matches!(
-            response.error().as_ref(),
-            "invalid_grant" | "invalid_client" | "unauthorized_client"
-        ) {
+        if PERMANENT_TOKEN_ERRORS.contains(&response.error().as_ref()) {
             return AccessTokenError::ReauthenticationRequired(format!(
                 "{} OAuth returned error: {response}",
                 provider.label()
@@ -1200,8 +1873,8 @@ where
     }
     // Endpoint outages, throttling, and malformed upstream responses must not
     // revoke an otherwise valid local account. Only permanent grant/client
-    // rejections (invalid_grant, invalid_client, unauthorized_client) require
-    // re-authenticating or replacing the OAuth client.
+    // rejections (`PERMANENT_TOKEN_ERRORS`) require re-authenticating or
+    // replacing the OAuth client.
     AccessTokenError::Transient(format!(
         "{} OAuth refresh failed: {error}",
         provider.label()
@@ -1743,9 +2416,13 @@ impl ImapCredential {
         // exists, so availability is recorded either way.
         let decoded = StoredCredential::decode(&value).and_then(|stored| match stored {
             StoredCredential::ImapPassword(password) => Ok(password),
-            StoredCredential::GoogleOAuth(_) => {
-                Err("expected an IMAP password but found an OAuth token credential".to_string())
-            }
+            StoredCredential::GoogleOAuth(_) => Err(
+                "expected an IMAP password but found a Google OAuth token credential".to_string(),
+            ),
+            StoredCredential::MicrosoftOAuth(_) => Err(
+                "expected an IMAP password but found a Microsoft OAuth token credential"
+                    .to_string(),
+            ),
             StoredCredential::GoogleOAuthClientSecret { .. } => {
                 Err("expected an IMAP password but found an OAuth client secret".to_string())
             }
