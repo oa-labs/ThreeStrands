@@ -212,35 +212,35 @@ fn pure_arrival_eligibility_requires_contiguous_arrivals_and_local_coverage() {
     );
 
     // Each defeating condition on its own.
-    let (a, b, c, d, e, f, g, h, i, j) = base();
+    let (_, b, c, d, e, f, g, h, i, j) = base();
     assert_eq!(
         eligible(true, b, c, d, e, f, g, h, i, j),
         None,
         "uidvalidity reset"
     );
-    let (a, b, c, d, e, f, g, h, i, j) = base();
+    let (a, _, c, d, e, f, g, h, i, j) = base();
     assert_eq!(
         eligible(a, true, c, d, e, f, g, h, i, j),
         None,
         "backfill incomplete"
     );
-    let (a, b, c, d, e, f, g, h, i, j) = base();
+    let (a, b, _, d, e, f, g, h, i, j) = base();
     assert_eq!(
         eligible(a, b, true, d, e, f, g, h, i, j),
         None,
         "expired pins"
     );
-    let (a, b, c, d, e, f, g, h, i, j) = base();
+    let (a, b, c, _, e, f, g, h, i, j) = base();
     assert_eq!(
         eligible(a, b, c, true, e, f, g, h, i, j),
         None,
         "counters unchanged"
     );
-    let (a, b, c, d, e, f, g, h, i, j) = base();
+    let (a, b, c, d, _, f, g, h, i, j) = base();
     assert_eq!(eligible(a, b, c, d, true, f, g, h, i, j), None, "sweep due");
 
     // Counter shapes that are not pure arrivals.
-    let (a, b, c, d, e, f, g, h, i, j) = base();
+    let (a, b, c, d, e, _, g, h, i, j) = base();
     assert_eq!(
         eligible(a, b, c, d, e, None, g, h, i, j),
         None,
@@ -252,7 +252,7 @@ fn pure_arrival_eligibility_requires_contiguous_arrivals_and_local_coverage() {
         None,
         "stored uidnext zero"
     );
-    let (a, b, c, d, e, f, _, h, i, j) = base();
+    let (a, b, c, d, e, f, _, _, i, j) = base();
     assert_eq!(
         eligible(a, b, c, d, e, f, 6, 8, i, j),
         None,
