@@ -4,6 +4,7 @@ use axum::{
     routing::post,
     Json, Router,
 };
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -640,7 +641,7 @@ fn revocable(
     refresh_token: Option<&str>,
 ) -> OAuthCredential {
     let mut endpoints = OAuthProvider::Google.mail_endpoints();
-    endpoints.revoke_url = revoke_url.to_string();
+    endpoints.revoke_url = Some(revoke_url.to_string());
     let auth = google_app().keyed_for("test@example.com", domain, endpoints, None);
     *auth.token_cache.lock().unwrap() = Some(Tokens {
         access_token: "access-secret".into(),
@@ -661,13 +662,13 @@ fn mail_and_calendar_revoke_at_googles_revocation_endpoint() {
     let app = google_app();
     assert_eq!(
         app.mail_credential("work@example.com").endpoints.revoke_url,
-        GOOGLE_REVOKE_URL
+        Some(GOOGLE_REVOKE_URL.to_string())
     );
     assert_eq!(
         app.calendar_account("work@example.com")
             .endpoints
             .revoke_url,
-        GOOGLE_REVOKE_URL
+        Some(GOOGLE_REVOKE_URL.to_string())
     );
 }
 
@@ -818,4 +819,596 @@ async fn a_public_client_omits_the_client_secret_from_token_requests() {
     );
     assert!(!requests[0].contains_key("client_secret"));
     server.abort();
+}
+
+// --- Microsoft Entra ---
+
+const MS_CLIENT_ID: &str = "test-microsoft-client-id";
+const ID_TOKEN_NOW: u64 = 1_700_000_000;
+
+fn microsoft_app() -> OAuthApp {
+    OAuthApp::microsoft_for_test(MS_CLIENT_ID)
+}
+
+fn microsoft_credential(key: &str, tenant: Option<&str>) -> OAuthCredential {
+    let endpoints = OAuthProvider::Microsoft
+        .mail_endpoints_for_tenant(tenant)
+        .unwrap();
+    microsoft_app().keyed_for(
+        key,
+        KeychainDomain::Mail,
+        endpoints,
+        Some(MS_CLIENT_ID.to_string()),
+    )
+}
+
+/// Builds an unsigned JWT-shaped id_token. Signature *content* is ignored
+/// by the parser (trust comes from the TLS token response), so any
+/// non-empty segment stands in for it.
+fn make_id_token(claims: Value) -> String {
+    let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"none","typ":"JWT"}"#);
+    let payload = URL_SAFE_NO_PAD.encode(claims.to_string());
+    format!("{header}.{payload}.signature")
+}
+
+fn id_token_with(extra: Value) -> String {
+    let mut claims = json!({ "aud": MS_CLIENT_ID, "exp": ID_TOKEN_NOW + 3600 });
+    claims
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().cloned().unwrap_or_default().into_iter());
+    make_id_token(claims)
+}
+
+#[test]
+fn microsoft_authorization_request_uses_pkce_entra_scopes_and_select_account() {
+    let auth = microsoft_credential("work@example.com", Some("contoso.onmicrosoft.com"));
+    assert_eq!(auth.provider, OAuthProvider::Microsoft);
+    assert_eq!(auth.endpoints.revoke_url, None);
+    assert_eq!(
+        auth.endpoints.auth_url,
+        "https://login.microsoftonline.com/contoso.onmicrosoft.com/oauth2/v2.0/authorize"
+    );
+    assert_eq!(
+        auth.endpoints.token_url,
+        "https://login.microsoftonline.com/contoso.onmicrosoft.com/oauth2/v2.0/token"
+    );
+
+    let redirect = RedirectUrl::new("http://localhost:43210/oauth/callback".into()).unwrap();
+    let (url, state, verifier) = authorization_request(
+        &auth.oauth_client,
+        auth.provider,
+        &auth.endpoints.scopes,
+        redirect,
+    );
+    let query = url.query_pairs().collect::<HashMap<_, _>>();
+    assert_eq!(query.get("response_type").map(|v| v.as_ref()), Some("code"));
+    assert_eq!(
+        query.get("client_id").map(|v| v.as_ref()),
+        Some(MS_CLIENT_ID)
+    );
+    assert_eq!(
+        query.get("state").map(|v| v.as_ref()),
+        Some(state.secret().as_str())
+    );
+    assert_eq!(
+        query.get("code_challenge_method").map(|v| v.as_ref()),
+        Some("S256")
+    );
+    assert!(!query.get("code_challenge").unwrap().is_empty());
+    assert_eq!(
+        query.get("prompt").map(|v| v.as_ref()),
+        Some("select_account")
+    );
+    assert!(
+        query.get("access_type").is_none(),
+        "Entra must not receive Google's access_type"
+    );
+    assert_eq!(
+        query.get("scope").map(|v| v.as_ref()),
+        Some("openid email profile offline_access https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send")
+    );
+    assert!(verifier.secret().len() >= 43);
+}
+
+#[test]
+fn microsoft_id_token_email_precedence_and_normalization() {
+    // preferred_username wins over email/upn; value is trimmed+lowercased.
+    let token = id_token_with(json!({
+        "preferred_username": "  User@Example.COM ",
+        "email": "other@example.com",
+        "upn": "upn@example.com",
+    }));
+    assert_eq!(
+        microsoft_email_from_id_token(&token, MS_CLIENT_ID, ID_TOKEN_NOW).unwrap(),
+        "user@example.com"
+    );
+    // email next when preferred_username is absent…
+    let token = id_token_with(json!({ "email": "Mail@Example.com", "upn": "upn@example.com" }));
+    assert_eq!(
+        microsoft_email_from_id_token(&token, MS_CLIENT_ID, ID_TOKEN_NOW).unwrap(),
+        "mail@example.com"
+    );
+    // …then upn.
+    let token = id_token_with(json!({ "upn": "UPN@Example.com" }));
+    assert_eq!(
+        microsoft_email_from_id_token(&token, MS_CLIENT_ID, ID_TOKEN_NOW).unwrap(),
+        "upn@example.com"
+    );
+    // An audience array containing this client also matches.
+    let token = make_id_token(json!({
+        "aud": ["someone-else", MS_CLIENT_ID],
+        "exp": ID_TOKEN_NOW + 3600,
+        "preferred_username": "array@example.com",
+    }));
+    assert_eq!(
+        microsoft_email_from_id_token(&token, MS_CLIENT_ID, ID_TOKEN_NOW).unwrap(),
+        "array@example.com"
+    );
+}
+
+#[test]
+fn microsoft_id_token_refuses_malformed_wrong_audience_and_expired() {
+    let email = |token: &str| microsoft_email_from_id_token(token, MS_CLIENT_ID, ID_TOKEN_NOW);
+    // Malformed shapes — refused, never panics.
+    for bad in ["", "not-a-jwt", "a.b", "a.b.c.d", ".b.c", "a..c", "a.b."] {
+        assert!(email(bad).is_err(), "expected refusal: {bad:?}");
+    }
+    let not_json = format!("h.{}.s", URL_SAFE_NO_PAD.encode("hello"));
+    assert!(email(&not_json).is_err());
+    let bad_b64 = format!("h.{}!.s", URL_SAFE_NO_PAD.encode("{}"));
+    assert!(email(&bad_b64).is_err());
+    // Oversize tokens are refused before decoding.
+    let oversize = format!("h.{}.s", "a".repeat(MAX_ID_TOKEN_BYTES));
+    assert!(email(&oversize).unwrap_err().contains("size limit"));
+
+    // Wrong audience.
+    let wrong_aud = make_id_token(json!({
+        "aud": "another-client",
+        "exp": ID_TOKEN_NOW + 3600,
+        "preferred_username": "user@example.com",
+    }));
+    assert!(email(&wrong_aud).unwrap_err().contains("audience"));
+    // Missing audience.
+    let no_aud = make_id_token(json!({
+        "exp": ID_TOKEN_NOW + 3600,
+        "preferred_username": "user@example.com",
+    }));
+    assert!(email(&no_aud).is_err());
+    // Expired well beyond the clock-skew allowance.
+    let expired = make_id_token(json!({
+        "aud": MS_CLIENT_ID,
+        "exp": ID_TOKEN_NOW - 3600,
+        "preferred_username": "user@example.com",
+    }));
+    assert!(email(&expired).unwrap_err().contains("expired"));
+    // Within the allowance passes.
+    let skewed = make_id_token(json!({
+        "aud": MS_CLIENT_ID,
+        "exp": ID_TOKEN_NOW - 60,
+        "preferred_username": "user@example.com",
+    }));
+    assert_eq!(email(&skewed).unwrap(), "user@example.com");
+    // Missing exp.
+    let no_exp = make_id_token(json!({
+        "aud": MS_CLIENT_ID,
+        "preferred_username": "user@example.com",
+    }));
+    assert!(email(&no_exp).is_err());
+    // No email-shaped claim at all.
+    let no_email = id_token_with(json!({}));
+    assert!(email(&no_email).unwrap_err().contains("email"));
+}
+
+#[test]
+fn microsoft_reconnect_refuses_a_different_id_token_identity() {
+    let auth = microsoft_credential("work@example.com", None);
+    let token = id_token_with(json!({ "preferred_username": "other@example.com" }));
+    let email = microsoft_email_from_id_token(&token, MS_CLIENT_ID, ID_TOKEN_NOW).unwrap();
+    assert!(auth.accept_identity(&email).is_err());
+    assert_eq!(auth.key(), "work@example.com");
+    // The matching identity is accepted (no-op path).
+    assert!(auth.accept_identity("work@example.com").is_ok());
+}
+
+#[test]
+fn microsoft_tenant_validation_rejects_injection() {
+    for bad in [
+        "",
+        "   ",
+        "../evil",
+        "a/b",
+        "a?query",
+        "a#frag",
+        "a b",
+        "a\tb",
+        "-leading",
+        "trailing-",
+        ".leading",
+        "trailing.",
+        "double..dot",
+        "under_score",
+        "percent%2f",
+        "colon:443",
+        "at@host",
+    ] {
+        assert!(
+            validate_microsoft_tenant_id(bad).is_err(),
+            "expected refusal: {bad:?}"
+        );
+        assert!(
+            OAuthApp::microsoft_with_credentials(MS_CLIENT_ID.into(), bad).is_err(),
+            "constructor must refuse: {bad:?}"
+        );
+        assert!(
+            OAuthProvider::Microsoft
+                .mail_endpoints_for_tenant(Some(bad))
+                .is_err(),
+            "endpoints must refuse: {bad:?}"
+        );
+    }
+    for good in [
+        "common",
+        "consumers",
+        "organizations",
+        "contoso.onmicrosoft.com",
+    ] {
+        assert_eq!(validate_microsoft_tenant_id(good).unwrap(), good);
+    }
+    // Surrounding whitespace is trimmed, then validated.
+    assert_eq!(
+        validate_microsoft_tenant_id("  common  ").unwrap(),
+        "common"
+    );
+}
+
+async fn microsoft_token_capture(
+    State((requests, id_token)): State<(CapturedForms, String)>,
+    Form(form): Form<HashMap<String, String>>,
+) -> Json<Value> {
+    requests.lock().unwrap().push(form);
+    Json(json!({
+        "access_token": "ms-access",
+        "refresh_token": "ms-refresh",
+        "token_type": "Bearer",
+        "expires_in": 3600,
+        "id_token": id_token,
+    }))
+}
+
+async fn fixed_token_response(State(body): State<Value>) -> Json<Value> {
+    Json(body)
+}
+
+/// A Microsoft credential whose token endpoint is the stub at `token_url`,
+/// storing tokens only in memory.
+fn microsoft_stub_credential(token_url: &str, tokens: Tokens) -> OAuthCredential {
+    let mut endpoints = OAuthProvider::Microsoft
+        .mail_endpoints_for_tenant(None)
+        .unwrap();
+    endpoints.token_url = token_url.to_string();
+    let auth = microsoft_app().keyed_for(
+        "test@example.com",
+        KeychainDomain::Mail,
+        endpoints,
+        Some(MS_CLIENT_ID.to_string()),
+    );
+    *auth.token_cache.lock().unwrap() = Some(tokens);
+    *auth.available_cache.lock().unwrap() = Some(true);
+    auth
+}
+
+#[tokio::test]
+async fn microsoft_code_exchange_sends_pkce_and_extracts_id_token_email() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    // The stub's id_token must be valid at real "now" (the exchange reads
+    // the system clock), so build it around unix_seconds().
+    let id_token = make_id_token(json!({
+        "aud": MS_CLIENT_ID,
+        "exp": unix_seconds() + 3600,
+        "preferred_username": "User@Example.COM",
+        "email": "ignored@example.com",
+    }));
+    let app = Router::new()
+        .route("/token", post(microsoft_token_capture))
+        .with_state((requests.clone(), id_token));
+    let (token_url, server) = start_token_server(app).await;
+    let auth = microsoft_stub_credential(
+        &token_url,
+        Tokens {
+            access_token: "stale".into(),
+            refresh_token: None,
+            expires_at: 0,
+        },
+    );
+    let redirect = RedirectUrl::new("http://localhost:43210/oauth/callback".into()).unwrap();
+    let verifier = PkceCodeVerifier::new("test-verifier-value".into());
+
+    let (tokens, email) = auth
+        .exchange_code_microsoft("authorization-code", &verifier, &redirect)
+        .await
+        .unwrap();
+
+    assert_eq!(email, "user@example.com");
+    assert_eq!(tokens.access_token, "ms-access");
+    assert_eq!(tokens.refresh_token.as_deref(), Some("ms-refresh"));
+    assert!(tokens.expires_at > unix_seconds());
+    let requests = requests.lock().unwrap();
+    let request = &requests[0];
+    assert_eq!(
+        request.get("grant_type").map(String::as_str),
+        Some("authorization_code")
+    );
+    assert_eq!(
+        request.get("code").map(String::as_str),
+        Some("authorization-code")
+    );
+    assert_eq!(
+        request.get("code_verifier").map(String::as_str),
+        Some("test-verifier-value")
+    );
+    assert_eq!(
+        request.get("redirect_uri").map(String::as_str),
+        Some("http://localhost:43210/oauth/callback")
+    );
+    assert_eq!(
+        request.get("client_id").map(String::as_str),
+        Some(MS_CLIENT_ID)
+    );
+    assert!(!request.contains_key("client_secret"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn microsoft_refresh_rotates_and_keeps_an_unrotated_refresh_token() {
+    // Rotation: the endpoint issues a new refresh token.
+    let app = Router::new()
+        .route("/token", post(fixed_token_response))
+        .with_state(json!({
+            "access_token": "new-access",
+            "refresh_token": "rotated-refresh",
+            "token_type": "Bearer",
+            "expires_in": 3600,
+        }));
+    let (token_url, server) = start_token_server(app).await;
+    let auth = microsoft_stub_credential(
+        &token_url,
+        Tokens {
+            access_token: "old-access".into(),
+            refresh_token: Some("old-refresh".into()),
+            expires_at: 0,
+        },
+    );
+    assert_eq!(auth.access_token().await.unwrap(), "new-access");
+    let stored = auth.load().unwrap();
+    assert_eq!(stored.access_token, "new-access");
+    assert_eq!(stored.refresh_token.as_deref(), Some("rotated-refresh"));
+    server.abort();
+
+    // No replacement issued: the stored refresh token is kept.
+    let app = Router::new()
+        .route("/token", post(fixed_token_response))
+        .with_state(json!({
+            "access_token": "kept-access",
+            "token_type": "Bearer",
+            "expires_in": 3600,
+        }));
+    let (token_url, server) = start_token_server(app).await;
+    let auth = microsoft_stub_credential(
+        &token_url,
+        Tokens {
+            access_token: "old-access".into(),
+            refresh_token: Some("kept-refresh".into()),
+            expires_at: 0,
+        },
+    );
+    assert_eq!(auth.access_token().await.unwrap(), "kept-access");
+    assert_eq!(
+        auth.load().unwrap().refresh_token.as_deref(),
+        Some("kept-refresh")
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn microsoft_refresh_maps_permanent_entra_errors_to_reauthentication_and_outages_to_transient(
+) {
+    for (status, code, expects_reauth) in [
+        (
+            axum::http::StatusCode::BAD_REQUEST,
+            "interaction_required",
+            true,
+        ),
+        (
+            axum::http::StatusCode::BAD_REQUEST,
+            "consent_required",
+            true,
+        ),
+        (axum::http::StatusCode::BAD_REQUEST, "login_required", true),
+        (axum::http::StatusCode::BAD_REQUEST, "invalid_grant", true),
+        (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            "temporarily_unavailable",
+            false,
+        ),
+        (
+            axum::http::StatusCode::TOO_MANY_REQUESTS,
+            "too_many_requests",
+            false,
+        ),
+    ] {
+        let app = Router::new()
+            .route("/token", post(error_token_response))
+            .with_state((status, code.to_string()));
+        let (token_url, server) = start_token_server(app).await;
+        let auth = microsoft_stub_credential(
+            &token_url,
+            Tokens {
+                access_token: "expired-access".into(),
+                refresh_token: Some("refresh-secret".into()),
+                expires_at: 0,
+            },
+        );
+        let result = auth.access_token().await;
+        if expects_reauth {
+            assert!(
+                matches!(result, Err(AccessTokenError::ReauthenticationRequired(_))),
+                "{code}: {result:?}"
+            );
+        } else {
+            assert!(
+                matches!(result, Err(AccessTokenError::Transient(_))),
+                "{code}: {result:?}"
+            );
+        }
+        server.abort();
+    }
+}
+
+#[test]
+fn microsoft_permanent_refresh_errors_require_reauthentication() {
+    for code in ["interaction_required", "consent_required", "login_required"] {
+        let permanent = oauth2::RequestTokenError::<std::io::Error, _>::ServerResponse(
+            BasicErrorResponse::new(
+                oauth2::basic::BasicErrorResponseType::Extension(code.to_string()),
+                Some("rejected".to_string()),
+                None,
+            ),
+        );
+        assert!(
+            matches!(
+                map_refresh_error(permanent, OAuthProvider::Microsoft),
+                AccessTokenError::ReauthenticationRequired(_)
+            ),
+            "{code}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn microsoft_revoke_is_a_noop_without_a_revocation_endpoint() {
+    // Port 1 is closed: any network attempt would fail, so Ok proves the
+    // revoke made no call at all.
+    let auth = OAuthCredential::in_memory_microsoft_for_test(
+        "http://127.0.0.1:1/token",
+        Tokens {
+            access_token: "access-secret".into(),
+            refresh_token: Some("refresh-secret".into()),
+            expires_at: unix_seconds() + 3600,
+        },
+    );
+    assert_eq!(auth.endpoints.revoke_url, None);
+    auth.revoke().await.unwrap();
+}
+
+#[test]
+fn stored_credentials_never_unwrap_across_providers() {
+    let tokens = Tokens {
+        access_token: "at".into(),
+        refresh_token: Some("rt".into()),
+        expires_at: 1234,
+    };
+    let google = OAuthProvider::Google.wrap(tokens.clone());
+    let microsoft = OAuthProvider::Microsoft.wrap(tokens.clone());
+    let decode =
+        |stored: StoredCredential| StoredCredential::decode(&stored.encode().unwrap()).unwrap();
+
+    // Each service unwraps only its own tokens…
+    assert_eq!(
+        OAuthProvider::Google
+            .unwrap(decode(google.clone()))
+            .unwrap()
+            .access_token,
+        "at"
+    );
+    assert_eq!(
+        OAuthProvider::Microsoft
+            .unwrap(decode(microsoft.clone()))
+            .unwrap()
+            .access_token,
+        "at"
+    );
+    // …and refuses the other's, an IMAP password, and a client secret.
+    assert!(OAuthProvider::Google.unwrap(decode(microsoft)).is_err());
+    assert!(OAuthProvider::Microsoft.unwrap(decode(google)).is_err());
+    let password = StoredCredential::ImapPassword(crate::credentials::ImapPassword {
+        imap: "pw".into(),
+        smtp: None,
+    });
+    assert!(OAuthProvider::Google
+        .unwrap(decode(password.clone()))
+        .is_err());
+    assert!(OAuthProvider::Microsoft.unwrap(decode(password)).is_err());
+    let secret = StoredCredential::GoogleOAuthClientSecret {
+        client_secret: "s3cret".into(),
+    };
+    assert!(OAuthProvider::Google
+        .unwrap(decode(secret.clone()))
+        .is_err());
+    assert!(OAuthProvider::Microsoft.unwrap(decode(secret)).is_err());
+}
+
+#[test]
+fn microsoft_catalog_resolves_bundled_and_imported_clients() {
+    let config = AuthConfig::microsoft_for_test();
+    assert!(config.has_microsoft_oauth());
+    assert_eq!(
+        config.microsoft_app_for(None).unwrap().client_id(),
+        MS_CLIENT_ID
+    );
+    assert!(config.microsoft_app_for(Some("unknown-client")).is_err());
+
+    let cred = config
+        .microsoft_mail_account_with_client("a@b.test", None)
+        .unwrap();
+    assert_eq!(cred.key(), "a@b.test");
+    assert_eq!(cred.provider, OAuthProvider::Microsoft);
+    assert_eq!(cred.domain, KeychainDomain::Mail);
+    let pending = config
+        .pending_microsoft_mail_account_with_client(None)
+        .unwrap();
+    assert_eq!(pending.key(), PENDING_KEY);
+
+    // Imported registration validates the tenant and resolves endpoints.
+    let config = AuthConfig::default();
+    assert!(!config.has_microsoft_oauth());
+    assert!(config
+        .register_microsoft_client("org-client".into(), "../evil")
+        .is_err());
+    config
+        .register_microsoft_client("org-client".into(), "contoso.onmicrosoft.com")
+        .unwrap();
+    assert!(config.has_microsoft_oauth());
+    let app = config.microsoft_app_for(Some("org-client")).unwrap();
+    assert_eq!(
+        app.mail_endpoints().unwrap().auth_url,
+        "https://login.microsoftonline.com/contoso.onmicrosoft.com/oauth2/v2.0/authorize"
+    );
+    config.remove_microsoft_client("org-client").unwrap();
+    assert!(!config.has_microsoft_oauth());
+    assert!(config.microsoft_app_for(Some("org-client")).is_err());
+}
+
+#[tokio::test]
+async fn callback_accepts_connections_on_either_loopback() {
+    let ipv4 = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = ipv4.local_addr().unwrap().port();
+    // IPv6 loopback may be unavailable in some sandboxes; the dual-stack
+    // path is then best-effort by design and there is nothing to prove.
+    let Ok(ipv6) = TcpListener::bind(("::1", port)).await else {
+        return;
+    };
+    let connect = tokio::spawn(async move {
+        let _ = tokio::net::TcpStream::connect(("::1", port)).await;
+    });
+    let listeners = vec![ipv4, ipv6];
+    let accepted = accept_one(
+        &listeners,
+        &CancellationToken::new(),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert!(accepted.1.is_ipv6());
+    connect.abort();
 }

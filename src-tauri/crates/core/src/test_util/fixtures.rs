@@ -1,7 +1,7 @@
 //! Fixtures shared by tests across the crate.
 
 use crate::db::Database;
-use crate::provider::imap::{ImapAccountSettings, LabelStorage, SecurityMode};
+use crate::provider::imap::{ImapAccountSettings, ImapAuthMethod, LabelStorage, SecurityMode};
 
 /// An in-memory database with `address` adopted as an account and set as the
 /// compose identity: the starting point for draft and send tests.
@@ -34,5 +34,6 @@ pub fn imap_settings() -> ImapAccountSettings {
         pinned_fingerprints: Default::default(),
         server_saves_sent: false,
         attachment_download_mode: Default::default(),
+        auth_method: ImapAuthMethod::Password,
     }
 }

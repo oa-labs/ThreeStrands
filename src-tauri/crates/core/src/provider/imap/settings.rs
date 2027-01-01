@@ -157,6 +157,44 @@ fn is_default_attachment_download_mode(mode: &AttachmentDownloadMode) -> bool {
     *mode == AttachmentDownloadMode::Automatic
 }
 
+/// How this account authenticates: a stored password, or a Microsoft Entra
+/// OAuth token refreshed silently against the account's registered Entra
+/// client. Serialized as a stable snake_case string into both the database
+/// (`imap_account_settings.auth_method`) and the transfer export.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImapAuthMethod {
+    /// Username + stored password (the default for every existing account).
+    #[default]
+    Password,
+    /// Microsoft OAuth2 (XOAUTH2/OAUTHBEARER) via Entra; the tokens live in
+    /// the keychain as
+    /// [`StoredCredential::MicrosoftOAuth`](crate::credentials::StoredCredential::MicrosoftOAuth).
+    #[serde(rename = "microsoft_oauth")]
+    MicrosoftOAuth,
+}
+
+impl ImapAuthMethod {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Password => "password",
+            Self::MicrosoftOAuth => "microsoft_oauth",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "password" => Some(Self::Password),
+            "microsoft_oauth" => Some(Self::MicrosoftOAuth),
+            _ => None,
+        }
+    }
+}
+
+fn is_default_imap_auth_method(method: &ImapAuthMethod) -> bool {
+    *method == ImapAuthMethod::Password
+}
+
 /// All non-secret settings for one IMAP account. Serialized as-is into the
 /// transfer export (see `crate::transfer`), so adding a field here is a
 /// transfer-format change that must stay backward compatible.
@@ -198,6 +236,11 @@ pub struct ImapAccountSettings {
     /// when `Automatic` so earlier builds still accept the bundle.
     #[serde(default, skip_serializing_if = "is_default_attachment_download_mode")]
     pub attachment_download_mode: AttachmentDownloadMode,
+    /// How this account authenticates. Omitted from serialized exports when
+    /// `Password` (the default) so earlier builds still accept the bundle;
+    /// a missing field on decode also means `Password`.
+    #[serde(default, skip_serializing_if = "is_default_imap_auth_method")]
+    pub auth_method: ImapAuthMethod,
 }
 
 /// The `host:port` key used in the pinned-fingerprint map.
@@ -253,6 +296,7 @@ mod tests {
             pinned_fingerprints: BTreeMap::new(),
             server_saves_sent: true,
             attachment_download_mode: AttachmentDownloadMode::Automatic,
+            auth_method: ImapAuthMethod::Password,
         }
     }
 
@@ -405,5 +449,69 @@ mod tests {
                 mode
             );
         }
+    }
+
+    #[test]
+    fn auth_method_defaults_to_password_and_round_trips() {
+        assert_eq!(ImapAuthMethod::default(), ImapAuthMethod::Password);
+        assert_eq!(
+            ImapAuthMethod::parse("password"),
+            Some(ImapAuthMethod::Password)
+        );
+        assert_eq!(
+            ImapAuthMethod::parse("microsoft_oauth"),
+            Some(ImapAuthMethod::MicrosoftOAuth)
+        );
+        assert_eq!(ImapAuthMethod::parse("bogus"), None);
+        assert_eq!(
+            serde_json::to_string(&ImapAuthMethod::MicrosoftOAuth).unwrap(),
+            "\"microsoft_oauth\""
+        );
+
+        // The default is omitted from serialized exports (older builds
+        // accept the bundle), and a bundle without the field decodes as
+        // Password.
+        let settings = sample();
+        let json = serde_json::to_value(&settings).unwrap();
+        assert!(json.get("authMethod").is_none(), "default must be omitted");
+        let decoded: ImapAccountSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(decoded.auth_method, ImapAuthMethod::Password);
+
+        let oauth = ImapAccountSettings {
+            auth_method: ImapAuthMethod::MicrosoftOAuth,
+            ..sample()
+        };
+        let encoded = serde_json::to_value(&oauth).unwrap();
+        assert_eq!(
+            encoded.get("authMethod").and_then(|v| v.as_str()),
+            Some("microsoft_oauth")
+        );
+        let round_tripped: ImapAccountSettings = serde_json::from_value(encoded).unwrap();
+        assert_eq!(round_tripped.auth_method, ImapAuthMethod::MicrosoftOAuth);
+
+        // Persisted in the database alongside the other settings.
+        let database = crate::db::Database::open_memory();
+        database
+            .save_imap_account_settings("me@proton.me", &oauth)
+            .unwrap();
+        assert_eq!(
+            database
+                .imap_account_settings("me@proton.me")
+                .unwrap()
+                .unwrap()
+                .auth_method,
+            ImapAuthMethod::MicrosoftOAuth
+        );
+        database
+            .save_imap_account_settings("me@proton.me", &settings)
+            .unwrap();
+        assert_eq!(
+            database
+                .imap_account_settings("me@proton.me")
+                .unwrap()
+                .unwrap()
+                .auth_method,
+            ImapAuthMethod::Password
+        );
     }
 }
