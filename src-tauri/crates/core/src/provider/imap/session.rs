@@ -105,6 +105,19 @@ pub(super) fn flag_to_wire(flag: &async_imap::types::Flag<'_>) -> String {
     }
 }
 
+/// The counters an RFC 5819 `LIST ... RETURN (STATUS (...))` response
+/// reports for one mailbox without selecting it: the `MESSAGES` count plus
+/// the UID counters a discovery pass would otherwise EXAMINE for.
+/// `highest_modseq` is present only when CONDSTORE was enabled and the
+/// server reported a `HIGHESTMODSEQ` above zero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MailboxStatusCounters {
+    pub exists: u32,
+    pub uid_next: Option<u32>,
+    pub uid_validity: Option<u32>,
+    pub highest_modseq: Option<u64>,
+}
+
 /// One mailbox from a `LIST` response: its wire name, hierarchy delimiter,
 /// and any RFC 6154 special-use attribute the server returned (`\Sent`,
 /// `\Archive`, …). The special-use attribute is kept as a plain string so the
@@ -118,6 +131,11 @@ pub struct MailboxEntry {
     pub no_select: bool,
     /// The special-use attribute, e.g. `\Sent`, if the server returned one.
     pub special_use: Option<String>,
+    /// Counters from a `LIST-STATUS` response, when the server supplied
+    /// them for this selectable mailbox. `None` on a plain `LIST`, for
+    /// `\Noselect` containers, and for the currently selected mailbox
+    /// (RFC 3501 §6.3.10: servers need not report STATUS for it).
+    pub status: Option<MailboxStatusCounters>,
 }
 
 /// An authenticated IMAP session.
@@ -135,6 +153,13 @@ pub trait ImapSession: Send {
     /// is valid and EXAMINE reports `HIGHESTMODSEQ` for mailboxes with
     /// persistent modseqs. Cached from the post-login `CAPABILITY`.
     fn supports_condstore(&self) -> bool {
+        false
+    }
+    /// The server advertised LIST-STATUS (RFC 5819), so
+    /// [`list_mailboxes_with_status`](Self::list_mailboxes_with_status) can
+    /// fetch every mailbox's counters in the LIST round-trip. Cached from
+    /// the post-login `CAPABILITY`.
+    fn supports_list_status(&self) -> bool {
         false
     }
     /// SELECT a mailbox for read/write and return its status.
@@ -210,6 +235,14 @@ pub trait ImapSession: Send {
     /// Slice 3.
     async fn list_mailboxes(&mut self) -> Result<Vec<MailboxEntry>, ProviderError>;
 
+    /// Like [`list_mailboxes`](Self::list_mailboxes), but when the server
+    /// advertised LIST-STATUS, each selectable entry also carries the
+    /// counters from the accompanying `* STATUS` responses. The default
+    /// falls back to a plain LIST with no counters attached.
+    async fn list_mailboxes_with_status(&mut self) -> Result<Vec<MailboxEntry>, ProviderError> {
+        self.list_mailboxes().await
+    }
+
     /// Run a raw tagged command and return the first response code's debug
     /// string, if any — the escape hatch for `COPYUID`/`APPENDUID` that typed
     /// calls discard (Slice 0 spike finding). Later mutation slices use it.
@@ -274,6 +307,10 @@ impl ImapSession for Box<dyn ImapSession> {
         (**self).supports_condstore()
     }
 
+    fn supports_list_status(&self) -> bool {
+        (**self).supports_list_status()
+    }
+
     async fn select(&mut self, mailbox: &str) -> Result<MailboxStatus, ProviderError> {
         (**self).select(mailbox).await
     }
@@ -317,6 +354,10 @@ impl ImapSession for Box<dyn ImapSession> {
 
     async fn list_mailboxes(&mut self) -> Result<Vec<MailboxEntry>, ProviderError> {
         (**self).list_mailboxes().await
+    }
+
+    async fn list_mailboxes_with_status(&mut self) -> Result<Vec<MailboxEntry>, ProviderError> {
+        (**self).list_mailboxes_with_status().await
     }
 
     #[cfg(test)]
@@ -388,6 +429,15 @@ where
     /// `ENABLE CONDSTORE` is pending: sent once, before the first EXAMINE, so
     /// servers that only report `HIGHESTMODSEQ` to CONDSTORE-aware clients do.
     enable_condstore: bool,
+    /// The server advertised LIST-STATUS (RFC 5819), cached from the
+    /// post-login `CAPABILITY`. Cleared for the session when a LIST-STATUS
+    /// request is refused, so later calls go straight to a plain LIST.
+    list_status: bool,
+    /// The mailbox the last successful SELECT/EXAMINE left selected, as
+    /// named by the caller. A LIST-STATUS response need not carry STATUS
+    /// for the selected mailbox (RFC 3501 §6.3.10), so its entry stays
+    /// counter-less; cleared when a SELECT/EXAMINE fails.
+    selected_mailbox: Option<String>,
 }
 
 impl<T> AsyncImapSession<T>
@@ -401,7 +451,33 @@ where
             gmail_message_ids: false,
             condstore: false,
             enable_condstore: false,
+            list_status: false,
+            selected_mailbox: None,
         }
+    }
+
+    /// Send `ENABLE CONDSTORE` once, before the first EXAMINE or
+    /// LIST-STATUS request, so servers that only report `HIGHESTMODSEQ` to
+    /// CONDSTORE-aware clients do. A refusal only costs the fast path:
+    /// without a reported modseq, callers compare flags as before. An IO
+    /// failure means the connection is gone, so it propagates.
+    async fn ensure_condstore_enabled(&mut self) -> Result<(), ProviderError> {
+        if self.enable_condstore {
+            self.enable_condstore = false;
+            // RFC 7162 §3.1: after ENABLE CONDSTORE every EXAMINE reports
+            // HIGHESTMODSEQ.
+            if let Err(error) = self
+                .session
+                .run_command_and_check_ok("ENABLE CONDSTORE")
+                .await
+            {
+                log::warn!("imap: ENABLE CONDSTORE refused: {error}");
+                if matches!(error, async_imap::error::Error::Io(_)) {
+                    return Err(map_imap_error(&error));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// `NOOP` as a liveness probe for a parked session. Unsolicited responses
@@ -482,6 +558,9 @@ where
     fn supports_condstore(&self) -> bool {
         self.condstore
     }
+    fn supports_list_status(&self) -> bool {
+        self.list_status
+    }
     async fn watch_inbox(
         self: Box<Self>,
         watch: crate::provider::InboxWatch,
@@ -529,37 +608,33 @@ where
     }
 
     async fn select(&mut self, mailbox: &str) -> Result<MailboxStatus, ProviderError> {
-        let mb = self
+        let result = self
             .session
             .select(mailbox)
             .await
-            .map_err(|e| map_imap_error(&e))?;
-        Ok(MailboxStatus::from_mailbox(&mb))
+            .map_err(|e| map_imap_error(&e));
+        self.selected_mailbox = match &result {
+            Ok(_) => Some(mailbox.to_string()),
+            Err(_) => None,
+        };
+        result.map(|mb| MailboxStatus::from_mailbox(&mb))
     }
 
     async fn examine(&mut self, mailbox: &str) -> Result<MailboxStatus, ProviderError> {
-        if self.enable_condstore {
-            self.enable_condstore = false;
-            // RFC 7162 §3.1: after ENABLE CONDSTORE every EXAMINE reports
-            // HIGHESTMODSEQ. A refusal only costs the fast path: without a
-            // reported modseq, sync compares flags as before.
-            if let Err(error) = self
-                .session
-                .run_command_and_check_ok("ENABLE CONDSTORE")
-                .await
-            {
-                log::warn!("imap: ENABLE CONDSTORE refused: {error}");
-                if matches!(error, async_imap::error::Error::Io(_)) {
-                    return Err(map_imap_error(&error));
-                }
-            }
+        if let Err(error) = self.ensure_condstore_enabled().await {
+            self.selected_mailbox = None;
+            return Err(error);
         }
-        let mb = self
+        let result = self
             .session
             .examine(mailbox)
             .await
-            .map_err(|e| map_imap_error(&e))?;
-        Ok(MailboxStatus::from_mailbox(&mb))
+            .map_err(|e| map_imap_error(&e));
+        self.selected_mailbox = match &result {
+            Ok(_) => Some(mailbox.to_string()),
+            Err(_) => None,
+        };
+        result.map(|mb| MailboxStatus::from_mailbox(&mb))
     }
 
     async fn uid_search(&mut self, query: &str) -> Result<Vec<u32>, ProviderError> {
@@ -864,11 +939,11 @@ where
         // QRESYNC implies CONDSTORE (RFC 7162 §3.2.3).
         self.condstore = advertises("CONDSTORE") || advertises("QRESYNC");
         self.enable_condstore = self.condstore && advertises("ENABLE");
+        self.list_status = advertises("LIST-STATUS");
         Ok(capabilities)
     }
 
     async fn list_mailboxes(&mut self) -> Result<Vec<MailboxEntry>, ProviderError> {
-        use async_imap::imap_proto::NameAttribute;
         let stream = self
             .session
             .list(Some(""), Some("*"))
@@ -878,30 +953,7 @@ where
         let mut entries = Vec::with_capacity(names.len());
         for name in names {
             let name = name.map_err(|e| map_imap_error(&e))?;
-            let mut no_select = false;
-            let mut special_use = None;
-            for attribute in name.attributes() {
-                match attribute {
-                    NameAttribute::NoSelect => no_select = true,
-                    // RFC 6154 special-use attributes map to the design's
-                    // backslash spelling; captured as-is for Slice 3.
-                    NameAttribute::All => special_use = Some("\\All".to_string()),
-                    NameAttribute::Archive => special_use = Some("\\Archive".to_string()),
-                    NameAttribute::Drafts => special_use = Some("\\Drafts".to_string()),
-                    NameAttribute::Flagged => special_use = Some("\\Flagged".to_string()),
-                    NameAttribute::Junk => special_use = Some("\\Junk".to_string()),
-                    NameAttribute::Sent => special_use = Some("\\Sent".to_string()),
-                    NameAttribute::Trash => special_use = Some("\\Trash".to_string()),
-                    // The negotiated label extension also advertises this
-                    // system view. Never expose it as a creatable user label.
-                    NameAttribute::Extension(attribute)
-                        if attribute.eq_ignore_ascii_case("\\Important") =>
-                    {
-                        special_use.get_or_insert_with(|| "\\Important".to_string());
-                    }
-                    _ => {}
-                }
-            }
+            let (no_select, special_use) = mailbox_list_flags(name.attributes());
             entries.push(MailboxEntry {
                 name: if self.gmail_message_ids {
                     native_list_string(name.name(), name.borrow_owner().borrow_owner())
@@ -917,7 +969,153 @@ where
                 }),
                 no_select,
                 special_use,
+                status: None,
             });
+        }
+        Ok(entries)
+    }
+
+    async fn list_mailboxes_with_status(&mut self) -> Result<Vec<MailboxEntry>, ProviderError> {
+        use async_imap::imap_proto::{MailboxDatum, Response, Status, StatusAttribute};
+
+        if !self.list_status {
+            return self.list_mailboxes().await;
+        }
+        self.ensure_condstore_enabled().await?;
+        // Only the RETURN option — no RFC 5258 extended LIST options, so a
+        // server without LIST-EXTENDED still answers. HIGHESTMODSEQ is
+        // requested only when CONDSTORE was advertised (and enabled above
+        // when the server also advertises ENABLE).
+        let command = if self.condstore {
+            "LIST \"\" \"*\" RETURN (STATUS (MESSAGES UIDNEXT UIDVALIDITY HIGHESTMODSEQ))"
+        } else {
+            "LIST \"\" \"*\" RETURN (STATUS (MESSAGES UIDNEXT UIDVALIDITY))"
+        };
+        let id = self
+            .session
+            .run_command(command)
+            .await
+            .map_err(|e| map_imap_error(&e))?;
+        let mut entries: Vec<MailboxEntry> = Vec::new();
+        let mut counters: BTreeMap<String, MailboxStatusCounters> = BTreeMap::new();
+        loop {
+            let response = self
+                .session
+                .read_response()
+                .await
+                .map_err(|io| map_imap_error(&async_imap::error::Error::Io(io)))?
+                .ok_or_else(|| map_imap_error(&async_imap::error::Error::ConnectionLost))?;
+            match response.parsed() {
+                Response::MailboxData(MailboxDatum::List(data)) => {
+                    let (no_select, special_use) = mailbox_list_flags(&data.name_attributes);
+                    let name = if self.gmail_message_ids {
+                        native_list_string(&data.name, &response.borrow_owner()[..])
+                    } else {
+                        data.name.to_string()
+                    };
+                    let delimiter = data.delimiter.as_ref().map(|delimiter| {
+                        if self.gmail_message_ids {
+                            native_list_string(delimiter, &response.borrow_owner()[..])
+                        } else {
+                            delimiter.to_string()
+                        }
+                    });
+                    entries.push(MailboxEntry {
+                        name,
+                        delimiter,
+                        no_select,
+                        special_use,
+                        status: None,
+                    });
+                }
+                Response::MailboxData(MailboxDatum::Status { mailbox, status }) => {
+                    let mailbox_name = if self.gmail_message_ids {
+                        native_list_string(mailbox, &response.borrow_owner()[..])
+                    } else {
+                        mailbox.to_string()
+                    };
+                    let mut exists = None;
+                    let mut uid_next = None;
+                    let mut uid_validity = None;
+                    let mut highest_modseq = None;
+                    for attribute in status {
+                        match attribute {
+                            StatusAttribute::Messages(value) => exists = Some(*value),
+                            StatusAttribute::UidNext(value) => uid_next = Some(*value),
+                            StatusAttribute::UidValidity(value) => uid_validity = Some(*value),
+                            StatusAttribute::HighestModSeq(value) if *value > 0 => {
+                                highest_modseq = Some(*value)
+                            }
+                            _ => {}
+                        }
+                    }
+                    // A STATUS without MESSAGES is incomplete; ignore it
+                    // rather than guess at the folder's counters.
+                    if let Some(exists) = exists {
+                        counters.insert(
+                            normalize_mailbox_key(&mailbox_name),
+                            MailboxStatusCounters {
+                                exists,
+                                uid_next,
+                                uid_validity,
+                                highest_modseq,
+                            },
+                        );
+                    }
+                }
+                Response::Data {
+                    status: Status::Bye,
+                    ..
+                } => {
+                    return Err(map_imap_error(&async_imap::error::Error::ConnectionLost));
+                }
+                Response::Done {
+                    tag,
+                    status,
+                    outcome,
+                } if tag.as_bytes() == id.as_bytes() => {
+                    if *status != Status::Ok {
+                        let failure = classify_tagged_response(
+                            status,
+                            outcome.code.as_ref(),
+                            outcome.information.as_deref().unwrap_or_default(),
+                        );
+                        let error = failure.into_provider_error();
+                        if matches!(error, ProviderError::ReauthenticationRequired(_)) {
+                            return Err(error);
+                        }
+                        self.list_status = false;
+                        log::warn!(
+                            "imap: LIST-STATUS refused ({error}); falling back to plain LIST"
+                        );
+                        return self.list_mailboxes().await;
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+        for entry in &mut entries {
+            if entry.no_select {
+                continue;
+            }
+            // RFC 3501 §6.3.10: a server need not report STATUS for the
+            // currently selected mailbox (its EXISTS etc. arrive untagged
+            // on SELECT/EXAMINE instead), so never attach counters there —
+            // the caller falls back to EXAMINE for that folder.
+            if let Some(selected) = &self.selected_mailbox {
+                let is_selected = if entry.name.eq_ignore_ascii_case("INBOX") {
+                    entry.name.eq_ignore_ascii_case(selected)
+                } else {
+                    entry.name == *selected
+                };
+                if is_selected {
+                    continue;
+                }
+            }
+            if let Some(counters) = counters.get(&normalize_mailbox_key(&entry.name)) {
+                entry.status = Some(*counters);
+            }
         }
         Ok(entries)
     }
@@ -999,6 +1197,49 @@ where
         // `AsyncImapSession<T>` implements `ImapWriteSession` below, so it can
         // be re-borrowed as the write surface.
         Some(self)
+    }
+}
+
+/// Reduce a LIST response's name attributes to the entry's `\Noselect`
+/// flag and special-use attribute, shared by the plain and LIST-STATUS
+/// listings. RFC 6154 special-use attributes map to the design's backslash
+/// spelling; captured as-is for Slice 3.
+fn mailbox_list_flags(
+    attributes: &[async_imap::imap_proto::NameAttribute<'_>],
+) -> (bool, Option<String>) {
+    use async_imap::imap_proto::NameAttribute;
+    let mut no_select = false;
+    let mut special_use = None;
+    for attribute in attributes {
+        match attribute {
+            NameAttribute::NoSelect => no_select = true,
+            NameAttribute::All => special_use = Some("\\All".to_string()),
+            NameAttribute::Archive => special_use = Some("\\Archive".to_string()),
+            NameAttribute::Drafts => special_use = Some("\\Drafts".to_string()),
+            NameAttribute::Flagged => special_use = Some("\\Flagged".to_string()),
+            NameAttribute::Junk => special_use = Some("\\Junk".to_string()),
+            NameAttribute::Sent => special_use = Some("\\Sent".to_string()),
+            NameAttribute::Trash => special_use = Some("\\Trash".to_string()),
+            // The negotiated label extension also advertises this
+            // system view. Never expose it as a creatable user label.
+            NameAttribute::Extension(attribute)
+                if attribute.eq_ignore_ascii_case("\\Important") =>
+            {
+                special_use.get_or_insert_with(|| "\\Important".to_string());
+            }
+            _ => {}
+        }
+    }
+    (no_select, special_use)
+}
+
+/// The map key matching a STATUS mailbox name to its LIST entry: INBOX is
+/// case-insensitive (RFC 3501 §5.1), every other name is exact.
+fn normalize_mailbox_key(name: &str) -> String {
+    if name.eq_ignore_ascii_case("INBOX") {
+        "INBOX".to_string()
+    } else {
+        name.to_string()
     }
 }
 

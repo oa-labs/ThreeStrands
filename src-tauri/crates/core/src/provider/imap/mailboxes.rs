@@ -301,8 +301,9 @@ pub fn propose_mapping(entries: &[MailboxEntry]) -> MailboxMapping {
 }
 
 /// Discover an account's mailboxes end to end over an authenticated session:
-/// `LIST "" "*"`, EXAMINE each selectable mailbox read-only for its UID
-/// counters, upsert the catalog into `imap_mailboxes`, and
+/// `LIST "" "*"` (with LIST-STATUS counters when the server advertises it),
+/// EXAMINE each selectable mailbox lacking usable counters read-only for its
+/// UID counters, upsert the catalog into `imap_mailboxes`, and
 /// return the proposed role mapping for the user to confirm.
 ///
 /// EXAMINE (not SELECT) is deliberate: discovery is read-only and must not set
@@ -317,28 +318,53 @@ pub async fn discover_and_persist(
     session: &mut dyn super::session::ImapSession,
     store: &super::ImapStateStore,
 ) -> Result<MailboxMapping, crate::provider::ProviderError> {
-    let entries = session.list_mailboxes().await?;
+    let entries = session.list_mailboxes_with_status().await?;
     for entry in &entries {
         if entry.no_select {
             continue;
         }
-        // EXAMINE is read-only; a per-mailbox failure must not sink discovery.
-        let status = match session.examine(&entry.name).await {
-            Ok(status) => status,
-            Err(_) => continue,
-        };
-        let Some(uidvalidity) = status.uid_validity.filter(|&value| value > 0) else {
-            continue;
+        // LIST-STATUS counters with a usable UIDVALIDITY persist directly:
+        // one round-trip for the whole catalog instead of one EXAMINE per
+        // folder. Anything else (no STATUS, no/zero UIDVALIDITY, or the
+        // selected mailbox the server need not report on) falls back to
+        // EXAMINE below.
+        let (uidvalidity, uidnext, highestmodseq) = match entry
+            .status
+            .filter(|counters| counters.uid_validity.is_some_and(|value| value > 0))
+        {
+            Some(counters) => (
+                counters.uid_validity.unwrap_or(0) as i64,
+                counters.uid_next.unwrap_or(0) as i64,
+                counters
+                    .highest_modseq
+                    .and_then(|value| i64::try_from(value).ok()),
+            ),
+            None => {
+                // EXAMINE is read-only; a per-mailbox failure must not
+                // sink discovery.
+                let status = match session.examine(&entry.name).await {
+                    Ok(status) => status,
+                    Err(_) => continue,
+                };
+                let Some(uidvalidity) = status.uid_validity.filter(|&value| value > 0) else {
+                    continue;
+                };
+                (
+                    uidvalidity as i64,
+                    status.uid_next.unwrap_or(0) as i64,
+                    None, // CONDSTORE is a later slice.
+                )
+            }
         };
         let row = super::ImapMailbox {
             name: entry.name.clone(),
             delimiter: entry.delimiter.clone(),
             special_use: entry.special_use.clone(),
-            // EXAMINE reports UID counters as unsigned; store as i64 (the
-            // table's type).
-            uidvalidity: uidvalidity as i64,
-            uidnext: status.uid_next.unwrap_or(0) as i64,
-            highestmodseq: None, // CONDSTORE is a later slice.
+            // Counters are reported as unsigned; store as i64 (the table's
+            // type).
+            uidvalidity,
+            uidnext,
+            highestmodseq,
             permanent_flags_json: None,
             permanent_keywords: None,
         };
@@ -425,6 +451,7 @@ mod tests {
             delimiter: Some(delimiter.to_string()),
             no_select,
             special_use: special_use.map(str::to_string),
+            status: None,
         }
     }
 
@@ -754,6 +781,7 @@ mod discovery_tests {
             delimiter: Some("/".into()),
             no_select,
             special_use: special_use.map(str::to_string),
+            status: None,
         }
     }
 

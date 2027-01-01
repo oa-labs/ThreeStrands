@@ -73,6 +73,11 @@ struct FakeFolder {
     /// modseqs and EXAMINE reports none. Changes made through the folder's
     /// helpers bump it; direct edits to `messages` do not.
     highestmodseq: u64,
+    /// A LIST-STATUS request is refused with `BAD` when any folder sets
+    /// this (a server advertising LIST-STATUS it does not implement).
+    list_status_fails: bool,
+    /// LIST-STATUS omits this folder's `* STATUS` line entirely.
+    omit_status: bool,
 }
 
 impl FakeFolder {
@@ -88,6 +93,8 @@ impl FakeFolder {
             search_stalls: false,
             body_fetch_no: None,
             highestmodseq: 0,
+            list_status_fails: false,
+            omit_status: false,
         }
     }
     /// Give this folder persistent modseqs (CONDSTORE).
@@ -158,6 +165,8 @@ struct FakeMailbox {
     folders: std::collections::BTreeMap<String, FakeFolder>,
     capabilities: Vec<String>,
     search_log: Arc<Mutex<Vec<(String, String)>>>,
+    /// Every `LIST` command (plain or LIST-STATUS), across sessions.
+    list_log: Arc<Mutex<Vec<String>>>,
     /// Every `EXAMINE` command as `(mailbox, command)`, across sessions.
     examine_log: Arc<Mutex<Vec<(String, String)>>>,
     /// Every `UID FETCH` command as `(mailbox, command)`, across sessions.
@@ -190,6 +199,7 @@ impl FakeMailbox {
             folders,
             capabilities: vec!["IMAP4rev1".into()],
             search_log: Arc::new(Mutex::new(Vec::new())),
+            list_log: Arc::new(Mutex::new(Vec::new())),
             examine_log: Arc::new(Mutex::new(Vec::new())),
             fetch_log: Arc::new(Mutex::new(Vec::new())),
             command_counts: Arc::new(Mutex::new(Default::default())),
@@ -246,6 +256,7 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
     let logout_count = mailbox.logout_count.clone();
     let capabilities = mailbox.capabilities.clone();
     let search_log = mailbox.search_log.clone();
+    let list_log = mailbox.list_log.clone();
     let examine_log = mailbox.examine_log.clone();
     let fetch_log = mailbox.fetch_log.clone();
     let condstore = capabilities.iter().any(|cap| cap == "CONDSTORE");
@@ -288,25 +299,65 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
                 )
                 .await;
             } else if upper.starts_with("LIST") {
+                list_log.lock().unwrap().push(rest.to_string());
                 if list_fails {
                     reply(&mut server, &format!("{tag} NO LIST failed\r\n")).await;
                     continue;
                 }
-                // Enumerate every folder with its inferred special-use
-                // attribute, so the catalog refresh can notice new ones.
-                let mut body = String::new();
-                for name in folders.keys() {
-                    let attrs = infer_special_use(name)
-                        .map(|a| format!("{a} "))
-                        .unwrap_or_default();
-                    body.push_str(&format!("* LIST ({}) \"/\" \"{}\"\r\n", attrs.trim(), name));
+                if upper.contains("RETURN (STATUS") {
+                    // LIST-STATUS (RFC 5819): interleaved * LIST / * STATUS
+                    // per folder, counters only for selectable folders.
+                    if folders.values().any(|folder| folder.list_status_fails) {
+                        reply(
+                            &mut server,
+                            &format!("{tag} BAD LIST-STATUS not supported\r\n"),
+                        )
+                        .await;
+                        continue;
+                    }
+                    let mut body = String::new();
+                    for (name, folder) in &folders {
+                        let attrs = infer_special_use(name)
+                            .map(|a| format!("{a} "))
+                            .unwrap_or_default();
+                        body.push_str(&format!("* LIST ({}) \"/\" \"{}\"\r\n", attrs.trim(), name));
+                        if !folder.omit_status {
+                            let mut items = format!(
+                                "MESSAGES {} UIDNEXT {}",
+                                folder.messages.len(),
+                                folder.uidnext
+                            );
+                            if !folder.omit_uidvalidity {
+                                items.push_str(&format!(" UIDVALIDITY {}", folder.uidvalidity));
+                            }
+                            if condstore_enabled && folder.highestmodseq > 0 {
+                                items.push_str(&format!(" HIGHESTMODSEQ {}", folder.highestmodseq));
+                            }
+                            body.push_str(&format!("* STATUS \"{name}\" ({items})\r\n"));
+                        }
+                    }
+                    for name in &noselect {
+                        body.push_str(&format!("* LIST (\\Noselect) \"/\" \"{name}\"\r\n"));
+                    }
+                    body.push_str(&format!("{tag} OK done\r\n"));
+                    reply(&mut server, &body).await;
+                } else {
+                    // Enumerate every folder with its inferred special-use
+                    // attribute, so the catalog refresh can notice new ones.
+                    let mut body = String::new();
+                    for name in folders.keys() {
+                        let attrs = infer_special_use(name)
+                            .map(|a| format!("{a} "))
+                            .unwrap_or_default();
+                        body.push_str(&format!("* LIST ({}) \"/\" \"{}\"\r\n", attrs.trim(), name));
+                    }
+                    // Any \Noselect containers the server advertises.
+                    for name in &noselect {
+                        body.push_str(&format!("* LIST (\\Noselect) \"/\" \"{name}\"\r\n"));
+                    }
+                    body.push_str(&format!("{tag} OK done\r\n"));
+                    reply(&mut server, &body).await;
                 }
-                // Any \Noselect containers the server advertises.
-                for name in &noselect {
-                    body.push_str(&format!("* LIST (\\Noselect) \"/\" \"{name}\"\r\n"));
-                }
-                body.push_str(&format!("{tag} OK done\r\n"));
-                reply(&mut server, &body).await;
             } else if upper.starts_with("EXAMINE") {
                 // "EXAMINE <mailbox>" — select it. The name may be quoted.
                 let name = rest["EXAMINE".len().min(rest.len())..]
@@ -6169,3 +6220,252 @@ fn fetch_sections_response(seq: u32, message: &FakeMessage, sections: &[String])
 }
 
 mod lazy_attachments;
+
+// ======================================================================
+// LIST-STATUS (RFC 5819) single-RTT discovery.
+// ======================================================================
+
+fn counters_of(
+    entries: &[super::super::session::MailboxEntry],
+    name: &str,
+) -> Option<super::super::session::MailboxStatusCounters> {
+    entries
+        .iter()
+        .find(|entry| entry.name == name)
+        .and_then(|entry| entry.status)
+}
+
+/// A scripted session whose post-login capabilities have been cached, as
+/// the production source does before handing the session out.
+async fn list_status_session(mailbox: FakeMailbox) -> Box<dyn ImapSession> {
+    let mut session = open_scripted_session(mailbox).await;
+    session.capabilities().await.unwrap();
+    session
+}
+
+#[tokio::test]
+async fn list_status_populates_counters_without_condstore() {
+    use super::super::session::MailboxStatusCounters;
+
+    let mut mb = FakeMailbox::new(100);
+    mb.capabilities.push("LIST-STATUS".into());
+    mb.add(&[], &message("<ls1@x>", "One", ""));
+    mb.add(&[], &message("<ls2@x>", "Two", ""));
+    // A quoted name with a space round-trips through LIST and STATUS.
+    mb.add_to("Sent Mail", 200, &[], &message("<ls3@x>", "Three", ""));
+    mb.noselect = vec!["Labels".into()];
+    let list_log = mb.list_log.clone();
+    let mut session = list_status_session(mb).await;
+    assert!(session.supports_list_status());
+
+    let entries = session.list_mailboxes_with_status().await.unwrap();
+    assert_eq!(
+        counters_of(&entries, "INBOX"),
+        Some(MailboxStatusCounters {
+            exists: 2,
+            uid_next: Some(3),
+            uid_validity: Some(100),
+            highest_modseq: None,
+        })
+    );
+    assert_eq!(
+        counters_of(&entries, "Sent Mail"),
+        Some(MailboxStatusCounters {
+            exists: 1,
+            uid_next: Some(2),
+            uid_validity: Some(200),
+            highest_modseq: None,
+        })
+    );
+    // \Noselect containers never carry counters.
+    let labels = entries.iter().find(|entry| entry.name == "Labels").unwrap();
+    assert!(labels.no_select);
+    assert_eq!(labels.status, None);
+
+    let log = list_log.lock().unwrap().clone();
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert!(
+        log[0].contains("RETURN (STATUS (MESSAGES UIDNEXT UIDVALIDITY))"),
+        "{log:?}"
+    );
+    assert!(!log[0].contains("HIGHESTMODSEQ"), "{log:?}");
+    let _ = session.logout().await;
+}
+
+#[tokio::test]
+async fn list_status_includes_highestmodseq_only_when_condstore_enabled() {
+    let mut mb = FakeMailbox::new(100);
+    mb.capabilities = vec![
+        "IMAP4rev1".into(),
+        "LIST-STATUS".into(),
+        "ENABLE".into(),
+        "CONDSTORE".into(),
+    ];
+    mb.inbox().enable_modseq(50);
+    mb.add(&[], &message("<cs1@x>", "One", ""));
+    mb.add(&[], &message("<cs2@x>", "Two", ""));
+    mb.folder("Archive", 200).enable_modseq(70);
+    mb.add_to("Archive", 200, &[], &message("<cs3@x>", "Three", ""));
+    // No persistent modseqs: HIGHESTMODSEQ stays absent for this folder.
+    mb.add_to("Drafts", 300, &[], &message("<cs4@x>", "Four", ""));
+    let list_log = mb.list_log.clone();
+    let mut session = list_status_session(mb).await;
+
+    let entries = session.list_mailboxes_with_status().await.unwrap();
+    let inbox = counters_of(&entries, "INBOX").expect("INBOX counters");
+    assert_eq!(inbox.highest_modseq, Some(52));
+    assert_eq!(inbox.uid_validity, Some(100));
+    assert_eq!(
+        counters_of(&entries, "Archive")
+            .expect("Archive counters")
+            .highest_modseq,
+        Some(71)
+    );
+    let drafts = counters_of(&entries, "Drafts").expect("Drafts counters");
+    assert_eq!(drafts.highest_modseq, None);
+    assert_eq!(drafts.uid_validity, Some(300));
+
+    let log = list_log.lock().unwrap().clone();
+    assert!(
+        log[0].contains("HIGHESTMODSEQ"),
+        "CONDSTORE requests HIGHESTMODSEQ: {log:?}"
+    );
+    let _ = session.logout().await;
+}
+
+#[tokio::test]
+async fn list_status_leaves_the_selected_mailbox_without_counters() {
+    let mut mb = FakeMailbox::new(100);
+    mb.capabilities.push("LIST-STATUS".into());
+    mb.add(&[], &message("<sg1@x>", "One", ""));
+    mb.add_to("Archive", 200, &[], &message("<sg2@x>", "Two", ""));
+    mb.add_to("Sent", 300, &[], &message("<sg3@x>", "Three", ""));
+    let mut session = list_status_session(mb).await;
+
+    session.examine("Archive").await.unwrap();
+    let entries = session.list_mailboxes_with_status().await.unwrap();
+    assert_eq!(
+        counters_of(&entries, "Archive"),
+        None,
+        "RFC 3501 §6.3.10: the selected mailbox reports no STATUS"
+    );
+    assert!(counters_of(&entries, "INBOX").is_some());
+    assert!(counters_of(&entries, "Sent").is_some());
+    let _ = session.logout().await;
+}
+
+#[tokio::test]
+async fn list_status_refusal_disables_it_and_falls_back_to_plain_list() {
+    let mut mb = FakeMailbox::new(100);
+    mb.capabilities.push("LIST-STATUS".into());
+    mb.add(&[], &message("<rf1@x>", "One", ""));
+    mb.inbox().list_status_fails = true;
+    let list_log = mb.list_log.clone();
+    let mut session = list_status_session(mb).await;
+    assert!(session.supports_list_status());
+
+    let entries = session.list_mailboxes_with_status().await.unwrap();
+    assert!(entries.iter().any(|entry| entry.name == "INBOX"));
+    assert!(
+        entries.iter().all(|entry| entry.status.is_none()),
+        "plain LIST carries no counters: {entries:?}"
+    );
+    assert!(
+        !session.supports_list_status(),
+        "a refused LIST-STATUS is not retried on this session"
+    );
+
+    // The refusal cost one BAD, then the plain LIST answered; a second
+    // call goes straight to plain LIST without another RETURN attempt.
+    session.list_mailboxes_with_status().await.unwrap();
+    let log = list_log.lock().unwrap().clone();
+    assert_eq!(log.len(), 3, "{log:?}");
+    assert!(log[0].contains("RETURN (STATUS"), "{log:?}");
+    assert!(!log[1].contains("RETURN"), "{log:?}");
+    assert!(!log[2].contains("RETURN"), "{log:?}");
+    let _ = session.logout().await;
+}
+
+#[tokio::test]
+async fn discover_with_list_status_persists_catalog_without_any_examine() {
+    let mut mb = FakeMailbox::new(100);
+    mb.capabilities.push("LIST-STATUS".into());
+    mb.add(&[], &message("<d1@x>", "One", ""));
+    mb.add(&[], &message("<d2@x>", "Two", ""));
+    mb.add_to("Sent", 200, &[], &message("<d3@x>", "Three", ""));
+    mb.folder("Archive", 300);
+    mb.noselect = vec!["Labels".into()];
+    let examine_log = mb.examine_log.clone();
+    let list_log = mb.list_log.clone();
+    let mut session = list_status_session(mb).await;
+    let store = ImapStateStore::new(Arc::new(Database::open_memory()), "me@example.com");
+
+    let mapping = super::super::discover_and_persist(session.as_mut(), &store)
+        .await
+        .unwrap();
+    use super::super::mailboxes::MailboxRole;
+    assert_eq!(mapping.mailbox_for(MailboxRole::Sent), Some("Sent"));
+    assert_eq!(mapping.mailbox_for(MailboxRole::Archive), Some("Archive"));
+
+    assert!(
+        examine_log.lock().unwrap().is_empty(),
+        "LIST-STATUS discovery issues no EXAMINE"
+    );
+    let log = list_log.lock().unwrap().clone();
+    assert_eq!(log.len(), 1, "one LIST round-trip: {log:?}");
+    assert!(log[0].contains("RETURN (STATUS"), "{log:?}");
+
+    let rows = store.mailboxes().unwrap();
+    let names: Vec<_> = rows.iter().map(|row| row.name.as_str()).collect();
+    assert_eq!(names, vec!["Archive", "INBOX", "Sent"]);
+    let inbox = rows.iter().find(|row| row.name == "INBOX").unwrap();
+    assert_eq!((inbox.uidvalidity, inbox.uidnext), (100, 3));
+    let sent = rows.iter().find(|row| row.name == "Sent").unwrap();
+    assert_eq!((sent.uidvalidity, sent.uidnext), (200, 2));
+    let archive = rows.iter().find(|row| row.name == "Archive").unwrap();
+    assert_eq!((archive.uidvalidity, archive.uidnext), (300, 1));
+    let _ = session.logout().await;
+}
+
+#[tokio::test]
+async fn discover_falls_back_to_examine_when_status_is_omitted_or_uidvalidity_zero() {
+    let mut mb = FakeMailbox::new(100);
+    mb.capabilities.push("LIST-STATUS".into());
+    mb.add(&[], &message("<f1@x>", "One", ""));
+    mb.add_to("Sent", 200, &[], &message("<f2@x>", "Two", ""));
+    mb.folder("Sent", 200).omit_status = true;
+    mb.add_to("Archive", 0, &[], &message("<f3@x>", "Three", ""));
+    let examine_log = mb.examine_log.clone();
+    let mut session = list_status_session(mb).await;
+    let store = ImapStateStore::new(Arc::new(Database::open_memory()), "me@example.com");
+
+    super::super::discover_and_persist(session.as_mut(), &store)
+        .await
+        .unwrap();
+
+    let examined: Vec<String> = examine_log
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(mailbox, _)| mailbox.clone())
+        .collect();
+    let mut examined_sorted = examined.clone();
+    examined_sorted.sort();
+    assert_eq!(
+        examined_sorted,
+        vec!["Archive".to_string(), "Sent".to_string()],
+        "INBOX came from STATUS; omitted STATUS and UIDVALIDITY 0 EXAMINE"
+    );
+
+    let rows = store.mailboxes().unwrap();
+    let names: Vec<_> = rows.iter().map(|row| row.name.as_str()).collect();
+    assert_eq!(names, vec!["INBOX", "Sent"]);
+    // Sent persisted through the EXAMINE fallback with its real counters.
+    let sent = rows.iter().find(|row| row.name == "Sent").unwrap();
+    assert_eq!((sent.uidvalidity, sent.uidnext), (200, 2));
+    assert!(
+        rows.iter().all(|row| row.name != "Archive"),
+        "UIDVALIDITY 0 is never persisted"
+    );
+    let _ = session.logout().await;
+}

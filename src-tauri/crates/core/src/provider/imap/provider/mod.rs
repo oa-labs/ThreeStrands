@@ -251,6 +251,11 @@ impl ImapSession for LeasedSession {
             .as_ref()
             .is_some_and(|inner| inner.session.supports_condstore())
     }
+    fn supports_list_status(&self) -> bool {
+        self.inner
+            .as_ref()
+            .is_some_and(|inner| inner.session.supports_list_status())
+    }
     async fn watch_inbox(
         self: Box<Self>,
         watch: crate::provider::InboxWatch,
@@ -312,6 +317,11 @@ impl ImapSession for LeasedSession {
     }
     async fn list_mailboxes(&mut self) -> ProviderResult<Vec<super::session::MailboxEntry>> {
         delegate!(self, released(), list_mailboxes())
+    }
+    async fn list_mailboxes_with_status(
+        &mut self,
+    ) -> ProviderResult<Vec<super::session::MailboxEntry>> {
+        delegate!(self, released(), list_mailboxes_with_status())
     }
     #[cfg(test)]
     async fn run_command_capture_code(&mut self, command: &str) -> ProviderResult<Option<String>> {
