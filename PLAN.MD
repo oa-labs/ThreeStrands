@@ -556,7 +556,7 @@ flowchart LR
 - [Cross-device sync](docs/cross-device-sync.md) and [replicated sync design](docs/replicated-sync-design.md) — sync scope and trust model.
 - [Settings transfer](docs/settings-transfer.md), [email rendering policy](docs/email-rendering-policy.md), and [crash reporting policy](docs/crash-reporting.md) — persistent-format, reader, and diagnostic boundaries.
 - [Developing ThreeStrands](DEVELOPERS.md), [compatibility notes](site/docs/compatibility.md), and [contact management](docs/address-book.md) — developer checks, current capabilities, macOS Contacts, and contact management boundaries.
-- [IMAP/SMTP provider design](docs/imap-design.md) and [Gmail IMAP extensions](docs/imap-gmail-extensions.md) — provider design, `X-GM-EXT-1`, All Mail, and native labels.
+- [IMAP/SMTP provider design](docs/imap-design.md) and [IMAP next](docs/imap-next.md) — provider design, `X-GM-EXT-1`, All Mail, native labels, and remaining roadmap.
 - [Today view design](docs/today-design.md) — Planning Inbox, Done Today, Agenda and inline Daily Note, `## Plan` format, compose-planning link, and deferred Phase 2 AI layer.
 - [Notes workspace design](docs/notes-design.md) — implemented daily and regular Markdown notes, wiki links, backlinks, attachments, import/export, linked entities, note-derived tasks, and meeting notes; later work remains explicitly separated.
 - [Meeting preparation and follow-through](docs/meeting-preparation-design.md) — implemented local preparation, reviewed decisions and actions, durable follow-up drafts, privacy prerequisites, and AI agenda briefs (Stages 1–4 and 5a); Stage 5b AI follow-through remains proposed.

@@ -316,7 +316,7 @@ use the merge rules above.
   effect. A merge winner alone provides neither guarantee.
 
 IMAP structural edits use account-scoped ownership with explicit
-desktop-to-desktop handoff. [IMAP cross-device edits](imap-gmail-extensions.md#cross-device-edits)
+desktop-to-desktop handoff. [IMAP cross-device edits](imap-design.md#cross-device-edits)
 
 Send Later keeps each message on the scheduling installation. Its keychain
 identity works independently of sync enrollment, and peers see status reports

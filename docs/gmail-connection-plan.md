@@ -21,7 +21,7 @@ scope. [CASA requirements](https://support.google.com/cloud/answer/13465431),
 ## Phase 1 Gmail over IMAP and SMTP
 
 Most of Phase 1 has shipped across ThreeStrands' IMAP/SMTP provider and
-[Gmail IMAP extensions](imap-gmail-extensions.md):
+[Gmail IMAP extensions](imap-design.md#gmail-imap-extensions-x-gm-ext-1-all-mail-and-native-labels):
 
 - **Implemented:** guided **Gmail with an app password** setup (`ImapAccountSetup.tsx`),
   reading, attachment retrieval, All Mail acquisition, `X-GM-RAW` / server search,
@@ -33,11 +33,12 @@ Most of Phase 1 has shipped across ThreeStrands' IMAP/SMTP provider and
   reviewed Split Inboxes while keeping Calendar independent), Sent-copy
   reconciliation for uncertain SMTP sends, and manual sending addresses with
   default From, Reply-To, and per-address signatures.
-- **Remaining in Phase 1:** tracked in the [IMAP parity plan](imap-parity-plan.md)
-  (Stage 3 resumable, draft/outbox/receipt/localStorage-preserving conversion;
-  Stage 4 scale benchmarks and `QRESYNC` deletion hints; account-wide keyword
-  rename/removal), plus developer live-account release checks with a real Gmail
-  app-password account. `CONDSTORE` incremental flag sync is implemented.
+- **Remaining in Phase 1:** tracked in [IMAP next](imap-next.md)
+  (Stage 4 scale budgets, resumable draft/Outbox/receipt/reader-state-preserving
+  conversion, account-wide keyword rename/removal, and optional `QRESYNC`
+  deletion hints), plus developer live-account release checks with a real Gmail
+  app-password account. `CONDSTORE`, `LIST-STATUS`, lazy `BODYSTRUCTURE`
+  downloads, and core round-trip optimizations are implemented.
 
 ## Phase 2 Organization supplied OAuth clients
 
