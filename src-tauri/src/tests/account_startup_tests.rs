@@ -180,6 +180,112 @@ fn an_account_with_an_unsupported_provider_is_skipped_without_blocking_others() 
         .contains("unsupported mail provider"));
 }
 
+fn microsoft_imap_settings(email: &str) -> crate::provider::imap::ImapAccountSettings {
+    crate::provider::imap::ImapAccountSettings {
+        imap_host: "outlook.office365.com".into(),
+        imap_port: 993,
+        imap_security: crate::provider::imap::SecurityMode::ImplicitTls,
+        imap_username: email.into(),
+        smtp_host: "smtp.office365.com".into(),
+        smtp_port: 587,
+        smtp_security: crate::provider::imap::SecurityMode::StartTls,
+        smtp_username: email.into(),
+        mailbox_overrides: Default::default(),
+        archive_mailbox: None,
+        label_storage: crate::provider::imap::LabelStorage::Keywords,
+        label_container: None,
+        identities: vec![crate::provider::imap::Identity {
+            address: email.into(),
+            display_name: None,
+            ..Default::default()
+        }],
+        pinned_fingerprints: Default::default(),
+        server_saves_sent: false,
+        attachment_download_mode: Default::default(),
+        auth_method: crate::provider::imap::ImapAuthMethod::MicrosoftOAuth,
+    }
+}
+
+#[test]
+fn a_microsoft_oauth_imap_account_hydrates_alongside_password_imap() {
+    let database = Database::open_memory();
+    database
+        .adopt_mail_account_with_client(
+            "org@example.com",
+            MailProviderKind::Imap,
+            Some("org-client"),
+        )
+        .unwrap();
+    database
+        .save_imap_account_settings(
+            "org@example.com",
+            &microsoft_imap_settings("org@example.com"),
+        )
+        .unwrap();
+    database
+        .adopt_mail_account("password@example.com", MailProviderKind::Imap)
+        .unwrap();
+
+    let config = AuthConfig::microsoft_for_test();
+    config
+        .register_microsoft_client("org-client".into(), "contoso.onmicrosoft.com")
+        .unwrap();
+    // The Microsoft test config has no Google app; Gmail hydration has its
+    // own coverage above and in the missing-client test below.
+    let credentials = startup_account_credentials(&database, &config, false);
+    let started: Vec<(&str, MailProviderKind)> = credentials
+        .iter()
+        .map(|(key, auth)| (key.as_str(), auth.mail_provider()))
+        .collect();
+    assert!(
+        started.contains(&("org@example.com", MailProviderKind::Imap)),
+        "{started:?}"
+    );
+    assert!(
+        started.contains(&("password@example.com", MailProviderKind::Imap)),
+        "{started:?}"
+    );
+    let org_auth = credentials
+        .iter()
+        .find(|(key, _)| key == "org@example.com")
+        .unwrap()
+        .1
+        .clone();
+    assert!(
+        org_auth.credential().is_some(),
+        "Microsoft IMAP starts on its OAuth credential, not a password"
+    );
+    assert_eq!(org_auth.key(), "org@example.com");
+}
+
+#[test]
+fn a_microsoft_imap_account_without_its_entra_client_is_skipped_gracefully() {
+    let database = Database::open_memory();
+    database
+        .adopt_mail_account_with_client(
+            "org@example.com",
+            MailProviderKind::Imap,
+            Some("missing-client"),
+        )
+        .unwrap();
+    database
+        .save_imap_account_settings(
+            "org@example.com",
+            &microsoft_imap_settings("org@example.com"),
+        )
+        .unwrap();
+    database
+        .adopt_mail_account("gmail@example.com", MailProviderKind::Gmail)
+        .unwrap();
+    database
+        .adopt_mail_account("password@example.com", MailProviderKind::Imap)
+        .unwrap();
+
+    let credentials = startup_account_credentials(&database, &AuthConfig::google_for_test(), false);
+    let keys: Vec<&str> = credentials.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(keys, ["gmail@example.com", "password@example.com"]);
+}
+
 #[test]
 fn an_uncatalogued_address_is_treated_as_gmail() {
     let database = Database::open_memory();

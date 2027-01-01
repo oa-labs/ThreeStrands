@@ -124,7 +124,6 @@ impl Database {
         })
     }
 
-    #[cfg(test)]
     pub fn set_account_oauth_client(
         &self,
         email: &str,
@@ -142,14 +141,35 @@ impl Database {
         Ok(())
     }
 
-    /// Persist a tested new IMAP connection and its server settings together.
+    /// Persist a tested new IMAP connection and its server settings together,
+    /// leaving any existing OAuth client binding unchanged.
     pub fn adopt_tested_imap_account(
         &self,
         email: &str,
         settings: &crate::provider::imap::ImapAccountSettings,
     ) -> DbResult<Account> {
+        self.adopt_tested_imap_account_inner(email, settings, None)
+    }
+
+    /// Persist a tested new IMAP connection, its server settings, and its
+    /// explicit OAuth client binding atomically in one transaction.
+    pub fn adopt_tested_imap_account_with_client(
+        &self,
+        email: &str,
+        settings: &crate::provider::imap::ImapAccountSettings,
+        oauth_client_id: Option<&str>,
+    ) -> DbResult<Account> {
+        self.adopt_tested_imap_account_inner(email, settings, Some(oauth_client_id))
+    }
+
+    fn adopt_tested_imap_account_inner(
+        &self,
+        email: &str,
+        settings: &crate::provider::imap::ImapAccountSettings,
+        oauth_client_id: Option<Option<&str>>,
+    ) -> DbResult<Account> {
         self.with_transaction(|transaction| {
-            adopt_mail_account_on(transaction, email, MailProviderKind::Imap, None)?;
+            adopt_mail_account_on(transaction, email, MailProviderKind::Imap, oauth_client_id)?;
             super::imap::label_edits::retire_changed_connection_bindings(
                 transaction,
                 email,
@@ -822,6 +842,8 @@ fn account_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
         oauth_client_id: row.get(10)?,
         oauth_client_name: row.get(11)?,
         oauth_client_missing: false,
+        // Filled in by `enrich_label_model` alongside the label model.
+        imap_auth_method: None,
     })
 }
 
@@ -834,6 +856,7 @@ fn enrich_label_model(connection: &rusqlite::Connection, account: &mut Account) 
         return Ok(());
     }
     if let Some(settings) = super::imap::read_settings_row(connection, &account.email)? {
+        account.imap_auth_method = Some(settings.auth_method);
         account.label_model = super::imap::native_label_model_on(connection, &account.email)?
             .unwrap_or_else(|| crate::provider::imap::label_model_for(settings.label_storage));
     }

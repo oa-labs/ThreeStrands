@@ -868,6 +868,13 @@ impl AuthConfig {
         self.bundled_calendar.is_some()
     }
 
+    /// Whether the built-in default Microsoft Entra client is configured
+    /// (compile-time or `THREESTRANDS_MICROSOFT_CLIENT_ID` env), as opposed
+    /// to only org-imported clients.
+    pub fn has_bundled_microsoft(&self) -> bool {
+        self.bundled_microsoft.is_some()
+    }
+
     /// Returns `true` when `client_id` matches the built-in Calendar OAuth client
     /// or the runtime environment override (as opposed to an imported organization client).
     pub fn is_default_calendar_client_id(&self, client_id: &str) -> bool {
@@ -1216,12 +1223,25 @@ impl OAuthCredential {
     /// Errors if it already represents a different real address.
     pub fn accept_identity(&self, email: &str) -> Result<(), String> {
         let current = self.key();
-        if current != LEGACY_KEY && current != PENDING_KEY && current != email {
-            return Err(format!(
-                "Signed in as {email}, but this reconnects {current}. Choose {current} in the browser and try again."
-            ));
+        if current != LEGACY_KEY && current != PENDING_KEY {
+            if !current.eq_ignore_ascii_case(email) {
+                return Err(format!(
+                    "Signed in as {email}, but this reconnects {current}. Choose {current} in the browser and try again."
+                ));
+            }
+            return Ok(());
         }
         self.rekey_to(email)
+    }
+
+    /// Rekeys a credential whose current key differs from `email` only in
+    /// ASCII case, keeping the catalogued casing in the keychain.
+    pub fn rekey_case_variant(&self, email: &str) -> Result<(), String> {
+        let current = self.key();
+        if current != email && current.eq_ignore_ascii_case(email) {
+            self.rekey_to(email)?;
+        }
+        Ok(())
     }
 
     /// Runs the browser flow and returns the tokens plus, for Microsoft,
@@ -1560,7 +1580,7 @@ impl OAuthCredential {
 
     /// A Microsoft credential whose tokens live only in memory, refreshing
     /// against `token_url`, so tests never reach the OS keychain or Entra.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn in_memory_microsoft_for_test(token_url: &str, tokens: Tokens) -> Self {
         let mut endpoints = OAuthProvider::Microsoft
             .mail_endpoints_for_tenant(Some(DEFAULT_MICROSOFT_TENANT))
@@ -1692,9 +1712,14 @@ impl OAuthCredential {
             return Ok(());
         }
         let old_account = self.entry_key_for(key.as_str());
+        let new_account = self.entry_key_for(email);
         if let Ok(Some(secret)) = keychain::get(self.domain, &old_account) {
-            keychain::set(self.domain, &self.entry_key_for(email), &secret)?;
-            let _ = keychain::delete(self.domain, &old_account);
+            keychain::set(self.domain, &new_account, &secret)?;
+            // Windows Credential Manager target names are case-insensitive, so
+            // deleting an ASCII case-variant would remove the entry just saved.
+            if cfg!(not(target_os = "windows")) || !old_account.eq_ignore_ascii_case(&new_account) {
+                let _ = keychain::delete(self.domain, &old_account);
+            }
         }
         *key = email.to_string();
         // The cached tokens/availability were read under the old key; drop

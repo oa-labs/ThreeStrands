@@ -7,7 +7,10 @@ pub mod fixtures;
 pub mod smtp_server;
 
 use std::ops::Deref;
+
 use std::path::{Path, PathBuf};
+#[cfg(any(test, feature = "test-support"))]
+pub use tokio_rustls::TlsAcceptor;
 
 /// A fresh directory under the system temp directory, removed on drop. Drop
 /// runs while a failing test unwinds, so a failure does not leave it behind.
@@ -124,6 +127,40 @@ pub fn self_signed_with_org(host: &str, org: Option<&str>) -> SelfSigned {
         fingerprint: crate::provider::imap::tls::Sha256Fingerprint::of_certificate(cert.cert.der()),
         der: cert.cert.der().to_vec(),
     }
+}
+
+/// A TLS acceptor for a caller-supplied DER certificate + PKCS#8 key, with
+/// the certificate's pin fingerprint. For test crates that cannot use
+/// `rcgen` (a core dev-dependency): they embed a generated test certificate
+/// and build scripted TLS servers from it. Gated on `test-support` (not
+/// `cfg(test)`) so dependent crates' tests can use it; the app enables
+/// `test-support` only for its own test builds.
+#[cfg(any(test, feature = "test-support"))]
+pub fn tls_acceptor_from_der(
+    cert_der: &[u8],
+    key_pkcs8_der: &[u8],
+) -> (
+    tokio_rustls::TlsAcceptor,
+    crate::provider::imap::tls::Sha256Fingerprint,
+) {
+    use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+    crate::tls_provider::install_default();
+    let config =
+        rustls::ServerConfig::builder_with_provider(crate::tls_provider::shared_provider())
+            .with_safe_default_protocol_versions()
+            .expect("default TLS protocol versions are supported")
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![CertificateDer::from(cert_der.to_vec())],
+                PrivatePkcs8KeyDer::from(key_pkcs8_der.to_vec()).into(),
+            )
+            .unwrap();
+    (
+        tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config)),
+        crate::provider::imap::tls::Sha256Fingerprint::of_certificate(&CertificateDer::from(
+            cert_der.to_vec(),
+        )),
+    )
 }
 
 /// [`self_signed`]'s acceptor and fingerprint, for servers whose client pins

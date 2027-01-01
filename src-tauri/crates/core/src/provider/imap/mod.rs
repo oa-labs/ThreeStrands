@@ -51,7 +51,8 @@ mod write;
 #[cfg(test)]
 pub use connection::ConnectionRole;
 pub use connection::{
-    CertificateProbe, ConnectionConfig, ImapConnectionManager, ImapSaslMechanism, ImapWireAuth,
+    CertificateProbe, ConnectedSession, ConnectionConfig, ImapConnectionManager, ImapSaslMechanism,
+    ImapWireAuth,
 };
 pub use session::{with_session, ImapSession};
 #[cfg(any(test, feature = "test-support"))]
@@ -67,7 +68,8 @@ pub use settings::{
     SecurityMode,
 };
 pub use setup::{
-    connect_with_settings, plain_language, probe_imap_certificate, test_imap, test_imap_with_auth,
+    connect_with_settings, connect_with_settings_and_auth, plain_language, probe_imap_certificate,
+    test_imap, test_imap_with_auth,
 };
 pub use smtp::validate_envelope_address;
 pub use smtp::{probe_smtp_certificate, test_smtp, test_smtp_with_auth, SmtpAuth};

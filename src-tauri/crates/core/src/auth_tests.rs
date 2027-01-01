@@ -69,6 +69,23 @@ fn accept_identity_is_a_no_op_when_the_identity_already_matches() {
 }
 
 #[test]
+fn rekey_case_variant_updates_only_matching_case_variants() {
+    let auth = OAuthCredential::in_memory_microsoft_for_test(
+        "http://127.0.0.1/token",
+        Tokens {
+            access_token: "token".into(),
+            refresh_token: None,
+            expires_at: u64::MAX,
+        },
+    );
+    assert_eq!(auth.key(), "test@example.com");
+    assert!(auth.rekey_case_variant("other@example.com").is_ok());
+    assert_eq!(auth.key(), "test@example.com");
+    assert!(auth.rekey_case_variant("Test@Example.com").is_ok());
+    assert_eq!(auth.key(), "Test@Example.com");
+}
+
+#[test]
 fn authorization_request_uses_pkce_scopes_and_google_consent_parameters() {
     let auth = gmail_credential("work@example.com");
     let redirect = RedirectUrl::new("http://127.0.0.1:43210/oauth/callback".into()).unwrap();

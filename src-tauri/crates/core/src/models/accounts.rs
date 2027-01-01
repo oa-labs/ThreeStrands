@@ -13,6 +13,12 @@ pub struct AuthStatus {
     pub calendar_configured: bool,
     pub bundled_calendar: bool,
     pub env_override: bool,
+    /// A Microsoft Entra OAuth client (bundled/env or imported) is configured,
+    /// so an Outlook.com / Microsoft 365 IMAP account can sign in.
+    pub microsoft_oauth_configured: bool,
+    /// The built-in default Microsoft Entra client is present (compile-time
+    /// or `THREESTRANDS_MICROSOFT_CLIENT_ID` env).
+    pub bundled_microsoft: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -62,6 +68,13 @@ pub struct Account {
     /// True when the account's Gmail OAuth client is unavailable on this device.
     #[serde(default)]
     pub oauth_client_missing: bool,
+    /// How an IMAP account authenticates, populated on read from its saved
+    /// `imap_account_settings.auth_method`; `None` for Gmail accounts (and
+    /// IMAP accounts not yet set up here). Derived, like `label_model`: NOT
+    /// a stored column and NOT a settings-transfer field (the transfer
+    /// format carries `auth_method` inside the IMAP settings themselves).
+    #[serde(default)]
+    pub imap_auth_method: Option<crate::provider::imap::ImapAuthMethod>,
 }
 
 fn default_on_this_device() -> bool {

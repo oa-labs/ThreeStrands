@@ -32,7 +32,7 @@ pub(super) async fn run_account_change<T: Send + 'static>(
         .map_err(|error| AppError::message(format!("Account change interrupted: {error}")))?
 }
 
-fn record_mail_account_with(
+pub(super) fn record_mail_account_with(
     database: &Database,
     replicated: &crate::replicated_sync::ReplicatedSync,
     account: &Account,
@@ -86,6 +86,8 @@ pub(crate) async fn google_auth_status(state: State<'_, AppState>) -> AppResult<
         calendar_configured,
         bundled_calendar: state.auth_config.has_bundled_calendar(),
         env_override: state.auth_config.has_env_override(),
+        microsoft_oauth_configured: state.auth_config.has_microsoft_oauth(),
+        bundled_microsoft: state.auth_config.has_bundled_microsoft(),
     })
 }
 
@@ -156,11 +158,120 @@ pub(crate) async fn list_accounts(state: State<'_, AppState>) -> AppResult<Vec<A
                 if missing && account.on_this_device {
                     account.status = "needs_reauth".to_string();
                 }
+            } else {
+                enrich_microsoft_imap_account(&auth_config, account);
             }
         }
         Ok::<_, crate::db::DatabaseError>(accounts)
     })
     .await
+}
+
+/// Marks a Microsoft OAuth IMAP account whose Entra client is unavailable
+/// on this device (the IMAP counterpart of the Gmail branch in
+/// `list_accounts`): missing client, `needs_reauth` status when set up
+/// here, and the built-in client's display name when the account is bound
+/// to it implicitly. Password IMAP and Gmail accounts are untouched.
+fn enrich_microsoft_imap_account(auth_config: &auth::AuthConfig, account: &mut Account) {
+    if MailProviderKind::parse(&account.provider) != Some(MailProviderKind::Imap) {
+        return;
+    }
+    if account.imap_auth_method != Some(imap::ImapAuthMethod::MicrosoftOAuth) {
+        return;
+    }
+    let missing = auth_config
+        .microsoft_app_for(account.oauth_client_id.as_deref())
+        .is_err();
+    account.oauth_client_missing = missing;
+    if missing && account.on_this_device {
+        account.status = "needs_reauth".to_string();
+    }
+    if account.oauth_client_id.is_none()
+        && account.oauth_client_name.is_none()
+        && auth_config.has_bundled_microsoft()
+    {
+        account.oauth_client_name = Some("Built-in Microsoft OAuth client".to_string());
+    }
+}
+
+/// Plain-language setup errors for a Microsoft OAuth IMAP/SMTP test: an
+/// auth rejection must never be reported as a username/password problem
+/// (there is no password). Other categories keep the shared guidance.
+pub(super) fn microsoft_oauth_plain_language(error: &crate::provider::ProviderError) -> String {
+    match error {
+        crate::provider::ProviderError::ReauthenticationRequired(_)
+        | crate::provider::ProviderError::Authentication(_) => {
+            "The mail server rejected the Microsoft sign-in. Check that IMAP \
+             access is enabled for this account, or reconnect the account \
+             and try again."
+                .to_string()
+        }
+        other => imap::plain_language(other),
+    }
+}
+
+/// The wire credential for one saved IMAP account: its keychain password,
+/// or a freshly fetched Microsoft access token from its OAuth credential.
+pub(super) async fn imap_wire_auth_for_credential(
+    credential: &ImapCredential,
+    username: &str,
+) -> AppResult<imap::ImapWireAuth> {
+    match credential.oauth_credential() {
+        Some(oauth) => {
+            let token = oauth.access_token().await.map_err(|error| match error {
+                auth::AccessTokenError::ReauthenticationRequired(message) => {
+                    AppError::message(format!(
+                        "Microsoft sign-in needs attention: {message} Reconnect the account to continue."
+                    ))
+                }
+                auth::AccessTokenError::Transient(message) => AppError::message(format!(
+                    "Could not refresh Microsoft sign-in. Try again in a moment. ({message})"
+                )),
+            })?;
+            Ok(imap::ImapWireAuth::oauth(username.to_string(), token))
+        }
+        None => Ok(imap::ImapWireAuth::password(
+            username.to_string(),
+            credential.load()?.imap,
+        )),
+    }
+}
+
+/// Open an authenticated IMAP session for a saved account, password or
+/// Microsoft OAuth alike, from its stored pinned settings. Shared by
+/// mailbox discovery and the mapping commit's Archive creation.
+pub(super) async fn open_saved_imap_session(
+    database: &std::sync::Arc<Database>,
+    auth_config: &auth::AuthConfig,
+    email: &str,
+    settings: &imap::ImapAccountSettings,
+) -> AppResult<imap::ConnectedSession> {
+    let database_for_client = database.clone();
+    let email_for_client = email.to_string();
+    let client_id =
+        run_database_task(move || database_for_client.account_oauth_client_id(&email_for_client))
+            .await?;
+    let auth = auth_config.imap_account_for(email, settings.auth_method, client_id.as_deref())?;
+    let AccountAuth::Imap(credential) = &auth else {
+        return Err("expected an IMAP credential for an IMAP account".into());
+    };
+    match settings.auth_method {
+        imap::ImapAuthMethod::Password => {
+            let credential = credential.clone();
+            let password = run_database_task(move || Ok::<_, String>(credential.load()?.imap))
+                .await
+                .map_err(AppError::from)?;
+            imap::connect_with_settings(settings, &password)
+                .await
+                .map_err(|error| AppError::message(imap::plain_language(&error)))
+        }
+        imap::ImapAuthMethod::MicrosoftOAuth => {
+            let wire = imap_wire_auth_for_credential(credential, &settings.imap_username).await?;
+            imap::connect_with_settings_and_auth(settings, &wire)
+                .await
+                .map_err(|error| AppError::message(microsoft_oauth_plain_language(&error)))
+        }
+    }
 }
 
 /// Signs in a new mail account through `provider`'s OAuth flow. Callers
@@ -473,7 +584,7 @@ fn save_tested_imap_settings(
         auth_method: imap::ImapAuthMethod::Password,
     };
 
-    Ok(database.adopt_tested_imap_account(&request.email, &settings)?)
+    Ok(database.adopt_tested_imap_account_with_client(&request.email, &settings, None)?)
 }
 
 /// Discover a set-up IMAP account's mailboxes and propose a special-use
@@ -488,24 +599,18 @@ pub(crate) async fn discover_imap_mailboxes(
     email: String,
     state: State<'_, AppState>,
 ) -> AppResult<imap::MailboxMapping> {
-    let (settings, password) = {
+    let settings = {
         let database = state.database.clone();
         let email_for_reads = email.clone();
         run_database_task(move || -> AppResult<_> {
-            let settings = database
+            Ok(database
                 .imap_account_settings(&email_for_reads)?
-                .ok_or_else(|| "This account has no saved IMAP settings.".to_string())?;
-            // The password lives only in the keychain.
-            let password = crate::auth::ImapCredential::for_account(&email_for_reads)
-                .load()?
-                .imap;
-            Ok((settings, password))
+                .ok_or_else(|| "This account has no saved IMAP settings.".to_string())?)
         })
         .await?
     };
-    let session = imap::connect_with_settings(&settings, &password)
-        .await
-        .map_err(|error| AppError::message(imap::plain_language(&error)))?;
+    let session =
+        open_saved_imap_session(&state.database, &state.auth_config, &email, &settings).await?;
     let store = imap::ImapStateStore::new(state.database.clone(), email.clone());
     let mapping: AppResult<imap::MailboxMapping> =
         imap::with_session(session, |mut session| async move {
@@ -616,20 +721,13 @@ pub(crate) async fn commit_imap_mailbox_mapping(
     if commit.archive_choice().is_err() {
         // Never trust a frontend discovery hint to relax the mapping contract.
         // Re-check the live capability and the catalog's standard \All role.
-        let password = {
-            let email_for_password = commit.email.clone();
-            run_database_task(move || -> AppResult<String> {
-                Ok(
-                    crate::auth::ImapCredential::for_account(&email_for_password)
-                        .load()?
-                        .imap,
-                )
-            })
-            .await?
-        };
-        let session = imap::connect_with_settings(&settings, &password)
-            .await
-            .map_err(|error| AppError::message(imap::plain_language(&error)))?;
+        let session = open_saved_imap_session(
+            &state.database,
+            &state.auth_config,
+            &commit.email,
+            &settings,
+        )
+        .await?;
         let store = imap::ImapStateStore::new(state.database.clone(), &commit.email);
         let (checked, label_archive) = imap::with_session(session, |mut session| async move {
             let session = &mut *session;
@@ -660,20 +758,13 @@ pub(crate) async fn commit_imap_mailbox_mapping(
         .as_deref()
         .is_some_and(|name| !name.is_empty())
     {
-        let password = {
-            let email_for_password = commit.email.clone();
-            run_database_task(move || -> AppResult<String> {
-                Ok(
-                    crate::auth::ImapCredential::for_account(&email_for_password)
-                        .load()?
-                        .imap,
-                )
-            })
-            .await?
-        };
-        let session = imap::connect_with_settings(&settings, &password)
-            .await
-            .map_err(|error| AppError::message(imap::plain_language(&error)))?;
+        let session = open_saved_imap_session(
+            &state.database,
+            &state.auth_config,
+            &commit.email,
+            &settings,
+        )
+        .await?;
         imap::with_session(session, |mut session| async move {
             let session = &mut *session;
             imap::create_mailbox_tolerant(session, archive)
@@ -695,22 +786,25 @@ pub(crate) async fn finish_imap_account_setup(
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> AppResult<()> {
-    let provider = {
+    let (auth_method, client_id) = {
         let database = state.database.clone();
         let email_for_check = email.clone();
-        run_database_task(move || -> AppResult<MailProviderKind> {
+        run_database_task(move || -> AppResult<_> {
             let provider = catalogued_mail_provider(&database, &email_for_check)?;
             if provider != MailProviderKind::Imap {
                 return Err("This account is not an IMAP account.".into());
             }
-            if database.imap_account_settings(&email_for_check)?.is_none() {
-                return Err("This account has no saved IMAP settings.".into());
-            }
-            Ok(provider)
+            let settings = database
+                .imap_account_settings(&email_for_check)?
+                .ok_or_else(|| "This account has no saved IMAP settings.".to_string())?;
+            let client_id = database.account_oauth_client_id(&email_for_check)?;
+            Ok((settings.auth_method, client_id))
         })
         .await?
     };
-    let auth = state.auth_config.mail_account(provider, &email)?;
+    let auth = state
+        .auth_config
+        .imap_account_for(&email, auth_method, client_id.as_deref())?;
     register_finished_imap_account(&state.accounts, email, || {
         spawn_synced_account(state.database.clone(), auth, true, app)
     })
@@ -921,6 +1015,7 @@ pub(crate) struct ImapConnectionSettings {
     smtp_username: String,
     imap_certificate_pinned: bool,
     smtp_certificate_pinned: bool,
+    auth_method: imap::ImapAuthMethod,
 }
 
 impl From<&imap::ImapAccountSettings> for ImapConnectionSettings {
@@ -940,6 +1035,7 @@ impl From<&imap::ImapAccountSettings> for ImapConnectionSettings {
             smtp_certificate_pinned: settings
                 .pinned_for(&settings.smtp_host, settings.smtp_port)
                 .is_some(),
+            auth_method: settings.auth_method,
         }
     }
 }
@@ -1134,47 +1230,103 @@ async fn update_imap_connection_internal(
         .password
         .clone()
         .filter(|password| !password.is_empty());
+    let is_microsoft_oauth = previous.auth_method == imap::ImapAuthMethod::MicrosoftOAuth;
     // Save through the credential the restarted account will use, so its
-    // cache holds the new password rather than a stale one.
-    let auth = state
-        .auth_config
-        .mail_account(MailProviderKind::Imap, &email)?;
+    // cache holds the new password rather than a stale one. A Microsoft
+    // OAuth account restarts on its OAuth credential instead: server/pin
+    // updates test with the stored token and never write a password.
+    let auth = if is_microsoft_oauth {
+        let database = state.database.clone();
+        let email_for_client = email.clone();
+        let client_id =
+            run_database_task(move || database.account_oauth_client_id(&email_for_client)).await?;
+        state.auth_config.imap_account_for(
+            &email,
+            imap::ImapAuthMethod::MicrosoftOAuth,
+            client_id.as_deref(),
+        )?
+    } else {
+        state
+            .auth_config
+            .mail_account(MailProviderKind::Imap, &email)?
+    };
     let AccountAuth::Imap(credential) = &auth else {
         return Err("expected an IMAP credential for an IMAP account".into());
     };
     let credential = credential.clone();
     credential.prime().await;
-    let saved_password = {
-        let credential_for_load = credential.clone();
-        run_database_task(move || Ok::<_, String>(credential_for_load.load().ok())).await?
-    };
-    let password = match &new_password {
-        Some(password) => ImapPassword {
-            imap: password.clone(),
-            smtp: None,
-        },
-        None => saved_password
-            .clone()
-            .ok_or_else(|| "Enter your password to reconnect this account.".to_string())?,
-    };
-    test_imap_and_smtp(
-        MailServerProbe {
-            host: &update.imap_host,
-            port: update.imap_port,
-            security: update.imap_security,
-            pin: imap_pin,
-            username: &update.imap_username,
-        },
-        MailServerProbe {
-            host: &update.smtp_host,
-            port: update.smtp_port,
-            security: update.smtp_security,
-            pin: smtp_pin,
-            username: &update.smtp_username,
-        },
-        &password,
-    )
-    .await?;
+    let mut saved_password: Option<ImapPassword> = None;
+    let mut effective_password: Option<ImapPassword> = None;
+    if is_microsoft_oauth {
+        let oauth = credential
+            .oauth_credential()
+            .ok_or_else(|| "expected a Microsoft OAuth credential for this account".to_string())?;
+        let token = oauth.access_token().await.map_err(|error| match error {
+            auth::AccessTokenError::ReauthenticationRequired(message) => AppError::message(
+                format!("Microsoft sign-in needs attention: {message} Reconnect the account to continue."),
+            ),
+            auth::AccessTokenError::Transient(message) => AppError::message(format!(
+                "Could not refresh Microsoft sign-in. Try again in a moment. ({message})"
+            )),
+        })?;
+        let oauth_error = |error: crate::provider::ProviderError| {
+            AppError::message(microsoft_oauth_plain_language(&error))
+        };
+        imap::test_imap_with_auth(
+            &update.imap_host,
+            update.imap_port,
+            update.imap_security,
+            imap_pin,
+            &imap::ImapWireAuth::oauth(update.imap_username.clone(), token.clone()),
+        )
+        .await
+        .map_err(oauth_error)?;
+        imap::test_smtp_with_auth(
+            &update.smtp_host,
+            update.smtp_port,
+            update.smtp_security,
+            smtp_pin,
+            &imap::SmtpAuth::OAuth {
+                username: update.smtp_username.clone(),
+                access_token: token,
+            },
+        )
+        .await
+        .map_err(oauth_error)?;
+    } else {
+        saved_password = {
+            let credential_for_load = credential.clone();
+            run_database_task(move || Ok::<_, String>(credential_for_load.load().ok())).await?
+        };
+        let password = match &new_password {
+            Some(password) => ImapPassword {
+                imap: password.clone(),
+                smtp: None,
+            },
+            None => saved_password
+                .clone()
+                .ok_or_else(|| "Enter your password to reconnect this account.".to_string())?,
+        };
+        test_imap_and_smtp(
+            MailServerProbe {
+                host: &update.imap_host,
+                port: update.imap_port,
+                security: update.imap_security,
+                pin: imap_pin,
+                username: &update.imap_username,
+            },
+            MailServerProbe {
+                host: &update.smtp_host,
+                port: update.smtp_port,
+                security: update.smtp_security,
+                pin: smtp_pin,
+                username: &update.smtp_username,
+            },
+            &password,
+        )
+        .await?;
+        effective_password = Some(password);
+    }
 
     let settings = merge_imap_connection_update(previous.clone(), &update, imap_pin, smtp_pin);
     let _guard = state.correspondence.gate.write().await;
@@ -1193,7 +1345,10 @@ async fn update_imap_connection_internal(
         run_database_task(move || -> AppResult<Account> {
             persist_with_imap_password(
                 &credential,
-                new_password.as_ref().map(|_| &password),
+                new_password
+                    .as_ref()
+                    .map(|_| effective_password.as_ref())
+                    .flatten(),
                 saved_password.as_ref(),
                 || {
                     database
@@ -1237,6 +1392,29 @@ pub(crate) async fn remove_account(email: String, app: tauri::AppHandle) -> AppR
     .await
 }
 
+/// The credential to disconnect when a removed account has no live
+/// registry entry: the Microsoft OAuth credential for a Microsoft IMAP
+/// account (so its scoped keychain token is deleted), else the account's
+/// usual mail credential.
+fn removal_auth_fallback(
+    auth_config: &auth::AuthConfig,
+    provider: MailProviderKind,
+    email: &str,
+    imap_auth_method: Option<imap::ImapAuthMethod>,
+    client_id: Option<&str>,
+) -> Option<AccountAuth> {
+    if provider == MailProviderKind::Imap
+        && imap_auth_method == Some(imap::ImapAuthMethod::MicrosoftOAuth)
+    {
+        return auth_config
+            .imap_account_for(email, imap::ImapAuthMethod::MicrosoftOAuth, client_id)
+            .ok();
+    }
+    auth_config
+        .mail_account_with_client(provider, email, client_id)
+        .ok()
+}
+
 async fn remove_account_internal(
     email: String,
     state: State<'_, AppState>,
@@ -1244,7 +1422,7 @@ async fn remove_account_internal(
     remove_catalog: bool,
 ) -> AppResult<()> {
     let _guard = state.correspondence.gate.write().await;
-    let (provider, mail_client_id, calendar_client_id, removes_everywhere) = {
+    let (provider, mail_client_id, calendar_client_id, removes_everywhere, imap_auth_method) = {
         let database = state.database.clone();
         let email_for_reads = email.clone();
         run_database_task(move || -> AppResult<_> {
@@ -1252,19 +1430,28 @@ async fn remove_account_internal(
             let mail_client_id = database.account_oauth_client_id(&email_for_reads)?;
             let calendar_client_id = database.calendar_account_oauth_client_id(&email_for_reads)?;
             let removes_everywhere = remove_catalog || !database.cross_device_sync_enrolled()?;
+            let imap_auth_method = database
+                .imap_account_settings(&email_for_reads)?
+                .map(|settings| settings.auth_method);
             Ok((
                 provider,
                 mail_client_id,
                 calendar_client_id,
                 removes_everywhere,
+                imap_auth_method,
             ))
         })
         .await?
     };
-    let fallback = state
-        .auth_config
-        .mail_account_with_client(provider, &email, mail_client_id.as_deref())
-        .ok();
+    let is_microsoft_imap = provider == MailProviderKind::Imap
+        && imap_auth_method == Some(imap::ImapAuthMethod::MicrosoftOAuth);
+    let fallback = removal_auth_fallback(
+        &state.auth_config,
+        provider,
+        &email,
+        imap_auth_method,
+        mail_client_id.as_deref(),
+    );
     // Sign out at Google before anything else changes, so a failed
     // revocation leaves the account intact and retryable instead of
     // discarding a refresh token that still works. Removing it from this
@@ -1329,6 +1516,12 @@ async fn remove_account_internal(
         None => match fallback {
             Some(auth) => auth.disconnect(),
             None if provider == MailProviderKind::Gmail => {
+                auth::delete_mail_oauth_keychain_entry(&email, mail_client_id.as_deref())
+            }
+            // The Entra client may be gone from this device, so no
+            // credential could be resolved — delete the scoped entry
+            // directly so no Microsoft token is orphaned.
+            None if is_microsoft_imap => {
                 auth::delete_mail_oauth_keychain_entry(&email, mail_client_id.as_deref())
             }
             None => Ok(()),
@@ -1527,19 +1720,45 @@ pub(crate) async fn reconnect_account(
     .await
 }
 
+/// The credential a reconnect authorizes against: for a Microsoft OAuth
+/// IMAP account its Entra credential (same-client or replacement client
+/// alike), otherwise the provider's usual mail credential.
+fn reconnect_auth(
+    auth_config: &auth::AuthConfig,
+    provider: MailProviderKind,
+    email: &str,
+    imap_auth_method: Option<imap::ImapAuthMethod>,
+    client_id: Option<&str>,
+) -> Result<AccountAuth, String> {
+    if provider == MailProviderKind::Imap
+        && imap_auth_method == Some(imap::ImapAuthMethod::MicrosoftOAuth)
+    {
+        return auth_config.imap_account_for(
+            email,
+            imap::ImapAuthMethod::MicrosoftOAuth,
+            client_id,
+        );
+    }
+    auth_config.mail_account_with_client(provider, email, client_id)
+}
+
 async fn reconnect_account_internal(
     email: String,
     oauth_client_id: Option<String>,
     state: State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> AppResult<Account> {
-    let (provider, current_client_id) = {
+    let (provider, current_client_id, imap_auth_method) = {
         let database = state.database.clone();
         let email_for_reads = email.clone();
         run_database_task(move || -> AppResult<_> {
+            let auth_method = database
+                .imap_account_settings(&email_for_reads)?
+                .map(|settings| settings.auth_method);
             Ok((
                 catalogued_mail_provider(&database, &email_for_reads)?,
                 database.account_oauth_client_id(&email_for_reads)?,
+                auth_method,
             ))
         })
         .await?
@@ -1555,9 +1774,11 @@ async fn reconnect_account_internal(
     let target_client_id = requested_client_id.or_else(|| current_client_id.clone());
 
     if replacing_client {
-        let new_auth = state.auth_config.mail_account_with_client(
+        let new_auth = reconnect_auth(
+            &state.auth_config,
             provider,
             &email,
+            imap_auth_method,
             target_client_id.as_deref(),
         )?;
         authorize_interactively(&state, new_auth.require_oauth_credential()?).await?;
@@ -1572,6 +1793,19 @@ async fn reconnect_account_internal(
         if let Some(service) = &old_service {
             service.retire().await;
         }
+        let cleanup_failed_replacement = || {
+            if auth::scoped_keychain_account(&email, target_client_id.as_deref())
+                != auth::scoped_keychain_account(&email, current_client_id.as_deref())
+            {
+                log_failure(
+                    "discarding unused replacement mail token",
+                    auth::delete_mail_oauth_keychain_entry(&email, target_client_id.as_deref()),
+                );
+            }
+            if let Some(service) = &old_service {
+                service.resume();
+            }
+        };
         let account = {
             let database = state.database.clone();
             let email_for_adopt = email.clone();
@@ -1587,9 +1821,7 @@ async fn reconnect_account_internal(
             {
                 Ok(account) => account,
                 Err(error) => {
-                    if let Some(service) = &old_service {
-                        service.resume();
-                    }
+                    cleanup_failed_replacement();
                     return Err(error);
                 }
             }
@@ -1597,8 +1829,26 @@ async fn reconnect_account_internal(
         {
             let database = state.database.clone();
             let email_for_identity = email.clone();
-            run_database_task(move || database.ensure_compose_identity(&email_for_identity))
-                .await?;
+            if let Err(error) =
+                run_database_task(move || database.ensure_compose_identity(&email_for_identity))
+                    .await
+            {
+                let database = state.database.clone();
+                let email_for_restore = email.clone();
+                let previous_client = current_client_id.clone();
+                log_failure(
+                    "restoring previous OAuth client after failed reconnect",
+                    run_database_task(move || {
+                        Ok::<_, AppError>(database.set_account_oauth_client(
+                            &email_for_restore,
+                            previous_client.as_deref(),
+                        )?)
+                    })
+                    .await,
+                );
+                cleanup_failed_replacement();
+                return Err(error);
+            }
         }
         let service = {
             let mut accounts = state.accounts.lock().await;
@@ -1614,7 +1864,7 @@ async fn reconnect_account_internal(
             != auth::scoped_keychain_account(&email, target_client_id.as_deref())
         {
             log_failure(
-                "clearing replaced Google mail token",
+                "clearing replaced mail token",
                 auth::delete_mail_oauth_keychain_entry(&email, current_client_id.as_deref()),
             );
         }
@@ -1629,9 +1879,11 @@ async fn reconnect_account_internal(
         return Ok(account);
     }
 
-    let fallback = state.auth_config.mail_account_with_client(
+    let fallback = reconnect_auth(
+        &state.auth_config,
         provider,
         &email,
+        imap_auth_method,
         target_client_id.as_deref(),
     )?;
     let auth = match state.accounts.lock().await.get(&email) {
@@ -2320,5 +2572,315 @@ mod imap_setup_tests {
             .unwrap();
         assert_eq!(saved.archive_mailbox, None);
         assert_eq!(saved.mailbox_overrides["all"], "Everything");
+    }
+
+    fn microsoft_settings(email: &str) -> super::imap::ImapAccountSettings {
+        super::imap::ImapAccountSettings {
+            imap_host: "outlook.office365.com".into(),
+            imap_port: 993,
+            imap_security: super::imap::SecurityMode::ImplicitTls,
+            imap_username: email.into(),
+            smtp_host: "smtp.office365.com".into(),
+            smtp_port: 587,
+            smtp_security: super::imap::SecurityMode::StartTls,
+            smtp_username: email.into(),
+            mailbox_overrides: Default::default(),
+            archive_mailbox: None,
+            label_storage: super::imap::LabelStorage::Keywords,
+            label_container: None,
+            identities: vec![super::imap::Identity {
+                address: email.into(),
+                display_name: None,
+                ..Default::default()
+            }],
+            pinned_fingerprints: Default::default(),
+            server_saves_sent: false,
+            attachment_download_mode: Default::default(),
+            auth_method: super::imap::ImapAuthMethod::MicrosoftOAuth,
+        }
+    }
+
+    #[test]
+    fn list_enrichment_flags_a_missing_entra_client_and_names_the_builtin() {
+        let database = Database::open_memory();
+        database
+            .adopt_mail_account_with_client(
+                "org@example.com",
+                MailProviderKind::Imap,
+                Some("org-client"),
+            )
+            .unwrap();
+        database
+            .save_imap_account_settings("org@example.com", &microsoft_settings("org@example.com"))
+            .unwrap();
+        database
+            .adopt_mail_account_with_client("builtin@example.com", MailProviderKind::Imap, None)
+            .unwrap();
+        database
+            .save_imap_account_settings(
+                "builtin@example.com",
+                &microsoft_settings("builtin@example.com"),
+            )
+            .unwrap();
+        let config = AuthConfig::microsoft_for_test();
+
+        let mut org = database.get_account("org@example.com").unwrap().unwrap();
+        assert_eq!(
+            org.imap_auth_method,
+            Some(super::imap::ImapAuthMethod::MicrosoftOAuth)
+        );
+        super::enrich_microsoft_imap_account(&config, &mut org);
+        assert!(org.oauth_client_missing);
+        assert_eq!(org.status, "needs_reauth");
+
+        config
+            .register_microsoft_client("org-client".into(), "contoso.onmicrosoft.com")
+            .unwrap();
+        let mut org = database.get_account("org@example.com").unwrap().unwrap();
+        super::enrich_microsoft_imap_account(&config, &mut org);
+        assert!(!org.oauth_client_missing);
+        assert_eq!(org.status, "connected");
+
+        let mut builtin = database
+            .get_account("builtin@example.com")
+            .unwrap()
+            .unwrap();
+        super::enrich_microsoft_imap_account(&config, &mut builtin);
+        assert!(!builtin.oauth_client_missing);
+        assert_eq!(
+            builtin.oauth_client_name.as_deref(),
+            Some("Built-in Microsoft OAuth client")
+        );
+
+        // A password IMAP account is never flagged.
+        let request = imap_setup_request();
+        super::save_tested_imap_settings(&database, &request, None, None).unwrap();
+        let mut password = database.get_account(&request.email).unwrap().unwrap();
+        assert_eq!(
+            password.imap_auth_method,
+            Some(super::imap::ImapAuthMethod::Password)
+        );
+        super::enrich_microsoft_imap_account(&config, &mut password);
+        assert!(!password.oauth_client_missing);
+        assert_eq!(password.status, "connected");
+    }
+
+    #[test]
+    fn reconnect_resolves_microsoft_credentials_for_same_and_replacement_clients() {
+        let config = AuthConfig::microsoft_for_test();
+        config
+            .register_microsoft_client("client-a".into(), "contoso.onmicrosoft.com")
+            .unwrap();
+        config
+            .register_microsoft_client("client-b".into(), "fabrikam.onmicrosoft.com")
+            .unwrap();
+        let method = Some(super::imap::ImapAuthMethod::MicrosoftOAuth);
+
+        let same = super::reconnect_auth(
+            &config,
+            MailProviderKind::Imap,
+            "org@example.com",
+            method,
+            Some("client-a"),
+        )
+        .unwrap();
+        assert!(same.credential().is_some());
+        assert_eq!(same.key(), "org@example.com");
+
+        let replacement = super::reconnect_auth(
+            &config,
+            MailProviderKind::Imap,
+            "org@example.com",
+            method,
+            Some("client-b"),
+        )
+        .unwrap();
+        assert!(replacement.credential().is_some());
+        assert_eq!(
+            crate::auth::scoped_keychain_account("org@example.com", Some("client-b")),
+            "org@example.com|client-b"
+        );
+
+        assert!(super::reconnect_auth(
+            &config,
+            MailProviderKind::Imap,
+            "org@example.com",
+            method,
+            Some("missing"),
+        )
+        .is_err());
+        // Bundled (unbound) resolves through the built-in client.
+        assert!(super::reconnect_auth(
+            &config,
+            MailProviderKind::Imap,
+            "org@example.com",
+            method,
+            None
+        )
+        .unwrap()
+        .credential()
+        .is_some());
+        // Password IMAP keeps its password credential (no OAuth leg).
+        let password = super::reconnect_auth(
+            &config,
+            MailProviderKind::Imap,
+            "org@example.com",
+            Some(super::imap::ImapAuthMethod::Password),
+            None,
+        )
+        .unwrap();
+        assert!(password.credential().is_none());
+    }
+
+    #[test]
+    fn removal_fallback_resolves_the_scoped_microsoft_credential() {
+        let config = AuthConfig::microsoft_for_test();
+        config
+            .register_microsoft_client("client-a".into(), "contoso.onmicrosoft.com")
+            .unwrap();
+        let method = Some(super::imap::ImapAuthMethod::MicrosoftOAuth);
+
+        let fallback = super::removal_auth_fallback(
+            &config,
+            MailProviderKind::Imap,
+            "org@example.com",
+            method,
+            Some("client-a"),
+        )
+        .expect("a registered Microsoft client resolves");
+        assert!(
+            fallback.credential().is_some(),
+            "disconnect deletes the scoped Microsoft token"
+        );
+
+        assert!(
+            super::removal_auth_fallback(
+                &config,
+                MailProviderKind::Imap,
+                "org@example.com",
+                method,
+                Some("missing"),
+            )
+            .is_none(),
+            "an unresolvable client falls back to the scoped keychain delete in remove_account"
+        );
+
+        let password = super::removal_auth_fallback(
+            &config,
+            MailProviderKind::Imap,
+            "org@example.com",
+            Some(super::imap::ImapAuthMethod::Password),
+            None,
+        )
+        .expect("password IMAP resolves its usual credential");
+        assert!(password.credential().is_none());
+    }
+
+    #[test]
+    fn connection_settings_carry_the_auth_method_and_updates_keep_it() {
+        let database = Database::open_memory();
+        let request = imap_setup_request();
+        super::save_tested_imap_settings(&database, &request, None, None).unwrap();
+        let password_settings = database
+            .imap_account_settings(&request.email)
+            .unwrap()
+            .unwrap();
+        let json =
+            serde_json::to_value(super::ImapConnectionSettings::from(&password_settings)).unwrap();
+        assert_eq!(json["authMethod"], "password");
+
+        let mut ms_settings = microsoft_settings("org@example.com");
+        ms_settings.imap_host = "incoming.example.com".into();
+        ms_settings.smtp_host = "outgoing.example.com".into();
+        let json = serde_json::to_value(super::ImapConnectionSettings::from(&ms_settings)).unwrap();
+        assert_eq!(json["authMethod"], "microsoft_oauth");
+
+        let update = connection_update(serde_json::json!({ "imapPort": 1143 }));
+        let merged = super::merge_imap_connection_update(ms_settings, &update, None, None);
+        assert_eq!(
+            merged.auth_method,
+            super::imap::ImapAuthMethod::MicrosoftOAuth
+        );
+    }
+
+    #[test]
+    fn auth_status_carries_microsoft_oauth_flags() {
+        let status = crate::models::AuthStatus {
+            configured: false,
+            connected: false,
+            calendar_connected: false,
+            gmail_configured: false,
+            calendar_configured: false,
+            bundled_calendar: false,
+            env_override: false,
+            microsoft_oauth_configured: true,
+            bundled_microsoft: true,
+        };
+        let json = serde_json::to_value(&status).unwrap();
+        assert_eq!(json["microsoftOauthConfigured"], true);
+        assert_eq!(json["bundledMicrosoft"], true);
+    }
+
+    #[tokio::test]
+    async fn open_saved_imap_session_refuses_missing_entra_client_without_network() {
+        let database = std::sync::Arc::new(Database::open_memory());
+        let settings = microsoft_settings("org@example.com");
+        database
+            .adopt_tested_imap_account_with_client(
+                "org@example.com",
+                &settings,
+                Some("missing-client"),
+            )
+            .unwrap();
+        assert_eq!(
+            database
+                .account_oauth_client_id("org@example.com")
+                .unwrap()
+                .as_deref(),
+            Some("missing-client")
+        );
+        let error = match super::open_saved_imap_session(
+            &database,
+            &AuthConfig::default(),
+            "org@example.com",
+            &settings,
+        )
+        .await
+        {
+            Ok(_) => panic!("missing Entra client must fail before opening a session"),
+            Err(error) => error.to_string(),
+        };
+        assert!(
+            error.contains("Microsoft") || error.contains("client") || error.contains("Entra"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn switching_microsoft_oauth_imap_to_password_clears_oauth_client_binding() {
+        let database = Database::open_memory();
+        let request = imap_setup_request();
+        let ms = microsoft_settings(&request.email);
+        database
+            .adopt_tested_imap_account_with_client(&request.email, &ms, Some("org-client"))
+            .unwrap();
+        assert_eq!(
+            database
+                .account_oauth_client_id(&request.email)
+                .unwrap()
+                .as_deref(),
+            Some("org-client")
+        );
+
+        super::save_tested_imap_settings(&database, &request, None, None).unwrap();
+        assert_eq!(
+            database.account_oauth_client_id(&request.email).unwrap(),
+            None
+        );
+        let saved = database
+            .imap_account_settings(&request.email)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.auth_method, super::imap::ImapAuthMethod::Password);
     }
 }

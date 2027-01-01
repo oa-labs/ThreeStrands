@@ -75,18 +75,42 @@ pub fn startup_account_credentials(
                     );
                     None
                 })?;
-            match provider {
-                crate::models::MailProviderKind::Gmail => {}
-                crate::models::MailProviderKind::Imap => {}
-            }
-            let auth = crate::log_failure(
-                "starting a catalogued account",
-                auth_config.mail_account_with_client(
-                    provider,
-                    &account.email,
-                    account.oauth_client_id.as_deref(),
-                ),
-            )?;
+            let auth = match provider {
+                crate::models::MailProviderKind::Gmail => crate::log_failure(
+                    "starting a catalogued account",
+                    auth_config.mail_account_with_client(
+                        provider,
+                        &account.email,
+                        account.oauth_client_id.as_deref(),
+                    ),
+                )?,
+                crate::models::MailProviderKind::Imap => {
+                    let is_microsoft_oauth = crate::log_failure(
+                        "reading IMAP auth method at startup",
+                        database.imap_account_settings(&account.email),
+                    )?
+                    .is_some_and(|settings| {
+                        settings.auth_method
+                            == crate::provider::imap::ImapAuthMethod::MicrosoftOAuth
+                    });
+                    let result = if is_microsoft_oauth {
+                        auth_config.imap_account_for(
+                            &account.email,
+                            crate::provider::imap::ImapAuthMethod::MicrosoftOAuth,
+                            account.oauth_client_id.as_deref(),
+                        )
+                    } else {
+                        auth_config.mail_account_with_client(
+                            provider,
+                            &account.email,
+                            account.oauth_client_id.as_deref(),
+                        )
+                    };
+                    // A missing Entra client on this device skips just this
+                    // account (matching Gmail); it never blocks startup.
+                    crate::log_failure("starting a catalogued account", result)?
+                }
+            };
             Some((account.email, auth))
         })
         .collect()

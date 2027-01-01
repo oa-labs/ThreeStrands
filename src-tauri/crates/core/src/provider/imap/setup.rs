@@ -77,6 +77,24 @@ pub async fn connect_with_settings(
     connection::connect(&config, &settings.imap_username, password).await
 }
 
+/// [`connect_with_settings`] with either credential kind, for a saved
+/// Microsoft OAuth account: the caller supplies the wire auth (password, or
+/// OAuth with a freshly fetched access token) built from the account's
+/// credential. TLS and pinning are identical — no plaintext path.
+pub async fn connect_with_settings_and_auth(
+    settings: &crate::provider::imap::ImapAccountSettings,
+    auth: &crate::provider::imap::connection::ImapWireAuth,
+) -> Result<connection::ConnectedSession, ProviderError> {
+    let pinned = settings.pinned_for(&settings.imap_host, settings.imap_port);
+    let config = ConnectionConfig {
+        host: settings.imap_host.clone(),
+        port: settings.imap_port,
+        tls_mode: settings.imap_security.tls_mode(),
+        pinned_fingerprint: pinned,
+    };
+    connection::connect_with_auth(&config, auth).await
+}
+
 /// Probe the IMAP server's certificate without logging in, for the cert-trust
 /// step. Thin pass-through to the connection layer so the command module has
 /// one import surface.
