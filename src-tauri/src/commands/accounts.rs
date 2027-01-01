@@ -1793,6 +1793,19 @@ async fn reconnect_account_internal(
         if let Some(service) = &old_service {
             service.retire().await;
         }
+        let cleanup_failed_replacement = || {
+            if auth::scoped_keychain_account(&email, target_client_id.as_deref())
+                != auth::scoped_keychain_account(&email, current_client_id.as_deref())
+            {
+                log_failure(
+                    "discarding unused replacement mail token",
+                    auth::delete_mail_oauth_keychain_entry(&email, target_client_id.as_deref()),
+                );
+            }
+            if let Some(service) = &old_service {
+                service.resume();
+            }
+        };
         let account = {
             let database = state.database.clone();
             let email_for_adopt = email.clone();
@@ -1808,9 +1821,7 @@ async fn reconnect_account_internal(
             {
                 Ok(account) => account,
                 Err(error) => {
-                    if let Some(service) = &old_service {
-                        service.resume();
-                    }
+                    cleanup_failed_replacement();
                     return Err(error);
                 }
             }
@@ -1818,8 +1829,13 @@ async fn reconnect_account_internal(
         {
             let database = state.database.clone();
             let email_for_identity = email.clone();
-            run_database_task(move || database.ensure_compose_identity(&email_for_identity))
-                .await?;
+            if let Err(error) =
+                run_database_task(move || database.ensure_compose_identity(&email_for_identity))
+                    .await
+            {
+                cleanup_failed_replacement();
+                return Err(error);
+            }
         }
         let service = {
             let mut accounts = state.accounts.lock().await;

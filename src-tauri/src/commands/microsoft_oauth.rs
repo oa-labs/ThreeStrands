@@ -98,6 +98,10 @@ fn delete_microsoft_oauth_client_with(
     Ok(())
 }
 
+#[expect(
+    dead_code,
+    reason = "registered in commands/desktop.rs alongside frontend callers in threestrands-s2s.5"
+)]
 #[tauri::command]
 pub(crate) async fn list_microsoft_oauth_clients(
     state: State<'_, AppState>,
@@ -106,6 +110,10 @@ pub(crate) async fn list_microsoft_oauth_clients(
     run_database_task(move || list_microsoft_oauth_clients_with(&database)).await
 }
 
+#[expect(
+    dead_code,
+    reason = "registered in commands/desktop.rs alongside frontend callers in threestrands-s2s.5"
+)]
 #[tauri::command]
 pub(crate) async fn save_microsoft_oauth_client(
     client_id: String,
@@ -127,6 +135,10 @@ pub(crate) async fn save_microsoft_oauth_client(
     .await
 }
 
+#[expect(
+    dead_code,
+    reason = "registered in commands/desktop.rs alongside frontend callers in threestrands-s2s.5"
+)]
 #[tauri::command]
 pub(crate) async fn rename_microsoft_oauth_client(
     client_id: String,
@@ -140,6 +152,10 @@ pub(crate) async fn rename_microsoft_oauth_client(
     .await
 }
 
+#[expect(
+    dead_code,
+    reason = "registered in commands/desktop.rs alongside frontend callers in threestrands-s2s.5"
+)]
 #[tauri::command]
 pub(crate) async fn delete_microsoft_oauth_client(
     client_id: String,
@@ -252,6 +268,13 @@ pub(super) async fn connect_microsoft_imap_account_with_credential(
     oauth_client_id: Option<&str>,
     servers: &ResolvedMicrosoftServers,
 ) -> AppResult<Account> {
+    let discard_and_fail = |credential: &OAuthCredential, error: AppError| {
+        log_failure(
+            "discarding Microsoft sign-in after a failed connection test",
+            credential.disconnect(),
+        );
+        error
+    };
     if let Some(expected) = expected_email {
         if !expected.eq_ignore_ascii_case(verified_email) {
             log_failure(
@@ -264,15 +287,9 @@ pub(super) async fn connect_microsoft_imap_account_with_credential(
             )));
         }
     }
-    refuse_non_imap_replacement(database, verified_email).await?;
-
-    let discard_and_fail = |credential: &OAuthCredential, error: AppError| {
-        log_failure(
-            "discarding Microsoft sign-in after a failed connection test",
-            credential.disconnect(),
-        );
-        error
-    };
+    if let Err(error) = refuse_non_imap_replacement(database, verified_email).await {
+        return Err(discard_and_fail(credential, error));
+    }
     let token = credential.access_token().await.map_err(|error| {
         let message = match error {
             auth::AccessTokenError::ReauthenticationRequired(message) => format!(
@@ -363,6 +380,14 @@ pub(super) async fn connect_microsoft_imap_account_with_credential(
         Ok(account)
     })
     .await
+    .map_err(|_| {
+        discard_and_fail(
+            credential,
+            AppError::message(
+                "Could not save the Microsoft account settings. Try signing in again.",
+            ),
+        )
+    })
 }
 
 /// Sign in to Outlook.com / Microsoft 365 over IMAP with Microsoft OAuth:
@@ -371,6 +396,10 @@ pub(super) async fn connect_microsoft_imap_account_with_credential(
 /// is persisted ready for `discover_imap_mailboxes` ->
 /// `commit_imap_mailbox_mapping` -> `finish_imap_account_setup`; polling
 /// does not start yet.
+#[expect(
+    dead_code,
+    reason = "registered in commands/desktop.rs alongside frontend callers in threestrands-s2s.5"
+)]
 #[tauri::command]
 pub(crate) async fn connect_microsoft_imap_account(
     request: MicrosoftImapConnectRequest,
@@ -1019,6 +1048,53 @@ mod tests {
             "the Gmail account is untouched"
         );
         assert!(database.imap_account_settings(USER).unwrap().is_none());
+        assert!(
+            !credential.available(),
+            "just-saved tokens are discarded when refusing to replace a non-IMAP account"
+        );
+        imap_task.abort();
+        smtp_task.abort();
+        token_task.abort();
+    }
+
+    #[tokio::test]
+    async fn persist_failure_discards_tokens_and_returns_plain_error() {
+        let (imap_port, pin, _, imap_task) = spawn_imap_server(true).await;
+        let (smtp_port, _, _, smtp_task) = spawn_smtp_server(true).await;
+        let (token_url, _, token_task) = spawn_token_server().await;
+        let database = Arc::new(Database::open_memory());
+        database
+            .test_with_connection(|conn| {
+                conn.execute_batch(
+                    "CREATE TRIGGER fail_adopt BEFORE INSERT ON accounts
+                     BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let credential = in_memory_credential(&token_url, false);
+        let servers = resolved_servers(imap_port, smtp_port, pin);
+
+        let error = connect_microsoft_imap_account_with_credential(
+            &database,
+            &credential,
+            USER,
+            None,
+            None,
+            &servers,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert_eq!(
+            error,
+            "Could not save the Microsoft account settings. Try signing in again."
+        );
+        assert!(database.get_account(USER).unwrap().is_none());
+        assert!(
+            !credential.available(),
+            "just-saved tokens are discarded when persisting the account fails"
+        );
         imap_task.abort();
         smtp_task.abort();
         token_task.abort();

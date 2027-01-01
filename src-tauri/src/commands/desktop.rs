@@ -232,12 +232,6 @@ pub(crate) fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + S
         commands::oauth_clients::rename_google_oauth_client,
         commands::oauth_clients::delete_google_oauth_client,
         commands::oauth_clients::export_google_oauth_org_code,
-        // Microsoft Entra OAuth clients and IMAP connect
-        commands::microsoft_oauth::list_microsoft_oauth_clients,
-        commands::microsoft_oauth::save_microsoft_oauth_client,
-        commands::microsoft_oauth::rename_microsoft_oauth_client,
-        commands::microsoft_oauth::delete_microsoft_oauth_client,
-        commands::microsoft_oauth::connect_microsoft_imap_account,
         // Tier-2 organization channels
         commands::organizations::list_organizations,
         commands::organizations::add_organization,
