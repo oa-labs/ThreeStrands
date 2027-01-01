@@ -608,6 +608,7 @@ export function AccountsSettings({
                   {settingUpMicrosoft === account.email ? (
                     <MicrosoftImapSetup
                       initialEmail={account.email}
+                      initialClientId={account.oauthClientId}
                       onCancel={() => setSettingUpMicrosoft(null)}
                       onConnected={async () => {
                         setSettingUpMicrosoft(null);

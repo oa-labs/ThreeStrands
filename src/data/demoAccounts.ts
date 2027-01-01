@@ -532,11 +532,13 @@ export function createDemoAccounts(sources: Sources): Pick<MailClient,
       if (!account) throw new Error("Account not found");
       account.status = "connected";
       if (oauthClientId !== undefined) {
-        account.oauthClientId = oauthClientId;
-        account.oauthClientName =
-          sources.googleOAuthClients().find((item) => item.clientId === oauthClientId)?.displayName
-          ?? sources.microsoftOAuthClients().find((item) => item.clientId === oauthClientId)?.displayName
-          ?? null;
+        const nextClientId = oauthClientId.trim() || null;
+        account.oauthClientId = nextClientId;
+        account.oauthClientName = nextClientId
+          ? sources.googleOAuthClients().find((item) => item.clientId === nextClientId)?.displayName
+            ?? sources.microsoftOAuthClients().find((item) => item.clientId === nextClientId)?.displayName
+            ?? null
+          : null;
         account.oauthClientMissing = false;
       }
       return structuredClone(account);

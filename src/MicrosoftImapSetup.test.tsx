@@ -252,7 +252,7 @@ describe("MicrosoftImapSetup", () => {
     expect(connect.mock.calls[0]![0].imapPinnedFingerprint).toBe("AA:BB");
   });
 
-  it("picker submits undefined for the built-in client and the client ID for a saved one", async () => {
+  it("picker submits empty string for the built-in client and the client ID for a saved one", async () => {
     mockEntraClients([orgClient], true);
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     render(
@@ -266,7 +266,7 @@ describe("MicrosoftImapSetup", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Reconnect with This Client" }));
     });
-    expect(onSubmit).toHaveBeenCalledWith(undefined);
+    expect(onSubmit).toHaveBeenCalledWith("");
 
     await act(async () => {
       fireEvent.click(screen.getByRole("radio", { name: /Contoso Entra/ }));
@@ -275,5 +275,54 @@ describe("MicrosoftImapSetup", () => {
       fireEvent.click(screen.getByRole("button", { name: "Reconnect with This Client" }));
     });
     expect(onSubmit).toHaveBeenLastCalledWith(orgClient.clientId);
+  });
+
+  it("preselects initialClientId over the built-in client when bundledMicrosoft is true and allows switching to built-in", async () => {
+    mockEntraClients([orgClient], true);
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    render(
+      <MicrosoftEntraClientPicker
+        initialClientId={orgClient.clientId}
+        submitLabel="Reconnect with This Client"
+        onSubmit={onSubmit}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(await screen.findByRole("radio", { name: /Contoso Entra/ })).toBeChecked();
+    expect(screen.getByRole("radio", { name: /Built-in Microsoft Sign-In/ })).not.toBeChecked();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("radio", { name: /Built-in Microsoft Sign-In/ }));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Reconnect with This Client" }));
+    });
+    expect(onSubmit).toHaveBeenCalledWith("");
+  });
+
+  it("validates custom IMAP and SMTP ports before connecting", async () => {
+    mockEntraClients([], true);
+    const { connect } = mockConnectFlow();
+    render(<MicrosoftImapSetup onConnected={vi.fn()} />);
+    await screen.findByRole("radio", { name: /Built-in Microsoft Sign-In/ });
+    const incoming = screen.getByRole("group", { name: "Incoming Mail (IMAP)" });
+    const outgoing = screen.getByRole("group", { name: "Outgoing Mail (SMTP)" });
+    const connectButton = screen.getByRole("button", { name: "Connect with Microsoft" });
+
+    fireEvent.change(within(incoming).getByLabelText("Port"), { target: { value: "0" } });
+    expect(screen.getByRole("alert")).toHaveTextContent("IMAP port must be a whole number between 1 and 65535.");
+    expect(connectButton).toBeDisabled();
+
+    fireEvent.change(within(incoming).getByLabelText("Port"), { target: { value: "993" } });
+    expect(connectButton).toBeEnabled();
+
+    fireEvent.change(within(outgoing).getByLabelText("Port"), { target: { value: "70000" } });
+    expect(screen.getByRole("alert")).toHaveTextContent("SMTP port must be a whole number between 1 and 65535.");
+    expect(connectButton).toBeDisabled();
+
+    fireEvent.change(within(outgoing).getByLabelText("Port"), { target: { value: "" } });
+    expect(screen.getByRole("alert")).toHaveTextContent("SMTP port must be a whole number between 1 and 65535.");
+    expect(connectButton).toBeDisabled();
+    expect(connect).not.toHaveBeenCalled();
   });
 });

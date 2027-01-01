@@ -23,17 +23,26 @@ import { SettingsCopyDetails } from "./SettingsCopyDetails";
 /** Sentinel selection value for the built-in default Entra client. */
 const BUILT_IN_CHOICE = "__built_in__";
 
+/** Parses a port string as an integer in 1..=65535, returning null when invalid. */
+function parsePort(value: string): number | null {
+  const trimmed = value.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const port = Number(trimmed);
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
+}
+
 /**
  * Loads the saved Microsoft Entra clients plus whether this build carries a
- * built-in default client, and owns the current selection. The selection
- * falls back to the built-in client, then the first saved client.
+ * built-in default client, and owns the current selection. On first load (or
+ * after the selected client disappears), `initialClientId` wins when still
+ * saved; otherwise it falls back to the built-in client, then the first saved client.
  */
 function useMicrosoftEntraClients(initialClientId?: string | null) {
   const [clients, setClients] = useState<MicrosoftOAuthClientSummary[]>([]);
   const [bundled, setBundled] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [selected, setSelected] = useState(BUILT_IN_CHOICE);
+  const [selected, setSelected] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     const [nextClients, status] = await Promise.all([
@@ -46,8 +55,10 @@ function useMicrosoftEntraClients(initialClientId?: string | null) {
     setLoaded(true);
     setLoadError(null);
     setSelected((current) => {
-      if (current !== BUILT_IN_CHOICE && nextClients.some((client) => client.clientId === current)) return current;
-      if (current === BUILT_IN_CHOICE && nextBundled) return current;
+      if (current !== null) {
+        if (current === BUILT_IN_CHOICE && nextBundled) return current;
+        if (current !== BUILT_IN_CHOICE && nextClients.some((client) => client.clientId === current)) return current;
+      }
       if (initialClientId && nextClients.some((client) => client.clientId === initialClientId)) return initialClientId;
       return nextBundled ? BUILT_IN_CHOICE : nextClients[0]?.clientId ?? BUILT_IN_CHOICE;
     });
@@ -76,11 +87,12 @@ function useMicrosoftEntraClients(initialClientId?: string | null) {
     await refresh();
   }, [refresh]);
 
-  const hasSelection = selected === BUILT_IN_CHOICE
+  const effectiveSelected = selected ?? BUILT_IN_CHOICE;
+  const hasSelection = effectiveSelected === BUILT_IN_CHOICE
     ? bundled
-    : clients.some((client) => client.clientId === selected);
+    : clients.some((client) => client.clientId === effectiveSelected);
 
-  return { clients, bundled, loaded, loadError, selected, setSelected, hasSelection, add, rename, remove };
+  return { clients, bundled, loaded, loadError, selected: effectiveSelected, setSelected, hasSelection, add, rename, remove };
 }
 
 function MicrosoftEntraClientSection({
@@ -395,7 +407,7 @@ function MicrosoftEntraClientSection({
  * Chooses the Microsoft Entra client an existing account reconnects with:
  * the built-in default or a saved organization client, with the same
  * add/rename/remove management as setup. Submitting reports the chosen
- * client ID, or `undefined` for the built-in default.
+ * client ID, or `""` to explicitly switch back to the built-in default.
  */
 export function MicrosoftEntraClientPicker({
   initialClientId,
@@ -420,7 +432,7 @@ export function MicrosoftEntraClientPicker({
     setError(null);
     setSubmitting(true);
     try {
-      await onSubmit(selected === BUILT_IN_CHOICE ? undefined : selected);
+      await onSubmit(selected === BUILT_IN_CHOICE ? "" : selected);
     } catch (reason) {
       setError(errorMessage(reason));
     } finally {
@@ -477,19 +489,22 @@ export function MicrosoftImapSetup({
   onConnected,
   onCancel,
   initialEmail,
+  initialClientId,
 }: {
   onConnected(account: Account): void | Promise<void>;
   onCancel?(): void;
   /** Sets up an account already listed from another device: sign in as this address. */
   initialEmail?: string;
+  /** Preselects the account's existing Entra client when setting up from another device. */
+  initialClientId?: string | null;
 }) {
   const { clients, bundled, loaded, loadError, selected, setSelected, hasSelection, add, rename, remove } =
-    useMicrosoftEntraClients();
+    useMicrosoftEntraClients(initialClientId);
   const [imapHost, setImapHost] = useState("outlook.office365.com");
-  const [imapPort, setImapPort] = useState(993);
+  const [imapPortInput, setImapPortInput] = useState("993");
   const [imapSecurity, setImapSecurity] = useState<ImapSecurityMode>("implicit_tls");
   const [smtpHost, setSmtpHost] = useState("smtp.office365.com");
-  const [smtpPort, setSmtpPort] = useState(587);
+  const [smtpPortInput, setSmtpPortInput] = useState("587");
   const [smtpSecurity, setSmtpSecurity] = useState<ImapSecurityMode>("start_tls");
   const [imapCertificate, setImapCertificate] = useState<CertificateState | null>(null);
   const [smtpCertificate, setSmtpCertificate] = useState<CertificateState | null>(null);
@@ -499,8 +514,16 @@ export function MicrosoftImapSetup({
   const [savedAccount, setSavedAccount] = useState<Account | null>(null);
   const [mapping, setMapping] = useState<ImapMailboxMapping | null>(null);
 
-  const imapEndpoint = endpointKey(imapHost, imapPort, imapSecurity);
-  const smtpEndpoint = endpointKey(smtpHost, smtpPort, smtpSecurity);
+  const imapPort = parsePort(imapPortInput);
+  const smtpPort = parsePort(smtpPortInput);
+  const portError = imapPort === null
+    ? "IMAP port must be a whole number between 1 and 65535."
+    : smtpPort === null
+      ? "SMTP port must be a whole number between 1 and 65535."
+      : null;
+
+  const imapEndpoint = endpointKey(imapHost, imapPort ?? 0, imapSecurity);
+  const smtpEndpoint = endpointKey(smtpHost, smtpPort ?? 0, smtpSecurity);
   const imapTrust = imapCertificate?.endpoint === imapEndpoint ? imapCertificate : null;
   const smtpTrust = smtpCertificate?.endpoint === smtpEndpoint ? smtpCertificate : null;
   const untrustedPending = [imapTrust, smtpTrust].some(
@@ -508,6 +531,12 @@ export function MicrosoftImapSetup({
   );
 
   async function probeCertificate(kind: "imap" | "smtp") {
+    const port = kind === "imap" ? imapPort : smtpPort;
+    if (port === null) {
+      setError(`${kind.toUpperCase()} port must be a whole number between 1 and 65535.`);
+      setStatus(null);
+      return;
+    }
     setError(null);
     setStatus(`Checking the ${kind.toUpperCase()} server's certificate…`);
     setBusy(true);
@@ -515,8 +544,8 @@ export function MicrosoftImapSetup({
     setCertificate(null);
     try {
       const probe = kind === "imap"
-        ? await mailClient.probeImapCertificate(imapHost.trim(), imapPort, imapSecurity)
-        : await mailClient.probeSmtpCertificate(smtpHost.trim(), smtpPort, smtpSecurity);
+        ? await mailClient.probeImapCertificate(imapHost.trim(), port, imapSecurity)
+        : await mailClient.probeSmtpCertificate(smtpHost.trim(), port, smtpSecurity);
       setCertificate({ endpoint: kind === "imap" ? imapEndpoint : smtpEndpoint, probe, pin: null });
       setStatus(probe.trustedByPlatform
         ? `${kind.toUpperCase()} certificate is trusted by your system.`
@@ -530,6 +559,11 @@ export function MicrosoftImapSetup({
   }
 
   async function connect() {
+    if (imapPort === null || smtpPort === null) {
+      setError(portError);
+      setStatus(null);
+      return;
+    }
     setError(null);
     setStatus("Waiting for Microsoft sign-in…");
     setBusy(true);
@@ -644,8 +678,10 @@ export function MicrosoftImapSetup({
                 <span>Port</span>
                 <input
                   type="number"
-                  value={imapPort}
-                  onChange={(event) => setImapPort(Number(event.target.value))}
+                  min={1}
+                  max={65535}
+                  value={imapPortInput}
+                  onChange={(event) => setImapPortInput(event.target.value)}
                   required
                 />
               </label>
@@ -656,7 +692,7 @@ export function MicrosoftImapSetup({
                   onChange={(event) => {
                     const next = event.target.value as ImapSecurityMode;
                     setImapSecurity(next);
-                    setImapPort(defaultPort(next, "imap"));
+                    setImapPortInput(String(defaultPort(next, "imap")));
                   }}
                 >
                   {SECURITY_OPTIONS.map((option) => (
@@ -682,8 +718,10 @@ export function MicrosoftImapSetup({
                 <span>Port</span>
                 <input
                   type="number"
-                  value={smtpPort}
-                  onChange={(event) => setSmtpPort(Number(event.target.value))}
+                  min={1}
+                  max={65535}
+                  value={smtpPortInput}
+                  onChange={(event) => setSmtpPortInput(event.target.value)}
                   required
                 />
               </label>
@@ -694,7 +732,7 @@ export function MicrosoftImapSetup({
                   onChange={(event) => {
                     const next = event.target.value as ImapSecurityMode;
                     setSmtpSecurity(next);
-                    setSmtpPort(defaultPort(next, "smtp"));
+                    setSmtpPortInput(String(defaultPort(next, "smtp")));
                   }}
                 >
                   {SECURITY_OPTIONS.map((option) => (
@@ -712,11 +750,12 @@ export function MicrosoftImapSetup({
             />
           </div>
         </details>
+        {portError ? <p className="imap-setup-error" role="alert">{portError}</p> : null}
         <div className="imap-setup-actions settings-field-detail">
           <button
             type="button"
             className="btn btn-primary"
-            disabled={busy || !loaded || !hasSelection || untrustedPending || !imapHost.trim() || !smtpHost.trim()}
+            disabled={busy || !loaded || !hasSelection || untrustedPending || !imapHost.trim() || !smtpHost.trim() || portError !== null}
             onClick={() => void connect()}
           >
             Connect with Microsoft

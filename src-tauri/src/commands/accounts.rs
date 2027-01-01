@@ -1742,6 +1742,21 @@ fn reconnect_auth(
     auth_config.mail_account_with_client(provider, email, client_id)
 }
 
+/// Resolves a reconnect request's OAuth client choice:
+/// - `None` keeps the account's current client binding.
+/// - `Some("")` (or whitespace) explicitly switches to the built-in client (`None`).
+/// - `Some(id)` switches to `id` when it differs from the current binding.
+fn resolve_reconnect_client(
+    current_client_id: Option<&str>,
+    requested: Option<&str>,
+) -> (bool, Option<String>) {
+    match requested.map(str::trim) {
+        None => (false, current_client_id.map(str::to_owned)),
+        Some("") => (current_client_id.is_some(), None),
+        Some(next) => (current_client_id != Some(next), Some(next.to_owned())),
+    }
+}
+
 async fn reconnect_account_internal(
     email: String,
     oauth_client_id: Option<String>,
@@ -1763,15 +1778,8 @@ async fn reconnect_account_internal(
         })
         .await?
     };
-    let requested_client_id = oauth_client_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned);
-    let replacing_client = requested_client_id
-        .as_deref()
-        .is_some_and(|next| current_client_id.as_deref() != Some(next));
-    let target_client_id = requested_client_id.or_else(|| current_client_id.clone());
+    let (replacing_client, target_client_id) =
+        resolve_reconnect_client(current_client_id.as_deref(), oauth_client_id.as_deref());
 
     if replacing_client {
         let new_auth = reconnect_auth(
@@ -1811,7 +1819,7 @@ async fn reconnect_account_internal(
             let email_for_adopt = email.clone();
             let target_for_adopt = target_client_id.clone();
             match run_database_task(move || {
-                database.adopt_mail_account_with_client(
+                database.replace_mail_account_client(
                     &email_for_adopt,
                     provider,
                     target_for_adopt.as_deref(),
@@ -2882,5 +2890,54 @@ mod imap_setup_tests {
             .unwrap()
             .unwrap();
         assert_eq!(saved.auth_method, super::imap::ImapAuthMethod::Password);
+    }
+
+    #[test]
+    fn resolve_reconnect_client_distinguishes_keep_builtin_and_org_client() {
+        assert_eq!(super::resolve_reconnect_client(None, None), (false, None));
+        assert_eq!(
+            super::resolve_reconnect_client(Some("org-a"), None),
+            (false, Some("org-a".into()))
+        );
+        assert_eq!(
+            super::resolve_reconnect_client(Some("org-a"), Some("")),
+            (true, None)
+        );
+        assert_eq!(
+            super::resolve_reconnect_client(Some("org-a"), Some("   ")),
+            (true, None)
+        );
+        assert_eq!(
+            super::resolve_reconnect_client(None, Some("")),
+            (false, None)
+        );
+        assert_eq!(
+            super::resolve_reconnect_client(None, Some("org-b")),
+            (true, Some("org-b".into()))
+        );
+        assert_eq!(
+            super::resolve_reconnect_client(Some("org-a"), Some(" org-b ")),
+            (true, Some("org-b".into()))
+        );
+        assert_eq!(
+            super::resolve_reconnect_client(Some("org-a"), Some("org-a")),
+            (false, Some("org-a".into()))
+        );
+
+        let database = Database::open_memory();
+        database
+            .adopt_mail_account_with_client(
+                "org@example.com",
+                MailProviderKind::Imap,
+                Some("org-a"),
+            )
+            .unwrap();
+        database
+            .replace_mail_account_client("org@example.com", MailProviderKind::Imap, None)
+            .unwrap();
+        assert_eq!(
+            database.account_oauth_client_id("org@example.com").unwrap(),
+            None
+        );
     }
 }

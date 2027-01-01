@@ -1263,4 +1263,39 @@ describe("Microsoft 365 mail accounts", () => {
     await flushClients();
     expect(screen.getByRole("heading", { name: "Map Your Mailboxes" })).toBeInTheDocument();
   });
+
+  it("preselects the saved org client for other-device Set Up Here when bundledMicrosoft is true", async () => {
+    mockMicrosoftClients([orgClient], true);
+    renderAccounts(vi.fn(), {
+      accounts: [],
+      availableAccounts: [{ ...microsoftAccount, onThisDevice: false, oauthClientId: orgClient.clientId }],
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Set up me@outlook\.com/ }));
+    });
+    await flushClients();
+    expect(screen.getByRole("radio", { name: /Contoso Entra/ })).toBeChecked();
+    expect(screen.getByRole("radio", { name: /Built-in Microsoft Sign-In/ })).not.toBeChecked();
+  });
+
+  it("allows reconnecting a missing-client Microsoft account with the built-in client when bundledMicrosoft is true", async () => {
+    mockMicrosoftClients([orgClient], true);
+    const onReconnect = vi.fn().mockResolvedValue(undefined);
+    const missing: Account = {
+      ...microsoftAccount,
+      oauthClientId: "gone-client-id",
+      oauthClientName: null,
+      oauthClientMissing: true,
+    };
+    renderAccounts(vi.fn(), { accounts: [missing], onReconnect });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
+    });
+    await flushClients();
+    expect(screen.getByRole("radio", { name: /Built-in Microsoft Sign-In/ })).toBeChecked();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Reconnect with This Client" }));
+    });
+    expect(onReconnect).toHaveBeenCalledWith("me@outlook.com", "");
+  });
 });

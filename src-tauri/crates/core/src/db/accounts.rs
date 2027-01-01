@@ -111,6 +111,21 @@ impl Database {
             .ok_or(DatabaseError::NotFound("Account"))
     }
 
+    /// Re-adopt a mail account and explicitly set or clear its OAuth client
+    /// binding (`None` clears `accounts.oauth_client_id` to SQL `NULL`).
+    pub fn replace_mail_account_client(
+        &self,
+        email: &str,
+        provider: MailProviderKind,
+        oauth_client_id: Option<&str>,
+    ) -> DbResult<Account> {
+        self.with_transaction(|transaction| {
+            adopt_mail_account_on(transaction, email, provider, Some(oauth_client_id))
+        })?;
+        self.get_account(email)?
+            .ok_or(DatabaseError::NotFound("Account"))
+    }
+
     pub fn account_oauth_client_id(&self, email: &str) -> DbResult<Option<String>> {
         self.with_read_connection(|connection| {
             Ok(connection
