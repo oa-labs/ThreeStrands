@@ -2807,4 +2807,29 @@ mod imap_setup_tests {
         assert_eq!(json["microsoftOauthConfigured"], true);
         assert_eq!(json["bundledMicrosoft"], true);
     }
+
+    #[tokio::test]
+    async fn open_saved_imap_session_refuses_missing_entra_client_without_network() {
+        let database = std::sync::Arc::new(Database::open_memory());
+        let settings = microsoft_settings("org@example.com");
+        database
+            .adopt_tested_imap_account_with_client(
+                "org@example.com",
+                &settings,
+                Some("missing-client"),
+            )
+            .unwrap();
+        let error = match super::open_saved_imap_session(
+            &database,
+            &AuthConfig::default(),
+            "org@example.com",
+            &settings,
+        )
+        .await
+        {
+            Ok(_) => panic!("missing Entra client must fail before opening a session"),
+            Err(error) => error.to_string(),
+        };
+        assert!(!error.is_empty(), "returns a clear error message");
+    }
 }

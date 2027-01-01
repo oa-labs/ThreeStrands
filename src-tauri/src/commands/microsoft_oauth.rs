@@ -100,9 +100,8 @@ fn delete_microsoft_oauth_client_with(
 
 #[expect(
     dead_code,
-    reason = "registered in commands/desktop.rs alongside frontend callers in threestrands-s2s.5"
+    reason = "add #[tauri::command] and register in commands/desktop.rs alongside frontend callers in threestrands-s2s.5"
 )]
-#[tauri::command]
 pub(crate) async fn list_microsoft_oauth_clients(
     state: State<'_, AppState>,
 ) -> AppResult<Vec<MicrosoftOAuthClientSummary>> {
@@ -112,9 +111,8 @@ pub(crate) async fn list_microsoft_oauth_clients(
 
 #[expect(
     dead_code,
-    reason = "registered in commands/desktop.rs alongside frontend callers in threestrands-s2s.5"
+    reason = "add #[tauri::command] and register in commands/desktop.rs alongside frontend callers in threestrands-s2s.5"
 )]
-#[tauri::command]
 pub(crate) async fn save_microsoft_oauth_client(
     client_id: String,
     tenant_id: String,
@@ -137,9 +135,8 @@ pub(crate) async fn save_microsoft_oauth_client(
 
 #[expect(
     dead_code,
-    reason = "registered in commands/desktop.rs alongside frontend callers in threestrands-s2s.5"
+    reason = "add #[tauri::command] and register in commands/desktop.rs alongside frontend callers in threestrands-s2s.5"
 )]
-#[tauri::command]
 pub(crate) async fn rename_microsoft_oauth_client(
     client_id: String,
     display_name: String,
@@ -154,9 +151,8 @@ pub(crate) async fn rename_microsoft_oauth_client(
 
 #[expect(
     dead_code,
-    reason = "registered in commands/desktop.rs alongside frontend callers in threestrands-s2s.5"
+    reason = "add #[tauri::command] and register in commands/desktop.rs alongside frontend callers in threestrands-s2s.5"
 )]
-#[tauri::command]
 pub(crate) async fn delete_microsoft_oauth_client(
     client_id: String,
     state: State<'_, AppState>,
@@ -373,10 +369,11 @@ pub(super) async fn connect_microsoft_imap_account_with_credential(
     let email_for_persist = verified_email.to_string();
     let client_for_persist = oauth_client_id.map(str::to_string);
     run_database_task(move || -> AppResult<Account> {
-        let account =
-            database_for_persist.adopt_tested_imap_account(&email_for_persist, &settings)?;
-        database_for_persist
-            .set_account_oauth_client(&email_for_persist, client_for_persist.as_deref())?;
+        let account = database_for_persist.adopt_tested_imap_account_with_client(
+            &email_for_persist,
+            &settings,
+            client_for_persist.as_deref(),
+        )?;
         Ok(account)
     })
     .await
@@ -398,9 +395,8 @@ pub(super) async fn connect_microsoft_imap_account_with_credential(
 /// does not start yet.
 #[expect(
     dead_code,
-    reason = "registered in commands/desktop.rs alongside frontend callers in threestrands-s2s.5"
+    reason = "add #[tauri::command] and register in commands/desktop.rs alongside frontend callers in threestrands-s2s.5"
 )]
-#[tauri::command]
 pub(crate) async fn connect_microsoft_imap_account(
     request: MicrosoftImapConnectRequest,
     state: State<'_, AppState>,
@@ -814,6 +810,45 @@ mod tests {
             serde_json::from_value(serde_json::json!({ "imapPinnedFingerprint": "not-hex" }))
                 .unwrap();
         assert!(ResolvedMicrosoftServers::from_request(&bad_pin).is_err());
+
+        let bad_smtp_pin: MicrosoftImapConnectRequest =
+            serde_json::from_value(serde_json::json!({ "smtpPinnedFingerprint": "not-hex" }))
+                .unwrap();
+        assert!(ResolvedMicrosoftServers::from_request(&bad_smtp_pin).is_err());
+
+        let valid_imap_hex = "01".repeat(32);
+        let valid_smtp_hex = "ab".repeat(32);
+        let custom: MicrosoftImapConnectRequest = serde_json::from_value(serde_json::json!({
+            "oauthClientId": null,
+            "expectedEmail": null,
+            "imapHost": "outlook.office365.us",
+            "imapPort": 1993,
+            "imapSecurity": "start_tls",
+            "smtpHost": "smtp.office365.us",
+            "smtpPort": 465,
+            "smtpSecurity": "implicit_tls",
+            "imapPinnedFingerprint": valid_imap_hex,
+            "smtpPinnedFingerprint": valid_smtp_hex,
+        }))
+        .unwrap();
+        let custom_servers = ResolvedMicrosoftServers::from_request(&custom).unwrap();
+        assert_eq!(custom_servers.imap_host, "outlook.office365.us");
+        assert_eq!(custom_servers.imap_port, 1993);
+        assert_eq!(custom_servers.imap_security, imap::SecurityMode::StartTls);
+        assert_eq!(custom_servers.smtp_host, "smtp.office365.us");
+        assert_eq!(custom_servers.smtp_port, 465);
+        assert_eq!(
+            custom_servers.smtp_security,
+            imap::SecurityMode::ImplicitTls
+        );
+        assert_eq!(
+            custom_servers.imap_pinned.unwrap().to_hex(),
+            vec!["01"; 32].join(":")
+        );
+        assert_eq!(
+            custom_servers.smtp_pinned.unwrap().to_hex(),
+            vec!["AB"; 32].join(":")
+        );
     }
 
     #[tokio::test]
@@ -1066,7 +1101,7 @@ mod tests {
         database
             .test_with_connection(|conn| {
                 conn.execute_batch(
-                    "CREATE TRIGGER fail_adopt BEFORE INSERT ON accounts
+                    "CREATE TRIGGER fail_settings BEFORE INSERT ON imap_account_settings
                      BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
                 )?;
                 Ok(())

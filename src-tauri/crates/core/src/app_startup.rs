@@ -88,8 +88,7 @@ pub fn startup_account_credentials(
                     let is_microsoft_oauth = crate::log_failure(
                         "reading IMAP auth method at startup",
                         database.imap_account_settings(&account.email),
-                    )
-                    .flatten()
+                    )?
                     .is_some_and(|settings| {
                         settings.auth_method
                             == crate::provider::imap::ImapAuthMethod::MicrosoftOAuth

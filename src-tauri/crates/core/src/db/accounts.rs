@@ -141,14 +141,35 @@ impl Database {
         Ok(())
     }
 
-    /// Persist a tested new IMAP connection and its server settings together.
+    /// Persist a tested new IMAP connection and its server settings together,
+    /// leaving any existing OAuth client binding unchanged.
     pub fn adopt_tested_imap_account(
         &self,
         email: &str,
         settings: &crate::provider::imap::ImapAccountSettings,
     ) -> DbResult<Account> {
+        self.adopt_tested_imap_account_inner(email, settings, None)
+    }
+
+    /// Persist a tested new IMAP connection, its server settings, and its
+    /// explicit OAuth client binding atomically in one transaction.
+    pub fn adopt_tested_imap_account_with_client(
+        &self,
+        email: &str,
+        settings: &crate::provider::imap::ImapAccountSettings,
+        oauth_client_id: Option<&str>,
+    ) -> DbResult<Account> {
+        self.adopt_tested_imap_account_inner(email, settings, Some(oauth_client_id))
+    }
+
+    fn adopt_tested_imap_account_inner(
+        &self,
+        email: &str,
+        settings: &crate::provider::imap::ImapAccountSettings,
+        oauth_client_id: Option<Option<&str>>,
+    ) -> DbResult<Account> {
         self.with_transaction(|transaction| {
-            adopt_mail_account_on(transaction, email, MailProviderKind::Imap, None)?;
+            adopt_mail_account_on(transaction, email, MailProviderKind::Imap, oauth_client_id)?;
             super::imap::label_edits::retire_changed_connection_bindings(
                 transaction,
                 email,
