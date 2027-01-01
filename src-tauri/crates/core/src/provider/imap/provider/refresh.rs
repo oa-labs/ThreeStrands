@@ -14,9 +14,8 @@ use crate::db::imap::MailboxLocation;
 use crate::provider::imap::connection::BackfillUidSnapshot;
 use crate::provider::imap::delta::MailboxDelta;
 use crate::provider::imap::fetch::{
-    cache_bodies_with_overflow, fetch_identity_index, fetch_partial_batch_or_fallback,
-    parse_threading_headers, threading_headers_from_header_section, PendingBodyFetch,
-    SessionBodyFetcher,
+    cache_bodies_with_overflow, fetch_partial_batch_or_fallback, parse_threading_headers,
+    threading_headers_from_header_section, PendingBodyFetch, SessionBodyFetcher,
 };
 use crate::provider::imap::labels::merge_label_sets;
 use crate::provider::imap::plan::{self, CatalogMailbox, SyncPlan};
@@ -1847,11 +1846,11 @@ impl ImapProvider {
         let known_gmail =
             mail_work::run(move || store.uses_native_labels().map_err(db_err)).await?;
         for batch in chunk(uids, policy::UID_BATCH_SIZE) {
-            let native_threads = session.uid_gmail_threads(batch).await?;
-            // One header fetch serves both tiers. References and In-Reply-To
-            // come from the wire header block even when the body is cached;
-            // only a sparse wire block needs cached-body evidence.
-            let rows = fetch_identity_index(session, &uid_set(batch)).await?;
+            // One header fetch serves both tiers (and, on Gmail, carries the
+            // native thread ids in the same round trip). References and
+            // In-Reply-To come from the wire header block even when the body
+            // is cached; only a sparse wire block needs cached-body evidence.
+            let rows = session.uid_fetch_identity_index(batch).await?;
             if rows.is_empty() {
                 continue;
             }
@@ -1859,27 +1858,30 @@ impl ImapProvider {
             let cache = self.cache.clone();
             let name = mailbox.to_owned();
             let (rows, ids, gmail_threads, mut cached) = mail_work::run(move || {
-                let ids = store.resolve_message_identities(&name, server_uidvalidity,
-                    rows.iter().map(|(row, _)| (i64::from(row.uid), &row.inputs))
-                ).map_err(db_err)?;
-                let observations = rows.iter().zip(&ids).map(|((row, _), id)| {
-                    let thread = match native_threads.get(&row.uid) {
-                        Some(&(message, thread)) => {
-                            if message == 0 || thread == 0 || Some(message) != row.inputs.gmail_message_id {
-                                return Err(ProviderError::TransientTransport(
-                                    "Gmail message identity changed while reading its conversation".into(),
-                                ));
-                            }
-                            Some(thread)
-                        }
-                        None => None,
-                    };
-                    Ok((id.as_str(), thread))
-                }).collect::<ProviderResult<Vec<_>>>()?;
-                let gmail_threads = store.resolve_gmail_threads(&observations, known_gmail).map_err(db_err)?;
-                let cached = if makes_hot { cache.cached_message_ids(&ids).map_err(db_err)? } else { Default::default() };
+                let ids = store
+                    .resolve_message_identities(
+                        &name,
+                        server_uidvalidity,
+                        rows.iter()
+                            .map(|(row, _, _)| (i64::from(row.uid), &row.inputs)),
+                    )
+                    .map_err(db_err)?;
+                let observations = rows
+                    .iter()
+                    .zip(&ids)
+                    .map(|((_, _, thread), id)| Ok((id.as_str(), *thread)))
+                    .collect::<ProviderResult<Vec<_>>>()?;
+                let gmail_threads = store
+                    .resolve_gmail_threads(&observations, known_gmail)
+                    .map_err(db_err)?;
+                let cached = if makes_hot {
+                    cache.cached_message_ids(&ids).map_err(db_err)?
+                } else {
+                    Default::default()
+                };
                 Ok((rows, ids, gmail_threads, cached))
-            }).await?;
+            })
+            .await?;
             // Wire headers are authoritative. A sparse block (any threading
             // field absent) is completed from the body only where that is
             // cheap and can change the outcome: a body fetched this round is
@@ -1893,7 +1895,7 @@ impl ImapProvider {
             let mut cached_candidates: BTreeSet<String> = BTreeSet::new();
             let mut to_fetch: Vec<(u32, String, usize, bool)> = Vec::new();
             let mut to_fetch_index: HashMap<String, usize> = HashMap::new();
-            for (((row, headers), message_id), gmail_thread) in
+            for (((row, headers, _), message_id), gmail_thread) in
                 rows.into_iter().zip(ids).zip(gmail_threads)
             {
                 let needs_threading = gmail_thread.is_none() && is_sparse_threading_block(&headers);
@@ -2067,23 +2069,7 @@ impl ImapProvider {
         expected_uidvalidity: i64,
     ) -> Result<AcquireOutcome, AcquireError> {
         let mailbox = entry.mailbox.as_str();
-
-        // 0. Only a mailbox the sync visits can hold a pin: TTL release, flag
-        // refresh and expunge detection all run inside that mailbox's sync
-        // round. A pin in a mailbox outside the sync cap would never be
-        // maintained or released, so refuse before any network work.
-        if !entry.synced_now
-            || !self
-                .sync_plan()
-                .await
-                .map_err(AcquireError::Provider)?
-                .sync_eligible_mailboxes()
-                .contains(mailbox)
-        {
-            return Err(AcquireError::MailboxNotSynced {
-                mailbox: mailbox.to_string(),
-            });
-        }
+        self.ensure_mailbox_synced(entry).await?;
 
         // 1. EXAMINE (read-only).
         let status = session
@@ -2105,6 +2091,57 @@ impl ImapProvider {
             });
         }
 
+        self.acquire_uids_inner(session, entry, uids, server_uidvalidity)
+            .await
+    }
+
+    /// Acquire UIDs in a mailbox the caller has ALREADY EXAMINEd on this
+    /// session, under the UIDVALIDITY that EXAMINE reported. Server search
+    /// and snooze recovery each EXAMINE once per mailbox before searching,
+    /// so re-EXAMINing here would be a redundant round trip per mailbox.
+    pub(super) async fn acquire_examined_uids(
+        &self,
+        session: &mut dyn ImapSession,
+        entry: &plan::PlanEntry,
+        uids: &[u32],
+        examined_uidvalidity: i64,
+    ) -> Result<AcquireOutcome, AcquireError> {
+        self.ensure_mailbox_synced(entry).await?;
+        self.acquire_uids_inner(session, entry, uids, examined_uidvalidity)
+            .await
+    }
+
+    /// Only a mailbox the sync visits can hold a pin: TTL release, flag
+    /// refresh and expunge detection all run inside that mailbox's sync
+    /// round. A pin in a mailbox outside the sync cap would never be
+    /// maintained or released, so refuse before any network work.
+    async fn ensure_mailbox_synced(&self, entry: &plan::PlanEntry) -> Result<(), AcquireError> {
+        let mailbox = entry.mailbox.as_str();
+        if !entry.synced_now
+            || !self
+                .sync_plan()
+                .await
+                .map_err(AcquireError::Provider)?
+                .sync_eligible_mailboxes()
+                .contains(mailbox)
+        {
+            return Err(AcquireError::MailboxNotSynced {
+                mailbox: mailbox.to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    /// The post-EXAMINE body of [`acquire_uids`](Self::acquire_uids): steps
+    /// 3+ under an already-verified `server_uidvalidity`.
+    async fn acquire_uids_inner(
+        &self,
+        session: &mut dyn ImapSession,
+        entry: &plan::PlanEntry,
+        uids: &[u32],
+        server_uidvalidity: i64,
+    ) -> Result<AcquireOutcome, AcquireError> {
+        let mailbox = entry.mailbox.as_str();
         let now = (self.now)();
         // Acquired threads are hot (see the doc comment): the search ingest
         // path always marks hot so the engine ingests the thread and the
@@ -2337,9 +2374,12 @@ impl ImapProvider {
     }
 
     /// Fetch FLAGS (and Gmail labels) for those of `uids` whose modseq is
-    /// above `modseq`, in one `CHANGEDSINCE` fetch over their UID span. The
-    /// server returns only changed messages; any outside `uids` are ignored.
-    async fn fetch_changed_flags(
+    /// above `modseq`, in `CHANGEDSINCE` fetches over compact UID ranges,
+    /// chunked by [`policy::UID_BATCH_SIZE`]. A sparse set (a pinned old UID
+    /// plus a recent window) must not blow up into its whole span: the gaps
+    /// are not requested at all. The server returns only changed messages;
+    /// any outside `uids` are ignored.
+    pub(super) async fn fetch_changed_flags(
         &self,
         session: &mut dyn ImapSession,
         uids: &[u32],
@@ -2350,23 +2390,28 @@ impl ImapProvider {
     )> {
         let mut flags_by_uid = std::collections::BTreeMap::new();
         let mut labels_by_uid = std::collections::BTreeMap::new();
-        let (Some(&low), Some(&high)) = (uids.iter().min(), uids.iter().max()) else {
+        let mut sorted: Vec<u32> = uids.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        if sorted.is_empty() {
             return Ok((flags_by_uid, labels_by_uid));
-        };
-        let wanted: std::collections::BTreeSet<u32> = uids.iter().copied().collect();
-        for (uid, flags, labels) in crate::provider::imap::fetch::fetch_flags_changed_since(
-            session,
-            &format!("{low}:{high}"),
-            modseq,
-        )
-        .await?
-        {
-            if !wanted.contains(&uid) {
-                continue;
-            }
-            flags_by_uid.insert(uid, flags);
-            if let Some(labels) = labels {
-                labels_by_uid.insert(uid, labels);
+        }
+        let wanted: std::collections::BTreeSet<u32> = sorted.iter().copied().collect();
+        for batch in chunk(&sorted, policy::UID_BATCH_SIZE) {
+            for (uid, flags, labels) in crate::provider::imap::fetch::fetch_flags_changed_since(
+                session,
+                &policy::uid_ranges(batch),
+                modseq,
+            )
+            .await?
+            {
+                if !wanted.contains(&uid) {
+                    continue;
+                }
+                flags_by_uid.insert(uid, flags);
+                if let Some(labels) = labels {
+                    labels_by_uid.insert(uid, labels);
+                }
             }
         }
         Ok((flags_by_uid, labels_by_uid))

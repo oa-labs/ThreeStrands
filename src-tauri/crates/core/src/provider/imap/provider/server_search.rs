@@ -279,12 +279,13 @@ impl ImapProvider {
             }
 
             // 5. Acquire the chosen UIDs on the SAME session, passing THIS
-            // EXAMINE's UIDVALIDITY. A UIDVALIDITY change between EXAMINE and
-            // acquire is a clean per-mailbox skip — the other mailboxes still
-            // run — never a wrong-incarnation ingest.
+            // EXAMINE's UIDVALIDITY and skipping a second EXAMINE. A
+            // UIDVALIDITY change between EXAMINE and acquire is a clean
+            // per-mailbox skip — the other mailboxes still run — never a
+            // wrong-incarnation ingest.
             let acquire = mail_work::timeout_at(
                 deadline,
-                self.acquire_uids(session.as_mut(), entry, &chosen, uidvalidity),
+                self.acquire_examined_uids(session.as_mut(), entry, &chosen, uidvalidity),
             )
             .await;
             let outcome = match acquire {

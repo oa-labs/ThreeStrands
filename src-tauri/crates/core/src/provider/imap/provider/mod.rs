@@ -298,6 +298,18 @@ impl ImapSession for LeasedSession {
     ) -> ProviderResult<std::collections::BTreeMap<u32, (u64, u64)>> {
         delegate!(self, released(), uid_gmail_threads(uids))
     }
+    async fn uid_fetch_identity_index(
+        &mut self,
+        uids: &[u32],
+    ) -> ProviderResult<
+        Vec<(
+            super::fetch::IdentityRow,
+            super::rfc822::ThreadingHeaders,
+            Option<u64>,
+        )>,
+    > {
+        delegate!(self, released(), uid_fetch_identity_index(uids))
+    }
     async fn list_mailboxes(&mut self) -> ProviderResult<Vec<super::session::MailboxEntry>> {
         delegate!(self, released(), list_mailboxes())
     }
@@ -710,12 +722,9 @@ fn chunk(uids: &[u32], size: usize) -> impl Iterator<Item = &[u32]> {
     uids.chunks(size.max(1))
 }
 
-/// Render a UID batch as an IMAP UID set string (`1,2,3`).
+/// Render a UID batch as a compact IMAP UID set string (`1:3`).
 fn uid_set(uids: &[u32]) -> String {
-    uids.iter()
-        .map(u32::to_string)
-        .collect::<Vec<_>>()
-        .join(",")
+    super::policy::uid_ranges(uids)
 }
 
 fn db_err(error: crate::db::DatabaseError) -> ProviderError {

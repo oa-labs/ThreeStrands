@@ -767,31 +767,36 @@ pub struct IdentityRow {
     pub labels: Option<Vec<String>>,
 }
 
-pub(super) fn server_labels(fetch: &async_imap::types::Fetch) -> Option<Vec<String>> {
-    fetch.gmail_labels().map(|labels| {
-        // imap-proto retains quoted-string escapes. Decode only the two IMAP
-        // quoted specials; atom system labels such as \Inbox stay untouched.
-        let mut labels: Vec<String> = labels
-            .iter()
-            .map(|label| {
-                let mut chars = label.chars().peekable();
-                let mut out = String::new();
-                while let Some(ch) = chars.next() {
-                    if ch == '\\' && chars.peek().is_some_and(|ch| matches!(ch, '\\' | '"')) {
-                        if let Some(escaped) = chars.next() {
-                            out.push(escaped);
-                        }
-                    } else {
-                        out.push(ch);
+/// Decode raw `X-GM-LABELS` values from the wire: imap-proto retains
+/// quoted-string escapes, so decode only the two IMAP quoted specials;
+/// atom system labels such as `\Inbox` stay untouched. Sorted/deduped.
+pub(super) fn decode_gmail_labels<'a>(labels: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut labels: Vec<String> = labels
+        .into_iter()
+        .map(|label| {
+            let mut chars = label.chars().peekable();
+            let mut out = String::new();
+            while let Some(ch) = chars.next() {
+                if ch == '\\' && chars.peek().is_some_and(|ch| matches!(ch, '\\' | '"')) {
+                    if let Some(escaped) = chars.next() {
+                        out.push(escaped);
                     }
+                } else {
+                    out.push(ch);
                 }
-                out
-            })
-            .collect();
-        labels.sort();
-        labels.dedup();
-        labels
-    })
+            }
+            out
+        })
+        .collect();
+    labels.sort();
+    labels.dedup();
+    labels
+}
+
+pub(super) fn server_labels(fetch: &async_imap::types::Fetch) -> Option<Vec<String>> {
+    fetch
+        .gmail_labels()
+        .map(|labels| decode_gmail_labels(labels.iter().map(|label| label.as_ref())))
 }
 
 /// Parse the four identity headers out of a `BODY.PEEK[HEADER.FIELDS (...)]`
@@ -906,8 +911,8 @@ pub async fn fetch_identity(
 /// For a mailbox synced index-only (no body fetched) these headers are the
 /// threading inputs; the hash inputs in [`IdentityRow`] are identical to
 /// [`fetch_identity`], so the stable id is the same.
-pub async fn fetch_identity_index(
-    session: &mut dyn ImapSession,
+pub async fn fetch_identity_index<S: ImapSession + ?Sized>(
+    session: &mut S,
     uid_set: &str,
 ) -> Result<Vec<(IdentityRow, super::rfc822::ThreadingHeaders)>, ProviderError> {
     let fetches = session.uid_fetch(uid_set, INDEX_IDENTITY_ITEMS).await?;

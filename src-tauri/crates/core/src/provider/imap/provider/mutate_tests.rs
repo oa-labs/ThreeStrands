@@ -356,7 +356,10 @@ fn build_response(
         let mut out = String::new();
         for (seq, uid) in set.iter().enumerate() {
             if let Some(message) = messages.iter().find(|m| &m.uid == uid) {
-                if wants_thread {
+                // Probe-only (`UID X-GM-MSGID X-GM-THRID`): thread ids only.
+                // A combined identity+thread FETCH falls through to
+                // `fetch_line`, which carries both.
+                if wants_thread && !is_identity {
                     if let (Some(message_id), Some(thread_id)) =
                         (message.gmail_message_id, message.gmail_thread_id)
                     {
@@ -387,6 +390,7 @@ fn build_response(
                     is_identity,
                     upper.contains("X-GM-LABELS"),
                     upper.contains("X-GM-MSGID"),
+                    wants_thread,
                     state
                         .omit_selected_mailbox_label
                         .then_some(selected.as_str()),
@@ -712,12 +716,16 @@ fn fetch_line(
     is_identity: bool,
     wants_labels: bool,
     wants_id: bool,
+    wants_thread: bool,
     omit_label_for_mailbox: Option<&str>,
 ) -> String {
     let flags = message.flags.join(" ");
     let mut attrs = String::new();
     if let Some(id) = message.gmail_message_id.filter(|_| wants_id) {
         attrs.push_str(&format!(" X-GM-MSGID {id}"));
+    }
+    if let Some(id) = message.gmail_thread_id.filter(|_| wants_thread) {
+        attrs.push_str(&format!(" X-GM-THRID {id}"));
     }
     if let Some(labels) = message.labels.as_ref().filter(|_| wants_labels) {
         let omitted = omit_label_for_mailbox.and_then(|mailbox| match mailbox {

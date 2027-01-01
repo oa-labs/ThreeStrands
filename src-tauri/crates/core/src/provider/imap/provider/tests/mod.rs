@@ -32,6 +32,7 @@ struct FakeMessage {
     raw: String,
     advertised_size: Option<usize>,
     gmail_message_id: Option<u64>,
+    gmail_thread_id: Option<u64>,
     gmail_labels: Option<Vec<String>>,
     /// The header-only fetch answers with the identity fields but omits
     /// `In-Reply-To`/`References`, as some servers do. The raw body still has
@@ -58,7 +59,8 @@ struct FakeFolder {
     /// EXAMINE of this folder answers `NO [NONEXISTENT]` (a catalog row
     /// whose mailbox was renamed or deleted on the server).
     examine_fails: bool,
-    /// Reject EXAMINE with an authentication error after a search on this session.
+    /// Reject EXAMINE/FETCH with an authentication error after a search on
+    /// this session (expired credentials fail the next command either way).
     expire_credentials_after_search: bool,
     /// EXAMINE omits `* OK [UIDVALIDITY ...]` (malformed/incomplete server answer).
     omit_uidvalidity: bool,
@@ -128,6 +130,7 @@ impl FakeFolder {
             raw: raw.to_string(),
             advertised_size,
             gmail_message_id: None,
+            gmail_thread_id: None,
             gmail_labels: None,
             sparse_wire_headers: false,
             modseq,
@@ -155,6 +158,8 @@ struct FakeMailbox {
     folders: std::collections::BTreeMap<String, FakeFolder>,
     capabilities: Vec<String>,
     search_log: Arc<Mutex<Vec<(String, String)>>>,
+    /// Every `EXAMINE` command as `(mailbox, command)`, across sessions.
+    examine_log: Arc<Mutex<Vec<(String, String)>>>,
     /// Every `UID FETCH` command as `(mailbox, command)`, across sessions.
     fetch_log: Arc<Mutex<Vec<(String, String)>>>,
     /// Per-mailbox `(searches, body_fetches, identity_fetches)` counters,
@@ -185,6 +190,7 @@ impl FakeMailbox {
             folders,
             capabilities: vec!["IMAP4rev1".into()],
             search_log: Arc::new(Mutex::new(Vec::new())),
+            examine_log: Arc::new(Mutex::new(Vec::new())),
             fetch_log: Arc::new(Mutex::new(Vec::new())),
             command_counts: Arc::new(Mutex::new(Default::default())),
             list_fails: false,
@@ -240,6 +246,7 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
     let logout_count = mailbox.logout_count.clone();
     let capabilities = mailbox.capabilities.clone();
     let search_log = mailbox.search_log.clone();
+    let examine_log = mailbox.examine_log.clone();
     let fetch_log = mailbox.fetch_log.clone();
     let condstore = capabilities.iter().any(|cap| cap == "CONDSTORE");
     let task = tokio::spawn(async move {
@@ -311,6 +318,10 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
                 } else {
                     name
                 };
+                examine_log
+                    .lock()
+                    .unwrap()
+                    .push((selected.clone(), rest.to_string()));
                 let folder = folders.get(&selected).unwrap_or(&empty);
                 if searched && folder.expire_credentials_after_search {
                     reply(
@@ -374,6 +385,14 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
                     .unwrap()
                     .push((selected.clone(), rest.to_string()));
                 let folder = folders.get(&selected).unwrap_or(&empty);
+                if searched && folder.expire_credentials_after_search {
+                    reply(
+                        &mut server,
+                        &format!("{tag} NO [AUTHENTICATIONFAILED] credentials expired\r\n"),
+                    )
+                    .await;
+                    continue;
+                }
                 // `(CHANGEDSINCE n)` returns only messages changed after n,
                 // with their MODSEQ (RFC 7162 §3.1.4).
                 let changed_since = upper
@@ -472,6 +491,7 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
                                 wants_gmail_id,
                                 upper.contains("X-GM-LABELS"),
                                 changed_since.is_some(),
+                                upper.contains("X-GM-THRID"),
                             ));
                         }
                     }
@@ -579,6 +599,7 @@ fn fetch_response(
     wants_gmail_id: bool,
     wants_labels: bool,
     wants_modseq: bool,
+    wants_thread: bool,
 ) -> String {
     let flags = message.flags.join(" ");
     let modseq = if wants_modseq {
@@ -605,6 +626,20 @@ fn fetch_response(
             )
         })
         .unwrap_or_default();
+    // Gmail ids, when requested: the probe-only fetch and the combined
+    // identity+thread fetch both carry them this way.
+    let mut external = message
+        .gmail_message_id
+        .filter(|_| wants_gmail_id)
+        .map(|id| format!("X-GM-MSGID {id} "))
+        .unwrap_or_default();
+    external.push_str(
+        &message
+            .gmail_thread_id
+            .filter(|_| wants_thread)
+            .map(|id| format!("X-GM-THRID {id} "))
+            .unwrap_or_default(),
+    );
     if wants_body {
         format!(
             "* {seq} FETCH (UID {} BODY[]<0> {{{}}}\r\n{})\r\n",
@@ -614,7 +649,7 @@ fn fetch_response(
         )
     } else if flags_only {
         format!(
-            "* {seq} FETCH (UID {} FLAGS ({}){labels}{modseq})\r\n",
+            "* {seq} FETCH (UID {} {external}FLAGS ({}){labels}{modseq})\r\n",
             message.uid, flags
         )
     } else {
@@ -652,11 +687,6 @@ fn fetch_response(
             all_headers
         };
         let size = message.advertised_size.unwrap_or(message.raw.len());
-        let external = message
-            .gmail_message_id
-            .filter(|_| wants_gmail_id)
-            .map(|id| format!("X-GM-MSGID {id} "))
-            .unwrap_or_default();
         format!(
             "* {seq} FETCH (UID {} {external}FLAGS ({}){labels} RFC822.SIZE {} BODY[HEADER.FIELDS (MESSAGE-ID DATE FROM SUBJECT)] {{{}}}\r\n{})\r\n",
             message.uid,
@@ -858,6 +888,66 @@ async fn initial_full_sync_ingests_inbox_threads_through_the_engine() {
     }
     // The generation advanced and both messages are cached once.
     assert!(store.generation().unwrap() >= 1);
+}
+
+#[tokio::test]
+async fn gmail_ingest_fetches_identity_and_thread_in_one_round_trip() {
+    // Two messages with unrelated headers (header threading would split
+    // them) sharing one Gmail thread id.
+    let mut mb = FakeMailbox::new(100);
+    mb.capabilities.push("X-GM-EXT-1".into());
+    mb.add(&[], &message("<g1@x>", "First", ""));
+    mb.add(&[], &message("<g2@x>", "Second", ""));
+    for (message, gmail_id) in mb.inbox().messages.iter_mut().zip([101, 102]) {
+        message.gmail_message_id = Some(gmail_id);
+        message.gmail_thread_id = Some(9001);
+    }
+    let mailbox = Arc::new(Mutex::new(mb));
+    let (provider, store) = provider_with(mailbox.clone());
+
+    provider.refresh_all().await.unwrap();
+
+    // Exactly one combined identity+thread FETCH for the batch, and no
+    // separate `(UID X-GM-MSGID X-GM-THRID)` probe during initial ingest.
+    let fetches = mailbox.lock().unwrap().fetch_log.clone();
+    let log = fetches.lock().unwrap().clone();
+    let combined: Vec<_> = log
+        .iter()
+        .filter(|(_, command)| command.contains("HEADER.FIELDS") && command.contains("X-GM-THRID"))
+        .collect();
+    assert_eq!(combined.len(), 1, "{log:?}");
+    let probes: Vec<_> = log
+        .iter()
+        .filter(|(_, command)| command.contains("(UID X-GM-MSGID X-GM-THRID)"))
+        .collect();
+    assert!(probes.is_empty(), "{log:?}");
+
+    // Gmail thread assignment works identically: both messages land in
+    // the one bound Gmail thread.
+    let mut threads = std::collections::BTreeMap::new();
+    for location in store.locations_in_mailbox("INBOX").unwrap() {
+        threads.insert(
+            location.uid,
+            store
+                .thread_of_message(&location.message_id)
+                .unwrap()
+                .expect("message threaded"),
+        );
+    }
+    assert_eq!(threads[&1], threads[&2], "shared Gmail thread: {threads:?}");
+    assert!(store.bound_gmail_thread(9001).unwrap().is_some());
+
+    // The probe-only path still works for thread repair.
+    let source = FakeSource {
+        mailbox: mailbox.clone(),
+    };
+    let mut session = ImapSessionSource::open(&source).await.unwrap();
+    let probed = session.uid_gmail_threads(&[1, 2]).await.unwrap();
+    let _ = session.logout().await;
+    assert_eq!(
+        probed,
+        std::collections::BTreeMap::from([(1, (101, 9001)), (2, (102, 9001))])
+    );
 }
 
 #[tokio::test]

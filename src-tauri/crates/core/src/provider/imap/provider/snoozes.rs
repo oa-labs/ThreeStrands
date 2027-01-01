@@ -110,7 +110,11 @@ impl ImapProvider {
                     if uids.is_empty() {
                         continue;
                     }
-                    let acquired = self.acquire_uids(session, entry, &uids, validity).await?;
+                    // Already EXAMINEd above for this mailbox: acquire
+                    // under that UIDVALIDITY without a second EXAMINE.
+                    let acquired = self
+                        .acquire_examined_uids(session, entry, &uids, validity)
+                        .await?;
                     if acquired.skipped_over_cap > 0 {
                         return Err(ProviderError::TransientTransport(
                             "Recovering the conversation reached the account’s IMAP search limit."

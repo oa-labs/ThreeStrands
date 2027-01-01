@@ -159,6 +159,46 @@ pub trait ImapSession: Send {
         Ok(BTreeMap::new())
     }
 
+    /// Identity + threading index rows for `uids`, each paired with the
+    /// Gmail thread id (`X-GM-THRID`) when the server supplied a validated
+    /// one. The default keeps the two-fetch shape (identity pass, then a
+    /// [`uid_gmail_threads`](Self::uid_gmail_threads) probe); the live
+    /// Gmail session overrides it with one combined FETCH.
+    async fn uid_fetch_identity_index(
+        &mut self,
+        uids: &[u32],
+    ) -> Result<
+        Vec<(
+            super::fetch::IdentityRow,
+            super::rfc822::ThreadingHeaders,
+            Option<u64>,
+        )>,
+        ProviderError,
+    > {
+        if uids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let rows =
+            super::fetch::fetch_identity_index(self, &super::policy::uid_ranges(uids)).await?;
+        let threads = self.uid_gmail_threads(uids).await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for (row, threading) in rows {
+            let thread = match threads.get(&row.uid) {
+                Some(&(message, thread)) => {
+                    if message == 0 || thread == 0 || Some(message) != row.inputs.gmail_message_id {
+                        return Err(ProviderError::TransientTransport(
+                            "Gmail message identity changed while reading its conversation".into(),
+                        ));
+                    }
+                    Some(thread)
+                }
+                None => None,
+            };
+            out.push((row, threading, thread));
+        }
+        Ok(out)
+    }
+
     /// The server's advertised capabilities (post-login `CAPABILITY`),
     /// uppercased. Slice 2's "test and save" reads these to confirm the login
     /// reached a real IMAP server; the sync slices branch on individual ones.
@@ -255,6 +295,20 @@ impl ImapSession for Box<dyn ImapSession> {
         uids: &[u32],
     ) -> Result<BTreeMap<u32, (u64, u64)>, ProviderError> {
         (**self).uid_gmail_threads(uids).await
+    }
+
+    async fn uid_fetch_identity_index(
+        &mut self,
+        uids: &[u32],
+    ) -> Result<
+        Vec<(
+            super::fetch::IdentityRow,
+            super::rfc822::ThreadingHeaders,
+            Option<u64>,
+        )>,
+        ProviderError,
+    > {
+        (**self).uid_fetch_identity_index(uids).await
     }
 
     async fn capabilities(&mut self) -> Result<Vec<String>, ProviderError> {
@@ -571,11 +625,7 @@ where
         if !self.gmail_message_ids || uids.is_empty() {
             return Ok(rows);
         }
-        let uid_set = uids
-            .iter()
-            .map(u32::to_string)
-            .collect::<Vec<_>>()
-            .join(",");
+        let uid_set = super::policy::uid_ranges(uids);
         // async-imap exposes MSGID on Fetch but has no THRID accessor.
         let request = self
             .session
@@ -612,6 +662,154 @@ where
                                 .is_some_and(|previous| previous != pair);
                         }
                     }
+                }
+                Response::Data {
+                    status: Status::Bye,
+                    ..
+                } => {
+                    return Err(map_imap_error(&async_imap::error::Error::ConnectionLost));
+                }
+                Response::Done {
+                    tag,
+                    status,
+                    outcome,
+                } if tag.as_bytes() == request.as_bytes() => {
+                    if *status != Status::Ok {
+                        return Err(classify_tagged_response(
+                            status,
+                            outcome.code.as_ref(),
+                            outcome.information.as_deref().unwrap_or_default(),
+                        )
+                        .into_provider_error());
+                    }
+                    if conflict {
+                        return Err(ProviderError::InvalidOperation(
+                            "Gmail returned conflicting conversation identifiers for a message"
+                                .into(),
+                        ));
+                    }
+                    return Ok(rows);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    async fn uid_fetch_identity_index(
+        &mut self,
+        uids: &[u32],
+    ) -> Result<
+        Vec<(
+            super::fetch::IdentityRow,
+            super::rfc822::ThreadingHeaders,
+            Option<u64>,
+        )>,
+        ProviderError,
+    > {
+        use async_imap::imap_proto::{AttributeValue, Response, Status};
+
+        if uids.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Use the raw command path for both Gmail and plain IMAP:
+        // async-imap exposes X-GM-MSGID on Fetch but has no THRID accessor,
+        // and its typed `uid_fetch` swallows tagged NO/BAD responses (such as
+        // `NO [AUTHENTICATIONFAILED]` after an earlier EXAMINE).
+        let items = if self.gmail_message_ids {
+            "(UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO REFERENCES DATE FROM SUBJECT)] X-GM-MSGID X-GM-THRID X-GM-LABELS)"
+        } else {
+            super::fetch::INDEX_IDENTITY_ITEMS
+        };
+        let requested: BTreeSet<u32> = uids.iter().copied().collect();
+        let request = self
+            .session
+            .run_command(format!(
+                "UID FETCH {} {items}",
+                super::policy::uid_ranges(uids)
+            ))
+            .await
+            .map_err(|error| map_imap_error(&error))?;
+        let mut rows = Vec::new();
+        let mut seen: BTreeMap<u32, (Option<u64>, Option<u64>)> = BTreeMap::new();
+        let mut conflict = false;
+        loop {
+            let response = self
+                .session
+                .read_response()
+                .await
+                .map_err(|error| map_imap_error(&async_imap::error::Error::Io(error)))?
+                .ok_or_else(|| map_imap_error(&async_imap::error::Error::ConnectionLost))?;
+            match response.parsed() {
+                Response::Fetch(_, attributes) => {
+                    let mut uid = None;
+                    let mut flags = Vec::new();
+                    let mut size = 0u32;
+                    let mut header_block: Vec<u8> = Vec::new();
+                    let mut message = None;
+                    let mut thread = None;
+                    let mut labels = None;
+                    for attribute in attributes {
+                        match attribute {
+                            AttributeValue::Uid(value) => uid = Some(*value),
+                            // Raw flag strings are already wire spellings
+                            // (`\Seen`, `$Forwarded`, …), matching what
+                            // `flag_to_wire` renders for the typed path.
+                            AttributeValue::Flags(values) => {
+                                flags = values.iter().map(|flag| flag.to_string()).collect();
+                            }
+                            AttributeValue::Rfc822Size(value) => size = *value,
+                            AttributeValue::BodySection { data, .. } => {
+                                if let Some(data) = data {
+                                    header_block = data.to_vec();
+                                }
+                            }
+                            AttributeValue::GmailMsgId(value) if self.gmail_message_ids => {
+                                message = Some(*value);
+                            }
+                            AttributeValue::GmailThrId(value) if self.gmail_message_ids => {
+                                thread = Some(*value);
+                            }
+                            AttributeValue::GmailLabels(values) if self.gmail_message_ids => {
+                                labels = Some(super::fetch::decode_gmail_labels(
+                                    values.iter().map(|label| label.as_ref()),
+                                ));
+                            }
+                            _ => {}
+                        }
+                    }
+                    let Some(uid) = uid.filter(|uid| requested.contains(uid)) else {
+                        continue;
+                    };
+                    let pair = (message, thread);
+                    match seen.insert(uid, pair) {
+                        Some(previous) if previous != pair => {
+                            conflict = true;
+                            continue;
+                        }
+                        Some(_) => continue,
+                        None => {}
+                    }
+                    let mut inputs = super::fetch::parse_identity_headers(&header_block, size);
+                    inputs.gmail_message_id = message;
+                    let threading = super::fetch::parse_threading_headers(&header_block);
+                    // A thread id is trusted only with its validated
+                    // message id, mirroring `uid_gmail_threads`.
+                    let thread = match (message, thread) {
+                        (Some(message), Some(thread)) if message != 0 && thread != 0 => {
+                            Some(thread)
+                        }
+                        _ => None,
+                    };
+                    rows.push((
+                        super::fetch::IdentityRow {
+                            uid,
+                            flags,
+                            inputs,
+                            labels,
+                        },
+                        threading,
+                        thread,
+                    ));
                 }
                 Response::Data {
                     status: Status::Bye,

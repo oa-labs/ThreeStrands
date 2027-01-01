@@ -97,6 +97,78 @@ async fn a_condstore_flag_change_fetches_only_changed_flags() {
 }
 
 #[tokio::test]
+async fn changed_flags_uses_the_compact_sparse_uid_set_not_the_whole_span() {
+    let mut mailbox = condstore_mailbox(12);
+    // Bulk change on the intermediate UIDs (2..=9): neither the pinned
+    // UID 1 nor the recent window 10..=12 changed, but the old span fetch
+    // `1:12` would have named them all anyway.
+    for uid in 2..=9 {
+        mailbox.inbox().set_flags(uid, &["\\Seen"]);
+    }
+    let server = Arc::new(Mutex::new(mailbox));
+    let (provider, _store) = provider_with(server.clone());
+    let fetches = server.lock().unwrap().fetch_log.clone();
+    let snapshot = server.lock().unwrap().clone();
+    let mut session = open_scripted_session(snapshot).await;
+    // Pinned old UID 1 + recent window 10..=12 (unsorted, as a sweep set
+    // assembled from pins + window could hand them over).
+    let (flags, _labels) = provider
+        .fetch_changed_flags(session.as_mut(), &[10, 1, 12, 11], 10)
+        .await
+        .unwrap();
+    let _ = session.logout().await;
+
+    let commands = take_log(&fetches, "INBOX");
+    assert_eq!(commands.len(), 1, "{commands:?}");
+    assert!(commands[0].contains("UID FETCH 1,10:12 "), "{commands:?}");
+    assert!(!commands[0].contains("1:12"), "{commands:?}");
+    assert!(commands[0].contains("(CHANGEDSINCE 10)"), "{commands:?}");
+    // Only requested UIDs come back; the changed intermediates were not
+    // requested and stay out.
+    assert!(flags.contains_key(&1), "{flags:?}");
+    assert!(!flags.contains_key(&2), "{flags:?}");
+}
+
+#[tokio::test]
+async fn changed_flags_chunks_beyond_the_batch_size() {
+    let server = Arc::new(Mutex::new(condstore_mailbox(0)));
+    let (provider, _store) = provider_with(server.clone());
+    let fetches = server.lock().unwrap().fetch_log.clone();
+    let snapshot = server.lock().unwrap().clone();
+    let mut session = open_scripted_session(snapshot).await;
+    let uids: Vec<u32> = (1..=501).collect();
+    provider
+        .fetch_changed_flags(session.as_mut(), &uids, 1)
+        .await
+        .unwrap();
+    let _ = session.logout().await;
+
+    let commands = take_log(&fetches, "INBOX");
+    assert_eq!(commands.len(), 2, "{commands:?}");
+    assert!(commands[0].contains("UID FETCH 1:500 "), "{commands:?}");
+    assert!(commands[1].contains("UID FETCH 501 "), "{commands:?}");
+}
+
+#[tokio::test]
+async fn multi_uid_flag_fetch_uses_compact_ranges() {
+    let server = Arc::new(Mutex::new(condstore_mailbox(3)));
+    let (provider, _store) = provider_with(server.clone());
+    let fetches = server.lock().unwrap().fetch_log.clone();
+    let snapshot = server.lock().unwrap().clone();
+    let mut session = open_scripted_session(snapshot).await;
+    provider
+        .fetch_flags(session.as_mut(), &[3, 1, 2])
+        .await
+        .unwrap();
+    let _ = session.logout().await;
+
+    assert_eq!(
+        take_log(&fetches, "INBOX"),
+        vec!["UID FETCH 1:3 (UID FLAGS)".to_string()]
+    );
+}
+
+#[tokio::test]
 async fn condstore_new_mail_and_expunges_are_found_without_searching_all() {
     let server = Arc::new(Mutex::new(condstore_mailbox(3)));
     let (provider, store) = provider_with(server.clone());
