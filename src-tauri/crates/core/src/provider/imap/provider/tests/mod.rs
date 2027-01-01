@@ -5687,14 +5687,9 @@ async fn snoozed_mail_recovers_by_message_reference_after_locations_are_lost() {
     let result = provider
         .prepare_snoozed_thread(&provider_id, &record.references)
         .await;
-    // Recovery no longer re-examines before acquiring, so credential
-    // expiry surfaces at the FETCH instead of a second EXAMINE: the
-    // tagged NO yields no rows, nothing is ingested, and recovery reports
-    // the conversation as not located (retryable) rather than a
-    // reauthentication error.
     assert!(
-        matches!(result, Err(ProviderError::TransientTransport(_))),
-        "expected a retryable recovery error, got {result:?}"
+        matches!(result, Err(ProviderError::ReauthenticationRequired(_))),
+        "expected a reconnection error, got {result:?}"
     );
     assert!(store.locations_in_mailbox("INBOX").unwrap().is_empty());
 

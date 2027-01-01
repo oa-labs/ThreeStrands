@@ -711,22 +711,20 @@ where
         if uids.is_empty() {
             return Ok(Vec::new());
         }
-        if !self.gmail_message_ids {
-            let rows =
-                super::fetch::fetch_identity_index(self, &super::policy::uid_ranges(uids)).await?;
-            return Ok(rows
-                .into_iter()
-                .map(|(row, threading)| (row, threading, None))
-                .collect());
-        }
-        // One combined FETCH instead of identity pass + thread probe:
+        // Use the raw command path for both Gmail and plain IMAP:
         // async-imap exposes X-GM-MSGID on Fetch but has no THRID accessor,
-        // so this parses the raw responses like `uid_gmail_threads` does.
+        // and its typed `uid_fetch` swallows tagged NO/BAD responses (such as
+        // `NO [AUTHENTICATIONFAILED]` after an earlier EXAMINE).
+        let items = if self.gmail_message_ids {
+            "(UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO REFERENCES DATE FROM SUBJECT)] X-GM-MSGID X-GM-THRID X-GM-LABELS)"
+        } else {
+            super::fetch::INDEX_IDENTITY_ITEMS
+        };
         let requested: BTreeSet<u32> = uids.iter().copied().collect();
         let request = self
             .session
             .run_command(format!(
-                "UID FETCH {} (UID FLAGS RFC822.SIZE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO REFERENCES DATE FROM SUBJECT)] X-GM-MSGID X-GM-THRID X-GM-LABELS)",
+                "UID FETCH {} {items}",
                 super::policy::uid_ranges(uids)
             ))
             .await
@@ -765,9 +763,13 @@ where
                                     header_block = data.to_vec();
                                 }
                             }
-                            AttributeValue::GmailMsgId(value) => message = Some(*value),
-                            AttributeValue::GmailThrId(value) => thread = Some(*value),
-                            AttributeValue::GmailLabels(values) => {
+                            AttributeValue::GmailMsgId(value) if self.gmail_message_ids => {
+                                message = Some(*value);
+                            }
+                            AttributeValue::GmailThrId(value) if self.gmail_message_ids => {
+                                thread = Some(*value);
+                            }
+                            AttributeValue::GmailLabels(values) if self.gmail_message_ids => {
                                 labels = Some(super::fetch::decode_gmail_labels(
                                     values.iter().map(|label| label.as_ref()),
                                 ));
