@@ -12,11 +12,12 @@ Status: core IMAP/SMTP sync, sending, search, labels/folders, server drafts,
 `IDLE`, connection limits, `CONDSTORE` incremental flag sync, `LIST-STATUS`
 single-RTT discovery and multi-folder poll gating, `BODYSTRUCTURE` lazy
 attachment downloads (with batched initial ingestion), large-mailbox round-trip
-optimizations, Gmail `X-GM-EXT-1` extensions, All Mail, label/folder hierarchy
+optimizations, Microsoft OAuth2 (`XOAUTH2` / `OAUTHBEARER`) for Outlook.com and
+Microsoft 365, Gmail `X-GM-EXT-1` extensions, All Mail, label/folder hierarchy
 editing, Sent-copy delivery verification, and per-device Gmail-to-IMAP
-conversion are implemented. Remaining gaps (OAuth2 `XOAUTH2`/`OAUTHBEARER` for
-Microsoft 365 / Outlook.com, Stage 4 efficiency budgets, live Dovecot CI, and
-deferred extensions `QRESYNC`/`VANISHED`, live `OBJECTID` `EMAILID`/`THREADID`,
+conversion are implemented. Remaining gaps (Google IMAP `XOAUTH2` deferred
+behind CASA, Stage 4 efficiency budgets, live Dovecot CI, and deferred
+extensions `QRESYNC`/`VANISHED`, live `OBJECTID` `EMAILID`/`THREADID`,
 `UTF8=ACCEPT`, `ESEARCH`, `ID`) are tracked in [IMAP next](imap-next.md).
 
 ## Strengths
@@ -39,7 +40,8 @@ backend, no OAuth requirement, and no plaintext fallback.
   platform trust store, or pins the exact SHA-256 leaf certificate the user
   reviewed, and warns on certificate change instead of re-pinning silently
   (`tls.rs`, `connection.rs`). SMTP shares the same TLS configuration and
-  pinning (`smtp.rs`). Passwords live in the OS keychain (`credentials.rs`).
+  pinning (`smtp.rs`). Passwords and Microsoft OAuth2 tokens live in the OS
+  keychain (`credentials.rs`).
 - **Polite, bounded, resumable sync.** At most two connections per account
   (one `IDLE`, one command), `IDLE` renewed every 25 minutes with exponential
   reconnect backoff from 15 seconds to five minutes, INBOX-first scheduling,
@@ -86,16 +88,16 @@ backend, no OAuth requirement, and no plaintext fallback.
   `scripts/dovecot-test-server.sh`), security-negative tests for TLS,
   certificate pinning, password leakage, and autodiscovery, and frontend
   component tests (`src/ImapAccountSetup.test.tsx`,
-  `src/ImapServerSettings.test.tsx`, `src/ImapAttachmentSettings.test.tsx`,
-  `src/ImapSendingSettings.test.tsx`, `src/ImapLabelEditorSettings.test.tsx`,
-  `src/SwitchGmailToImap.test.tsx`).
+  `src/MicrosoftImapSetup.test.tsx`, `src/ImapServerSettings.test.tsx`,
+  `src/ImapAttachmentSettings.test.tsx`, `src/ImapSendingSettings.test.tsx`,
+  `src/ImapLabelEditorSettings.test.tsx`, `src/SwitchGmailToImap.test.tsx`).
 
 ## Decisions already made
 
 | Question | Decision |
 | --- | --- |
 | Which servers | Any standards-compliant IMAP server, whose extension support isn't known in advance. That includes ISP and hosting servers and local bridges such as Proton Mail Bridge, which the primary user runs. The design works on a plain IMAP4rev1 server and uses newer extensions when a server advertises them. IMAP capabilities drive sync. Outgoing S/MIME signing has a separate SMTP compatibility check (see [Sending](#sending)). |
-| Authentication | Password or app password only in v1, stored in the OS keychain, TLS required. OAuth2 (`XOAUTH2`/`OAUTHBEARER`) for Outlook.com / Microsoft 365 is the top planned addition inside the same credential envelope (see [IMAP next](imap-next.md)). |
+| Authentication | Password/app password (`LOGIN`) or Microsoft OAuth2 (`OAUTHBEARER` / `XOAUTH2`) for Outlook.com and Microsoft 365, stored in the OS keychain inside the same credential envelope, TLS required. Google IMAP `XOAUTH2` remains deferred behind CASA verification for `https://mail.google.com/` (see [IMAP next](imap-next.md)). |
 | Labels | System states use folders (or native Gmail labels when `X-GM-EXT-1` is advertised). Archive, Trash, Spam, and Sent map to special-use folders. The user's existing folders appear as locations and have their own management controls. ThreeStrands user labels are stored as IMAP keywords when `PERMANENTFLAGS` includes `\*`, as **label folders** (copies in children of a container mailbox the user picks at setup), or as native Gmail labels. The primary account uses label folders (decided 2026-10-08). See [User labels](#user-labels). |
 | Calendar and contacts | Mail first. IMAP v1 covers mail and server search. CalDAV/CardDAV is a later step that needs a calendar provider interface. A Google Calendar connection still works alongside an IMAP mail account. |
 
@@ -847,6 +849,48 @@ locally. All search numeric limits live in `provider::imap::policy`
 These hosts are entered by the user, not taken from message content, so the
 `net_safety.rs` SSRF filter doesn't apply. Self-hosted servers on a LAN must
 keep working.
+
+### Microsoft OAuth2 (`XOAUTH2` / `OAUTHBEARER`)
+
+Outlook.com and Microsoft 365 accounts stay on `MailProviderKind::Imap` with
+`ImapAuthMethod::MicrosoftOAuth` (persisted on `imap_account_settings.auth_method`,
+defaulting to `password`).
+
+- **Entra v2.0 PKCE loopback flow:** `auth.rs` implements
+  `OAuthProvider::Microsoft` using a public PKCE client (no client secret),
+  dual-stack loopback callback `http://localhost:<port>/oauth/callback`,
+  `prompt=select_account`, and scopes `openid email profile offline_access
+  https://outlook.office.com/IMAP.AccessAsUser.All
+  https://outlook.office.com/SMTP.Send` (passed on both code exchange and
+  refresh). Tokens are stored in the OS keychain wrapped in
+  `StoredCredential::MicrosoftOAuth(Tokens)`.
+- **Built-in and org-supplied clients:** builds may bundle a default public
+  Entra client via `THREESTRANDS_MICROSOFT_CLIENT_ID` (and optional
+  `THREESTRANDS_MICROSOFT_TENANT_ID`, defaulting to `"common"`). Locked-down
+  Microsoft 365 tenants can register their own client ID and tenant in the
+  device-local `microsoft_oauth_clients` table via **Settings → Mail Accounts**
+  (`src/MicrosoftImapSetup.tsx`), with in-use delete protection and explicit
+  switching between org clients and the built-in default (empty-string sentinel
+  in `reconnect_account`).
+- **Pre-login negotiation and dynamic token refresh:** `connection.rs` fetches
+  pre-login `CAPABILITY` over the verified TLS stream (validating the greeting
+  first, capped line count and timeout) and selects RFC 7628 `OAUTHBEARER` when
+  advertised, falling back to `XOAUTH2`. `smtp.rs` drives a manual two-step
+  `AUTH` over `mail-send` 0.6.2 `client.cmd()` so RFC 7628 GS2 headers and `334`
+  error challenges terminate cleanly. `ImapAuthSource` fetches tokens
+  dynamically for command, `IDLE`, and SMTP sessions, with a single
+  forced-refresh retry on `AUTHENTICATIONFAILED` / SMTP `535`.
+- **Setup, atomicity, and cleanup:** `connect_microsoft_imap_account` defaults
+  to `outlook.office365.com:993` (Implicit TLS) and `smtp.office365.com:587`
+  (STARTTLS) with expandable custom server overrides and certificate pinning.
+  Both IMAP and SMTP are verified before committing the account, settings, and
+  client binding atomically via `adopt_tested_imap_account_with_client`; any
+  failure discards the just-authorized token and writes no account row.
+- **Settings transfer:** exports keep `auth_method` without secrets or
+  device-local Entra client registrations; another device sets up the account
+  through `<MicrosoftImapSetup initialEmail={...} initialClientId={...} />`.
+  Accounts whose bound client is missing on a device are skipped gracefully at
+  startup and surfaced for reconnection in Settings.
 
 ## Gmail IMAP extensions (`X-GM-EXT-1`), All Mail, and native labels
 

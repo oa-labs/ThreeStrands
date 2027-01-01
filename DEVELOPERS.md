@@ -609,6 +609,13 @@ Release builds do not require `THREESTRANDS_GOOGLE_CLIENT_ID` or
 `THREESTRANDS_GOOGLE_CLIENT_SECRET`, and `THREESTRANDS_GOOGLE_CALENDAR_CLIENT_ID` /
 `THREESTRANDS_GOOGLE_CALENDAR_CLIENT_SECRET` are optional at build time.
 
+For Outlook.com / Microsoft 365 IMAP/SMTP OAuth2, builds may optionally supply a
+public Microsoft Entra **PKCE** client (no client secret) with
+`THREESTRANDS_MICROSOFT_CLIENT_ID` and optional
+`THREESTRANDS_MICROSOFT_TENANT_ID` (defaults to `common`). Organizations can
+also add their own Entra client ID and tenant at runtime in **Settings → Mail
+Accounts**.
+
 Google labels Desktop `client_secret` values as secrets, though installed desktop
 applications are public clients and cannot keep bundled values confidential.
 Imported Desktop client secrets and user OAuth tokens are stored in the
@@ -637,6 +644,10 @@ recorded as done:
    account disconnect/reconnect while mail is queued.
 7. Verify a scheduled send, sleep/wake and restart recovery, and read-only
    visibility on a second enrolled computer.
+8. Once a public Microsoft Entra app registration is configured, connect an
+   Outlook.com or Microsoft 365 test account over IMAP/SMTP OAuth2 and confirm
+   sign-in, token refresh, initial import, sending, and switching between an
+   organization Entra client and the built-in default.
 
 If a delivery outcome is unresolved, check the provider's Sent folder before
 composing another message.

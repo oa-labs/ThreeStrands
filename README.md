@@ -69,8 +69,11 @@ for current behavior and setup instructions.
   through Proton Mail Bridge, and custom servers.
 - **Google Calendar:** connects separately using ThreeStrands' built-in Google
   sign-in (personal or work) or an optional Workspace setup.
-- **Outlook.com / Microsoft 365 / Exchange:** not yet supported (Microsoft
-  blocks basic password IMAP/SMTP sign-in).
+- **Outlook.com / Microsoft 365:** via IMAP/SMTP with Microsoft OAuth2
+  (`XOAUTH2` / `OAUTHBEARER`), using ThreeStrands' built-in Microsoft sign-in
+  or your organization's Microsoft Entra app registration (with optional custom
+  server settings). Exchange On-Premises servers without OAuth/IMAP are not
+  covered by this flow.
 
 ## Install
 

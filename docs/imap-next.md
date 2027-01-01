@@ -4,13 +4,13 @@
 
 **Short answer:** For a local-first, direct-connect IMAP/SMTP client, yes. The
 IMAP provider covers the full mail workflow — sync, search, triage, labels,
-folders, drafts, sending, snooze, settings transfer, and Gmail-to-IMAP
+folders, drafts, sending, snooze, settings transfer, Microsoft OAuth2
+(`XOAUTH2` / `OAUTHBEARER`) for Outlook.com / Microsoft 365, and Gmail-to-IMAP
 conversion — and is unusually careful about protocol behavior, security, and
-multi-device invariants. It is **not** complete in the "connect to any
-mainstream mail provider over IMAP" sense: authentication is password or app
-password only (`LOGIN`), with no `XOAUTH2`/`OAUTHBEARER`, so Microsoft 365,
-Outlook.com, and Google accounts that disallow app passwords remain
-unsupported.
+multi-device invariants. Remaining gaps are Stage 4 efficiency workloads and
+numeric budgets, live Dovecot CI, Google IMAP `XOAUTH2` reuse (deferred behind
+CASA verification for `https://mail.google.com/`), and optional protocol
+extensions.
 
 Architecture, protocol invariants, and strengths live in
 [the IMAP design](imap-design.md) ([Strengths](imap-design.md#strengths)). This
@@ -18,19 +18,25 @@ file tracks only what is currently incomplete, deferred, or queued next.
 
 ## Scope and recent baseline
 
-- Repository state: commit `1c317be73` on `master`.
+- Repository state: feature branch `imap-microsoft-oauth` (from `cb6e696d4`).
 - Code footprint: `src-tauri/crates/core/src/provider/imap/` (24 top-level Rust
   source files plus `provider/`, `smtp/`, `write/`, and `fixtures/`; about
   58,000 lines and ~850 test functions), database layer at
   `src-tauri/crates/core/src/db/imap.rs`,
-  `src-tauri/crates/core/src/db/imap_bodies.rs`, and
-  `src-tauri/crates/core/src/db/imap/`, 6 frontend setup/settings components
-  (`src/ImapAccountSetup.tsx`, `src/ImapServerSettings.tsx`,
-  `src/ImapAttachmentSettings.tsx`, `src/ImapSendingSettings.tsx`,
-  `src/ImapLabelEditorSettings.tsx`, `src/SwitchGmailToImap.tsx`), and the
-  Dovecot test harness under `docker/dovecot-test/` and
-  `scripts/dovecot-test-server.sh`.
+  `src-tauri/crates/core/src/db/imap_bodies.rs`,
+  `src-tauri/crates/core/src/db/microsoft_oauth_clients.rs`, and
+  `src-tauri/crates/core/src/db/imap/`, 7 frontend setup/settings components
+  (`src/ImapAccountSetup.tsx`, `src/MicrosoftImapSetup.tsx`,
+  `src/ImapServerSettings.tsx`, `src/ImapAttachmentSettings.tsx`,
+  `src/ImapSendingSettings.tsx`, `src/ImapLabelEditorSettings.tsx`,
+  `src/SwitchGmailToImap.tsx`), and the Dovecot test harness under
+  `docker/dovecot-test/` and `scripts/dovecot-test-server.sh`.
 - Recently completed (Dec 31, 2026 – Jan 1, 2027):
+  - Microsoft OAuth2 (`XOAUTH2` / `OAUTHBEARER`) for Outlook.com / Microsoft
+    365: Entra v2.0 PKCE loopback flow, built-in default + org Entra client
+    catalog, dynamic `ImapAuthSource` token refresh retry across command,
+    `IDLE`, and SMTP sessions, atomic test-before-save setup, and reconnect/UI
+    support (`changes/imap-microsoft-oauth.md`).
   - `BODYSTRUCTURE` lazy attachment downloads (`AttachmentDownloadMode`:
     `Automatic`, `All`, `OnDemand`) plus batched `BODYSTRUCTURE`/header/eager-part
     ingestion with strict UID matching and single-UID fallback
@@ -47,7 +53,7 @@ file tracks only what is currently incomplete, deferred, or queued next.
 
 | Gap | Status | Evidence and impact |
 | --- | --- | --- |
-| OAuth2 authentication (`XOAUTH2` / `OAUTHBEARER`) | Not implemented | IMAP login is `client.login(username, password)` in `connection.rs`; no `XOAUTH2` or `OAUTHBEARER` exists under `src-tauri/crates/core/src/provider/imap/`. Microsoft 365 and Outlook.com are listed as unsupported in `README.md`; Google accounts without app passwords cannot connect. |
+| OAuth2 authentication (`XOAUTH2` / `OAUTHBEARER`) | Implemented for Microsoft 365 / Outlook.com; Google IMAP `XOAUTH2` deferred (CASA) | Microsoft Entra PKCE loopback flow, `OAUTHBEARER`/`XOAUTH2` wire plumbing in `connection.rs` and `smtp.rs`, dynamic `ImapAuthSource`, and `MicrosoftImapSetup.tsx` are implemented and verified against local stub OAuth + scripted TLS IMAP/SMTP servers. Live Entra registration verification remains a release gate. Google IMAP `XOAUTH2` reuse is deferred while public Google IMAP OAuth requires CASA verification for `https://mail.google.com/`. |
 | Scale and efficiency budgets (Stage 4 scripted-server workloads) | Not established | Core round-trip wins have landed, but repeatable scripted-server workloads recording command counts, fetched body bytes, duplicate acquisitions, and foreground progress — with numeric budgets — are not yet built. |
 | Live Dovecot integration tests in CI | Not in GitHub Actions | `docker/dovecot-test/` (`THREESTRANDS_IMAP_IT=1`) runs manually/locally only. Unit/scripted-server tests cover the same protocol paths, but live-server coverage depends on a local run. |
 | `QRESYNC` / `VANISHED` (RFC 7162) | Not used | `session.rs::capabilities` treats `QRESYNC` as implying `CONDSTORE` only; deletions are found via window-bounded `UID SEARCH` (skipped on pure arrivals). Gmail IMAP, iCloud Mail, and Proton Mail Bridge do not advertise `QRESYNC`, and `async-imap` does not wrap `VANISHED`. |
@@ -62,28 +68,7 @@ file tracks only what is currently incomplete, deferred, or queued next.
 
 In order:
 
-### 1. OAuth2 (`XOAUTH2` / `OAUTHBEARER`) for Outlook.com / Microsoft 365 *(top product priority)*
-
-- **Scope:** strictly Microsoft for this milestone — SASL `AUTHENTICATE XOAUTH2`
-  and `OAUTHBEARER` in `ImapSession` (`async-imap` 0.12 already exposes
-  `Client::authenticate`), SMTP `AUTH XOAUTH2`/`OAUTHBEARER` (`mail-send` 0.6.2
-  already exposes `Credentials::XOauth2` and `Credentials::OAuthBearer`),
-  Microsoft Entra PKCE loopback flow, OS keychain token storage/refresh and
-  reauthentication errors alongside `StoredCredential::ImapPassword`, and the
-  setup/UI flow. Leave Google IMAP `XOAUTH2` reuse as a later follow-up
-  (public Google IMAP OAuth still requires CASA verification for
-  `https://mail.google.com/`, per [Gmail connection plan](gmail-connection-plan.md)).
-- **Client model:** built-in default public Entra client (PKCE, no secret) plus
-  optional org-supplied Entra client configuration (client ID / tenant),
-  mirroring Gmail Phase 2 so locked-down Microsoft 365 tenants can supply their
-  own registration. Existing password/app-password accounts and settings
-  transfer stay unchanged.
-- **Sequencing:** because no public Entra app registration is ready yet, build
-  and test the full flow end-to-end against a local stub OAuth server and
-  scripted IMAP/SMTP servers first, then plug in the registered Entra client ID
-  for live verification.
-
-### 2. Stage 4 scripted-server efficiency workloads & numeric budgets (plus live Dovecot CI)
+### 1. Stage 4 scripted-server efficiency workloads & numeric budgets (plus live Dovecot CI) *(top priority)*
 
 - Build repeatable scripted-server workloads recording command counts, fetched
   body bytes, duplicate acquisitions, and foreground progress across large All
@@ -96,8 +81,13 @@ In order:
 - Wire the existing `docker/dovecot-test/` suite (`THREESTRANDS_IMAP_IT=1`) into
   GitHub Actions CI to catch live-server wire regressions automatically.
 
-### 3. Remaining optional extensions & parity backlog
+### 2. Remaining optional extensions & parity backlog
 
+- Live Microsoft Entra public app registration verification against Outlook.com
+  and Microsoft 365 accounts once the registration is ready.
+- Google IMAP `XOAUTH2` reuse (deferred until CASA verification for
+  `https://mail.google.com/` is feasible, per
+  [Gmail connection plan](gmail-connection-plan.md)).
 - `QRESYNC` / `VANISHED` (RFC 7162) only if Stage 4 measurements justify it on
   supporting servers (Dovecot/Fastmail/Cyrus); keep the no-extension baseline
   correct.
