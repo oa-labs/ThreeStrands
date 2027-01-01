@@ -1491,3 +1491,82 @@ fn retirement_handles_large_vanished_mailbox_with_mixed_hot_and_cold_threads() {
         );
     }
 }
+
+#[test]
+fn record_skipped_mailboxes_persists_counters_epoch_and_modseq_without_a_generation_bump() {
+    let store = store();
+    // Seed a generation with one content round, so "no bump" is observable.
+    store
+        .commit_sync_round(&SyncRoundWrite {
+            locations: vec![ImapLocation {
+                mailbox: "INBOX".into(),
+                uidvalidity: 100,
+                uid: 1,
+                message_id: "m1".into(),
+                flags_json: "[]".into(),
+                modseq: None,
+            }],
+            changed_threads: vec!["t1".into()],
+            ..Default::default()
+        })
+        .unwrap();
+    let generation = store.generation().unwrap();
+    assert!(generation > 0);
+
+    // An empty batch is a no-op.
+    store.record_skipped_mailboxes(&[]).unwrap();
+    assert_eq!(store.generation().unwrap(), generation);
+
+    // Two folders' skip rounds land in one transaction: counters, sweep and
+    // visit clocks, coverage stamp and CONDSTORE watermark all persist.
+    let rounds = vec![
+        SyncRoundWrite {
+            mailbox_state: Some(("Archive".into(), 3, 7, 100, 200, 5)),
+            mailbox_modseq: Some((11, 42)),
+            ..Default::default()
+        },
+        SyncRoundWrite {
+            mailbox_state: Some(("Junk".into(), 0, 1, 300, 400, 5)),
+            ..Default::default()
+        },
+    ];
+    store.record_skipped_mailboxes(&rounds).unwrap();
+    assert_eq!(store.generation().unwrap(), generation);
+    assert!(
+        store.journal_since(generation).unwrap().is_empty(),
+        "a skip batch writes no journal rows"
+    );
+    assert_eq!(
+        store.mailbox_sync_state("Archive").unwrap(),
+        Some((3, 7, 100))
+    );
+    assert_eq!(store.mailbox_last_visited_at("Archive").unwrap(), 200);
+    assert_eq!(store.mailbox_visited_in_epoch("Archive").unwrap(), 5);
+    assert_eq!(store.mailbox_modseq("Archive").unwrap(), Some((11, 42)));
+    assert_eq!(store.mailbox_sync_state("Junk").unwrap(), Some((0, 1, 300)));
+    assert_eq!(store.mailbox_visited_in_epoch("Junk").unwrap(), 5);
+    assert_eq!(store.mailbox_modseq("Junk").unwrap(), None);
+
+    // A round carrying content writes is refused and the WHOLE batch rolls
+    // back: the good Trash round ahead of it persists nothing.
+    let bad_batch = vec![
+        SyncRoundWrite {
+            mailbox_state: Some(("Trash".into(), 1, 2, 3, 4, 5)),
+            ..Default::default()
+        },
+        SyncRoundWrite {
+            locations: vec![ImapLocation {
+                mailbox: "Trash".into(),
+                uidvalidity: 9,
+                uid: 1,
+                message_id: "m2".into(),
+                flags_json: "[]".into(),
+                modseq: None,
+            }],
+            ..Default::default()
+        },
+    ];
+    assert!(store.record_skipped_mailboxes(&bad_batch).is_err());
+    assert_eq!(store.mailbox_sync_state("Trash").unwrap(), None);
+    assert_eq!(store.generation().unwrap(), generation);
+}

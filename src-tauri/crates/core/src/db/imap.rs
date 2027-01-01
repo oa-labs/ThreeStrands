@@ -1999,32 +1999,7 @@ impl ImapStateStore {
                 // Still persist per-mailbox cadence counters so an unchanged
                 // folder records that it was examined/swept — this does NOT
                 // move the generation (item 4).
-                if let Some((mailbox, last_exists, last_uidnext, last_sweep_at, last_visited_at, visited_in_epoch)) =
-                    &round.mailbox_state
-                {
-                    transaction.execute(
-                        "INSERT INTO imap_mailbox_sync_state
-                            (account_id, mailbox, last_exists, last_uidnext, last_sweep_at, last_visited_at, visited_in_epoch)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                         ON CONFLICT(account_id, mailbox) DO UPDATE SET
-                             last_exists = excluded.last_exists,
-                             last_uidnext = excluded.last_uidnext,
-                             last_sweep_at = excluded.last_sweep_at,
-                             last_visited_at = excluded.last_visited_at,
-                             visited_in_epoch = excluded.visited_in_epoch",
-                        rusqlite::params![
-                            self.account_id,
-                            mailbox,
-                            last_exists,
-                            last_uidnext,
-                            last_sweep_at,
-                            last_visited_at,
-                            visited_in_epoch
-                        ],
-                    )?;
-                    Self::apply_sent_backfill_low_uid(transaction, &self.account_id, mailbox, round)?;
-                    Self::apply_mailbox_modseq(transaction, &self.account_id, mailbox, round)?;
-                }
+                Self::apply_mailbox_state_row(transaction, &self.account_id, round)?;
                 // Pins are metadata and may be written on an otherwise-empty
                 // round (a TTL-release-only round, or a re-pin that found the
                 // location already current).
@@ -2170,33 +2145,90 @@ impl ImapStateStore {
                 )?;
             }
             // Per-mailbox cadence counters, in the same atomic round.
-            if let Some((mailbox, last_exists, last_uidnext, last_sweep_at, last_visited_at, visited_in_epoch)) = &round.mailbox_state {
-                transaction.execute(
-                    "INSERT INTO imap_mailbox_sync_state
-                        (account_id, mailbox, last_exists, last_uidnext, last_sweep_at, last_visited_at, visited_in_epoch)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                     ON CONFLICT(account_id, mailbox) DO UPDATE SET
-                         last_exists = excluded.last_exists,
-                         last_uidnext = excluded.last_uidnext,
-                         last_sweep_at = excluded.last_sweep_at,
-                         last_visited_at = excluded.last_visited_at,
-                         visited_in_epoch = excluded.visited_in_epoch",
-                    rusqlite::params![
-                        self.account_id,
-                        mailbox,
-                        last_exists,
-                        last_uidnext,
-                        last_sweep_at,
-                        last_visited_at,
-                        visited_in_epoch
-                    ],
-                )?;
-                Self::apply_sent_backfill_low_uid(transaction, &self.account_id, mailbox, round)?;
-                Self::apply_mailbox_modseq(transaction, &self.account_id, mailbox, round)?;
-            }
+            Self::apply_mailbox_state_row(transaction, &self.account_id, round)?;
             Self::apply_pins(transaction, &self.account_id, round)?;
             Ok(next as u64)
         })
+    }
+
+    /// Persist a batch of LIST-STATUS skip rounds in ONE transaction: for
+    /// each round, upsert its `imap_mailbox_sync_state` row (counters, sweep
+    /// and visit clocks, coverage-epoch stamp) and apply its CONDSTORE
+    /// modseq watermark, exactly as an idle round's mailbox state is written
+    /// by [`Self::commit_sync_round`]. A skip batch exists because LIST-STATUS
+    /// proved each folder unchanged without examining it, so — like an idle
+    /// round — it must never bump `imap_sync_state.generation` or write
+    /// journal rows; the folders' coverage stamps are what let the epoch
+    /// complete.
+    ///
+    /// Every round must be empty ([`SyncRoundWrite::is_empty`]): a round
+    /// carrying content writes is a programming error here (content commits
+    /// through `commit_sync_round`, one mailbox at a time), and the whole
+    /// batch is refused — and rolled back — rather than partly applied. An
+    /// empty slice is a no-op. Rounds without `mailbox_state` have no folder
+    /// row to stamp and are skipped.
+    pub fn record_skipped_mailboxes(&self, rounds: &[SyncRoundWrite]) -> DbResult<()> {
+        if rounds.is_empty() {
+            return Ok(());
+        }
+        self.database.with_transaction(|transaction| {
+            for round in rounds {
+                if !round.is_empty() {
+                    return Err(DatabaseError::invalid(
+                        "record_skipped_mailboxes only accepts empty skip rounds",
+                    ));
+                }
+                Self::apply_mailbox_state_row(transaction, &self.account_id, round)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Upsert one round's per-mailbox cadence row — counters, sweep/visit
+    /// clocks and coverage stamp — plus its Sent backfill watermark and
+    /// CONDSTORE modseq, inside the caller's transaction. Shared by both
+    /// `commit_sync_round` branches (an idle round writes ONLY this row; a
+    /// content round writes it in the same atomic commit as its locations)
+    /// and by [`Self::record_skipped_mailboxes`]. A round without
+    /// `mailbox_state` writes nothing.
+    fn apply_mailbox_state_row(
+        connection: &rusqlite::Connection,
+        account_id: &str,
+        round: &SyncRoundWrite,
+    ) -> rusqlite::Result<()> {
+        if let Some((
+            mailbox,
+            last_exists,
+            last_uidnext,
+            last_sweep_at,
+            last_visited_at,
+            visited_in_epoch,
+        )) = &round.mailbox_state
+        {
+            connection.execute(
+                "INSERT INTO imap_mailbox_sync_state
+                    (account_id, mailbox, last_exists, last_uidnext, last_sweep_at, last_visited_at, visited_in_epoch)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(account_id, mailbox) DO UPDATE SET
+                     last_exists = excluded.last_exists,
+                     last_uidnext = excluded.last_uidnext,
+                     last_sweep_at = excluded.last_sweep_at,
+                     last_visited_at = excluded.last_visited_at,
+                     visited_in_epoch = excluded.visited_in_epoch",
+                rusqlite::params![
+                    account_id,
+                    mailbox,
+                    last_exists,
+                    last_uidnext,
+                    last_sweep_at,
+                    last_visited_at,
+                    visited_in_epoch
+                ],
+            )?;
+            Self::apply_sent_backfill_low_uid(connection, account_id, mailbox, round)?;
+            Self::apply_mailbox_modseq(connection, account_id, mailbox, round)?;
+        }
+        Ok(())
     }
 
     /// Apply a round's optional Sent backfill watermark to the mailbox's

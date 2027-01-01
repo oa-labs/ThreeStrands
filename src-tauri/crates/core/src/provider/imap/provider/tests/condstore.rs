@@ -752,3 +752,339 @@ async fn a_new_arrival_mid_backfill_invalidates_the_cached_uid_list() {
         "the new round caches under the new counters"
     );
 }
+
+// =====================================================================
+// LIST-STATUS (RFC 5819) multi-folder poll gating.
+// =====================================================================
+
+/// Drain the examine log, returning the examined mailbox names in order.
+fn examined_mailboxes(log: &Arc<Mutex<Vec<(String, String)>>>) -> Vec<String> {
+    log.lock()
+        .unwrap()
+        .drain(..)
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// Drain the LIST log.
+fn list_commands(log: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
+    std::mem::take(&mut *log.lock().unwrap())
+}
+
+/// A LIST-STATUS + CONDSTORE server: INBOX plus one modseq'd message in
+/// each named folder (UIDVALIDITY 200, 210, … in order).
+fn list_status_server(folder_names: &[&str]) -> FakeMailbox {
+    let mut mb = FakeMailbox::new(100);
+    mb.capabilities = vec![
+        "IMAP4rev1".into(),
+        "ENABLE".into(),
+        "CONDSTORE".into(),
+        "LIST-STATUS".into(),
+    ];
+    mb.inbox().enable_modseq(10);
+    mb.add(&[], &message("<inbox@list-status>", "Inbox", ""));
+    for (index, name) in folder_names.iter().enumerate() {
+        let uidvalidity = 200 + index as u32 * 10;
+        mb.folder(name, uidvalidity).enable_modseq(70);
+        mb.add_to(
+            name,
+            uidvalidity,
+            &[],
+            &message(&format!("<{name}@list-status>"), "Folder mail", ""),
+        );
+    }
+    mb
+}
+
+fn forced_user_folders(names: &[&str]) -> std::collections::BTreeSet<String> {
+    names.iter().map(|name| name.to_string()).collect()
+}
+
+/// Poll until a coverage epoch completes (a budget above may need several
+/// polls to visit every folder once).
+async fn sync_until_epoch(provider: &ImapProvider, store: &ImapStateStore) {
+    for _ in 0..16 {
+        provider.refresh_all().await.unwrap();
+        if store.complete_walks().unwrap() > 0 {
+            return;
+        }
+    }
+    panic!("baseline coverage epoch never completed");
+}
+
+#[tokio::test]
+async fn list_status_gates_idle_folders_and_examines_only_the_changed_one() {
+    let names: Vec<String> = (1..=12).map(|i| format!("Folder{i:02}")).collect();
+    let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let server = Arc::new(Mutex::new(list_status_server(&name_refs)));
+    let list_log = server.lock().unwrap().list_log.clone();
+    let examine_log = server.lock().unwrap().examine_log.clone();
+    let (mut provider, store) = provider_with(server.clone());
+    provider.force_user_folders = Some(forced_user_folders(&name_refs));
+    provider.folder_rounds_per_poll_override = Some(3);
+
+    // Baseline, first poll: the catalog refresh's LIST-STATUS snapshot is
+    // reused by the folder pass — exactly one LIST — and the budget-3
+    // schedule EXAMINEs only three of the twelve folders.
+    provider.refresh_all().await.unwrap();
+    let lists = list_commands(&list_log);
+    assert_eq!(lists.len(), 1, "one LIST round-trip: {lists:?}");
+    assert!(lists[0].contains("RETURN (STATUS"), "{lists:?}");
+    let examined = examined_mailboxes(&examine_log);
+    assert_eq!(examined.len(), 4, "INBOX + budget-3 folders: {examined:?}");
+    assert_eq!(examined[0], "INBOX");
+
+    // Finish the baseline coverage walk, then clear the logs.
+    sync_until_epoch(&provider, &store).await;
+    let _ = examined_mailboxes(&examine_log);
+    let _ = list_commands(&list_log);
+
+    // Idle poll: one LIST-STATUS, no folder EXAMINE, and the walk completes
+    // in this single poll because every skip stamped the current epoch.
+    let walks_before = store.complete_walks().unwrap();
+    provider.refresh_all().await.unwrap();
+    let lists = list_commands(&list_log);
+    assert_eq!(lists.len(), 1, "{lists:?}");
+    assert!(lists[0].contains("RETURN (STATUS"), "{lists:?}");
+    assert_eq!(
+        examined_mailboxes(&examine_log),
+        vec!["INBOX".to_string()],
+        "an idle poll examines only INBOX"
+    );
+    assert_eq!(
+        store.complete_walks().unwrap(),
+        walks_before + 1,
+        "the walk completes in one poll"
+    );
+
+    // Mutate only the last folder: it alone is EXAMINEd, its new mail lands
+    // immediately, and the walk still completes in this one poll.
+    server.lock().unwrap().add_to(
+        "Folder12",
+        310,
+        &[],
+        &message("<folder12-new@list-status>", "New", ""),
+    );
+    let _ = examined_mailboxes(&examine_log);
+    let _ = list_commands(&list_log);
+    let walks_before = store.complete_walks().unwrap();
+    provider.refresh_all().await.unwrap();
+    let lists = list_commands(&list_log);
+    assert_eq!(lists.len(), 1, "{lists:?}");
+    assert_eq!(
+        examined_mailboxes(&examine_log),
+        vec!["INBOX".to_string(), "Folder12".to_string()],
+        "only the changed folder is examined"
+    );
+    assert_eq!(uids_of(&store, "Folder12"), vec![1, 2]);
+    assert_eq!(store.complete_walks().unwrap(), walks_before + 1);
+}
+
+/// INBOX + Archive (UIDVALIDITY 200) + Junk (210) on a LIST-STATUS server,
+/// both folders forced to user class. One baseline poll syncs everything;
+/// the helpers return the shared server and its LIST/EXAMINE logs.
+fn list_status_two_folder_setup() -> (
+    ImapProvider,
+    ImapStateStore,
+    Arc<Mutex<FakeMailbox>>,
+    Arc<Mutex<Vec<String>>>,
+    Arc<Mutex<Vec<(String, String)>>>,
+) {
+    let server = Arc::new(Mutex::new(list_status_server(&["Archive", "Junk"])));
+    let list_log = server.lock().unwrap().list_log.clone();
+    let examine_log = server.lock().unwrap().examine_log.clone();
+    let (mut provider, store) = provider_with(server.clone());
+    provider.force_user_folders = Some(forced_user_folders(&["Archive", "Junk"]));
+    (provider, store, server, list_log, examine_log)
+}
+
+#[tokio::test]
+async fn list_status_never_skips_a_folder_with_expired_pins() {
+    let (provider, store, _server, _list_log, examine_log) = list_status_two_folder_setup();
+    provider.refresh_all().await.unwrap();
+
+    // An expired search pin on Archive's only message: its round must run
+    // to release the pin, LIST-STATUS or not. Junk stays gated.
+    store
+        .commit_sync_round(&SyncRoundWrite {
+            pin_upserts: vec![("Archive".into(), 200, 1, NOW - policy::SEARCH_PIN_TTL - 100)],
+            ..Default::default()
+        })
+        .unwrap();
+    let _ = examined_mailboxes(&examine_log);
+    provider.refresh_all().await.unwrap();
+    assert_eq!(
+        examined_mailboxes(&examine_log),
+        vec!["INBOX".to_string(), "Archive".to_string()]
+    );
+}
+
+#[tokio::test]
+async fn list_status_never_skips_a_uidvalidity_change() {
+    let (provider, store, server, _list_log, examine_log) = list_status_two_folder_setup();
+    provider.refresh_all().await.unwrap();
+
+    // Archive is recreated server-side: same counters, new UIDVALIDITY.
+    server.lock().unwrap().folder("Archive", 200).uidvalidity = 201;
+    let _ = examined_mailboxes(&examine_log);
+    provider.refresh_all().await.unwrap();
+
+    assert_eq!(
+        examined_mailboxes(&examine_log),
+        vec!["INBOX".to_string(), "Archive".to_string()]
+    );
+    let locations = store.locations_in_mailbox("Archive").unwrap();
+    assert_eq!(locations.len(), 1);
+    assert_eq!(locations[0].uidvalidity, 201);
+}
+
+#[tokio::test]
+async fn list_status_never_skips_a_due_periodic_sweep() {
+    let (mut provider, _store, _server, _list_log, examine_log) = list_status_two_folder_setup();
+    provider.refresh_all().await.unwrap();
+
+    // Past the folder sweep interval every folder is due its full sweep,
+    // unchanged counters and modseqs notwithstanding.
+    provider.now = || NOW + policy::FOLDER_SWEEP_INTERVAL_SECS;
+    let _ = examined_mailboxes(&examine_log);
+    provider.refresh_all().await.unwrap();
+
+    let mut examined = examined_mailboxes(&examine_log);
+    examined.sort();
+    assert_eq!(
+        examined,
+        vec![
+            "Archive".to_string(),
+            "INBOX".to_string(),
+            "Junk".to_string()
+        ]
+    );
+}
+
+#[tokio::test]
+async fn list_status_never_skips_a_chunked_backfill_in_progress() {
+    let mut mb = list_status_server(&["Archive"]);
+    // Sent is chunked: three messages acquired one per poll, so after the
+    // first poll its backfill is still incomplete.
+    mb.folder("Sent", 300).enable_modseq(70);
+    for index in 0..3 {
+        mb.add_to(
+            "Sent",
+            300,
+            &[],
+            &message(&format!("<s{index}@list-status>"), "Sent", ""),
+        );
+    }
+    let server = Arc::new(Mutex::new(mb));
+    let examine_log = server.lock().unwrap().examine_log.clone();
+    let (mut provider, store) = provider_with(server.clone());
+    provider.force_user_folders = Some(forced_user_folders(&["Archive"]));
+    provider.sent_round_budget = Some(1);
+
+    provider.refresh_all().await.unwrap();
+    assert_eq!(uids_of(&store, "Sent"), vec![3], "first chunk only");
+
+    let _ = examined_mailboxes(&examine_log);
+    provider.refresh_all().await.unwrap();
+    assert_eq!(
+        examined_mailboxes(&examine_log),
+        vec!["INBOX".to_string(), "Sent".to_string()],
+        "unchanged counters do not skip an incomplete backfill; Archive stays gated"
+    );
+    assert_eq!(uids_of(&store, "Sent"), vec![2, 3]);
+}
+
+#[tokio::test]
+async fn list_status_falls_back_to_examine_when_status_is_omitted() {
+    let mut mb = list_status_server(&["Archive", "Junk"]);
+    mb.folder("Archive", 200).omit_status = true;
+    let server = Arc::new(Mutex::new(mb));
+    let examine_log = server.lock().unwrap().examine_log.clone();
+    let (mut provider, _store) = provider_with(server.clone());
+    provider.force_user_folders = Some(forced_user_folders(&["Archive", "Junk"]));
+    provider.refresh_all().await.unwrap();
+
+    let _ = examined_mailboxes(&examine_log);
+    provider.refresh_all().await.unwrap();
+    assert_eq!(
+        examined_mailboxes(&examine_log),
+        vec!["INBOX".to_string(), "Archive".to_string()],
+        "no STATUS for Archive means EXAMINE; Junk is gated"
+    );
+}
+
+#[tokio::test]
+async fn list_status_falls_back_to_examine_for_the_selected_mailbox() {
+    let (provider, _store, server, _list_log, examine_log) = list_status_two_folder_setup();
+    provider.refresh_all().await.unwrap();
+
+    // A session that has Archive selected: the server need not (and this
+    // client does not) report STATUS counters for it, so the folder pass
+    // examines it while Junk is gated.
+    let snapshot = server.lock().unwrap().clone();
+    let mut session = open_scripted_session(snapshot).await;
+    session.capabilities().await.unwrap();
+    session.examine("Archive").await.unwrap();
+    let _ = examined_mailboxes(&examine_log);
+
+    provider
+        .refresh_folders_with(session.as_mut(), false, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        examined_mailboxes(&examine_log),
+        vec!["Archive".to_string()]
+    );
+    let _ = session.logout().await;
+}
+
+#[tokio::test]
+async fn poll_inbox_never_runs_list_status() {
+    let (provider, _store, _server, list_log, examine_log) = list_status_two_folder_setup();
+    provider.refresh_all().await.unwrap();
+    let cursor = provider.inbox_baseline().await.unwrap();
+
+    let _ = examined_mailboxes(&examine_log);
+    let _ = list_commands(&list_log);
+    provider.poll_inbox(&cursor).await.unwrap();
+
+    assert!(
+        list_commands(&list_log).is_empty(),
+        "poll_inbox issues no LIST at all"
+    );
+    assert_eq!(examined_mailboxes(&examine_log), vec!["INBOX".to_string()]);
+}
+
+#[tokio::test]
+async fn without_list_status_the_examine_schedule_is_unchanged() {
+    let names: Vec<String> = (1..=12).map(|i| format!("Folder{i:02}")).collect();
+    let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut mb = list_status_server(&name_refs);
+    mb.capabilities = vec!["IMAP4rev1".into(), "ENABLE".into(), "CONDSTORE".into()];
+    let server = Arc::new(Mutex::new(mb));
+    let list_log = server.lock().unwrap().list_log.clone();
+    let examine_log = server.lock().unwrap().examine_log.clone();
+    let (mut provider, store) = provider_with(server.clone());
+    provider.force_user_folders = Some(forced_user_folders(&name_refs));
+    provider.folder_rounds_per_poll_override = Some(3);
+    sync_until_epoch(&provider, &store).await;
+
+    let _ = examined_mailboxes(&examine_log);
+    let _ = list_commands(&list_log);
+    let walks_before = store.complete_walks().unwrap();
+    provider.refresh_all().await.unwrap();
+
+    let lists = list_commands(&list_log);
+    assert!(
+        lists.iter().all(|command| !command.contains("RETURN")),
+        "no LIST-STATUS without the capability: {lists:?}"
+    );
+    let examined = examined_mailboxes(&examine_log);
+    let non_inbox = examined.iter().filter(|name| *name != "INBOX").count();
+    assert_eq!(non_inbox, 3, "budget-3 EXAMINE schedule: {examined:?}");
+    assert_eq!(
+        store.complete_walks().unwrap(),
+        walks_before,
+        "without gating the epoch still takes several polls"
+    );
+}
