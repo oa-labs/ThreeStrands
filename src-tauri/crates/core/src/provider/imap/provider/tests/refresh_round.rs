@@ -148,6 +148,151 @@ fn condstore_suppresses_the_forced_sweep() {
     facts.force_sweep_requested = true;
     let sweep = decide_mailbox_sweep(&facts);
     assert!(sweep.skip);
+    assert!(!sweep.sweep_due);
+}
+
+#[test]
+fn a_due_sweep_is_carried_on_the_decision() {
+    let mut facts = sweep_facts();
+    facts.stored = Some((2, 10, 0));
+    let sweep = decide_mailbox_sweep(&facts);
+    assert!(sweep.sweep_due);
+}
+
+#[test]
+fn pure_arrival_eligibility_requires_contiguous_arrivals_and_local_coverage() {
+    // Baseline: stored (5, 6), server (6, 7), locals are the window {3,4,5}.
+    let limits = SyncLimits {
+        mailbox_window: 3,
+        evicts: true,
+    };
+    let by_uid: HashMap<u32, ()> = [3, 4, 5].into_iter().map(|uid| (uid, ())).collect();
+    let eligible = |uidvalidity_changed: bool,
+                    backfill_incomplete: bool,
+                    has_expired_pins: bool,
+                    counters_unchanged: bool,
+                    sweep_due: bool,
+                    stored: Option<(i64, i64, i64)>,
+                    server_exists: i64,
+                    server_uidnext: i64,
+                    by_uid: &HashMap<u32, ()>,
+                    limits: &SyncLimits| {
+        pure_arrival_eligible(
+            uidvalidity_changed,
+            backfill_incomplete,
+            has_expired_pins,
+            counters_unchanged,
+            sweep_due,
+            stored,
+            server_exists,
+            server_uidnext,
+            by_uid,
+            limits,
+        )
+    };
+    let base = || {
+        (
+            false,
+            false,
+            false,
+            false,
+            false,
+            Some((5, 6, 900)),
+            6,
+            7,
+            &by_uid,
+            &limits,
+        )
+    };
+    let (a, b, c, d, e, f, g, h, i, j) = base();
+    assert_eq!(
+        eligible(a, b, c, d, e, f, g, h, i, j),
+        Some((5, 6)),
+        "pure contiguous arrival over a full local window"
+    );
+
+    // Each defeating condition on its own.
+    let (a, b, c, d, e, f, g, h, i, j) = base();
+    assert_eq!(
+        eligible(true, b, c, d, e, f, g, h, i, j),
+        None,
+        "uidvalidity reset"
+    );
+    let (a, b, c, d, e, f, g, h, i, j) = base();
+    assert_eq!(
+        eligible(a, true, c, d, e, f, g, h, i, j),
+        None,
+        "backfill incomplete"
+    );
+    let (a, b, c, d, e, f, g, h, i, j) = base();
+    assert_eq!(
+        eligible(a, b, true, d, e, f, g, h, i, j),
+        None,
+        "expired pins"
+    );
+    let (a, b, c, d, e, f, g, h, i, j) = base();
+    assert_eq!(
+        eligible(a, b, c, true, e, f, g, h, i, j),
+        None,
+        "counters unchanged"
+    );
+    let (a, b, c, d, e, f, g, h, i, j) = base();
+    assert_eq!(eligible(a, b, c, d, true, f, g, h, i, j), None, "sweep due");
+
+    // Counter shapes that are not pure arrivals.
+    let (a, b, c, d, e, f, g, h, i, j) = base();
+    assert_eq!(
+        eligible(a, b, c, d, e, None, g, h, i, j),
+        None,
+        "never synced"
+    );
+    let (a, b, c, d, e, _, g, h, i, j) = base();
+    assert_eq!(
+        eligible(a, b, c, d, e, Some((0, 0, 900)), g, h, i, j),
+        None,
+        "stored uidnext zero"
+    );
+    let (a, b, c, d, e, f, _, h, i, j) = base();
+    assert_eq!(
+        eligible(a, b, c, d, e, f, 6, 8, i, j),
+        None,
+        "mixed arrival+expunge: uidnext moved further than exists"
+    );
+    let (a, b, c, d, e, f, g, _, i, j) = base();
+    assert_eq!(
+        eligible(a, b, c, d, e, f, g, 6, i, j),
+        None,
+        "uidnext did not advance"
+    );
+
+    // Local-coverage failures on an evicting mailbox.
+    let (a, b, c, d, e, f, g, h, _, j) = base();
+    let short: HashMap<u32, ()> = [4, 5].into_iter().map(|uid| (uid, ())).collect();
+    assert_eq!(
+        eligible(a, b, c, d, e, f, g, h, &short, j),
+        None,
+        "evicting mailbox holds less than its window"
+    );
+    let (a, b, c, d, e, f, g, h, _, j) = base();
+    let past: HashMap<u32, ()> = [3, 4, 6].into_iter().map(|uid| (uid, ())).collect();
+    assert_eq!(
+        eligible(a, b, c, d, e, f, g, h, &past, j),
+        None,
+        "a local UID sits at or past the stored uidnext"
+    );
+
+    // Non-evicting mailboxes need only a non-empty view below the watermark.
+    let (a, b, c, d, e, f, g, h, _, _) = base();
+    let sent_limits = SyncLimits {
+        mailbox_window: 3,
+        evicts: false,
+    };
+    let one: HashMap<u32, ()> = [(5, ())].into_iter().collect();
+    assert_eq!(
+        eligible(a, b, c, d, e, f, g, h, &one, &sent_limits),
+        Some((5, 6)),
+        "non-evicting coverage does not demand a full window"
+    );
 }
 #[test]
 fn chunked_drain_keeps_the_newest_uids_below_at_and_above_the_budget() {

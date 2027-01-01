@@ -332,6 +332,7 @@ fn provider_with_cache(
         search_deadline_override: None,
         thread_state_loads: Default::default(),
         drafts_list_cache,
+        backfill_uid_cache: Default::default(),
     }
 }
 
