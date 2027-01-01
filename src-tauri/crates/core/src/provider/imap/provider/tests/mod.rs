@@ -76,6 +76,9 @@ struct FakeFolder {
     /// A LIST-STATUS request is refused with `BAD` when any folder sets
     /// this (a server advertising LIST-STATUS it does not implement).
     list_status_fails: bool,
+    /// A LIST-STATUS request is refused with `NO [AUTHENTICATIONFAILED]`
+    /// when any folder sets this (expired credentials).
+    list_status_auth_fails: bool,
     /// LIST-STATUS omits this folder's `* STATUS` line entirely.
     omit_status: bool,
 }
@@ -94,6 +97,7 @@ impl FakeFolder {
             body_fetch_no: None,
             highestmodseq: 0,
             list_status_fails: false,
+            list_status_auth_fails: false,
             omit_status: false,
         }
     }
@@ -307,6 +311,14 @@ fn spawn_server(mailbox: FakeMailbox) -> (DuplexStream, tokio::task::JoinHandle<
                 if upper.contains("RETURN (STATUS") {
                     // LIST-STATUS (RFC 5819): interleaved * LIST / * STATUS
                     // per folder, counters only for selectable folders.
+                    if folders.values().any(|folder| folder.list_status_auth_fails) {
+                        reply(
+                            &mut server,
+                            &format!("{tag} NO [AUTHENTICATIONFAILED] credentials expired\r\n"),
+                        )
+                        .await;
+                        continue;
+                    }
                     if folders.values().any(|folder| folder.list_status_fails) {
                         reply(
                             &mut server,
@@ -6375,14 +6387,71 @@ async fn list_status_refusal_disables_it_and_falls_back_to_plain_list() {
         "a refused LIST-STATUS is not retried on this session"
     );
 
-    // The refusal cost one BAD, then the plain LIST answered; a second
-    // call goes straight to plain LIST without another RETURN attempt.
+    // The refusal cost one BAD, then the plain LIST answered; a mid-session
+    // CAPABILITY refresh must not re-enable LIST-STATUS, and a second call
+    // goes straight to plain LIST without another RETURN attempt.
+    session.capabilities().await.unwrap();
+    assert!(
+        !session.supports_list_status(),
+        "capabilities() must not re-enable a refused LIST-STATUS"
+    );
     session.list_mailboxes_with_status().await.unwrap();
     let log = list_log.lock().unwrap().clone();
     assert_eq!(log.len(), 3, "{log:?}");
     assert!(log[0].contains("RETURN (STATUS"), "{log:?}");
     assert!(!log[1].contains("RETURN"), "{log:?}");
     assert!(!log[2].contains("RETURN"), "{log:?}");
+    let _ = session.logout().await;
+}
+
+#[tokio::test]
+async fn list_status_auth_refusal_propagates_without_plain_list_fallback() {
+    let mut mb = FakeMailbox::new(100);
+    mb.capabilities.push("LIST-STATUS".into());
+    mb.add(&[], &message("<af1@x>", "One", ""));
+    mb.add_to("Archive", 200, &[], &message("<af2@x>", "Two", ""));
+    mb.add_to("Sent", 300, &[], &message("<af3@x>", "Three", ""));
+    mb.inbox().list_status_auth_fails = true;
+    let list_log = mb.list_log.clone();
+    let mut session = list_status_session(mb.clone()).await;
+
+    let error = session
+        .list_mailboxes_with_status()
+        .await
+        .expect_err("auth refusal must propagate");
+    assert!(
+        matches!(error, ProviderError::ReauthenticationRequired(_)),
+        "expected ReauthenticationRequired, got {error:?}"
+    );
+    let log = list_log.lock().unwrap().clone();
+    assert_eq!(log.len(), 1, "must not fall back to plain LIST: {log:?}");
+    assert!(log[0].contains("RETURN (STATUS"), "{log:?}");
+    let _ = session.logout().await;
+
+    // Folder gating must also propagate ReauthenticationRequired with no
+    // fallback plain LIST or EXAMINE.
+    let mailbox = Arc::new(Mutex::new(mb));
+    let (provider, _store) = provider_with(mailbox.clone());
+    let mut session = list_status_session(mailbox.lock().unwrap().clone()).await;
+    let list_log = mailbox.lock().unwrap().list_log.clone();
+    let examine_log = mailbox.lock().unwrap().examine_log.clone();
+    list_log.lock().unwrap().clear();
+    examine_log.lock().unwrap().clear();
+    let error = provider
+        .refresh_folders_with(session.as_mut(), false, None)
+        .await
+        .expect_err("folder gating must propagate auth refusal");
+    assert!(
+        matches!(error, ProviderError::ReauthenticationRequired(_)),
+        "expected ReauthenticationRequired, got {error:?}"
+    );
+    let log = list_log.lock().unwrap().clone();
+    assert_eq!(log.len(), 1, "must not fall back to plain LIST: {log:?}");
+    assert!(log[0].contains("RETURN (STATUS"), "{log:?}");
+    assert!(
+        examine_log.lock().unwrap().is_empty(),
+        "must not fall back to EXAMINE"
+    );
     let _ = session.logout().await;
 }
 

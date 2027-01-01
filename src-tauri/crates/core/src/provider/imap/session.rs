@@ -433,6 +433,9 @@ where
     /// post-login `CAPABILITY`. Cleared for the session when a LIST-STATUS
     /// request is refused, so later calls go straight to a plain LIST.
     list_status: bool,
+    /// Sticky per-session marker set once a LIST-STATUS command is refused,
+    /// so later `capabilities()` refreshes cannot re-enable it.
+    list_status_refused: bool,
     /// The mailbox the last successful SELECT/EXAMINE left selected, as
     /// named by the caller. A LIST-STATUS response need not carry STATUS
     /// for the selected mailbox (RFC 3501 §6.3.10), so its entry stays
@@ -452,6 +455,7 @@ where
             condstore: false,
             enable_condstore: false,
             list_status: false,
+            list_status_refused: false,
             selected_mailbox: None,
         }
     }
@@ -939,7 +943,7 @@ where
         // QRESYNC implies CONDSTORE (RFC 7162 §3.2.3).
         self.condstore = advertises("CONDSTORE") || advertises("QRESYNC");
         self.enable_condstore = self.condstore && advertises("ENABLE");
-        self.list_status = advertises("LIST-STATUS");
+        self.list_status = !self.list_status_refused && advertises("LIST-STATUS");
         Ok(capabilities)
     }
 
@@ -1085,6 +1089,7 @@ where
                             return Err(error);
                         }
                         self.list_status = false;
+                        self.list_status_refused = true;
                         log::warn!(
                             "imap: LIST-STATUS refused ({error}); falling back to plain LIST"
                         );
