@@ -620,7 +620,7 @@ function buildAutoConfirmCommit(
  * default when nothing matches). Confirm persists the mapping; Skip finishes
  * setup without writing one (the account is already saved).
  */
-function MailboxMappingReview({
+export function MailboxMappingReview({
   email,
   labelStorage,
   labelContainer,

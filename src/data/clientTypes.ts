@@ -19,6 +19,8 @@ import type {
   AiUsageDay,
   AuthStatus,
   GoogleOAuthClientSummary,
+  MicrosoftOAuthClientSummary,
+  MicrosoftImapConnectRequest,
   ParsedGoogleOAuthFile,
   OrganizationSummary,
   OrgSubscriptionSummary,
@@ -431,6 +433,12 @@ export interface MailClient extends CorrespondenceClient {
   cancelStagedGoogleOAuthClient(): Promise<void>;
   renameGoogleOAuthClient(clientId: string, displayName: string): Promise<GoogleOAuthClientSummary>;
   deleteGoogleOAuthClient(clientId: string): Promise<void>;
+  listMicrosoftOAuthClients(): Promise<MicrosoftOAuthClientSummary[]>;
+  saveMicrosoftOAuthClient(clientId: string, tenantId: string, displayName: string): Promise<MicrosoftOAuthClientSummary>;
+  renameMicrosoftOAuthClient(clientId: string, displayName: string): Promise<MicrosoftOAuthClientSummary>;
+  deleteMicrosoftOAuthClient(clientId: string): Promise<void>;
+  /** Sign in to Outlook.com / Microsoft 365 over IMAP with Microsoft OAuth and save the account. */
+  connectMicrosoftImapAccount(request: MicrosoftImapConnectRequest): Promise<Account>;
   exportGoogleOAuthOrgCode(clientId: string, orgName?: string): Promise<string>;
   listOrganizations(): Promise<OrganizationSummary[]>;
   addOrganization(name: string): Promise<void>;

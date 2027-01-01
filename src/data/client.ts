@@ -161,6 +161,13 @@ export const tauriClient: MailClient = {
   renameGoogleOAuthClient: (clientId, displayName) =>
     complete("rename_google_oauth_client", { clientId, displayName }),
   deleteGoogleOAuthClient: (clientId) => complete("delete_google_oauth_client", { clientId }),
+  listMicrosoftOAuthClients: () => read("list_microsoft_oauth_clients"),
+  saveMicrosoftOAuthClient: (clientId, tenantId, displayName) =>
+    complete("save_microsoft_oauth_client", { clientId, tenantId, displayName }),
+  renameMicrosoftOAuthClient: (clientId, displayName) =>
+    complete("rename_microsoft_oauth_client", { clientId, displayName }),
+  deleteMicrosoftOAuthClient: (clientId) => complete("delete_microsoft_oauth_client", { clientId }),
+  connectMicrosoftImapAccount: (request) => complete("connect_microsoft_imap_account", { request }),
   exportGoogleOAuthOrgCode: (clientId, orgName) =>
     complete(
       "export_google_oauth_org_code",
