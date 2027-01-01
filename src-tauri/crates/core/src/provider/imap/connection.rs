@@ -531,7 +531,12 @@ pub async fn connect_with_auth(
             // Refuse un-wireable inputs before touching the network.
             validate_oauth_inputs(username, &config.host, access_token)?;
             let mut tls = open_tls_stream(config).await?;
-            let advertised = fetch_prelogin_capabilities(&mut tls).await?;
+            // Implicit TLS still has its greeting unread on the stream;
+            // STARTTLS already consumed the plaintext greeting before the
+            // upgrade and RFC 3501 sends no second greeting after it.
+            let advertised =
+                fetch_prelogin_capabilities(&mut tls, matches!(config.tls_mode, TlsMode::Implicit))
+                    .await?;
             let Some(mechanism) = ImapSaslMechanism::select(advertised.iter().map(String::as_str))
             else {
                 return Err(ProviderError::InvalidOperation(
@@ -599,11 +604,35 @@ where
 fn collect_auth_mechanisms(line: &str, advertised: &mut Vec<String>) {
     for token in line.split_whitespace() {
         let token = token.trim_matches(|c| c == '[' || c == ']');
-        if token.len() > 5 && token[..5].eq_ignore_ascii_case("AUTH=") {
+        // Byte-level prefix check: `token[..5]` would panic when byte 5 falls
+        // inside a multi-byte UTF-8 sequence (e.g. "ééé..."), which untrusted
+        // server text must never be able to do. Once the first five BYTES are
+        // the ASCII `AUTH=`, byte 5 is a char boundary, so `token[5..]` is safe.
+        if token.len() > 5
+            && token
+                .as_bytes()
+                .get(..5)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"AUTH="))
+        {
             advertised.push(token[5..].to_string());
         }
     }
 }
+
+/// Tag for the pre-login `CAPABILITY` command. Deliberately outside the
+/// `A0001…` sequence `async-imap` mints for the `Client` that takes over the
+/// stream next, so our tagged completion can never be mistaken for (or
+/// consumed as) one of its responses.
+const PRELOGIN_CAPABILITY_TAG: &str = "T0000";
+
+/// Hard cap on untagged lines accepted during the pre-login `CAPABILITY`
+/// exchange: a server flooding untagged responses must fail cleanly instead
+/// of keeping the exchange alive indefinitely.
+const MAX_PRELOGIN_UNTAGGED_LINES: usize = 64;
+
+/// Overall ceiling for the pre-login `CAPABILITY` exchange (greeting plus
+/// command), so a silent or trickling server cannot hang an OAuth login.
+const PRELOGIN_CAPABILITY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Read the pre-login `CAPABILITY` advertisement over the (already TLS)
 /// stream and return the advertised `AUTH=` mechanism names. `async-imap`
@@ -614,40 +643,117 @@ fn collect_auth_mechanisms(line: &str, advertised: &mut Vec<String>) {
 /// collect AUTH mechanisms from every capability-bearing line (including a
 /// greeting `[CAPABILITY ...]` code), and stop at the tagged completion. A
 /// tagged failure maps through the RFC 5530 table.
-async fn fetch_prelogin_capabilities<S>(stream: &mut S) -> Result<Vec<String>, ProviderError>
+///
+/// When `expect_greeting` is set (implicit TLS, where the greeting has not
+/// been read yet), the server greeting is read and validated FIRST — only
+/// `* OK` / `* PREAUTH` proceed, with any `[CAPABILITY ...]` code collected;
+/// `* BYE`, `* NO`, and non-`*` lines are refused before `CAPABILITY` is
+/// sent. STARTTLS passes `false`: its plaintext greeting was already
+/// consumed before the upgrade and no second greeting follows it. The whole
+/// exchange runs under [`PRELOGIN_CAPABILITY_TIMEOUT`] and accepts at most
+/// [`MAX_PRELOGIN_UNTAGGED_LINES`] untagged lines.
+async fn fetch_prelogin_capabilities<S>(
+    stream: &mut S,
+    expect_greeting: bool,
+) -> Result<Vec<String>, ProviderError>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     use tokio::io::AsyncWriteExt;
-    stream
-        .write_all(b"A0001 CAPABILITY\r\n")
-        .await
-        .map_err(|e| ProviderError::TransientTransport(format!("IMAP write failed: {e}")))?;
-    stream
-        .flush()
-        .await
-        .map_err(|e| ProviderError::TransientTransport(format!("IMAP flush failed: {e}")))?;
 
-    let mut advertised: Vec<String> = Vec::new();
-    loop {
-        let line = read_imap_line(stream).await?;
-        if line.to_ascii_lowercase().contains("capability") {
-            collect_auth_mechanisms(&line, &mut advertised);
-        }
-        if let Some(rest) = line.strip_prefix("A0001 ") {
-            let status = rest.split_whitespace().next().unwrap_or_default();
-            if status.eq_ignore_ascii_case("OK") {
-                break;
+    let exchange = async {
+        let mut advertised: Vec<String> = Vec::new();
+
+        if expect_greeting {
+            let greeting = read_imap_line(stream).await?;
+            if !greeting.starts_with('*') {
+                return Err(ProviderError::InvalidOperation(
+                    "unexpected IMAP greeting during pre-login CAPABILITY".into(),
+                ));
             }
-            return Err(classify_status_text(&line).into_provider_error());
+            // `greeting` starts with the ASCII `*`, so byte 1 is a boundary.
+            let status = greeting[1..]
+                .trim_start()
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .to_ascii_uppercase();
+            match status.as_str() {
+                "OK" | "PREAUTH" => {
+                    if greeting.to_ascii_lowercase().contains("capability") {
+                        collect_auth_mechanisms(&greeting, &mut advertised);
+                    }
+                }
+                "BYE" | "NO" => {
+                    return Err(classify_status_text(&greeting).into_provider_error());
+                }
+                _ => {
+                    return Err(ProviderError::InvalidOperation(
+                        "unexpected IMAP greeting during pre-login CAPABILITY".into(),
+                    ));
+                }
+            }
         }
-        if line.starts_with('+') {
-            return Err(ProviderError::InvalidOperation(
-                "unexpected continuation during pre-login CAPABILITY".into(),
-            ));
+
+        stream
+            .write_all(format!("{PRELOGIN_CAPABILITY_TAG} CAPABILITY\r\n").as_bytes())
+            .await
+            .map_err(|e| ProviderError::TransientTransport(format!("IMAP write failed: {e}")))?;
+        stream
+            .flush()
+            .await
+            .map_err(|e| ProviderError::TransientTransport(format!("IMAP flush failed: {e}")))?;
+
+        let tagged_prefix = format!("{PRELOGIN_CAPABILITY_TAG} ");
+        let mut untagged_lines = 0usize;
+        loop {
+            let line = read_imap_line(stream).await?;
+            if line.starts_with('*') {
+                untagged_lines += 1;
+                if untagged_lines > MAX_PRELOGIN_UNTAGGED_LINES {
+                    return Err(ProviderError::TransientTransport(
+                        "the IMAP server sent too many untagged lines during \
+                         pre-login CAPABILITY"
+                            .into(),
+                    ));
+                }
+                // A server farewell mid-exchange is a clean refusal, not a
+                // line to keep collecting capabilities from.
+                let status = line[1..]
+                    .trim_start()
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .to_ascii_uppercase();
+                if status == "BYE" || status == "NO" {
+                    return Err(classify_status_text(&line).into_provider_error());
+                }
+            }
+            if line.to_ascii_lowercase().contains("capability") {
+                collect_auth_mechanisms(&line, &mut advertised);
+            }
+            if let Some(rest) = line.strip_prefix(tagged_prefix.as_str()) {
+                let status = rest.split_whitespace().next().unwrap_or_default();
+                if status.eq_ignore_ascii_case("OK") {
+                    break;
+                }
+                return Err(classify_status_text(&line).into_provider_error());
+            }
+            if line.starts_with('+') {
+                return Err(ProviderError::InvalidOperation(
+                    "unexpected continuation during pre-login CAPABILITY".into(),
+                ));
+            }
         }
+        Ok(advertised)
+    };
+
+    match tokio::time::timeout(PRELOGIN_CAPABILITY_TIMEOUT, exchange).await {
+        Ok(result) => result,
+        Err(_) => Err(ProviderError::TransientTransport(
+            "the IMAP server did not answer pre-login CAPABILITY in time".into(),
+        )),
     }
-    Ok(advertised)
 }
 
 /// Per-account connection policy: at most two live connections (one idle, one
@@ -1751,6 +1857,31 @@ mod tests {
     }
 
     #[test]
+    fn collect_auth_mechanisms_tolerates_non_ascii_tokens() {
+        // `é` is two bytes, so byte index 5 of "ééé…" falls inside the third
+        // character: the old `token[..5]` slice panicked on this untrusted
+        // server text. The byte-prefix check must skip such tokens silently
+        // while still extracting the genuine ASCII mechanisms.
+        let mut advertised = Vec::new();
+        collect_auth_mechanisms(
+            "* CAPABILITY IMAP4rev1 ééé éééAUTH=XOAUTH2 AUTH=OAUTHBEARER auth=plain",
+            &mut advertised,
+        );
+        assert_eq!(
+            advertised,
+            ["OAUTHBEARER".to_string(), "plain".to_string()],
+            "non-ASCII tokens are skipped, real AUTH= mechanisms extracted"
+        );
+
+        let mut advertised = Vec::new();
+        collect_auth_mechanisms("* CAPABILITY éééonly", &mut advertised);
+        assert!(
+            advertised.is_empty(),
+            "no mechanism, and no panic: {advertised:?}"
+        );
+    }
+
+    #[test]
     fn oauth_session_keys_never_store_the_token() {
         let cfg = config();
         let oauth_a = SessionKey::for_auth(&cfg, &ImapWireAuth::oauth("user@example.com", "tok-A"));
@@ -2243,5 +2374,286 @@ mod tests {
                 "SASL payload must never reach the wire: {seen:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn oauth_over_starttls_sends_no_credential_on_the_plaintext_leg() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        // Scripted STARTTLS server: plaintext greeting + STARTTLS, TLS upgrade
+        // on the SAME stream, then CAPABILITY and AUTHENTICATE inside TLS.
+        // No second greeting follows the upgrade. Plaintext and TLS lines are
+        // recorded separately so the test can prove zero credential bytes
+        // crossed the clear leg.
+        let (acceptor, pin) = crate::test_util::self_signed_acceptor("127.0.0.1");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let plain_lines: RecordedLines = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let tls_lines: RecordedLines = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let plain_rec = plain_lines.clone();
+        let tls_rec = tls_lines.clone();
+        let server = tokio::spawn(async move {
+            let Ok((mut tcp, _)) = listener.accept().await else {
+                return;
+            };
+            if tcp.write_all(b"* OK ready\r\n").await.is_err() {
+                return;
+            }
+            let mut plain = tokio::io::BufReader::new(&mut tcp);
+            let mut line = String::new();
+            if plain.read_line(&mut line).await.unwrap_or(0) == 0 {
+                return;
+            }
+            let starttls_line = line.trim_end_matches(['\r', '\n']).to_string();
+            plain_rec.lock().unwrap().push(starttls_line.clone());
+            drop(plain);
+            let tag = starttls_line
+                .split_whitespace()
+                .next()
+                .unwrap_or("A0001")
+                .to_string();
+            if tcp
+                .write_all(format!("{tag} OK Begin TLS\r\n").as_bytes())
+                .await
+                .is_err()
+            {
+                return;
+            }
+            let _ = tcp.flush().await;
+            let Ok(tls) = acceptor.accept(tcp).await else {
+                return;
+            };
+            let mut s = tokio::io::BufReader::new(tls);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match s.read_line(&mut line).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => {}
+                }
+                let trimmed = line.trim_end_matches(['\r', '\n']).to_string();
+                tls_rec.lock().unwrap().push(trimmed.clone());
+                let tag = trimmed
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("A0001")
+                    .to_string();
+                let upper = trimmed.to_ascii_uppercase();
+                if upper.contains("CAPABILITY") {
+                    let _ = s
+                        .write_all(
+                            format!(
+                                "* CAPABILITY IMAP4rev1 AUTH=XOAUTH2\r\n{tag} OK CAPABILITY completed\r\n"
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                } else if upper.contains("AUTHENTICATE") {
+                    if s.write_all(b"+ \r\n").await.is_err() {
+                        return;
+                    }
+                    line.clear();
+                    if s.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    tls_rec
+                        .lock()
+                        .unwrap()
+                        .push(line.trim_end_matches(['\r', '\n']).to_string());
+                    let _ = s
+                        .write_all(format!("{tag} OK authenticated\r\n").as_bytes())
+                        .await;
+                } else if upper.contains("LOGOUT") {
+                    let _ = s
+                        .write_all(format!("* BYE\r\n{tag} OK logout\r\n").as_bytes())
+                        .await;
+                    return;
+                }
+            }
+        });
+
+        let cfg = ConnectionConfig {
+            host: "127.0.0.1".into(),
+            port,
+            tls_mode: TlsMode::StartTls,
+            pinned_fingerprint: Some(pin),
+        };
+        let auth = ImapWireAuth::oauth(OAUTH_USER, OAUTH_TOKEN);
+        let session = connect_oauth_timed(&cfg, &auth)
+            .await
+            .expect("OAuth over STARTTLS succeeds");
+        drop(session);
+        finish_server(server).await;
+
+        let plain_seen = recorded(&plain_lines);
+        assert!(
+            plain_seen.iter().any(|l| l.contains("STARTTLS")),
+            "STARTTLS happened in the clear (allowed): {plain_seen:?}"
+        );
+        assert!(
+            !plain_seen
+                .iter()
+                .any(|l| l.contains("AUTHENTICATE") || l.contains(" LOGIN")),
+            "no credential command on the plaintext leg: {plain_seen:?}"
+        );
+        for payload in [
+            build_xoauth2_payload(OAUTH_USER, OAUTH_TOKEN).unwrap(),
+            build_oauthbearer_payload(OAUTH_USER, "127.0.0.1", port, OAUTH_TOKEN).unwrap(),
+        ] {
+            let encoded = b64_encode(&payload);
+            assert!(
+                !plain_seen
+                    .iter()
+                    .any(|l| l.contains(&encoded) || l.contains(OAUTH_TOKEN)),
+                "zero credential bytes on the plaintext leg: {plain_seen:?}"
+            );
+        }
+
+        let tls_seen = recorded(&tls_lines);
+        assert!(
+            tls_seen.iter().any(|l| l.contains("CAPABILITY")),
+            "CAPABILITY ran inside TLS: {tls_seen:?}"
+        );
+        assert!(
+            tls_seen.iter().any(|l| l.contains("AUTHENTICATE XOAUTH2")),
+            "{tls_seen:?}"
+        );
+        let (payload_line, _) = payload_and_next(&tls_seen);
+        assert_eq!(
+            b64_decode(&payload_line),
+            build_xoauth2_payload(OAUTH_USER, OAUTH_TOKEN).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn implicit_tls_bye_greeting_is_refused_before_capability() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let (acceptor, pin) = crate::test_util::self_signed_acceptor("127.0.0.1");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let lines: RecordedLines = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let rec = lines.clone();
+        let server = tokio::spawn(async move {
+            let Ok((tcp, _)) = listener.accept().await else {
+                return;
+            };
+            let Ok(tls) = acceptor.accept(tcp).await else {
+                return;
+            };
+            let mut s = tokio::io::BufReader::new(tls);
+            if s.write_all(b"* BYE server shutting down\r\n")
+                .await
+                .is_err()
+            {
+                return;
+            }
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match s.read_line(&mut line).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => {}
+                }
+                rec.lock()
+                    .unwrap()
+                    .push(line.trim_end_matches(['\r', '\n']).to_string());
+            }
+        });
+
+        let cfg = oauth_config(port, pin);
+        let auth = ImapWireAuth::oauth(OAUTH_USER, OAUTH_TOKEN);
+        let err = match connect_oauth_timed(&cfg, &auth).await {
+            Ok(_) => panic!("a * BYE greeting must refuse the OAuth login"),
+            Err(e) => e,
+        };
+        finish_server(server).await;
+
+        assert!(
+            matches!(err, ProviderError::InvalidOperation(_)),
+            "* BYE greeting is a clean invalid-operation refusal, got {err:?}"
+        );
+        assert!(
+            !err.to_string().contains(OAUTH_TOKEN),
+            "error must not leak the token: {err}"
+        );
+        let seen = recorded(&lines);
+        assert!(
+            !seen
+                .iter()
+                .any(|l| l.contains("CAPABILITY") || l.contains("AUTHENTICATE")),
+            "CAPABILITY must not be sent after a * BYE greeting: {seen:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn prelogin_capability_untagged_flood_is_refused() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let (acceptor, pin) = crate::test_util::self_signed_acceptor("127.0.0.1");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let lines: RecordedLines = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let rec = lines.clone();
+        let server = tokio::spawn(async move {
+            let Ok((tcp, _)) = listener.accept().await else {
+                return;
+            };
+            let Ok(tls) = acceptor.accept(tcp).await else {
+                return;
+            };
+            let mut s = tokio::io::BufReader::new(tls);
+            if s.write_all(b"* OK ready\r\n").await.is_err() {
+                return;
+            }
+            let mut line = String::new();
+            if s.read_line(&mut line).await.unwrap_or(0) == 0 {
+                return;
+            }
+            let trimmed = line.trim_end_matches(['\r', '\n']).to_string();
+            rec.lock().unwrap().push(trimmed.clone());
+            let tag = trimmed
+                .split_whitespace()
+                .next()
+                .unwrap_or("T0000")
+                .to_string();
+            // Far beyond the 64-untagged-line cap, then a completing tagged OK.
+            let mut flood = String::new();
+            for i in 0..100 {
+                flood.push_str(&format!("* OK filler {i}\r\n"));
+            }
+            flood.push_str("* CAPABILITY IMAP4rev1 AUTH=XOAUTH2\r\n");
+            flood.push_str(&format!("{tag} OK CAPABILITY completed\r\n"));
+            let _ = s.write_all(flood.as_bytes()).await;
+            loop {
+                line.clear();
+                match s.read_line(&mut line).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => {}
+                }
+                rec.lock()
+                    .unwrap()
+                    .push(line.trim_end_matches(['\r', '\n']).to_string());
+            }
+        });
+
+        let cfg = oauth_config(port, pin);
+        let auth = ImapWireAuth::oauth(OAUTH_USER, OAUTH_TOKEN);
+        let err = match connect_oauth_timed(&cfg, &auth).await {
+            Ok(_) => panic!("an untagged flood in pre-login CAPABILITY must be refused"),
+            Err(e) => e,
+        };
+        finish_server(server).await;
+
+        assert!(
+            matches!(err, ProviderError::TransientTransport(ref m) if m.contains("too many untagged")),
+            "exceeding the untagged cap is a clean transport refusal, got {err:?}"
+        );
+        let seen = recorded(&lines);
+        assert!(
+            seen.iter().any(|l| l.contains("CAPABILITY")),
+            "the capped exchange was attempted: {seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|l| l.contains("AUTHENTICATE")),
+            "no credential may follow a refused CAPABILITY exchange: {seen:?}"
+        );
     }
 }

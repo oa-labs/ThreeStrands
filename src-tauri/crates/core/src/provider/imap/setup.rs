@@ -239,4 +239,159 @@ mod tests {
             "a wrong pin must fail the handshake as transport, got {result:?}"
         );
     }
+
+    /// Direct `test_imap_with_auth` coverage against an in-process implicit
+    /// TLS scripted server: the greeting carries `[CAPABILITY ...]`
+    /// (collected by the pre-login exchange), `AUTHENTICATE XOAUTH2` runs
+    /// over TLS, and the post-login CAPABILITY / SELECT / LIST probes answer.
+    /// The pre-login `T0000 CAPABILITY` gets only a tagged OK back, so the
+    /// mechanism can only have come from the greeting.
+    #[tokio::test]
+    async fn test_imap_with_auth_oauth_over_implicit_tls() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+        use crate::provider::imap::connection::{build_xoauth2_payload, ImapWireAuth};
+
+        const USER: &str = "user@example.com";
+        const TOKEN: &str = "oauth-token-value";
+
+        let (acceptor, pin) = crate::test_util::self_signed_acceptor("127.0.0.1");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let lines: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let rec = lines.clone();
+        let server = tokio::spawn(async move {
+            let Ok((tcp, _)) = listener.accept().await else {
+                return;
+            };
+            let Ok(tls) = acceptor.accept(tcp).await else {
+                return;
+            };
+            let mut s = tokio::io::BufReader::new(tls);
+            if s.write_all(b"* OK [CAPABILITY IMAP4rev1 AUTH=XOAUTH2] fake ready\r\n")
+                .await
+                .is_err()
+            {
+                return;
+            }
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match s.read_line(&mut line).await {
+                    Ok(0) | Err(_) => return,
+                    Ok(_) => {}
+                }
+                let trimmed = line.trim_end_matches(['\r', '\n']).to_string();
+                rec.lock().unwrap().push(trimmed.clone());
+                let tag = trimmed
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("A0001")
+                    .to_string();
+                let upper = trimmed.to_ascii_uppercase();
+                if trimmed.starts_with("T0000 ") && upper.contains("CAPABILITY") {
+                    // Pre-login: no untagged line — AUTH= comes from the greeting.
+                    let _ = s.write_all(b"T0000 OK CAPABILITY completed\r\n").await;
+                } else if upper.contains("AUTHENTICATE") {
+                    if s.write_all(b"+ \r\n").await.is_err() {
+                        return;
+                    }
+                    line.clear();
+                    if s.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    rec.lock()
+                        .unwrap()
+                        .push(line.trim_end_matches(['\r', '\n']).to_string());
+                    let _ = s
+                        .write_all(format!("{tag} OK authenticated\r\n").as_bytes())
+                        .await;
+                } else if upper.contains("CAPABILITY") {
+                    let _ = s
+                        .write_all(
+                            format!("* CAPABILITY IMAP4rev1 AUTH=XOAUTH2\r\n{tag} OK done\r\n")
+                                .as_bytes(),
+                        )
+                        .await;
+                } else if upper.contains("SELECT") {
+                    let _ = s
+                        .write_all(
+                            format!(
+                                "* 1 EXISTS\r\n\
+                                 * OK [PERMANENTFLAGS (\\* \\Seen)] limited\r\n\
+                                 * OK [UIDVALIDITY 1] uids valid\r\n\
+                                 * OK [UIDNEXT 2] next\r\n\
+                                 {tag} OK [READ-WRITE] SELECT done\r\n"
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                } else if upper.contains("LIST") {
+                    let _ = s
+                        .write_all(
+                            format!(
+                                "* LIST (\\HasNoChildren) \"/\" INBOX\r\n{tag} OK LIST done\r\n"
+                            )
+                            .as_bytes(),
+                        )
+                        .await;
+                } else if upper.contains("LOGOUT") {
+                    let _ = s
+                        .write_all(format!("* BYE\r\n{tag} OK logout\r\n").as_bytes())
+                        .await;
+                    return;
+                } else {
+                    let _ = s.write_all(format!("{tag} OK done\r\n").as_bytes()).await;
+                }
+            }
+        });
+
+        let auth = ImapWireAuth::oauth(USER, TOKEN);
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            test_imap_with_auth(
+                "127.0.0.1",
+                port,
+                SecurityMode::ImplicitTls,
+                Some(pin),
+                &auth,
+            ),
+        )
+        .await
+        .expect("test_imap_with_auth must not hang");
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), server).await;
+
+        let (capabilities, mailbox_count, supports_keywords) =
+            result.expect("OAuth test-and-save probe succeeds");
+        assert!(
+            capabilities.iter().any(|c| c.contains("IMAP4")),
+            "post-login CAPABILITY read: {capabilities:?}"
+        );
+        assert_eq!(mailbox_count, 1, "LIST reported INBOX");
+        assert!(
+            supports_keywords,
+            "PERMANENTFLAGS \\* means keywords storable"
+        );
+
+        let seen = lines.lock().unwrap().clone();
+        assert!(
+            seen.iter().any(|l| l.contains("AUTHENTICATE XOAUTH2")),
+            "setup probe authenticated via XOAUTH2: {seen:?}"
+        );
+        assert!(
+            !seen.iter().any(|l| l.contains(" LOGIN")),
+            "OAuth must not fall back to password LOGIN: {seen:?}"
+        );
+        let at = seen
+            .iter()
+            .position(|l| l.contains("AUTHENTICATE"))
+            .expect("server saw AUTHENTICATE");
+        let payload_line = seen.get(at + 1).expect("SASL payload line");
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        assert_eq!(
+            STANDARD.decode(payload_line).expect("valid base64 payload"),
+            build_xoauth2_payload(USER, TOKEN).unwrap()
+        );
+    }
 }

@@ -890,6 +890,12 @@ impl SmtpSession {
     ///    with a FIXED message — no server text, token or payload is ever
     ///    interpolated, and `reply` stays `None`.
     ///
+    /// When the server advertises NEITHER mechanism there is no credential
+    /// rejection to re-authenticate against, so that refusal is
+    /// [`ProviderError::InvalidOperation`] (matching the IMAP path), never
+    /// `ReauthenticationRequired`; the latter is reserved for actual
+    /// 535/credential rejections and malformed challenges.
+    ///
     /// (mail-send's built-in `auth()` loops up to 3 times on `334` instead of
     /// terminating, which is why this exchange is driven by hand.)
     async fn connect_oauth(
@@ -945,9 +951,9 @@ impl SmtpSession {
                 reply: connect_reply(&e),
             })?;
         let Some(mechanism) = select_smtp_oauth_mechanism(ehlo.auth_mechanisms) else {
-            return Err(prepare(ProviderError::ReauthenticationRequired(
-                "the SMTP server does not offer OAuth authentication \
-                 (AUTH OAUTHBEARER or XOAUTH2); reconnecting the account is required"
+            return Err(prepare(ProviderError::InvalidOperation(
+                "the SMTP server does not advertise AUTH OAUTHBEARER or \
+                 AUTH XOAUTH2; refusing OAuth login"
                     .into(),
             )));
         };

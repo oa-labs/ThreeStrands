@@ -1557,8 +1557,14 @@ mod oauth {
 
         assert_eq!(failure.phase, Phase::Prepare);
         assert!(
-            matches!(failure.error, ProviderError::ReauthenticationRequired(_)),
-            "unsupported OAuth is a reconnect-class refusal, got {:?}",
+            matches!(failure.error, ProviderError::InvalidOperation(_)),
+            "unsupported OAuth mechanism is an invalid-operation refusal \
+             (matching IMAP), not a credential rejection, got {:?}",
+            failure.error
+        );
+        assert!(
+            !matches!(failure.error, ProviderError::ReauthenticationRequired(_)),
+            "no mechanism advertised must not demand reauthentication: {:?}",
             failure.error
         );
         let seen = seen(&lines);
@@ -1638,5 +1644,51 @@ mod oauth {
                 "dry-run must not submit mail: {seen:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn oauth_invalid_input_is_refused_before_any_connection() {
+        // A listener nobody should ever connect to: invalid OAuth input is
+        // refused pre-IO, so no connection attempt may arrive and zero bytes
+        // can have been written anywhere.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let bad_token = "tok\u{1}en";
+        let bad_auth = SmtpAuth::OAuth {
+            username: USER.into(),
+            access_token: bad_token.into(),
+        };
+        let endpoint = SmtpEndpoint {
+            host: "127.0.0.1".into(),
+            port,
+            security: SecurityMode::StartTls,
+            pinned: None,
+        };
+        let failure = tokio::time::timeout(
+            Duration::from_secs(5),
+            SmtpSession::connect_with_auth_timeouts(&endpoint, &bad_auth, fast_timeouts()),
+        )
+        .await
+        .expect("invalid OAuth input must be refused promptly")
+        .err()
+        .expect("a control character in the access token must refuse");
+
+        assert_eq!(failure.phase, Phase::Prepare);
+        assert!(
+            matches!(failure.error, ProviderError::InvalidOperation(_)),
+            "pre-IO validation is an invalid operation, got {:?}",
+            failure.error
+        );
+        let shown = format!("{} | {:?}", failure.error, failure.error);
+        assert!(
+            !shown.contains(bad_token),
+            "rejection must never echo the token: {shown}"
+        );
+
+        let accepted = tokio::time::timeout(Duration::from_millis(200), listener.accept()).await;
+        assert!(
+            accepted.is_err(),
+            "invalid OAuth input must be refused before any connection attempt"
+        );
     }
 }
