@@ -14,9 +14,9 @@ use crate::db::imap::MailboxLocation;
 use crate::provider::imap::connection::BackfillUidSnapshot;
 use crate::provider::imap::delta::MailboxDelta;
 use crate::provider::imap::fetch::{
-    cache_bodies_with_overflow, fetch_identity_index, fetch_partial_or_fallback,
-    parse_threading_headers, threading_headers_from_header_section, PartialFetchOutcome,
-    PendingBodyFetch, SessionBodyFetcher,
+    cache_bodies_with_overflow, fetch_identity_index, fetch_partial_batch_or_fallback,
+    parse_threading_headers, threading_headers_from_header_section, PendingBodyFetch,
+    SessionBodyFetcher,
 };
 use crate::provider::imap::labels::merge_label_sets;
 use crate::provider::imap::plan::{self, CatalogMailbox, SyncPlan};
@@ -1966,46 +1966,12 @@ impl ImapProvider {
                     lazy_fetch.extend(overflow);
                 }
 
-                for (uid, message_id, advertised_size, read_threading) in lazy_fetch {
-                    match fetch_partial_or_fallback(
-                        session,
-                        &self.cache,
-                        uid,
-                        &message_id,
-                        advertised_size,
-                        now,
-                    )
-                    .await?
-                    {
-                        PartialFetchOutcome::Partial { cached: partial } => {
-                            if read_threading {
-                                from_body.insert(
-                                    message_id.clone(),
-                                    parse_threading_headers(&partial.headers),
-                                );
-                            }
-                            cached.insert(message_id);
-                        }
-                        PartialFetchOutcome::Full { raw } => {
-                            if read_threading {
-                                from_body.insert(
-                                    message_id.clone(),
-                                    threading_headers_from_header_section(&raw),
-                                );
-                            }
-                            cached.insert(message_id);
-                        }
-                        PartialFetchOutcome::TooLarge(size) => {
-                            log::warn!(
-                                "imap sync: skipping body for {message_id} ({size} bytes over cache limit)"
-                            );
-                        }
-                        PartialFetchOutcome::Missing => {
-                            return Err(ProviderError::TransientTransport(format!(
-                                "no body returned for {message_id}; treating as a dropped fetch"
-                            )));
-                        }
-                    }
+                if !lazy_fetch.is_empty() {
+                    let (stored_ids, fetched_threading) =
+                        fetch_partial_batch_or_fallback(session, &self.cache, &lazy_fetch, now)
+                            .await?;
+                    cached.extend(stored_ids);
+                    from_body.extend(fetched_threading);
                 }
             }
 

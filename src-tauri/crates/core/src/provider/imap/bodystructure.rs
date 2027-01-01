@@ -90,6 +90,7 @@ pub struct EagerPartRequest {
     pub section: String,
     pub wire_limit: usize,
     pub encoding: PartEncoding,
+    pub octets: usize,
 }
 
 fn owned_params(params: &BodyParams<'_>) -> Vec<(String, String)> {
@@ -466,6 +467,7 @@ pub fn select_eager_parts(tree: &BodyPartTree) -> Vec<EagerPartRequest> {
                     section: section.clone(),
                     wire_limit: policy::MAX_LAZY_TEXT_PART_WIRE_BYTES,
                     encoding: encoding.clone(),
+                    octets: octets_usize,
                 });
                 continue;
             }
@@ -477,6 +479,7 @@ pub fn select_eager_parts(tree: &BodyPartTree) -> Vec<EagerPartRequest> {
                     section: section.clone(),
                     wire_limit: policy::MAX_LAZY_TEXT_PART_WIRE_BYTES,
                     encoding: encoding.clone(),
+                    octets: octets_usize,
                 });
                 continue;
             }
@@ -496,6 +499,7 @@ pub fn select_eager_parts(tree: &BodyPartTree) -> Vec<EagerPartRequest> {
                         section: section.clone(),
                         wire_limit: policy::MAX_LAZY_INLINE_IMAGE_BYTES,
                         encoding: encoding.clone(),
+                        octets: octets_usize,
                     });
                 }
             }
