@@ -1155,21 +1155,27 @@ async fn microsoft_code_exchange_sends_pkce_and_extracts_id_token_email() {
         request.get("client_id").map(String::as_str),
         Some(MS_CLIENT_ID)
     );
+    assert_eq!(
+        request.get("scope").map(String::as_str),
+        Some(MICROSOFT_SCOPES)
+    );
     assert!(!request.contains_key("client_secret"));
     server.abort();
 }
 
 #[tokio::test]
 async fn microsoft_refresh_rotates_and_keeps_an_unrotated_refresh_token() {
-    // Rotation: the endpoint issues a new refresh token.
+    // Rotation: the endpoint issues a new refresh token, and the request
+    // explicitly includes the Outlook resource scopes.
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let id_token = make_id_token(json!({
+        "aud": MS_CLIENT_ID,
+        "exp": unix_seconds() + 3600,
+        "preferred_username": "test@example.com",
+    }));
     let app = Router::new()
-        .route("/token", post(fixed_token_response))
-        .with_state(json!({
-            "access_token": "new-access",
-            "refresh_token": "rotated-refresh",
-            "token_type": "Bearer",
-            "expires_in": 3600,
-        }));
+        .route("/token", post(microsoft_token_capture))
+        .with_state((requests.clone(), id_token));
     let (token_url, server) = start_token_server(app).await;
     let auth = microsoft_stub_credential(
         &token_url,
@@ -1179,10 +1185,27 @@ async fn microsoft_refresh_rotates_and_keeps_an_unrotated_refresh_token() {
             expires_at: 0,
         },
     );
-    assert_eq!(auth.access_token().await.unwrap(), "new-access");
+    assert_eq!(auth.access_token().await.unwrap(), "ms-access");
     let stored = auth.load().unwrap();
-    assert_eq!(stored.access_token, "new-access");
-    assert_eq!(stored.refresh_token.as_deref(), Some("rotated-refresh"));
+    assert_eq!(stored.access_token, "ms-access");
+    assert_eq!(stored.refresh_token.as_deref(), Some("ms-refresh"));
+    let captured = requests.lock().unwrap();
+    assert_eq!(
+        captured[0].get("grant_type").map(String::as_str),
+        Some("refresh_token")
+    );
+    let scope = captured[0]
+        .get("scope")
+        .map(String::as_str)
+        .unwrap_or_default();
+    assert!(
+        scope.contains("https://outlook.office.com/IMAP.AccessAsUser.All"),
+        "expected IMAP scope in refresh request, got: {scope}"
+    );
+    assert!(
+        scope.contains("https://outlook.office.com/SMTP.Send"),
+        "expected SMTP scope in refresh request, got: {scope}"
+    );
     server.abort();
 
     // No replacement issued: the stored refresh token is kept.

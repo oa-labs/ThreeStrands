@@ -68,7 +68,7 @@ impl Database {
     pub fn list_accounts(&self) -> DbResult<Vec<Account>> {
         self.with_read_snapshot(|connection| {
             let mut statement = connection.prepare(
-                "SELECT a.email, a.display_name, a.color, a.status, a.provider, a.sort_order, a.connected_at, a.last_synced_at, a.nickname, a.on_this_device, a.oauth_client_id, COALESCE(c.display_name, mc.display_name)
+                "SELECT a.email, a.display_name, a.color, a.status, a.provider, a.sort_order, a.connected_at, a.last_synced_at, a.nickname, a.on_this_device, a.oauth_client_id, CASE WHEN a.provider = 'imap' THEN COALESCE(mc.display_name, c.display_name) ELSE COALESCE(c.display_name, mc.display_name) END
                  FROM accounts a
                  LEFT JOIN google_oauth_clients c ON c.client_id = a.oauth_client_id
                  LEFT JOIN microsoft_oauth_clients mc ON mc.client_id = a.oauth_client_id
@@ -274,7 +274,7 @@ impl Database {
         self.with_read_snapshot(|connection| {
             let account = connection
                 .query_row(
-                    "SELECT a.email, a.display_name, a.color, a.status, a.provider, a.sort_order, a.connected_at, a.last_synced_at, a.nickname, a.on_this_device, a.oauth_client_id, COALESCE(c.display_name, mc.display_name)
+                    "SELECT a.email, a.display_name, a.color, a.status, a.provider, a.sort_order, a.connected_at, a.last_synced_at, a.nickname, a.on_this_device, a.oauth_client_id, CASE WHEN a.provider = 'imap' THEN COALESCE(mc.display_name, c.display_name) ELSE COALESCE(c.display_name, mc.display_name) END
                      FROM accounts a
                      LEFT JOIN google_oauth_clients c ON c.client_id = a.oauth_client_id
                      LEFT JOIN microsoft_oauth_clients mc ON mc.client_id = a.oauth_client_id

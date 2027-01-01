@@ -1358,6 +1358,7 @@ impl OAuthCredential {
             ("redirect_uri", redirect_uri.as_str()),
             ("client_id", self.client_id.as_str()),
             ("code_verifier", verifier.secret().as_str()),
+            ("scope", self.endpoints.scopes.as_str()),
         ];
         let value = self
             .post_microsoft_token_form(&params)
@@ -1379,6 +1380,7 @@ impl OAuthCredential {
             ("grant_type", "refresh_token"),
             ("refresh_token", refresh_token),
             ("client_id", self.client_id.as_str()),
+            ("scope", self.endpoints.scopes.as_str()),
         ];
         let value = self.post_microsoft_token_form(&params).await?;
         let (tokens, id_token) =
