@@ -18,15 +18,18 @@ each claim. The strengths are also summarized in
 
 ## Scope
 
-- Repository state: commit `ac04bb921` on `master`.
-- Code read: `src-tauri/crates/core/src/provider/imap/` (23 top-level Rust
+- Repository state: commit `55b1e3065` on `master`.
+- Code read: `src-tauri/crates/core/src/provider/imap/` (24 top-level Rust
   source files plus the `provider/`, `smtp/`, `write/`, and `fixtures/`
-  trees; about 52,000 lines including tests), the database layer under
+  trees; about 58,000 lines including tests), the database layer at
+  `src-tauri/crates/core/src/db/imap.rs`,
+  `src-tauri/crates/core/src/db/imap_bodies.rs`, and
   `src-tauri/crates/core/src/db/imap/`, the frontend setup and settings
   components (`src/ImapAccountSetup.tsx`, `src/ImapServerSettings.tsx`,
-  `src/ImapSendingSettings.tsx`, `src/ImapLabelEditorSettings.tsx`,
-  `src/SwitchGmailToImap.tsx`), and the Dovecot test harness under
-  `docker/dovecot-test/` and `scripts/dovecot-test-server.sh`.
+  `src/ImapAttachmentSettings.tsx`, `src/ImapSendingSettings.tsx`,
+  `src/ImapLabelEditorSettings.tsx`, `src/SwitchGmailToImap.tsx`), and the
+  Dovecot test harness under `docker/dovecot-test/` and
+  `scripts/dovecot-test-server.sh`.
 - Documentation read: `docs/imap-design.md`, `docs/imap-parity-plan.md`,
   `docs/imap-gmail-extensions.md`, `docs/gmail-connection-plan.md`,
   `README.md`.
@@ -46,9 +49,13 @@ each claim. The strengths are also summarized in
    `mail-send` 0.6.2 (`src-tauri/crates/core/Cargo.toml`). Implemented: `IDLE`
    (RFC 2177), `CONDSTORE` (RFC 7162: `ENABLE CONDSTORE`,
    `HIGHESTMODSEQ` gating, `CHANGEDSINCE` flag fetches; `session.rs`,
-   `provider/refresh.rs`, `provider/tests/condstore.rs`), `MOVE` (RFC 6851),
-   `UIDPLUS` (RFC 4315), `SPECIAL-USE` (RFC 6154), `TRYCREATE` handling, and
-   RFC 5530 response-code error mapping (`error.rs`).
+   `provider/refresh.rs`, `provider/tests/condstore.rs`), `LIST-STATUS`
+   (RFC 5819: single-RTT `LIST "" "*" RETURN (STATUS (...))` mailbox discovery
+   and multi-folder poll gating, with sticky refusal fallback to plain `LIST`;
+   `session.rs::list_mailboxes_with_status`, `mailboxes.rs`,
+   `provider/refresh.rs::refresh_folders_with`, `provider/tests/condstore.rs`),
+   `MOVE` (RFC 6851), `UIDPLUS` (RFC 4315), `SPECIAL-USE` (RFC 6154),
+   `TRYCREATE` handling, and RFC 5530 response-code error mapping (`error.rs`).
 3. **Strict transport security.** Implicit TLS or STARTTLS only, never a
    plaintext fallback; a server configured for STARTTLS that does not offer it
    fails before `LOGIN` (`connection.rs`). rustls with the ring provider and
@@ -65,9 +72,23 @@ each claim. The strengths are also summarized in
    `MIN_POLL_INTERVAL`/`MAX_POLL_INTERVAL`). INBOX is synced first; windows
    are bounded (`MAX_INBOX_SYNC_MESSAGES = 5_000`, `SENT_SYNC_WINDOW = 5_000`,
    `FOLDER_SYNC_WINDOW = 2_000`, `MAX_SYNCED_MAILBOXES = 500`). Each round
-   commits atomically with a durable per-mailbox journal. Bodies are fetched
-   once per stable message ID with `BODY.PEEK[]` only, capped at 64 MiB
-   (`MAX_RAW_MESSAGE_BYTES`), and survive `UIDVALIDITY` resets.
+   commits atomically with a durable per-mailbox journal. Round-trip overhead
+   is cut by `LIST-STATUS` single-RTT folder gating (batching unchanged folder
+   skips in one `db/imap.rs::record_skipped_mailboxes` transaction without
+   bumping sync generation), the pure-arrival `UID <stored_uidnext>:*` fast
+   path (`provider/refresh.rs::pure_arrival_eligible`) skipping window and
+   retained-UID searches when no messages were expunged, `BackfillUidCache`
+   (`connection.rs`) skipping repeated `UID SEARCH` across chunked Sent / All
+   Mail backfill rounds while counters are unchanged, single-RTT Gmail
+   identity/thread fetches (`session.rs::uid_fetch_identity_index`), compact
+   UID ranges (`policy.rs::uid_ranges`), and single-`EXAMINE` acquisition for
+   search and snooze recovery (`acquire_examined_uids`). Bodies are fetched
+   once per stable message ID with whole-message `BODY.PEEK[]` (capped at
+   64 MiB, `MAX_RAW_MESSAGE_BYTES`) or batched `BODYSTRUCTURE` + header +
+   eager-part text-first fetches (`fetch.rs::fetch_partial_batch_or_fallback`)
+   with on-demand attachment downloads (`AttachmentDownloadMode`: `Automatic`
+   [2 MiB default threshold], `All`, `OnDemand`), and survive `UIDVALIDITY`
+   resets.
 5. **Safe writes and honest delivery.** Reading never sets `\Seen`
    (`fetch.rs`, `BODY.PEEK` only). Writes respect `PERMANENTFLAGS`, verify
    read-back, record a durable copy intent before `COPY`, and never issue a
@@ -88,13 +109,14 @@ each claim. The strengths are also summarized in
    is HTTPS-only and SSRF-filtered (`discovery.rs`), and mailbox names, IDs,
    flags, message sizes, MIME depth/part counts, and counts are all bounded
    (`policy.rs`).
-8. **Tested at every layer.** About 800 test functions under
+8. **Tested at every layer.** About 850 test functions under
    `src-tauri/crates/core/src/provider/imap/`, including a scripted-server
    capability matrix, a capability-masked Dovecot integration harness
    (`docker/dovecot-test/`, gated by `THREESTRANDS_IMAP_IT=1`), security-negative
    tests, and frontend component tests (`src/ImapAccountSetup.test.tsx`,
-   `src/ImapServerSettings.test.tsx`, `src/ImapSendingSettings.test.tsx`,
-   `src/ImapLabelEditorSettings.test.tsx`, `src/SwitchGmailToImap.test.tsx`).
+   `src/ImapServerSettings.test.tsx`, `src/ImapAttachmentSettings.test.tsx`,
+   `src/ImapSendingSettings.test.tsx`, `src/ImapLabelEditorSettings.test.tsx`,
+   `src/SwitchGmailToImap.test.tsx`).
 
 ## Gaps and limits
 
@@ -103,12 +125,13 @@ each claim. The strengths are also summarized in
 | OAuth2 authentication (`XOAUTH2`/`OAUTHBEARER`) | Not implemented | IMAP login is `client.login(username, password)` in `connection.rs`; no `XOAUTH2` or `OAUTHBEARER` string exists under `src-tauri/crates/core/src/provider/imap/`. `docs/imap-design.md` ("Decisions already made") fixes v1 to password/app password. Microsoft 365 and Outlook.com are listed as unsupported in `README.md`; Google accounts without app passwords cannot connect. |
 | `QRESYNC` / `VANISHED` (RFC 7162) | Not used | `session.rs::capabilities` treats `QRESYNC` as implying `CONDSTORE` only; deletions are found by searching the newest window by sequence number and checking retained UIDs below it (`provider/refresh.rs`, `provider/mod.rs` module docs). Correct, but more round trips on large mailboxes. |
 | `OBJECTID` (RFC 8474) live `EMAILID`/`THREADID` | Namespace reserved; wire acquisition deferred | `identity.rs` reserves the `objectid-emailid` namespace; `fetch.rs` has only the pure parser; `provider/tests/identity_contract.rs` asserts `body.inputs.email_id == None` even when `OBJECTID` is advertised. Ordinary IMAP uses header-derived message IDs and local reference threading. |
-| `UTF8=ACCEPT` (RFC 6855), `LIST-STATUS` (RFC 5819), `ESEARCH` (RFC 4731), `ID` (RFC 2971) | Deferred | `docs/imap-design.md` "Server capabilities" table; no implementation under `provider/imap/`. Consequences: mailbox names use modified UTF-7 (`write.rs::encode_modified_utf7`/`decode_modified_utf7`), counters need one `STATUS` per mailbox, and search results are plain `SEARCH` lists. |
+| `LIST-STATUS` (RFC 5819) | Implemented | `session.rs::list_mailboxes_with_status`, `mailboxes.rs::discover_and_persist`, `provider/refresh.rs::refresh_folders_with`, `db/imap.rs::record_skipped_mailboxes`, sticky refusal fallback to plain `LIST` (preserving auth-refusal propagation), and `provider/tests/condstore.rs`. Single-RTT mailbox discovery and multi-folder poll gating on supporting servers; servers without `LIST-STATUS` keep the prior per-mailbox `EXAMINE` schedule. |
+| `UTF8=ACCEPT` (RFC 6855), `ESEARCH` (RFC 4731), `ID` (RFC 2971) | Deferred | `docs/imap-design.md` "Server capabilities" table; no implementation under `provider/imap/`. Consequences: mailbox names use modified UTF-7 (`write.rs::encode_modified_utf7`/`decode_modified_utf7`), and search results are plain `SEARCH` lists. |
 | DNS SRV autodiscovery (RFC 6186/8314) and guarded hostname guesses | Deferred | `discovery.rs` tries `autoconfig.<domain>`, `/.well-known/autoconfig/mail/config-v1.1.xml`, and the Mozilla ISP database only; sources 4 and 5 are marked deferred in the module docs. Manual setup remains a first-class path. |
-| `BODYSTRUCTURE` / text-first fetch with lazy attachment downloads | Implemented | `bodystructure.rs`, `fetch.rs`, `provider/body_fetch.rs`, and `db/imap_bodies.rs` (`partial_bodies`/`body_parts`). Per-account `AttachmentDownloadMode` (`Automatic` [default: 2 MiB threshold], `All`, `OnDemand`), with unconditional `BODY.PEEK[]` fallback for S/MIME and missing/unusable `BODYSTRUCTURE`. |
+| `BODYSTRUCTURE` / text-first fetch with lazy attachment downloads | Implemented | `bodystructure.rs`, `fetch.rs`, `provider/body_fetch.rs`, and `db/imap_bodies.rs` (`partial_bodies`/`body_parts`). Per-account `AttachmentDownloadMode` (`Automatic` [default: 2 MiB threshold], `All`, `OnDemand`), with unconditional `BODY.PEEK[]` fallback for S/MIME and missing/unusable `BODYSTRUCTURE`. Initial ingestion uses batched `BODYSTRUCTURE`, header, and eager-part fetches (`fetch_bodystructure_and_header_batch`, `fetch_eager_parts_batch`, `fetch_partial_batch_or_fallback`) wired into `ingest_new_uids` with strict UID matching and single-UID fallback. |
 | Account-wide keyword rename and removal | Not implemented | Unchecked item in `docs/imap-parity-plan.md` Stage 2; `provider/keyword_labels.rs` handles per-selection apply/remove only (documented in `docs/imap-gmail-extensions.md#keyword-edits`). |
 | Resumable Gmail-to-IMAP conversion preserving drafts, queued/scheduled sends, delivery receipts, pending mutations, and local reader state | Not implemented | Unchecked items in `docs/imap-parity-plan.md` Stage 3; shipped conversion clears drafts, Outbox items, and pending writes on that device. |
-| Scale and efficiency budgets | Not established | Unchecked items in `docs/imap-parity-plan.md` Stage 4 ("Establish numeric budgets before optimizing; do not claim API parity without measurements"). No recorded command counts, fetched bytes, or duplicate-acquisition metrics. |
+| Scale and efficiency budgets | Not established | Major round-trip optimizations (`LIST-STATUS`, pure-arrival fast path, `BackfillUidCache`, batched lazy fetches, single-RTT Gmail identity, compact UID ranges, single-`EXAMINE`) have landed, while unchecked items in `docs/imap-parity-plan.md` Stage 4 ("Establish numeric budgets before optimizing; do not claim API parity without measurements") remain unestablished — no recorded command counts, fetched bytes, or duplicate-acquisition metrics. |
 | Gmail signature import over IMAP | Unbuilt | `docs/imap-parity-plan.md` "Remaining gaps to retain": implemented for Gmail API connections only. |
 | Live Dovecot integration tests in CI | Not in GitHub Actions | `docs/imap-design.md` "Testing" says the `THREESTRANDS_IMAP_IT=1` tests run manually/locally, not in CI. Unit/scripted-server tests cover the same protocol paths, but live-server coverage depends on a local run. |
 
@@ -129,6 +152,12 @@ each claim. The strengths are also summarized in
   hints and account-wide keyword rename/removal.
 - `docs/imap-gmail-extensions.md`: corrected code paths from `src-tauri/src/...`
   to `src-tauri/crates/core/src/...`.
+- Pending changelog entries: `changes/imap-lazy-attachments.md`,
+  `changes/imap-large-mailbox-wins.md`, and `changes/imap-list-status.md` carry
+  the user-facing summaries for the recent IMAP improvements. Note that
+  `docs/imap-design.md` and `docs/imap-parity-plan.md` still list
+  `LIST-STATUS` as deferred (and `docs/imap-parity-plan.md` still lists lazy
+  downloads in its opening priority line) until their next refresh.
 
 ## Bottom line and priorities
 
@@ -140,9 +169,14 @@ sync, safe writes and honest delivery classification, full workflow parity
 
 Priorities for the next IMAP work, in order:
 
-1. **Large mailbox efficiency** — `QRESYNC`/`VANISHED` deletion hints,
-   round-trip reductions, and measured scale budgets.
-2. **OAuth / Microsoft 365 support** — `XOAUTH2`/`OAUTHBEARER` authentication.
+1. **OAuth2 / Microsoft 365 support** — `XOAUTH2`/`OAUTHBEARER` authentication
+   (now the single biggest product gap, unlocking Outlook.com, Microsoft 365,
+   and app-password-restricted Google accounts).
+2. **Stage 4 efficiency benchmarks & numeric budgets (plus live Dovecot CI)** —
+   locks in the recent sync wins against regressions and measures whether
+   `QRESYNC`/`VANISHED` (or `ESEARCH`/`OBJECTID`) is worth its complexity.
+3. **Remaining optional protocol extensions (`QRESYNC`/`VANISHED`, `OBJECTID`,
+   `ESEARCH`)** — gated on Stage 4 measurements.
 
 Each is described below with what exists today, what is missing, and where the
 work lands.
@@ -165,38 +199,56 @@ work lands.
     `multipart/encrypted`, `application/pkcs7-mime`, `application/x-pkcs7-mime`)
     and missing or unusable `BODYSTRUCTURE`. Every part passes through the same
     `crates/mail-mime` normalization, sanitizer, and remote-image proxy.
+  - Initial ingestion batches `BODYSTRUCTURE`, header, and eager-part fetches
+    (`fetch_bodystructure_and_header_batch`, `fetch_eager_parts_batch`,
+    `fetch_partial_batch_or_fallback` in `fetch.rs`, wired into
+    `ingest_new_uids`), matching strictly by UID with single-UID fallback when
+    a multi-UID response omits `UID`.
   - Automatic Mail Trust checks skip triggering a full-message download on
     partial IMAP messages (explicit checks still fetch and verify).
 
-### 2. Large mailbox efficiency
+### 2. Large mailbox efficiency *(core round-trip wins implemented; benchmarks & QRESYNC remaining)*
 
 - **Today:** `CONDSTORE` incremental flag sync is implemented (`ENABLE
   CONDSTORE`, `HIGHESTMODSEQ` gating, `CHANGEDSINCE` flag fetches,
   `provider/refresh.rs::decide_mailbox_sweep`, `provider/tests/condstore.rs`),
-  along with `IDLE` with 25-minute renewal, the two-connection cap and warm
-  command session (`connection.rs`), bounded sync windows (INBOX 5,000, Sent
-  5,000, other folders 2,000, `MAX_SYNCED_MAILBOXES = 500`), batched UID/body
-  fetches (`UID_BATCH_SIZE = 500`, `BODY_BATCH_MAX_BYTES = 4 MiB`,
+  along with `LIST-STATUS` single-RTT discovery and multi-folder poll gating
+  (`session.rs::list_mailboxes_with_status`,
+  `provider/refresh.rs::refresh_folders_with`, batched
+  `db/imap.rs::record_skipped_mailboxes`, sticky refusal fallback to plain
+  `LIST`), the pure-arrival `UID <stored_uidnext>:*` fast path
+  (`provider/refresh.rs::pure_arrival_eligible`), `BackfillUidCache` across
+  chunked backfill rounds (`connection.rs`), single-RTT Gmail identity/thread
+  fetches (`session.rs::uid_fetch_identity_index`), compact UID ranges
+  (`policy.rs::uid_ranges`), single-`EXAMINE` search/snooze acquisition
+  (`acquire_examined_uids`), and batched `BODYSTRUCTURE`/header/eager-part
+  ingestion (`fetch.rs::fetch_partial_batch_or_fallback`). Also in place:
+  `IDLE` with 25-minute renewal, the two-connection cap and warm command
+  session (`connection.rs`), bounded sync windows (INBOX 5,000, Sent 5,000,
+  other folders 2,000, `MAX_SYNCED_MAILBOXES = 500`), batched UID/body fetches
+  (`UID_BATCH_SIZE = 500`, `BODY_BATCH_MAX_BYTES = 4 MiB`,
   `BODY_BATCH_MAX_MESSAGES = 25`), atomic journaled rounds, and bounded server
   search (`MAX_SEARCH_TARGET_MAILBOXES = 12`, `MAX_SEARCH_ACQUIRE = 50`,
   `SEARCH_DEADLINE = 20s`, `MAX_SEARCH_PINS = 2_000`).
-- **Missing:** `QRESYNC`/`VANISHED` deletion hints (the design notes that
-  `async-imap` does not wrap `VANISHED` and that enabling `QRESYNC` changes
-  `EXPUNGE` responses, so this needs the raw-command route or a different
-  approach); live `OBJECTID` `EMAILID`/`THREADID`; `LIST-STATUS` (one round
-  trip for all mailbox counters); `ESEARCH` (compact search results); and the
-  Stage 4 measurements: repeatable scripted-server workloads recording command
-  counts, fetched body bytes, duplicate acquisitions, and foreground progress,
-  with numeric budgets, covering large All Mail, many overlapping labels,
-  several accounts, cold import, no-change sync, bulk flag changes, reconnect,
-  sleep/wake, and mailbox reset.
-- **Next:** build the Stage 4 scripted-server workloads and record baseline
-  numbers first. Then implement `QRESYNC`/`VANISHED` (and, if measurements
-  justify them, `LIST-STATUS`/`ESEARCH`) while keeping the no-extension baseline
-  correct. Verify that no-change sync fetches no bodies and that INBOX work
-  continues while older mail is acquired in bounded rounds.
+- **Missing:** the Stage 4 scripted-server workloads and numeric budgets
+  recording command counts, fetched body bytes, duplicate acquisitions, and
+  foreground progress (covering large All Mail, many overlapping labels, several
+  accounts, cold import, no-change sync, bulk flag changes, reconnect,
+  sleep/wake, and mailbox reset); `QRESYNC`/`VANISHED` deletion hints (note
+  that Gmail IMAP, iCloud Mail, and Proton Mail Bridge do not advertise
+  `QRESYNC`, `async-imap` does not wrap `VANISHED`, and enabling `QRESYNC`
+  changes `EXPUNGE` responses, so this needs the raw-command route or a
+  different approach); live `OBJECTID` `EMAILID`/`THREADID`; and `ESEARCH`
+  (compact search results).
+- **Next:** build the Stage 4 scripted-server workloads and numeric budgets
+  first to lock in the recent wins (and consider wiring the existing
+  `docker/dovecot-test/` suite into CI). Only take on `QRESYNC`/`VANISHED`
+  (or `OBJECTID`/`ESEARCH`) if measurements show deletions or search overhead
+  still matter on supporting servers, keeping the no-extension baseline correct.
+  Verify that no-change sync fetches no bodies and that INBOX work continues
+  while older mail is acquired in bounded rounds.
 
-### 3. OAuth / Microsoft 365 support
+### 3. OAuth / Microsoft 365 support *(top product priority)*
 
 - **Today:** IMAP authenticates only with `LOGIN` (`connection.rs::connect`
   calls `client.login(username, password)`), and SMTP uses the same password
@@ -210,14 +262,16 @@ work lands.
   because Microsoft blocks basic password IMAP/SMTP sign-in, and
   `docs/imap-parity-plan.md` notes Microsoft 365 needs an Entra app registration
   while Google IMAP OAuth needs the `https://mail.google.com/` scope and
-  verification (`docs/gmail-connection-plan.md`).
+  verification (`docs/gmail-connection-plan.md`). Phase 2's PKCE loopback flow,
+  OS keychain token lifecycle, and org-client binding architecture (`auth.rs`,
+  `credentials.rs`) already provide much of the OAuth scaffolding alongside
+  `async-imap` 0.12's `Client::authenticate` and `mail-send` 0.6.2's
+  `Credentials::XOauth2` and `Credentials::OAuthBearer`.
 - **Missing:** SASL `AUTHENTICATE XOAUTH2` (Gmail, Outlook.com/Microsoft 365)
   and `OAUTHBEARER` (Outlook.com/Microsoft 365) in the IMAP session; OAuth
   credential variants/token storage and refresh in the keychain envelope; SMTP
-  `AUTH XOAUTH2`/`OAUTHBEARER` (the pinned `mail-send` 0.6.2 already exposes
-  `Credentials::XOauth2` and `Credentials::OAuthBearer`, and `async-imap` 0.12
-  exposes `Client::authenticate`); reauthentication handling; and a setup/UI
-  flow for OAuth-based IMAP accounts. Microsoft 365 also requires an Entra app
+  `AUTH XOAUTH2`/`OAUTHBEARER`; reauthentication handling; and a setup/UI flow
+  for OAuth-based IMAP accounts. Microsoft 365 also requires an Entra app
   registration.
 - **Next:** add an OAuth credential variant alongside `ImapPassword` (keeping
   existing accounts and settings transfer compatible), implement the SASL
