@@ -386,8 +386,10 @@ async fn workload1_no_change_steady_state_poll() {
         let delta = telemetry_of(&mailbox).delta_since(&before);
 
         assert_eq!(delta.fetched_body_bytes, 0, "{profile:?}: {delta:?}");
+        assert_eq!(delta.fetched_header_bytes, 0, "{profile:?}: {delta:?}");
         assert_eq!(delta.uid_fetch_body_full_commands, 0, "{profile:?}");
         assert_eq!(delta.uid_fetch_body_part_commands, 0, "{profile:?}");
+        assert_eq!(delta.uid_fetch_bodystructure_commands, 0, "{profile:?}");
         assert_eq!(delta.uid_fetch_identity_commands, 0, "{profile:?}");
         assert_eq!(
             store.generation().unwrap(),
@@ -457,9 +459,10 @@ struct Workload2Run {
 /// Build the workload-2 server: 30 distinct messages (20 small plain +
 /// 10 multipart with a ~40 KiB PDF advertised just over the lazy
 /// threshold), each present in INBOX and All Mail, the first five also
-/// in Sent, and each in 3–4 of the label folders `Labels/L1..L8`. On
-/// GmailExt every copy carries its Gmail ids and `\Inbox` label, since
-/// the native plan derives membership from them.
+/// in Sent. On Plain / CondstoreListStatus, each message is also copied
+/// into 3–4 label folders `Labels/L1..L8`. On GmailExt, those labels are
+/// carried as native `X-GM-LABELS` (`L1..L8` plus `\Inbox`, and `\Sent`
+/// for the first five) with no physical `Labels/L*` copies.
 fn workload2_mailbox(profile: ServerProfile, pdf: &[u8]) -> (FakeMailbox, Vec<u32>) {
     let mut mb = FakeMailbox::new(100);
     mb.capabilities = profile.capabilities();
@@ -476,6 +479,15 @@ fn workload2_mailbox(profile: ServerProfile, pdf: &[u8]) -> (FakeMailbox, Vec<u3
             )
         };
         let gmail = gmail_pair(profile, i);
+        let msg_labels = workload2_labels(i as usize);
+        let mut native_labels: Vec<String> = vec!["\\Inbox".into()];
+        if i < 5 {
+            native_labels.push("\\Sent".into());
+        }
+        for label in &msg_labels {
+            native_labels.push(format!("L{}", label + 1));
+        }
+        let native_label_opt = profile.is_gmail().then_some(native_labels);
         let inbox_uid = add_msg(
             &mut mb,
             "INBOX",
@@ -484,7 +496,7 @@ fn workload2_mailbox(profile: ServerProfile, pdf: &[u8]) -> (FakeMailbox, Vec<u3
             &raw,
             advertised,
             gmail,
-            gmail_labels(profile, &["\\Inbox"]),
+            native_label_opt.clone(),
         );
         if i >= 20 {
             large_inbox_uids.push(inbox_uid);
@@ -497,7 +509,7 @@ fn workload2_mailbox(profile: ServerProfile, pdf: &[u8]) -> (FakeMailbox, Vec<u3
             &raw,
             advertised,
             gmail,
-            gmail_labels(profile, &["\\Inbox"]),
+            native_label_opt.clone(),
         );
         if i < 5 {
             add_msg(
@@ -508,20 +520,22 @@ fn workload2_mailbox(profile: ServerProfile, pdf: &[u8]) -> (FakeMailbox, Vec<u3
                 &raw,
                 advertised,
                 gmail,
-                gmail_labels(profile, &["\\Sent"]),
+                native_label_opt,
             );
         }
-        for label in workload2_labels(i as usize) {
-            add_msg(
-                &mut mb,
-                &format!("Labels/L{}", label + 1),
-                410 + label as u32,
-                &["\\Seen"],
-                &raw,
-                advertised,
-                gmail,
-                gmail_labels(profile, &["\\Inbox"]),
-            );
+        if !profile.is_gmail() {
+            for label in msg_labels {
+                add_msg(
+                    &mut mb,
+                    &format!("Labels/L{}", label + 1),
+                    410 + label as u32,
+                    &["\\Seen"],
+                    &raw,
+                    advertised,
+                    gmail,
+                    None,
+                );
+            }
         }
     }
     if profile.enables_modseq() {
@@ -533,6 +547,7 @@ fn workload2_mailbox(profile: ServerProfile, pdf: &[u8]) -> (FakeMailbox, Vec<u3
 }
 
 fn workload2_complete(
+    profile: ServerProfile,
     provider: &ImapProvider,
     store: &ImapStateStore,
     large_inbox_uids: &[u32],
@@ -543,17 +558,19 @@ fn workload2_complete(
     {
         return false;
     }
-    for label in 0..8usize {
-        let expected = (0..30usize)
-            .filter(|i| workload2_labels(*i).contains(&label))
-            .count();
-        if store
-            .locations_in_mailbox(&format!("Labels/L{}", label + 1))
-            .unwrap()
-            .len()
-            != expected
-        {
-            return false;
+    if !profile.is_gmail() {
+        for label in 0..8usize {
+            let expected = (0..30usize)
+                .filter(|i| workload2_labels(*i).contains(&label))
+                .count();
+            if store
+                .locations_in_mailbox(&format!("Labels/L{}", label + 1))
+                .unwrap()
+                .len()
+                != expected
+            {
+                return false;
+            }
         }
     }
     // Automatic mode leaves large messages partial-only; All mode
@@ -578,7 +595,7 @@ async fn run_workload2(profile: ServerProfile, mode: AttachmentDownloadMode) -> 
     let mut complete = false;
     for _ in 0..24 {
         provider.refresh_all().await.unwrap();
-        if workload2_complete(&provider, &store, &large_inbox_uids) {
+        if workload2_complete(profile, &provider, &store, &large_inbox_uids) {
             complete = true;
             break;
         }
@@ -666,6 +683,42 @@ async fn workload2_overlapping_labels_dedup_and_lazy_attachments() {
                 probes.is_empty(),
                 "GmailExt cold import issued standalone thread probes: {probes:?}"
             );
+            // Verify native X-GM-LABELS snapshots landed without physical
+            // Labels/L* folders.
+            for label in 0..8usize {
+                assert!(
+                    run.store
+                        .locations_in_mailbox(&format!("Labels/L{}", label + 1))
+                        .unwrap()
+                        .is_empty(),
+                    "GmailExt must not sync physical Labels/L{} copies",
+                    label + 1
+                );
+            }
+            for i in 0..30usize {
+                let uid = i as i64 + 1;
+                let msg_id = run
+                    .store
+                    .location_message_id("INBOX", 100, uid)
+                    .unwrap()
+                    .unwrap();
+                let mut expected: std::collections::BTreeSet<String> =
+                    ["\\Inbox".to_string()].into_iter().collect();
+                if i < 5 {
+                    expected.insert("\\Sent".to_string());
+                }
+                for label in workload2_labels(i) {
+                    expected.insert(format!("L{}", label + 1));
+                }
+                let actual: std::collections::BTreeSet<String> = run
+                    .store
+                    .message_labels(&msg_id)
+                    .unwrap()
+                    .expect("native label snapshot persisted")
+                    .into_iter()
+                    .collect();
+                assert_eq!(actual, expected, "GmailExt native labels for uid {uid}");
+            }
         }
         if profile == ServerProfile::CondstoreListStatus {
             automatic_condstore = Some(t.clone());
