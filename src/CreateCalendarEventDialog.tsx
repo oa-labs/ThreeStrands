@@ -154,7 +154,10 @@ export function CreateCalendarEventDialog({
       <form className="modal-form" onSubmit={(event) => { void submit(event); }} onKeyDown={submitOnModEnter}>
         <div className="calendar-event-columns">
           <div className="calendar-event-main">
-            <input className="calendar-event-title-input" aria-label="Title" value={title} onChange={(event) => setTitle(event.target.value)} maxLength={1024} required placeholder="Add title" />
+            <label>
+              <span>Title</span>
+              <input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={1024} required />
+            </label>
             <EventFieldRow icon={Clock3}>
               <div className="calendar-event-group">
                 <div className="calendar-event-date-row">

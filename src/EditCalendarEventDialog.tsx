@@ -209,7 +209,10 @@ export function EditCalendarEventDialog({
         <fieldset disabled={saving} className="calendar-event-fields">
           <div className="calendar-event-columns">
             <div className="calendar-event-main">
-              <input className="calendar-event-title-input" aria-label="Title" value={title} onChange={(change) => setTitle(change.target.value)} maxLength={1024} required placeholder="Add title" />
+              <label>
+                <span>Title</span>
+                <input value={title} onChange={(change) => setTitle(change.target.value)} maxLength={1024} required />
+              </label>
               <EventFieldRow icon={Clock3}>
                 <div className="calendar-event-group">
                   <div className="calendar-event-date-row">
