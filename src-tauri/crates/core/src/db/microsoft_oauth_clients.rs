@@ -167,10 +167,13 @@ impl Database {
         })
     }
 
-    /// The IMAP accounts currently bound to `client_id` via
-    /// `accounts.oauth_client_id`. Microsoft clients bind mail accounts
-    /// only; there is no Microsoft calendar flow.
-    pub fn microsoft_oauth_client_usage(&self, client_id: &str) -> DbResult<Vec<String>> {
+    /// Returns `(mail_emails, calendar_emails)` currently bound to
+    /// `client_id`: IMAP accounts via `accounts.oauth_client_id` and
+    /// Microsoft calendar accounts via `calendar_accounts`.
+    pub fn microsoft_oauth_client_usage(
+        &self,
+        client_id: &str,
+    ) -> DbResult<(Vec<String>, Vec<String>)> {
         self.with_connection(|connection| microsoft_oauth_client_usage_on(connection, client_id))
     }
 
@@ -184,11 +187,13 @@ impl Database {
             if !exists {
                 return Err(DatabaseError::NotFound("Microsoft OAuth client"));
             }
-            let bound = microsoft_oauth_client_usage_on(transaction, client_id)?;
-            if !bound.is_empty() {
+            let (mail, calendar) = microsoft_oauth_client_usage_on(transaction, client_id)?;
+            if !mail.is_empty() || !calendar.is_empty() {
+                let mut accounts = mail;
+                accounts.extend(calendar);
                 return Err(DatabaseError::invalid(format!(
                     "Cannot remove this OAuth client while it is still used by: {}. Change their OAuth client or disconnect them first.",
-                    bound.join(", ")
+                    accounts.join(", ")
                 )));
             }
             transaction.execute(
@@ -235,16 +240,26 @@ pub(super) fn upsert_microsoft_oauth_client_in_tx(
 pub(super) fn microsoft_oauth_client_usage_on(
     connection: &rusqlite::Connection,
     client_id: &str,
-) -> DbResult<Vec<String>> {
-    let mut stmt = connection.prepare(
+) -> DbResult<(Vec<String>, Vec<String>)> {
+    let mut mail_stmt = connection.prepare(
         "SELECT email FROM accounts
          WHERE provider = 'imap' AND oauth_client_id = ?1
          ORDER BY sort_order, email",
     )?;
-    let bound = stmt
+    let mail = mail_stmt
         .query_map([client_id], |row| row.get::<_, String>(0))?
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(bound)
+
+    let mut cal_stmt = connection.prepare(
+        "SELECT email FROM calendar_accounts
+         WHERE provider = 'microsoft' AND oauth_client_id = ?1
+         ORDER BY sort_order, email",
+    )?;
+    let calendar = cal_stmt
+        .query_map([client_id], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok((mail, calendar))
 }
 
 #[cfg(test)]
@@ -290,7 +305,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             database.microsoft_oauth_client_usage(GUID).unwrap(),
-            vec!["alice@contoso.test"]
+            (vec!["alice@contoso.test".to_string()], Vec::new())
         );
         // The account read resolves the Microsoft client's display name.
         assert_eq!(
@@ -354,6 +369,79 @@ mod tests {
                 .upsert_microsoft_oauth_client(GUID, good, "Name")
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn calendar_usage_blocks_delete_alone_and_alongside_imap() {
+        use crate::models::CalendarProviderKind;
+
+        let database = Database::open_memory();
+        database
+            .upsert_microsoft_oauth_client(GUID, "common", "Contoso")
+            .unwrap();
+
+        // A Microsoft calendar account alone counts as usage.
+        database
+            .adopt_calendar_account_with_provider(
+                "cal@contoso.test",
+                CalendarProviderKind::Microsoft,
+                Some(GUID),
+            )
+            .unwrap();
+        assert_eq!(
+            database.microsoft_oauth_client_usage(GUID).unwrap(),
+            (Vec::new(), vec!["cal@contoso.test".to_string()])
+        );
+        let err = database
+            .delete_microsoft_oauth_client(GUID)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("cal@contoso.test"), "{err}");
+
+        // Alongside an IMAP account, the refusal names both.
+        database
+            .adopt_mail_account_with_client(
+                "alice@contoso.test",
+                MailProviderKind::Imap,
+                Some(GUID),
+            )
+            .unwrap();
+        assert_eq!(
+            database.microsoft_oauth_client_usage(GUID).unwrap(),
+            (
+                vec!["alice@contoso.test".to_string()],
+                vec!["cal@contoso.test".to_string()]
+            )
+        );
+        let err = database
+            .delete_microsoft_oauth_client(GUID)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("alice@contoso.test"), "{err}");
+        assert!(err.contains("cal@contoso.test"), "{err}");
+
+        // A Google calendar account carrying the same client id string
+        // is not Microsoft usage.
+        database
+            .adopt_calendar_account_with_provider(
+                "gcal@contoso.test",
+                CalendarProviderKind::Google,
+                Some(GUID),
+            )
+            .unwrap();
+        assert_eq!(
+            database.microsoft_oauth_client_usage(GUID).unwrap().1,
+            vec!["cal@contoso.test"]
+        );
+
+        database
+            .set_account_oauth_client("alice@contoso.test", None)
+            .unwrap();
+        database
+            .set_calendar_account_oauth_client("cal@contoso.test", None)
+            .unwrap();
+        database.delete_microsoft_oauth_client(GUID).unwrap();
+        assert!(database.list_microsoft_oauth_clients().unwrap().is_empty());
     }
 
     #[test]

@@ -32,13 +32,15 @@ pub(crate) struct MicrosoftOAuthClientSummary {
     pub created_at: String,
     pub org_id: Option<String>,
     pub mail_accounts: Vec<String>,
+    pub calendar_accounts: Vec<String>,
 }
 
 fn summarize_record_with(
     database: &Database,
     record: MicrosoftOAuthClientRecord,
 ) -> AppResult<MicrosoftOAuthClientSummary> {
-    let mail_accounts = database.microsoft_oauth_client_usage(&record.client_id)?;
+    let (mail_accounts, calendar_accounts) =
+        database.microsoft_oauth_client_usage(&record.client_id)?;
     Ok(MicrosoftOAuthClientSummary {
         client_id: record.client_id,
         tenant_id: record.tenant_id,
@@ -46,6 +48,7 @@ fn summarize_record_with(
         created_at: record.created_at,
         org_id: record.org_id,
         mail_accounts,
+        calendar_accounts,
     })
 }
 
@@ -738,6 +741,7 @@ mod tests {
         assert_eq!(saved.tenant_id, "contoso.onmicrosoft.com");
         assert_eq!(saved.display_name, "Contoso");
         assert!(saved.mail_accounts.is_empty());
+        assert!(saved.calendar_accounts.is_empty());
         assert!(auth_config.microsoft_app_for(Some(ORG_CLIENT)).is_ok());
 
         let renamed =
@@ -750,6 +754,7 @@ mod tests {
         let listed = list_microsoft_oauth_clients_with(&database).unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].mail_accounts, [USER]);
+        assert!(listed[0].calendar_accounts.is_empty());
 
         let refused = delete_microsoft_oauth_client_with(&database, &auth_config, ORG_CLIENT)
             .unwrap_err()
@@ -760,6 +765,25 @@ mod tests {
             "a refused delete must keep the runtime client"
         );
 
+        // A Microsoft calendar account bound to the client is listed too
+        // and blocks deletion alongside the IMAP account.
+        const CALENDAR_USER: &str = "calendar@example.com";
+        database
+            .adopt_calendar_account_with_provider(
+                CALENDAR_USER,
+                crate::models::CalendarProviderKind::Microsoft,
+                Some(ORG_CLIENT),
+            )
+            .unwrap();
+        let listed = list_microsoft_oauth_clients_with(&database).unwrap();
+        assert_eq!(listed[0].calendar_accounts, [CALENDAR_USER]);
+        let refused = delete_microsoft_oauth_client_with(&database, &auth_config, ORG_CLIENT)
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains(USER), "{refused}");
+        assert!(refused.contains(CALENDAR_USER), "{refused}");
+
+        database.remove_calendar_account(CALENDAR_USER).unwrap();
         database.set_account_oauth_client(USER, None).unwrap();
         delete_microsoft_oauth_client_with(&database, &auth_config, ORG_CLIENT).unwrap();
         assert!(list_microsoft_oauth_clients_with(&database)

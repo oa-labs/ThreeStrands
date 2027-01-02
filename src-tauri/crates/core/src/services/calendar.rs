@@ -24,10 +24,29 @@ pub fn resolve_calendar_credential(
     database: &Database,
     email: &str,
 ) -> Result<auth::OAuthCredential, String> {
-    let client_id = database
-        .calendar_account_oauth_client_id(email)
+    // A missing row reads as the stored Google default with no client
+    // binding, as accounts recorded before providers were distinguished
+    // do; the provider then picks the credential flow, never a fallback
+    // to the other service.
+    let account = database
+        .get_calendar_account(email)
         .map_err(|error| error.to_string())?;
-    auth_config.calendar_account_with_client(email, client_id.as_deref())
+    let (provider, client_id) = match account {
+        Some(account) => (account.provider, account.oauth_client_id),
+        None => (
+            models::CalendarProviderKind::Google.as_str().to_string(),
+            None,
+        ),
+    };
+    match models::CalendarProviderKind::parse(&provider) {
+        Some(models::CalendarProviderKind::Google) => {
+            auth_config.calendar_account_with_client(email, client_id.as_deref())
+        }
+        Some(models::CalendarProviderKind::Microsoft) => {
+            auth_config.microsoft_calendar_account_with_client(email, client_id.as_deref())
+        }
+        None => Err(format!("Unknown calendar provider '{provider}'")),
+    }
 }
 
 /// The calendar provider for one connected account: its stored provider
@@ -1515,6 +1534,66 @@ mod calendar_tests {
             )
         );
         assert!(err.is_unsupported());
+    }
+
+    #[test]
+    fn microsoft_calendar_credential_resolves_without_google_oauth() {
+        let database = Database::open_memory();
+        database
+            .adopt_calendar_account_with_provider(
+                "outlook@example.com",
+                models::CalendarProviderKind::Microsoft,
+                None,
+            )
+            .unwrap();
+        database
+            .adopt_calendar_account_with_provider(
+                "exchange@example.com",
+                models::CalendarProviderKind::Google,
+                None,
+            )
+            .unwrap();
+        database
+            .with_connection(|conn| {
+                conn.execute(
+                    "UPDATE calendar_accounts SET provider = 'exchange' WHERE email = 'exchange@example.com'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+
+        // No Google OAuth anywhere: the Microsoft credential still
+        // resolves (building it touches neither network nor keychain),
+        // while the provider itself stays unsupported until its
+        // implementation lands.
+        let microsoft_only = auth::AuthConfig::microsoft_for_test();
+        let credential =
+            resolve_calendar_credential(&microsoft_only, &database, "outlook@example.com").unwrap();
+        assert_eq!(credential.key(), "outlook@example.com");
+        let err = resolve_calendar_provider(&microsoft_only, &database, "outlook@example.com")
+            .err()
+            .expect("microsoft provider is not implemented yet");
+        assert!(err.is_unsupported());
+
+        // Unknown stored providers fail instead of falling back to Google.
+        let err = resolve_calendar_credential(&microsoft_only, &database, "exchange@example.com")
+            .err()
+            .expect("unknown provider must fail");
+        assert_eq!(err, "Unknown calendar provider 'exchange'");
+
+        // A Google row never resolves through the Microsoft config, and a
+        // missing row keeps the Google default.
+        database
+            .adopt_calendar_account("plain@example.com")
+            .unwrap();
+        assert!(
+            resolve_calendar_credential(&microsoft_only, &database, "plain@example.com").is_err()
+        );
+        let google_only = auth::AuthConfig::google_for_test();
+        assert!(
+            resolve_calendar_credential(&google_only, &database, "missing@example.com").is_ok()
+        );
     }
 
     #[test]

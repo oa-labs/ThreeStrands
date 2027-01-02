@@ -2,7 +2,7 @@
 //! keychain; SQLite stores only the identities needed to discover them again.
 
 use super::{Database, DatabaseError, DbResult};
-use crate::models::CalendarAccount;
+use crate::models::{CalendarAccount, CalendarProviderKind};
 use chrono::Utc;
 use rusqlite::{params, OptionalExtension};
 use serde_json::Value;
@@ -24,9 +24,10 @@ impl Database {
     pub fn list_calendar_accounts(&self) -> DbResult<Vec<CalendarAccount>> {
         self.with_connection(|connection| {
             let mut statement = connection.prepare(
-                "SELECT ca.email, ca.connected_at, ca.status, ca.sort_order, ca.provider, ca.oauth_client_id, c.display_name
+                "SELECT ca.email, ca.connected_at, ca.status, ca.sort_order, ca.provider, ca.oauth_client_id, CASE WHEN ca.provider = 'microsoft' THEN mc.display_name ELSE c.display_name END
                  FROM calendar_accounts ca
-                 LEFT JOIN google_oauth_clients c ON c.client_id = ca.oauth_client_id
+                 LEFT JOIN google_oauth_clients c ON ca.provider = 'google' AND c.client_id = ca.oauth_client_id
+                 LEFT JOIN microsoft_oauth_clients mc ON ca.provider = 'microsoft' AND mc.client_id = ca.oauth_client_id
                  ORDER BY ca.sort_order, ca.email",
             )?;
             let rows = statement.query_map([], calendar_account_from_row)?;
@@ -38,9 +39,10 @@ impl Database {
         self.with_connection(|connection| {
             Ok(connection
                 .query_row(
-                    "SELECT ca.email, ca.connected_at, ca.status, ca.sort_order, ca.provider, ca.oauth_client_id, c.display_name
+                    "SELECT ca.email, ca.connected_at, ca.status, ca.sort_order, ca.provider, ca.oauth_client_id, CASE WHEN ca.provider = 'microsoft' THEN mc.display_name ELSE c.display_name END
                      FROM calendar_accounts ca
-                     LEFT JOIN google_oauth_clients c ON c.client_id = ca.oauth_client_id
+                     LEFT JOIN google_oauth_clients c ON ca.provider = 'google' AND c.client_id = ca.oauth_client_id
+                     LEFT JOIN microsoft_oauth_clients mc ON ca.provider = 'microsoft' AND mc.client_id = ca.oauth_client_id
                      WHERE ca.email = ?1",
                     [email],
                     calendar_account_from_row,
@@ -81,16 +83,58 @@ impl Database {
         email: &str,
         oauth_client_id: Option<&str>,
     ) -> DbResult<()> {
-        self.with_connection(|connection| {
-            connection.execute(
-                "INSERT INTO calendar_accounts(email, connected_at, status, sort_order, oauth_client_id)
-                 VALUES (?1, ?2, 'connected', (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM calendar_accounts), ?3)
-                 ON CONFLICT(email) DO UPDATE SET
-                     connected_at = excluded.connected_at,
-                     status = 'connected',
-                     oauth_client_id = excluded.oauth_client_id",
-                params![email, Utc::now().to_rfc3339(), oauth_client_id],
-            )?;
+        self.adopt_calendar_account_with_provider(
+            email,
+            CalendarProviderKind::Google,
+            oauth_client_id,
+        )
+    }
+
+    /// Connects (or reconnects) `email` as `provider`, matched without
+    /// regard to case. A row already connected under a different provider
+    /// is refused rather than overwritten: its credential belongs to the
+    /// other service, so adopting it here would silently rebind the
+    /// address. A same-provider reconnect refreshes the connection time,
+    /// status, and OAuth client binding in place, keeping its place in
+    /// the chosen order; a new account goes last.
+    pub fn adopt_calendar_account_with_provider(
+        &self,
+        email: &str,
+        provider: CalendarProviderKind,
+        oauth_client_id: Option<&str>,
+    ) -> DbResult<()> {
+        self.with_transaction(|transaction| {
+            let existing_provider: Option<String> = transaction
+                .query_row(
+                    "SELECT provider FROM calendar_accounts WHERE lower(email) = lower(?1)",
+                    [email],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let now = Utc::now().to_rfc3339();
+            match &existing_provider {
+                Some(existing) => {
+                    if CalendarProviderKind::parse(existing) != Some(provider) {
+                        return Err(DatabaseError::invalid(format!(
+                            "Calendar account {email} is already connected as a {existing} calendar account and cannot be reconnected as a {} calendar account.",
+                            provider.as_str()
+                        )));
+                    }
+                    transaction.execute(
+                        "UPDATE calendar_accounts
+                         SET connected_at = ?2, status = 'connected', oauth_client_id = ?3
+                         WHERE lower(email) = lower(?1)",
+                        params![email, now, oauth_client_id],
+                    )?;
+                }
+                None => {
+                    transaction.execute(
+                        "INSERT INTO calendar_accounts(email, connected_at, status, sort_order, provider, oauth_client_id)
+                         VALUES (?1, ?2, 'connected', (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM calendar_accounts), ?3, ?4)",
+                        params![email, now, provider.as_str(), oauth_client_id],
+                    )?;
+                }
+            }
             Ok(())
         })
     }
@@ -317,12 +361,12 @@ pub(super) fn upsert_imported_calendar_account(
     account: &crate::transfer::TransferCalendarAccount,
     connected_at: &str,
 ) -> DbResult<()> {
-    let existing: Option<(String, bool)> = connection
+    let existing: Option<(String, bool, String)> = connection
         .query_row(
-            "SELECT email, selection_initialized FROM calendar_accounts
+            "SELECT email, selection_initialized, provider FROM calendar_accounts
              WHERE lower(email) = lower(?1)",
             [&account.email],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
     let availability = account
@@ -357,12 +401,15 @@ pub(super) fn upsert_imported_calendar_account(
                 }
             }
         }
-        Some((email, initialized)) => {
+        Some((email, initialized, existing_provider)) => {
             connection.execute(
                 "UPDATE calendar_accounts SET sort_order = ?1 WHERE email = ?2",
                 params![account.sort_order, email],
             )?;
-            if !initialized {
+            // Selections are provider-specific calendar ids: copying them
+            // onto a row connected through a different provider would
+            // point this device at calendars that do not exist there.
+            if !initialized && existing_provider == account.provider {
                 if let Some(ids) = &account.calendar_ids {
                     connection.execute(
                         "DELETE FROM calendar_selections WHERE account_id = ?1",
@@ -404,12 +451,23 @@ impl Database {
         // Devices from before calendar ordering send no sortOrder: a new
         // account then goes last and an existing one keeps its place.
         let sort_order = value.get("sortOrder").and_then(Value::as_i64);
+        // Devices from before providers existed send no provider, and an
+        // explicit null reads the same way: both mean the stored default.
+        // A present provider must be one this build understands, and an
+        // existing row keeps its own provider whatever arrives later.
+        let provider = match value.get("provider") {
+            None | Some(Value::Null) => CalendarProviderKind::Google.as_str(),
+            Some(Value::String(provider)) => CalendarProviderKind::parse(provider)
+                .ok_or_else(|| DatabaseError::corrupt("Invalid calendar account provider"))?
+                .as_str(),
+            Some(_) => return Err(DatabaseError::corrupt("Invalid calendar account provider")),
+        };
         self.with_connection(|connection| {
             connection.execute(
-                "INSERT INTO calendar_accounts(email,connected_at,status,sort_order)
-                 VALUES(?1,?2,'needs_reauth',COALESCE(?3,(SELECT COALESCE(MAX(sort_order),-1)+1 FROM calendar_accounts)))
+                "INSERT INTO calendar_accounts(email,connected_at,status,sort_order,provider)
+                 VALUES(?1,?2,'needs_reauth',COALESCE(?3,(SELECT COALESCE(MAX(sort_order),-1)+1 FROM calendar_accounts)),?4)
                  ON CONFLICT(email) DO UPDATE SET sort_order=COALESCE(?3,sort_order)",
-                params![email, Utc::now().to_rfc3339(), sort_order],
+                params![email, Utc::now().to_rfc3339(), sort_order, provider],
             )?;
             Ok(())
         })
@@ -661,6 +719,269 @@ mod tests {
         assert_eq!(
             database.calendar_selection("calendar@example.com").unwrap(),
             Some(vec![])
+        );
+    }
+
+    #[test]
+    fn oauth_client_name_resolves_strictly_by_provider() {
+        let database = Database::open_memory();
+        // The same client id string exists in both catalogs under
+        // different names: each account must resolve its own provider's.
+        database
+            .upsert_google_oauth_client("shared-client", "Google Name", None)
+            .unwrap();
+        database
+            .upsert_microsoft_oauth_client("shared-client", "common", "Microsoft Name")
+            .unwrap();
+        database
+            .upsert_google_oauth_client("google-only-client", "Google Only", None)
+            .unwrap();
+
+        database
+            .adopt_calendar_account_with_provider(
+                "g@example.com",
+                CalendarProviderKind::Google,
+                Some("shared-client"),
+            )
+            .unwrap();
+        database
+            .adopt_calendar_account_with_provider(
+                "m@example.com",
+                CalendarProviderKind::Microsoft,
+                Some("shared-client"),
+            )
+            .unwrap();
+        // A Microsoft account bound to a Google-only client id resolves
+        // no name rather than the Google client's.
+        database
+            .adopt_calendar_account_with_provider(
+                "cross@example.com",
+                CalendarProviderKind::Microsoft,
+                Some("google-only-client"),
+            )
+            .unwrap();
+
+        let accounts = database.list_calendar_accounts().unwrap();
+        let by_email = |email: &str| {
+            accounts
+                .iter()
+                .find(|account| account.email == email)
+                .unwrap()
+        };
+        assert_eq!(
+            by_email("g@example.com").oauth_client_name.as_deref(),
+            Some("Google Name")
+        );
+        assert_eq!(
+            by_email("m@example.com").oauth_client_name.as_deref(),
+            Some("Microsoft Name")
+        );
+        assert_eq!(by_email("cross@example.com").oauth_client_name, None);
+        assert_eq!(
+            database
+                .get_calendar_account("m@example.com")
+                .unwrap()
+                .unwrap()
+                .oauth_client_name
+                .as_deref(),
+            Some("Microsoft Name")
+        );
+    }
+
+    #[test]
+    fn adopting_under_a_different_provider_refuses_to_overwrite() {
+        let database = Database::open_memory();
+        database
+            .adopt_calendar_account_with_provider(
+                "person@example.com",
+                CalendarProviderKind::Google,
+                Some("google-client"),
+            )
+            .unwrap();
+        database
+            .adopt_calendar_account_with_provider(
+                "outlook@example.com",
+                CalendarProviderKind::Microsoft,
+                Some("microsoft-client"),
+            )
+            .unwrap();
+
+        // Both directions refuse, including through a case variant.
+        let err = database
+            .adopt_calendar_account_with_provider(
+                "PERSON@example.com",
+                CalendarProviderKind::Microsoft,
+                Some("microsoft-client"),
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("already connected as a google"), "{err}");
+        assert!(database
+            .adopt_calendar_account_with_client("outlook@example.com", Some("google-client"))
+            .is_err());
+        assert!(database
+            .adopt_calendar_account_with_provider(
+                "Outlook@Example.com",
+                CalendarProviderKind::Google,
+                None,
+            )
+            .is_err());
+
+        // The refused attempts left both rows untouched.
+        let google = database
+            .get_calendar_account("person@example.com")
+            .unwrap()
+            .unwrap();
+        assert_eq!(google.provider, "google");
+        assert_eq!(google.oauth_client_id.as_deref(), Some("google-client"));
+        let microsoft = database
+            .get_calendar_account("outlook@example.com")
+            .unwrap()
+            .unwrap();
+        assert_eq!(microsoft.provider, "microsoft");
+        assert_eq!(
+            microsoft.oauth_client_id.as_deref(),
+            Some("microsoft-client")
+        );
+        assert_eq!(database.list_calendar_accounts().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn same_provider_reconnect_keeps_sort_order_and_updates_client() {
+        let database = Database::open_memory();
+        database
+            .adopt_calendar_account_with_provider(
+                "first@example.com",
+                CalendarProviderKind::Google,
+                Some("old-google-client"),
+            )
+            .unwrap();
+        database
+            .adopt_calendar_account_with_provider(
+                "outlook@example.com",
+                CalendarProviderKind::Microsoft,
+                Some("old-microsoft-client"),
+            )
+            .unwrap();
+        database
+            .adopt_calendar_account_with_provider(
+                "last@example.com",
+                CalendarProviderKind::Google,
+                None,
+            )
+            .unwrap();
+        database
+            .disconnect_calendar_account_locally("outlook@example.com")
+            .unwrap();
+
+        database
+            .adopt_calendar_account_with_provider(
+                "Outlook@Example.com",
+                CalendarProviderKind::Microsoft,
+                Some("new-microsoft-client"),
+            )
+            .unwrap();
+        database
+            .adopt_calendar_account_with_client("first@example.com", Some("new-google-client"))
+            .unwrap();
+
+        let accounts = database.list_calendar_accounts().unwrap();
+        assert_eq!(
+            accounts
+                .iter()
+                .map(|account| (account.email.as_str(), account.sort_order))
+                .collect::<Vec<_>>(),
+            [
+                ("first@example.com", 0),
+                ("outlook@example.com", 1),
+                ("last@example.com", 2),
+            ]
+        );
+        let reconnected = accounts
+            .iter()
+            .find(|account| account.email == "outlook@example.com")
+            .unwrap();
+        assert_eq!(reconnected.status, "connected");
+        assert_eq!(reconnected.provider, "microsoft");
+        assert_eq!(
+            reconnected.oauth_client_id.as_deref(),
+            Some("new-microsoft-client")
+        );
+        assert_eq!(
+            accounts[0].oauth_client_id.as_deref(),
+            Some("new-google-client")
+        );
+    }
+
+    #[test]
+    fn upsert_synced_calendar_records_provider_and_never_overwrites_it() {
+        let database = Database::open_memory();
+
+        database
+            .upsert_synced_calendar(&serde_json::json!({
+                "email": "outlook@example.com", "provider": "microsoft", "sortOrder": 0
+            }))
+            .unwrap();
+        database
+            .upsert_synced_calendar(&serde_json::json!({"email": "plain@example.com"}))
+            .unwrap();
+        assert_eq!(
+            database
+                .get_calendar_account("outlook@example.com")
+                .unwrap()
+                .unwrap()
+                .provider,
+            "microsoft"
+        );
+        assert_eq!(
+            database
+                .get_calendar_account("plain@example.com")
+                .unwrap()
+                .unwrap()
+                .provider,
+            "google"
+        );
+
+        // An invalid provider is corrupt data, not a silent default, and
+        // neither a later Google payload nor a later Microsoft payload
+        // rewrites an existing row's provider.
+        let err = database
+            .upsert_synced_calendar(&serde_json::json!({
+                "email": "bogus@example.com", "provider": "exchange"
+            }))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("provider"), "{err}");
+        assert!(database
+            .get_calendar_account("bogus@example.com")
+            .unwrap()
+            .is_none());
+
+        database
+            .upsert_synced_calendar(&serde_json::json!({
+                "email": "outlook@example.com", "provider": "google"
+            }))
+            .unwrap();
+        database
+            .upsert_synced_calendar(&serde_json::json!({
+                "email": "plain@example.com", "provider": "microsoft"
+            }))
+            .unwrap();
+        assert_eq!(
+            database
+                .get_calendar_account("outlook@example.com")
+                .unwrap()
+                .unwrap()
+                .provider,
+            "microsoft"
+        );
+        assert_eq!(
+            database
+                .get_calendar_account("plain@example.com")
+                .unwrap()
+                .unwrap()
+                .provider,
+            "google"
         );
     }
 }

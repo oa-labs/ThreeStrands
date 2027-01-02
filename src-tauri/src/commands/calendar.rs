@@ -46,34 +46,66 @@ fn validate_calendar_client_for_email(
 
 fn annotate_calendar_accounts(accounts: &mut [CalendarAccount], auth_config: &auth::AuthConfig) {
     for account in accounts {
-        let is_public_gmail = auth::is_public_gmail_address(&account.email);
-        let has_non_default_client = account
-            .oauth_client_id
-            .as_deref()
-            .is_some_and(|id| !auth_config.is_default_calendar_client_id(id));
-        let expected_client_id = if is_public_gmail && has_non_default_client {
-            None
-        } else {
-            account.oauth_client_id.as_deref()
-        };
-        let client_missing = auth_config.calendar_app_for(expected_client_id).is_err();
-        account.oauth_client_missing = client_missing;
-        if expected_client_id.is_none() {
-            if auth_config.has_bundled_calendar() {
-                account.oauth_client_name = Some(DEFAULT_CALENDAR_CLIENT_NAME.to_string());
-            } else if auth_config.has_env_override() {
-                account.oauth_client_name = Some("Environment OAuth client".to_string());
-            } else {
-                account.oauth_client_name = None;
+        match models::CalendarProviderKind::parse(&account.provider) {
+            Some(models::CalendarProviderKind::Google) => {
+                let is_public_gmail = auth::is_public_gmail_address(&account.email);
+                let has_non_default_client = account
+                    .oauth_client_id
+                    .as_deref()
+                    .is_some_and(|id| !auth_config.is_default_calendar_client_id(id));
+                let expected_client_id = if is_public_gmail && has_non_default_client {
+                    None
+                } else {
+                    account.oauth_client_id.as_deref()
+                };
+                let client_missing = auth_config.calendar_app_for(expected_client_id).is_err();
+                account.oauth_client_missing = client_missing;
+                if expected_client_id.is_none() {
+                    if auth_config.has_bundled_calendar() {
+                        account.oauth_client_name = Some(DEFAULT_CALENDAR_CLIENT_NAME.to_string());
+                    } else if auth_config.has_env_override() {
+                        account.oauth_client_name = Some("Environment OAuth client".to_string());
+                    } else {
+                        account.oauth_client_name = None;
+                    }
+                }
+                let available = !client_missing
+                    && !(is_public_gmail && has_non_default_client)
+                    && auth_config
+                        .calendar_account_with_client(
+                            &account.email,
+                            account.oauth_client_id.as_deref(),
+                        )
+                        .is_ok_and(|credential| credential.available());
+                if !available {
+                    account.status = "needs_reauth".to_string();
+                }
             }
-        }
-        let available = !client_missing
-            && !(is_public_gmail && has_non_default_client)
-            && auth_config
-                .calendar_account_with_client(&account.email, account.oauth_client_id.as_deref())
-                .is_ok_and(|credential| credential.available());
-        if !available {
-            account.status = "needs_reauth".to_string();
+            Some(models::CalendarProviderKind::Microsoft) => {
+                // No @gmail.com restriction: that rule guards Google
+                // Workspace clients, which a Microsoft account never uses.
+                let client_missing = auth_config
+                    .microsoft_app_for(account.oauth_client_id.as_deref())
+                    .is_err();
+                account.oauth_client_missing = client_missing;
+                if account.oauth_client_id.is_none() && auth_config.has_bundled_microsoft() {
+                    account.oauth_client_name = Some(DEFAULT_CALENDAR_CLIENT_NAME.to_string());
+                }
+                let available = !client_missing
+                    && auth_config
+                        .microsoft_calendar_account_with_client(
+                            &account.email,
+                            account.oauth_client_id.as_deref(),
+                        )
+                        .is_ok_and(|credential| credential.available());
+                if !available {
+                    account.status = "needs_reauth".to_string();
+                }
+            }
+            None => {
+                account.oauth_client_missing = true;
+                account.status = "needs_reauth".to_string();
+            }
         }
     }
 }
@@ -150,7 +182,7 @@ pub(crate) async fn add_calendar_account(
             &replicated,
             threestrands_sync_protocol::EntityType::CalendarAccount,
             &record_id,
-            &serde_json::json!({"email":email,"sortOrder":account.sort_order}),
+            &serde_json::json!({"email":email,"sortOrder":account.sort_order,"provider":account.provider}),
             None,
         )?;
         Ok(account)
@@ -173,7 +205,7 @@ pub(crate) async fn reorder_calendar_accounts(
                 &replicated,
                 threestrands_sync_protocol::EntityType::CalendarAccount,
                 &account.email.to_ascii_lowercase(),
-                &serde_json::json!({"email":account.email,"sortOrder":account.sort_order}),
+                &serde_json::json!({"email":account.email,"sortOrder":account.sort_order,"provider":account.provider}),
                 Some(std::collections::BTreeSet::from(["sortOrder".to_string()])),
             )?;
         }
@@ -237,7 +269,7 @@ pub(crate) async fn reconnect_calendar_account(
             &replicated,
             threestrands_sync_protocol::EntityType::CalendarAccount,
             &record_id,
-            &serde_json::json!({"email":email}),
+            &serde_json::json!({"email":email,"provider":account.provider}),
             None,
         )?;
         Ok(account)
@@ -504,14 +536,31 @@ async fn connected_accounts_blocking(
     run_database_task(move || connected_calendar_accounts(&auth_config, &database)).await
 }
 
+/// Whether removing a calendar account should revoke its Google grant.
+/// Only a Google calendar account holds one: a Microsoft account's
+/// Entra grant is never revoked through Google's endpoint, and a missing
+/// or unknown provider row has no Google grant to revoke either.
+fn should_revoke_google_calendar_grant(provider: Option<models::CalendarProviderKind>) -> bool {
+    provider == Some(models::CalendarProviderKind::Google)
+}
+
 /// Disconnects the calendar credential (or clears its keychain entry when
-/// no credential can be built) on a blocking thread.
+/// no credential can be built) on a blocking thread. The provider picks
+/// the credential flow; anything but Microsoft keeps the Google path,
+/// including a missing row.
 fn disconnect_calendar_credential(
     auth_config: &auth::AuthConfig,
     email: &str,
+    provider: Option<models::CalendarProviderKind>,
     calendar_client_id: Option<&str>,
 ) -> AppResult<()> {
-    match auth_config.calendar_account_with_client(email, calendar_client_id) {
+    let credential = match provider {
+        Some(models::CalendarProviderKind::Microsoft) => {
+            auth_config.microsoft_calendar_account_with_client(email, calendar_client_id)
+        }
+        _ => auth_config.calendar_account_with_client(email, calendar_client_id),
+    };
+    match credential {
         Ok(credential) => credential.disconnect()?,
         Err(_) => auth::delete_calendar_oauth_keychain_entry(email, calendar_client_id)?,
     }
@@ -523,7 +572,7 @@ pub(crate) async fn remove_calendar_account(
     email: String,
     state: State<'_, AppState>,
 ) -> AppResult<()> {
-    let (enrolled, mail_client_id, calendar_client_id) = {
+    let (enrolled, mail_client_id, calendar_client_id, calendar_provider) = {
         let database = state.database.clone();
         let email_for_reads = email.clone();
         run_database_task(move || -> AppResult<_> {
@@ -531,13 +580,20 @@ pub(crate) async fn remove_calendar_account(
                 database.cross_device_sync_enrolled()?,
                 database.account_oauth_client_id(&email_for_reads)?,
                 database.calendar_account_oauth_client_id(&email_for_reads)?,
+                database
+                    .get_calendar_account(&email_for_reads)?
+                    .map(|account| account.provider),
             ))
         })
         .await?
     };
+    let calendar_provider_kind = calendar_provider
+        .as_deref()
+        .and_then(models::CalendarProviderKind::parse);
     // Removing it from this device only keeps the grant other devices rely
-    // on; see remove_account_internal.
-    if !enrolled {
+    // on; see remove_account_internal. A Microsoft account holds no
+    // Google grant to revoke.
+    if !enrolled && should_revoke_google_calendar_grant(calendar_provider_kind) {
         state
             .auth_config
             .revoke_google_grant(
@@ -551,7 +607,12 @@ pub(crate) async fn remove_calendar_account(
     let auth_config = state.auth_config.clone();
     let database = state.database.clone();
     run_database_task(move || -> AppResult<()> {
-        disconnect_calendar_credential(&auth_config, &email, calendar_client_id.as_deref())?;
+        disconnect_calendar_credential(
+            &auth_config,
+            &email,
+            calendar_provider_kind,
+            calendar_client_id.as_deref(),
+        )?;
         if enrolled {
             database_result(database.disconnect_calendar_account_locally(&email))
         } else {
@@ -573,26 +634,34 @@ pub(crate) async fn remove_synced_calendar_account(
     if !enrolled {
         return Err(NOT_SYNC_ENROLLED.into());
     }
-    let (mail_client_id, calendar_client_id) = {
+    let (mail_client_id, calendar_client_id, calendar_provider) = {
         let database = state.database.clone();
         let email_for_reads = email.clone();
         run_database_task(move || -> AppResult<_> {
             Ok((
                 database.account_oauth_client_id(&email_for_reads)?,
                 database.calendar_account_oauth_client_id(&email_for_reads)?,
+                database
+                    .get_calendar_account(&email_for_reads)?
+                    .map(|account| account.provider),
             ))
         })
         .await?
     };
-    state
-        .auth_config
-        .revoke_google_grant(
-            &email,
-            mail_client_id.as_deref(),
-            calendar_client_id.as_deref(),
-            GoogleConnection::Calendar,
-        )
-        .await?;
+    let calendar_provider_kind = calendar_provider
+        .as_deref()
+        .and_then(models::CalendarProviderKind::parse);
+    if should_revoke_google_calendar_grant(calendar_provider_kind) {
+        state
+            .auth_config
+            .revoke_google_grant(
+                &email,
+                mail_client_id.as_deref(),
+                calendar_client_id.as_deref(),
+                GoogleConnection::Calendar,
+            )
+            .await?;
+    }
     {
         let database = state.database.clone();
         let record_id = email.to_ascii_lowercase();
@@ -614,7 +683,12 @@ pub(crate) async fn remove_synced_calendar_account(
     let auth_config = state.auth_config.clone();
     let database = state.database.clone();
     run_database_task(move || -> AppResult<()> {
-        disconnect_calendar_credential(&auth_config, &email, calendar_client_id.as_deref())?;
+        disconnect_calendar_credential(
+            &auth_config,
+            &email,
+            calendar_provider_kind,
+            calendar_client_id.as_deref(),
+        )?;
         database_result(database.remove_calendar_account(&email))
     })
     .await
@@ -1452,12 +1526,20 @@ mod tests {
         email: &str,
         oauth_client_id: Option<&str>,
     ) -> crate::models::CalendarAccount {
+        calendar_account_with_provider(email, "google", oauth_client_id)
+    }
+
+    fn calendar_account_with_provider(
+        email: &str,
+        provider: &str,
+        oauth_client_id: Option<&str>,
+    ) -> crate::models::CalendarAccount {
         crate::models::CalendarAccount {
             email: email.into(),
             connected_at: "2026-12-20T00:00:00Z".into(),
             status: "connected".into(),
             sort_order: 0,
-            provider: "google".into(),
+            provider: provider.into(),
             oauth_client_id: oauth_client_id.map(str::to_owned),
             oauth_client_name: oauth_client_id.map(|_| "OpenArc - ThreeStrands".to_string()),
             oauth_client_missing: false,
@@ -1625,5 +1707,92 @@ mod tests {
         assert!(gmail_only[0].oauth_client_missing);
         assert_eq!(gmail_only[0].status, "needs_reauth");
         assert_eq!(gmail_only[0].oauth_client_name, None);
+    }
+
+    #[test]
+    fn annotates_microsoft_calendar_accounts_by_client() {
+        let bundled = crate::auth::AuthConfig::microsoft_for_test();
+        let org = crate::auth::AuthConfig::with_microsoft_clients_for_test(
+            None,
+            vec![crate::auth::OAuthApp::microsoft_for_test(
+                "org-microsoft-client",
+            )],
+        );
+
+        // Bundled default: no client binding resolves to the default app
+        // and takes the built-in name.
+        let mut bundled_account = vec![calendar_account_with_provider(
+            "user@outlook.com",
+            "microsoft",
+            None,
+        )];
+        super::annotate_calendar_accounts(&mut bundled_account, &bundled);
+        assert!(!bundled_account[0].oauth_client_missing);
+        assert_eq!(
+            bundled_account[0].oauth_client_name.as_deref(),
+            Some(super::DEFAULT_CALENDAR_CLIENT_NAME)
+        );
+
+        // Org client: recognized, and the catalog-resolved name stands.
+        let mut org_account = vec![calendar_account_with_provider(
+            "user@contoso.com",
+            "microsoft",
+            Some("org-microsoft-client"),
+        )];
+        super::annotate_calendar_accounts(&mut org_account, &org);
+        assert!(!org_account[0].oauth_client_missing);
+        assert_eq!(
+            org_account[0].oauth_client_name.as_deref(),
+            Some("OpenArc - ThreeStrands")
+        );
+
+        // Unknown client: missing, whatever the address.
+        let mut missing = vec![calendar_account_with_provider(
+            "user@contoso.com",
+            "microsoft",
+            Some("gone-client"),
+        )];
+        super::annotate_calendar_accounts(&mut missing, &bundled);
+        assert!(missing[0].oauth_client_missing);
+        assert_eq!(missing[0].status, "needs_reauth");
+
+        // @gmail.com carries no restriction for Microsoft accounts: an
+        // org client on a Gmail-shaped address is neither missing nor
+        // renamed to the default.
+        let mut gmail_microsoft = vec![calendar_account_with_provider(
+            "user@gmail.com",
+            "microsoft",
+            Some("org-microsoft-client"),
+        )];
+        super::annotate_calendar_accounts(&mut gmail_microsoft, &org);
+        assert!(!gmail_microsoft[0].oauth_client_missing);
+        assert_eq!(
+            gmail_microsoft[0].oauth_client_name.as_deref(),
+            Some("OpenArc - ThreeStrands")
+        );
+
+        // An unknown provider always needs re-authentication.
+        let mut unknown = vec![calendar_account_with_provider(
+            "user@example.com",
+            "exchange",
+            None,
+        )];
+        super::annotate_calendar_accounts(&mut unknown, &bundled);
+        assert!(unknown[0].oauth_client_missing);
+        assert_eq!(unknown[0].status, "needs_reauth");
+    }
+
+    #[test]
+    fn only_google_calendar_accounts_revoke_a_google_grant_on_removal() {
+        // Both removal commands gate their revoke_google_grant call on
+        // this predicate, so a Microsoft (or provider-less) account can
+        // never trigger Google revocation.
+        assert!(super::should_revoke_google_calendar_grant(Some(
+            crate::models::CalendarProviderKind::Google
+        )));
+        assert!(!super::should_revoke_google_calendar_grant(Some(
+            crate::models::CalendarProviderKind::Microsoft
+        )));
+        assert!(!super::should_revoke_google_calendar_grant(None));
     }
 }

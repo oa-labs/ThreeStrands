@@ -242,6 +242,7 @@ impl EntityType {
             }
             Self::CalendarAccount => {
                 required_string(object, "email", 320)?;
+                optional_string(object, "provider", 40)?;
             }
             Self::CalendarSelection => validate_calendar_selection(object)?,
             Self::Preferences => validate_preferences(object)?,
@@ -1552,6 +1553,32 @@ mod tests {
         invalid["photoData"] = json!("x".repeat(90_001));
         assert!(EntityType::Contact.validate_payload(&invalid).is_err());
     }
+    #[test]
+    fn calendar_account_provider_is_optional_short_text() {
+        let with_provider = json!({"email": "you@example.com", "provider": "microsoft"});
+        assert!(EntityType::CalendarAccount
+            .validate_payload(&with_provider)
+            .is_ok());
+        // Devices from before providers existed send no provider.
+        let without = json!({"email": "you@example.com"});
+        assert!(EntityType::CalendarAccount
+            .validate_payload(&without)
+            .is_ok());
+        let null_provider = json!({"email": "you@example.com", "provider": null});
+        assert!(EntityType::CalendarAccount
+            .validate_payload(&null_provider)
+            .is_ok());
+        for bad in [
+            json!({"email": "you@example.com", "provider": 42}),
+            json!({"email": "you@example.com", "provider": "x".repeat(41)}),
+        ] {
+            assert!(
+                EntityType::CalendarAccount.validate_payload(&bad).is_err(),
+                "{bad}"
+            );
+        }
+    }
+
     #[test]
     fn sender_confirmation_contract_preserves_atomic_evidence_and_bounds_origins() {
         let valid = serde_json::json!({"pattern": {

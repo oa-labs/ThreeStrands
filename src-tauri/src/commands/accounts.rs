@@ -72,7 +72,7 @@ pub(crate) async fn google_auth_status(state: State<'_, AppState>) -> AppResult<
         auth.prime().await;
     }
     let gmail_configured = state.auth_config.has_gmail_oauth();
-    let calendar_configured = state.auth_config.has_calendar_oauth();
+    let calendar_configured = state.auth_config.has_google_calendar_oauth();
     Ok(AuthStatus {
         configured: gmail_configured || calendar_configured,
         connected: auth.is_ok_and(|auth| auth.available()),
@@ -1487,7 +1487,17 @@ async fn remove_account_internal(
         run_database_task(move || -> AppResult<_> {
             let provider = catalogued_mail_provider(&database, &email_for_reads)?;
             let mail_client_id = database.account_oauth_client_id(&email_for_reads)?;
-            let calendar_client_id = database.calendar_account_oauth_client_id(&email_for_reads)?;
+            // Only a Google calendar account's client counts as the
+            // sibling Google connection when the mail grant is revoked;
+            // a Microsoft calendar binding must never enter that check.
+            let calendar_is_google = database
+                .get_calendar_account(&email_for_reads)?
+                .is_some_and(|account| account.provider == "google");
+            let calendar_client_id = if calendar_is_google {
+                database.calendar_account_oauth_client_id(&email_for_reads)?
+            } else {
+                None
+            };
             let removes_everywhere = remove_catalog || !database.cross_device_sync_enrolled()?;
             let imap_auth_method = database
                 .imap_account_settings(&email_for_reads)?

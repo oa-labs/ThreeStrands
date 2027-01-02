@@ -1328,12 +1328,12 @@ fn validate_calendar_accounts(calendar_accounts: &[TransferCalendarAccount]) -> 
             &account.email,
             MAX_CALENDAR_ACCOUNT_LENGTH,
         )?;
-        // `google` is the only calendar provider this build stores, so
-        // anything else is refused like an unknown mail provider.
+        // Only calendar providers this build understands are accepted,
+        // refused like an unknown mail provider otherwise.
         if account.email.trim() != account.email
             || !account.email.contains('@')
             || !calendar_emails.insert(account.email.to_ascii_lowercase())
-            || account.provider != "google"
+            || !crate::models::is_known_calendar_provider(&account.provider)
         {
             return Err("The transfer contains an invalid calendar account".to_string());
         }

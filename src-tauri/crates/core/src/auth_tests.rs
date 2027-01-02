@@ -1079,6 +1079,135 @@ fn microsoft_tenant_validation_rejects_injection() {
     );
 }
 
+#[test]
+fn microsoft_calendar_endpoints_use_graph_scopes_and_validate_tenant() {
+    let endpoints = microsoft_calendar_endpoints("contoso.onmicrosoft.com").unwrap();
+    assert_eq!(
+        endpoints.auth_url,
+        "https://login.microsoftonline.com/contoso.onmicrosoft.com/oauth2/v2.0/authorize"
+    );
+    assert_eq!(
+        endpoints.token_url,
+        "https://login.microsoftonline.com/contoso.onmicrosoft.com/oauth2/v2.0/token"
+    );
+    assert_eq!(endpoints.scopes, MICROSOFT_CALENDAR_SCOPES);
+    assert!(endpoints
+        .scopes
+        .contains("https://graph.microsoft.com/Calendars.ReadWrite"));
+    assert_eq!(endpoints.revoke_url, None);
+    assert_eq!(endpoints.profile_url, "");
+
+    for bad in ["", "   ", "../evil", "a/b", "a?query", "under_score"] {
+        assert!(
+            microsoft_calendar_endpoints(bad).is_err(),
+            "expected refusal: {bad:?}"
+        );
+        assert!(
+            OAuthProvider::Microsoft
+                .calendar_endpoints_for_tenant(Some(bad))
+                .is_err(),
+            "endpoints must refuse: {bad:?}"
+        );
+    }
+
+    // The infallible default uses the standing `"common"` tenant, and
+    // Google ignores any tenant.
+    let default = OAuthProvider::Microsoft.calendar_endpoints();
+    assert_eq!(default.scopes, MICROSOFT_CALENDAR_SCOPES);
+    assert_eq!(
+        default.auth_url,
+        "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
+    );
+    assert_eq!(default.revoke_url, None);
+    let google = OAuthProvider::Google
+        .calendar_endpoints_for_tenant(Some("contoso.onmicrosoft.com"))
+        .unwrap();
+    assert_eq!(google.scopes, GOOGLE_CALENDAR_SCOPES);
+}
+
+#[test]
+fn calendar_oauth_availability_matrix_splits_google_and_microsoft() {
+    // Neither configured.
+    let neither = AuthConfig::default();
+    assert!(!neither.has_google_calendar_oauth());
+    assert!(!neither.has_microsoft_calendar_oauth());
+    assert!(!neither.has_calendar_oauth());
+    assert!(!neither.is_default_microsoft_client_id(MS_CLIENT_ID));
+
+    // Google only.
+    let google_only = AuthConfig::google_for_test();
+    assert!(google_only.has_google_calendar_oauth());
+    assert!(!google_only.has_microsoft_calendar_oauth());
+    assert!(google_only.has_calendar_oauth());
+    assert!(!google_only.is_default_microsoft_client_id(MS_CLIENT_ID));
+
+    // Microsoft only (the bundled Entra client serves calendar too).
+    let microsoft_only = AuthConfig::microsoft_for_test();
+    assert!(!microsoft_only.has_google_calendar_oauth());
+    assert!(microsoft_only.has_microsoft_calendar_oauth());
+    assert!(microsoft_only.has_calendar_oauth());
+    assert!(microsoft_only.is_default_microsoft_client_id(MS_CLIENT_ID));
+    assert!(!microsoft_only.is_default_microsoft_client_id("org-client"));
+
+    // Both: an imported Google client plus an imported Microsoft client.
+    let both = AuthConfig::default();
+    both.register_imported_client_in_memory_for_test(
+        "org-google.apps.googleusercontent.com".into(),
+        "secret".into(),
+    )
+    .unwrap();
+    both.register_microsoft_client("org-client".into(), "contoso.onmicrosoft.com")
+        .unwrap();
+    assert!(both.has_google_calendar_oauth());
+    assert!(both.has_microsoft_calendar_oauth());
+    assert!(both.has_calendar_oauth());
+    assert!(!both.is_default_microsoft_client_id("org-client"));
+}
+
+#[test]
+fn microsoft_mail_and_calendar_credentials_use_independent_keychain_domains() {
+    let config = AuthConfig::microsoft_for_test();
+    let email = "person@contoso.test";
+
+    let mail = config
+        .microsoft_mail_account_with_client(email, None)
+        .unwrap();
+    assert_eq!(mail.provider, OAuthProvider::Microsoft);
+    assert_eq!(mail.domain, KeychainDomain::Mail);
+    assert_eq!(mail.endpoints.scopes, MICROSOFT_SCOPES);
+
+    let calendar = config
+        .microsoft_calendar_account_with_client(email, None)
+        .unwrap();
+    assert_eq!(calendar.provider, OAuthProvider::Microsoft);
+    assert_eq!(calendar.domain, KeychainDomain::Calendar);
+    assert_eq!(calendar.endpoints.scopes, MICROSOFT_CALENDAR_SCOPES);
+    assert_eq!(calendar.endpoints.revoke_url, None);
+    assert_eq!(calendar.key(), email);
+
+    let pending = config
+        .pending_microsoft_calendar_account_with_client(None)
+        .unwrap();
+    assert_eq!(pending.domain, KeychainDomain::Calendar);
+    assert_eq!(pending.key(), PENDING_KEY);
+
+    // An imported org client's calendar credential keeps its tenant.
+    let config = AuthConfig::default();
+    config
+        .register_microsoft_client("org-client".into(), "contoso.onmicrosoft.com")
+        .unwrap();
+    let org_calendar = config
+        .microsoft_calendar_account_with_client(email, Some("org-client"))
+        .unwrap();
+    assert_eq!(
+        org_calendar.endpoints.auth_url,
+        "https://login.microsoftonline.com/contoso.onmicrosoft.com/oauth2/v2.0/authorize"
+    );
+    assert!(config
+        .microsoft_calendar_account_with_client(email, Some("unknown-client"))
+        .is_err());
+}
+
 async fn microsoft_token_capture(
     State((requests, id_token)): State<(CapturedForms, String)>,
     Form(form): Form<HashMap<String, String>>,

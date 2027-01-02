@@ -352,7 +352,7 @@ impl Database {
             if self.reconcile_one_entity(
                 EntityType::CalendarAccount,
                 &email,
-                json!({ "email": account.email, "sortOrder": account.sort_order }),
+                json!({ "email": account.email, "sortOrder": account.sort_order, "provider": account.provider }),
             )? {
                 repaired += 1;
             }

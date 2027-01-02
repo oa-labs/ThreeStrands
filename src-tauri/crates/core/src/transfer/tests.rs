@@ -3644,6 +3644,59 @@ fn calendar_accounts_round_trip_through_export_and_import() {
 }
 
 #[test]
+fn microsoft_and_google_calendar_accounts_round_trip_through_export_and_import() {
+    let source = Database::open_memory();
+    source
+        .adopt_calendar_account_with_provider(
+            "gcal@example.com",
+            crate::models::CalendarProviderKind::Google,
+            Some("google-client"),
+        )
+        .unwrap();
+    source
+        .adopt_calendar_account_with_provider(
+            "mcal@example.com",
+            crate::models::CalendarProviderKind::Microsoft,
+            Some("microsoft-client"),
+        )
+        .unwrap();
+    source
+        .set_calendar_selection("mcal@example.com", &["AAMkPrimary".into()])
+        .unwrap();
+    let payload = build_export_payload(&source, current_fixture_payload().preferences).unwrap();
+    let serialized = serde_json::to_value(&payload).unwrap();
+    let entries = &serialized["calendarAccounts"];
+    assert_eq!(entries[0]["provider"], "google");
+    assert_eq!(entries[1]["provider"], "microsoft");
+    assert!(
+        entries[0].get("oauthClientId").is_none() && entries[1].get("oauthClientId").is_none(),
+        "no OAuth client binding may be exported: {entries}"
+    );
+
+    let destination = Database::open_memory();
+    let result = apply_import(&destination, serde_json::from_value(serialized).unwrap()).unwrap();
+    assert_eq!(result.calendar_account_count, 2);
+    let microsoft = destination
+        .get_calendar_account("mcal@example.com")
+        .unwrap()
+        .unwrap();
+    assert_eq!(microsoft.provider, "microsoft");
+    assert_eq!(microsoft.status, "needs_reauth");
+    assert_eq!(microsoft.oauth_client_id, None);
+    assert_eq!(
+        destination.calendar_selection("mcal@example.com").unwrap(),
+        Some(vec!["AAMkPrimary".to_string()])
+    );
+    let google = destination
+        .get_calendar_account("gcal@example.com")
+        .unwrap()
+        .unwrap();
+    assert_eq!(google.provider, "google");
+    assert_eq!(google.status, "needs_reauth");
+    assert_eq!(google.oauth_client_id, None);
+}
+
+#[test]
 fn an_export_with_no_calendar_accounts_leaves_the_field_out_for_earlier_versions() {
     let database = Database::open_memory();
     database.adopt_account("current@example.com").unwrap();
@@ -3657,13 +3710,14 @@ fn an_export_with_no_calendar_accounts_leaves_the_field_out_for_earlier_versions
 
 #[test]
 fn transfer_rejects_invalid_calendar_accounts() {
-    let mutations: [fn(&mut TransferPayload); 10] = [
+    let mutations: [fn(&mut TransferPayload); 11] = [
         |p| p.calendar_accounts[0].email = String::new(),
         |p| p.calendar_accounts[0].email = "no-at-sign".into(),
         |p| p.calendar_accounts[0].email = " padded@example.com".into(),
         |p| p.calendar_accounts[0].email = format!("{}@example.com", "a".repeat(320)),
         |p| p.calendar_accounts[1].email = "CURRENT@example.com".into(),
         |p| p.calendar_accounts[0].provider = "exchange".into(),
+        |p| p.calendar_accounts[0].provider = "Microsoft".into(),
         |p| p.calendar_accounts[0].provider = String::new(),
         |p| p.calendar_accounts[0].calendar_ids = Some(vec!["dup".into(), "dup".into()]),
         |p| p.calendar_accounts[0].availability_calendar_ids = Some(vec![String::new()]),

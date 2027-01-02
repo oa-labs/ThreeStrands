@@ -40,6 +40,11 @@ const GOOGLE_CALENDAR_SCOPES: &str = "openid email https://www.googleapis.com/au
 /// Outlook.com / Microsoft 365 resource scopes (never mixed with Microsoft
 /// Graph scopes, which are a different resource).
 const MICROSOFT_SCOPES: &str = "openid email profile offline_access https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send";
+/// Microsoft Graph calendar scopes, authorized separately from the
+/// Outlook IMAP/SMTP mail scopes above so a calendar grant never widens
+/// a mail grant (or vice versa).
+const MICROSOFT_CALENDAR_SCOPES: &str =
+    "openid email profile offline_access https://graph.microsoft.com/Calendars.ReadWrite";
 const DEFAULT_MICROSOFT_TENANT: &str = "common";
 /// Token-endpoint error codes that mean the grant itself is dead and only
 /// interactive re-authentication (or an OAuth client fix) recovers it.
@@ -197,10 +202,30 @@ impl OAuthProvider {
                 scopes: GOOGLE_CALENDAR_SCOPES.to_string(),
                 profile_url: GOOGLE_USERINFO_URL.to_string(),
             },
-            // Microsoft has no calendar flow here; its mail endpoints are
-            // returned so building a credential never panics. Callers do
-            // not construct Microsoft calendar credentials.
-            Self::Microsoft => self.mail_endpoints(),
+            // Only reachable through tenant-aware construction; `"common"`
+            // is the standing default tenant.
+            Self::Microsoft => {
+                microsoft_calendar_endpoints(DEFAULT_MICROSOFT_TENANT).expect("static tenant")
+            }
+        }
+    }
+
+    /// Calendar endpoints for this service, building the tenant-scoped
+    /// Entra URLs for Microsoft from a validated tenant (`None` means the
+    /// standing default). A tenant that fails validation is refused so a
+    /// crafted tenant can never redirect endpoints off
+    /// `login.microsoftonline.com`.
+    fn calendar_endpoints_for_tenant(
+        self,
+        tenant_id: Option<&str>,
+    ) -> Result<OAuthEndpoints, String> {
+        match self {
+            Self::Google => Ok(self.calendar_endpoints()),
+            Self::Microsoft => {
+                let tenant =
+                    validate_microsoft_tenant_id(tenant_id.unwrap_or(DEFAULT_MICROSOFT_TENANT))?;
+                microsoft_calendar_endpoints(&tenant)
+            }
         }
     }
 
@@ -264,6 +289,21 @@ fn microsoft_mail_endpoints(tenant_id: &str) -> Result<OAuthEndpoints, String> {
         token_url: format!("https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"),
         revoke_url: None,
         scopes: MICROSOFT_SCOPES.to_string(),
+        profile_url: String::new(),
+    })
+}
+
+/// Entra v2.0 endpoints for the Microsoft Graph calendar flow of one
+/// tenant: same authorize/token URLs as mail, but the Graph calendar
+/// scopes and no revocation or profile endpoint (the account address
+/// still comes from the id_token).
+fn microsoft_calendar_endpoints(tenant_id: &str) -> Result<OAuthEndpoints, String> {
+    let tenant = validate_microsoft_tenant_id(tenant_id)?;
+    Ok(OAuthEndpoints {
+        auth_url: format!("https://login.microsoftonline.com/{tenant}/oauth2/v2.0/authorize"),
+        token_url: format!("https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token"),
+        revoke_url: None,
+        scopes: MICROSOFT_CALENDAR_SCOPES.to_string(),
         profile_url: String::new(),
     })
 }
@@ -473,6 +513,13 @@ impl OAuthApp {
             .mail_endpoints_for_tenant(self.tenant_id.as_deref())
     }
 
+    /// This app's calendar endpoints. The tenant was validated when the
+    /// app was constructed, so this cannot fail for a constructed app.
+    fn calendar_endpoints(&self) -> Result<OAuthEndpoints, String> {
+        self.provider
+            .calendar_endpoints_for_tenant(self.tenant_id.as_deref())
+    }
+
     /// Optional Calendar-only public OAuth client (Option B: Sensitive scopes
     /// only, zero CASA, never used for Gmail).
     fn bundled_calendar_from_environment() -> Option<Self> {
@@ -529,7 +576,8 @@ impl OAuthApp {
         self.keyed_for(
             PENDING_KEY,
             KeychainDomain::Calendar,
-            self.provider.calendar_endpoints(),
+            // The tenant was validated when this app was constructed.
+            self.calendar_endpoints().expect("validated tenant"),
             scoped_client_id.map(str::to_owned),
         )
     }
@@ -547,7 +595,8 @@ impl OAuthApp {
         self.keyed_for(
             email,
             KeychainDomain::Calendar,
-            self.provider.calendar_endpoints(),
+            // The tenant was validated when this app was constructed.
+            self.calendar_endpoints().expect("validated tenant"),
             scoped_client_id.map(str::to_owned),
         )
     }
@@ -895,8 +944,24 @@ impl AuthConfig {
         self.env_override.is_some() || !self.imported.read().unwrap().is_empty()
     }
 
-    pub fn has_calendar_oauth(&self) -> bool {
+    pub fn has_google_calendar_oauth(&self) -> bool {
         self.bundled_calendar.is_some() || self.has_gmail_oauth()
+    }
+
+    pub fn has_microsoft_calendar_oauth(&self) -> bool {
+        self.has_microsoft_oauth()
+    }
+
+    pub fn has_calendar_oauth(&self) -> bool {
+        self.has_google_calendar_oauth() || self.has_microsoft_calendar_oauth()
+    }
+
+    /// Returns `true` when `client_id` matches the built-in Microsoft
+    /// Entra client (as opposed to an imported organization client).
+    pub fn is_default_microsoft_client_id(&self, client_id: &str) -> bool {
+        self.bundled_microsoft
+            .as_ref()
+            .is_some_and(|app| app.client_id == client_id)
     }
 
     pub fn has_microsoft_oauth(&self) -> bool {
@@ -953,6 +1018,38 @@ impl AuthConfig {
             PENDING_KEY,
             KeychainDomain::Mail,
             app.mail_endpoints()?,
+            client_id.map(str::to_owned),
+        ))
+    }
+
+    /// Microsoft Graph calendar access is authorized and stored
+    /// separately from Microsoft mail: its own scopes under the calendar
+    /// keychain domain, so connecting one never widens the other. The
+    /// credential wraps tokens as
+    /// [`StoredCredential::MicrosoftOAuth`] through the app's provider.
+    pub fn microsoft_calendar_account_with_client(
+        &self,
+        email: &str,
+        client_id: Option<&str>,
+    ) -> Result<OAuthCredential, String> {
+        let app = self.microsoft_app_for(client_id)?;
+        Ok(app.keyed_for(
+            email,
+            KeychainDomain::Calendar,
+            app.calendar_endpoints()?,
+            client_id.map(str::to_owned),
+        ))
+    }
+
+    pub fn pending_microsoft_calendar_account_with_client(
+        &self,
+        client_id: Option<&str>,
+    ) -> Result<OAuthCredential, String> {
+        let app = self.microsoft_app_for(client_id)?;
+        Ok(app.keyed_for(
+            PENDING_KEY,
+            KeychainDomain::Calendar,
+            app.calendar_endpoints()?,
             client_id.map(str::to_owned),
         ))
     }

@@ -563,6 +563,41 @@ mod tests {
     }
 
     #[test]
+    fn a_synced_calendar_account_preserves_provider_and_defaults_to_google() {
+        let db = Database::open_memory();
+        db.materialize_entity(
+            EntityType::CalendarAccount,
+            "outlook@example.com",
+            Some(&json!({"email": "outlook@example.com", "provider": "microsoft"})),
+            false,
+        )
+        .unwrap();
+        // Devices from before providers existed send no provider.
+        db.materialize_entity(
+            EntityType::CalendarAccount,
+            "plain@example.com",
+            Some(&json!({"email": "plain@example.com"})),
+            false,
+        )
+        .unwrap();
+
+        assert_eq!(
+            db.get_calendar_account("outlook@example.com")
+                .unwrap()
+                .unwrap()
+                .provider,
+            "microsoft"
+        );
+        assert_eq!(
+            db.get_calendar_account("plain@example.com")
+                .unwrap()
+                .unwrap()
+                .provider,
+            "google"
+        );
+    }
+
+    #[test]
     fn a_synced_mail_account_deletion_removes_an_address_typed_with_capitals() {
         let db = Database::open_memory();
         db.adopt_account("Jody@Proton.me").unwrap();

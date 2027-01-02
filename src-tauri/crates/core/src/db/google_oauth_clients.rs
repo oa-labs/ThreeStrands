@@ -247,7 +247,7 @@ pub(super) fn google_oauth_client_usage_on(
 
     let mut cal_stmt = connection.prepare(
         "SELECT email FROM calendar_accounts
-         WHERE oauth_client_id = ?1
+         WHERE provider = 'google' AND oauth_client_id = ?1
          ORDER BY sort_order, email",
     )?;
     let calendar = cal_stmt
@@ -331,5 +331,34 @@ mod tests {
             .delete_google_oauth_client("client-a.apps.googleusercontent.com")
             .unwrap();
         assert!(database.list_google_oauth_clients().unwrap().is_empty());
+    }
+
+    #[test]
+    fn calendar_usage_ignores_microsoft_accounts_with_the_same_client_id() {
+        use crate::models::CalendarProviderKind;
+
+        let database = Database::open_memory();
+        database
+            .upsert_google_oauth_client("client-a.apps.googleusercontent.com", "Acme Corp", None)
+            .unwrap();
+        database
+            .adopt_calendar_account_with_client(
+                "alice-cal@acme.test",
+                Some("client-a.apps.googleusercontent.com"),
+            )
+            .unwrap();
+        database
+            .adopt_calendar_account_with_provider(
+                "outlook-cal@acme.test",
+                CalendarProviderKind::Microsoft,
+                Some("client-a.apps.googleusercontent.com"),
+            )
+            .unwrap();
+
+        let (mail, calendar) = database
+            .google_oauth_client_usage("client-a.apps.googleusercontent.com")
+            .unwrap();
+        assert!(mail.is_empty());
+        assert_eq!(calendar, vec!["alice-cal@acme.test"]);
     }
 }
