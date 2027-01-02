@@ -886,6 +886,14 @@ test.describe("docs", () => {
     const sitemap = await (await request.get("./sitemap.xml")).text();
     for (const slug of DOC_SLUGS) expect(sitemap).toContain(`docs/${slug}.html`);
     expect(await (await request.get("./robots.txt")).text()).toContain("Sitemap:");
+    const entraAssociation = await request.get("./.well-known/microsoft-identity-association.json");
+    expect(entraAssociation.status()).toBe(200);
+    expect(entraAssociation.headers()["content-type"]).toContain("application/json");
+    expect(await entraAssociation.json()).toEqual({
+      associatedApplications: [
+        { applicationId: "7bd86433-d21f-4c5d-b246-4c395e6e1246" },
+      ],
+    });
     await page.goto("./404.html");
     await expect(page.getByRole("link", { name: "Browse help docs" })).toHaveAttribute("href", /docs\/index.html$/);
   });

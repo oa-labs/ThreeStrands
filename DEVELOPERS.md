@@ -614,7 +614,9 @@ public Microsoft Entra **PKCE** client (no client secret) with
 `THREESTRANDS_MICROSOFT_CLIENT_ID` and optional
 `THREESTRANDS_MICROSOFT_TENANT_ID` (defaults to `common`). Organizations can
 also add their own Entra client ID and tenant at runtime in **Settings → Mail
-Accounts**.
+Accounts**. See [Microsoft Entra app registration setup](docs/microsoft-entra-setup.md)
+for the redirect URI (`http://localhost/oauth/callback`), required Exchange
+Online scopes, and publisher verification file.
 
 Google labels Desktop `client_secret` values as secrets, though installed desktop
 applications are public clients and cannot keep bundled values confidential.

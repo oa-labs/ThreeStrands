@@ -852,6 +852,10 @@ keep working.
 
 ### Microsoft OAuth2 (`XOAUTH2` / `OAUTHBEARER`)
 
+See [Microsoft Entra app registration setup](microsoft-entra-setup.md) for the
+portal registration steps, redirect URI, Exchange Online permissions, and
+publisher verification file.
+
 Outlook.com and Microsoft 365 accounts stay on `MailProviderKind::Imap` with
 `ImapAuthMethod::MicrosoftOAuth` (persisted on `imap_account_settings.auth_method`,
 defaulting to `password`).
